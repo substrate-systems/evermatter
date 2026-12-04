@@ -127,13 +127,23 @@ def _manifest_location(root: Path) -> Path:
     return found
 
 
-def _input_signature(root: Path, configured: str) -> tuple:
-    """Every input `_read_snapshot` decides from, without reading any of them."""
+def _configuration_signature(root: Path, configured: str) -> tuple:
+    """The independent host inputs to the connector ceiling."""
     config = _file_signature(Path(configured)) if configured else None
     requirement = _file_signature(Path(root) / requirement_relative_path(), follow=False)
     manifest = _file_signature(_manifest_location(root))
+    return configured, config, requirement, manifest
+
+
+def release_stamp(root: Path) -> tuple:
+    return _configuration_signature(root, os.environ.get(CONFIG_ENV, "").strip())
+
+
+def _input_signature(root: Path, configured: str) -> tuple:
+    """Every input `_read_snapshot` decides from, without reading any of them."""
+    configuration = _configuration_signature(root, configured)
     fingerprint = policy.load(root).fingerprint if configured else None
-    return (configured, config, requirement, manifest, fingerprint)
+    return (*configuration, fingerprint)
 
 
 def snapshot(root: Path, compiled: policy.Policy | None = None, *, maintenance: bool = False) -> Snapshot | None:
@@ -440,16 +450,7 @@ def _ceiling_gate(root: Path, path: str, denied: frozenset[str]) -> bool | None:
 def permits_scope_sets(root: Path, path: str, who: RequestPrincipal,
                        scope_sets: tuple[frozenset[str], ...]) -> bool:
     """`permits` for a caller that already holds the subject scope sets: no bytes, no parse."""
-    try:
-        root = Path(root)
-        current = snapshot(root)
-        denied = current.denied_scopes(who) if current is not None else frozenset()
-    except _ADMISSION_REFUSALS:
-        return False
-    gated = _ceiling_gate(root, path, denied)
-    if gated is not None:
-        return gated
-    return bool(scope_sets) and all(permits_scopes(denied, scopes) for scopes in scope_sets)
+    return _scope_sets_filter(root, who)(path, scope_sets)
 
 
 def scopes_filter(root: Path, who: RequestPrincipal) -> Callable[[str, frozenset[str]], bool]:
@@ -457,16 +458,24 @@ def scopes_filter(root: Path, who: RequestPrincipal) -> Callable[[str, frozenset
 
     An unreadable ceiling refuses every page, as `permits` does.
     """
+    admit_sets = _scope_sets_filter(root, who)
+    return lambda path, scopes: admit_sets(path, (scopes,))
+
+
+def _scope_sets_filter(root: Path, who: RequestPrincipal) -> Callable[[str, tuple[frozenset[str], ...]], bool]:
+    """The one rule behind `permits_scope_sets` and `scopes_filter`; it reads the ceiling once."""
     root = Path(root)
     try:
         current = snapshot(root)
         denied = current.denied_scopes(who) if current is not None else frozenset()
     except _ADMISSION_REFUSALS:
-        return lambda _path, _scopes: False
+        return lambda _path, _scope_sets: False
 
-    def admit(path: str, scopes: frozenset[str]) -> bool:
+    def admit(path: str, scope_sets: tuple[frozenset[str], ...]) -> bool:
         gated = _ceiling_gate(root, path, denied)
-        return gated if gated is not None else permits_scopes(denied, scopes)
+        if gated is not None:
+            return gated
+        return bool(scope_sets) and all(permits_scopes(denied, scopes) for scopes in scope_sets)
 
     return admit
 
@@ -493,7 +502,12 @@ def _membership_sets(root: Path, path: str, compiled: policy.Policy,
             operation = writer._operation
             if who != operation.who:
                 raise BoundaryUnavailable()
-            targets = operation.projection_subjects(path)
+            try:
+                targets = operation.projection_subjects(path)
+            except collections.CollectionError:
+                # The store refuses an owned path that it cannot release to this caller, such as a
+                # summary withheld from it. No subject is admitted, as `projection_decision` holds.
+                return ()
             if targets is not None:
                 return tuple(membership.evaluate_metadata(target.basis.subject, compiled) for target in targets)
     if path.lower().endswith(".md") and artifact_copy is None:

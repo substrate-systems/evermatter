@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 import sys
 import time
@@ -44,8 +43,11 @@ def main(seed: Path, vault: Path, product_root: Path, ready_graph: bool = False)
     from exomem.init import init_vault
     from exomem.kbdir import kb_dirname
 
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from membench.outcome.incidents.arm_side import lay_seed_dir
+
     init_vault(vault)
-    shutil.copytree(seed, vault / kb_dirname(), dirs_exist_ok=True)
+    lay_seed_dir(seed, vault / kb_dirname())
     if not ready_graph:
         return None
     started = time.monotonic()

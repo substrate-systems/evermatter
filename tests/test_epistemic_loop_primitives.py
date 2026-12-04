@@ -19,6 +19,7 @@ import pytest
 from exomem import (
     commands,
     note,
+    note_types,
     semantic_blocks,
     semantic_labels,
     semantic_language_registry,
@@ -1285,11 +1286,10 @@ def test_page_status_still_governs_a_judged_unit() -> None:
 
 
 def test_concluded_is_an_accepted_experiment_status() -> None:
-    assert "concluded" in note.STATUS_EXPERIMENT
-    assert "archived" in note.STATUS_EXPERIMENT
-    assert note.STATUS_EXPERIMENT.index("concluded") != note.STATUS_EXPERIMENT.index(
-        "archived"
-    )
+    statuses = note_types.shipped_registry().types["experiment"].statuses
+    assert "concluded" in statuses
+    assert "archived" in statuses
+    assert statuses.index("concluded") != statuses.index("archived")
 
 
 def test_experiment_outcome_shares_the_unit_verdict_vocabulary() -> None:
@@ -1422,6 +1422,47 @@ def test_a_vault_added_verdict_is_a_valid_experiment_outcome(vault: Path) -> Non
 
     assert result.new_value == "retracted"
     assert "outcome: retracted" in (vault / path).read_text(encoding="utf-8")
+
+
+def test_an_experiment_keeps_a_deprecated_verdict_outcome_and_no_other_page_gains_it(
+    vault: Path,
+) -> None:
+    """Catches a retired verdict that refuses every rewrite of the experiment that stores it, or that
+    another experiment may still take."""
+    path = _experiment_page(vault)
+    other = "Knowledge Base/Notes/Experiments/Workflow/2026-07-other.md"
+    plain = (vault / path).read_text(encoding="utf-8")
+    (vault / other).write_text(
+        plain.replace(_EXPERIMENT_ID, "00000000-0000-4000-8000-0000000000f3")
+        .replace("Outcome fixture", "Second outcome fixture"),
+        encoding="utf-8",
+    )
+    (vault / path).write_text(
+        plain.replace("status: active\n", "status: active\noutcome: retracted\n"), encoding="utf-8"
+    )
+    (vault / REGISTRY_PATH).parent.mkdir(parents=True, exist_ok=True)
+    (vault / REGISTRY_PATH).write_text(RETRACTED_OVERLAY + "    status: deprecated\n", encoding="utf-8")
+
+    restated = set_frontmatter_field.set_frontmatter_field(
+        vault, path=path, field="outcome", value="retracted",
+        why="Restating the experiment result.", today=TODAY,
+    )
+    commands.op_manage_memory_file(
+        vault, operation="create", path=path, overwrite=True, validate_only=True,
+        content="# Outcome fixture\n\n## Observations\n\n- [finding] Batching cut context switches #workflow\n",
+        frontmatter={
+            "type": "experiment", "exomem_id": _EXPERIMENT_ID, "status": "active", "domain": "workflow",
+            "outcome": "retracted",
+        },
+    )
+    with pytest.raises(set_frontmatter_field.SetFrontmatterError) as caught:
+        set_frontmatter_field.set_frontmatter_field(
+            vault, path=other, field="outcome", value="retracted",
+            why="Recording the experiment result.", today=TODAY,
+        )
+
+    assert restated.new_value == "retracted"
+    assert caught.value.code == "INVALID_OUTCOME"
 
 
 def test_outcome_belongs_only_to_experiments(vault: Path) -> None:

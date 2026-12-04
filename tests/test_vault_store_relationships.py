@@ -7,6 +7,7 @@ import time
 from dataclasses import replace
 
 import pytest
+from test_identity_readers import flip_the_emitted_scheme
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, stored_body, writer  # noqa: F401
@@ -17,6 +18,7 @@ from exomem import (
     commands,
     find,
     held_operation,
+    memory_refs,
     observe_memory,
     request_budget,
     reserved_paths,
@@ -98,6 +100,44 @@ def test_relationship_only_commit_queues_both_pages_without_changing_their_bytes
             served, path=BETA, after_source=second.decode().replace(" ^lamp", ""), operation="edit",
         )
     assert stored_body(served, BETA) == second
+
+
+def test_a_stored_relationship_carries_its_unit_dates_and_is_history_once_the_unit_ended(
+    served, writer,  # noqa: F811
+):
+    first = (
+        b"# Alpha\n\n## Claim\n- category: rule\n- id: tide\n- until: 2020-06-30\n- until_precision: month\n\n"
+        b"Check the tide.\n\n## Claim\n- category: rule\n- id: ebb\n- as_of: 2019-01-01\n"
+        b"- as_of_precision: year\n\nCheck the ebb.\n"
+    )
+    second = b"# Beta\n\n- [rule] Light the lamp. ^lamp\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the rules.",
+        puts=(write.PagePut(ALPHA, first), write.PagePut(BETA, second)),
+    ))
+    vault_module.batch_atomic_write(
+        (), vault_root=served,
+        _relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide"),
+                        relationships.UnitIdentity("ebb-id", ALPHA, "ebb"),
+                        relationships.UnitIdentity("lamp-id", BETA, "lamp")),
+            added=(relationships.Relationship("tide-edge", "tide-id", "supports", "lamp-id"),
+                   relationships.Relationship("ebb-edge", "ebb-id", "supports", "lamp-id")),
+            reason="Link the rules.",
+        ),
+    )
+
+    with library_scope():
+        ended = unit_edges.relationship_page(served, ALPHA, "tide").as_dict()["items"]
+        current = unit_edges.relationship_page(served, ALPHA, "ebb").as_dict()["items"]
+
+    assert [(item["id"], item["until"], item["until_precision"], item["history"]) for item in ended] == [
+        ("tide-edge", "2020-06-30", "month", True),
+    ]
+    assert [(item["id"], item["as_of"], item["as_of_precision"], "history" in item) for item in current] == [
+        ("ebb-edge", "2019-01-01", "year", False),
+    ]
 
 
 def test_a_relationship_commit_with_a_missing_end_leaves_page_and_identity_unchanged(
@@ -969,3 +1009,30 @@ def test_relationships_can_read_endpoints_on_a_read_only_reference(served, write
     assert {(item.path, item.meta.get("anchor")) for item in report.findings} == {
         (manual, None), (manual, "lamp"),
     }
+
+
+def test_after_the_scheme_flips_a_linked_unit_keeps_its_stored_identity(
+    served, writer, monkeypatch,  # noqa: F811
+):
+    ids = {ALPHA: memory_refs.new_id(), BETA: memory_refs.new_id()}
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the rules.", puts=(
+        write.PagePut(ALPHA, f"---\nexomem_id: {ids[ALPHA]}\n---\n\n- [rule] Check the tide. ^tide\n".encode()),
+        write.PagePut(BETA, f"---\nexomem_id: {ids[BETA]}\n---\n\n- [rule] Light the lamp. ^lamp\n".encode()),
+    )))
+    vault_module.batch_atomic_write((), vault_root=served, _relationship_change=relationships.Change(
+        actor="owner",
+        identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide", memory_refs.memory_ref(ids[ALPHA])),
+                    relationships.UnitIdentity("lamp-id", BETA, "lamp", memory_refs.memory_ref(ids[BETA]))),
+        added=(relationships.Relationship("edge-id", "tide-id", "supports", "lamp-id"),),
+        reason="Link the two rules.",
+    ))
+
+    flip_the_emitted_scheme(monkeypatch)
+    plan = unit_edges.plan_change(
+        served, source=unit_edges.End(ALPHA, "tide", memory_refs.memory_ref(ids[ALPHA])),
+        targets=(("supports", unit_edges.End(BETA, "lamp", memory_refs.memory_ref(ids[BETA]))),),
+        visible=None, replacing=False, reason=None, writes=(), guards=(), preserved_types=frozenset(),
+    )
+
+    # The link already holds between the stored identities, so the unchanged pages get no second identity.
+    assert plan is not None and plan.change is None

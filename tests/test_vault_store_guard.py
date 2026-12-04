@@ -1,0 +1,166 @@
+"""The authorizer of the vault store's plain readers, in record mode.
+
+OpenSpec join-page-visibility-in-the-store, D9 and task 2.5. The registered reads run under it in
+`test_vault_store_read_surface.py`; the table registry has its own module (`test_vault_store_table_registry.py`).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import closing
+
+import pytest
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_admitted_view import settle
+from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_read_write import stored, writer  # noqa: F401
+from test_vault_store_readers import EXTERNAL, restrict_external
+from test_vault_store_scope_sets import OPEN, SECRET, commit, page
+
+from exomem import lexstore, request_budget
+from exomem.collection_store import connection
+from exomem.governance import trusted_views
+from exomem.governance.principal import request_scope
+from exomem.vault_store import read, store_guard
+
+
+@pytest.fixture(scope="module")
+def empty_store(tmp_path_factory):
+    """A store file that its writer created and holds no page: enough for the statements that need none."""
+    path = tmp_path_factory.mktemp("guard") / "collections.sqlite"
+    connection.open_writer(path, lease_check=lambda: True).close()
+    return path
+
+
+@pytest.mark.parametrize("statement", [
+    "PRAGMA user_version=7",
+    "PRAGMA query_only=OFF",
+    "CREATE TEMP TABLE leak(path TEXT)",
+    "CREATE TEMP VIEW leak AS SELECT path FROM store_pages",
+    "ATTACH DATABASE ':memory:' AS other",
+])
+def test_a_plain_reader_refuses_a_pragma_that_writes_ddl_and_attach(empty_store, statement):
+    """Defect: a reader that rewrites its own protection (a view of its own, a second database, a lifted query_only)."""
+    with closing(connection.open_reader(empty_store)) as reader:
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            reader.execute(statement)
+
+
+@pytest.mark.parametrize("opening", ["reader", "pool", "budget"])
+def test_each_way_to_open_a_plain_reader_guards_it(empty_store, opening):
+    """Defect: a reader that opens another way and carries no guard, or whose own setup the guard refuses."""
+    pool = connection.ReaderPool(empty_store)
+    with {
+        "reader": lambda: closing(connection.open_reader(empty_store)),
+        "pool": lambda: pool.lend(head=False),
+        "budget": lambda: connection._budgeted_reader(
+            empty_store, head=False, oldest=0, checkpoint=_Checkpoint(),
+        ),
+    }[opening]() as reader:
+        reader.execute("SELECT 1").fetchall()
+        reader.execute("PRAGMA table_info(store_pages)").fetchall()
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            reader.execute("PRAGMA user_version=7")
+    pool.close()
+
+
+class _Checkpoint(request_budget.ReadCheckpoint):
+    """The checkpoint of a request that lets its store readers wait for a brief lock."""
+
+    waits_for_store_locks = True
+
+    def __init__(self):
+        super().__init__(request_budget.RequestBudget(seconds=60), bound_store_reads=True)
+
+
+def test_a_catalogue_query_under_a_request_budget_answers_on_a_guarded_reader(stored, writer):  # noqa: F811
+    """Defect: the guard refuses the lock-wait setting that a budgeted catalogue query makes, so the read answers stale."""
+    commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=50))
+    try:
+        with read.request_snapshot(stored), lexstore.stopping_at_budget():
+            result = lexstore.get_store(stored)._serve_store_catalog(  # noqa: SLF001 - the store-mode catalogue door
+                lambda conn: conn.execute("SELECT count(*) FROM pages").fetchone()[0], "catalogue count",
+            )
+    finally:
+        request_budget.reset_current(token)
+    assert result is not None and result.readiness.status == "available"
+    assert result.value >= 1
+
+
+def test_a_statement_over_the_governed_views_passes_and_a_cte_named_like_one_is_refused(stored, writer):  # noqa: F811
+    """Defect: a guard that refuses counts and recursive walks over the views, or lets a CTE stand in for one."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {OPEN: page("title: Open\ntype: note\n"), SECRET: page("title: Secret\ntags: [secret]\n")})
+    settle(stored, writer)
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        views = snapshot.governed()
+        walked = views.execute(
+            "WITH RECURSIVE step(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM step WHERE n < 3) "
+            "SELECT count(*) FROM step, named_pages"
+        ).fetchone()[0]
+        released = {path for (path,) in views.execute("SELECT path FROM released_pages")}
+        named_count = views.execute("SELECT count(*) FROM named_pages").fetchone()[0]
+        with pytest.raises(sqlite3.DatabaseError, match="store_pages.path is prohibited"):
+            views.execute(
+                "WITH named_pages AS (SELECT path, 3 AS level FROM store_pages) SELECT path FROM named_pages"
+            ).fetchall()
+
+    assert OPEN in released and SECRET not in released
+    assert walked == 3 * named_count
+
+
+def test_a_protected_read_outside_a_governed_view_is_recorded_and_still_answers(stored, writer):  # noqa: F811
+    """Defect: a reader of a protected table, or a count or existence test over one, that no run reports, so the
+    list of readers to convert is wrong."""
+    commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    settle(stored, writer)
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        views = snapshot.governed()
+        trusted = trusted_views.name(views, "store_pages")
+        direct = "SELECT path FROM store_pages"
+        views.execute(direct).fetchall()  # prepared before the recording starts, as a pooled reader keeps it
+
+        def recorded(statement):
+            with store_guard.recording() as found:
+                rows = views.execute(statement).fetchall()
+            return found, rows
+
+        found, answered = recorded(direct)
+        assert (OPEN,) in answered
+        assert found == [("store_pages", None)]
+        for statement in ("SELECT count(*) FROM store_pages", "SELECT EXISTS (SELECT 1 FROM store_pages)"):
+            assert recorded(statement)[0] == [("store_pages", None)], statement
+        for statement in (
+            "SELECT path, level FROM named_pages", "SELECT count(*) FROM named_pages",
+            f'SELECT path, body FROM "{trusted}"', f'SELECT count(*) FROM "{trusted}"', "SELECT name FROM sqlite_master",
+        ):
+            assert recorded(statement)[0] == [], statement
+
+
+def test_a_denied_table_refuses_a_direct_read_and_the_views_still_read_it(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: the production switch that does nothing, lets a count through, or also refuses the views' own reads."""
+    commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    settle(stored, writer)
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        # The admitted view builds itself with plain reads of protected tables until task 2.6 gives them trusted views.
+        views = snapshot.governed()
+        monkeypatch.setattr(store_guard, "DENIED", frozenset({"store_pages"}))
+        with pytest.raises(sqlite3.DatabaseError, match="store_pages.path is prohibited"):
+            views.execute("SELECT path FROM store_pages").fetchall()
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            views.execute("SELECT count(*) AS total FROM store_pages").fetchall()
+        trusted = trusted_views.name(views, "store_pages")
+        assert (OPEN,) in views.execute("SELECT path FROM named_pages").fetchall()
+        assert (OPEN,) in views.execute(f'SELECT path FROM "{trusted}"').fetchall()
+        assert views.execute("SELECT count(*) FROM named_pages").fetchone()[0] >= 1
+        assert views.execute(f'SELECT count(*) FROM "{trusted}"').fetchone()[0] >= 1
+
+
+def test_no_trusted_view_exists_for_a_table_that_no_reader_needs_whole(empty_store):
+    """Defect: a name that is handed out for a view that the connection never created."""
+    with closing(connection.open_reader(empty_store)) as reader, pytest.raises(trusted_views.TrustedViewMissing):
+        trusted_views.name(reader, "page_scope_set")

@@ -201,7 +201,7 @@ def group_pages(
 
 def _source(revision_path: str, frontmatter: dict[str, Any]) -> dict[str, str]:
     return {
-        "ref": memory_refs.memory_ref(str(frontmatter.get("exomem_id") or "")),
+        "ref": memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id or ""),
         "path": revision_path,
         "title": str(frontmatter.get("title") or ""),
     }
@@ -294,6 +294,7 @@ def revise_page(
         current, body, _raw = parse_frontmatter(before, strict=True)
     except FrontmatterError as error:
         raise _not_revisable("the episode page's frontmatter is not valid") from error
+    # The episode recorder writes its recap as `type: source`; this checks for that exact record.
     if (
         current.get("type") != "source"
         or current.get("source_type") != source_taxonomy.EPISODE_KIND
@@ -458,8 +459,15 @@ def record(
     owner = EpisodeInputOwner(vault_root)
     # Before anything else, so an unresolved caller writes nothing at all.
     audience = owner._owner()  # noqa: SLF001 - the facade's own owner resolution
-    # An unknown class refuses before any page is planned.
-    declared = None if sensitivity is None else sensitivity_classes.validated(vault_root, sensitivity)
+    # A class the registry never held refuses before any page is planned. A retired one passes here:
+    # a revision may restate the classes its page keeps, and a new page refuses it when `add` runs.
+    declared = (
+        None
+        if sensitivity is None
+        else sensitivity_classes.validated(
+            vault_root, sensitivity, sensitivity_classes.held_keys(vault_root)
+        )
+    )
     # Microseconds kept for the filename's order token only; the Source writer
     # dates the page to the second, as it dates every page.
     when = dt.datetime.now().astimezone()

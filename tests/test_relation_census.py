@@ -157,6 +157,24 @@ def census_vault(tmp_path: Path) -> Path:
     return _built(_seed_census_vault(tmp_path / "vault"))
 
 
+def test_census_counts_derived_mentions_outside_authored_coverage(census_vault: Path) -> None:
+    entity = "Knowledge Base/Entities/Libraries/Cinder Ledger.md"
+    _write(census_vault, entity, _page(
+        "entity", "Cinder Ledger", "A library.", extra="entity_type: library\nstatus: active\n",
+    ))
+    rel = f"{NOTES}/quiet.md"
+    _write(census_vault, rel, _page("insight", "Quiet Note", "The library released a correction."))
+    before = relation_census.census(_built(census_vault))["metrics"]
+    _write(census_vault, rel, _page("insight", "Quiet Note", "Cinder Ledger released a correction."))
+    after = relation_census.census(_built(census_vault))["metrics"]
+
+    assert before["derived_name_mentions"] == 0
+    assert after["derived_name_mentions"] == 1
+    assert after["authored_edges"] == before["authored_edges"]
+    assert after["typed_coverage"] == before["typed_coverage"]
+    assert after["disconnected"] == before["disconnected"]
+
+
 def test_raw_write_does_not_change_external_census_freshness(census_vault: Path) -> None:
     """A content-scoped census must not expose hidden whole-vault write increments."""
     guest = RequestPrincipal("principal:" + "ab" * 32, surface="mcp", issuer_family="mcp-oauth:synthetic")
@@ -276,6 +294,25 @@ def test_entity_coverage_counts_persons_linked_only_by_relates_to(census_vault: 
         "persons_without_affiliation": 1,
         "without_inbound": 1,
     }
+
+
+def test_a_promoted_child_of_person_counts_as_a_person(tmp_path: Path) -> None:
+    vault = _seed_census_vault(tmp_path / "vault")
+    _write(
+        vault,
+        "Knowledge Base/_Schema/entity-types.yaml",
+        "schema_version: 1\nentity_types:\n  colleague:\n    folder: Colleagues\n"
+        "    label: Colleague\n    aliases: []\n    capture_guidance: A person met through work.\n"
+        "    parent: person\n",
+    )
+    _write(
+        vault,
+        "Knowledge Base/Entities/Colleagues/quill-example.md",
+        "---\ntype: entity\nentity_type: colleague\n---\n# Quill Example\n\nPlain.\n",
+    )
+    result = relation_census.census(_built(vault))
+
+    assert result["metrics"]["entity_coverage"]["persons"] == 2
 
 
 def _seed_check_vault(vault: Path) -> Path:

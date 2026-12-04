@@ -96,6 +96,14 @@ class OperationEntry:
     #: The intake may accept this write before dispatch when an owner sends it with no explicit key.
     #: Coverage grows one proven replay-safe write at a time, so it stays opt-in.
     accepted_before_dispatch: bool = False
+    #: The read lists a collection's rows, so it runs under the Records deadline, row-visit allowance and read
+    #: lifetime on whichever snapshot route serves it. Every other store read keeps the caller's own limits.
+    row_list: bool = False
+    #: The row list reads on the detached Records snapshot and proves its own release there. A list without it reads
+    #: on the ordinary snapshot of the store's last commit, under the same allowance.
+    release_proof: bool = False
+    #: Arguments that keep a row list on the store thread's queue while their shape has no release proof of its own.
+    queued_arguments: tuple[str, ...] = ()
 
     @property
     def kind(self) -> str:
@@ -106,6 +114,12 @@ class OperationEntry:
             raise ValueError(f"required fields outside the accepted fields: {self.action}")
         if self.effect == "read" and self.destructive:
             raise ValueError(f"a read operation cannot be destructive: {self.action}")
+        if self.row_list and self.effect != "read":
+            raise ValueError(f"only a read operation can list rows: {self.action}")
+        if self.release_proof and not self.row_list:
+            raise ValueError(f"only a row list can carry a release proof: {self.action}")
+        if self.queued_arguments and not self.release_proof:
+            raise ValueError(f"queued arguments belong to a row list with a release proof: {self.action}")
         paths = [constraint.path for constraint in self.constraints]
         if any(path[0] not in self.fields for path in paths):
             raise ValueError(f"constraint outside the accepted fields: {self.action}")
@@ -299,6 +313,16 @@ class CommandOperations:
                 return entry.queues_when_busy
         return False
 
+    def row_list_route(self, action: object, arguments: Mapping[str, object]) -> tuple[bool, bool, str | None]:
+        """Whether `action` lists rows, whether it has a release proof, and the argument that queues that list."""
+        for entry in self.entries:
+            if entry.row_list and entry.matches(action, arguments):
+                # A flag left at False asks for nothing; any other value, an empty one too, asks for that shape.
+                held = next((name for name in entry.queued_arguments
+                             if arguments.get(name) is not None and arguments.get(name) is not False), None)
+                return True, entry.release_proof, held
+        return False, False, None
+
     def accepted_before_dispatch(self, action: object, arguments: Mapping[str, object]) -> bool:
         """Whether the intake may accept the selected write before dispatch; False when none matches."""
         for entry in self.entries:
@@ -360,6 +384,9 @@ def _entry(
     idempotent: bool = False,
     queues_when_busy: bool = True,
     accepted_before_dispatch: bool = False,
+    row_list: bool = False,
+    release_proof: bool = False,
+    queued_arguments: tuple[str, ...] = (),
 ) -> OperationEntry:
     return OperationEntry(
         action=action,
@@ -374,6 +401,9 @@ def _entry(
         idempotent=idempotent,
         queues_when_busy=queues_when_busy,
         accepted_before_dispatch=accepted_before_dispatch,
+        row_list=row_list,
+        release_proof=release_proof,
+        queued_arguments=queued_arguments,
     )
 
 
@@ -436,7 +466,12 @@ RECORDS = CommandOperations(
             ("collection", "manifest_path", "manifest_text", "scaffold"), ("manifest_text",),
             effect="read",
         ),
-        _entry("query", READ_RECORDS, _RECORD_QUERY_FIELDS, ("collection",), effect="read"),
+        _entry(
+            "query", READ_RECORDS, _RECORD_QUERY_FIELDS, ("collection",), effect="read", row_list=True,
+            release_proof=True,
+            # Named bodies, aggregates, timelines and audit history have no row-list release proof yet (S3).
+            queued_arguments=("view", "query", "item_key", "aggregate", "timeline", "include_agent_history"),
+        ),
         _entry("find_title", READ_RECORDS, ("title", "collection", "limit", "continuation"), ("title",), effect="read"),
         _entry(
             "history", READ_RECORDS, ("collection", *HISTORY_SELECTORS, "limit", "continuation"),
@@ -562,7 +597,8 @@ PLANS = CommandOperations(
             "validate", READ_PLANS, ("collection", "manifest_path", "manifest_text"),
             ("manifest_text",), effect="read",
         ),
-        _entry("query", READ_PLANS, _PLAN_QUERY_FIELDS, ("collection",), effect="read"),
+        # Planning reads its whole collection first, so it has no detached release proof; it still spends the allowance.
+        _entry("query", READ_PLANS, _PLAN_QUERY_FIELDS, ("collection",), effect="read", row_list=True),
         _entry(
             "history", READ_PLANS, ("collection", "plan_id", "limit", "continuation"),
             ("collection", "plan_id"), effect="read",
@@ -655,6 +691,7 @@ _REMAINING = {
     "coordination_status": (None, (_row("writer-status", "bootstrap"),)),
     "inspect_captured_sources": (None, (_row("inventory", "read_memory"),)),
     "inspect_name_drift": (None, (_row("name_drift", "check_memory"),)),
+    "inspect_source_url": (None, (_row("by_url", "read_memory"),)),
     "inspect_capture_erasure_policy": (None, (_row("erasure_policy", "read_memory"),)),
     "reserve_source_capture": (None, (_row("reserve_capture", "reserve_capture", verb="saved"),)),
     "settle_source_capture": (None, (_row("settle_capture", "settle_capture", verb="updated"),)),
@@ -743,7 +780,7 @@ _REMAINING = {
         _row("suggest-relations", "read_connections", ("path", "draft_title", "draft_body", "include_model_suggestions", "limit")),
         _row("context", "read_connections", ("path", "query", "unit_ref", "categories", "kinds", "depth", "relation_types", "node_types", "max_nodes", "max_edges", "traversal_profile", "limit", "max_body_chars", "entity_family")),
         _row("graph-context", "read_connections", ("path", "query", "unit_ref", "categories", "kinds", "depth", "relation_types", "node_types", "max_nodes", "max_edges", "traversal_profile", "limit", "max_body_chars", "entity_family")),
-        _row("inbound-links", "read_connections", ("target", "path")),
+        _row("inbound-links", "read_connections", ("target", "path", "continuation", "limit")),
         _row("resolve-entity", "read_connections", ("name", "entity_type", "entity_family", "limit"), ("name",)),
         _row("resolve-relation", "read_connections", ("path", "target", "query", "requested_relation", "limit", "continuation")),
         _row("create-entity", "change_connections", ("entity_type", "entity_family", "registry_scope", "name", "slug", "summary", "why_in_kb", "tags", "connections", "affiliation", "relationship", "domain", "language", "repo", "license", "used_in", "decided", "project", "decision_status", "aliases", "identity_decision", "facets", "relations", "ref"), ("name",), verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb and the `ref` field changed.
@@ -804,7 +841,7 @@ _REMAINING = {
         # Protocol steps: every reply names the caller's next step, so none may queue behind a busy
         # boundary. Cancel releases session-private bytes, so the lease classifies it as a read.
         _row("upload", "upload_memory", ("lane", "expected_sha256", "hold", "import_identity",
-                                         "size_bytes", "scope", "category", "description"),
+                                         "size_bytes", "filename", "scope", "category", "description"),
              verb="updated", queues_when_busy=False),
         _row("download", "read_upload", ("artifact", "artifacts", "expected_sha256"),
              queues_when_busy=False),
@@ -946,6 +983,7 @@ def _maintenance_rows():
             ("backfill-ids", "dry_run", True, (), ()),
             ("capture-metadata", "dry_run", True, ("recover", "originals_root"), ("recover", "originals_root")),
             ("convert-originals", "dry_run", True, (), ()),
+            ("markdown-originals", "dry_run", True, (), ()),
             ("reconcile", "dry_run", False, ("rebuild_graph",), ())):
         fields = ("categories", "dry_run", "rebuild_embeddings", "rebuild_graph", "detail", "legacy_sample_limit", *read_extra)
         for value in (True, False, None):

@@ -33,6 +33,10 @@ on:
         description: "large-import only: accept data too small to prove the volume claim; the verdict is then smoke_only, never pass."
         type: boolean
         default: false
+      home_import_mailbox:
+        description: "home-import only: measure an invented mailbox import on a dedicated cell volume."
+        type: boolean
+        default: false
       original_fixity_originals:
         description: "original-fixity only: stored originals to seed (default 1000)."
         type: string
@@ -115,6 +119,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -188,6 +194,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -248,6 +256,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -307,6 +317,8 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
           persist-credentials: false
+      # The control database stage reads the Substrate migrations that the pin lacks from this checkout.
+      - uses: ./.github/actions/substrate-test-contract
       - name: Load the pinned tool versions
         run: grep -E '^[A-Z0-9_]+=' infra/tool-versions.env >> "$GITHUB_ENV"
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
@@ -321,15 +333,17 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
-      # Exit 0 is a pass; 1 is a wrong answer or a restart that did not land in filing; 2 is a harness failure.
+      # Exit 0 is a pass, 1 is a recorded finding, and 2 is a harness failure.
+      # The mailbox fixture needs loop devices and the device-mapper module on this runner.
       - name: Run the Home import
         working-directory: infra/cloud-rehearsal
         timeout-minutes: 110
         env:
           PYTHONUNBUFFERED: "1"
           REHEARSAL_DIAGNOSTICS_DIR: ${{ runner.temp }}/home-import-diagnostics
+          HOME_IMPORT_MAILBOX: ${{ inputs.home_import_mailbox && '--home-import-mailbox' || '' }}
         run: |
-          uv run --frozen exomem-cloud-rehearsal run --home-import --report "${RUNNER_TEMP}/home-import-report.json"
+          uv run --frozen exomem-cloud-rehearsal run --home-import ${HOME_IMPORT_MAILBOX:+"$HOME_IMPORT_MAILBOX"} --report "${RUNNER_TEMP}/home-import-report.json"
       - name: Summarize the report
         if: always()
         run: |

@@ -238,6 +238,8 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
                     "returned methods where it fits, within existing authority; a skill's result "
                     'says how to follow it. Use `read_page` on its read ref first when the '
                     'contract is cut.',
+ 'refresh_cut': 'Recall ran out of time again. Use `search_memory` for what you need instead of '
+                'recalling again.',
  'related': 'Related pages (not loaded). Use `read_page` to read a relevant ref before relying on '
             'it.',
  'review_due': 'Apply the served stance with its review caveat; its check date has passed, so '
@@ -250,7 +252,9 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
  'slice_empty': 'Map and slice cover compiled material only. Use `search_memory` for captured '
                 'Sources; an empty slice is not proof of absence.',
  'task_read': 'Use `read_page` to open a read ref from the task context before relying on it. Read '
-              'its scope and exclusions before applying it within existing authority.'}
+              'its scope and exclusions before applying it within existing authority.',
+ 'task_refresh': 'Recall ran out of time before it finished its context. Call `recall_context` '
+                 'again with the same turn and `trigger` set to `task_refresh`.'}
 KIND_SKILL = 'skill'
 
 
@@ -1242,6 +1246,7 @@ def _session_context_packet(
 
 #: The label the server derives a session's episode key from, per hook client.
 _EPISODE_CLIENT_LABELS = {"claude": "claude-code", "codex": "codex"}
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _EPISODE_KEY_LABEL = "exomem-episode-key-v1"
 
 
@@ -1257,6 +1262,7 @@ def episode_key(client: str, session_id: str) -> str:
 
 #: The label the workspace key is derived under. Changing it re-keys every
 #: workspace, which costs each project its workspace thread once.
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 _WORKSPACE_KEY_LABEL = "exomem-workspace-key-v1"
 _WORKSPACE_KEY_HEX = 24
 
@@ -1428,6 +1434,11 @@ _INSTRUCTION_HEADERS = ("# AGENTS.md instructions",)
 _READ_TOOL_SUFFIX = "read_page"
 # Hook deployers copy standalone bytes; these closed API spellings need no package or runtime name resource.
 _ANCHOR_TOOL_SUFFIXES = ("activate_context", "recall_context")
+# Copy of `exomem.context_refs.SCHEMES` for a hook, which cannot import the package: the closed
+# scheme pair a stored reference may carry, not vocabulary. The identity reader tests keep it in
+# step.
+# nosemgrep: ep-word-set -- closed protocol pair fixed by the rename-stored-identifiers-to-evermatter spec
+_REF_SCHEMES = ("exomem://", "evermatter://")
 
 
 def _safe_regular_fd(path: Path) -> int:
@@ -1517,7 +1528,7 @@ def _tool_refs(name: str, arguments) -> list[str]:
     if tool.endswith(_READ_TOOL_SUFFIX):
         ref = arguments.get("page")
         # The ref scheme is a protocol token; a title or a page id names no ref.
-        ref = ref if isinstance(ref, str) and ref.startswith("exomem://") else ""
+        ref = ref if isinstance(ref, str) and ref.lower().startswith(_REF_SCHEMES) else ""
     elif tool.endswith(_ANCHOR_TOOL_SUFFIXES):
         ref = arguments.get("anchor")
     return [ref.strip()] if isinstance(ref, str) and ref.strip() else []
@@ -2649,8 +2660,12 @@ def _map_request_max_chars(overhead: int) -> int:
 def _map_item_parts(item: dict) -> tuple[str, str]:
     """The prose and the ref of one map or turn slice item."""
     text = str(item.get("title") or "")
+    if item.get("collection_profile") == "planning":
+        text = f"Planning collection: {text}"
     if item.get("description"):
         text += f" — {item['description']}"
+    if item.get("collection_read_tool"):
+        text += f"; read current items with {item['collection_read_tool']} when relevant"
     state = item.get("state")
     if isinstance(state, dict) and state.get("statement"):
         text += f"; state: {state['statement']}"
@@ -2846,8 +2861,12 @@ def _task_link_line(item: dict, carried_ref: str) -> str:
         + (f": {link['why']}" if link.get("why") else "")
         for link in links
     )
-    omitted = item.get("links_omitted")
-    more = f" (+{omitted} more)" if type(omitted) is int and omitted > 0 else ""
+    omitted = item.get("links_omitted") if type(item.get("links_omitted")) is int else 0
+    # A truncated lead has more connections than the graph read, so its count is a floor.
+    if item.get("links_truncated") is True:
+        more = f" (+{omitted} or more)" if omitted > 0 else " (more not read)"
+    else:
+        more = f" (+{omitted} more)" if omitted > 0 else ""
     origin = f" from [{carried_ref}]" if carried_ref else ""
     # Collapsed like `_packet_line`: no field can end this line early and start another.
     return "  " + " ".join(f"links{origin}: {listed}{more}".split())

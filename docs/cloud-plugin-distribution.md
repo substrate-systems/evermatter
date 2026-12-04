@@ -37,7 +37,7 @@ directory edition. Claude Code installs it from the separate marketplace
 `substrate-systems/evermatter-plugins` (`/plugin install evermatter@evermatter`),
 whose one entry points at this folder on the main branch. It stays out of this
 repository's marketplace, where `evermatter` names the local plugin; `listed: false`
-in its identity keeps it out. In Claude and Cowork, the release asset
+in its identity makes its README give the `evermatter-plugins` install commands. In Claude and Cowork, the release asset
 `evermatter-claude-hooks.zip` uploads as a plugin. It registers the release-owned retrieval, capture
 and continuation hooks through `hooks/hooks.json`. The adapter copies canonical
 scripts byte-for-byte, passes `--client claude` and a writable plugin-local

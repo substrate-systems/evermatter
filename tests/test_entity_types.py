@@ -200,6 +200,8 @@ def test_vault_type_declares_bounded_facets(tmp_path: Path) -> None:
         ({"site": too_many}, "too_many_facets"),
         ({"site": {"affiliation": {"value": "text"}}}, "reserved_facet_name"),
         ({"site": {"entity_type": {"value": "text"}}}, "reserved_facet_name"),
+        # The shipped identity page field's key, read from its pack and not copied here.
+        ({"site": {"self": {"value": "text"}}}, "reserved_facet_name"),
         ({"site": {"Operator": {"value": "text"}}}, "invalid_facet_name"),
         ({"site": {"operator": {"value": "number"}}}, "invalid_facet_value"),
         ({"site": {"operator": {"cardinality": "many"}}}, "invalid_facet_cardinality"),

@@ -57,6 +57,7 @@ from . import (
     kept_speech,
     knowledge_packs,
     lexstore,
+    memory_refs,
     note_types,
     rename_journal,
     request_budget,
@@ -1218,7 +1219,7 @@ def _resolve_classification(
             "to leave the files unclassified. Registering a new kind in _Schema/source-taxonomy.yaml changes the "
             "person's vocabulary: do it only after they confirm",
         )
-    if kind.key in source_taxonomy.UNCHOSEN_KINDS or kind.key == source_taxonomy.EPISODE_KIND:
+    if kind.key in source_taxonomy.UNCHOSEN_KINDS or kind.reserved_path:
         raise AdoptionRunError(
             "SOURCE_KIND_NOT_ALLOWED",
             f"source_kind {kind.key!r} records no choice or is reserved; name what the files are",
@@ -3416,7 +3417,7 @@ def _freeze_import_chunk(
         items[planned["original_path"]] = {
             "target_path": item.target_rel,
             "source_sha256": hashlib.sha256(item.content.encode("utf-8")).hexdigest(),
-            "source_id": parse_frontmatter(item.content)[0].get("exomem_id") if item.artifact else None,
+            "source_id": memory_refs.read_identity(parse_frontmatter(item.content)[0]).id if item.artifact else None,
             "artifact_path": planned.get("artifact_path"), "original_sha256": item.sha256,
         }
     sequence = invocation["chunk_sequence"] = invocation.get("chunk_sequence", 0) + 1
@@ -5618,11 +5619,12 @@ def _space_stop(root: Path, run: dict, step: str) -> dict | None:
     if not halt:
         return None
     free = halt.get("free_bytes")
+    volume = "the import state volume" if halt.get("journal_space") else "the vault's volume"
     return {
         "code": halt["code"],
-        "reason": f"Reading {halt.get('export')} stopped because the vault's volume is full"
+        "reason": f"Reading {halt.get('export')} stopped because {volume} is full"
                   + (f"; {free} bytes are free." if isinstance(free, int) else "."),
-        "next": "Stop. The continuation reads the export again from the item that did not fit, once the vault's volume has room. "
+        "next": f"Stop. The continuation reads the export again from the item that did not fit, once {volume} has room. "
                 "Free space and tell the person, then repeat the call with its continuation.",
     }
 

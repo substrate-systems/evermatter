@@ -639,7 +639,14 @@ def test_partial_distributions_select_original_publication_and_exclude_dry_run(
     (tmp_path / wheel).write_bytes(original[wheel])
     monkeypatch.setenv("GITHUB_REPOSITORY", "example/runtime")
     producers = [
-        {"id": run_id, "head_sha": commit, "head_branch": "v1.2.3", "event": "workflow_dispatch"}
+        {
+            "id": run_id,
+            "path": ".github/workflows/release-please.yml",
+            "head_sha": commit,
+            "head_branch": "v1.2.3",
+            "event": "workflow_dispatch",
+            "head_repository": {"full_name": "example/runtime"},
+        }
         for run_id in (200, 100)
     ]
 
@@ -947,3 +954,103 @@ def test_a_release_cut_before_a_repository_move_verifies_against_the_repository_
     assert verify[verify.index("--signer-workflow") + 1] == (
         "Example/former/.github/workflows/release-please.yml"
     )
+
+
+BUILD_CACHE_COMMIT = "a" * 40
+
+
+def release_dispatch(head_branch: str, head_sha: str, repository: str = "example-org/example") -> dict:
+    return {
+        "path": ".github/workflows/release-please.yml",
+        "event": "workflow_dispatch",
+        "conclusion": "success",
+        "head_branch": head_branch,
+        "head_sha": head_sha,
+        "head_repository": {"full_name": repository},
+    }
+
+
+def test_a_branch_named_like_a_release_tag_cannot_seed_the_build_cache(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example")
+    # The newest artifact comes from a branch called v1.2.0 that runs an edited workflow;
+    # the older one from the release run on tag v1.1.0.
+    responses = {
+        "repos/example-org/example/actions/artifacts?name=av-lgpl-cache-arm64&per_page=30": {
+            "artifacts": [
+                {"expired": False, "workflow_run": {"id": 30}},
+                {"expired": False, "workflow_run": {"id": 20}},
+            ]
+        },
+        "repos/example-org/example/actions/runs/30": release_dispatch("v1.2.0", "b" * 40),
+        "repos/example-org/example/actions/runs/20": release_dispatch("v1.1.0", BUILD_CACHE_COMMIT),
+        "repos/example-org/example/git/ref/tags/v1.2.0": {"object": {"type": "commit", "sha": "c" * 40}},
+        "repos/example-org/example/git/ref/tags/v1.1.0": {
+            "object": {"type": "commit", "sha": BUILD_CACHE_COMMIT}
+        },
+    }
+
+    assert recovery.build_cache_run("av-lgpl-cache-arm64", "99", responses.__getitem__) == "20"
+
+
+@pytest.mark.parametrize(
+    ("producer_ids", "expected"),
+    [((30, 20), "20"), ((30,), None)],
+    ids=["use-older-success", "build-without-cache"],
+)
+def test_failed_release_run_cannot_seed_the_build_cache(monkeypatch, producer_ids, expected) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example")
+    failed_commit = "b" * 40
+    failed_producer = release_dispatch("v1.2.0", failed_commit) | {"conclusion": "failure"}
+    responses = {
+        "repos/example-org/example/actions/artifacts?name=av-lgpl-cache-arm64&per_page=30": {
+            "artifacts": [
+                {"expired": False, "workflow_run": {"id": producer_id}}
+                for producer_id in producer_ids
+            ]
+        },
+        "repos/example-org/example/actions/runs/30": failed_producer,
+        "repos/example-org/example/actions/runs/20": release_dispatch("v1.1.0", BUILD_CACHE_COMMIT),
+        "repos/example-org/example/git/ref/tags/v1.2.0": {
+            "object": {"type": "commit", "sha": failed_commit}
+        },
+        "repos/example-org/example/git/ref/tags/v1.1.0": {
+            "object": {"type": "commit", "sha": BUILD_CACHE_COMMIT}
+        },
+    }
+
+    assert recovery.build_cache_run("av-lgpl-cache-arm64", "99", responses.__getitem__) == expected
+
+
+def test_a_run_on_a_tag_that_is_not_a_release_tag_cannot_seed_the_build_cache(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example")
+    # Anyone who can push may create a tag outside the protected release pattern and
+    # dispatch an edited workflow on it; the run's commit then matches that tag.
+    responses = {
+        "repos/example-org/example/actions/artifacts?name=av-lgpl-cache-amd64&per_page=30": {
+            "artifacts": [{"expired": False, "workflow_run": {"id": 50}}]
+        },
+        "repos/example-org/example/actions/runs/50": release_dispatch("build-tools", BUILD_CACHE_COMMIT),
+        "repos/example-org/example/git/ref/tags/build-tools": {
+            "object": {"type": "commit", "sha": BUILD_CACHE_COMMIT}
+        },
+    }
+
+    assert recovery.build_cache_run("av-lgpl-cache-amd64", "99", responses.__getitem__) is None
+
+
+def test_a_fork_pull_request_run_cannot_seed_the_build_cache(monkeypatch) -> None:
+    monkeypatch.setenv("GITHUB_REPOSITORY", "example-org/example")
+    fork_run = release_dispatch("v1.1.0", BUILD_CACHE_COMMIT, repository="someone/example") | {
+        "event": "pull_request"
+    }
+    responses = {
+        "repos/example-org/example/actions/artifacts?name=av-lgpl-cache-amd64&per_page=30": {
+            "artifacts": [{"expired": False, "workflow_run": {"id": 40}}]
+        },
+        "repos/example-org/example/actions/runs/40": fork_run,
+        "repos/example-org/example/git/ref/tags/v1.1.0": {
+            "object": {"type": "commit", "sha": BUILD_CACHE_COMMIT}
+        },
+    }
+
+    assert recovery.build_cache_run("av-lgpl-cache-amd64", "99", responses.__getitem__) is None

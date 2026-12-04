@@ -36,6 +36,8 @@ from . import (
     capabilities,
     client_config,
     cloud_cell,
+    cloud_containment,
+    context_refs,
     edit_operations,
     guards,
     multi_edit,
@@ -300,6 +302,18 @@ class ExomemFastMCP(FastMCP):
 
         middleware = list(kwargs.pop("middleware", None) or [])
         transport = kwargs.get("transport", "http")
+        stateless = fastmcp.settings.stateless_http if stateless_http is None else stateless_http
+        proof_only = stateless and transport != "sse"
+        if isinstance(self.auth, CloudCellTokenVerifier) and not proof_only:
+            if cloud_containment.ENFORCE:
+                raise cloud_cell.CloudConfigError(
+                    "CLOUD_CELL_CONFIG_INVALID", "Cloud proof enforcement requires stateless Streamable HTTP"
+                )
+            if not self.auth.has_bearer:
+                raise cloud_cell.CloudConfigError(
+                    "CLOUD_CELL_CONFIG_MISSING",
+                    "a stateful Cloud transport requires a cell bearer. Select stateless Streamable HTTP for a proof-only cell",
+                )
         configured_path = kwargs.get("path")
         if configured_path is None and args:
             configured_path = args[0]
@@ -329,6 +343,17 @@ class ExomemFastMCP(FastMCP):
         app = super().http_app(*args, stateless_http=stateless_http, **kwargs)
         # FastMCP prepends authentication to the supplied middleware list.
         app.add_middleware(WorkerRequestTimingMiddleware)
+        if isinstance(self.auth, CloudCellTokenVerifier) and proof_only:
+            from fastmcp.server.auth.middleware import RequireAuthMiddleware
+
+            from .cloud_origin import CloudOriginMiddleware
+
+            # Only the stateless route may use a cell-scoped proof or bind its origin.
+            protected = [route for route in app.routes if isinstance(getattr(route, "app", None), RequireAuthMiddleware)]
+            if len(protected) != 1:
+                raise RuntimeError("FastMCP Cloud authentication routes were not found")
+            for route in protected:
+                route.app = CloudOriginMiddleware(route.app)
         if stateless_http:
             endpoint_found = False
             for route in app.routes:
@@ -1126,7 +1151,9 @@ def build_server(
     runtime_activation = LocalRuntimeActivation(runtime.vault_root, deferred=standby)
     service_standby.register_activation(runtime_activation)
     if cloud:
-        credentials = cloud_cell.CloudCellCredentials.from_env()
+        from . import cloud_origin
+
+        credentials = cloud_origin.serving_credentials()
         auth = CloudCellTokenVerifier(
             cell_id=credentials.cell_id,
             token=credentials.token,
@@ -1192,13 +1219,10 @@ def build_server(
         mcp._exomem_cell_traffic = traffic
         if health_listener is not None:
             health_listener.serve(readiness, traffic.history)
-        from . import cloud_origin
-
-        cloud_origin.validate_configuration()
         upload_bridge = cloud_origin.upload_enabled()
         if upload_bridge:
-            register_cloud_upload_route(mcp, vault_root=runtime.vault_root, cell_bearer=auth)
-            register_cloud_download_route(mcp, vault_root=runtime.vault_root, cell_bearer=auth)
+            register_cloud_upload_route(mcp, vault_root=runtime.vault_root)
+            register_cloud_download_route(mcp, vault_root=runtime.vault_root)
     else:
         register_asset_routes(
             mcp,
@@ -1223,8 +1247,9 @@ def build_server(
 
         from . import artifact_recovery
 
-        @mcp.resource(
-            artifact_recovery.RESOURCE_PREFIX + "{grant}",
+        @_resource_in_each_scheme(
+            mcp,
+            artifact_recovery.RESOURCE_PATH + "{grant}",
             name="stored_original",
             description="Exact stored original as a bounded MCP blob; requires its issuing client and live release authority.",
         )
@@ -1368,6 +1393,17 @@ def build_server(
     return mcp
 
 
+def _resource_in_each_scheme(mcp: FastMCP, path: str, **options: Any):
+    """Register one MCP resource under `path` in every scheme a reference may carry, with one handler."""
+
+    def register(handler):
+        for scheme in context_refs.SCHEMES:
+            mcp.resource(f"{scheme}://{path}", **options)(handler)
+        return handler
+
+    return register
+
+
 def _newest_open_adoption_run(vault_root: Path) -> dict | None:
     """The most recent adoption run that is neither `done` nor `cancelled`."""
     from .adoption_run import AdoptionRunStore
@@ -1497,8 +1533,9 @@ def register_adoption_mcp(mcp: FastMCP, *, vault_root: Path,
             )
         return _gated_adoption_egress(vault_root, "continue_adoption", text)
 
-    @mcp.resource(
-        "exomem://adoption/runs",
+    @_resource_in_each_scheme(
+        mcp,
+        "adoption/runs",
         name="adoption_runs",
         description="Open Adoption Studio runs (newest first), read on demand.",
         mime_type="application/json",
@@ -1517,8 +1554,9 @@ def register_adoption_mcp(mcp: FastMCP, *, vault_root: Path,
         open_rows = [r for r in rows if r.get("phase") not in ("done", "cancelled")]
         return _gated_adoption_egress(vault_root, "adoption_runs", {"runs": open_rows})
 
-    @mcp.resource(
-        "exomem://adoption/run/{run_id}",
+    @_resource_in_each_scheme(
+        mcp,
+        "adoption/run/{run_id}",
         name="adoption_run",
         description="One durable Adoption Studio run document, read by its stable id.",
         mime_type="application/json",
@@ -1578,8 +1616,7 @@ def http_middleware(mcp: FastMCP, *, worker_socket: Path | None = None) -> list:
     (design.md Decision 1). A supervisor-owned worker with no auth provider
     also gets the local-ingress gate here; with the OAuth proxy the gate is
     already in the proxy's own middleware, ahead of authentication, and a
-    cell's verifier never arms it. A Cloud cell also binds each request's
-    gateway-signed login origin, innermost, for the upload handoff.
+    cell's verifier never arms it.
     """
     middleware = [
         ASGIMiddleware(EdgeIngressMiddleware),
@@ -1590,10 +1627,6 @@ def http_middleware(mcp: FastMCP, *, worker_socket: Path | None = None) -> list:
         from .local_ingress import LocalIngressMiddleware
 
         middleware.insert(0, ASGIMiddleware(LocalIngressMiddleware))
-    if cloud_cell.cloud_mode_enabled():
-        from .cloud_origin import CloudOriginMiddleware
-
-        middleware.append(ASGIMiddleware(CloudOriginMiddleware))
     return middleware
 
 

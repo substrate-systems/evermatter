@@ -26,7 +26,17 @@ from typing import TYPE_CHECKING, Any
 from .. import epistemic_graph, lexstore, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
-from . import derivation, derive, mode, ownership, read, rederive, relationships, unit_anchors
+from . import (
+    derivation,
+    derive,
+    mode,
+    name_mention_pass,
+    ownership,
+    read,
+    rederive,
+    relationships,
+    unit_anchors,
+)
 from .read import AFTER, NOT_ACTIVE
 
 if TYPE_CHECKING:
@@ -1027,6 +1037,8 @@ def commit(
         _degrade_moves(tx, change.paths)
         now = timestamp()
         audit = _Trail(tx, revision, change, now)
+        entities = name_mention_pass.entity_paths(change.page_paths)
+        prior_names = name_mention_pass.canonical_name_spellings(tx, writer.root, entities)
         for put in change.puts:
             expected = change.expect.get(put.rel) if change.relationship_change is not None else None
             _put_page(
@@ -1085,6 +1097,9 @@ def commit(
                 *(move.dst for move in change.moves),
                 *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
             )),
+        )
+        name_mention_pass.retain(
+            tx, entities, prior_names, name_mention_pass.canonical_name_spellings(tx, writer.root, entities),
         )
         for held in change.resolves_held:
             _drop_held(tx, held)

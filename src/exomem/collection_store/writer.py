@@ -22,6 +22,7 @@ from typing import Any
 from .. import (
     automatic_collection,
     call_spans,
+    context_refs,
     held_fs,
     item_keys,
     memory_refs,
@@ -347,6 +348,7 @@ class CollectionWriter:
             ):
                 raise collections._unresolvable_reference_error(key)
             raise collections.CollectionError("COLLECTION_NOT_FOUND", "collection was not found")
+        connection.track_release_collection(self.connection, row["collection_id"])
         return row
 
     def _collection(
@@ -551,7 +553,7 @@ class CollectionWriter:
                 _, manifest, declared = self._collection(selector)
             except collections.CollectionError:
                 return frozenset()
-            prefix = f"exomem://{declared.item_type}/{manifest.collection_id}/"
+            prefix = f"{context_refs.SCHEME}://{declared.item_type}/{manifest.collection_id}/"
             if manifest.view_mode == summary.SUMMARY:
                 return frozenset(
                     subject.basis.identity.removeprefix(prefix)
@@ -605,7 +607,8 @@ class CollectionWriter:
         """The ``links`` section of an inspection: only a collection that declares a link field has one."""
         if not collections.declared_links(visible.schema):
             return {}
-        return {"links": reference_report.check_links(self.root, self.handle.path, visible.collection_id)}
+        return {"links": reference_report.check_links(self.root, self.handle.path, visible.collection_id,
+                                                              handle=self.handle)}
 
     def inspect_collection(self, collection, *, facade_profile: str | None = None) -> dict[str, Any]:
         """Report the dark writer's canonical state without publishing or repairing.
@@ -613,23 +616,18 @@ class CollectionWriter:
         This preview contract supports guard refresh and writer wire goldens.
         Production reader routing belongs to later slices.
         """
-        self._require_operation_context()
-        self.handle.release_cache.check()
-        self.connection.execute("BEGIN")
-        try:
-            with self._authorization(mutation=False):
-                result, selection = self._inspect_collection(collection, facade_profile=facade_profile)
-                operation = self._operation
-                from .field_admission import public_basis
+        # ``read_snapshot`` joins the transaction a snapshot read already opened, as every other read here does.
+        with self.read_snapshot():
+            result, selection = self._inspect_collection(collection, facade_profile=facade_profile)
+            operation = self._operation
+            from .field_admission import public_basis
 
-                _, manifest, _ = self._collection(collection, facade_profile=facade_profile or self._facade_profile)
-                field_basis = public_basis(operation, manifest)
-                if field_basis is not None:
-                    result["field_release_basis"] = field_basis
-                evidence = operation.inspection_evidence(result, self.handle, selection)
-                vault_id = operation.logical_vault_id
-        finally:
-            self.connection.execute("ROLLBACK")
+            _, manifest, _ = self._collection(collection, facade_profile=facade_profile or self._facade_profile)
+            field_basis = public_basis(operation, manifest)
+            if field_basis is not None:
+                result["field_release_basis"] = field_basis
+            evidence = operation.inspection_evidence(result, self.handle, selection)
+            vault_id = operation.logical_vault_id
         from ..governance import egress
 
         entries = ((subject.basis.identity, subject, subject.basis.payload_hash, decision)
@@ -665,7 +663,7 @@ class CollectionWriter:
             )
             # Recipient inspection cannot publish full-state guards or import provenance; owners retain them below.
             references = (reference_report.check_collection(self.root, self.handle.path,
-                                                          manifest.collection_id)
+                                                          manifest.collection_id, handle=self.handle)
                           if collections.declared_references(field_plan.manifest.schema) else [])
             return {"kind": "collection", "report_only": True,
                     "references": references,
@@ -797,7 +795,7 @@ class CollectionWriter:
         guards = {"expected_manifest_hash": manifest.manifest_version.hash,
                   "expected_container_hash": self._container(row) if complete else visible_snapshot}
         references = (reference_report.check_collection(self.root, self.handle.path,
-                                                        manifest.collection_id)
+                                                        manifest.collection_id, handle=self.handle)
                       if collections.declared_references(field_plan.manifest.schema) else [])
         payload = {
             "kind": "collection", "report_only": True,
@@ -936,6 +934,7 @@ class CollectionWriter:
         )
         # Refused candidates can contain non-JSON floats; the existing held codec
         # preserves them without making request identity lossy.
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         digest = hashlib.sha256(
             b"exomem-collection-request:v1\0"
             + _json(
@@ -1414,7 +1413,7 @@ class CollectionWriter:
         }, self._publication.identity)
         self._pending(path, projection["collection_id"], "held", 1, text, manifest=manifest)
         self.handle.release_cache.touch(projection["collection_id"],
-                                       f"exomem://collection-held/{projection['collection_id']}/{reference}")
+                                       f"{context_refs.SCHEME}://collection-held/{projection['collection_id']}/{reference}")
         if code == edit_back.FOREIGN:
             self._execute("INSERT OR REPLACE INTO store_meta(key,value) VALUES (?,'1')", (schema.META_VIEW_DIVERGED,))
         self._precommit(manifest)
@@ -1605,6 +1604,7 @@ class CollectionWriter:
                                          legacy_originals.checkpoint(self.connection, cid))
                 arguments = {"old_path": projection["path"], "path": path, "generation": row["generation"],
                              "version": item["row_version"], "digest": facts["digest"]}
+                # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
                 request = hashlib.sha256(b"exomem-view-move:v1\0" + _json(arguments).encode()).hexdigest()
                 request, digest, replay = self._identity("view_move", cid, arguments, request)
                 if replay is not None:
@@ -1645,7 +1645,7 @@ class CollectionWriter:
                     affected_paths=[projection["path"], path], payload_hash=None,
                     outcome="committed", audit_correlation=txn["transition_id"])
                 self._history_reselection(cid)
-                self.handle.release_cache.touch(cid, f"exomem://{types.type_for_manifest(manifest).item_type}/{cid}/{item['item_key']}")
+                self.handle.release_cache.touch(cid, f"{context_refs.SCHEME}://{types.type_for_manifest(manifest).item_type}/{cid}/{item['item_key']}")
                 self._precommit(manifest)
                 self._insert_txn(txn, receipt)
                 result = {"moved": True, "old_path": projection["path"],
@@ -2172,7 +2172,7 @@ class CollectionWriter:
                     "held_bytes": raw, "diagnostics_json": diagnostics, "governance_json": held_metadata,
                 }, self._publication.identity)
                 self._pending(path, cid, "held", 1, text, manifest=manifest)
-                self.handle.release_cache.touch(cid, f"exomem://collection-held/{cid}/{reference}")
+                self.handle.release_cache.touch(cid, f"{context_refs.SCHEME}://collection-held/{cid}/{reference}")
                 self._precommit(manifest)
                 facts = touched.setdefault(cid, {"held": [], "superseded": 0})
                 facts["held"].append(reference)
@@ -2295,6 +2295,14 @@ class CollectionWriter:
             self._precommit(manifest)
         return state
 
+    def _stored_floor(self, collection_id: str) -> tuple[str, ...]:
+        """The `sensitivity` floor of the collection's latest stored manifest, none before its first: the floor
+        a revision replaces."""
+        row = self.connection.execute(
+            "SELECT governance_json FROM collection_manifests WHERE collection_id=? "
+            "ORDER BY manifest_version DESC LIMIT 1", (collection_id,)).fetchone()
+        return governance.floor_of(row[0]) if row is not None and row[0] else ()
+
     def _manifest(
         self, manifest: collections.CollectionManifest, text: str, version: int, txn_id: int
     ):
@@ -2319,7 +2327,8 @@ class CollectionWriter:
                 _json(data["item_schema"]),
                 _json(list(manifest.schema.natural_key)),
                 txn_id,
-                governance.manifest_metadata(text, vault_root=self.root),
+                governance.manifest_metadata(
+                    text, vault_root=self.root, carried=self._stored_floor(manifest.collection_id)),
             ),
         )
         rendered = views.manifest_view(
@@ -2530,7 +2539,7 @@ class CollectionWriter:
                 planning._require_same_area_side(before, values)
         values = records._validate_values(manifest, values, written=written)
         if operation != "revise":
-            governance.require_registered(self.root, manifest.schema, values)
+            governance.require_registered(self.root, manifest.schema, values, before)
         if declared.validators and validate_graph:
             validators = [types.named_validator(name) for name in declared.validators]
             plans = None
@@ -2557,6 +2566,7 @@ class CollectionWriter:
             reference, refusals = records._validate_held_reference(held), True
         if reference is None:
             return None
+        connection.track_release_held(self.connection, cid, reference)
         row = _row(
             self.connection.execute(
                 "SELECT * FROM held_candidates WHERE held_id = ? AND collection_id = ? "
@@ -2566,7 +2576,7 @@ class CollectionWriter:
         )
         if row is None:
             raise records._held_not_found()
-        subject = self.handle.release_cache.point(f"exomem://collection-held/{cid}/{reference}")
+        subject = self.handle.release_cache.point(f"{context_refs.SCHEME}://collection-held/{cid}/{reference}")
         if subject is None or self._operation.decision(subject).level < 6:
             self._operation.refuse()
         row["candidate"] = records._decode_held_value(json.loads(row["candidate_json"]))
@@ -2738,7 +2748,7 @@ class CollectionWriter:
         )
         self._pending(path, manifest.collection_id, "held", 1, text, manifest=manifest)
         self.handle.release_cache.touch(manifest.collection_id,
-                                       f"exomem://collection-held/{manifest.collection_id}/{reference}")
+                                       f"{context_refs.SCHEME}://collection-held/{manifest.collection_id}/{reference}")
         self._precommit(manifest)
         result = collections.CollectionError(
             error.code,
@@ -2765,7 +2775,7 @@ class CollectionWriter:
                 "DELETE FROM held_candidates WHERE held_id = ?", (held["held_id"],)
             )
             self.handle.release_cache.touch(held["collection_id"],
-                                           f"exomem://collection-held/{held['collection_id']}/{held['held_id']}")
+                                           f"{context_refs.SCHEME}://collection-held/{held['collection_id']}/{held['held_id']}")
 
     def _twins(self, cid, key, natural_key):
         if natural_key is not None:
@@ -3007,7 +3017,7 @@ class CollectionWriter:
             self._pending_log(manifest, txn["generation_after"])
         self._release(resumed)
         self.handle.release_cache.touch(manifest.collection_id,
-                                       f"exomem://{types.type_for_manifest(manifest).item_type}/{manifest.collection_id}/{key}")
+                                       f"{context_refs.SCHEME}://{types.type_for_manifest(manifest).item_type}/{manifest.collection_id}/{key}")
         return tokens.item_version(manifest.collection_id, key, version, payload)
 
     def _appended_placements(self, values, revived, effective, stated):
@@ -3073,7 +3083,7 @@ class CollectionWriter:
             for ordinal, ((key, _, _, _, _, _), row) in enumerate(zip(plans, parameters, strict=True))])
         item_type = types.type_for_manifest(manifest).item_type
         for key, _, _, _, _, _ in plans:
-            self.handle.release_cache.touch(manifest.collection_id, f"exomem://{item_type}/{manifest.collection_id}/{key}")
+            self.handle.release_cache.touch(manifest.collection_id, f"{context_refs.SCHEME}://{item_type}/{manifest.collection_id}/{key}")
 
     def _fresh_authorization(self):
         """A new mutation-authority snapshot, independent of any open operation."""
@@ -3538,7 +3548,7 @@ class CollectionWriter:
                     "RETRACT_UNAVAILABLE",
                     "a collection with one view file per row cannot retract a row; its file would remain")
             cid = manifest.collection_id
-            key = records._validate_item_key(item_key, manifest=manifest)
+            key = records._validate_item_key(item_key, manifest=manifest, for_edit=True)
             before = self._item(cid, key)
             if before is None:
                 raise collections.CollectionError("RECORD_NOT_FOUND", "record key does not exist")
@@ -3563,7 +3573,7 @@ class CollectionWriter:
             else:
                 self._pending_log(manifest, txn["generation_after"])
             self.handle.release_cache.touch(
-                cid, f"exomem://{types.type_for_manifest(manifest).item_type}/{cid}/{key}")
+                cid, f"{context_refs.SCHEME}://{types.type_for_manifest(manifest).item_type}/{cid}/{key}")
             result = records._result(
                 operation="retract", manifest=manifest, key=key, before_item_hash=self._version(before),
                 after_item_hash=None, before_container_hash=before_container,
@@ -3699,7 +3709,8 @@ class CollectionWriter:
         }
         for name in declared.validators:
             types.named_validator(name).validate(proposed, plans, write=None)
-        metadata = governance.manifest_metadata(manifest_text, vault_root=self.root)
+        metadata = governance.manifest_metadata(
+            manifest_text, vault_root=self.root, carried=self._stored_floor(current.collection_id))
         row_metadata = {key: governance.row_metadata(proposed.schema, values, metadata)
                         for key, values in plans.items()}
         return proposed, mode_change, plans, metadata, row_metadata
@@ -4082,7 +4093,7 @@ class CollectionWriter:
                         "effect": "update", "effect_label": "move", "version_before": before["row_version"],
                         "version_after": before["row_version"], "hash_before": before["payload_hash"],
                         "hash_after": before["payload_hash"]})
-                    self.handle.release_cache.touch(cid, f"exomem://{item_type}/{cid}/{key}")
+                    self.handle.release_cache.touch(cid, f"{context_refs.SCHEME}://{item_type}/{cid}/{key}")
                     receipts.append(self._filename_commit(txn, row, manifest, key, version, version, [source, path]))
                 if key in plan.bodies:
                     body = plan.bodies[key]

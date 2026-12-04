@@ -23,6 +23,7 @@ CLOUD_MODE_ENV = "EXOMEM_CLOUD_CELL"
 CLOUD_READ_ONLY_ENV = "EXOMEM_CLOUD_READ_ONLY"
 RESOURCE_POLICY_ENV = "EXOMEM_CLOUD_RESOURCE_POLICY"
 CLOUD_HEALTH_PORT_ENV = "EXOMEM_CLOUD_HEALTH_PORT"
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 CLOUD_CELL_ISSUER = "exomem-cloud-cell"
 #: The canonical shape of a cell ID: sixteen base32 characters. Shape only;
 #: the control plane decides which cells exist.
@@ -251,33 +252,28 @@ def resource_policy(env: Mapping[str, str] | None = None) -> str:
 MIN_TOKEN_LENGTH = 32
 
 
+def configured_cell_id(env: Mapping[str, str] | None = None) -> str:
+    values = os.environ if env is None else env
+    cell_id = str(values.get("EXOMEM_CLOUD_CELL_ID", "")).strip()
+    if not cell_id:
+        raise CloudConfigError("CLOUD_CELL_CONFIG_MISSING", "missing required env var EXOMEM_CLOUD_CELL_ID")
+    return cell_id
+
+
 @dataclass(frozen=True, slots=True)
 class CloudCellCredentials:
     """One cell's bearer, and its previous value during rotation (C4)."""
 
     cell_id: str
-    token: str
+    token: str | None
     previous_token: str | None = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> CloudCellCredentials:
         values = os.environ if env is None else env
-        cell_id = str(values.get("EXOMEM_CLOUD_CELL_ID", "")).strip()
-        token = str(values.get("EXOMEM_CLOUD_CELL_TOKEN", "")).strip()
+        cell_id = configured_cell_id(values)
+        token = str(values.get("EXOMEM_CLOUD_CELL_TOKEN", "")).strip() or None
         previous = str(values.get("EXOMEM_CLOUD_CELL_TOKEN_PREVIOUS", "")).strip() or None
-        missing = [
-            name
-            for name, value in (
-                ("EXOMEM_CLOUD_CELL_ID", cell_id),
-                ("EXOMEM_CLOUD_CELL_TOKEN", token),
-            )
-            if not value
-        ]
-        if missing:
-            raise CloudConfigError(
-                "CLOUD_CELL_CONFIG_MISSING",
-                f"missing required env var(s): {', '.join(missing)}",
-            )
         short = [
             name
             for name, value in (

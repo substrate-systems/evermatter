@@ -21,7 +21,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote
 
-from . import call_spans, item_keys, memory_refs, query_compat, reserved_paths, vault
+from . import call_spans, context_refs, item_keys, memory_refs, query_compat, reserved_paths, vault
 from .collection_profiles import profile_for
 from .kbdir import managed_join, managed_split, managed_split_parts
 from .planning_values import PlanningValues, Unavailable
@@ -36,23 +36,27 @@ COLLECTION_VERSION = 1
 MANIFEST_FILENAME = "_collection.md"
 STORAGE_FORMAT_VERSION = 1
 RECORDS_READER_VERSION = 2
-RECORD_REF_PREFIX = "exomem://record/"
-PLAN_REF_PREFIX = "exomem://plan/"
+RECORD_NAMESPACE = "record/"
+PLAN_NAMESPACE = "plan/"
+RECORD_REF_PREFIX = f"{context_refs.SCHEME}://{RECORD_NAMESPACE}"
+PLAN_REF_PREFIX = f"{context_refs.SCHEME}://{PLAN_NAMESPACE}"
 _SUPPORTED_PROFILES = frozenset({"records", "planning"})
 #: The collection store holds the rows; storage.source names the folder of its bounded summary pages.
 SQLITE_STORAGE = "sqlite"
+#: The strategy whose items are one Markdown file each, in the folder that storage.source names.
+MARKDOWN_ITEMS_STORAGE = "markdown-items"
 # The manifest schema fixes this closed set; each value names an adapter or the store, not a vocabulary.
 # A vault with a collection store creates only sqlite collections; one without keeps file storage until it has one.
-SUPPORTED_STORAGE = frozenset({"markdown-log", "markdown-items", "dataset", SQLITE_STORAGE})
+SUPPORTED_STORAGE = frozenset({"markdown-log", MARKDOWN_ITEMS_STORAGE, "dataset", SQLITE_STORAGE})
 #: The strategies that keep each item as one row of whole values, an item file's frontmatter or a store row,
 #: so a value may hold a line break and a declared table names an array field's child rows. A closed subset
 #: of SUPPORTED_STORAGE; markdown-log renders values into a line grammar and dataset keeps foreign files.
-ITEM_ROW_STORAGE = frozenset({"markdown-items", SQLITE_STORAGE})
+ITEM_ROW_STORAGE = frozenset({MARKDOWN_ITEMS_STORAGE, SQLITE_STORAGE})
 # The manifest schema fixes these field names: each recipe renders one item view, which summary mode has not.
 # Only the record_presentation tables outlive summary mode: they declare child rows, not a rendering.
 PER_ITEM_RECIPES = ("record_presentation", "item_filename", "item_presentation")
 #: The strategies whose rows Evermatter writes as Markdown files; a vault with a collection store creates none of them.
-MARKDOWN_ROW_STORAGE = frozenset({"markdown-items", "markdown-log"})
+MARKDOWN_ROW_STORAGE = frozenset({MARKDOWN_ITEMS_STORAGE, "markdown-log"})
 _SUPPORTED_FIELD_TYPES = frozenset(
     {
         "string",
@@ -1512,7 +1516,7 @@ def parse_manifest_bytes(
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
         ) from error
-    if managed_split(rel) is None or _unsafe_relative(rel):
+    if _governed_spelling(rel) is None:
         raise CollectionError(
             "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
         )
@@ -1739,13 +1743,12 @@ def discover_legacy_trackers(
     max_raw_candidates: int = 4_096,
     accounted_paths: Container[str] = frozenset(),
     listing: VaultListing | None = None,
+    owned_paths: Callable[[tuple[str, ...]], frozenset[str]] | None = None,
 ) -> tuple[tuple[LegacyCollection, ...], bool]:
     """Discover bounded exact-Records-layer tracker manifests without parsing items.
 
-    ``accounted_paths`` are the exact vault-relative files that a collection already accounts
-    for: the views a collection store publishes, and the items that a file collection's
-    adapter read as items in the same call. None is a legacy tracker, so the sweep skips them
-    before authorizing or parsing. Every other file, even beside one, is still swept.
+    Skip the file collections' ``accounted_paths`` and store views found by ``owned_paths``
+    before authorizing or parsing. Only visible candidates count toward truncation.
     """
     if type(max_raw_candidates) is not int or not 1 <= max_raw_candidates <= 16_384:
         raise CollectionError(
@@ -1756,22 +1759,34 @@ def discover_legacy_trackers(
     if not records_root.is_dir():
         return (), False
     authorize = authorize_path or (lambda _path: True)
+    from . import request_budget
     from .governance import artifact_census
 
+    request_budget.checkpoint()
     candidates = []
     # The listing only proposes; the guards below read the disk and decide. Sorted before the bound applies.
     records_rel = records_root.relative_to(root).as_posix()
     listing = artifact_census.vault_listing(root, records_rel) if listing is None else listing
     proposed = sorted(
-        root / rel for rel in listing.files_under(records_rel)
-        # Like `rglob("*.md")`: the extension compares by the platform's case rule.
-        if os.path.normcase(rel).endswith(".md") and rel not in accounted_paths
+        (rel for rel in listing.files_under(records_rel)
+         # Like `rglob("*.md")`: the extension compares by the platform's case rule.
+         if os.path.normcase(rel).endswith(".md") and rel not in accounted_paths),
+        key=lambda rel: root / rel,
     )
-    for candidate in proposed:
-        safe = _safe_candidate_rel(root, candidate)
-        if safe is None or not authorize(safe[1]):
-            continue
-        candidates.append(candidate)
+    for start in range(0, len(proposed), max_raw_candidates):
+        batch = tuple(proposed[start:start + max_raw_candidates])
+        owned = owned_paths(batch) if owned_paths is not None else frozenset()
+        for rel in batch:
+            if rel in owned:
+                continue
+            request_budget.checkpoint()
+            candidate = root / rel
+            safe = _safe_candidate_rel(root, candidate)
+            if safe is None or not authorize(safe[1]):
+                continue
+            candidates.append(candidate)
+            if len(candidates) > max_raw_candidates:
+                break
         if len(candidates) > max_raw_candidates:
             break
     truncated = len(candidates) > max_raw_candidates
@@ -1779,6 +1794,7 @@ def discover_legacy_trackers(
     for candidate in candidates[:max_raw_candidates]:
         if candidate.name == "_collection.md":
             continue
+        request_budget.checkpoint()
         # Inspection rechecks the path after authorization, then guards the byte read.
         try:
             with call_spans.span("records.inventory_legacy_inspect"):
@@ -1786,6 +1802,7 @@ def discover_legacy_trackers(
         except CollectionError:
             continue
         trackers.append(tracker)
+    request_budget.checkpoint()
     return tuple(trackers), truncated
 
 
@@ -1891,12 +1908,12 @@ def _item_ref(prefix: str, collection_id: str, item_key: str) -> str:
 
 
 def parse_record_ref(value: str) -> tuple[str, str] | None:
-    return _parse_item_ref(RECORD_REF_PREFIX, value)
+    return _parse_item_ref(RECORD_NAMESPACE, value)
 
 
 def parse_plan_ref(value: str) -> tuple[str, str] | None:
     """Parse only a canonical Planning item reference."""
-    return _parse_item_ref(PLAN_REF_PREFIX, value)
+    return _parse_item_ref(PLAN_NAMESPACE, value)
 
 
 def parse_row_ref(value: str) -> tuple[str, str, str] | None:
@@ -1934,11 +1951,10 @@ def _successor(text: str) -> str:
     return text[:-1] + chr(ord(text[-1]) + 1)
 
 
-def _parse_item_ref(prefix: str, value: str) -> tuple[str, str] | None:
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(prefix):
+def _parse_item_ref(namespace: str, value: str) -> tuple[str, str] | None:
+    remainder = context_refs.parse_ref(str(value or "").strip(), namespace)
+    if remainder is None:
         return None
-    remainder = raw[len(prefix) :]
     collection_id, separator, encoded_key = remainder.partition("/")
     normalized = memory_refs.normalize_id(collection_id)
     if not separator or normalized is None:
@@ -2260,6 +2276,7 @@ def _manifest_from_frontmatter(
     manifest_stable_hash: str = "",
     records_reader_version: int = RECORDS_READER_VERSION,
 ) -> CollectionManifest:
+    # The manifest grammar fixes `type: collection`, which the collection writer records.
     if frontmatter.get("type") != "collection":
         raise CollectionError(
             "INVALID_COLLECTION_MANIFEST",
@@ -2271,14 +2288,15 @@ def _manifest_from_frontmatter(
                 "example": "type: collection",
             },
         )
-    collection_id = memory_refs.normalize_id(frontmatter.get("exomem_id"))
+    held = memory_refs.read_identity(frontmatter)
+    collection_id = held.id
     if collection_id is None:
         raise CollectionError(
             "INVALID_COLLECTION_ID",
             "manifest requires a UUID exomem_id",
             {
                 "field": "exomem_id",
-                "received": frontmatter.get("exomem_id"),
+                "received": held.raw if held.present else None,
                 "expected": "UUID string",
                 "example": "exomem_id: 15dd81cd-9ae2-488c-bd9e-14771d86343e",
             },
@@ -4248,10 +4266,27 @@ def _reference_key(root: Path, raw: str) -> str | None:
             candidate = Path(candidate.relative_to(root))
         except ValueError:
             return None
-    normalized = candidate.as_posix()
-    if managed_split(normalized) is None or _unsafe_relative(normalized):
+    return _governed_spelling(candidate.as_posix())
+
+
+def _governed_spelling(relative: str) -> str | None:
+    """`relative` when it is a safe path under a governed layer of the vault, else None; it reads no disk."""
+    return None if managed_split(relative) is None or _unsafe_relative(relative) else relative
+
+
+def reference_spelling_refusal(raw: str) -> CollectionError | None:
+    """The refusal that `resolve_collection` gives a relative path from its spelling alone, else None.
+
+    A busy save is refused with this before it queues. A reference, a UUID or an absolute path is left to
+    the resolver: judging it needs the vault's identities, its root or its collection store.
+    """
+    spelled = raw.strip()
+    if not spelled or memory_refs.names_reference(spelled) or memory_refs.normalize_id(spelled) is not None:
         return None
-    return normalized
+    relative = Path(spelled.replace("\\", "/"))
+    if relative.is_absolute() or _governed_spelling(relative.as_posix()) is not None:
+        return None
+    return _spelling_reference_error(spelled)
 
 
 def _spelling_reference_error(raw: str) -> CollectionError:

@@ -310,6 +310,45 @@ def can_afford(reserve: float) -> bool:
     return True if budget is None else budget.can_afford(reserve)
 
 
+def note_truncated(stage: str) -> None:
+    """Record on the call's budget, when one is bound, that `stage` started and stopped at its deadline."""
+    budget = current()
+    if budget is not None:
+        budget.note_truncated(stage)
+
+
+def _past_deadline() -> RequestBudget | None:
+    """The call's budget when its deadline has passed, else None, with no budget bound or time left."""
+    budget = current()
+    return budget if budget is not None and budget.remaining() <= 0 else None
+
+
+def skipped_at_deadline(stage: str) -> bool:
+    """Whether the call's deadline has passed, so `stage` must not start; records it as skipped when so.
+
+    For a stage whose cost is reads that can each wait on a cold disk: once the client has stopped
+    listening, starting one serves nobody. With time left, or no budget bound, it answers False and
+    records nothing, so a call inside its budget runs every stage it ran before.
+    """
+    budget = _past_deadline()
+    if budget is None:
+        return False
+    budget.note_skipped(stage)
+    return True
+
+
+def cut_at_deadline(stage: str) -> bool:
+    """`skipped_at_deadline` for a stage that has started: whether to stop it, recorded as truncated.
+
+    A stage that reads in units, such as the dataset value lane's cards, asks before each unit.
+    """
+    budget = _past_deadline()
+    if budget is None:
+        return False
+    budget.note_truncated(stage)
+    return True
+
+
 def commit_may_start() -> bool:
     """Whether this call's write may take the mutation boundary to start its commit.
 
@@ -445,21 +484,38 @@ class ReadCheckpoint:
 
     def __init__(self, budget: RequestBudget, *, bound_disclosure: bool = False,
                  bound_store_reads: bool = False, store_sql_steps: int | None = None,
-                 wait_for_store_read_slot: bool = False) -> None:
+                 wait_for_store_read_slot: bool = False, wait_for_coordinator_slot: bool | None = None,
+                 parent: ReadCheckpoint | None = None) -> None:
         self.budget = budget
         self.bound_disclosure = bound_disclosure
         self.bound_store_reads = bound_store_reads
         self.wait_for_store_read_slot = wait_for_store_read_slot
+        # Whether a coordinator sample waits, within the allowance, for the sole passive-read slot. It is separate
+        # from the final-release wait above, which marks one stage of a read; a read on its own thread waits at every stage.
+        self.wait_for_coordinator_slot = wait_for_store_read_slot if wait_for_coordinator_slot is None \
+            else wait_for_coordinator_slot
         self._store_sql_steps = store_sql_steps
+        self._parent = parent
+        if parent is not None:
+            self.bound_disclosure |= parent.bound_disclosure
+            self.bound_store_reads |= parent.bound_store_reads
+            self.wait_for_store_read_slot |= parent.wait_for_store_read_slot
+            self.wait_for_coordinator_slot |= parent.wait_for_coordinator_slot
+            self.waits_for_store_locks = parent.waits_for_store_locks
 
     def remaining(self) -> float:
-        return self.budget.remaining()
+        remaining = self.budget.remaining()
+        return remaining if self._parent is None else min(remaining, self._parent.remaining())
 
     def __call__(self) -> None:
+        if self._parent is not None:
+            self._parent()
         if self.remaining() <= 0 or (self._store_sql_steps is not None and self._store_sql_steps <= 0):
             raise ReadBudgetExhausted()
 
     def store_sql_progress(self, steps: int) -> None:
+        if self._parent is not None:
+            self._parent.store_sql_progress(steps)
         if self._store_sql_steps is not None:
             self._store_sql_steps -= steps
 

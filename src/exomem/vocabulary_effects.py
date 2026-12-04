@@ -17,7 +17,14 @@ from typing import Any
 
 import yaml
 
-from . import entity_types, memory_refs, relation_registry, semantic_contract, vault
+from . import (
+    entity_types,
+    memory_refs,
+    note_types,
+    relation_registry,
+    semantic_contract,
+    vault,
+)
 from .kbdir import managed_join, managed_root
 from .semantic_contract import _derive_relation_facts
 from .vocabulary import contract, instances
@@ -343,6 +350,7 @@ def classify_additive_effects(
     """
     root = Path(vault_root)
     received = tuple(images)
+    type_basis = note_types.Basis(root)
     active = tuple(image for image in received if image.before != image.after)
     reasons: list[ClassificationReason] = []
     indexed: dict[str, CanonicalWriteImage] = {}
@@ -427,7 +435,7 @@ def classify_additive_effects(
 
     ids: dict[str, list[str]] = {}
     for path, state in after_states.items():
-        identifier = memory_refs.normalize_id(state.frontmatter.get(memory_refs.ID_FIELD))
+        identifier = memory_refs.read_identity(state.frontmatter).id
         if identifier is not None:
             ids.setdefault(identifier, []).append(path)
     for identifier, paths in ids.items():
@@ -443,8 +451,8 @@ def classify_additive_effects(
     for image in ordinary:
         old = before_states.get(image.path)
         new = after_states.get(image.path)
-        old_is_entity = old is not None and old.page_type == "entity"
-        new_is_entity = new is not None and new.page_type == "entity"
+        old_is_entity = old is not None and type_basis.selects(old.page_type, note_types.entity_role)
+        new_is_entity = new is not None and type_basis.selects(new.page_type, note_types.entity_role)
         if old_is_entity and image.before != image.after:
             reasons.append(ClassificationReason("existing_entity_changed", image.path))
             continue
@@ -456,7 +464,7 @@ def classify_additive_effects(
             frontmatter = new.frontmatter
             title = frontmatter.get("title")
             entity_type = frontmatter.get("entity_type")
-            identifier = memory_refs.normalize_id(frontmatter.get(memory_refs.ID_FIELD))
+            identifier = memory_refs.read_identity(frontmatter).id
             try:
                 # Folder validation consumes entity types; page parsing needs only relations and categories.
                 spec = instances.select(root, entity_types.SPEC, new.definitions.instance_id)
@@ -530,7 +538,7 @@ def classify_additive_effects(
     def ref_for(path: str) -> str | None:
         state = after_states.get(path)
         if state is not None:
-            identifier = memory_refs.normalize_id(state.frontmatter.get(memory_refs.ID_FIELD))
+            identifier = memory_refs.read_identity(state.frontmatter).id
             if identifier is not None:
                 return memory_refs.memory_ref(identifier)
             if indexed[path].before is None:

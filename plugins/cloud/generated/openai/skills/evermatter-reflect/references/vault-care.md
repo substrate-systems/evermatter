@@ -54,6 +54,8 @@ rewrite content go through `maintenance.fix` and the other maintenance operation
 
 `maintenance.fix` rewrites wikilinks and frontmatter. `maintenance.backfill_ids` mints stable ids.
 `maintenance.capture_metadata` and `maintenance.convert_originals` repair media pages and original storage.
+`maintenance.markdown_originals` gives a Markdown file that an earlier release stored as `.md.bin` its
+searchable text, and its preview lists the pages it would repair.
 Each of these previews first: pass `dry_run=true` through `inspect_memory`, and write through `manage_memory`.
 `maintenance.reconcile` heals index-count and sidecar drift from out-of-band edits. It is idempotent and
 non-destructive, and it writes unless `dry_run=true` asks for a preview. The local CLI runs these writes in one
@@ -61,9 +63,9 @@ call. A remote client runs the whole curation workflow and the maintenance write
 
 ### Remote maintenance jobs
 
-A remote write of `maintenance.fix`, `backfill_ids`, `capture_metadata`, `reconcile` or `convert_originals` runs
-as a background job, preview and write alike. Only the vault owner can start, read or cancel one, and one job
-runs per vault.
+A remote write of `maintenance.fix`, `backfill_ids`, `capture_metadata`, `markdown_originals`, `reconcile` or
+`convert_originals` runs as a background job, preview and write alike. Only the vault owner can start, read or
+cancel one, and one job runs per vault.
 
 1. Preview with `inspect_memory`, passing `dry_run=true`. The owner gets a `run_id` at once, because a preview of
    a large vault outlasts one request. When the job has completed, its receipt's `result` carries the
@@ -98,29 +100,26 @@ update the launcher first.
 
 ### `maintenance.capture_metadata`
 
-A photo or video filed before capture metadata was recorded has a page without the capture fields
-(`capture_time`, `capture_date`, `capture_date_source`, `capture_lat`, `capture_lon`, `camera_make`,
-`camera_model`, `pixel_width`, `pixel_height`). This operation reads each original that has bytes on the volume
-and adds the fields its file states. A file that states no time takes the time its file name states, when a
-registered name format reads one. The operation replaces only that block of the page. The extracted text, the
-preserved notes and every other field stay as written. Only the owner can run it.
+This operation adds capture metadata to existing photos and videos whose originals are on the volume. It reads
+original metadata and registered name formats. An original can state a capture day without a time. The
+operation replaces only the capture block of the page. It keeps the extracted text and preserved notes.
+Only the owner can run it.
 
 The preview counts the pages it would update, the pages that are current, the files that state nothing, and the
 skipped pages with each reason's count. A page is skipped when its original has no bytes on the volume (the job
 never fetches one back), when it holds unmarked preserved notes, or when this host has no decoder for the
 original's kind. Run it again after the bytes of a skipped original return.
 
-`capture_date_source` names where a date came from, as a key of the `capture-date-sources` vocabulary:
-`camera-exif`, `matched-original`, `file-name` or `source-date`. The first three are evidence. `source-date` is a
-fallback: a photo or video with no evidence date answers a `page.capture_date` filter with the day it was filed,
-labelled `source-date`, and nothing is stored. Filter on `page.capture_date_source` to keep or drop those. A date
-of a higher source is never replaced by a lower one, in this order: camera, matched original, file name. The
-vault overlay `_Schema/capture-date-name-formats.yaml` adds file-name formats. Each needs a `pattern` that names
-the groups `year`, `month`, `day`, `hour`, `minute` and `second`, a `maker`, and a one-line `description` of why
-the name states a capture time.
+Filter on `page.capture_date_source` to choose which dates to include. Evidence has precedence in this order:
+`camera-exif`, `matched-original`, `file-name`. Without evidence, search uses the stored save day
+(`saved-date`) or the day the original entered the vault (`source-date`).
 
-`recover=true` also matches each photo that states no date to an original that states one. It searches the
-camera-dated images in the vault and the images in `originals_root`, a read-only folder of originals on a
+Add formats in `_Schema/capture-date-name-formats.yaml`. Each needs a `maker`, a one-line `description`
+and a `pattern` with `year`, `month` and `day`. A capture format also needs `hour`, `minute` and `second`.
+Formats default to the local clock. Set `basis: utc` for a UTC clock and `denotes: saved` for a saved day.
+
+`recover=true` also matches each photo that states no date to an original that states a timestamp. It searches
+the camera-timed images in the vault and the images in `originals_root`, a read-only folder of originals on a
 personal server: an absolute path outside the vault, refused on Evermatter Cloud, and it implies `recover`. A
 match is accepted only when exactly one capture time explains the photo, by picture structure and shape, and the
 closest original still agrees at a finer scale. A look-alike page of another picture stays undated, with that

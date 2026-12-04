@@ -71,6 +71,7 @@ _AREAS: dict[str, str] = {  # nosemgrep: ep-word-dict -- the closed area names o
     "inspect_captured_sources": "sources",
     "transfer_artifact": "uploads",
     "inspect_name_drift": "maintenance",
+    "inspect_source_url": "sources",
     "inspect_capture_erasure_policy": "sources",
     "reserve_source_capture": "sources", "settle_source_capture": "sources", "erase_captured_source": "sources",
 }
@@ -568,8 +569,9 @@ _FILE_GUIDE = (
     "Keep one file as its original bytes. Holding the file as an attachment? Pass it in `files` of "
     "save_source (an original, with a title) or save_evidence (proof, with scope and category) — no upload needed. "
     "With no file handle, keep a file from this client's disk in four steps. "
-    "1. Take the file's SHA-256. "
-    "2. Call upload_files with lane `source` (an original) or `evidence` (proof) and that expected_sha256. "
+    "1. Read the file's SHA-256, exact size in bytes, and name without its folder. "
+    "2. Call upload_files with `expected_sha256`, `size_bytes`, `filename`, and lane `source` (an original) or `evidence` (proof). "
+    "If the service refuses the file name, retry with the digest and lane alone. "
     "The digest holds the upload for this session, so `hold` is optional. The reply is a handoff that stores nothing yet. "
     "3. Send the bytes: save the reply as JSON and run `evermatter attach <file> --handoff-file <json> --root .`, "
     "or, from a sandbox with no `evermatter`, run the `shell` line of the reply's `next` send step with `<token>` and `<file>` filled in. "

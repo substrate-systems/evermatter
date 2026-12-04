@@ -21,11 +21,13 @@ Each credential has one holder.
 | `exomem-cell-data-key-custodian` | cell-data | None. B2 allows key creation only on an account-level key. | `listKeys`, `writeKeys`, `deleteKeys` | The key custodian, in Secret `exomem-key-custodian-b2` |
 | `exomem-cell-data-cellctl-staging` | cell-data | The staging bucket | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | `cellctl`, for exports, imports and the staging sweep of a deletion |
 | `exomem-cell-data-cellctl-backup-list` | cell-data | The locked backup bucket | `listBuckets`, `listFiles` | `cellctl`, to count backup versions for the log and to relay deletion grants |
-| `exomem-cell-data-key-watcher-backup-list` | cell-data | The locked backup bucket | `listFiles` | The key watcher, to list each deleted cell's backup prefix, in secrets `B2_WATCHER_BACKUP_LIST_KEY_ID` and `B2_WATCHER_BACKUP_LIST_KEY` of environment `key-watcher` |
+| `exomem-cell-data-key-watcher-backup-list` | cell-data | The locked backup bucket | `listFiles`, `readFileRetentions` | The key watcher, to list each deleted cell's backup prefix and to read the lock end of each current backup version, in secrets `B2_WATCHER_BACKUP_LIST_KEY_ID` and `B2_WATCHER_BACKUP_LIST_KEY` of environment `key-watcher` |
+| Lock extender | cell-data | Backup bucket | Object Lock maintenance | The extender's own Secret and namespace. See [cell-data Terraform](../../infra/terraform/cell-data/keys.tf). |
 | `<prefix>-media-edge` | founder | The media bucket | `readFiles`, `writeFiles` | The media edge, in Secret `exomem-media-edge-b2` |
 | `<prefix>-media-edge-list` | founder | The media bucket | `listFiles` | The media edge, to find a deleted cell's names for its purge, in Secret `exomem-media-edge-list` |
 | `<prefix>-cellctl-media-list` | founder | The media bucket | `listBuckets`, `listFiles` | `cellctl`, to meter each cell's stored bytes and to relay deletion grants. Source: `infra/terraform/durability/media.tf` |
 | `<prefix>-key-watcher-media-list` | founder | The media bucket | `listFiles` | The key watcher, to count hide markers, in secrets `B2_WATCHER_MEDIA_KEY_ID` and `B2_WATCHER_MEDIA_KEY` of environment `key-watcher` |
+| `control_db_backup_watch` of the control-durability root | The control database's account | The control-database backup bucket and its backup-set prefix | `listBuckets`, `listFiles` | The key watcher, to read the newest backup's age, in secrets `B2_WATCHER_CONTROL_DB_KEY_ID` and `B2_WATCHER_CONTROL_DB_KEY` of environment `key-watcher`. The operator's key-retention render reads the same key from the same names, to read the bucket's lifecycle rules. |
 | One key per cell | cell-data | The locked backup bucket and the prefix `cells/<cell_id>/` | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | The cell's backup and restore Jobs, in Secret `cell-object-store-key` |
 | One purge key per deleted cell | cell-data | The locked backup bucket and the prefix `cells/<cell_id>/` | `listFiles`, `writeFiles` | The key custodian, for one pass of at most one hour. It deletes the key after the pass. |
 | Operator key | founder | None. B2 allows key deletion only on an account-level key. | `listKeys`, `deleteKeys`, `listBuckets`, `listFiles`, `deleteFiles` | The operator, for the old bucket's clean-up only |
@@ -130,6 +132,402 @@ shape. Until step 14, the watcher reports the new keys as unpinned. Until Substr
 expect `deletions: unknown (DELETIONS_UNKNOWN)` and that alert. A pinned set without `deletions` still
 parses, and its watcher watches no deletion.
 
+## Run the lock extender
+
+The lock extender is a daily CronJob that keeps every current version in the locked backup bucket under a
+compliance-mode lock at least the margin ahead (`lock-cloud-backups-against-deletion` D2). Its numbers are
+the retention period R (30 days), the margin M (23 days) and the run window W (6 hours), in the chart's
+`lockExtender` values. A version is due if it has no lock, a governance lock or a compliance lock that ends
+before M plus one day plus W. The extender spreads target dates across the period from that threshold plus
+one day to R. It preserves any later governance deadline within the guard. If the deadline exceeds the guard,
+the extender skips the version and counts it as refused.
+
+A compliance-mode extension cannot be undone. So the extender refuses to run when its clock differs from the
+provider's by more than 5 minutes, when R is longer than the bucket's default retention, or when it cannot read
+that retention. It never sets a date more than R plus one day ahead. It runs from its own namespace, with a key
+that can lengthen a lock and nothing else. It holds no alert credential: the key watcher alerts on the locks
+that fall short, so a refused run is a missed run, and the alerts of "Turn on the check" cover it.
+
+The extender is off by default. It runs from the digest-pinned `keyCustodian.image`. The follow-up release that
+adds its Secret contract needs an upgrade barrier.
+
+### Create the key
+
+1. Use the HCP Terraform credentials, as [Cloud Terraform backend](cloud-terraform-backend.md) says.
+   Map the BWS entries of the cell-data key as step 1 of "Pin the deletion watch" says.
+   Expect `terraform` to read the cell-data state with no error.
+2. Plan the cell-data root: `infra/scripts/plan.sh cell-data <plan file>`
+   Expect one add, `lock_extender`, and no other change. If the plan holds any other change, stop.
+3. With the operator's approval, apply the saved plan: `infra/scripts/apply_saved_plan.sh cell-data <plan file>`
+   Expect `1 added, 0 changed, 0 destroyed`.
+4. Store the key ID in BWS prod:
+   `terraform -chdir=infra/terraform/cell-data output -raw lock_extender_application_key_id | bwsx-secret set --project prod EXOMEM_LOCK_EXTENDER_B2_KEY_ID --format opaque-line`
+   Expect no output and exit status 0.
+5. Store the key the same way: output `lock_extender_application_key`, BWS name `EXOMEM_LOCK_EXTENDER_B2_KEY`.
+   Expect no output and exit status 0.
+
+### Pin the key in the watcher
+
+Pin the key right after creating it. The watcher reports a key that its pinned set does not list.
+
+1. Open your copy of the current pinned set. Never write it from a template: it is live state.
+2. In the `cell-data` account, add the ID from `lock_extender_application_key_id` to `pinned_key_ids`.
+   Expect the list to hold the new ID once.
+3. Parse the file with the watcher before you write it. Run this in `infra/scripts`:
+   `python3 -c 'import sys, b2_key_watcher as w; w.parse_pinned_set(open(sys.argv[1]).read())' <your file>`
+   Expect no output.
+4. Write the value back: `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <your file>`
+   Expect `Set Actions secret KEY_WATCHER_PINNED_SET for environment key-watcher`.
+5. Keep the written file as your current copy, and the copy before it for undo.
+6. Run the watcher once: `gh workflow run b2-key-watcher.yml`.
+   Expect `0 active` for both accounts and no reason token for the new key.
+
+### Deliver the Secret
+
+The extender's Secret reaches its namespace through the secret-destination contract, as the key custodian's
+`exomem-key-custodian-b2` does. The destination, its selection, its SOPS file and a re-signed registry need the key,
+so they cannot come before the Terraform apply of "Create the key". They go into a follow-up pull request after it.
+The namespace comes first, so that the secret apply can write into it and the release adopts it.
+Once that pull request is merged, every secret apply writes into this namespace, so keep it while `lockExtender.enabled` is `false`.
+
+The follow-up pull request adds one secret to the matrix, copied from `cloud_key_custodian_b2` and changed in four fields:
+
+| Field | Value |
+| --- | --- |
+| Secret name | `cloud_lock_extender_b2` |
+| Destination ID | `k3s.lock-extension.exomem-lock-extender-b2.active` |
+| `target` | `infra/secrets/cloud/exomem-lock-extender-b2.{version}.sops.json` |
+| `namespace` and `kubernetes_secret` | `exomem-lock-extension` and `exomem-lock-extender-b2` |
+
+Keep the source `stdin`, the value shape `json-object` and the key set `keyId`, `applicationKey`.
+[Secret handoff and rotation](cloud-secrets.md) owns the commands below. Read its "Preconditions" first.
+
+1. Create the extender's namespace.
+   `kubectl create namespace exomem-lock-extension`
+   Expect `namespace/exomem-lock-extension created`.
+2. Label the namespace as owned by Helm.
+   `kubectl label namespace exomem-lock-extension app.kubernetes.io/managed-by=Helm`
+   Expect `namespace/exomem-lock-extension labeled`.
+3. Annotate the namespace with the release name and the release namespace.
+   `kubectl annotate namespace exomem-lock-extension meta.helm.sh/release-name=exomem-platform meta.helm.sh/release-namespace=exomem-platform`
+   Expect `namespace/exomem-lock-extension annotated`.
+4. Check that BWS holds both values that steps 4 and 5 of "Create the key" stored. The check prints no value.
+   `bwsx-run EXOMEM_LOCK_EXTENDER_B2_KEY_ID,EXOMEM_LOCK_EXTENDER_B2_KEY -- sh -c 'test -n "$EXOMEM_LOCK_EXTENDER_B2_KEY_ID" && test -n "$EXOMEM_LOCK_EXTENDER_B2_KEY"'`
+   Expect no output and exit status 0.
+5. In a new worktree from `origin/main`, copy the matrix entry `cloud_key_custodian_b2` in `infra/contracts/secret-destinations-v1.json`.
+   Expect two entries that differ only by name.
+6. Change the copy's four fields to the values in the table.
+   Expect no other field to differ from the custodian's entry.
+7. Set `repo_root` and `matrix` as "Preconditions" in [Secret handoff and rotation](cloud-secrets.md) says.
+   Expect `echo "$matrix"` to print the path of the matrix in your worktree.
+8. Validate the route without reading a value.
+   `infra/scripts/secret_handoff.py --matrix "$matrix" --repository-root "$repo_root" --secret cloud_lock_extender_b2 --version v1 --destination k3s.lock-extension.exomem-lock-extender-b2.active --source stdin --dry-run`
+   Expect `handoff policy accepted`.
+9. Set `SOPS_AGE_RECIPIENTS` to the off-node recipients and `SOPS_AGE_KEY_FILE` to the offline identity.
+   Expect both variables set in the shell.
+10. Write the SOPS file from BWS. `jq` reads both values from its environment, so no value is on a command line.
+    `bwsx-run EXOMEM_LOCK_EXTENDER_B2_KEY_ID,EXOMEM_LOCK_EXTENDER_B2_KEY -- sh -c 'jq -n "{keyId: env.EXOMEM_LOCK_EXTENDER_B2_KEY_ID, applicationKey: env.EXOMEM_LOCK_EXTENDER_B2_KEY}"' | infra/scripts/secret_handoff.py --matrix "$matrix" --repository-root "$repo_root" --secret cloud_lock_extender_b2 --version v1 --destination k3s.lock-extension.exomem-lock-extender-b2.active --source stdin`
+    Expect `secret handoff completed` and the new file `infra/secrets/cloud/exomem-lock-extender-b2.v1.sops.json`.
+11. In `infra/contracts/active-secret-selection-v1.json`, add `"k3s.lock-extension.exomem-lock-extender-b2.active": "v1"` to `destinations`.
+    Expect the new destination in the selection.
+12. Sign a new registry and public-key pair, as "Signed active-secret registry" in [Secret handoff and rotation](cloud-secrets.md#signed-active-secret-registry) says.
+    Expect `active-secret registry pair published`.
+13. Verify the pair with the `--verify-only` command in that section.
+    Expect the verifier to confirm the active destinations and exit with status 0.
+14. Add the pair under the next version in `infra/contracts/active-secret-registries/`.
+    Expect the signed pair in the new registry directory.
+15. Add platform operator-step barrier `lock-extender-secret` for this pull request's first release.
+    Follow [Upgrade barriers](../../CONTRIBUTING.md#upgrade-barriers-a-one-way-or-operator-step-change-adds-its-entry).
+    Expect the barrier to link to "Deliver the Secret".
+16. Merge the pull request as the repository's delivery rules say.
+    Expect the merge on `main`.
+17. Set `EXOMEM_ACTIVE_SECRET_REGISTRY` and `EXOMEM_ACTIVE_SECRET_REGISTRY_PUBLIC_KEY` to the new pair's `.json` and `.public.pem` files.
+    Expect both variables name existing files.
+18. Do "Apply the active secrets" in [Cloud platform deploy](cloud-platform-deploy.md#apply-the-active-secrets).
+    Expect `Applied active destination k3s.lock-extension.exomem-lock-extender-b2.active at v1`.
+19. Read the Secret's key names and no values.
+    `kubectl --namespace exomem-lock-extension get secret exomem-lock-extender-b2 --output jsonpath='{.data}' | jq 'keys'`
+    Expect `["applicationKey","keyId"]`.
+
+### Rehearse on a disposable bucket
+
+Do this before the first enabled run. The rehearsal checks the provider's clock, the restricted-key listing and
+update calls, an equal-date repeat, and whether the key can convert governance to compliance without shortening
+the lock. It also checks that the client recognises a refusal for one version. It uses R of 7 days, M of 3 days
+and W of 1 hour. A spread target falls between 5 days and 1 hour and 7 days ahead. Allow 8 days for the locks to
+expire before deleting the bucket.
+Use B2 CLI version 4. The commands below were not run against the provider when this runbook was written:
+`b2 <command> --help` shows any flag that differs in your version.
+
+1. In the cell-data account, create a bucket with Object Lock and no default retention.
+   `b2 bucket create --file-lock-enabled exomem-lock-extender-rehearsal allPrivate`
+   Expect the bucket ID on one line. Note it as `<rehearsal bucket id>`.
+2. Create a key limited to that bucket, with exactly the extender's five capabilities.
+   `b2 key create --bucket exomem-lock-extender-rehearsal exomem-lock-extender-rehearsal listBuckets,readBucketRetentions,listFiles,readFileRetentions,writeFileRetentions`
+   Expect the key ID and the application key, on one line.
+3. Upload a file that has no lock, then a file with a governance lock that ends in 2 days.
+   `b2 file upload --no-progress exomem-lock-extender-rehearsal <local file> none.bin`
+   Then `b2 file upload --no-progress --file-retention-mode governance --retain-until <2 days ahead, as UTC seconds> exomem-lock-extender-rehearsal <local file> governance.bin`
+   Expect two uploads, each with a file ID.
+4. Upload a file with a compliance lock that ends in 1 day, then one with a compliance lock that ends in 6 days.
+   `b2 file upload --no-progress --file-retention-mode compliance --retain-until <1 day ahead, as UTC seconds> exomem-lock-extender-rehearsal <local file> short.bin`
+   Then the same with `<6 days ahead, as UTC seconds>` and the name `long.bin`.
+   Expect two uploads. The bucket now holds one version in each of four states.
+5. Load the rehearsal key into the environment from a Bash prompt.
+   `read -r -p 'Rehearsal key ID ' LOCK_EXTENDER_B2_KEY_ID && read -r -s -p 'Rehearsal application key ' LOCK_EXTENDER_B2_APPLICATION_KEY && export LOCK_EXTENDER_B2_KEY_ID LOCK_EXTENDER_B2_APPLICATION_KEY`
+   Expect the application key input to stay hidden.
+6. Run the extender once against the rehearsal bucket. Run it in `infra/key-custodian`.
+   `uv run --frozen python -m keycustodian.lock_extender --retention-days 7 --margin-days 3 --window-hours 1 --manual --parallelism 2 --bucket-id <rehearsal bucket id>`
+   Expect `result=complete due=3 extended=3 refused=0`. It leaves `long.bin`, whose lock ends after the threshold of 4 days and 1 hour.
+7. Read each version's lock.
+   `b2 file info b2id://<file id>`
+   Expect `none.bin`, `governance.bin` and `short.bin` in compliance mode, each ending between 5 days and 1 hour and 7 days ahead.
+   Expect `long.bin` unchanged, and `governance.bin` no longer in governance mode.
+8. Send an equal-date repeat for one version, with the file's current end of lock in milliseconds.
+   `uv run --frozen python -c 'import os, sys; from keycustodian.storage.b2_locks import B2LockClient; c = B2LockClient(os.environ["LOCK_EXTENDER_B2_KEY_ID"], os.environ["LOCK_EXTENDER_B2_APPLICATION_KEY"]); c.authorize(); c.extend(sys.argv[1], sys.argv[2], int(sys.argv[3])); print("repeat accepted")' <file name> <file id> <end of lock in milliseconds>`
+   Expect `repeat accepted`. If B2 refuses it, stop: a retried update would fail the run, and the design must change.
+9. Hide `long.bin` in the rehearsal bucket with `b2 file hide`.
+   Expect a hide marker. Note its file ID.
+10. Repeat the command from step 8 with `long.bin`, the hide marker's ID and the same future date.
+    Expect `Refused`. B2 documents HTTP 405 for a hide marker.
+11. Delete the key. Keep the bucket for 8 days, then delete it.
+    `b2 key delete <rehearsal key id>`
+    Expect the key to disappear from `b2 key list`.
+
+If step 6 ends partial, read its reason in "Read a failed run" and stop before enabling the extender.
+
+### Confirm the backup writer cutover
+
+The extender shares its renewal window across tenants. Check the writers to the locked backup bucket.
+Keep the extender disabled until the operator records the cutover.
+
+1. Verify the deployed D3 admission policy for every workload allowed to hold a backup writer key, including `cell-backup-migrate`.
+   Use task 4.2 evidence in [contain-cloud-controller-compromise](../../openspec/changes/contain-cloud-controller-compromise/design.md).
+   Expect closed workload templates in force.
+2. Wait for older Jobs and Pods that held a backup writer key outside D3 to finish.
+   Expect no such workload still running. Admission only checks new writes.
+3. Check provider inventory and the credential cutover record for keys reachable outside D3.
+   Expect evidence that none existed or that each one has been revoked or expired.
+4. Verify that previously issued write authorizations are invalid or expired.
+   Use the provider's revocation evidence and validity limits for those authorizations.
+   Expect no retained write authority from the retired keys.
+5. Verify backup and restore with any replacement credentials.
+   Expect both Jobs to succeed under the closed templates.
+
+### Enable the extender
+
+First complete "Deliver the Secret", "Pin the key in the watcher", "Rehearse on a disposable bucket", and
+"Confirm the backup writer cutover".
+
+1. In the private values file, set `keyCustodian.image` to the digest from the first released tag that contains
+   `infra/key-custodian/src/keycustodian/lock_extender.py`, or a later release that contains it. Get the digest
+   as "Choose the releases" says.
+   Set `lockExtender.enabled` to `true`. Keep `retentionDays` equal to the bucket's default retention and `marginDays` equal to the watcher's margin.
+   Expect the file to hold `lockExtender.enabled: true` and a digest for the image.
+2. Render the chart.
+   `helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "$EXOMEM_PLATFORM_VALUES" | grep -c 'keycustodian.lock_extender'`
+   Expect `1`. The chart refuses a threshold at or above R, an image without a digest, and a namespace that `cellctl` can write.
+3. Do "Review the release" in [Cloud platform deploy](cloud-platform-deploy.md#render-and-upgrade-the-release).
+   Expect the extender's objects and a custodian Deployment image change if the digest changes. Review other release changes separately.
+4. Run [Upgrade with the command](cloud-platform-deploy.md#upgrade-with-the-command).
+   If `lock-extender-secret` is open, pass `--crossed lock-extender-secret` after applying and checking the Secret.
+   Expect a successful platform Deployment and a schedule for the CronJob.
+   `kubectl --namespace exomem-lock-extension get cronjob lock-extender`
+5. After the first scheduled run, read its result as "Read a failed run" describes.
+   Expect `result=complete` with `extended` equal to `due`. A partial run leaves the coverage unverified.
+6. If the run is partial, resolve its reported reason and check the next run.
+   Expect a complete pass before relying on the margin. Every run starts its listing at the first page.
+7. Do "Turn on the check", with the key watcher's margin equal to `lockExtender.marginDays`.
+   Expect `backup lock: clear` in the watcher's log.
+
+For an extra run, copy the CronJob's Job template to a new Job with a unique name and add `--manual` to its
+arguments. Check that no extender Job is active. Start outside the scheduled window and leave at least W
+plus 5 minutes before the next schedule. The extra run starts its window from the provider's time.
+
+### Read a failed run
+
+Each run ends with one log line: `lock extender: result=complete|partial`, then `reason=` for a partial run, then the
+counts `due`, `extended` and `refused` and the `elapsed` seconds. On a partial run, `due` covers the pages processed
+and `extended` counts acknowledged updates. The line holds no file name, file ID, cell ID or date.
+Read the latest one with `kubectl --namespace exomem-lock-extension logs job/<job name> | grep 'lock extender: result='`.
+Find the Job name with `kubectl --namespace exomem-lock-extension get jobs`. The CronJob keeps the last 3 complete
+and 3 failed Jobs. A partial run exits with status 1, so its Job shows as failed.
+The extender stops sending requests when it reaches the deadline or a fatal error. Earlier and in-flight requests can take effect.
+
+| Reason | Meaning | Action |
+| --- | --- | --- |
+| `clock` | The local clock differs from the provider's by more than 5 minutes, or the provider sent no readable time. | Check the node's time sync. The next run retries. |
+| `retention` | `lockExtender.retentionDays` is longer than the bucket's default retention, or the provider withheld or garbled it. | Compare the chart's value with the bucket's default retention. Follow "Change the retention period". Never lower the bucket's retention first. |
+| `guard` | A new date would lie more than R plus one day ahead. | Stop. Suspend the CronJob: `kubectl --namespace exomem-lock-extension patch cronjob lock-extender --patch '{"spec":{"suspend":true}}'`. This is a defect in the extender: report it with the log line. |
+| `deadline` | The run started after its window closed, reached its deadline, or received SIGTERM. | Check the start time, `elapsed` and `due`. If scheduled runs keep reaching their deadline, raise `lockExtender.parallelism` or `windowHours` within the threshold rule. Verify a complete pass. |
+| `listing` | A listing call failed or returned an unreadable page, cursor or entry. | Check the provider's status and that the key holds `listFiles` and `readFileRetentions`. The next run retries. |
+| `provider` | A request failed, the provider did not confirm an update, or the extender skipped a governance lock beyond the guard. An unconfirmed update may already have applied. | Check the key and its capabilities. If `refused` stays above 0, check current versions for governance locks and read their deadlines. Contact the provider if the failures persist. |
+| `internal` | A defect in the extender. The line adds `detail=` with an error class and the innermost source file and line, never the message. | Report the line. Locks stay as they were or longer. |
+
+A run that never started, such as a node that cannot schedule the Pod, writes no line. The watcher's alerts
+cover it as they cover any missed run. A missed run that leaves every lock above the margin raises nothing.
+After a long control-plane interruption, check for a complete pass after recovery and a fresh `backup lock: clear`.
+Until both appear, the lock margin is unverified.
+
+### Change the retention period
+
+R lives in three places: the bucket's default retention (`backup_retention_days` in Terraform), the chart's
+`lockExtender.retentionDays`, and the `defaultRetention` that the watcher's pinned set holds for the bucket.
+The extender refuses to run while the chart's R is longer than the bucket's, so the order matters.
+Keep `marginDays` plus one day plus `windowHours` below the new R: the chart refuses the render otherwise.
+
+To raise R, Terraform goes first:
+
+1. Set `backup_retention_days` in the cell-data root. Plan it, then apply it with the operator's approval.
+   Expect one change, to the bucket's default retention.
+2. Set `defaultRetention` of the backup bucket in the pinned set, as "Pin the media keys" step 3 does for the media bucket.
+   Expect the watcher to report no drift on its next run.
+3. Set `lockExtender.retentionDays` in the private values file. Upgrade the release.
+   Expect the next run to end `result=complete`.
+
+To lower R, the chart goes first:
+
+1. Set `lockExtender.retentionDays` in the private values file. Upgrade the release.
+   Expect the next run to end `result=complete`. A lower R only lowers the dates that later runs set. It never shortens a lock.
+2. Set `backup_retention_days` in the cell-data root. Plan it, then apply it with the operator's approval.
+   Expect one change, to the bucket's default retention.
+3. Set `defaultRetention` of the backup bucket in the pinned set.
+   Expect the watcher to report no drift on its next run.
+
+## Turn on the backup lock watch
+
+The backup lock watch alerts when a current version in the locked backup bucket has its lock end sooner than
+the margin allows, or later than the retention period plus a day (`lock-cloud-backups-against-deletion` D2).
+A missing or short lock shows that the lock extender missed a run, failed or skipped a version. A long lock shows a runaway
+extension. The watcher lists the current version of every name in the backup bucket on each run.
+It uses the deletion watch's backup list key, and it needs the capability `readFileRetentions` on that key.
+Do this after "Pin the deletion watch". Agree the change with the owner of `contain-cloud-controller-compromise`
+first, because that change owns the pinned set.
+
+### Replace the watcher's backup list key
+
+Adding a capability replaces the key, and the provider restores no deleted key. The old key stops working at step 3.
+Until step 6, the deletion watch cannot list a backup prefix. Until step 10, the watcher reports the old key as
+missing and the new key as unpinned. Those alerts are expected for that window. The apply keeps the new key ID
+and key in sensitive outputs, so steps 4 and 5 read them from Terraform.
+
+1. Use the HCP Terraform credentials, as [Cloud Terraform backend](cloud-terraform-backend.md) says.
+   Map the BWS entries `EXOMEM_CELL_DATA_B2_MASTER_KEY_ID` and `EXOMEM_CELL_DATA_B2_MASTER_KEY` to `TF_VAR_cell_data_b2_application_key_id` and `TF_VAR_cell_data_b2_application_key`, through `bwsx-run`.
+2. Plan the cell-data root: `infra/scripts/plan.sh cell-data <plan file>`
+   Expect `1 to add, 0 to change, 1 to destroy`, the replacement of `key_watcher_backup_list`. If the plan holds any other change, stop.
+3. With the operator's approval, apply the saved plan: `infra/scripts/apply_saved_plan.sh cell-data <plan file> --allow-destructive 'b2_application_key.key_watcher_backup_list'`
+4. Store the new key ID in BWS prod, in place of the old value:
+   `terraform -chdir=infra/terraform/cell-data output -raw key_watcher_backup_list_application_key_id | bwsx-secret set --project prod EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID --format opaque-line`
+5. Store the new key the same way: output `key_watcher_backup_list_application_key`, BWS name `EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY`.
+6. Pipe each value from BWS into its GitHub secret, in place of the old value:
+   `bwsx-run EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID -- sh -c 'printf "%s" "$EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY_ID"' | gh secret set B2_WATCHER_BACKUP_LIST_KEY_ID --env key-watcher`
+   Do the same for `EXOMEM_KEY_WATCHER_BACKUP_LIST_B2_KEY` into `B2_WATCHER_BACKUP_LIST_KEY`.
+7. Open your copy of the current pinned set. Never write it from a template: it is live state.
+8. In the `cell-data` account, replace the old key ID in `pinned_key_ids` with the ID from step 4.
+9. Parse the file with the watcher before you write it. Run this in `infra/scripts`:
+   `python3 -c 'import sys, b2_key_watcher as w; w.parse_pinned_set(open(sys.argv[1]).read())' <your file>`
+   Expect no output.
+10. Write the value back: `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <your file>`
+11. Keep the written file as your current copy, and the copy before it for undo.
+    Keep both private, outside any scratch folder.
+12. Run the watcher once: `gh workflow run b2-key-watcher.yml`.
+
+Expected result: the run ends with `0 active` for both accounts and a line `deletions: <n> in the set, <w> watched: ...`.
+The new key lists the backup bucket and reads each version's lock end, and no check uses that yet.
+
+### Turn on the check
+
+Do this only after the lock extender has finished its first complete run that extended versions
+("Enable the extender", step 7). Before that run, every pack older than 7 days has no lock or a short one, and the alerts stay on.
+
+1. Open your copy of the current pinned set.
+2. In the `deletions` object, add `backup_lock` with the extender's margin in days.
+   The watcher refuses a margin within a day of the bucket's retention:
+   `"backup_lock": {"margin_days": 23}`
+3. Parse the file with the watcher before you write it: run the command of step 9 above. Expect no output.
+4. Write the value back: `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <your file>`
+5. Keep the written file as your current copy, and the copy before it for undo.
+6. Run the watcher once: `gh workflow run b2-key-watcher.yml`. Read the run's duration.
+   Expect `0 active` for both accounts and a line `backup lock: clear`.
+7. If the run takes more than 15 minutes, raise `timeout-minutes` in `.github/workflows/b2-key-watcher.yml`, which stops a run at 20.
+   A run that the timeout stops sends no heartbeat.
+
+Expected result: the receiver holds `BACKUP_LOCK_MISSING`, `BACKUP_LOCK_SHORT`, `BACKUP_LOCK_LONG` and `BACKUP_LOCK_UNKNOWN` inactive.
+The log names only the active lock tokens, never a count of versions.
+
+`margin_days` must equal the margin in the lock extender's chart. Raise one without the other and the check
+runs under the extender's margin: the watcher stays quiet about a lock that the extender would extend later.
+The extender's own threshold absorbs its run window.
+The watcher reports a version as missing when it has no lock or a governance-mode lock, because a key with the
+bypass capability can lift a governance lock. It reports a version as short when its compliance-mode lock ends before the margin.
+The two stay apart: a missing lock that stays active would hide the short locks of a later refused run,
+because the receiver does not email an active alert again.
+It reports a version as long when its compliance lock ends more than the retention period plus one day ahead.
+A name whose newest version is a hide marker has no current version, so the watcher skips it.
+A pinned set without `backup_lock` still parses, and its watcher lists no locks. To undo, remove `backup_lock`
+and write the set back. The receiver keeps the last state of each token until you resolve it there.
+
+| Alert | Meaning | Action |
+| --- | --- | --- |
+| `BACKUP_LOCK_MISSING` | At least one current version has no lock or a governance-mode lock | Read the lock extender's last log line. A version that was uploaded after the last run waits for the next one. A version that stays missing after a complete run is one the extender skipped: find why in "Read a failed run". |
+| `BACKUP_LOCK_SHORT` | At least one current version has a compliance-mode lock that ends sooner than the margin | Check the lock extender's last run: see "Read a failed run". |
+| `BACKUP_LOCK_LONG` | At least one current version has a compliance lock that ends more than the retention period plus one day ahead | Stop the lock extender and read its log. A lock cannot be shortened. |
+| `BACKUP_LOCK_UNKNOWN` | The watcher could not read every current version's lock. It reports any missing, short or long lock it saw. Only a complete scan can clear those alerts. | Act on any lock alerts that accompany this one. Check the listing, the backup-list credential and its `readFileRetentions` capability. |
+
+### Switch to parallel listing
+
+Prepare the switch before the fleet reaches 2,000 cells. Start qualification when a watch exceeds ten minutes or an extender run takes more than half of W.
+
+1. Select the signed custodian image digest and watcher revision that support parallel listing. Record both for qualification.
+2. Compare the exact current names and version IDs from flat and parallel listings on a disposable locked bucket. Require identical sets.
+3. Include root names, names equal to prefixes, paths outside `cells/`, and pagination at the root, `cells/` and one leaf.
+4. At fleet load, require a complete watch within ten minutes and a complete extender run within half of W, including due updates.
+5. After qualification, pin the tested custodian image digest in the platform values. Verify that the default-branch watcher contains the tested code.
+6. Set `lockExtender.parallelListing` to `true` in the platform values.
+7. Set `deletions.backup_lock.parallel_listing` to `true` in the current watcher pinned set.
+8. Verify a complete extender run and `backup lock: clear` in the next watch.
+
+To return to flat listing, set `lockExtender.parallelListing` to `false` and remove
+`deletions.backup_lock.parallel_listing` from the watcher pinned set. Remove the watcher field before
+rolling back its code. The earlier parser rejects an unknown field even when its value is `false`.
+
+## Watch the age of the control-database backup
+
+The control-database backup bucket hides backup sets and WAL files after the age that its rules pin, and
+deletes a hidden version one day later. A nightly backup that stopped would leave the last set to that rule
+after about 26 days. The key watcher therefore alerts when the newest finished backup set is older than the
+pinned age, and when the bucket's lifecycle rules differ from the pinned rules. pgBackRest writes a set's `backup.manifest` when the backup completes, so the watcher dates each set
+by that file.
+The alert needs the list-only key that the control-durability root creates for this bucket.
+
+1. Take the key from the control-durability root's outputs `control_db_backup_watch_key_id` and `control_db_backup_watch_key`.
+   Store them as secrets `B2_WATCHER_CONTROL_DB_KEY_ID` and `B2_WATCHER_CONTROL_DB_KEY` of environment `key-watcher`.
+   The key-retention render reads the same two names.
+2. Read the bucket ID from the provider's bucket list for that key. The key sees one bucket.
+3. Open your copy of the current pinned set. Add the top-level object `control_backup`.
+   `prefix` is the backup sets' prefix, `<repository path>/backup/<stanza>/20`. `max_age_hours` is 36.
+   `lifecycle_rules` is the bucket's `lifecycleRules` array, copied as is from the bucket list of step 2:
+   `"control_backup": {"bucket_id": "<bucket id>", "prefix": "<backup set prefix>", "key_id_env": "B2_WATCHER_CONTROL_DB_KEY_ID", "key_env": "B2_WATCHER_CONTROL_DB_KEY", "max_age_hours": 36, "lifecycle_rules": [<the bucket's rules>]}`
+4. Parse the file with the watcher before you write it. Run this in `infra/scripts`:
+   `python3 -c 'import sys, b2_key_watcher as w; w.parse_pinned_set(open(sys.argv[1]).read())' <your file>`
+   Expect no output.
+5. Write the value back: `gh secret set KEY_WATCHER_PINNED_SET --env key-watcher < <your file>`
+6. Keep the written file as your current copy, and the copy before it for undo.
+7. Run the watcher once: `gh workflow run b2-key-watcher.yml`.
+
+Expected result: the run prints `control backup: clear`, and the receiver holds `CONTROL_BACKUP_STALE`,
+`CONTROL_BACKUP_RULES_DRIFT` and `CONTROL_BACKUP_LISTING_FAILURE` inactive. The log names no bucket, prefix or key.
+
+A prefix with no finished backup counts as stale, so pin the watch only after the first nightly backup completes.
+A pinned set without `control_backup` still parses, and its watcher lists nothing. To undo, remove `control_backup`
+and write the set back. The receiver keeps the last state of each token until you resolve it there.
+
+| Alert | Meaning | Action |
+| --- | --- | --- |
+| `CONTROL_BACKUP_STALE` | The newest `backup.manifest` under the backup-set prefix is older than `max_age_hours`, or the prefix holds none | Check the nightly backup job and its last run. Fix it before the bucket's age rule reaches the last set. |
+| `CONTROL_BACKUP_RULES_DRIFT` | The bucket's lifecycle rules differ from the pinned `lifecycle_rules`, or the key no longer lists the bucket | Compare the rules with the control-durability root's last apply. A planned change updates the pinned rules in the same step. Otherwise restore the rules, then render the key retention sources again. |
+| `CONTROL_BACKUP_LISTING_FAILURE` | The watcher could not list the prefix: the key is missing, the provider refused it, or the listing failed. The run sends no `CONTROL_BACKUP_STALE`. | Check the secrets `B2_WATCHER_CONTROL_DB_KEY_ID` and `B2_WATCHER_CONTROL_DB_KEY`. |
+
 ## Clean up after a cell deletion
 
 The key custodian and the media edge purge every deleted cell's prefixes in the locked backup bucket and the
@@ -218,7 +616,14 @@ Take the `cellctl.image` digest from the cellctl attestation asset of the releas
 The asset is named `exomem-image-cellctl-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Check the digest with
 `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-cellctl@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
 A release cut before the repository moved published its image as `ghcr.io/artexis10/exomem-cellctl`; verify it with `--owner artexis10`.
-Use that one digest in both releases, because the key custodian runs the `cellctl` image.
+Use that one `cellctl.image` digest in both releases.
+
+A release has a key custodian image of its own when its assets include a file named
+`exomem-image-key-custodian-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Take the `keyCustodian.image` digest from that asset.
+Check the digest with
+`gh attestation verify oci://ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
+A release without that asset runs the key custodian from the `cellctl` image, and its chart refuses the value `keyCustodian.image`.
+The key custodian Deployment has no image pull secret. Before a cluster first runs the key custodian image, set the `evermatter-key-custodian` package's visibility to public in the organisation's GitHub package settings.
 
 | Release | Content | `keyCustodian.enabled` |
 | --- | --- | --- |
@@ -270,6 +675,7 @@ each new cell. Run release B right after release A.
 19. If the file sets `cellStorage.local.maxCellGib`, set a whole number, never `null`. Helm deletes a `null` key, and the schema then refuses the render.
     If `cellStorage.maxCellGib` is also set, use the same number, or the render fails with `must agree`.
 20. Set `keyCustodian.enabled` to `false`.
+21. If the release has a key custodian image of its own, set `keyCustodian.image` to `ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest>`, the digest from "Choose the releases". The schema refuses the key custodian without it.
 
 Expected result: the private values file holds the keys above. Its render has no `key-custod` object.
 `helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks --values "$EXOMEM_PLATFORM_VALUES" | grep -c key-custod`

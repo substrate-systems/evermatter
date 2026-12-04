@@ -46,7 +46,7 @@ COMPILED_DESTINATIONS = {
 }
 EXPECTED_NORMATIVE_IDENTITY = (
     12,
-    "sha256:64a50d0c7e553902cc2175ca2220406ec463b79090ab3f2e075b06d8ac2508f6",
+    "sha256:6febf32f356b61fd0532c092a8d6f5e6cd474267f5b7191c61a889c0477b1638",
 )
 PORTABLE_CORE_KEYS = [
     "action",
@@ -201,7 +201,9 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
             "- verdict: <epistemic outcome>",
             "- check_by: <ISO revisit date>",
             "- as_of: <ISO start date>",
+            "- as_of_precision: <day|month|year>",
             "- until: <ISO last valid date>",
+            "- until_precision: <day|month|year|on_or_before>",
         ],
         "accepted_metadata_order": "flexible while rows remain leading",
         "canonical_metadata_order": [

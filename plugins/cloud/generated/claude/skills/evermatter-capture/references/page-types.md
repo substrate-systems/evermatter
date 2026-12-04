@@ -579,12 +579,25 @@ Fields: `entity_type` (required): a stable id from the registry. Each type's opt
 the same registry entry (`optional_frontmatter`). A vault extends the core kinds in its own entity-type
 registry; [vocabulary](vocabulary.md) covers saving a new type.
 
+A note that writes an Entity's title or alias gets a derived `mentions` link to the Entity. When the
+name is also an everyday word and those links point at the wrong thing, turn them off for that Entity:
+`edit_note(note=<the Entity page>, action="set_fields", fields={"name_mentions": "skip"}, why="<why>")`. Only the
+exact value `skip` turns them off. Remove the field to bring the links back.
+
 ### People
 
-Optional fields: `affiliation`, `relationship` (how this person relates to the user, for example
-colleague, public-figure, source-author) and `aliases` for reviewed alternate spellings or names. How
-this person relates to another person is a typed relation in `## Relations`, such as
-`- friend_of [[Other Person]]`, and does not go in `relationship`.
+Optional fields: `affiliation`, `relationship` (the user's own words for how this person relates to
+the user, for example "friend", "former colleague; now a collaborator" or "public figure") and
+`aliases` for reviewed alternate spellings or names. How this person relates to another person is a
+typed relation in `## Relations`, such as `- friend_of [[Other Person]]`, and does not go in
+`relationship`. How this person relates to the user is also a typed relation, on this page and
+pointing at the owner's own page: see [People and the owner's page](writing.md#people-and-the-owners-page).
+
+`relationship` is relative to the vault's owner: `relationship: mother` says that this person is the owner's
+mother. Write the role as the owner's relative, never as the person's role towards someone else. Recall reads
+a value that equals a role in the `relationship-roles` registry as a name for the person ("my mother"), so a
+wrong role makes recall resolve the wrong person. [Recall](recall.md#relatives-named-by-role) covers the phrases,
+and [vocabulary](vocabulary.md#relationship-roles) covers adding a role.
 
 ```markdown
 # Jordan Lee

@@ -475,11 +475,33 @@ jobs:
       - name: Require NTFS and 8.3 aliases
         shell: pwsh
         run: |
-          $drive = (Get-Item $env:GITHUB_WORKSPACE).PSDrive.Name
+          # The gate's tests hold files under pytest's tmp_path, on the TEMP drive. Runner images
+          # format D: as ReFS since 2026-11-30, so C: may be the only built-in NTFS volume; a small
+          # NTFS VHD stands in as the second volume the cross-volume tests need.
+          $drive = (Get-Item $env:TEMP).PSDrive.Name
           $volume = Get-Volume -DriveLetter $drive
           if ($volume.FileSystem -ne "NTFS") {
             throw "held-filesystem verification requires NTFS"
           }
+          $used = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name })
+          $letter = @([char[]](70..90) | Where-Object { $used -notcontains "$_" })[0]
+          $vhd = "$drive`:\exomem-held-volume-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.vhdx"
+          $script = Join-Path $env:TEMP "exomem-held-volume.txt"
+          @(
+            "create vdisk file=`"$vhd`" maximum=1024 type=expandable"
+            "select vdisk file=`"$vhd`""
+            "attach vdisk"
+            "create partition primary"
+            "format fs=ntfs quick label=heldvolume"
+            "assign letter=$letter"
+          ) | Set-Content -LiteralPath $script -Encoding ascii
+          diskpart.exe /s $script
+          if ($LASTEXITCODE -ne 0) {
+            throw "failed to attach the second NTFS volume"
+          }
+          $alternate = "$letter`:\held-temp"
+          New-Item -ItemType Directory -Path $alternate -Force | Out-Null
+          "HELD_ALTERNATE_TEMP=$alternate" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $writableNtfs = @()
           foreach ($candidate in Get-Volume | Where-Object { $_.DriveLetter -and $_.FileSystem -eq "NTFS" }) {
             $probe = "$($candidate.DriveLetter):\exomem-held-volume-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
@@ -511,6 +533,8 @@ jobs:
           EXOMEM_DISABLE_EMBEDDINGS: "1"
           EXOMEM_DISABLE_WARMUP: "1"
           EXOMEM_WRITER_LEASE_STATE_DIR: ${{ runner.temp }}\exomem-reserved-state
+          # The cross-volume tests use this NTFS volume and fail when it is missing.
+          EXOMEM_HELD_ALTERNATE_DIR: ${{ env.HELD_ALTERNATE_TEMP }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: >-
           uv run --frozen --python 3.13 python -m pytest -q
@@ -580,6 +604,21 @@ jobs:
         # opts in. Goldens render only from the deterministic FakeBackend —
         # regenerate intentionally with `pytest tests/tui --snapshot-update`.
         run: uv run --frozen --extra tui --group tui-dev python -m pytest "$EXOMEM_TUI_TEST_DIRECTORY" tests/test_tui_entry.py -q
+
+  link-capture:
+    needs: scope
+    name: link capture (yt-dlp and PyAV, the link extra)
+    if: *not-release-pr
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with: *setup-uv-inputs
+      - name: Save a link end to end against a local site
+        # The lean matrix has no `link` extra, so tests/test_link_save.py skips there; this job opts in.
+        run: uv run --frozen --extra link python -m pytest tests/test_link_save.py -q
 
   product-e2e:
     needs: scope
@@ -1132,6 +1171,7 @@ jobs:
       - harness-tests
       - windows-held-filesystem
       - tui
+      - link-capture
       - product-e2e
       - frozen-verifier
       - cloud-cellctl

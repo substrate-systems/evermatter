@@ -23,6 +23,7 @@ from pydantic import AfterValidator, BaseModel, BeforeValidator, ConfigDict, Fie
 from pydantic_core import PydanticCustomError
 
 from . import prominence
+from .context_refs import parse_ref
 from .held_uploads import HOLD_MAX_COUNT
 from .query_compat import public_filter_annotation
 from .speech_tracks import MAX_TRACKS
@@ -241,7 +242,10 @@ _UNLINKED = Field(
 )
 _PREVIEW = Field(default=None)
 _DETAIL = Field(default=None)
-_REVIEW = Field(default=None, description="Writing a profile page needs a preview first: pass its review value.")
+_REVIEW = Field(
+    default=None,
+    description="A profile page or a weak relation needs a preview first: pass its review value.",
+)
 _SENSITIVITY = Field(
     default=None,
     description="Sensitivity classes you judge this holds, such as identity or health.",
@@ -566,8 +570,8 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
         # The leaf previews an edit of one unit as `validate` with that unit.
         operation = "remove" if action == "remove_observation" else "validate" if wire.get("preview") else "update"
         observation = wire["observation"]
-        # Unit references use the exomem URI scheme. Other inputs keep the versioned-id guard.
-        locator = "unit_ref" if observation.startswith("exomem://") else "unit"
+        # Unit references carry a reference scheme. Other inputs keep the versioned-id guard.
+        locator = "unit_ref" if parse_ref(observation) is not None else "unit"
         leaf = {
             "operation": operation,
             "path": wire["note"], locator: observation, "reason": wire["why"],
@@ -851,7 +855,8 @@ class UploadFiles(Wire):
     lane: Literal["source", "evidence", "import"] = Field(
         description="source, evidence or import.")
     expected_sha256: str | None = Field(default=None, description="The file's expected digest.")
-    size_bytes: int | None = Field(default=None, strict=True, ge=0, description="Source size in bytes.")
+    size_bytes: int | None = Field(default=None, strict=True, ge=0, description="File size in bytes.")
+    filename: str | None = Field(default=None, description="File name. Give it with size_bytes.")
     import_identity: str | None = Field(default=None, description="The import id of a file sent earlier.")
     hold: bool | None = Field(default=None, description="Wait for a later save instead of saving on arrival.")
     scope: str | None = None
@@ -870,7 +875,7 @@ def _upload_files(wire: dict[str, Any], ctx: Context) -> Translated:
     return "transfer_artifact", {"operation": "upload", **_given({
         "lane": wire["lane"], "expected_sha256": wire.get("expected_sha256"), "hold": held,
         "import_identity": wire.get("import_identity"),
-        "size_bytes": wire.get("size_bytes"),
+        "size_bytes": wire.get("size_bytes"), "filename": wire.get("filename"),
         "scope": wire.get("scope"), "category": wire.get("category"), "description": wire.get("description"),
         "response_detail": wire.get("detail")})}
 
@@ -882,7 +887,7 @@ def _upload_attachments(wire: dict[str, Any], ctx: Context) -> Translated:
     save_evidence. The one case this call may fold in is an evidence destination, which reuses the
     save_evidence translator whole, so its receipt, replay and custody come from that route.
     """
-    for argument in ("expected_sha256", "size_bytes", "import_identity", "hold"):
+    for argument in ("expected_sha256", "size_bytes", "filename", "import_identity", "hold"):
         if wire.get(argument) is not None:
             raise Refusal(
                 "UPLOAD_FILES_USE_SAVE",
@@ -1352,9 +1357,9 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("episode_memory", "record"),),
           captures=True),
     _tool("upload_files", "Upload files",
-          "Keep attached files, or get a way to send a file too large to attach. With `files`, evidence "
-          "with scope and category is saved as save_evidence saves it; other files go to save_source or "
-          "save_evidence. Without `files`, follow the reply's next step.",
+          "For a Source or Evidence file on disk, give `expected_sha256`, `size_bytes`, and `filename`. "
+          "Follow the reply to send it. Attached evidence with scope and category saves on arrival. "
+          "Use save_source or save_evidence for other attachments.",
           UploadFiles, "write", _upload_files,
           [Route("transfer_artifact", when={"operation": "upload"}, inverse={"response_detail": "detail"}),
            Route("preserve_artifacts", inverse={"response_detail": "detail"})],

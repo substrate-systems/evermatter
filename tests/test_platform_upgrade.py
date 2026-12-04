@@ -127,8 +127,14 @@ class Recorded:
             (self.checkout / "infra/cellctl/src/cellctl/__init__.py").write_text("")
             (self.checkout / "infra/cellctl/src/cellctl/schema_contract.py").write_text(
                 f"EXIT_CODE = {self.schema_exit}\n")
+            # cellctl imports the cell names from the key custodian package; a pod whose image
+            # predates that package has only what the archive carries.
+            (self.checkout / "infra/key-custodian/src/keycustodian").mkdir(parents=True, exist_ok=True)
+            (self.checkout / "infra/key-custodian/src/keycustodian/__init__.py").write_text("")
+            (self.checkout / "infra/key-custodian/src/keycustodian/cells.py").write_text("CELL_ID_RE = None\n")
             (self.checkout / "infra/cellctl/src/cellctl/schema_check.py").write_text(
                 "import json, os, sys\n"
+                "from keycustodian.cells import CELL_ID_RE\n"
                 "from .schema_contract import EXIT_CODE\n"
                 "print(json.dumps({'dsn': os.environ[sys.argv[-1]], 'module': __file__}))\n"
                 "sys.exit(EXIT_CODE)\n")
@@ -223,6 +229,41 @@ def run_upgrade(tmp_path: Path, runner_args=(), tag: str = TAG,
     runner = Recorded(tmp_path, **recorded)
     result = pu.platform_upgrade([tag, *runner_args], env, runner)
     return result, runner, runner.calls
+
+
+def test_the_rendered_retention_sources_reach_helm_after_the_private_values(tmp_path: Path) -> None:
+    """Defect: the command passes only the private values, so the chart keeps its empty source list and every
+    deleted cell's key-expiry date stays unknown without any step failing."""
+    retention = tmp_path / "key-retention-sources.json"
+    env = {**env_for(tmp_path), "EXOMEM_KEY_RETENTION_VALUES": str(retention)}
+    runner = Recorded(tmp_path)
+
+    assert pu.platform_upgrade([TAG], env, runner) == 0
+    upgrades = [call for call in runner.calls if call[:2] == ["helm", "upgrade"]]
+
+    assert upgrades
+    for call in upgrades:
+        values = [call[index + 1] for index, argument in enumerate(call) if argument == "--values"]
+        assert values == [str(tmp_path / "values.yaml"), str(retention)]
+
+
+def test_an_upgrade_without_the_rendered_retention_sources_goes_ahead_and_says_once_what_it_costs(
+    tmp_path: Path, capsys
+) -> None:
+    """Defect: the upgrade drops the chart's source list without a word, so every cell deleted until the next
+    rendered upgrade gets no key-expiry date and nobody learns why; or the upgrade waits on the render."""
+    result, _, calls = run_upgrade(tmp_path)
+
+    warnings = [line for line in capsys.readouterr().err.splitlines() if "EXOMEM_KEY_RETENTION_VALUES" in line]
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in calls)
+    assert len(warnings) == 1
+    assert "no key-expiry date" in warnings[0]
+
+    retention = tmp_path / "rendered" / "key-retention-sources.json"
+    env = {**env_for(tmp_path / "rendered"), "EXOMEM_KEY_RETENTION_VALUES": str(retention)}
+    assert pu.platform_upgrade([TAG], env, Recorded(tmp_path / "rendered")) == 0
+    assert "EXOMEM_KEY_RETENTION_VALUES" not in capsys.readouterr().err
 
 
 def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:

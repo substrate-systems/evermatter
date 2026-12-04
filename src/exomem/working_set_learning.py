@@ -43,13 +43,16 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from . import context_refs
+
 log = logging.getLogger(__name__)
 
 ADVISORY_KIND = "activation-naming"
 #: Registered with `review_state.registered_families()` from this module, the
 #: way `corpus_aware._WRITE_ADVISORY_KINDS` registers the write advisories.
 _ADVISORY_KINDS = frozenset({ADVISORY_KIND})
-_REF_PREFIX = f"exomem://review/{ADVISORY_KIND}/"
+_REF_NAMESPACE = f"review/{ADVISORY_KIND}/"
+_REF_PREFIX = f"{context_refs.SCHEME}://{_REF_NAMESPACE}"
 # Room for one naming and one cue option, each carrying its whole call (about 200 characters each).
 MAX_ADVISORY_CHARS = 1000
 MAX_TURN_TERMS = 8
@@ -105,6 +108,7 @@ def classify(
     recent: Iterable[str],
     stopwords: frozenset[str],
     filler: frozenset[str],
+    kinship: Any | None = None,
 ) -> Observation:
     """Classify one admitted pick. No I/O: every input is already in hand.
 
@@ -139,7 +143,8 @@ def classify(
         # With one row, R2's consumption test cannot fire, which could only
         # find MORE contact, so the sensor errs toward silence.
         candidates = working_set_resolve.candidates_for(
-            analysis, (row,), term_anchor_counts=term_anchor_counts, stopwords=stopwords
+            analysis, (row,), term_anchor_counts=term_anchor_counts, stopwords=stopwords,
+            kinship=kinship,
         )
         worded = any(
             set(candidate.evidence) & working_set_resolve.WORDED_CONTACT_KINDS
@@ -292,16 +297,16 @@ def advisory_ref(review_id: str) -> str:
 
 
 def is_advisory_ref(value: str) -> bool:
-    return str(value or "").strip().lower().startswith(_REF_PREFIX)
+    return context_refs.parse_ref(str(value or "").strip(), _REF_NAMESPACE) is not None
 
 
 def parse_advisory_ref(value: str) -> str:
     from . import review_state
 
-    raw = str(value or "").strip()
-    if not raw.lower().startswith(_REF_PREFIX):
+    rest = context_refs.parse_ref(str(value or "").strip(), _REF_NAMESPACE)
+    if rest is None:
         raise ValueError(f"INVALID_REVIEW_REFERENCE: expected {_REF_PREFIX}<id>")
-    return review_state.parse_review_ref(f"{review_state.REVIEW_PREFIX}{raw[len(_REF_PREFIX):]}")
+    return review_state.parse_review_ref(f"{review_state.REVIEW_PREFIX}{rest}")
 
 
 def identity(
@@ -314,6 +319,8 @@ def identity(
     from . import review_state
     from .vault import content_hash
 
+    # The id and fingerprint hash the stored spelling, so a decision holds when the scheme changes.
+    target_ref = context_refs.stored(target_ref)
     category = ADVISORY_KIND
     version = content_hash(
         f"{category}\n{target_ref}\n{klass}\n{bucket}\n{signal_version}\n{turn_hash}"
@@ -482,6 +489,7 @@ def observe_pick(
         working_set,
         working_set_heat,
         working_set_index,
+        working_set_kinship,
         working_set_resolve,
     )
 
@@ -501,7 +509,7 @@ def observe_pick(
         conventions = registry.conventions
         analysis = working_set_resolve.analyze_turn(turn, vocabulary=conventions.referential)
         index = working_set_index.WorkingSetIndex(Path(vault_root))
-        rows = working_set_resolve.facts_from_rows(index.anchors())
+        rows = full_rows = working_set_resolve.facts_from_rows(index.anchors())
         visible = working_set._reader_view(Path(vault_root), purpose)
         counts = index.term_anchor_counts() if not analysis.referential else {}
         if visible is not None:
@@ -512,6 +520,14 @@ def observe_pick(
                 analysis, rows, counts, visible
             )
         row = next((item for item in rows if item.path == chosen_path), None)
+        # The turn may have named the pick as the owner's relative ("my mother").
+        kinship = (
+            working_set_kinship.lexicon(
+                Path(vault_root), full_rows, markers=conventions.owner_markers, index_token=index.token()
+            )
+            if visible is None
+            else None
+        )
         leads = working_set_heat.leading(profile, attribution=attribution, for_referent=True)
         leading = working_set_heat.members(leads, limit=working_set.HOT_PROFILE_K).paths
         recent = [
@@ -529,6 +545,7 @@ def observe_pick(
             recent=recent,
             stopwords=conventions.stopwords,
             filler=conventions.referential_filler,
+            kinship=kinship,
         )
         if observation.klass not in {"naming", "cue"}:
             return None

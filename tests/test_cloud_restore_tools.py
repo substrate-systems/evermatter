@@ -11,6 +11,7 @@ functions, sourced with one stubbed command."""
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import os
@@ -18,9 +19,14 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 ROOT = Path(__file__).resolve().parents[1]
 DIGEST = ROOT / "infra" / "scripts" / "cloud_vault_digest.py"
@@ -447,12 +453,12 @@ def test_in_place_restore_guards_distinguish_the_read_only_verifier(monkeypatch,
     monkeypatch.setattr(manifests, "_apply", lambda _context, document, _manager: applied.append(document))
 
     if writable_pod:
-        assert manifests.main(["idle", "--context", "fixture", "--cell-id", CELL_ID]) == 1
+        assert manifests.main(["idle", "--kubeconfig", "fixture", "--cell-id", CELL_ID]) == 1
         with pytest.raises(ValueError, match="a pod still runs"):
             manifests.apply_in_place("fixture", CELL_ID, SNAPSHOT, "restore-manager")
         assert not applied
     else:
-        assert manifests.main(["idle", "--context", "fixture", "--cell-id", CELL_ID]) == 0
+        assert manifests.main(["idle", "--kubeconfig", "fixture", "--cell-id", CELL_ID]) == 0
         manifests.apply_in_place("fixture", CELL_ID, SNAPSHOT, "restore-manager")
         assert applied[0]["metadata"]["labels"][manifests.JOB_KIND_LABEL] == manifests.JOB_KIND_RESTORE
 
@@ -460,7 +466,7 @@ def test_in_place_restore_guards_distinguish_the_read_only_verifier(monkeypatch,
     workloads["jobs"] = []
     pod["metadata"].pop("ownerReferences")
     capsys.readouterr()
-    assert manifests.main(["running-pods", "--context", "fixture", "--cell-id", CELL_ID]) == 0
+    assert manifests.main(["running-pods", "--kubeconfig", "fixture", "--cell-id", CELL_ID]) == 0
     assert capsys.readouterr().out.splitlines() == ([pod["metadata"]["name"]] if writable_pod else [])
 
 
@@ -477,7 +483,7 @@ def test_verifier_statefulset_lookup_has_both_request_and_subprocess_deadlines(m
 
     monkeypatch.setattr(manifests.subprocess, "run", timed_out)
 
-    assert manifests.main(["running-pods", "--context", "fixture", "--cell-id", CELL_ID]) == 1
+    assert manifests.main(["running-pods", "--kubeconfig", "fixture", "--cell-id", CELL_ID]) == 1
     assert "timed out" in capsys.readouterr().err
 
 
@@ -863,7 +869,7 @@ def test_the_drill_reads_the_cutoff_from_the_restore_log_and_fails_without_one(
     )
 
     result = _restore_shell(
-        tmp_path, 'SCRATCH=scratch; k() { cat "$LOG"; }\nread_snapshot_cutoff job\necho "$CUTOFF_NS"', LOG=str(log)
+        tmp_path, 'SCRATCH=scratch; admin() { cat "$LOG"; }\nread_snapshot_cutoff job\necho "$CUTOFF_NS"', LOG=str(log)
     )
 
     if has_time:
@@ -873,3 +879,228 @@ def test_the_drill_reads_the_cutoff_from_the_restore_log_and_fails_without_one(
         assert result.returncode == 1
         assert not result.stdout
         assert "no snapshot time" in result.stderr
+
+
+# A wait that outlasts the opening lets the reaper delete every pod of a namespace that the opening
+# named: during the in-place restore that is the Job's pod while it writes the tenant's volume, and
+# during the start it is the starting cell. The waits run on a fake clock: `sleep` and a blocking
+# rollout status advance it, the mint records when the newest binding lapses, and every poll checks
+# that a binding is still live.
+WAIT_FAKES = """
+CELL_ID=abcdefghijklmnop MODE=restore NS=exo-cell-$CELL_ID SCRATCH=exo-scratch-$CELL_ID-0a0b0c0d
+BG_DIR=$2/opening BG_LAPSES=0 BG_BOUND=0 FAKE=$2
+now() { cat "$FAKE/clock"; }
+advance() { echo $(($(now) + $1)) > "$FAKE/clock"; }
+date() { if [ "$*" = "-u +%s" ]; then now; else command date "$@"; fi; }
+sleep() { advance "$1"; }
+reaped() { [ "$(now)" -lt "$(cat "$FAKE/lapses")" ] || echo "reaped at $(now)" >> "$FAKE/reaped"; }
+# The mint, as cloud_break_glass.sh reports it: the bound is 55 minutes.
+break_glass_mint() {
+  echo "opening=$(now)" > "$1/opening"
+  echo $(($(now) + 3300)) > "$FAKE/lapses"
+  echo "minted at $(now)" >> "$FAKE/mints"
+  BREAK_GLASS_LAPSES_AT=$(($(now) + 3300)) BREAK_GLASS_MAX_TTL_SECONDS=3300
+}
+admin() {
+  reaped
+  case "$*" in
+    *"get namespace"*) ;;
+    *"get job"*) if [ "$(now)" -ge "$DONE_AT" ]; then echo 1/; else echo /; fi ;;
+    *"rollout status"*) [ "$(now)" -ge "$DONE_AT" ] || { advance 300; return 1; } ;;
+  esac
+}
+echo 0 > "$FAKE/clock"
+echo 99999999 > "$FAKE/lapses"
+fresh_break_glass "$NS" > /dev/null
+# The run reached the wait with ten minutes of the opening left.
+advance 2700
+"""
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="the restore script is bash")
+@pytest.mark.parametrize(
+    ("wait", "lasts"),
+    [
+        ('wait_job "$NS" restore-in-place', 900),  # the in-place Job's deadline
+        ("wait_ready 30", 1500),  # a cell that rebuilds its index on start
+    ],
+)
+def test_a_wait_that_outlasts_the_opening_keeps_a_live_binding(tmp_path: Path, wait: str, lasts: int) -> None:
+    result = _restore_shell(tmp_path, f"{WAIT_FAKES}\n{wait}\necho waited", DONE_AT=str(2700 + lasts))
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == "waited"
+    assert not (tmp_path / "reaped").exists(), (tmp_path / "reaped").read_text(encoding="utf-8")
+    assert len((tmp_path / "mints").read_text(encoding="utf-8").splitlines()) == 2
+
+
+# The real mint (cloud_break_glass.sh) runs against this stand-in for `k3s kubectl` on the K3s
+# server. It reports a namespace present while FAKE/namespaces lists it, and records each RoleBinding
+# that it is asked to create or relabel in FAKE/bindings.json, in order.
+STAND_IN_K3S = '''#!{python}
+import json, os, subprocess, sys
+from pathlib import Path
+
+import yaml
+
+fake = Path(os.environ["FAKE"])
+call = sys.argv[1:]
+assert call[:2] == ["kubectl", "--kubeconfig"], call
+kubeconfig, args = Path(call[2]), call[3:]
+namespace = None
+if args[:1] == ["-n"]:
+    namespace, args = args[1], args[2:]
+present = fake.joinpath("namespaces").read_text().split()
+bindings_file = fake / "bindings.json"
+bindings = json.loads(bindings_file.read_text()) if bindings_file.exists() else []
+verb = args[:2]
+if verb == ["get", "configmap"]:
+    print("exomem:break-glass exomem-break-glass-cell exomem.io/break-glass-ttl exomem-break-glass 3300", end="")
+elif verb == ["get", "namespace"]:
+    if args[2] in present:
+        print(f"namespace/{{args[2]}}")
+elif verb in (["apply", "-f"], ["create", "-f"]):
+    document = yaml.safe_load(sys.stdin)
+    if document["kind"] == "RoleBinding":
+        meta = document["metadata"]
+        bindings.append({{"namespace": meta["namespace"], "name": meta["name"], "ttl": meta["labels"]["exomem.io/break-glass-ttl"]}})
+        bindings_file.write_text(json.dumps(bindings))
+elif verb == ["get", "csr"]:
+    print(fake.joinpath("certificate").read_text(), end="")
+elif verb == ["config", "view"]:
+    print("Q0E=" if "certificate-authority-data" in args[-1] else "https://127.0.0.1:6443", end="")
+elif verb == ["auth", "whoami"]:
+    opening = dict(line.split("=", 1) for line in kubeconfig.parent.joinpath("opening").read_text().splitlines())
+    print(f"Username  {{opening['user']}}")
+elif verb == ["get", "rolebinding"]:
+    if namespace in present and any(b["namespace"] == namespace and b["name"] == args[2] for b in bindings):
+        print(f"rolebinding.rbac.authorization.k8s.io/{{args[2]}}")
+elif verb == ["label", "rolebinding"]:
+    key, value = args[3].split("=")
+    for b in bindings:
+        if b["namespace"] == namespace and b["name"] == args[2] and key == "exomem.io/break-glass-ttl":
+            b["ttl"] = value
+    bindings_file.write_text(json.dumps(bindings))
+elif verb[:1] == ["exec"]:
+    # A helper pod on the scratch volume. `df` reports the disk under the volume, which on a class that shares
+    # the node's filesystem holds far more than the volume does; `du` measures the volume's own tree.
+    command = args[args.index("--") + 1:]
+    if command[:1] == ["df"]:
+        print("Used\\n" + fake.joinpath("disk_used").read_text())
+    elif command[:1] == ["du"]:
+        paths = [str(fake / "volume") + path.removeprefix("/data") for path in command[3:]]
+        subprocess.run(command[:2] + ["--"] + paths, check=True)
+    else:
+        sys.exit("stand-in k3s: unexpected exec " + " ".join(command))
+elif args[0] not in ("certificate", "config", "wait"):
+    sys.exit(f"stand-in k3s: unexpected kubectl {{' '.join(call)}}")
+'''
+
+RESTORE_SCRATCH = f"exo-scratch-{CELL_ID}-0a0b0c0d"
+RESTORE_NS = f"exo-cell-{CELL_ID}"
+
+
+def _stand_in_cluster(tmp_path: Path) -> None:
+    """The stand-in k3s, the cell and scratch namespaces, and a signed certificate that lasts the
+    hour the mint asks for, which the mint checks before it binds anything."""
+
+    k3s = tmp_path / "k3s"
+    k3s.write_text(STAND_IN_K3S.format(python=sys.executable), encoding="utf-8")
+    k3s.chmod(0o700)
+    (tmp_path / "namespaces").write_text(f"{RESTORE_NS}\n{RESTORE_SCRATCH}\n", encoding="utf-8")
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "stand-in")])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+        .serial_number(1).not_valid_before(now).not_valid_after(now + timedelta(hours=1))
+        .sign(key, hashes.SHA256())
+    )
+    pem = certificate.public_bytes(serialization.Encoding.PEM)
+    (tmp_path / "certificate").write_text(base64.b64encode(pem).decode(), encoding="utf-8")
+
+
+RESTORE_RUN = f"""
+CELL_ID={CELL_ID} NS={RESTORE_NS} SCRATCH={RESTORE_SCRATCH} HELPER=cell-restore-helper FIELD_MANAGER=test
+K3S=$2/k3s ADMIN_KUBECONFIG=$2/admin.yaml BG_DIR=$2/opening BG_LAPSES=0 BG_BOUND=0
+export FAKE=$2
+py() {{ :; }}  # the helper pod's manifest; the stand-in reports it Ready
+"""
+
+
+def _bindings(tmp_path: Path) -> list[dict[str, str]]:
+    return json.loads((tmp_path / "bindings.json").read_text(encoding="utf-8"))
+
+
+# The opening must reach the scratch namespace, where the run's first exec goes, and reach the live
+# cell only once the restore execs there, after the scratch namespace is gone: a restore refused
+# before downtime must not cost the tenant the reaper's restart, and a drill never execs into the cell.
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("openssl") is None, reason="the mint is bash and openssl")
+@pytest.mark.parametrize(
+    ("mode", "bound"),
+    [("restore", [RESTORE_SCRATCH, RESTORE_NS]), ("drill", [RESTORE_SCRATCH])],
+)
+def test_the_opening_binds_scratch_first_and_the_live_cell_only_at_a_restore_exec_there(
+    tmp_path: Path, mode: str, bound: list[str]
+) -> None:
+    _stand_in_cluster(tmp_path)
+    live_cell_phase = 'start_helper "$HELPER"' if mode == "restore" else "keep_break_glass"
+    result = _restore_shell(tmp_path, f"""{RESTORE_RUN}
+MODE={mode}
+start_helper restore-verify --scratch "$SCRATCH" || exit 1
+echo "after the scratch exec: $(cat "$FAKE/bindings.json")"
+echo {RESTORE_NS} > "$FAKE/namespaces"  # cleanup_scratch removed the scratch namespace
+{live_cell_phase}
+""")
+
+    assert result.returncode == 0, result.stderr
+    first = json.loads(result.stdout.split("after the scratch exec: ", 1)[1].splitlines()[0])
+    assert [b["namespace"] for b in first] == [RESTORE_SCRATCH]
+    assert [b["namespace"] for b in _bindings(tmp_path)] == bound
+
+
+# On exit the run shortens each binding it made to 0s, so the reaper restarts the cell on its next
+# pass, while the operator watches, not when the TTL runs out up to 55 minutes later.
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("openssl") is None, reason="the mint is bash and openssl")
+def test_the_run_ends_its_bindings_on_exit(tmp_path: Path) -> None:
+    _stand_in_cluster(tmp_path)
+    result = _restore_shell(tmp_path, f"""{RESTORE_RUN}
+MODE=restore RUN_ID=0a0b0c0d PHASE=finished VERDICT=pass SCRATCH_CLEAN=yes HASH_DIR=$2/hashes
+start_helper restore-verify --scratch "$SCRATCH" || exit 1
+echo {RESTORE_NS} > "$FAKE/namespaces"
+start_helper "$HELPER" || exit 1
+on_exit
+""")
+
+    assert result.returncode == 0, result.stderr
+    assert {b["namespace"]: b["ttl"] for b in _bindings(tmp_path)}[RESTORE_NS] == "0s"
+    assert not (tmp_path / "opening").exists()
+
+
+# The size check counts the space that a restore needs beside the contents it moves aside. A volume on a class
+# that shares the node's filesystem (K3s local-path, which the operator-restore-abort rehearsal runs on) reports
+# the whole disk through `df`, so the check refused a small restore on a node that had room for it.
+@posix_trees
+@pytest.mark.skipif(shutil.which("bash") is None or shutil.which("du") is None, reason="the restore script is bash")
+def test_the_space_check_counts_the_restored_roots_not_the_disk_under_the_volume(tmp_path: Path) -> None:
+    _stand_in_cluster(tmp_path)
+    for root in ("vault", "host"):
+        (tmp_path / "volume" / root).mkdir(parents=True)
+        (tmp_path / "volume" / root / "file.bin").write_bytes(bytes(1024 * 1024))
+    gib = 1024**3
+    (tmp_path / "disk_used").write_text(str(100 * gib), encoding="utf-8")
+
+    result = _restore_shell(tmp_path, f"""{RESTORE_RUN}
+MODE=restore SNAPSHOT=$SNAPSHOT BACKUP_PATHS=(/data/vault /data/host)
+admin() {{ case "$*" in *"get jobs"*) echo restore-job ;; *"get pvc"*) echo scratch-pv ;; esac; }}
+wait_job() {{ :; }}; start_helper() {{ :; }}; hash_pod_roots() {{ :; }}; fresh_break_glass() {{ :; }}
+scratch_restore > /dev/null
+echo "restored=$RESTORED_BYTES"
+check_space "$FREE"  # 10 GiB free: room for two small roots plus the 2 GiB margin, and not for the disk's 100 GiB
+echo passed
+""", FREE=str(10 * gib), SNAPSHOT=SNAPSHOT)
+
+    assert result.returncode == 0, result.stderr
+    restored = int(result.stdout.splitlines()[0].removeprefix("restored="))
+    assert 2 * 1024 * 1024 <= restored < 1024 * 1024 * 1024
+    assert result.stdout.splitlines()[-1] == "passed"

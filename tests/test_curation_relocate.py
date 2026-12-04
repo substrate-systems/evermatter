@@ -17,8 +17,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-
 import yaml
+from _test_diagnostics import cancel_cpython311_timed_dump
 from granted_writer import grant_writer
 
 from exomem import commands, curation, memory_refs, page_fields, relocate, writer_lease
@@ -193,6 +193,7 @@ def test_one_relocation_and_one_approval_move_forty_pages_their_sources_and_thei
     that name moved pages, leaves a link to an old path, needs more than one approval, or fails to
     undo byte for byte.
     """
+    cancel_cpython311_timed_dump()
     built = _relocation_vault(vault)
     pages: list[str] = built["pages"]  # type: ignore[assignment]
     sources: list[str] = built["sources"]  # type: ignore[assignment]

@@ -97,14 +97,14 @@ Tokens SHALL NOT pair across the two segments:
 
 ### Requirement: Attachment-derived cues travel in focus and never as authority
 
-A client whose own vision or file layer read names or objects from the user's attachments (images, screenshots, documents) MAY put those cues into `focus`, within its bound. The server SHALL NOT distinguish them from any other `focus` text, so they SHALL:
+A client whose own vision or file layer read names or objects from the user's attachments (images, screenshots, documents) MAY put those cues into `focus`, within its bound. The server SHALL NOT distinguish them from any other `focus` text, so in `focus` they SHALL:
 
 - resolve with the worded kinds of the `focus` segment only;
 - be labelled `origin = "focus"`;
-- never count as the user's words, as an `anchor` choice, or as evidence of anything beyond contact;
+- never count as the request, as an `anchor` choice, or as evidence of anything beyond contact;
 - be request-scoped under the same retention rules as all conversation content.
 
-Activation SHALL NOT receive, fetch or decode an attachment. It SHALL NOT run OCR, CLIP, captioning or any other media model, and it SHALL add no media stage. The tool description and the shipped skill scaffold SHALL tell the agent it may do this.
+Activation SHALL NOT receive, fetch or decode an attachment. It SHALL NOT run OCR, CLIP, captioning or any other media model, and it SHALL add no media stage. The tool description and the skill scaffold SHALL tell the agent it may do this.
 
 #### Scenario: Screenshots with near-empty text reach their subject through focus
 
@@ -442,19 +442,15 @@ For a caller other than the owner under a governed policy:
 
 ### Requirement: Remote agents are told how to pass the conversation
 
-The tool description of `activate_context` SHALL state, and the shipped skill scaffold SHALL echo:
+The `activate_context` tool description SHALL state, and the shipped skill scaffold SHALL echo: when to also pass `conversation` (`focus`, one line naming the subjects in play, attachment names included; `refs`, pages already read); the field bounds, all optional; that `turn` carries the current request, never the conversation; and that `focus` anchors are the agent's cues and activation reads no attachment.
 
-- that in a longer conversation, or when the user's words lean on attachments, the agent also passes `conversation`, with `focus` one line naming the subjects now in play (including names or objects it read from attachments) and `refs` the pages it already read;
-- the field bounds, and that every field is optional;
-- that `turn` stays verbatim and is never rewritten or replaced by a summary;
-- that `focus`-origin anchors are the agent's cues (`origin = "focus"`), not the user's words, and that activation reads no attachment itself.
-
-The server instructions SHALL keep asking for the user's message verbatim as `turn` and SHALL carry only a short pointer to the tool description, within the 900-character bound the existing server-instructions test enforces. That bound SHALL NOT be raised. No surface SHALL ask the agent to summarise the conversation into `turn` or to paste whole earlier turns.
+The server instructions SHALL ask for the request as `turn`, point at the tool description, and stay within 900 characters, a bound that SHALL NOT be raised. No surface SHALL ask for the user's message verbatim as `turn`, a summary of the conversation in `turn`, or whole earlier turns.
 
 #### Scenario: Instructions point at the tool and stay short
 
 - **WHEN** a client reads the server instructions at `initialize`
-- **THEN** they still ask for the message verbatim and point at `conversation`
+- **THEN** they ask for the request as `turn` and point at `conversation`
+- **AND** they do not ask for the user's message verbatim
 - **AND** they are at most 900 characters
 
 ### Requirement: Pre-registered conversation benchmark group
@@ -534,3 +530,13 @@ A conversation stage that cannot start within the request's remaining reserve SH
 - **WHEN** the request deadline leaves less than the conversation stage's reserve
 - **THEN** the packet is compiled without the conversation
 - **AND** it reports `generation.conversation = "absent"`
+
+### Requirement: The turn is the request as the agent states it
+
+`turn` SHALL hold the current request as the agent states it; in the hook path, the person's prompt. Where this capability speaks of the user's words, it SHALL mean that request, and `origin = "turn"` SHALL mean the request reached the anchor. Any cue in `turn`, attachment names included, SHALL take the turn's authority; the carry SHALL apply only when `turn` leaves a referent unresolved.
+
+#### Scenario: A follow-up that the agent resolves
+
+- **WHEN** the person asks "is she the right person for that?" and the agent sends a `turn` that names the person and the task
+- **THEN** activation resolves the named anchors from the turn segment, labelled `origin = "turn"`
+- **AND** no conversation carry runs for that turn

@@ -243,7 +243,9 @@ _DECLARED_UNBOUNDED_JOINS = {
     # Unbounded by design: `reconcile`'s terminal exists to prove the graph is
     # readable, so it must not return before the rebuild lands. Both the
     # reconcile pass itself and the handoff it finalizes make that same claim.
-    "reconcile.py::_reconcile": "reconcile opt-in; its terminal asserts graph currency",
+    # A store-mode job skips the graph phase (the store derives graph rows in each commit), so the join runs only
+    # where no store hold is taken: in a file-mode vault, inside the graph-repair hold.
+    "reconcile.py::_reconcile::repair_graph": "reconcile opt-in; its terminal asserts graph currency",
     "reconcile.py::finalize_graph_rebuild_handoff": (
         "reconcile handoff; its terminal asserts graph currency"
     ),

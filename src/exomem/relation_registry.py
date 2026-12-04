@@ -29,6 +29,7 @@ _KEY_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$")
 _LABEL_RE = re.compile(r"^[a-z][a-z0-9_.-]*$")
 _STATUSES = {"active", "deprecated"}
 _DIRECTIONS = {"directed", "symmetric"}
+NAME_MENTION_ORIGIN = "name_mention"
 _ORIGINS = {
     "semantic_relation",
     "markdown_relation",
@@ -36,6 +37,7 @@ _ORIGINS = {
     "semantic_unit",
     "frontmatter",
     "wikilink",
+    NAME_MENTION_ORIGIN,
     # A Records or Planning `link` field declares the relation its values carry
     # (`structured-collections`).
     "collection_link",
@@ -45,6 +47,15 @@ COLLECTION_LINK_ORIGIN = "collection_link"
 #: The origins that carry an edge a writer authored, as against one a reader derives from
 #: structure (`frontmatter`, `wikilink`, `semantic_block`, `semantic_unit`).
 AUTHORED_ORIGINS = frozenset({"semantic_relation", "markdown_relation"})
+#: The origins of edges that a reader derives from the vault's Entity names: the page wrote no
+#: link, so a reader of what a page links (aliases, upkeep, sensing) skips them.
+DERIVED_ORIGINS = frozenset({NAME_MENTION_ORIGIN})
+#: The origins whose edge a person typed into note text or a Records link field: a relation line, a
+#: body link, a frontmatter field. Any other non-structural origin is derived by the system.
+WRITTEN_ORIGINS = AUTHORED_ORIGINS | {"wikilink", "frontmatter", COLLECTION_LINK_ORIGIN}
+#: The origins of the `derived_from` edge that the indexer mints from a unit or block to its own
+#: page: structure, never a relation.
+STRUCTURAL_ORIGINS = ("semantic_unit", "semantic_block")
 _KIND_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 #: The closed relation-behaviour set. Each member is something code does with an edge, and
 #: that code reads it through `RelationRegistry.behaviours_of` and `keys_with`. Adding a member
@@ -72,6 +83,12 @@ RELATION_BEHAVIOURS = frozenset(
         "fallback",
     )
 )
+
+
+#: The one behaviour an extension does not inherit. `fallback` says a core relation is the weakest
+#: for its pages, and an extension names a more specific meaning than its parent, so it ranks and
+#: commits like any specific relation.
+NOT_INHERITED_BEHAVIOUR = "fallback"
 
 
 def has_behaviour(behaviours: Container[str], behaviour: str) -> bool:
@@ -163,7 +180,7 @@ class RelationDefinition:
     # parent's (see `RelationRegistry.endpoints_of`); a relation with neither is undeclared.
     endpoints: relation_endpoints.Endpoints | None = None
     # What code does with this edge, from `RELATION_BEHAVIOURS`. Only a core entry sets it; an
-    # extension reads its parent's through `RelationRegistry.behaviours_of`.
+    # extension reads its parent's, less `fallback`, through `RelationRegistry.behaviours_of`.
     behaviours: frozenset[str] = frozenset()
     # Page frontmatter fields that state this relation, as (field, direction) pairs. Core only.
     frontmatter_fields: tuple[tuple[str, str], ...] = ()
@@ -266,6 +283,15 @@ class RelationRegistry:
         )
 
     @cached_property
+    def name_mention_key(self) -> str:
+        """The core relation that derives from an Entity name in prose."""
+        return next(
+            key
+            for key, definition in self.core.items()
+            if NAME_MENTION_ORIGIN in definition.origins
+        )
+
+    @cached_property
     def active_keys_by_label(self) -> dict[str, tuple[str, ...]]:
         """Each display label with the active entries that carry it."""
         by_label: dict[str, list[str]] = {}
@@ -282,22 +308,29 @@ class RelationRegistry:
         definition = self.definition(key)
         return definition is not None and definition.generic
 
+    def is_bare(self, key: str) -> bool:
+        """True for a relation that says only that two pages are connected: the generic relation
+        or the plain link. A candidate that carries one names no relation to write."""
+        return self.is_generic(key) or self.has(key, "plain_link")
+
     def is_specific(self, key: str) -> bool:
-        """True for a registered relation that is not the generic one."""
-        definition = self.definition(key)
-        return definition is not None and not definition.generic
+        """True for a registered relation that says how two pages relate: not bare."""
+        return self.definition(key) is not None and not self.is_bare(key)
 
     def behaviours_of(self, key: str) -> frozenset[str]:
         """What code does with edges of `key`: a core key's own behaviours, an extension's
-        parent's. Never read through a saved family, so a grandfathered extension whose family
-        differs from its parent's still follows the parent. An unregistered key has none."""
+        parent's less `NOT_INHERITED_BEHAVIOUR`. Never read through a saved family, so a
+        grandfathered extension whose family differs from its parent's still follows the parent.
+        An unregistered key has none."""
         definition = self.definition(key)
         if definition is None:
             return frozenset()
         if definition.core:
             return definition.behaviours
         parent = self.core.get(definition.parent or "")
-        return parent.behaviours if parent is not None else frozenset()
+        if parent is None:
+            return frozenset()
+        return parent.behaviours - {NOT_INHERITED_BEHAVIOUR}
 
     def has(self, key: str, behaviour: str) -> bool:
         """Whether edges of `key` have `behaviour`. A name outside `RELATION_BEHAVIOURS` is a
@@ -575,7 +608,7 @@ def generic_relation_key() -> str:
 
 
 def link_relation_key() -> str:
-    """The core pack's plain link, the relation a writer keeps when no specific one fits."""
+    """The core pack's plain link: an edge that says two pages are connected and not how."""
     return core_registry().link_key
 
 
@@ -990,6 +1023,12 @@ def merge_extension_delta(current: dict[str, Any], delta: dict[str, Any]) -> dic
     blocking = vocabulary_registry.new_findings(before.findings, registry.findings)
     if blocking:
         raise ValueError(f"INVALID_RELATION_REGISTRY: {blocking!r}")
+    # Only a revert deprecates a root relation with no replacement; this route keeps one.
+    vocabulary_registry.validate_replacements(
+        SPEC,
+        SPEC.adapter.entries(registry),
+        unreplaced=vocabulary_registry.unreplaced(SPEC.adapter.entries(before)),
+    )
     return result
 
 
@@ -1141,6 +1180,12 @@ def save_registry(
     )
     if blocking:
         raise ValueError(f"INVALID_RELATION_REGISTRY: {blocking!r}")
+    # Only a revert deprecates a root relation with no replacement; this route keeps one.
+    vocabulary_registry.validate_replacements(
+        SPEC,
+        SPEC.adapter.entries(registry),
+        unreplaced=vocabulary_registry.unreplaced(inspected.entries),
+    )
     proposed_keys = set(registry.extensions) | set(registry.aliases)
     removed = sorted(set(observed_keys) - proposed_keys - set(registry.core))
     if removed:
@@ -1532,7 +1577,11 @@ def _parse_extension_data(
                     relation=key,
                 )
             )
-        if definition.status == "deprecated" and not definition.replaced_by:
+        if (
+            definition.status == "deprecated"
+            and not definition.replaced_by
+            and not _is_root(definition.parent)
+        ):
             findings.append(
                 _finding(
                     "missing_replacement",
@@ -1756,6 +1805,15 @@ _MEANING_ATTRIBUTES = (
 _ATTRIBUTE_FIELDS = (*_MEANING_ATTRIBUTES, "presentation_role")
 
 
+def _is_root(parent: str | None) -> bool:
+    """True for a relation with no specific parent: none, or the generic relation.
+
+    A revert deprecates such a relation with no replacement, because naming the generic
+    relation would turn its typed edges into plain links; its edges stay readable as they are.
+    """
+    return not parent or core_registry().is_generic(parent)
+
+
 class _Adapter:
     """`_Schema/relation-registry.yaml` in its own grammar, as generic entries."""
 
@@ -1934,6 +1992,8 @@ SPEC = vocabulary_registry.RegistrySpec(
         }
     ),
     replacement_required=True,
+    root_revert=lambda entry: _is_root(entry.parent),
+    revert_replacement=lambda entry: None if _is_root(entry.parent) else entry.parent,
     family="relation-type/v1",
     cap=512,
     usage=_usage,

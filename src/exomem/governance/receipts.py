@@ -987,10 +987,7 @@ def _opaque_causation_id(value: Any) -> bool:
 
 
 def _canonical_memory_ref(value: Any) -> bool:
-    if not isinstance(value, str):
-        return False
-    memory_id = memory_refs.parse_memory_ref(value)
-    return memory_id is not None and memory_refs.memory_ref(memory_id) == value
+    return memory_refs.is_canonical_ref(value)
 
 
 def _canonical_memory_or_unit_ref(value: Any) -> bool:
@@ -999,13 +996,11 @@ def _canonical_memory_or_unit_ref(value: Any) -> bool:
     if not isinstance(value, str):
         return False
     parent, marker, fragment = value.partition("#")
-    memory_id = memory_refs.parse_memory_ref(parent)
     from .. import semantic_units
 
     return bool(
         marker
-        and memory_id is not None
-        and memory_refs.memory_ref(memory_id) == parent
+        and memory_refs.is_canonical_ref(parent)
         and (
             semantic_units._ANCHOR_RE.fullmatch(f"^{fragment}")  # noqa: SLF001
             or re.fullmatch(r"unit-[0-9a-f]{64}", fragment)
@@ -1567,6 +1562,7 @@ def append_event(
     timestamp: str | None = None,
     critical: bool = False,
     admit: Callable[[], None] | None = None,
+    admit_connection: Callable[[sqlite3.Connection], None] | None = None,
     on_commit: Callable[[], None] | None = None,
     bounded_evidence: bool = False,
 ) -> dict[str, Any]:
@@ -1583,6 +1579,8 @@ def append_event(
         if not critical and event_type in ("disclosure", "credential_block")
         else None
     )
+    if admit_connection is not None and (check is None or admit is not None or event_type != "disclosure"):
+        raise ValueError("a connection-bound disclosure requires its own bounded receipt admission")
     prepare_check = _bounded_evidence_check(check) if bounded_evidence and check is not None else check
 
     def admit_append(conn: sqlite3.Connection) -> None:
@@ -1592,6 +1590,8 @@ def append_event(
             # The existing exclusive transaction reads the policy guard, including in rollback journal mode.
             with store.receipt_policy_guard(vault_root, conn):
                 admit()
+        elif admit_connection is not None:
+            admit_connection(conn)
         if check is not None:
             # Both receipts share the cutoff. Only the page receipt can keep the caller waiting.
             check.begin_receipt_append(releases_result=event_type == "disclosure")

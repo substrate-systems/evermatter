@@ -184,6 +184,7 @@ def edit(
     relation_review_reason: str | None = None,
     read_dependency_guards: tuple[PathGuard | DirectoryCensusGuard, ...] = (),
     retire_units: tuple[str, ...] = (),
+    accepted_relation: tuple[str, str] | None = None,
 ) -> EditResult | EditValidation:
     """Edit an existing page in place. Frontmatter pages bump `updated:`.
 
@@ -205,6 +206,9 @@ def edit(
       `new_body`/`old_string`; may be paired with `tags`.
 
     `why` is required — it lands in the log entry so the change is auditable.
+
+    `accepted_relation` is internal: only the relation queue's accept step sets it, as the
+    review of the one weak relation it writes; no wire parameter reaches it.
     """
     missing: list[str] = []
     reasons: list[str] = []
@@ -388,6 +392,7 @@ def edit(
                 stamp=date_iso,
                 validate_only=True,
                 retire_units=retire_units,
+                accepted_relation=accepted_relation,
             ).as_dict()
         except semantic_writes.SemanticWriteError as error:
             raise EditError(error.code, list(error.missing), error.reason) from error
@@ -427,6 +432,7 @@ def edit(
         relation_review_reason=relation_review_reason,
         read_dependency_guards=read_dependency_guards,
         retire_units=retire_units,
+        accepted_relation=accepted_relation,
     )
     return EditResult(
         path=rel_path,
@@ -1123,6 +1129,7 @@ def commit_edit(
     relation_review_reason: str | None = None,
     read_dependency_guards: tuple[PathGuard | DirectoryCensusGuard, ...] = (),
     retire_units: tuple[str, ...] = (),
+    accepted_relation: tuple[str, str] | None = None,
 ) -> CommitEditResult:
     """Stage page write + opportunistic index refresh + ONE log entry; commit atomically.
 
@@ -1209,6 +1216,7 @@ def commit_edit(
                 stamp=date_iso,
                 timings=timings,
                 retire_units=retire_units,
+                accepted_relation=accepted_relation,
             )
             preflight = replace(preflight, read_dependency_guards=read_dependency_guards)
             try:

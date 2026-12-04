@@ -25,7 +25,7 @@ not a list of allowed entries. Read the entries with
 Use a parent only when `save.fields` supports `parent`, and inspect its inherited meaning. A parent or a fixed
 behaviour cannot be redefined in place. New meaning takes a new canonical key, and the replaced key is
 deprecated as the returned contract says. When no specific meaning fits and the meaning is not durable and
-recurring, write a plain link (not between two entities), or no edge. A question alone does not justify a new relation type. A write that
+recurring, keep the link in prose in the body, or write no edge. A question alone does not justify a new relation type. A write that
 adds the generic relation is refused.
 
 `source-kinds` and `domains` use `auto-register` promotion: the source writer registers a valid new label. Read
@@ -80,6 +80,29 @@ live envelope.
   first. Then accept the suggestion with
   `decide_review_item(review_item=..., decision="accept", vocabulary_ref=..., vocabulary_fingerprint=...)`. When
   the suggestion already offers the relation, pass `relation=<option key>` instead.
+
+## Relationship roles
+
+The `relationship-roles` registry lists the roles that a person page's `relationship` value can name, each
+relative to the vault's owner. An entry's key, label and aliases are the forms that name the role: write each as
+one to three words, and add inflected and plural forms as aliases. A value that equals no form names no role. A
+value such as `mother-in-law` is not a form of `mother`.
+
+1. Read the roles with `inspect_memory(operation="schema.inspect", arguments={"subject": "relationship-roles"})`.
+2. To add a form to a shipped role, propose `alias` for its key. A shipped role keeps its label and its forms.
+3. To add a role, propose `upsert` with a new key and a label.
+4. A form that names two roles is refused. Choose the role that the form means.
+5. To let a form name the owner's relative with no owner marker, propose `attributes: {bare: [<form>]}` on the
+   role. The form must be one word and a form of that role.
+
+A bare form matches wherever it appears: in "soccer mom", after another person's name ("Mari's mom") and, in
+languages that mark possession without an apostrophe, after any noun. The shipped roles set none. Add one only
+after the owner has seen that risk.
+
+`audit` reports each `relationship` value that names no role once, as the attention item
+`relationship_role_unmapped`, and its `fix` carries the call that adds the value as a role. Many values
+("colleague", "public-figure") are not family roles on purpose, so the item stays out of the default Inbox:
+list it by its category, and dismiss the values that are not roles.
 
 ## Recorded positions
 

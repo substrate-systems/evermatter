@@ -172,14 +172,28 @@ def fresh_vault(
 
 
 def mcp_server(
-    root: Path, checkout: Path = REPO_ROOT, arm_env: Mapping[str, str] | None = None
+    root: Path,
+    checkout: Path = REPO_ROOT,
+    arm_env: Mapping[str, str] | None = None,
+    *,
+    instructionless: bool = False,
+    surface: str | None = None,
 ) -> dict:
-    """An ``--mcp-config`` server entry for the disposable Exomem of ``checkout`` under ``root``."""
+    """An ``--mcp-config`` server entry for the disposable Exomem of ``checkout`` under ``root``.
+
+    ``instructionless`` starts the server through the skills-client launcher, which removes its
+    initialize instructions; ``surface`` sets the ``EXOMEM_SURFACE`` it serves.
+    """
+    from membench.skills_client import server_args
+
     fresh_vault(root, checkout, arm_env)
     return {
         "command": sys.executable,
-        "args": ["-m", "exomem", "--transport", "stdio"],
-        "env": server_pins(root, checkout, arm_env),
+        "args": [*(server_args() if instructionless else ["-m", "exomem"]), "--transport", "stdio"],
+        "env": {
+            **server_pins(root, checkout, arm_env),
+            **({"EXOMEM_SURFACE": surface} if surface else {}),
+        },
     }
 
 

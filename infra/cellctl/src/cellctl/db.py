@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 from datetime import datetime
 
 import asyncpg
+from keycustodian.cells import CELL_ID_RE
 
 from .capacity import NodeCapacity
 from .exports import ExportRow
@@ -21,12 +21,6 @@ from .imports import ImportRow
 from .state import CellRow, RolloutRow
 
 logger = logging.getLogger("cellctl")
-
-# D4: checked when a row is read, before cell_id can reach a name, a URL, an
-# object-storage prefix or a shell string. Migration 0056 also enforces this
-# with a CHECK; cellctl does not rely on it (SR-M3). Always used with
-# fullmatch: `$` also matches just before a trailing newline.
-CELL_ID_RE = re.compile(r"[a-z2-7]{16}")
 
 OBSERVED_COLUMNS = (
     "observed_generation",
@@ -47,6 +41,10 @@ OBSERVED_COLUMNS = (
     "last_live_key_destroyed_at",
     "key_retention_sources",
     "keys_expire_at",
+    # Substrate's key-expiry evidence migration: what cellctl's own listings observed after the deletion.
+    "backup_hidden_at",
+    "backup_absent_at",
+    "node_snapshots_cleared_at",
     "custody_observation",
     "relocation_target_storage_class",
     "relocation_old_volume_id",
@@ -192,6 +190,12 @@ async def select_all_rows(connection: asyncpg.Connection, *, media_keys: bool = 
     return rows
 
 
+async def select_row(connection: asyncpg.Connection, cell_id: str) -> CellRow | None:
+    """One cell as the database holds it now, or None; a pass's own snapshot may be older."""
+    record = await connection.fetchrow(f"SELECT {_cell_columns(False)} FROM exomem_cloud_cells WHERE cell_id=$1", cell_id)
+    return None if record is None else _row_from_record(record)
+
+
 async def read_rollout(connection: asyncpg.Connection) -> RolloutRow:
     record = await connection.fetchrow(
         f"SELECT {', '.join(ROLLOUT_COLUMNS)} FROM exomem_cloud_rollout WHERE id = 1"
@@ -293,6 +297,17 @@ async def write_observed(
     await connection.execute(
         f"UPDATE exomem_cloud_cells SET {assignments} WHERE cell_id = $1", cell_id, *values
     )
+
+
+async def clear_node_snapshots(connection: asyncpg.Connection, *, cleared_at: datetime, oldest_snapshot: datetime) -> None:
+    """make-cloud-cells-operator-resistant D2: one statement records `cleared_at` on every deleted cell still
+    waiting whose last live key is at or before the oldest node-local snapshot. Like every evidence column
+    written through `write_observed`, it leaves `observed_at` alone."""
+
+    await connection.execute(
+        "UPDATE exomem_cloud_cells SET node_snapshots_cleared_at = $1 "
+        "WHERE desired_state = 'deleted' AND node_snapshots_cleared_at IS NULL AND last_live_key_destroyed_at <= $2",
+        cleared_at, oldest_snapshot)
 
 
 async def write_rollout(

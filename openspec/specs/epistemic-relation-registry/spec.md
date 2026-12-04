@@ -298,6 +298,13 @@ The relation menu of the generic-relation refusal SHALL use fitting endpoint dec
 - **WHEN** an agent authors an `owns` edge whose subject family is outside the declared subject families
 - **THEN** the edge is written and its receipt carries `endpoint_mismatch`
 
+### Requirement: Core Kin Relations
+The core pack SHALL declare `parent_of` and `child_of` as directed inverses and `sibling_of` as symmetric, each in the `kinship` family with person endpoints. `kin_of` SHALL remain for other relatives.
+
+#### Scenario: A parent found from the child's side
+- **WHEN** a page records `parent_of` to another person page
+- **THEN** a relation query from the other page for `parent_of` inbound returns the first page
+
 ### Requirement: Core relations say how two people relate
 
 The core pack SHALL define `spouse_of`, `partner_of`, `friend_of`, `colleague_of`, `manages`, its inverse `reports_to`, and `knows`, with person endpoints on both sides.
@@ -330,7 +337,38 @@ Each new family SHALL belong to a dimension.
 ### Requirement: A fallback relation is the last option
 
 A relation with the `fallback` behaviour SHALL rank after every other admissible relation, whatever its tier or the vault's usage of it.
+The core relations `knows` and `mentions` SHALL carry the `fallback` behaviour. A vault extension SHALL NOT inherit `fallback` from its parent, because it names a more specific meaning.
 
 #### Scenario: Knows stays off the menu for two people
 - **WHEN** the vault already holds more `knows` edges between people than any other person relation
 - **THEN** the eight-option menu for two person entities does not list `knows`, and the full list ends with it
+
+#### Scenario: Mentions ranks last for two notes
+- **WHEN** a menu for two notes lists `mentions`
+- **THEN** it is the last option
+
+#### Scenario: An extension of knows ranks with the specific relations
+- **WHEN** a vault extends `knows` with a more specific person relation
+- **THEN** the menu ranks the extension by the ordinary keys, not last
+
+### Requirement: A page names the collection that holds its entries
+
+The core pack SHALL hold the directed relation `recorded_in`, with no inverse, no behaviour and no dimension.
+Its subject SHALL be a page with the `compiled` or `entity` role, and its object a page with the `collection` role.
+For an edge to a collection's manifest page, the menu SHALL list it first; for any other target it SHALL NOT be admissible.
+
+#### Scenario: A page links the collection that holds its entries
+- **WHEN** a note adds `- recorded_in [[Records/Car Service/_collection]]` and that path is a collection's manifest page
+- **THEN** the write commits with no endpoint finding, and the graph holds a qualified `recorded_in` edge to the manifest
+
+#### Scenario: The menu for an edge to a collection leads with recorded_in
+- **WHEN** a write adds a generic relation from a note or an entity to a collection's manifest page
+- **THEN** the refusal lists `recorded_in` first
+
+#### Scenario: recorded_in stays off other menus
+- **WHEN** a write adds a generic relation between two notes
+- **THEN** the refusal does not list `recorded_in`
+
+#### Scenario: An edge to a page that is not a collection gets a finding
+- **WHEN** a note adds `- recorded_in [[Some Person]]` and the target is a person entity
+- **THEN** the write commits with a non-blocking endpoint finding

@@ -48,6 +48,8 @@ class FormPlan:
     source_text: str | None = None
     version: str | None = None
     selected_spec: registry.RegistrySpec | None = None
+    #: The deprecated key this capture would have used, which it records as unregistered instead.
+    skipped: str | None = None
 
     def recheck_bindings(self, root: Path) -> None:
         if self.selected_spec is not None:
@@ -62,6 +64,18 @@ class FormPlan:
         from .vocabulary import contract
 
         return contract.first_use_lines({SPEC.name: [self.key]}, self.version)
+
+    def record_promotions(self, root: Path) -> None:
+        """Record the form this capture registered, as a registry save does. Call it once the
+        capture's writes have committed."""
+        if not self.introduced or not self.writes or self.version is None or self.key is None:
+            return
+        from . import promotions
+
+        # `writes` holds the overlay first, then its kept version.
+        promotions.record_registry(
+            root, self.selected_spec or SPEC, (self.key,), self.writes[0].content, version=self.version
+        )
 
 
 def plan(vault_root: Path, supplied: str | None) -> FormPlan:
@@ -89,9 +103,14 @@ def plan(vault_root: Path, supplied: str | None) -> FormPlan:
     by_alias = {registry.token(alias): entry for entry in snapshot.entries.values() for alias in entry.aliases}
     known = snapshot.entries.get(key) or by_alias.get(key)
     if known is not None:
+        if known.status != "deprecated":
+            return FormPlan(key=known.key, selected_spec=spec)
         replacement = snapshot.entries.get(known.replaced_by or "")
-        resolved = replacement if known.status == "deprecated" and replacement is not None else known
-        return FormPlan(key=resolved.key, selected_spec=spec)
+        if replacement is not None:
+            return FormPlan(key=replacement.key, selected_spec=spec)
+        # A deprecated form with no replacement is no longer chosen: the capture records the value
+        # as unregistered and leaves the registry as it is.
+        return FormPlan(key=known.key, selected_spec=spec, skipped=known.key)
     if snapshot.findings:
         raise registry.RegistryError(
             "INVALID_DOCUMENT_FORMS: fix _Schema/document-forms.yaml before a new form can register; "

@@ -92,6 +92,7 @@ from .report import (
 )
 from .shell import run, wait_for
 
+# Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
 SCHEMA = "exomem-local-storage-drill-report-v1"
 LOCAL = LocalStorage()
 FIXTURES = images.REPO_ROOT / "infra/cellctl/tests/fixtures"

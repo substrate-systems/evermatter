@@ -22,7 +22,7 @@ from pydantic import (
     model_validator,
 )
 
-from . import memory_refs, reserved_paths, source_capture, source_corrections, vault
+from . import context_refs, memory_refs, reserved_paths, source_capture, source_corrections, vault
 from .cli_ops import OpError
 
 DESCRIPTOR_ID = "source-custody"
@@ -175,8 +175,8 @@ def manifest_root(root: Path) -> Path:
 
 
 def manifest_path(root: Path, reference: str) -> Path:
-    identity = memory_refs.parse_memory_ref(reference)
-    if identity is None or memory_refs.memory_ref(identity) != reference:
+    identity = memory_refs.canonical_id(reference)
+    if identity is None:
         raise OpError("SOURCE_CUSTODY_UNAVAILABLE", "Source custody requires a canonical reference")
     return manifest_root(root) / f"{identity}.json"
 
@@ -460,7 +460,11 @@ def _exact_primary(root: Path, *, path: str, reference: str | None, source_hash:
         return False
     try:
         source, guard = vault.read_guarded_text(root, root / path)
-        exact = memory_refs.ref_from_markdown(source) == reference and vault.content_hash(source) == source_hash
+        page_ref = context_refs.stored(memory_refs.ref_from_markdown(source))
+        exact = (
+            page_ref == context_refs.stored(reference)
+            and vault.content_hash(source) == source_hash
+        )
         guard.recheck(root)
     except (OSError, vault.PathGuardError):
         return False

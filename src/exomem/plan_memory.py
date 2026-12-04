@@ -7,7 +7,7 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal, Never
 
-from . import collection_refs, operation_entries, planning, request_budget, structured_collections
+from . import collection_refs, operation_entries, planning, records, request_budget, structured_collections
 from .cli_ops import OpError, action_argument_contract
 from .query_compat import public_filter_annotation
 from .structured_collections import CollectionError, collection_remediation
@@ -353,6 +353,18 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     if action == "query" and values["plan_id"] is not None and supplied - {"collection", "plan_id"}:
         _invalid_arguments("a query with plan_id reads that one item and its body, so it takes only collection; "
                            "remove " + ", ".join(sorted(supplied - {"collection", "plan_id"})))
+
+
+def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
+    """Refuse collection spelling only for a plain add with no earlier argument refusal."""
+    if arguments.get("action") != "add" or not isinstance(item := arguments.get("item"), Mapping):
+        return None
+    try:
+        records._validate_why(arguments.get("why"))
+        records._refuse_excluded_authored_names(item)
+    except CollectionError:
+        return None
+    return collection_refs.unspellable_path_refusal(arguments.get("collection"))
 
 
 def value_refusal(

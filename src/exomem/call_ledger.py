@@ -690,15 +690,18 @@ def _clip_budget(budget: Mapping[str, Any] | None) -> dict[str, Any] | None:
         remaining_ms = int(budget.get("remaining_ms", 0))
     except (TypeError, ValueError):
         return None
-    skipped = [
-        _clip(name)
-        for name in (budget.get("skipped") or [])
-        if isinstance(name, str) and name
-    ]
+    def stages(key: str) -> list[str]:
+        return [_clip(name) for name in (budget.get(key) or []) if isinstance(name, str) and name][
+            :_MAX_BUDGET_STAGES
+        ]
+
+    # `truncated` names the stages the deadline stopped part-way, such as the read that a refused
+    # search was in.
     return {
         "seconds": seconds,
         "remaining_ms": remaining_ms,
-        "skipped": skipped[:_MAX_BUDGET_STAGES],
+        "skipped": stages("skipped"),
+        "truncated": stages("truncated"),
     }
 
 

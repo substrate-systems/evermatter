@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .embedding_index import ChunkRef
 
-from . import find_policy, find_results, find_types
+from . import find_policy, find_results, find_types, request_budget
 from .find_types import FindTimings, GraphProvenance, ParsedPage, RankingInputs
 from .ranking_config import LANE_ORDER, RankingConfig
 
@@ -537,6 +537,15 @@ def collect_candidates(
             timings.skipped("vector")
         if degraded_out is not None:
             degraded_out.append("embeddings")
+    elif request_budget.skipped_at_deadline("vector"):
+        if capture_trace:
+            lane_statuses["vector"] = {
+                "status": "unavailable",
+                "reason": "request_budget",
+                "model": embeddings.MODEL_NAME,
+            }
+        if timings is not None:
+            timings.skipped("vector")
     else:
         try:
             with _span(timings, "vector"):
@@ -721,6 +730,15 @@ def collect_candidates(
             timings.skipped("clip")
         if degraded_out is not None:
             degraded_out.append("clip")
+    elif request_budget.skipped_at_deadline("clip"):
+        if capture_trace:
+            lane_statuses["clip"] = {
+                "status": "unavailable",
+                "reason": "request_budget",
+                "model": embeddings.CLIP_MODEL_NAME,
+            }
+        if timings is not None:
+            timings.skipped("clip")
     else:
         try:
             with _span(timings, "clip"):
@@ -863,6 +881,7 @@ def collect_candidates(
                         },
                     }
         except lexstore.CatalogUnavailable:
+            # The ranking query ends the search, not the lane: the caller names the stage on its refusal.
             raise
         except ImportError as e:
             if capture_trace:
@@ -936,6 +955,8 @@ def collect_candidates(
             )
         if hint_result.readiness.complete:
             parent_hints = hint_result.value
+        elif lexstore.stopped_in_search(hint_result.readiness):
+            request_budget.note_truncated("parent_hints")
 
     ranking_pages: dict[str, RankingInputs | None] = {}
     # An explain request reports every candidate's multipliers, so it reads every row up front.
@@ -1101,6 +1122,15 @@ def collect_candidates(
                 "status": "non_applicable",
                 "reason": "request_disabled",
             }
+    elif request_budget.skipped_at_deadline("graph"):
+        graph = False
+        if capture_trace:
+            lane_statuses["graph"] = {
+                "status": "unavailable",
+                "reason": "request_budget",
+            }
+        if timings is not None:
+            timings.skipped("graph")
     if graph:
         # A restricted caller resolves links over the pages it may see, as in a
         # vault without the others; `recall_paths` is already that view. The
@@ -1185,23 +1215,30 @@ def collect_candidates(
                 # still tallied for EVERY edge, matching the existing invariant.
                 with _span(timings, "graph.expand"):
                     best_tier_for_target: dict[str, int] = {}
+                    best_rank_for_target: dict[str, tuple[int, int]] = {}
                     best_neighbor_for_target: dict[str, epistemic_graph.GraphNeighbor] = {}
                     first_pos_for_target: dict[str, int] = {}
                     for pos, neighbor in enumerate(neighbors):
                         target_rel = neighbor.other_rel
                         if target_rel not in recall_paths:
                             continue
-                        graph_in_degree_by_path[target_rel] = (
-                            graph_in_degree_by_path.get(target_rel, 0) + 1
-                        )
+                        # An ended relation is no current connection: it adds no in-degree.
+                        if not neighbor.history:
+                            graph_in_degree_by_path[target_rel] = (
+                                graph_in_degree_by_path.get(target_rel, 0) + 1
+                            )
                         if target_rel in primary_set:
                             continue
                         if eligible_paths is not None and target_rel not in eligible_paths:
                             continue
-                        tier = 0 if neighbor.typed else 1
-                        current_best = best_tier_for_target.get(target_rel)
-                        if current_best is None or tier < current_best:
+                        # An ended typed relation ranks with the plain links, not before them. Among equals the
+                        # typed edge is the provenance, so the hit says which relation ended.
+                        tier = 0 if neighbor.typed and not neighbor.history else 1
+                        rank = (tier, 0 if neighbor.typed else 1)
+                        current_best = best_rank_for_target.get(target_rel)
+                        if current_best is None or rank < current_best:
                             best_tier_for_target[target_rel] = tier
+                            best_rank_for_target[target_rel] = rank
                             best_neighbor_for_target[target_rel] = neighbor
                             first_pos_for_target[target_rel] = pos
                     typed_targets = sorted(
@@ -1215,6 +1252,7 @@ def collect_candidates(
                             direction=neighbor.direction,
                             seed=neighbor.seed_rel,
                             relation_label=neighbor.relation_label,
+                            history=neighbor.history,
                         )
                     seen_target = set(typed_targets)
 

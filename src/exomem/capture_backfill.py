@@ -33,6 +33,7 @@ from . import (
     maintenance_jobs,
     media_bindings,
     media_types,
+    memory_refs,
     originals,
     preserve,
     reserved_paths,
@@ -297,9 +298,11 @@ def _prepare_recovery(
     Returns the fingerprint to match, the reason that none can be made, or None when the page needs no match.
     """
     held = capture_metadata.recorded(fields)
+    if facts is not None and facts.date is not None and facts.time is None:
+        return None  # The file states its day. Matching still requires an original with a timestamp.
     camera_dated = facts is not None and facts.time and facts.date is not None
     # A date already recorded from a source that a match does not outrank stays: a rerun never swaps a recovered date.
-    keeps_recorded = held.time and not capture_dates.outranks(
+    keeps_recorded = held.date and not capture_dates.outranks(
         capture_dates.source_for("perceptual-match"), capture_dates.recorded_source(held.date_source)
     )
     if not camera_dated and keeps_recorded:
@@ -313,7 +316,10 @@ def _prepare_recovery(
     if camera_dated:
         if fingerprint is not None:
             recovery.pool.add(
-                capture_match.Original(fingerprint, facts.time, facts.date, str(fields.get("exomem_id") or rel), location)
+                capture_match.Original(
+                    fingerprint, facts.time, facts.date, memory_refs.read_identity(fields).id or rel,
+                    location, facts.date_basis,
+                )
             )
         return None
     return fingerprint or capture_match.NO_STRUCTURE
@@ -330,7 +336,7 @@ def _settle_copy(
         plan.no_match(rel, found)
     else:
         facts = replace(
-            facts or CaptureFacts(), time=found.time, date=found.date, date_basis=None,
+            facts or CaptureFacts(), time=found.time, date=found.date, date_basis=found.date_basis,
             date_source=capture_dates.source_for("perceptual-match"), date_matched_from=found.origin,
         )
     _finish_page(root, plan, rel, text, facts)
@@ -357,9 +363,13 @@ def _finish_page(root: Path, plan: _Plan, rel: str, text: str, facts: CaptureFac
     plan.pages.append((rel, root / rel, vault.content_hash(text)))
     plan.facts[rel] = json.dumps(facts.as_payload(), sort_keys=True, separators=(",", ":"))
     if dated is not None:
-        plan.gives[rel] = f"{capture_dates.recorded_source(dated.date_source)} {dated.time}" + (
-            f" from {dated.date_matched_from}" if dated.date_matched_from else ""
-        )
+        details = []
+        if dated.date:
+            evidence = f"{capture_dates.recorded_source(dated.date_source)} {dated.time or dated.date}"
+            details.append(f"{evidence} from {dated.date_matched_from}" if dated.date_matched_from else evidence)
+        if dated.saved_date:
+            details.append(f"{capture_dates.source_for('saved-name')} {dated.saved_date}")
+        plan.gives[rel] = ", ".join(details)
         if dated.date_matched_from and len(plan.matches) < LISTED_SKIPS:
             plan.matches.append(
                 {"path": rel, "time": dated.time, "from": dated.date_matched_from}
@@ -372,10 +382,13 @@ def _count_source(plan: _Plan, final_text: str) -> CaptureFacts | None:
         recorded = capture_metadata.recorded(vault.parse_frontmatter(final_text, custody=True)[0])
     except vault.FrontmatterError:
         return None
-    if not recorded.time:
+    if recorded.date:
+        source = str(capture_dates.recorded_source(recorded.date_source))
+    elif recorded.saved_date:
+        source = capture_dates.source_for("saved-name")
+    else:
         plan.undated += 1
         return None
-    source = str(capture_dates.recorded_source(recorded.date_source))
     plan.by_source[source] = plan.by_source.get(source, 0) + 1
     return recorded
 

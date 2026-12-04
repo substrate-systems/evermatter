@@ -27,6 +27,11 @@ Prepare one private values file for the release. It must set:
   alert evaluator run their mounted scripts on it.
 - the reviewed Cloud values: `cellctl`, `cellData`, `cloudGateway`, `cloudIngress`,
   `artifactBroker`, `edge`, `capacity` and `cells`.
+- `keyCustodian.image` to the release's key custodian image,
+  `ghcr.io/substrate-systems/evermatter-key-custodian@sha256:<digest>`, when `keyCustodian.enabled` is `true`.
+  "Choose the releases" in [Cloud key custody](cloud-key-custody.md#choose-the-releases) says where the digest comes from.
+  The chart refuses to render the key custodian without it. A release without a key custodian image of its
+  own refuses the value: remove it before you roll back to such a release.
 
 
 Keep its mode `0600` outside the repository and set its path in
@@ -202,6 +207,60 @@ infra/scripts/apply_active_sops_secrets.py \
 
 ## Render and upgrade the release
 
+### Render the key retention sources
+
+Do this before every platform upgrade. The sources tell `cellctl` when the platform copies of a deleted cell's
+keys expire, as [Cloud cell deletion](cloud-cell-deletion.md#when-the-platform-copies-of-a-deleted-cells-keys-expire) says.
+An upgrade does not wait on the render. The chart's default is an empty list, so a cell deleted before the next
+upgrade with the render gets no key-expiry date. Without `EXOMEM_KEY_RETENTION_VALUES`, the upgrade command prints one warning line that says so.
+The render reads each backup bucket's lifecycle rules and lock back from the provider, so a source cannot be older
+than the bucket's real rules. It refuses a source that it cannot prove, and writes no file then.
+
+1. Write the three Terraform output files into the private upgrade directory. The control-durability root lives in the infrastructure
+   repository. The files hold the roots' sensitive outputs, so keep them there and delete them in step 4.
+
+   ```bash
+   : "${EXOMEM_UPGRADE_DIR:?set a private upgrade directory outside the repository}"
+   umask 077
+   terraform -chdir=infra/terraform/durability output -json > "$EXOMEM_UPGRADE_DIR/durability.json"
+   terraform -chdir=infra/terraform/cell-data output -json > "$EXOMEM_UPGRADE_DIR/cell-data.json"
+   terraform -chdir=<infrastructure repository>/infra/terraform/control-durability output -json > "$EXOMEM_UPGRADE_DIR/control-durability.json"
+   ```
+
+2. Set the six environment variables of the list-only keys, from the private store where you keep them. Never write a key on a command line.
+   `B2_WATCHER_FOUNDER_KEY_ID` and `B2_WATCHER_FOUNDER_KEY` read the durability root's bucket.
+   `B2_WATCHER_CELL_DATA_KEY_ID` and `B2_WATCHER_CELL_DATA_KEY` read the cell-data root's bucket and its lock.
+   `B2_WATCHER_CONTROL_DB_KEY_ID` and `B2_WATCHER_CONTROL_DB_KEY` read the control-database backup bucket.
+   They are the key watcher's keys, so the key watcher's environment names them too.
+3. Run the render. It prints one line for each source that it refuses, with a reason token and no bucket, key or account.
+
+   ```bash
+   uv run --frozen python infra/scripts/render_key_retention_sources.py --durability "$EXOMEM_UPGRADE_DIR/durability.json" --cell-data "$EXOMEM_UPGRADE_DIR/cell-data.json" --control-durability "$EXOMEM_UPGRADE_DIR/control-durability.json" --output "$EXOMEM_UPGRADE_DIR/key-retention-sources.json"
+   ```
+
+   Expect `wrote 3 key retention sources`. Each token says what to fix:
+   `CREDENTIAL_MISSING` is a key that step 2 left unset; `READBACK_FAILED` is a key that the provider refused;
+   `BUCKET_NOT_FOUND` is a bucket that the account does not list;
+   `RULE_SHAPE`, `LOCK_UNREADABLE` and `RULES_UNREADABLE` are a bucket whose rules or lock the render cannot read as a window;
+   `READBACK_DIFFERS_FROM_APPLIED` is a bucket whose rules differ from the days that the control-durability output states, so apply its Terraform first;
+   `UNFINISHED_UPLOADS_UNBOUNDED` is a bucket rule that does not cancel unfinished uploads, so apply its root's Terraform first
+   and update that bucket's `lifecycleRules` in the key watcher's pinned set in the same step;
+   `OUTPUT_MISSING` is an output file that lacks a value. Do not edit the file by hand.
+4. Delete the three Terraform output files. Set the path of the render in `EXOMEM_KEY_RETENTION_VALUES`.
+
+   ```bash
+   rm "$EXOMEM_UPGRADE_DIR/durability.json" "$EXOMEM_UPGRADE_DIR/cell-data.json" "$EXOMEM_UPGRADE_DIR/control-durability.json"
+   export EXOMEM_KEY_RETENTION_VALUES="$EXOMEM_UPGRADE_DIR/key-retention-sources.json"
+   ```
+
+Pass the render after the private values file, so it replaces the empty list. Helm merges later files over earlier ones.
+The upgrade command and the manual fallback both pass it when `EXOMEM_KEY_RETENTION_VALUES` is set, and go ahead without it otherwise. A planned retention change
+updates the Terraform and the key watcher's pinned set together, which raises no drift alert, so render again and upgrade then.
+`cellctl.keyRetentionMaxAge` (30 days by default) sets how old a source may be at a cell's last live key. Keep it longer than the usual time between platform upgrades.
+
+Expected result: the file holds only `cellctl.keyRetentionSources`, each entry with an `observed_at` from the render.
+After the upgrade, `kubectl -n exomem-cloud get deployment cellctl -o jsonpath='{.spec.template.spec.containers[0].env}'` lists `CELLCTL_KEY_RETENTION_SOURCES` with three entries.
+
 ### Upgrade with the command
 
 `infra/scripts/platform_upgrade.py` runs the review, the upgrade, the verify, the platform
@@ -212,7 +271,7 @@ dry run there. A render holds the private values, so keep it out of tickets and 
 Helm and kubectl must reach the cluster API from the machine that runs the command.
 
 With `EXOMEM_CELLCTL_DSN` set, the command runs the tag's schema check locally against that DSN.
-Without it, the command streams the tag's cellctl package into the running cellctl pod's writable `/tmp`.
+Without it, the command streams the tag's cellctl package, and the key custodian package that it imports, into the running cellctl pod's writable `/tmp`.
 It runs `/opt/cellctl/bin/python -m cellctl.schema_check --dsn-env CELLCTL_DATABASE_DSN` with `PYTHONPATH` pointing to the temporary copy, then removes it.
 A failed check stops at `schema-check` before the upgrade changes anything. This path needs a running cellctl pod.
 The command's review line says which path ran. In the pod, the tag's code runs on the live image's libraries.
@@ -364,7 +423,9 @@ After a fix forward, the upgrade ends without an error.
 Use these steps when the command cannot run or a review step needs a hand check. An upgrade
 that crosses 0.147.0 also needs "Cross the backup key conversion" above, whichever path runs it.
 
-Helm loads the chart's own `values.yaml` as the defaults, so pass only the private values file.
+Helm loads the chart's own `values.yaml` as the defaults, so pass only the private values file and then the key retention render.
+The commands below pass the render through `retention`, which stays empty when `EXOMEM_KEY_RETENTION_VALUES` is unset.
+A cell deleted before the next upgrade with the render then gets no key-expiry date.
 Do not add `--values infra/helm/platform/values.yaml`. That second pass turns the default
 `cellStorage.local.maxCellGib: null` into a deleted key, and the schema then refuses the render with
 `missing property 'maxCellGib'`.
@@ -378,6 +439,8 @@ A render holds the private values, so keep it out of tickets and chat.
 : "${EXOMEM_PLATFORM_VALUES:?set the reviewed private platform values path}"
 : "${EXOMEM_UPGRADE_DIR:?set a private upgrade directory outside the repository}"
 umask 077
+retention=()
+if [ -n "${EXOMEM_KEY_RETENTION_VALUES:-}" ]; then retention=(--values "$EXOMEM_KEY_RETENTION_VALUES"); fi
 ```
 
 1. Build the chart dependencies. The script registers each chart repository, then runs `helm dependency build`.
@@ -392,7 +455,7 @@ umask 077
 
    ```bash
    helm template exomem-platform infra/helm/platform --namespace exomem-platform --no-hooks \
-     --values "$EXOMEM_PLATFORM_VALUES" > "$EXOMEM_UPGRADE_DIR/new.yaml"
+     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" > "$EXOMEM_UPGRADE_DIR/new.yaml"
    ```
 
    Expect no error. A schema error names the key to change.
@@ -414,7 +477,7 @@ umask 077
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" --dry-run=server > "$EXOMEM_UPGRADE_DIR/dry-run.yaml"
+     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" --dry-run=server > "$EXOMEM_UPGRADE_DIR/dry-run.yaml"
    ```
 
    Expect no error. A `lookup` check or an ownership conflict names the object.
@@ -428,14 +491,14 @@ and the dry run ends without an error.
 
    ```bash
    helm template exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" --show-only templates/namespaces.yaml | kubectl apply -f -
+     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" --show-only templates/namespaces.yaml | kubectl apply -f -
    ```
 
 2. If the upgrade does not cross the conversion, upgrade the release.
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" \
+     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" \
      --atomic --wait --timeout 10m
    ```
 
@@ -443,7 +506,7 @@ and the dry run ends without an error.
 
    ```bash
    helm upgrade --install exomem-platform infra/helm/platform --namespace exomem-platform \
-     --values "$EXOMEM_PLATFORM_VALUES" \
+     --values "$EXOMEM_PLATFORM_VALUES" "${retention[@]}" \
      --wait --timeout 10m
    ```
 

@@ -95,7 +95,7 @@ from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import call_spans, page_ids, published_admission
+from . import call_spans, owner_relation_review, page_ids, published_admission
 from . import promotions as promotions_module
 from . import review_state as review_state_module
 from .collection_store.preview import (
@@ -119,7 +119,8 @@ log = logging.getLogger(__name__)
 # 6 adds `note_cohesion`, for the same reason as 3.
 # 7 adds `ownership_review`, for the same reason as 3.
 # 8 adds `name_drift`, for the same reason as 3.
-SCHEMA_VERSION = 8
+# 9 adds `owner_relation_missing`, for the same reason as 3.
+SCHEMA_VERSION = 9
 STATE_FILENAME = ".due-state.json"
 
 #: The family persisted beside the projection rather than in it. Only `reconcile`
@@ -151,6 +152,16 @@ EPISODE_BACKLOG = review_state_module.EPISODE_BACKLOG
 #: questions, because a stale name is housekeeping and a page's home is not.
 NAME_DRIFT = "name_drift"
 
+#: The person pages that name their relationship to the owner and hold no relation to the owner's page.
+#: It is recompute-only like `NAME_DRIFT`: a write cannot settle it, because the answer is a graph read
+#: that the page's own save has not reached yet. `reconcile` rebuilds it, and the review listing audits
+#: the family live. It follows name drift: a missing link is housekeeping, as a stale name is.
+OWNER_RELATION_MISSING = owner_relation_review.CATEGORY
+
+#: The families served to the owner only, because each count or row moves with a page that a restricted
+#: caller may not see. Such a caller gets the item from its own audit, which reads the page as absent.
+OWNER_QUEUES: tuple[str, ...] = (EPISODE_BACKLOG, NAME_DRIFT, OWNER_RELATION_MISSING)
+
 #: The four due-state categories, in the tiebreak preference the attention surface
 #: already uses. `prediction_window` leads because it fires on a date a human wrote
 #: down; `supersession_integrity` follows because it is the only defect among them;
@@ -172,6 +183,7 @@ PROJECTION_CATEGORIES: tuple[str, ...] = (
     "ownership_review",
     "note_cohesion",
     NAME_DRIFT,
+    OWNER_RELATION_MISSING,
     SOURCE_BACKLOG,
     EPISODE_BACKLOG,
 )
@@ -187,6 +199,7 @@ BACKLOG_CATEGORIES: tuple[str, ...] = (
     "ownership_review",
     "note_cohesion",
     NAME_DRIFT,
+    OWNER_RELATION_MISSING,
     SOURCE_BACKLOG,
     EPISODE_BACKLOG,
 )
@@ -1147,14 +1160,21 @@ def _has_entries(payload: Any) -> bool:
     return False
 
 
-def _page_exists(vault_root: Path, rel_path: str) -> bool:
-    """Whether a stored entry's page still exists in its canonical owner.
+def _page_exists(vault_root: Path, rel_path: str) -> bool | None:
+    """Whether a stored entry's page exists. None keeps an unreadable page's status unknown.
 
     Named rather than inlined so the drop it guards is a mechanism a test can
     remove: patching `Path.exists` wholesale also breaks reading the projection,
     which would make the removal test pass for the wrong reason.
     """
-    writer = selected_projection_writer(vault_root, rel_path)
+    from .structured_collections import CollectionError
+
+    try:
+        writer = selected_projection_writer(vault_root, rel_path)
+    except CollectionError as error:
+        if error.code != "COLLECTION_NOT_FOUND":
+            raise
+        return None
     if writer is not None:
         with writer.read_snapshot():
             if writer._projection_path_exists(rel_path):
@@ -2448,13 +2468,16 @@ def apply_write_deltas(
         categories = dict(current.get("categories") or {})
         role_index = current.get("role_state")
         if isinstance(role_index, dict):
-            from . import artifact_role_review, artifact_role_state
+            from . import artifact_role_review, artifact_role_state, note_types
             enabled = set(PAGE_DELTA_CATEGORIES) & set(artifact_role_review.FAMILIES)
             if enabled:
+                trial_basis = note_types.Basis(vault_root, owner_local=True)
                 for rel, page in page_of.items():
                     try:
                         artifact_role_state.apply_delta(vault_root, rel, page, families=enabled)
-                        if page is not None and page.page_type == "experiment":
+                        if page is not None and trial_basis.selects(
+                            page.page_type, note_types.trial
+                        ):
                             role_index = {**role_index, "has_origins": True}
                     except Exception:  # noqa: BLE001 - committed mutation retains its receipt
                         log.debug("artifact role delta unavailable", exc_info=True)
@@ -2639,7 +2662,7 @@ def apply_observation_write_delta(
                                 if (
                                     not record_path
                                     or not record_key
-                                    or not _page_exists(Path(vault_root), record_path)
+                                    or _page_exists(Path(vault_root), record_path) is False
                                 ):
                                     continue
                                 support = record.get("support")
@@ -3143,7 +3166,7 @@ def _prune_missing_joined(
             if not stored:
                 rebuilt.append(row)
                 continue
-            survivors = [pair for pair in stored if _page_exists(vault_root, pair[0])]
+            survivors = [pair for pair in stored if _page_exists(vault_root, pair[0]) is not False]
             if len(survivors) == len(stored):
                 rebuilt.append(row)
                 continue
@@ -4882,13 +4905,14 @@ def _served_entries_uncached(
     # owner's view of the citing pages, so a count served to a restricted caller would move with a
     # page withheld from it. That caller gets the family from its own audit, which reads the page as absent.
     owner_queue = (
-        not (categories.get(EPISODE_BACKLOG) or categories.get(NAME_DRIFT))
+        not any(categories.get(family) for family in OWNER_QUEUES)
         or egress_module.owner_only_aggregate(vault_root, principal=principal) is None
     )
     for category in PROJECTION_CATEGORIES:
         # Name drift counts every page of the vault, so a count served to a restricted caller would
         # move with a page withheld from it. That caller gets the item from its own audit instead.
-        if category in (EPISODE_BACKLOG, NAME_DRIFT) and not owner_queue:
+        # The owner-relation family names the owner's page, which that caller may not see.
+        if category in OWNER_QUEUES and not owner_queue:
             continue
         if category in excluded:
             # A count of things the user asked not to hear about is a nag by

@@ -1,12 +1,13 @@
 ## ADDED Requirements
 
-### Requirement: A Store Read Never Waits For The Store Thread
+### Requirement: A Store Read Answers Beside The Store Thread
 
-A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, whether the store thread is busy or idle. It MUST NOT queue on the store thread, nor wait for derivation that only an occupied store thread can do. Whether it takes the snapshot route SHALL depend on the read classification alone, never on a list of command names, actions or arguments.
+A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, unless an exit the snapshot cannot release yet queues it. It MUST NOT queue behind other store-thread work nor wait for derivation; it MAY wait, within its deadline, for a writer after an idle release or a save of its connection. Routing SHALL use only the read classification.
 
 #### Scenario: A maintenance job holds the store thread
 
 - **WHEN** a maintenance job holds the store thread
+- **AND** the owner has no save that runs on the store thread or waits for it
 - **AND** the owner queries a collection that has a held candidate
 - **THEN** the query returns the rows of the last commit
 - **AND** it is not refused `COLLECTION_STORE_BUSY`
@@ -14,14 +15,25 @@ A read-only invocation that the service routes to a vault's collection store, su
 #### Scenario: One long save holds the store thread
 
 - **WHEN** one save runs on the store thread for longer than the mutation timeout
-- **AND** a caller describes a collection, queries Planning items and previews a curation
+- **AND** a caller over another login or door describes a collection, queries Planning items and previews a curation
 - **THEN** each read answers from the last commit before the save ends
 
-#### Scenario: Derivation lags while the store thread is occupied
+#### Scenario: A save over the caller's connection is still running
 
-- **WHEN** acknowledged saves are not yet derived and a unit occupies the store thread
-- **THEN** a read answers at once from its snapshot with the existing lag mark
-- **AND** a lookup that would answer that nothing matches answers `DERIVED_BEHIND` instead of a false absence
+- **WHEN** a save that the owner sent over one login, or its later replay, runs on the store thread or waits for it
+- **AND** the owner queries the collection that the save writes over the same login, from that chat or another
+- **THEN** the query waits for the save, within the query's deadline, and returns rows that hold it
+- **WHEN** the save outlasts the query's deadline
+- **THEN** the query answers `QUERY_BUSY`, never `COLLECTION_STORE_BUSY`, and says that a save sent over this connection is still running
+- **WHEN** the owner's acquisition downloads an original beside the store thread instead of a save
+- **THEN** the query answers from the last commit without waiting for the download
+
+#### Scenario: Derivation lags
+
+- **WHEN** acknowledged saves are not yet derived, while the store thread derives them or runs other work
+- **THEN** a read answers at once from its snapshot, whose collection rows committed with their saves
+- **AND** a lookup of a page by its id reads a page whose rows still derive from the page's stored bytes
+- **AND** a lookup that cannot read every such page answers `DERIVED_BEHIND` instead of a false absence
 
 #### Scenario: The store thread is idle
 
@@ -30,9 +42,15 @@ A read-only invocation that the service routes to a vault's collection store, su
 
 #### Scenario: The store is not open
 
-- **WHEN** the store is still opening, or a takeover is still pending at the read's deadline
+- **WHEN** the store is still opening at the read's deadline, or the store thread's attempt to take over the writer leaves the takeover pending
 - **THEN** the read answers a refusal that names why the store is not open
-- **AND** it never waits for a write on the store thread
+- **AND** its body never runs on the store thread
+
+#### Scenario: The first save after an idle release holds the store thread
+
+- **WHEN** the store released its writer while idle
+- **AND** the next save takes the writer back, then holds the store thread
+- **THEN** a read that arrives while the save runs answers from the last commit before the save ends
 
 ### Requirement: A Snapshot Read Releases Only What The Rules Permit At Its Commit
 
@@ -61,9 +79,44 @@ A snapshot read SHALL keep a writer that refuses every write bound for the whole
 - **WHEN** a restricted caller asks for an aggregate that reduces every page while the store thread is held
 - **THEN** the caller gets the same `audience_restricted` answer that it gets on an idle store
 
+### Requirement: A Read Answers From One Commit
+
+A store read SHALL read one commit through each reader that its body opens beside its pinned one: title lookup, the reference reports of `links` and `inspect`, and the row session of a Records query. A commit on a collection that such a reader reads SHALL make the read start again until its deadline, then answer `QUERY_RELEASE_CHANGED`. A commit elsewhere MUST NOT refuse it. Title lookup's revalidation and the short internal readers read their own data and MAY read a later commit.
+
+#### Scenario: A commit lands on the read's collection between its pin and a reader that its body opens
+
+- **WHEN** a save commits to the read's collection after the read pinned its snapshot and before its body opens a query session of its own
+- **THEN** the read answers from one commit and never from rows of the later commit under pages of the pinned one
+- **AND** it reads again from a fresh pin
+
+#### Scenario: Commits on the read's collection last until its deadline
+
+- **WHEN** commits on the read's collection keep landing until the read's deadline
+- **THEN** the read answers `QUERY_RELEASE_CHANGED` at its deadline, not before
+
+#### Scenario: A release is stale on a route that reads from a pin of its own
+
+- **WHEN** the release of a title lookup or an inspection is stale at its first try and again at the fresh snapshot
+- **THEN** the read answers `QUERY_RELEASE_CHANGED` after those two tries
+- **AND** it does not read again until its deadline
+
+#### Scenario: Saves land in another collection throughout a read
+
+- **WHEN** saves commit to another collection while a read runs
+- **THEN** the read answers its rows
+- **AND** it is never refused `QUERY_RELEASE_CHANGED`
+
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A store read SHALL answer `COLLECTION_STORE_BUSY` only when a move of the lease outlasts its deadline; a step that keeps the lease, such as an export flush, MUST NOT cause it. A release that changed twice SHALL answer `QUERY_RELEASE_CHANGED`, a full reader gate or a locked release read `QUERY_BUSY` with a retry hint, and a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each SHALL name the next step.
+A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only when it cannot confirm the lease in time (a lease move, a held lease lock, an unrun admission unit); one that an unprovable release check queues answers as the queue does. A release, rules or collection that kept changing answer `QUERY_RELEASE_CHANGED`; no free reader, a locked release read or its connection's save past the deadline `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
+
+#### Scenario: A fresh snapshot cannot be served
+
+- **WHEN** the fresh snapshot of a read finds no free reader
+- **THEN** the read answers `QUERY_BUSY`
+- **WHEN** it finds that the collection no longer suits the snapshot route
+- **THEN** the read answers `QUERY_RELEASE_CHANGED`
+- **AND** neither answers `COLLECTION_STORE_BUSY`
 
 #### Scenario: Authority changes twice during a read
 
@@ -83,7 +136,7 @@ A store read SHALL answer `COLLECTION_STORE_BUSY` only when a move of the lease 
 
 ### Requirement: Snapshot Reads Pass One Bounded Reader Gate
 
-Each store read SHALL hold exactly one slot of one gate per store, and every reader it opens, nested ones included, SHALL reuse it. The runtime resource policy SHALL set the slots and an internal-reader reserve. A store read MUST NOT take the reserve, nor one client over half the slots. A read SHALL wait for a slot within its acceptance deadline, then answer `QUERY_BUSY` with a retry hint. It SHALL end within its read lifetime. The gate SHALL close only during the truncating WAL copy.
+A store read SHALL hold one slot of one gate per store, and every reader it opens SHALL reuse it. The resource policy SHALL set the slots and an internal-reader reserve. A store read MUST NOT take the reserve, nor one client over half the slots. It SHALL wait for a slot within its acceptance deadline, then answer `QUERY_BUSY` with a retry hint. It SHALL give its slot back while it waits to try again, and end all its tries within its read lifetime. The gate SHALL close only for the WAL copy.
 
 #### Scenario: One client fans out
 
@@ -102,6 +155,20 @@ Each store read SHALL hold exactly one slot of one gate per store, and every rea
 - **THEN** each nested read reuses its outer read's slot
 - **AND** every read answers without `QUERY_BUSY`
 
+#### Scenario: A collection under constant writes does not hold the readers of the others
+
+- **WHEN** two reads of a collection that is written without pause keep reading again
+- **THEN** each holds a slot only while a try runs
+- **AND** a read of another collection gets a slot and answers
+
+#### Scenario: A read that reads again ends at its read lifetime
+
+- **WHEN** commits on its collection keep a read reading again
+- **THEN** the read answers `QUERY_RELEASE_CHANGED` when its lifetime ends, also while it waits for a slot for its next try
+- **AND** that lifetime is the Records deadline for a Records or Planning query
+- **AND** it is the completion budget for any other read until task 3.2 gives its class a lifetime
+- **AND** outside an active `request_budget.checking` scope, that budget for an MCP read ends 45 s after the request began: the request budget of 50 s less its delivery reserve of 5 s
+
 #### Scenario: Every slot stays busy
 
 - **WHEN** no store-read slot frees within the read's acceptance deadline
@@ -116,8 +183,26 @@ Each store read SHALL hold exactly one slot of one gate per store, and every rea
 #### Scenario: The store thread copies the WAL
 
 - **WHEN** the store thread starts its truncating WAL copy while snapshots are open
-- **THEN** new snapshots wait at most one read lifetime plus the copy
+- **THEN** new store reads wait at most one read lifetime plus the copy
 - **AND** the copy resets the WAL once the open snapshots end
+
+### Requirement: Internal Readers And The WAL Copy Do Not Starve Each Other
+
+A short internal reader SHALL NOT wait for a slot, but SHALL wait for a gate that the truncating WAL copy has closed, within its caller's deadline and the copy's bound, which is the drain bound plus `COPY_WAIT_SECONDS` (1.0 s) for the copy itself. A truncating attempt that leaves frames SHALL NOT repeat before one read lifetime plus a backoff.
+
+#### Scenario: An internal reader meets the gate during the WAL copy
+
+- **WHEN** the store thread has closed the gate for its truncating WAL copy
+- **AND** a recall needs a reader for its subject records
+- **THEN** the recall waits for the gate to reopen within its deadline
+- **AND** it is not refused `QUERY_BUSY` while it waits
+- **AND** it is refused at once when the gate is open and every slot is in use
+
+#### Scenario: A truncating copy leaves frames behind
+
+- **WHEN** a truncating attempt ends with frames past the limit because a snapshot outlived the drain
+- **THEN** the gate reopens
+- **AND** the next truncating attempt starts no sooner than one read lifetime plus the retry backoff after it ended
 
 ### Requirement: A Store Read Names The Caller's Unsettled Writes
 
@@ -139,11 +224,11 @@ A Records or Planning read reply SHALL carry the caller's `unsettled_writes` blo
 
 ### Requirement: The Records Load Target Holds While The Store Thread Is Occupied
 
-The filtered-page bounds of "Records records its load target" SHALL hold while a maintenance job runs units on the store thread, some longer than the mutation timeout, and saves commit between them at the vault rate of the load target. The store load drill SHALL report for that cell the reads refused `COLLECTION_STORE_BUSY`, the reads run on the store thread by exit reason, the reader-gate wait and the save latency with and without readers.
+The filtered-page bounds of "Records records its load target" SHALL hold at the vault save target while a maintenance job runs units, some longer than the mutation timeout. The drill SHALL target 2.4 saves per second per collection and report achieved commit rates for the vault and each collection by cell and policy window. It SHALL report `COLLECTION_STORE_BUSY` refusals, store-thread read exit reasons, reader-gate wait, and save latency with and without readers.
 
 #### Scenario: The contended Records cell
 
-- **WHEN** the contended Records cell of the store load drill runs, with eight reading clients of which one is restricted
+- **WHEN** the contended Records cell reaches the vault's load target, with eight reading clients of which one is restricted
 - **THEN** filtered pages meet their bounds at 5,000 and 100,000 rows
 - **AND** no store read is refused `COLLECTION_STORE_BUSY`
 - **AND** after the last stage, no store read runs on the store thread

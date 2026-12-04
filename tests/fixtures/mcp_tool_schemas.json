@@ -74,7 +74,7 @@
         },
         "review": {
           "type": "string",
-          "description": "Writing a profile page needs a preview first: pass its review value."
+          "description": "A profile page or a weak relation needs a preview first: pass its review value."
         },
         "preview": {
           "type": "boolean"
@@ -312,7 +312,7 @@
         },
         "review": {
           "type": "string",
-          "description": "Writing a profile page needs a preview first: pass its review value."
+          "description": "A profile page or a weak relation needs a preview first: pass its review value."
         },
         "preview": {
           "type": "boolean"
@@ -580,7 +580,7 @@
         },
         "review": {
           "type": "string",
-          "description": "Writing a profile page needs a preview first: pass its review value."
+          "description": "A profile page or a weak relation needs a preview first: pass its review value."
         },
         "preview": {
           "type": "boolean"
@@ -713,6 +713,7 @@
             "plans.history",
             "writer.status",
             "maintenance.name_drift",
+            "sources.by_url",
             "graph.map",
             "files.overview",
             "files.folders",
@@ -777,6 +778,7 @@
             "maintenance.backfill_ids",
             "maintenance.capture_metadata",
             "maintenance.convert_originals",
+            "maintenance.markdown_originals",
             "maintenance.reconcile",
             "maintenance.path_variants",
             "maintenance.job",
@@ -925,6 +927,7 @@
             "maintenance.backfill_ids",
             "maintenance.capture_metadata",
             "maintenance.convert_originals",
+            "maintenance.markdown_originals",
             "maintenance.reconcile",
             "maintenance.path_variants",
             "maintenance.cancel_job",
@@ -1295,7 +1298,7 @@
         },
         "trigger": {
           "default": "user_turn",
-          "description": "task_refresh when the subject changed without a new message: same turn, new subject in conversation.focus.",
+          "description": "task_refresh for a new subject but no new message, or next_action asks: same turn, subject in conversation.focus.",
           "enum": [
             "user_turn",
             "task_refresh"
@@ -1780,7 +1783,7 @@
     }
   },
   "upload_files": {
-    "description": "Keep attached files, or get a way to send a file too large to attach. With `files`, evidence with scope and category is saved as save_evidence saves it; other files go to save_source or save_evidence. Without `files`, follow the reply's next step.",
+    "description": "For a Source or Evidence file on disk, give `expected_sha256`, `size_bytes`, and `filename`. Follow the reply to send it. Attached evidence with scope and category saves on arrival. Use save_source or save_evidence for other attachments.",
     "inputSchema": {
       "properties": {
         "lane": {
@@ -1799,7 +1802,11 @@
         "size_bytes": {
           "minimum": 0,
           "type": "integer",
-          "description": "Source size in bytes."
+          "description": "File size in bytes."
+        },
+        "filename": {
+          "type": "string",
+          "description": "File name. Give it with size_bytes."
         },
         "import_identity": {
           "type": "string",

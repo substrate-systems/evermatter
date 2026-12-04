@@ -8,7 +8,7 @@ import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
 
-from . import memory_refs
+from . import memory_refs, note_types
 from .entity_types import load_entity_types
 from .kbdir import managed_join
 from .vault import PathGuardError, kb_root, parse_frontmatter, read_guarded_text
@@ -137,7 +137,8 @@ def claim_set_fingerprint(
 def _aliases(value: object) -> tuple[str, ...]:
     if isinstance(value, str):
         return (value,)
-    if isinstance(value, list):
+    # A page state's frozen frontmatter holds a list as a tuple, so both shapes are the same list.
+    if isinstance(value, (list, tuple)):
         return tuple(item for item in value if isinstance(item, str))
     return ()
 
@@ -208,7 +209,7 @@ def resolve_entity_candidate(
             except (OSError, UnicodeError, ValueError):
                 continue
             if (
-                str(frontmatter.get("type") or "").casefold() != "entity"
+                not note_types.entity_hub(frontmatter.get("type"))
                 or str(frontmatter.get("status") or "").casefold() != "active"
             ):
                 continue
@@ -232,8 +233,8 @@ def resolve_entity_candidate(
                 "entity_family": registry.family_of(registered.id) or registered.id,
                 "matched_by": "title" if title_matches else "alias",
             }
-            if exomem_id := str(frontmatter.get("exomem_id") or "").strip():
-                candidate["ref"] = memory_refs.memory_ref(exomem_id)
+            if (identity := memory_refs.read_identity(frontmatter).id) is not None:
+                candidate["ref"] = memory_refs.memory_ref(identity)
             matches.append(candidate)
 
     bounded_limit = max(1, min(int(limit), 16))
@@ -301,7 +302,7 @@ def claimed_names(
                 )
             except (OSError, UnicodeError, ValueError):
                 continue
-            if str(frontmatter.get("type") or "").casefold() != "entity":
+            if not note_types.entity_hub(frontmatter.get("type")):
                 continue
             rel_path = path.relative_to(vault_root).as_posix()
             for spelling in (
