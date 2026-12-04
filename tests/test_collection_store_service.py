@@ -3050,10 +3050,9 @@ def test_a_sourced_append_commits_while_reads_of_two_clients_hold_their_snapshot
     from test_records_reads_last_commit import a_client, read_as
 
     from exomem import provenance
-    from exomem.query_engine.runtime import ReadSession
 
     service, reference, _, payload, _ = original_service
-    root = service.root
+    root, server = service.root, runtime._server(service.root)
     original = {"representation": "original", "reference": reference,
                 "version": hashlib.sha256(payload).hexdigest(), "size": len(payload)}
     body = provenance.encode_origin({"inputs": {"original": original}, "assessments": [],
@@ -3061,10 +3060,11 @@ def test_a_sourced_append_commits_while_reads_of_two_clients_hold_their_snapshot
     query = dict(action="query", collection=CID, limit=10, columns=["title"])
     reads = [(a_client("mcp")[0], query), (a_client("rest")[0], dict(action="inspect"))]
     reader_thread, holding, release = threading.local(), [], threading.Event()
-    pin, admit = connection.pin_commit, ReadSession.admit
+    pin, store_ids = connection.pin_commit, server._store_ids
 
     def hold():
-        # Once per read: the Records query holds its query session, the inventory its pinned reader.
+        # Once per read, before it could give back a checkout that it borrowed: the Records query
+        # once it has opened its query snapshot, the inventory once it has pinned its reader.
         if getattr(reader_thread, "holds", False):
             reader_thread.holds = False
             holding.append(threading.get_ident())
@@ -3075,16 +3075,17 @@ def test_a_sourced_append_commits_while_reads_of_two_clients_hold_their_snapshot
         hold()
         return commit
 
-    def held_at_selection(session, *args, **kwargs):
+    def held_at_its_snapshot(reader):
+        ids = store_ids(reader)
         hold()
-        return admit(session, *args, **kwargs)
+        return ids
 
     def read(who, arguments):
         reader_thread.holds = True
         return read_as(root, who, arguments)
 
     monkeypatch.setattr(connection, "pin_commit", held_at_its_pin)
-    monkeypatch.setattr(ReadSession, "admit", held_at_selection)
+    monkeypatch.setattr(server, "_store_ids", held_at_its_snapshot)
     with ThreadPoolExecutor(max_workers=2) as pool:
         replies = [pool.submit(read, who, arguments) for who, arguments in reads]
         try:
@@ -5403,9 +5404,11 @@ def test_a_link_filter_after_a_page_write_answers_once_the_warm_its_refusal_star
     assert walks_inside_a_query == []
 
 
-def test_a_records_query_that_finds_no_link_index_warms_it_for_the_next_one(service, monkeypatch):
-    """A query that finds no published link index answers without it and starts the background warm that
-    publishes one, so the next query resolves the link; or no warm, and the link stays unresolved."""
+def test_a_records_query_that_finds_no_link_index_starts_a_warm_that_resolves_the_link(
+        service, monkeypatch):
+    """A query that finds no published link index answers without it and starts the background
+    warm that publishes one, so a query after that warm resolves the link; with no warm, the link
+    stays unresolved."""
     linked = "88888888-8888-4888-8888-888888888888"
     text = sqlite_text(manifest_text().replace(CID, linked).replace("title: Work", "title: Warmed").replace(
         "    count: {type: integer}\n", "    related: {type: array, items: {type: link}}\n"))

@@ -1129,6 +1129,38 @@ def test_a_read_during_a_pending_takeover_answers_a_settlement_refusal_that_stan
     assert refused.value.code == "COLLECTION_STORE_HEAD_INVALID"
 
 
+def test_a_read_whose_unit_ran_answers_a_settlement_refusal_recorded_after_the_unit(
+        service, monkeypatch):
+    """Defect: a settlement refusal that the store thread recorded after a read's empty admission
+    unit ran did not reach that read. It read beside the writer, while a queued read refused."""
+    from exomem.collection_store import authority, takeover
+    from exomem.collection_store.connection import CollectionStoreError
+
+    root, server = service.root, runtime._server(service.root)
+    send_unit, units = server._open_snapshot_writer, []
+    with monkeypatch.context() as pending, pytest.raises(CollectionStoreError) as refused:
+        pending_takeover(server, pending)
+        # The recheck is due for the read, which sends a unit. The store thread's checkout keeps
+        # the takeover pending.
+        pending.setattr(takeover.Pending, "due",
+                        lambda state, root: threading.current_thread() is not server.thread)
+
+        def unit_then_refusal(until, *, withdraw):
+            units.append(send_unit(until, withdraw=withdraw))
+            # The store thread's next recheck settles, and the settlement refuses.
+            pending.setattr(server.runtime, "_refused", takeover.Refused(
+                server.manager._fencing_token, "COLLECTION_STORE_IDENTITY_CHANGED",
+                "the store changed during settlement", takeover.replica_signature(root),
+                authority.read_marker(root)))
+            return units[-1]
+
+        pending.setattr(server, "_open_snapshot_writer", unit_then_refusal)
+        call(root, "record_memory", **QUERY)
+
+    assert refused.value.code == "COLLECTION_STORE_IDENTITY_CHANGED"
+    assert units == [True]
+
+
 def leave_no_writer(server, cause):
     """Leave the store with no writer to read beside, from another thread."""
     manager = server.manager
@@ -1150,6 +1182,9 @@ def test_a_read_whose_unit_ran_and_left_no_writer_sends_the_next_unit(service, m
     """Defect: a read whose empty admission unit ran and left no writer to read beside queued on
     the store thread, when the lease was released while idle or its token had no open writer."""
     root, server = service.root, runtime._server(service.root)
+    # No maintenance tick starts, so only the read's units open a writer. A writer that a tick
+    # opened would serve the read with no unit, or make its first unit needless.
+    monkeypatch.setattr(server, "_tick_may_start", lambda name, now: False)
     leave_no_writer(server, cause)
     send_unit, units = server._open_snapshot_writer, []
 
@@ -1164,33 +1199,42 @@ def test_a_read_whose_unit_ran_and_left_no_writer_sends_the_next_unit(service, m
     reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
 
     assert [row["title"] for row in reply["rows"]] == ["Canonical"]
-    assert len(units) == 2 and units[-1], "the read did not send a next unit"
+    assert units == [True, True], "the read did not send a next unit"
     names = {span["name"].split("@", 1)[0]: span for span in spans}
     assert names["store.read_beside"]["fields"]["served"] == 1
 
 
+@pytest.mark.parametrize("finds_no_writer", ["the look after a unit", "the next try"])
 def test_a_read_whose_units_keep_leaving_no_writer_answers_that_no_writer_was_ready(
-        service, monkeypatch):
-    """Defect: a Records query whose every empty admission unit ran and left no writer answered
-    QUERY_TIMEOUT, whose repair asks for a narrower query, when its Records time ran out."""
-    root, server = service.root, runtime._server(service.root)
-    send_unit, units = server._open_snapshot_writer, []
+        service, monkeypatch, finds_no_writer):
+    """Defect: at the default timeouts, a Records query whose every empty admission unit ran and
+    left no writer answered for whichever wait its deadline ended: QUERY_TIMEOUT, whose repair asks
+    for a narrower query, a busy coordinator or a store still opening. Its units also ran back to
+    back on the store thread until that deadline."""
+    from exomem.collection_store import reader_gate
 
-    def unit(until, *, withdraw):
-        units.append(send_unit(until, withdraw=withdraw))
-        return units[-1]
+    root, server, manager = service.root, runtime._server(service.root), service.manager
+    admit = manager.admit_snapshot_read
+
+    def released_inside_the_slot(deadline):
+        # Each try's own admission, inside its reader slot, finds the lease released again, as
+        # when an idle release follows every unit at once.
+        return None if reader_gate.current() is not None else admit(deadline)
 
     with monkeypatch.context() as no_writer, pytest.raises(OpError) as refused:
-        no_writer.setattr(server, "_open_snapshot_writer", unit)
-        # Every look and every try finds no writer, as when the lease is released again at once.
-        # Work on the store thread may reopen a retired writer, so retiring it cannot hold this.
-        no_writer.setattr(server, "_snapshot_writer_admitted", lambda **look: False)
-        no_writer.setattr(service.manager, "admit_snapshot_read", lambda deadline: None)
+        units = counted_units(server, no_writer)
+        if finds_no_writer == "the look after a unit":
+            # Work on the store thread may reopen a retired writer, so retiring it cannot hold this.
+            no_writer.setattr(server, "_snapshot_writer_admitted", lambda **look: False)
+        no_writer.setattr(manager, "admit_snapshot_read", released_inside_the_slot)
         call(root, "record_memory", **QUERY)
 
     assert refused.value.code == "COLLECTION_STORE_BUSY"
     assert "no writer ready" in refused.value.message
     assert len(units) > 1 and all(units), "the read did not keep sending units"
+    # The pause before each next unit doubles from 5 ms up to 100 ms, so the two-second Records
+    # deadline leaves room for about two dozen units.
+    assert len(units) <= 30, "the read sent its units back to back"
 
 
 def test_a_store_read_inside_a_command_leaves_the_commands_ownership_recheck(service, monkeypatch):

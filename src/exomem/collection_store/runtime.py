@@ -46,8 +46,9 @@ DRAIN_SHARE = 0.5
 #: The `_Collections/` watch (A4): stat the replica every tick; hash it only when that changes.
 WATCH_SECONDS = 1.0
 _BUSY_RETRY_SECONDS = 0.05
-#: What a read pauses before it reads again after a commit moved a collection that it reads (design D6). The pause
-#: doubles per try up to the cap, and the read's own deadline ends the tries.
+#: What a read pauses before it reads again after a commit moved a collection that it reads
+#: (design D6), or before its next empty admission unit after one ran (D5). The pause doubles
+#: per try up to the cap, and the read's own deadline ends the tries.
 _REREAD_PAUSE_SECONDS = 0.005
 _REREAD_PAUSE_MAX_SECONDS = 0.1
 #: What `_read_beside` returns when a commit moved a collection under a read, for `read_beside` to read again.
@@ -663,12 +664,17 @@ class CollectionStoreRuntime:
 
         if self.manager.config.enabled:
             self.manager.validate_fencing_token(token)
-        # Reads of an unadmitted copy continue, except while its migration fails: the
-        # refusal then names the failure and its retry, and reads never repeat the attempt.
-        if not self.reporting_ready(token) and not (
-            reads and self._takeover is not None and self._takeover.code != SCHEMA_PENDING and self.path.exists()
-        ):
-            raise self._refusal()
+        if not self.reporting_ready(token):
+            refused = self._refused
+            if reads and refused is not None and refused.token == token:
+                # A settlement refusal admits no reads (``takeover.Refused``): it reaches every
+                # read of this token, on either route, until a recheck settles again.
+                raise refused.error()
+            # Reads of an unadmitted copy continue, except while its migration fails: the
+            # refusal then names the failure and its retry, and reads never repeat the attempt.
+            if not (reads and self._takeover is not None and self._takeover.code != SCHEMA_PENDING
+                    and self.path.exists()):
+                raise self._refusal()
         self.sample_head()
 
     def reads_pending_takeover(self, token):
@@ -2239,7 +2245,7 @@ class StoreServer:
                                            queue=queue, records_query=records_query, exits=exits, borrow=borrow,
                                            refreshed=refreshed, title_preflight=title_preflight,
                                            accept_until=acceptance, lock_waits=lock_waits)
-                attempt = 0
+                attempt = sent = 0
                 withdrawn = False
                 refreshing = False
                 while answer is _COMMIT_MOVED or isinstance(answer, (_StaleSnapshot, _WriterAdmission)):
@@ -2250,6 +2256,7 @@ class StoreServer:
                     moved = answer is _COMMIT_MOVED
                     reopen = isinstance(answer, _WriterAdmission)
                     unit_ran = False
+                    reached = []
                     refreshing = refreshing or moved or bool(refreshed)
                     held.close()
                     if moved:
@@ -2272,17 +2279,28 @@ class StoreServer:
                             # deadline, not a Records timeout, ends a wait for a writer (D8).
                             with request_budget.checking(None):
                                 while answer.open_writer:
+                                    if sent:
+                                        # After a unit that ran, the next one pauses first, as
+                                        # a reread does, so units that leave no writer keep to
+                                        # a pace on the store thread.
+                                        pause = _REREAD_PAUSE_SECONDS * 2 ** min(sent - 1, 8)
+                                        left = acceptance - time.monotonic()
+                                        if left > 0:
+                                            time.sleep(min(pause, _REREAD_PAUSE_MAX_SECONDS, left))
+                                        if time.monotonic() >= acceptance:
+                                            raise self._no_snapshot_writer()
                                     # A unit that another request's checkout made needless is
                                     # withdrawn once. The next unit runs, so a writer that
                                     # keeps failing admission ends the tries.
                                     unit_ran = self._open_snapshot_writer(
                                         acceptance, withdraw=not withdrawn)
                                     withdrawn = withdrawn or not unit_ran
+                                    sent += unit_ran
                                     # A unit that ran and left no writer sends the next one (D5).
                                     if (not unit_ran
                                             or self._snapshot_writer_admitted(rechecked=True)):
                                         break
-                            if time.monotonic() >= acceptance:
+                            if sent and time.monotonic() >= acceptance:
                                 # No wait for the lease or a reader slot starts past the deadline.
                                 raise self._no_snapshot_writer()
                         else:
@@ -2296,12 +2314,17 @@ class StoreServer:
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
                             records_query=False if moved else answer.records_query, exits=exits, borrow=False,
                             refreshing=refreshing, refreshed=refreshed, title_preflight=title_preflight,
-                            accept_until=acceptance, lock_waits=lock_waits, unit_ran=unit_ran)
+                            accept_until=acceptance, lock_waits=lock_waits, unit_ran=unit_ran,
+                            reached=reached)
                     except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
                         # The deadline ended inside a try that a commit made necessary: the read did not time out
                         # on its own work, the collection kept changing under it.
                         if moved:
                             raise connection.release_changed(kept_changing) from None
+                        # A try after the read's units that the deadline ends before it reaches a
+                        # writer: the read spent its time waiting for one (D8).
+                        if reopen and sent and not reached and time.monotonic() >= acceptance:
+                            raise self._no_snapshot_writer() from None
                         raise
                     except OpError as error:
                         # The lifetime ends such a try as `QUERY_TIMEOUT` (the query's own
@@ -2311,6 +2334,9 @@ class StoreServer:
                         ended = ("QUERY_TIMEOUT", "QUERY_BUSY", "COLLECTION_STORE_BUSY")
                         if moved and error.code in ended and time.monotonic() >= until:
                             raise connection.release_changed(kept_changing) from None
+                        if (reopen and sent and not reached and error.code in ended
+                                and time.monotonic() >= acceptance):
+                            raise self._no_snapshot_writer() from None
                         raise
                 fields["served"] = int(not exits)
                 return answer
@@ -2418,12 +2444,13 @@ class StoreServer:
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, exits, accept_until,
                      lock_waits, borrow=True, refreshing=False, refreshed, title_preflight=None,
-                     unit_ran=False):
+                     unit_ran=False, reached=None):
         """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
 
         ``refreshed`` is shared by every try of one read, and holds a mark once a stale release gave the read its
         one fresh snapshot (design D4): a second stale release ends the read, whichever route runs it.
         ``unit_ran`` marks the try after the read's empty admission unit ran on the store thread.
+        ``reached`` takes a mark once the try has an admitted writer to read beside.
         """
         from ..cli_ops import OpError
         from ..collection_refs import TitleAmbiguity
@@ -2573,6 +2600,8 @@ class StoreServer:
                     # One rollback check after admission, as a borrow checks after its checkout.
                     capability.require_not_disabled(self.root)
                 handle = admitted_handle(token)
+                if handle is not None and reached is not None:
+                    reached.append(True)
             # A borrowed read queues where no writer is admitted.
             if handle is None and borrow:
                 if self._idle_released():
