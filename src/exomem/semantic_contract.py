@@ -5064,7 +5064,7 @@ def prepare_heading_enrichment(root: Path, change: instances.ProspectiveDefiniti
     # Ordinary reads and unrelated saves never wait for the candidate prepared here.
     checkpoint = request_budget.current_checkpoint()
     budget = foreground_priority.PassBudget(
-        independent=True, wait_share=0.75,
+        independent=True, wait_share=0.85,
         max_waited=checkpoint.remaining() if checkpoint is not None else None,
     )
     with (call_spans.span("preflight.heading_enrichment", {}) as measured,

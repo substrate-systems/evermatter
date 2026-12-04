@@ -9893,15 +9893,15 @@ def _prepare_heading_registry(
     from .collection_store import connection
     from .vocabulary.registry import RegistryError
 
-    # Leave the rest of the origin budget to the guarded write and its response.
-    # The optional pass can cover the warm load target, yet never waits indefinitely for readers or CPU.
+    # Give the detached pass time to yield through load. Keep at least half the
+    # remaining intake and the connector delivery reserve for the guarded write.
     parent_budget = request_budget.current()
-    allowance = 10.0
+    allowance = 20.0
     if parent_budget is not None:
         intake = parent_budget.remaining() - request_budget.DELIVERY_RESERVE_SECONDS
         if intake <= 0:
             return
-        allowance = min(allowance, intake / 4)
+        allowance = min(allowance, intake / 2)
     checkpoint = request_budget.ReadCheckpoint(
         request_budget.RequestBudget(seconds=allowance), bound_store_reads=True,
     )
