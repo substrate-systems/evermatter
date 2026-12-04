@@ -362,9 +362,9 @@ A sidecar file that a batch adds SHALL get its own registry and the same schema-
 
 #### Scenario: A sidecar reader cuts withheld pages before it ranks
 
-- **WHEN** a filtering caller's semantic, passage or activation read reaches the embedding sidecar or the working-set index
+- **WHEN** a filtering caller's semantic or activation read reaches the embedding sidecar or the working-set index
 - **THEN** the reader applies the request's page cut before any top-k, count or ranking statistic
-- **AND** the passage lexical lane ranks over statistics from the cut, with no FTS5 `bm25()` and no document count of the whole sidecar
+- **AND** a passage search serves only a caller with whole-namespace content authority, so no caller with a withheld page ranks passages
 
 #### Scenario: A new sidecar table needs a registry entry
 

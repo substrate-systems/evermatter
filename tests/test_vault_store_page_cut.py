@@ -1,29 +1,24 @@
 """A restricted caller's ranking reads only the pages that its view admits.
 
 OpenSpec join-page-visibility-in-the-store, D8 and D9: a restricted `find` takes its pool and its
-ranking statistics from the caller's named pages, and the passage lane's lexical ranking takes its
-statistics from the released pages. The restricted answer must be the one that the same caller
-gets once the withheld pages are deleted.
+ranking statistics from the caller's named pages. The restricted answer must be the one that the
+same caller gets once the withheld pages are deleted.
 """
 
 # Imported fixtures are requested by each test's arguments.
 # ruff: noqa: F811
 from __future__ import annotations
 
-from _vault_backend import backend_writer
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_vault_store_embeddings import catch_up, encoder  # noqa: F401
 from test_vault_store_graph_readers import write_pages
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_surface import READ_INVOCATIONS
 from test_vault_store_read_write import stored  # noqa: F401
-from test_vault_store_readers import EXTERNAL, restrict_external
+from test_vault_store_readers import restrict_external
 from test_vault_store_visibility_parity import delete_pages, external_answer
 
-from exomem import commands, embeddings, lexstore, passage_terms, schema
-from exomem.collection_store import connection, preview
-from exomem.governance.principal import request_scope
-from exomem.vault_store import derivation, read, rederive, write
+from exomem.collection_store import connection
+from exomem.vault_store import rederive
 
 FIND = READ_INVOCATIONS["find"]
 FIND_ARGUMENTS = {"query": "orchard pruning", "limit": 10, "rerank": False}
@@ -119,51 +114,3 @@ def test_a_restricted_find_keeps_its_answer_while_admission_rows_backfill(vault)
     assert {hit["path"] for hit in current} == released.keys()
     # The window's reply also says that a background pass is checking the stored rows.
     assert backfilling["hits"] == current
-
-
-def test_a_restricted_passage_ranking_weighs_words_over_the_released_pages_alone(
-    stored, encoder, monkeypatch
-):
-    """With one query word kept, the rarer word alone decides which passages match. Among the
-    released Sources "oil" is rarer than "lantern"; the withheld Sources each say "oil", and
-    counted over the whole sidecar they made "lantern" the word kept."""
-    monkeypatch.setattr(passage_terms, "term_budget", lambda: lexstore.QueryTermBudget(
-        max_units=1, max_stems=40, common_fraction=1.0, common_min_pages=100,
-    ))
-    restrict_external(stored, 'tags: ["secret"]')
-
-    def capture(title, texts, tags=None):
-        return commands.op_capture_source(
-            stored, schema.load_source_schema(stored), title=title, source_kind="session", tags=tags,
-            passages=[{"key": f"{title}-{n}", "text": text} for n, text in enumerate(texts)],
-        )["source"]["path"]
-
-    with backend_writer(stored):
-        lamp = capture("Lamp log", ["The lantern hangs by the door.", "A lantern lit the stair.", "The lantern swung."])
-        fuel = capture("Fuel log", ["Oil for the stove.", "The oil ran low."])
-        withheld = [
-            capture(f"Cellar log {n}", [f"Oil barrel {n} in the cellar.", f"Oil cask {n}."], tags=["secret"])
-            for n in range(6)
-        ]
-    catch_up(stored)
-    index = embeddings.get_embedding_index(stored)
-
-    def lexical_hits(allowed):
-        # Outside a write's binding, which would withhold every page from another caller.
-        with request_scope(EXTERNAL), read.request_snapshot(stored):
-            cut = read.page_cut(stored, "released_pages")
-            hits = index.select_passage_terms("lantern oil", 10, allowed_paths=allowed, admitted=cut)
-        return [(path, chunk, score) for path, chunk, _ref, score in hits]
-
-    present = lexical_hits({lamp, fuel, *withheld})
-    with backend_writer(stored):
-        writer = preview.bound_writer(stored)
-        write.commit(writer, write.StoreChange(
-            write.Origin.GOVERNED, "delete withheld", deletes=tuple(write.PageDelete(path) for path in withheld),
-        ))
-        derivation.drain(stored, writer)
-    catch_up(stored)
-    absent = lexical_hits({lamp, fuel})
-
-    assert {path for path, _chunk, _score in present} == {fuel}
-    assert present == absent

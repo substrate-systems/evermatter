@@ -183,7 +183,7 @@ Name mentions keep vault-wide ambiguity. The entity-mention change accepted that
 
 ### D8. Ranking keeps admitted statistics
 
-A restricted `find` takes its admission from `named_pages`, and its ranking statistics come from the same set. For a filtering caller, the passage lane of `ask_memory` and `search` ranks its lexical matches over statistics drawn from the page cut (D9), as the page and unit lanes rank over admitted statistics: it runs no FTS5 `bm25()` and reads no document count of the whole embedding sidecar. The BM25 statistics stay with `_admitted_corpus_statistics` (`src/exomem/lexstore.py:12898`), keyed by the admitted relation's content and the generation, never by the caller.
+A restricted `find` takes its admission from `named_pages`, and its ranking statistics come from the same set. The passage lane of `ask_memory` and `search` serves only a caller with whole-namespace content authority (`passage_evidence._require_authority`), so no caller with a withheld page ranks there. If that changes, the lane ranks a filtering caller's lexical matches over statistics drawn from the page cut (D9), with no FTS5 `bm25()` and no document count of the whole embedding sidecar. The BM25 statistics stay with `_admitted_corpus_statistics` (`src/exomem/lexstore.py:12898`), keyed by the admitted relation's content and the generation, never by the caller.
 
 FTS5 `bm25()` never ranks a filtering caller. It uses whole-corpus statistics, which would open a document-frequency channel that today's code closes.
 
