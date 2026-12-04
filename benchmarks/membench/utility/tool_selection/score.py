@@ -536,8 +536,14 @@ def _canonical_checks(key: Key, before: Mapping, after: Mapping, *, final: bool)
     for domain in ("media", "machine", "registry_paths", "other_preferences", "governance"):
         if before.get(domain) != after.get(domain):
             reasons.append(f"{domain} changed outside the request")
+    # History belongs to a registry file, and several subjects can share one file: a save to the
+    # requested subject's file is that save's own history under every subject stored there.
+    paths = after.get("registry_paths", {})
+    requested = paths.get(key.registry["subject"], {}).get("history") if key.registry is not None else None
     for subject in set(before.get("registry_history", {})) | set(after.get("registry_history", {})):
         if key.registry is not None and subject == key.registry["subject"]:
+            continue
+        if requested is not None and paths.get(subject, {}).get("history") == requested:
             continue
         if before.get("registry_history", {}).get(subject) != after.get("registry_history", {}).get(subject):
             reasons.append(f"registry history for {subject} changed outside the request")

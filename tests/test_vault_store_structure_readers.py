@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_admitted_view import settle
 from test_vault_store_graph_readers import record_store_reads
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import put, stored, writer  # noqa: F401
+from test_vault_store_readers import EXTERNAL, restrict_external
 
-from exomem import commands, find, overview, semantic_census
-from exomem.vault_store import read, write
+from exomem import access, commands, find, overview, semantic_census
+from exomem.governance import trusted_views
+from exomem.governance.principal import request_scope
+from exomem.vault_store import derivation, read, write
 from exomem.writer_lease import invoke_command
 
 pytestmark = pytest.mark.timeout(900)
@@ -40,12 +45,255 @@ def test_structure_reads_unprojected_subtrees_without_opening_oversized_pages(
     assert report["totals"]["files"] == 2
     assert report["totals"]["bytes"] == len(small) + len(large)
     assert report["skipped"]["oversized_files"] == 1
-    body_reads = [sql for sql in statements if "body FROM store_pages" in sql]
+    body_reads = [sql for sql in statements if "body FROM " in sql and "store_pages" in sql]
     assert body_reads
     assert all(f"{folder}/large.md" not in sql for sql in body_reads)
     assert all(f"{folder}/small.md" in sql or "_Schema/" in sql for sql in body_reads)
     assert events["page_io"] == []
     assert len(events["snapshots"]) == 1
+
+
+def test_capped_overview_keeps_empty_folders_in_the_owner_count(stored):  # noqa: F811
+    """The owner still counts an empty folder in the children below the depth cap."""
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+    before = invoke_command(command, stored, max_depth=0)["tree"][0]["children_omitted"]
+    (stored / "Empty folder").mkdir()
+    after = invoke_command(command, stored, max_depth=0)["tree"][0]["children_omitted"]
+    assert after == before + 1
+
+
+def test_withheld_file_does_not_change_overview_conflicts_or_leaf_refusal(stored, writer):  # noqa: F811
+    folder = "Knowledge Base/Notes/Inventory"
+    original = f"{folder}/Registry.md"
+    copy = f"{folder}/Registry 2.md"
+    restrict_external(stored, 'tags: ["secret"]')
+    write.commit(writer, put(copy, b"# Registry copy\n"))
+    settle(stored, writer)
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    def report():
+        return invoke_command(command, stored, path=folder)
+
+    def refusal(path):
+        with pytest.raises(ValueError) as error:
+            invoke_command(command, stored, path=path)
+        return str(error.value)
+
+    with request_scope(EXTERNAL):
+        before = report()
+        missing = refusal(original)
+    write.commit(writer, put(original, b"---\ntags: [secret]\n---\n# Registry\n"))
+    settle(stored, writer)
+
+    with request_scope(EXTERNAL):
+        assert report() == before
+        assert refusal(original) == missing
+        assert refusal(copy).startswith("NOT_A_DIR:")
+    assert report()["junk"]["sync_conflicts"] == ["Registry 2.md"]
+    assert refusal(original).startswith("NOT_A_DIR:")
+
+
+def test_overview_alias_to_a_withheld_loose_file_reads_as_missing(stored):  # noqa: F811
+    folder = stored / "Loose"
+    folder.mkdir()
+    target = folder / "Private.txt"
+    alias = folder / "Shortcut.txt"
+    restrict_external(stored, 'paths: ["Loose/Private.txt"]')
+    (folder / "Shortcut 2.txt").write_text("A visible file", encoding="utf-8")
+    try:
+        alias.symlink_to(target.name)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    def refusal():
+        with pytest.raises(ValueError) as error:
+            invoke_command(command, stored, path="Loose/Shortcut.txt")
+        return str(error.value)
+
+    with request_scope(EXTERNAL):
+        missing = refusal()
+        target.write_text("A withheld file", encoding="utf-8")
+        assert refusal() == missing
+        assert invoke_command(command, stored, path="Loose")["junk"]["sync_conflicts"] == []
+
+
+def test_withheld_content_does_not_change_skipped_folder_diagnostics(stored, writer):  # noqa: F811
+    folder = "Knowledge Base/Notes/Inventory"
+    restrict_external(stored, 'tags: ["secret"]')
+    write.commit(writer, put(f"{folder}/Open.md", b"# Open\n"))
+    settle(stored, writer)
+    (stored / folder / "Empty").mkdir(parents=True)
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    def report(include_hidden=False):
+        return invoke_command(command, stored, path=folder, include_hidden=include_hidden)
+
+    with request_scope(EXTERNAL):
+        before = report()
+        included_before = report(include_hidden=True)
+    hidden = f"{folder}/Storage/_attachments"
+    write.commit(writer, put(f"{hidden}/Withheld.md", b"---\ntags: [secret]\n---\n# Withheld\n"))
+    write.commit(writer, put(f"{folder}/Empty/Withheld.md", b"---\ntags: [secret]\n---\n# Withheld\n"))
+    settle(stored, writer)
+    shutil.rmtree(stored / hidden, ignore_errors=True)
+
+    with request_scope(EXTERNAL):
+        assert report() == before
+        assert report(include_hidden=True) == included_before
+    assert "_attachments" in report()["skipped"]["dirs"]
+
+
+def test_restricted_overview_reports_managed_root_from_admitted_pages(stored, writer):  # noqa: F811
+    restrict_external(stored, 'paths: ["**"]')
+    settle(stored, writer)
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    with request_scope(EXTERNAL):
+        report = invoke_command(command, stored)
+        assert report["totals"]["files"] == 0
+        assert report["kb"] == {"present": False}
+    assert invoke_command(command, stored)["kb"]["present"] is True
+
+    managed = stored / "Knowledge Base"
+    (managed / "_Governance/rules/secret-external.yaml").unlink()
+    loose = stored / "Loose"
+    loose.mkdir()
+    (loose / "Visible.txt").write_text("A visible file", encoding="utf-8")
+    with read.snapshot(stored) as snapshot:
+        sections = {
+            path.removeprefix("Knowledge Base/").split("/", 1)[0]
+            for path in snapshot.page_paths() if path.startswith("Knowledge Base/")
+        }
+    config = access.access_config_path(stored)
+    sections.update(entry.name for entry in managed.iterdir())
+    sections.add(config.name)
+    config.write_text(json.dumps({"excluded": sorted(sections)}), encoding="utf-8")
+    settle(stored, writer)
+
+    with request_scope(EXTERNAL):
+        assert invoke_command(command, stored)["kb"] == {"present": False}
+        assert invoke_command(command, stored, path="Loose")["kb"] == {"present": False}
+
+    extras = managed / "Extras"
+    extras.mkdir()
+    (extras / "Admitted.txt").write_text("An admitted managed file", encoding="utf-8")
+    with request_scope(EXTERNAL):
+        assert invoke_command(command, stored)["kb"] == {"present": True, "path": "Knowledge Base", "files": 1}
+        assert invoke_command(command, stored, path="Loose")["kb"] == {"present": True, "path": "Knowledge Base"}
+
+
+def test_scoped_overview_marker_reads_a_withheld_managed_tree_without_a_query_per_folder(stored, writer):  # noqa: F811
+    """A small scoped overview must not pay one store read for each folder of a withheld managed tree."""
+    folders = [f"Knowledge Base/Withheld/Folder {index}" for index in range(12)]
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=tuple(write.PagePut(f"{folder}/Page.md", b"# Withheld\n") for folder in folders),
+    ))
+    restrict_external(stored, 'paths: ["Knowledge Base/**"]')
+    settle(stored, writer)
+    loose = stored / "Loose"
+    loose.mkdir()
+    (loose / "Visible.txt").write_text("A visible file", encoding="utf-8")
+
+    statements = []
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        snapshot.connection.set_trace_callback(statements.append)
+        try:
+            report = overview.overview(stored, path="Loose")
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+    assert report["totals"]["files"] == 1
+    assert report["kb"] == {"present": False}
+    # Batched reads may name every folder at once; a read for each folder would name them one by one.
+    folder_reads = [sql for sql in statements if any(folder in sql for folder in folders)]
+    assert len(folder_reads) < len(folders), folder_reads
+
+
+@pytest.mark.parametrize(
+    "folder",
+    ["Knowledge Base/Extras", "Knowledge Base/Notes", "Knowledge Base/Notes/Extras"],
+    ids=["disk-only", "beside-a-withheld-page", "below-a-withheld-page"],
+)
+def test_scoped_overview_marker_stops_at_the_first_admitted_loose_file(stored, writer, monkeypatch, folder):  # noqa: F811
+    """Loose files are decided one at a time, so the marker must not decide every one of them.
+
+    A loose file beside or below a withheld page counts as one in a disk-only folder does, as the whole-vault walk
+    counts it: otherwise the marker would answer differently for a withheld page and a missing one.
+    """
+    from exomem import published_admission
+    from exomem.governance import egress
+
+    write.commit(writer, put("Knowledge Base/Notes/Withheld.md", b"# Withheld\n"))
+    restrict_external(stored, 'paths: ["Knowledge Base/**"]')
+    settle(stored, writer)
+    (stored / folder).mkdir(parents=True, exist_ok=True)
+    loose = [f"{folder}/File {index:02d}.txt" for index in range(20)]
+    for path in loose:
+        (stored / path).write_text("A loose file", encoding="utf-8")
+    (stored / "Loose").mkdir()
+    (stored / "Loose" / "Visible.txt").write_text("A visible file", encoding="utf-8")
+    decided = []
+    original = egress.release_walk_filter
+
+    def loose_extras_admitted(*arguments, **keywords):
+        keep = original(*arguments, **keywords)
+
+        def decide(path, _publish):
+            if path in loose:
+                decided.append(path)
+                return True, False
+            return keep is None or keep(path), False
+
+        # A real filter offers a set decision too; deciding a set decides every path in it.
+        return published_admission.AdmittedPredicate(published_admission.Admission(
+            lambda: None, decide, lambda paths, publish: {path: decide(path, publish) for path in paths},
+        ))
+
+    monkeypatch.setattr(egress, "release_walk_filter", loose_extras_admitted)
+    with request_scope(EXTERNAL):
+        report = overview.overview(stored, path="Loose")
+
+    assert report["kb"] == {"present": True, "path": "Knowledge Base"}
+    assert len(decided) == 1, decided
+
+
+def test_restricted_overview_respects_a_skipped_managed_root(stored, writer, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "_attachments")
+    write.commit(writer, put("_attachments/Notes/Visible.md", b"# Visible\n"))
+    settle(stored, writer)
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    with request_scope(EXTERNAL):
+        assert invoke_command(command, stored)["kb"] == {"present": False}
+        # A scope inside the skipped root answers as the whole-vault walk does.
+        assert invoke_command(command, stored, path="_attachments/Notes")["kb"] == {"present": False}
+        assert invoke_command(command, stored, include_hidden=True)["kb"] == {
+            "present": True, "path": "_attachments", "files": 1,
+        }
+
+
+def test_overview_marker_includes_a_visible_page_waiting_for_derivation(stored, writer, monkeypatch):  # noqa: F811
+    monkeypatch.setenv("EXOMEM_KB_DIRNAME", "Library")
+    path = "Library/Notes/Visible.md"
+    loose = stored / "Loose"
+    loose.mkdir()
+    (loose / "Visible.txt").write_text("A visible file", encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(derivation, "drain", lambda *_arguments, **_keywords: None)
+        write.commit(writer, put(path, b"# Visible\n"))
+    command = next(command for command in commands.COMMANDS if command.name == "overview")
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        assert snapshot.connection.execute(
+            "SELECT 1 FROM store_derivation_queue WHERE path = ?", (path,),
+        ).fetchone() is not None
+        root = invoke_command(command, stored)
+        scoped = invoke_command(command, stored, path="Loose")
+
+    assert root["kb"] == {"present": True, "path": "Library", "files": 1}
+    assert scoped["kb"] == {"present": True, "path": "Library"}
 
 
 def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(
@@ -62,6 +310,9 @@ def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(
     statements = []
     with record_store_reads(stored, monkeypatch) as events, read.request_snapshot(stored):
         with read.snapshot(stored) as snapshot:
+            page_sources = tuple(
+                trusted_views.source(snapshot.connection, name) for name in ("store_pages", "store_pages_meta")
+            )
             snapshot.connection.set_trace_callback(statements.append)
             try:
                 report = semantic_census.scan(stored, path=folder, max_files=16, max_bytes=len(body) * 16)
@@ -70,9 +321,9 @@ def test_semantic_census_batches_pages_and_keeps_file_and_byte_limits(
     assert report["coverage"]["markdown_files_scanned"] == 16
     assert report["coverage"]["bytes_scanned"] == len(body) * 16
     assert report["coverage"]["truncated"] is True
-    page_reads = [sql for sql in statements if "FROM store_pages" in sql]
+    page_reads = [sql for sql in statements if any(source in sql for source in page_sources)]
     record_property("page_reads", len(page_reads))
-    assert len(page_reads) <= 12, page_reads
+    assert 0 < len(page_reads) <= 12, page_reads
     assert events["page_io"] == []
     assert len(events["snapshots"]) == 1
     with read.request_snapshot(stored):
@@ -150,6 +401,7 @@ def test_undecodable_census_pages_do_not_trigger_a_query_per_later_page(
     ))
     statements = []
     with read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        pages = trusted_views.source(snapshot.connection, "store_pages")
         snapshot.connection.set_trace_callback(statements.append)
         try:
             report = semantic_census.scan(stored, path=folder, max_files=1)
@@ -157,6 +409,6 @@ def test_undecodable_census_pages_do_not_trigger_a_query_per_later_page(
             snapshot.connection.set_trace_callback(None)
     assert report["coverage"]["unreadable_files"] == 16
     assert report["coverage"]["markdown_files_scanned"] == 1
-    page_reads = [sql for sql in statements if "body FROM store_pages" in sql]
+    page_reads = [sql for sql in statements if "body FROM " in sql and pages in sql]
     record_property("body_reads", len(page_reads))
-    assert len(page_reads) <= 10, page_reads
+    assert 0 < len(page_reads) <= 10, page_reads

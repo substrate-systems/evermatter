@@ -748,11 +748,12 @@ def _connect_existing_owner_target(
     descriptor_id = reserved_paths.state_target_descriptor_id(root, target)
     if descriptor_id not in {"graph-store", "graph-rebuild"}:
         raise RuntimeError("graph SQLite target is not owner-bound")
+    # Both graph SQLite descriptors require external placement at the retained owner open.
     with reserved_paths._subsystem_authority_scope("epistemic_graph"):
         with reserved_paths._identity_coordination_scope(
             root,
             descriptor_ids=(descriptor_id,),
-            identity_may_change=not readonly,
+            identity_may_change=False,
             deadline=identity_deadline,
         ):
             with reserved_paths._sqlite_owner_target_scope(
@@ -1048,6 +1049,7 @@ def _backup_graph_rebuild_into_store(
             with reserved_paths._identity_coordination_scope(
                 root,
                 descriptor_ids=("graph-rebuild", "graph-store"),
+                identity_may_change=False,
             ):
                 retained_temporary = retained.enter_context(
                     reserved_paths._sqlite_owner_target_scope(
@@ -3404,6 +3406,7 @@ class EpistemicGraphIndex:
                 with reserved_paths._identity_coordination_scope(
                     self.vault_root,
                     descriptor_ids=(descriptor_id,),
+                    identity_may_change=False,
                 ):
                     with reserved_paths._sqlite_owner_target_scope(
                         self.vault_root,
@@ -3428,6 +3431,7 @@ class EpistemicGraphIndex:
             with reserved_paths._identity_coordination_scope(
                 self.vault_root,
                 descriptor_ids=(descriptor_id,),
+                identity_may_change=False,
             ):
                 with reserved_paths._sqlite_owner_target_scope(
                     self.vault_root,
@@ -13078,13 +13082,25 @@ def _relation_labels(
     return frozenset(labels)
 
 
+def family_relation_keys(
+    registry: relation_registry.RelationRegistry, families: Collection[str],
+    behaviours: Collection[str] = (),
+) -> list[str]:
+    """Every key, core or vault, whose family is one of `families` or that has one of `behaviours`.
+
+    A vault relation can declare a behaviour that its parent lacks, so selection reads each key's
+    own behaviours instead of relying on an extension rolling up to its parent.
+    """
+    return sorted(key for key in registry.keys
+                  if registry.family_of(registry.terminal_replacement(key) or key) in families
+                  or not registry.behaviours_of(key).isdisjoint(behaviours))
+
+
 def _family_relation_predicate(
     registry: relation_registry.RelationRegistry, families: Collection[str],
     interpretations: semantic_index.Interpretations, behaviours: Collection[str] = (),
 ) -> tuple[str, list[Any]]:
-    keys = sorted(key for key in registry.keys
-                  if registry.family_of(registry.terminal_replacement(key) or key) in families
-                  or not registry.behaviours_of(key).isdisjoint(behaviours))
+    keys = family_relation_keys(registry, families, behaviours)
     plan = traversal_profiles.relation_query_plan(registry, keys)
     labels = _relation_labels(
         plan,
@@ -18130,8 +18146,11 @@ class GraphView:
             if any(self.allowed(source) for source in pending_paths):
                 raise GraphSnapshotUnavailable("the unit link index has pending pages")
         if incoming:
+            from .governance import trusted_views
+
+            prior_paths = trusted_views.source(self.conn, "prior_paths")
             names = {path, *(prior for (prior,) in self.conn.execute(
-                "SELECT prior_path FROM prior_paths WHERE path = ?", (path,),
+                f"SELECT prior_path FROM {prior_paths} WHERE path = ?", (path,),  # noqa: S608
             ))}
             keys = sorted(_dependency_changed_keys(names, shared))
             # An existence proof can stop in either indexed branch. A page needs both in order.

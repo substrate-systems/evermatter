@@ -1464,9 +1464,9 @@ def test_a_first_turn_waits_for_a_short_identity_warm_instead_of_abstaining(
     _seed_live_recall(activation_vault)
     real_build = reserved_paths._build_baseline_identity_catalogue
 
-    def slow_build(root: Path):
+    def slow_build(root: Path, **kwargs):
         time.sleep(0.5)
-        return real_build(root)
+        return real_build(root, **kwargs)
 
     monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", slow_build)
     _drop_identity_inventory(activation_vault)
@@ -1490,9 +1490,9 @@ def test_a_first_turn_still_abstains_when_the_identity_warm_outlasts_its_wait(
     release = threading.Event()
     real_build = reserved_paths._build_baseline_identity_catalogue
 
-    def stalled_build(root: Path):
+    def stalled_build(root: Path, **kwargs):
         release.wait(30)
-        return real_build(root)
+        return real_build(root, **kwargs)
 
     monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", stalled_build)
     _drop_identity_inventory(activation_vault)
@@ -1553,9 +1553,9 @@ def test_a_door_turn_with_both_warm_ups_pending_waits_once_inside_a_quarter_of_i
     release = threading.Event()
     real_build = reserved_paths._build_baseline_identity_catalogue
 
-    def stalled_build(root: Path):
+    def stalled_build(root: Path, **kwargs):
         release.wait(30)
-        return real_build(root)
+        return real_build(root, **kwargs)
 
     monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", stalled_build)
     _drop_identity_inventory(activation_vault)
@@ -1587,9 +1587,9 @@ def test_a_turn_without_a_request_budget_never_waits_for_the_warm_up(
     release = threading.Event()
     real_build = reserved_paths._build_baseline_identity_catalogue
 
-    def stalled_build(root: Path):
+    def stalled_build(root: Path, **kwargs):
         release.wait(30)
-        return real_build(root)
+        return real_build(root, **kwargs)
 
     monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", stalled_build)
     _drop_identity_inventory(activation_vault)
@@ -1604,6 +1604,7 @@ def test_a_turn_without_a_request_budget_never_waits_for_the_warm_up(
     assert packet["abstention"]["reason"] == "index_warming"
     assert elapsed < 1.0, f"a budget-less turn waited {elapsed:.1f} s"
 
+
 def test_a_warming_turn_names_an_inventory_build_that_keeps_failing(
     activation_vault: Path, monkeypatch: pytest.MonkeyPatch, budget_free
 ) -> None:
@@ -1615,7 +1616,7 @@ def test_a_warming_turn_names_an_inventory_build_that_keeps_failing(
     monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
     _seed_live_recall(activation_vault)
 
-    def failing_build(root: Path):
+    def failing_build(_root: Path, **_kwargs):
         raise RuntimeError("the walk failed")
 
     monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", failing_build)

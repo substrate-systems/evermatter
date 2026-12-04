@@ -494,6 +494,19 @@ def test_two_different_keys_verify_with_the_proof_key_and_never_try_both(vault, 
         assert cloud_origin.verify_request(_mcp_origin(upload_signer, LOGIN_A)) is None
 
 
+def test_staging_a_proof_key_keeps_both_gateway_signers_valid(vault, monkeypatch):
+    with _cell_with_keys(monkeypatch, upload_key=False, proof_key=True) as (current, _app):
+        next_signer = Ed25519PrivateKey.generate()
+        next_proof = _mcp_origin(next_signer, LOGIN_A)
+        assert cloud_origin.verify_request(next_proof) is None
+
+        monkeypatch.setenv("EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY", next_signer.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo,
+        ).decode())
+        assert cloud_origin.verify_request(next_proof).origin == cloud_origin.Origin(**LOGIN_A)
+        assert cloud_origin.verify_request(_mcp_origin(current, LOGIN_A)) is not None
+
+
 @pytest.mark.parametrize("capsule", ["not.a.jwt", ""])
 def test_a_route_capsule_that_is_present_but_invalid_still_rejects_the_proof(cell, capsule):
     """A bad capsule is never dropped to serve the request as capsule-less."""

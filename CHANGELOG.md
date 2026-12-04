@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.225.0](https://github.com/substrate-systems/evermatter/compare/v0.224.0...v0.225.0) (2026-12-04)
+
+
+### What's new
+
+- **Waiting saves name their row**
+
+  When a record save had to wait and then finished\, your assistant now tells you which row and collection it saved\, as it does for a save that finishes straight away\.
+
+- **Lookups answer while a save runs**
+
+  Most lookups of your records and plans now answer while a long save or maintenance job runs\, though a lookup over a very large plan may now ask you to narrow it\.
+
+- **Saves finish beside private records**
+
+  Your assistant can save a note even when it encounters a private record or summary it cannot read\.
+
+- **Later saves keep moving**
+
+  When repeated errors prevent Evermatter from checking an earlier save\, it reports the failure and continues with the next save\.
+
+
+### Features
+
+* **cloud:** admit only qualified cell workloads ([#3678](https://github.com/substrate-systems/evermatter/issues/3678)) ([6895fa3](https://github.com/substrate-systems/evermatter/commit/6895fa3e73f22f796f5b17c67a0e877386aa4428))
+* **records:** serve owner reads from the last commit beside the store thread ([#3585](https://github.com/substrate-systems/evermatter/issues/3585)) ([bd670cf](https://github.com/substrate-systems/evermatter/commit/bd670cf45ba6dd40ed042e1968fb32399ae9ddbf))
+
+
+### Bug Fixes
+
+* keep saves working beside withheld collection pages ([#3669](https://github.com/substrate-systems/evermatter/issues/3669)) ([9ebd05f](https://github.com/substrate-systems/evermatter/commit/9ebd05f14c87fc685494445231a0753026d8c49f))
+* keep the save queue moving after lookup errors ([#3665](https://github.com/substrate-systems/evermatter/issues/3665)) ([fc5fea9](https://github.com/substrate-systems/evermatter/commit/fc5fea9bb3b34c230ec3f2ff4302b1df9360a7b2))
+* preserve foreground priority and pair served-save load measurements ([#3672](https://github.com/substrate-systems/evermatter/issues/3672)) ([8304bed](https://github.com/substrate-systems/evermatter/commit/8304bed7dd20d5e1fb2ec146b1b6598530431f87))
+* **records:** answer reads while the store's writer takeover stays pending ([#3676](https://github.com/substrate-systems/evermatter/issues/3676)) ([6898cbc](https://github.com/substrate-systems/evermatter/commit/6898cbce8e015333fb1a523830aa1986dd2491e6))
+* **records:** lead a queued save's receipt with its row and collection ([#3677](https://github.com/substrate-systems/evermatter/issues/3677)) ([5ce6ade](https://github.com/substrate-systems/evermatter/commit/5ce6ade9044688402ce5c606574643d22dd56d3c))
+
+
 ## [0.224.0](https://github.com/substrate-systems/evermatter/compare/v0.223.0...v0.224.0) (2026-12-03)
 
 

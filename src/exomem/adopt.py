@@ -1567,6 +1567,15 @@ def adopt(
         "overview": scan,
     }
     if mode == "scan-only":
+        from .governance import egress
+        from .vault_store.mode import store_mode_for_reads
+
+        if store_mode_for_reads(root_path):
+            # The census counts and samples every Markdown file under the path before it returns the report.
+            refusal = egress.owner_only_aggregate(root_path)
+            if refusal is not None:
+                report["semantic_census"] = refusal
+                return report
         try:
             report["semantic_census"] = semantic_census.scan(
                 root_path,

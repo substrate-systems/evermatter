@@ -249,10 +249,9 @@ def _store(
 ) -> Iterator[sqlite3.Connection]:
     """Open the intake store under the private-state ceremony.
 
-    ``create`` makes the store and may change the vault's private identities, so it advances
-    the identity generation; only the first acceptance on a vault needs it. ``write`` opens
-    the existing store read-write and ``read`` opens it read-only; neither changes an identity,
-    and both raise ``FileNotFoundError`` when no store exists yet. A ``deadline`` (a
+    ``create`` can make the external store. ``write`` opens the existing store read-write
+    and ``read`` opens it read-only. Both raise ``FileNotFoundError`` when no store exists.
+    All modes keep custody in the external state directory. A ``deadline`` (a
     ``time.monotonic()`` value) bounds the waits for the identity coordination and for SQLite's
     locks: a wait that would pass it raises instead.
     """
@@ -261,7 +260,7 @@ def _store(
     create = mode == "create"
     with reserved_paths._subsystem_authority_scope(OWNER):  # noqa: SLF001
         with reserved_paths._identity_coordination_scope(  # noqa: SLF001
-            root, descriptor_ids=(STORE_ID,), identity_may_change=create, deadline=deadline
+            root, descriptor_ids=(STORE_ID,), identity_may_change=False, deadline=deadline,
         ):
             with reserved_paths._sqlite_owner_target_scope(  # noqa: SLF001
                 root, path, STORE_ID, create=create
@@ -279,24 +278,9 @@ def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None
 
 
 @contextmanager
-def _bounded_receipt_snapshot(
-    vault_root: Path, *, seconds: float | None = None,
-) -> Iterator[sqlite3.Connection]:
-    """Keep the retained claim and caller-scope reads within one snapshot and allowance."""
-    deadline = time.monotonic() + (_RECEIPT_SNAPSHOT_SECONDS if seconds is None else seconds)
-    if time.monotonic() >= deadline:
-        raise _scoped_retry_unavailable()
+def _receipt_store_contention() -> Iterator[None]:
     try:
-        with _store(vault_root, mode="read", deadline=deadline) as conn:
-            remaining_ms = math.floor((deadline - time.monotonic()) * 1000)
-            if remaining_ms <= 0:
-                raise _scoped_retry_unavailable()
-            conn.execute(f"PRAGMA busy_timeout={remaining_ms}")
-            _limit_sqlite_work(conn, deadline)
-            conn.execute("BEGIN")
-            yield conn
-            if time.monotonic() >= deadline:
-                raise _scoped_retry_unavailable()
+        yield
     except TimeoutError:
         raise _scoped_retry_unavailable() from None
     except OpError as error:
@@ -308,6 +292,31 @@ def _bounded_receipt_snapshot(
         if primary not in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise
         raise _scoped_retry_unavailable() from None
+
+
+@contextmanager
+def _bounded_receipt_snapshot(
+    vault_root: Path, *, seconds: float | None = None,
+) -> Iterator[sqlite3.Connection]:
+    """Keep the retained claim and caller-scope reads within one snapshot and allowance."""
+    deadline = time.monotonic() + (_RECEIPT_SNAPSHOT_SECONDS if seconds is None else seconds)
+    with _receipt_store_contention(), _store(vault_root, mode="read", deadline=deadline) as conn:
+        remaining_ms = math.floor((deadline - time.monotonic()) * 1000)
+        if remaining_ms <= 0:
+            raise _scoped_retry_unavailable()
+        conn.execute(f"PRAGMA busy_timeout={remaining_ms}")
+        _limit_sqlite_work(conn, deadline)
+        conn.execute("BEGIN")
+        yield conn
+        if time.monotonic() >= deadline:
+            raise _scoped_retry_unavailable()
+
+
+@contextmanager
+def _bounded_attachment_receipt_write(vault_root: Path) -> Iterator[sqlite3.Connection]:
+    deadline = time.monotonic() + _ATTACHMENT_RECEIPT_SQL_SECONDS
+    with _receipt_store_contention(), _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+        yield conn
 
 
 @contextmanager
@@ -2744,8 +2753,7 @@ class Admission:
     def _link_source_alias(self, content: str) -> str | None:
         from . import write_intake_inputs as inputs
 
-        deadline = time.monotonic() + _ATTACHMENT_RECEIPT_SQL_SECONDS
-        with _write(self.drainer.vault_root, deadline=deadline, work_deadline=deadline) as conn:
+        with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
             winner = inputs.bind_source_receipt(conn, self.origin, content, None)
             if winner is not None:
                 self._require_source_binding(conn, winner)
@@ -2786,10 +2794,9 @@ class Admission:
         _check_admission_authority(effective_principal(), accepted=False)
         intake_id = uuid.uuid4().hex
         now, inserted = time.time(), False
-        deadline = time.monotonic() + _ATTACHMENT_RECEIPT_SQL_SECONDS
         self.drainer.begin_insert()
         try:
-            with _write(self.drainer.vault_root, deadline=deadline, work_deadline=deadline) as conn:
+            with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
                 winner = inputs.bind_source_receipt(conn, self.origin, content, intake_id)
                 if winner != intake_id:
                     # Do not create an alias to another login's receipt.
@@ -3832,11 +3839,13 @@ class _ReceiptUnavailable(OpError):
     """The receipt is missing or this request cannot disclose it."""
 
 
-def _receipt_unavailable(*, write: bool = False) -> _ReceiptUnavailable:
+def _receipt_unavailable(*, write: bool = False, lookup: bool = False) -> _ReceiptUnavailable:
+    # Only an exact lookup can race its own save's acceptance, so only it suggests a retry.
+    retry = "If the save was sent moments ago, retry shortly. Otherwise check" if lookup else "Check"
     return _ReceiptUnavailable(
         "QUEUED_WRITE_NOT_FOUND", "this queued save is unavailable",
-        "Check the reference. Only the login that sent a save can read it, and signing in again does not "
-        "restore access. The local owner can also check it.",
+        f"{retry} the reference. Only the login that sent a save can read it, and signing in again "
+        "does not restore access. The local owner can also check it.",
         details={"committed": None} if write else None,
     )
 
@@ -3857,7 +3866,14 @@ def authoritative_receipt_read_request(command: str, arguments: Mapping[str, Any
 
 def reference_unavailable(started_at: float | None) -> _ReceiptUnavailable:
     _pad_reference_refusal(started_at)
-    return _receipt_unavailable()
+    return _receipt_unavailable(lookup=True)
+
+
+def _unchecked_reference(delivery: ReceiptDelivery | None) -> _StatusUnavailable:
+    """Refuse an exact lookup retryably when its login or store check ran out of time."""
+    if delivery is not None:
+        delivery.unchecked = True
+    return status_unavailable()
 
 
 def _pad_reference_refusal(started_at: float | None) -> None:
@@ -3874,7 +3890,7 @@ class _ScopedRetryUnavailable(OpError):
 
 
 class _StatusUnavailable(_ReceiptUnavailable):
-    """The service could not check the login or the store before reading any receipt row."""
+    """The service could not check the login or the store in time, so the outcome is unknown."""
 
 
 class _ReceiptCountsUnavailable(Exception):
@@ -3887,7 +3903,7 @@ def withhold_receipt_counts(result: Any) -> dict[str, Any]:
 
 
 def status_unavailable(*, write: bool = False, accepted: bool = True) -> _StatusUnavailable:
-    """The retryable refusal for a login or store that could not be checked before any row was read."""
+    """The retryable refusal for a login or store that could not be checked in time."""
     details: dict[str, Any] = {"status": "retryable"}
     if write:
         details["committed"] = None if accepted else False
@@ -4176,12 +4192,13 @@ def read(
                 sequence = _exact_reference_sequence(vault_root, intake_id)
             except _ScopedRetryUnavailable:
                 # The store did not open within its allowance, so no row was read.
-                if verified_at_transport:
-                    delivery.unchecked = True
-                raise status_unavailable() from None
+                raise _unchecked_reference(delivery if verified_at_transport else None) from None
             # Present and missing references get the same current-login check. Release
             # the metadata reader before issuer I/O and load payload only after approval.
-            if not write_intake_access.can_release(principal, exact=True):
+            login = write_intake_access.release_state(principal, exact=True)
+            if login is auth_sessions.OriginLogin.UNREADABLE:
+                raise _unchecked_reference(delivery if verified_at_transport else None)
+            if login is not auth_sessions.OriginLogin.VALID:
                 raise reference_unavailable(started_at)
         details = _stored_details_admitted(vault_root, principal)
         row, position = None, None
@@ -4200,8 +4217,12 @@ def read(
                     row = conn.execute(f"SELECT {columns} FROM intake WHERE id = ?", (intake_id,)).fetchone()
                     if row is not None and row["state"] in _OPEN_STATES and write_intake_access.row_matches(row, scopes):
                         position = _position(conn, row["seq"], scopes)
-        except (FileNotFoundError, _ScopedRetryUnavailable):
+        except FileNotFoundError:
             row = None
+        except _ScopedRetryUnavailable:
+            # Foreign and missing references differ here by at most two alias reads, so this
+            # retryable refusal reveals no row.
+            raise _unchecked_reference(delivery if verified_at_transport else None) from None
         if row is None:
             raise reference_unavailable(started_at if signed else None)
         local_recovery = principal is None or principal.administrative_ingress

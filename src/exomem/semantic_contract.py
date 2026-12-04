@@ -307,6 +307,8 @@ class SemanticPageState:
     # Candidates are derived from the body and path. Corpus states can discard
     # them without changing equality at the write boundary.
     candidates: semantic_units.SemanticUnitCandidates | None = field(default=None, repr=False, compare=False)
+    # Keep only the heading forms when the resident corpus drops its parser candidates.
+    heading_forms: frozenset[str] = field(default_factory=frozenset, repr=False)
     audit_occurrence_keys: frozenset[str] | None = field(default=None, repr=False, compare=False)
     definitions: instances.PageDefinitions | None = field(default=None, repr=False)
     # An explicit operation witness retains staged definitions in an unarmed corpus.
@@ -1528,6 +1530,153 @@ def page_definitions_dependency(root: Path) -> tuple:
     return instances.definitions_dependency(root, _PAGE_DEFINITION_SUBJECTS)
 
 
+def _language_hash(language: semantic_language_registry.SemanticLanguageRegistry) -> str:
+    """The language stamp a page state carries for the registry it was parsed with."""
+    return f"{language.schema_version}:{language.content_hash}"
+
+
+def _changed_language_scopes(old: tuple, new: tuple) -> set[str | None] | None:
+    """The instance scopes whose language snapshot alone differs between two page-definition
+    dependencies (`DefinitionsSelection.dependency`), or None for any other difference."""
+    if len(old) != len(new) or old[:1] != new[:1]:
+        return None
+    changed: set[str | None] = set()
+    for before, after in zip(old[1:], new[1:], strict=True):
+        if before == after:
+            continue
+        # An entry is (subject, scope, binding revision, content hash, effective digest), or a
+        # shorter error entry. The subject is a registry spec's name, a closed set of this code.
+        if (len(before) != 5 or len(after) != 5 or before[:3] != after[:3]
+                or before[0] != semantic_language_registry.CATEGORY_SPEC.name):
+            return None
+        changed.add(before[1])
+    return changed
+
+
+@dataclass(frozen=True)
+class _HeadingReuse:
+    """The parse of each enriched page that a kind or label save leaves as it was.
+
+    After a save that changes only kind or label heading data, a page parses the same under the
+    new registry unless one of its headings spells a changed form
+    (`semantic_language_registry.changed_heading_forms`). The heading forms that each page's parse
+    state keeps name the pages that hold one; every other page keeps the document of its earlier
+    enrichment, with the new registry's stamps and definitions. A page the catalogue does not hold at the same
+    bytes, a stale catalogue, or any other registry change re-parses as before. So does a page whose
+    diagnostics list the kinds that carry a trait, when the save changes those kinds.
+    """
+
+    structural: Mapping[str, SemanticPageState]
+    enriched: Mapping[str, SemanticPageState]
+    #: Instance id to the old and current language stamps and the current snapshot.
+    languages: Mapping[str, tuple[str, str, vocabulary_registry.Snapshot]]
+    #: The heading forms affected by a kind or label change.
+    forms: frozenset[str]
+    #: Whether the save changes which kinds carry a trait (`trait_listing`).
+    listing: bool
+
+    @classmethod
+    def between(
+        cls, memo: tuple, definitions: tuple, selection: instances.DefinitionsSelection,
+    ) -> _HeadingReuse | None:
+        """The reuse from `memo`'s enrichment to `definitions`, or None when every page re-parses."""
+        changed = _changed_language_scopes(memo[1][2], definitions)
+        if changed is None:
+            return None
+        subject = semantic_language_registry.CATEGORY_SPEC.name
+        before: dict[str, Any] = {}
+        for state in memo[3].values():
+            page = state.definitions
+            if page is not None and not state.definitions_unavailable and subject in page.snapshots:
+                before.setdefault(page.instance_id, page.snapshots[subject])
+        languages: dict[str, tuple[str, str, vocabulary_registry.Snapshot]] = {}
+        forms: set[str] = set()
+        listing = False
+        for instance, snapshot in before.items():
+            scope = None if instance == instances.PUBLIC_INSTANCE else instance
+            try:
+                after = selection.snapshot(subject, scope)
+            except (vocabulary_registry.RegistryError, ValueError):
+                return None
+            if scope in changed:
+                found = semantic_language_registry.changed_heading_forms(snapshot.typed, after.typed)
+                if found is None:
+                    return None
+                forms |= found
+                listing = listing or (
+                    semantic_language_registry.trait_listing(snapshot.typed)
+                    != semantic_language_registry.trait_listing(after.typed)
+                )
+            languages[instance] = (_language_hash(snapshot.typed), _language_hash(after.typed), after)
+        return cls(memo[0].pages, memo[3], languages, frozenset(forms), listing)
+
+    def previous(
+        self, path: str, state: SemanticPageState,
+    ) -> tuple[SemanticPageState, str, vocabulary_registry.Snapshot] | None:
+        """Return the earlier interpretation of the same raw page and its current language."""
+        prior = self.enriched.get(path)
+        earlier = self.structural.get(path)
+        # A context rebuilt since the memo holds equal states for the pages it did not change.
+        if prior is None or earlier is None or (earlier is not state and earlier != state):
+            return None
+        page = prior.definitions
+        if page is None or prior.definitions_unavailable:
+            return None
+        stamps = self.languages.get(page.instance_id)
+        if stamps is None or prior.language_registry_hash != stamps[0]:
+            return None
+        return prior, stamps[1], stamps[2]
+
+    def needs_reparse(self, state: SemanticPageState, prior: SemanticPageState) -> bool:
+        return not self.forms.isdisjoint(state.heading_forms) or (
+            self.listing and any(
+                semantic_units.lists_trait_kinds(item.code)
+                for item in (*prior.document.errors, *prior.document.warnings)
+            )
+        )
+
+    def keep_classification(
+        self, state: SemanticPageState, prior: SemanticPageState, language_hash: str,
+        language: vocabulary_registry.Snapshot, type_basis: note_types.Basis, *, reparse: bool,
+    ) -> SemanticPageState | None:
+        """Rebind unchanged structure and classes to the current admitted definitions."""
+        definitions = prior.definitions
+        if (self.structural.get(state.path) is not state or state.definitions_explicit
+                or prior.definitions_explicit or prior.status_unavailable or definitions is None):
+            return None
+        # The caller matched the prior type, status and binding dependencies. A heading
+        # change can replace the document, while the same raw page keeps its classifications.
+        bound = replace(definitions, snapshots={**definitions.snapshots, "categories": language})
+        document = prior.document
+        if reparse:
+            document = state.document
+            if (state.language_registry_hash, state.relation_registry_hash) != (
+                language_hash, prior.relation_registry_hash,
+            ):
+                document = _reparse_page_document(
+                    state, language.typed, definitions.snapshots["relations"].typed,
+                )
+        return replace(
+            prior, document=document, definitions=bound,
+            language_registry_hash=language_hash, type_basis=type_basis,
+        )
+
+
+def _reparse_page_document(
+    state: SemanticPageState, language: semantic_language_registry.SemanticLanguageRegistry,
+    relations: relation_registry.RelationRegistry,
+) -> SemanticUnitDocument:
+    # A page without an `exomem_id` derives its legacy path ref, as in the detached parse.
+    parent = memory_refs.memory_ref(state.identity) if state.identity_kind == "exomem_id" else None
+    attached = semantic_language_registry.for_attached_projects(language, state.projects)
+    return semantic_units.parse_semantic_units(
+        state.body, path=state.path, parent_ref=parent,
+        candidates=state.candidates, language_registry=attached,
+        relation_registry=relations, include_legacy_relations=True,
+        retain_unknown_relations=True, page_type=state.page_type,
+    )
+
+
 def enrich_page_state(
     root: Path,
     state: SemanticPageState,
@@ -1539,6 +1688,7 @@ def enrich_page_state(
     require_status: bool = True,
     page_definitions: instances.PageDefinitions | None = None,
     definitions_selection: instances.DefinitionsSelection | None = None,
+    unchanged_parse: tuple[str, str, SemanticUnitDocument] | None = None,
 ) -> SemanticPageState:
     """Interpret detached facts with this page's admitted instance, lifecycle and note types.
 
@@ -1547,6 +1697,10 @@ def enrich_page_state(
     refusing the corpus, and only a decision that reads it refuses.
     ``definitions_selection`` is a corpus build's one selection of
     ``_PAGE_DEFINITION_SUBJECTS``, shared by every page that build interprets.
+    ``unchanged_parse`` is (language hash, relation hash, document) of an earlier
+    enrichment of this same structural state, which the caller proved parses the same
+    under the registries those hashes name (`_HeadingReuse`). It stands for the
+    re-parse only when both hashes are this enrichment's.
     """
     type_basis = type_basis or note_types.Basis(root)
     definitions = page_definitions or (state.definitions if state.definitions_explicit else None)
@@ -1585,21 +1739,12 @@ def enrich_page_state(
         relation_definitions = relation_registry.core_registry()
         language = semantic_language_registry.core_registry()
     document = state.document
-    language_hash = f"{language.schema_version}:{language.content_hash}"
+    language_hash = _language_hash(language)
     relation_hash = f"{relation_definitions.core_version}:{relation_definitions.extension_hash}"
-    if (state.language_registry_hash, state.relation_registry_hash) != (language_hash, relation_hash):
-        # The same parent input as the detached parse: a page without an
-        # `exomem_id` derives its legacy path ref, which is not a memory ref.
-        document = semantic_units.parse_semantic_units(
-            state.body, path=state.path,
-            parent_ref=(
-                memory_refs.memory_ref(state.identity) if state.identity_kind == "exomem_id" else None
-            ),
-            candidates=state.candidates,
-            language_registry=semantic_language_registry.for_attached_projects(language, state.projects),
-            relation_registry=relation_definitions, include_legacy_relations=True,
-            retain_unknown_relations=True, page_type=state.page_type,
-        )
+    if unchanged_parse is not None and unchanged_parse[:2] == (language_hash, relation_hash):
+        document = unchanged_parse[2]
+    elif (state.language_registry_hash, state.relation_registry_hash) != (language_hash, relation_hash):
+        document = _reparse_page_document(state, language, relation_definitions)
     page_type = activation.normalized_page_type(state.page_type)
     governed = state.structurally_placed and type_basis.selects(
         page_type, note_types.governed_endpoint
@@ -1796,6 +1941,10 @@ def _parse_page_state(
         body_wikilinks=tuple(body_links),
         body=body,
         candidates=candidates if retain_candidates else None,
+        heading_forms=frozenset(
+            semantic_language_registry.normalize_label(item.heading.title)
+            for item in candidates.rich
+        ),
         audit_occurrence_keys=(
             None if retain_candidates else semantic_units.candidate_occurrence_keys(candidates)
         ),
@@ -1840,15 +1989,16 @@ _CORPUS_CONTEXT_CACHE_LOCK = threading.Lock()
 # whose structural state object is unchanged, so a write re-enriches only the
 # pages it changed. The supplied slot serves armed vaults, whose writers keep an
 # explicit public corpus registry (`corpus_registry_overrides`).
-_ENRICHED_CONTEXT_MEMO: dict[
-    tuple[tuple[str, str], bool],
-    tuple[
-        SemanticCorpusContext,
-        tuple[tuple[str, str], tuple[str, str], tuple, tuple],
-        SemanticCorpusContext,
-        dict[str, SemanticPageState],
-    ],
-] = {}
+_EnrichedMemo = tuple[
+    SemanticCorpusContext,
+    tuple[tuple[str, str], tuple[str, str], tuple, tuple],
+    SemanticCorpusContext,
+    dict[str, SemanticPageState],
+]
+_ENRICHED_CONTEXT_MEMO: dict[tuple[tuple[str, str], bool], _EnrichedMemo] = {}
+# Only an exact matching publication can use these candidates. Two alternatives per resident
+# slot cover concurrent reviews without evicting an unpublished candidate after its preparation.
+_PREPARED_ENRICHMENT: dict[tuple[tuple[str, str], bool], dict[tuple, _EnrichedMemo]] = {}
 _CORPUS_CONTEXT_UPDATE_LOCK = threading.RLock()
 _CORPUS_CONTEXT_CACHE_MAX_VAULTS = 2
 
@@ -1966,6 +2116,7 @@ def _forget_corpus_entry_locked(cache_key: tuple[str, str]) -> bool:
     _CORPUS_CONTEXT_LANGUAGE_HASHES.pop(cache_key, None)
     for supplied in (False, True):
         _ENRICHED_CONTEXT_MEMO.pop((cache_key, supplied), None)
+        _PREPARED_ENRICHMENT.pop((cache_key, supplied), None)
     return removed
 
 
@@ -1994,6 +2145,7 @@ def reset_corpus_context_cache() -> None:
         _CORPUS_CONTEXT_EVENT_CHECKPOINTS.clear()
         _CORPUS_CONTEXT_LANGUAGE_HASHES.clear()
         _ENRICHED_CONTEXT_MEMO.clear()
+        _PREPARED_ENRICHMENT.clear()
 
 
 def evict_corpus_context(vault_root: Path) -> bool:
@@ -4892,6 +5044,54 @@ def warm_writer_enrichment(vault_root: Path) -> None:
             build_corpus_context_with_census(root, registry=registry, language_registry=language)
 
 
+def _admit_prepared_enrichment(key: tuple[tuple[str, str], bool], memo: _EnrichedMemo) -> None:
+    with _CORPUS_CONTEXT_CACHE_LOCK:
+        candidates = _PREPARED_ENRICHMENT.get(key, {})
+        dependency = memo[1][2:]
+        if candidates.get(dependency) is memo and key[0] in _CORPUS_CONTEXT_CACHE:
+            _ENRICHED_CONTEXT_MEMO[key] = memo
+            candidates.pop(dependency)
+
+
+def prepare_heading_enrichment(root: Path, change: instances.ProspectiveDefinition) -> None:
+    """Prepare on the immutable structural corpus the service already holds."""
+    if not corpus_context_cache_enabled():
+        return
+    cache_key = _corpus_cache_key(root)
+    with _CORPUS_CONTEXT_CACHE_LOCK:
+        structural_entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
+        warm_slots = tuple(supplied for supplied in (False, True) if (cache_key, supplied) in _ENRICHED_CONTEXT_MEMO)
+    if structural_entry is None:
+        return
+    _, structural_context = structural_entry
+    # Preparation may reuse old page identities, but it never starts or joins a structural build.
+    # The canonical reader still proves the current structural context before using the candidate.
+    # Ordinary reads and unrelated saves never wait for the candidate prepared here.
+    checkpoint = request_budget.current_checkpoint()
+    # Leave time for parsing and assembling the candidate when foreground work never clears.
+    budget = foreground_priority.PassBudget(
+        independent=True, wait_share=0.85,
+        max_waited=checkpoint.remaining() * 0.8 if checkpoint is not None else None,
+    )
+    with (call_spans.span("preflight.heading_enrichment", {}) as measured,
+          foreground_priority.bulk(budget=budget), foreground_priority.recording_waits(measured)):
+        for supplied in warm_slots:
+            relations = language = None
+            if supplied:
+                relations, language = corpus_registry_overrides(
+                    root, relation_registry.load_registry(root), semantic_language_registry.load_registry(root),
+                )
+                if relations is None and language is None:
+                    continue
+            if (language is not None and change.spec.instance_id == instances.PUBLIC_INSTANCE
+                    and _language_hash(language) == _language_hash(change.before.typed)):
+                language = change.after.typed
+            build_corpus_context_with_census(
+                root, registry=relations, language_registry=language,
+                _preparation=(change, structural_context),
+            )
+
+
 def build_corpus_context_with_census(
     vault_root: Path,
     *,
@@ -4901,6 +5101,7 @@ def build_corpus_context_with_census(
     status_basis: lifecycle_statuses.Basis | None = None,
     type_basis: note_types.Basis | None = None,
     writer_preflight: bool = False,
+    _preparation: tuple[instances.ProspectiveDefinition, SemanticCorpusContext] | None = None,
 ) -> tuple[SemanticCorpusContext, tuple | None]:
     """Enrich admitted pages without publishing caller facts into the shared cache.
 
@@ -4919,15 +5120,20 @@ def build_corpus_context_with_census(
     root = Path(vault_root)
     basis = status_basis or lifecycle_statuses.Basis(root)
     type_basis = type_basis or note_types.Basis(root)
-    share = _WRITER_CENSUS.get() if writer_preflight else None
-    if share is not None:
-        _WRITER_CENSUS.set(None)
-    context, census = _build_corpus_context_with_census(
-        root,
-        registry=relation_registry.core_registry(),
-        language_registry=semantic_language_registry.core_registry(),
-        writer_proof=share.proof if share is not None else None,
-    )
+    if _preparation is None:
+        prospective = None
+        share = _WRITER_CENSUS.get() if writer_preflight else None
+        if share is not None:
+            _WRITER_CENSUS.set(None)
+        context, census = _build_corpus_context_with_census(
+            root,
+            registry=relation_registry.core_registry(),
+            language_registry=semantic_language_registry.core_registry(),
+            writer_proof=share.proof if share is not None else None,
+        )
+    else:
+        prospective, context = _preparation
+        census = None  # The borrowed context is an input for preparation, not a live census proof.
     # A supplied registry is the meaning of every page without its own binding,
     # so its identity is a dependency of each enriched page.
     supplied = (
@@ -4935,41 +5141,91 @@ def build_corpus_context_with_census(
         None if language_registry is None
         else (language_registry.schema_version, language_registry.content_hash),
     )
+    previous_supplied = supplied
+    if (prospective is not None and prospective.spec.instance_id == instances.PUBLIC_INSTANCE
+            and language_registry is prospective.after.typed):
+        previous_language = prospective.before.typed
+        previous_supplied = (supplied[0], (previous_language.schema_version, previous_language.content_hash))
     memo_key = (
         (_corpus_cache_key(root), supplied != (None, None))
         if candidate is None and corpus_context_cache_enabled()
         else None
     )
     writer_visibility = vault.writer_link_visibility(root)
-    selection = instances.DefinitionsSelection(root, _PAGE_DEFINITION_SUBJECTS)
+    selection = instances.DefinitionsSelection(root, _PAGE_DEFINITION_SUBJECTS, prospective=prospective)
     definitions = None
     with egress.disclosure_boundary(root, "semantic_corpus_admission", sink=True):
         visible = egress.restricted_release_filter(root)
         restricted = visible is not None or writer_visibility is not None
-        memo = None
+        memo = prepared = None
+        # The memo that a kind or label save left behind, for the parses it keeps.
+        stale = None
         if memo_key is not None:
             definitions = selection.dependency()
             with _CORPUS_CONTEXT_CACHE_LOCK:
                 memo = _ENRICHED_CONTEXT_MEMO.get(memo_key)
-            if memo is not None and not (
+                prepared = _PREPARED_ENRICHMENT.get(memo_key, {}).get((definitions, supplied))
+            if prepared is not None and not (basis.matches(prepared[1][0]) and type_basis.matches(prepared[1][1])):
+                prepared = None
+            if prepared is not None:
+                memo = prepared
+            if memo is not None and memo is not prepared and not (
                 basis.matches(memo[1][0]) and type_basis.matches(memo[1][1])
-                and memo[1][2] == definitions and memo[1][3] == supplied
+                and (memo[1][3] == supplied or memo[1][3] == previous_supplied)
             ):
                 memo = None
+            if memo is not None and memo[1][2] != definitions:
+                stale = memo
+                memo = None
             if memo is not None and memo[0] is context and not restricted:
+                if prospective is None and memo is prepared:
+                    _admit_prepared_enrichment(memo_key, memo)
                 return memo[2], census
+            if prospective is not None and not selection.applied_prospective:
+                return context, census
         # A filter decides every page: as one set, under one snapshot.
         admitted = None if visible is None else egress.admitted(visible, context.pages, kept=True)
         withheld = frozenset() if admitted is None else frozenset(context.pages) - admitted
+        # A kind or label save keeps most pages' parse. A bound store filters the owner too, so the
+        # test is whether this caller sees every page; any other caller re-parses its own.
+        reuse = (
+            _HeadingReuse.between(stale, definitions, selection)
+            if stale is not None and not withheld and writer_visibility is None
+            else None
+        )
         # The current admission proved every page. Reuse the validated enrichment
         # without copying its page states into a second mapping.
         if not withheld and memo is not None and memo[0] is context:
+            if prospective is None and memo is prepared and memo_key is not None:
+                _admit_prepared_enrichment(memo_key, memo)
             enriched = memo[2]
             if writer_visibility is not None:
                 enriched = replace(enriched, writer_visibility=writer_visibility)
             return enriched, census
+        if prospective is not None and reuse is None:
+            return context, census
         previous = memo[0].pages if memo is not None else {}
         reused = memo[3] if memo is not None else {}
+
+        def enrich(path: str, state: SemanticPageState) -> SemanticPageState:
+            parse = None
+            if reuse is not None and (previous_state := reuse.previous(path, state)) is not None:
+                prior, language_hash, language = previous_state
+                reparse = reuse.needs_reparse(state, prior)
+                if prospective is not None and supplied == (None, None):
+                    kept = reuse.keep_classification(
+                        state, prior, language_hash, language, type_basis, reparse=reparse,
+                    )
+                    if kept is not None:
+                        return kept
+                if not reparse:
+                    parse = (language_hash, prior.relation_registry_hash, prior.document)
+            return enrich_page_state(
+                root, state, basis, type_basis, relation_definitions=registry,
+                language=language_registry, require_status=False,
+                definitions_selection=selection, unchanged_parse=parse,
+            )
+
         # A page this caller may not see keeps its raw state and is enriched by no one on its behalf:
         # nothing it enriches reaches the caller's context, and the memo only ever holds a build of every page.
         states = {
@@ -4978,11 +5234,9 @@ def build_corpus_context_with_census(
                 if path in withheld
                 else reused[path]
                 if previous.get(path) is state
-                else enrich_page_state(root, state, basis, type_basis, relation_definitions=registry,
-                                       language=language_registry, require_status=False,
-                                       definitions_selection=selection)
+                else enrich(path, state)
             )
-            for path, state in context.pages.items()
+            for path, state in foreground_priority.yielding_in_bulk(context.pages.items())
         }
     # Candidate validation owns target admission and requires classification.
     if candidate is not None:
@@ -5062,13 +5316,28 @@ def build_corpus_context_with_census(
     # The reused states keep this basis object, so record the dependency it will have once a
     # later read loads it.
     dependency = (basis.dependency, type_basis.loaded_dependency(), definitions, supplied)
+    if prospective is not None and reuse is not None and stale is not None and dependency[:2] != stale[1][:2]:
+        # A detached pass can meet a newer classification while it parses an affected page.
+        # In that case the result cannot stand for the classifications it kept.
+        return context, census
     # An "unavailable" overlay is one that this caller could not admit or read: no other caller can
     # match it, so it is no enrichment to share, and it must not replace one that others can.
     if not any(vocabulary_registry.dependency_unavailable(each) for each in dependency[:2]):
+        request_budget.checkpoint()
         with _CORPUS_CONTEXT_CACHE_LOCK:
             cached = _CORPUS_CONTEXT_CACHE.get(memo_key[0])
-            if cached is not None and cached[1] is context:
-                _ENRICHED_CONTEXT_MEMO[memo_key] = (context, dependency, enriched, states)
+            result = (context, dependency, enriched, states)
+            if prospective is not None:
+                if selection.applied_prospective and writer_visibility is None and cached is not None:
+                    alternatives = _PREPARED_ENRICHMENT.setdefault(memo_key, {})
+                    alternatives[dependency[2:]] = result
+                    if len(alternatives) > 2:
+                        alternatives.pop(next(iter(alternatives)))
+            elif cached is not None and cached[1] is context:
+                _ENRICHED_CONTEXT_MEMO[memo_key] = result
+                alternatives = _PREPARED_ENRICHMENT.get(memo_key, {})
+                if alternatives.get(dependency[2:]) is memo and memo is not None:
+                    alternatives.pop(dependency[2:])
     if writer_visibility is not None:
         enriched = replace(enriched, writer_visibility=writer_visibility)
     return enriched, census
@@ -6129,7 +6398,7 @@ def _context_from_resolved_state(
     inbound: dict[str, list[RelationFact]] = {}
     outbound: dict[str, list[RelationFact]] = {}
     dependencies: dict[str, list[str]] = {}
-    for fact in facts:
+    for fact in foreground_priority.yielding_in_bulk(facts):
         dependencies.setdefault(_dependency_key(fact.raw_target), []).append(fact.identity)
         if fact.logical_source_path in ordered_pages:
             outbound.setdefault(fact.logical_source_path, []).append(fact)
@@ -6356,7 +6625,7 @@ def _derive_relation_facts(
     """
     resolved_states = target_states if target_states is not None else states
     raw_facts: list[dict[str, Any]] = []
-    for state in states.values():
+    for state in foreground_priority.yielding_in_bulk(states.values()):
         for relation in state.document.note_relations:
             raw_facts.append(
                 {
@@ -6465,7 +6734,7 @@ def _relation_facts_from_rows(
 ) -> tuple[RelationFact, ...]:
     occurrences: Counter[tuple[str, str, str, str, str, str]] = Counter()
     facts: list[RelationFact] = []
-    for raw in raw_facts:
+    for raw in foreground_priority.yielding_in_bulk(raw_facts):
         state = raw["authored"]
         selected_registry = _authored_relations(state, registry)
         if bound := raw.get("bound_target"):
