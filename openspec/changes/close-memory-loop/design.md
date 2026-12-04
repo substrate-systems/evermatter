@@ -1882,11 +1882,15 @@ journaling before it validates through the same connection. The publisher
 checks the held file version through validation, hashing, and flush. After an
 interruption before the stage reaches the ready phase, only the published
 predecessor has a durable content witness. Verify that predecessor before
-retiring the staging intent. Keep the workspace, including any older SQLite
-journal or substituted leaf, for inspection. The local service log names the
-workspace for the owner. A cancelled copy can retire its own unyielded stage
-while it still holds the exact allocation and can take the name-change gate.
-Adopt-local retains interrupted workspaces. The ready phase keeps its existing
+retiring the staging intent. Remove an empty workspace. Keep any other
+workspace, including an older SQLite journal or a substituted leaf, for
+inspection. The local service log names a kept workspace for the owner. Until
+the ready phase records the stage's digest, the copy retires its own stage when
+it ends, while it still holds the exact allocation and can take the name-change
+gate. When the gate is busy, the process keeps that allocation open, and its
+next staging recovery retires the stage under the gate. A new process never
+removes a stage by identity alone. Adopt-local removes an empty interrupted
+workspace and retains any other. The ready phase keeps its existing
 content-based v2 recovery.
 The orderly drain retains
 its existing exclusion. An external sidecar keeps its domain lock and held

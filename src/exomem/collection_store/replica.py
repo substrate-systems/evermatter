@@ -263,6 +263,8 @@ class _Publisher:
         self.patience = 0.0
         self.verifications = {}
         self.locations = {}
+        # The token whose stage a committed ready intent owns. Before that, the stage's own context retires it.
+        self.claimed = None
 
     def enter_step(self, *, advance_identity=True):
         writer, self.authority_check = self.steps.enter_context(
@@ -668,6 +670,41 @@ class _Publisher:
             self.bookkeeping({_PENDING: _json(pending)})
         self.record(pending["workspace_leaf"], identity)
 
+    def retire_staging_workspace(self, pending):
+        """Remove an interrupted stage's workspace when nothing unproven is left; return whether it stays.
+
+        This process first retires a stage that it still holds open. An empty directory holds no
+        bytes, so its removal needs no allocation proof. Anything else at the name stays for the
+        owner, so that it never stalls the intent's retirement.
+        """
+        self.check()
+        relative = self.relative / pending["workspace_leaf"]
+        result = self.filesystem.parent(relative.as_posix(), access="mutate")
+        if result.error is not None:
+            return result.error.code != "MISSING"
+        with result.require() as workspace:
+            if workspace.parent_identity is None or not held_fs._same_file_identity(
+                workspace.parent_identity, self.parent.identity
+            ):
+                return True
+            self.check()
+            if snapshot.retire_held_stage(self.root, self.filesystem, workspace, pending["stage_leaf"], self.check):
+                reserved_paths._replace_published_owner_path(
+                    self.root, _DESCRIPTOR, relative / pending["stage_leaf"], None
+                )
+                self.check(effect=False)
+                self.filesystem.flush_directory(workspace).require()
+            with closing(self.filesystem.iter_names(workspace)) as names:
+                if next(names, None) is not None:
+                    return True
+            self.check()
+            # A name created after the listing makes the removal fail, and the workspace stays.
+            if self.filesystem.unlink_directory(workspace).error is not None:
+                return True
+        self.record(pending["workspace_leaf"], None)
+        self.flush(after_name_change=True)
+        return False
+
     def unlink_workspace_file(self, leaf, file, version):
         self.check()
         with self.filesystem.file(self.workspace, leaf, access="identity").require() as named:
@@ -722,11 +759,13 @@ class _Publisher:
             # Stage bytes have no durable content witness. Inode reuse can fool a
             # new process, and older versions may leave a SQLite rollback journal.
             self.settle_installed()
+            retained = self.retire_staging_workspace(pending)
             self.bookkeeping({_PENDING: None})
-            logger.warning(
-                "Retired an interrupted replica staging intent. Any remaining workspace is under _Collections.",
-                extra={"fields": {"workspace_leaf": pending["workspace_leaf"]}},
-            )
+            if retained:
+                logger.warning(
+                    "Retired an interrupted replica staging intent and kept its workspace under _Collections.",
+                    extra={"fields": {"workspace_leaf": pending["workspace_leaf"]}},
+                )
             return None
         if self.workspace is None:
             self.open_workspace(pending)
@@ -899,10 +938,10 @@ class _Publisher:
             self.workspace.identity, held_fs.StableIdentity(**recorded)
         ):
             return "the abandoned workspace has a different identity; it was kept"
-        if intent.get("phase") == "staging":
-            return "the abandoned stage has no verified content; its workspace was kept"
         aside = f".exomem-collection-replica-aside-{intent['token']}"
         names = set(self.filesystem.iter_names(self.workspace))
+        if intent.get("phase") == "staging" and names:
+            return "the abandoned stage has no verified content; its workspace was kept"
         stage = f"{snapshot._PREFIX}{intent['token']}.sqlite"
         if names - {stage, aside}:
             return "the abandoned workspace holds unknown entries; it was kept"
@@ -976,6 +1015,7 @@ class _Publisher:
                         scratch_token=pending["token"],
                         cleanup=False,
                         workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),
+                        claimed=lambda token=pending["token"]: self.claimed == token,
                     ))
                     head = self.install(pending, artifact, staging.close)
                     force = head is None
@@ -989,8 +1029,11 @@ class _Publisher:
         self.check()
         if not self.enter_identity_step(required=stage_new):
             with state_paths.resolution_scope():
-                self.verify_installed_without_name_changes()
-            raise _Retry("replica publication waits for the identity inventory")
+                head = self.verify_installed_without_name_changes()
+            if head is None:
+                raise _Retry("replica publication waits for the identity inventory")
+            # The installed bytes are the recorded publication, so the watch needs no repeat while the scan runs.
+            return PublicationResult("published", head["commit_seq"], head["head_hash"])
         requested = _head(_metadata(self.writer))
         with self.bound():
             digest, head = self.settle()
@@ -999,8 +1042,11 @@ class _Publisher:
             return self.begin()
 
     def verify_installed_without_name_changes(self):
-        """Fence a changed replica while the identity scan excludes vault name changes."""
-        expected, _ = self.published()
+        """Fence a changed replica while the identity scan excludes vault name changes.
+
+        Returns the published head when the installed bytes are that publication, else None.
+        """
+        expected, published_head = self.published()
         pending = self.pending()
         leaf = connection.STORE_FILENAME
         with (
@@ -1013,14 +1059,14 @@ class _Publisher:
                 if parent is None:
                     if expected is not None:
                         self.diverge("published replica disappeared")
-                    return
+                    return None
                 with parent:
                     self.parent = parent
                     installed = self.file(leaf, access="read")
                     if installed is None:
                         if expected is not None and not self.displaced_predecessor_matches(pending, expected):
                             self.diverge("published replica disappeared")
-                        return
+                        return None
                     with installed:
                         digest = self.digest(installed, advance_identity=False)
                         if digest not in installed_digests(expected, pending):
@@ -1030,6 +1076,7 @@ class _Publisher:
                                 "sha256": digest,
                             })})
                             raise _Diverged(reason)
+                        return published_head if digest == expected else None
             finally:
                 self.close_verifications()
                 self.filesystem = self.kb_parent = self.parent = None
@@ -1176,7 +1223,13 @@ class _Publisher:
             self.record(artifact.path.name, staged.identity, parent=self.workspace)
         self.flush()
         pending.update(phase="ready", sha256=artifact.file_sha256, **copied)
-        self.bookkeeping({_PENDING: _json(pending)})
+        ready = _json(pending)
+        try:
+            self.bookkeeping({_PENDING: ready})
+        finally:
+            # A committed ready intent owns the stage, even when a later read fails.
+            if self.pending_raw == ready:
+                self.claimed = pending["token"]
         return self.resolve(pending, finish_staging=finish_staging, artifact=artifact)
 
     def _staging_cancelled(self):
@@ -1307,6 +1360,7 @@ def publish_replica_concurrently(
                     scratch_token=pending["token"],
                     cleanup=False,
                     workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),
+                    claimed=lambda: publisher.claimed == pending["token"],
                 ))
                 with ExitStack() as steps:
                     publisher.steps = steps

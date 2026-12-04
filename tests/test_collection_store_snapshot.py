@@ -495,17 +495,29 @@ def test_replica_cancellation_retires_only_the_proven_allocation(replica_workspa
         assert companion.read_bytes() == b"foreign companion"
     elif obstruction == "replacement":
         assert path.read_bytes() == b"foreign replacement" and moved.is_file()
+    elif obstruction == "busy gate":
+        # Once the gate frees, this process still proves the allocation that it holds open.
+        with (
+            held_fs.acquire(root).require() as filesystem,
+            filesystem.parent(stage.relative_to(root).as_posix(), access="mutate").require() as parent,
+        ):
+            assert snapshot.retire_held_stage(root, filesystem, parent, path.name, lambda: None)
+        assert not path.exists()
 
 
-def test_replica_stage_remains_for_recovery_after_the_consumer_raises(replica_workspace):
+@pytest.mark.parametrize("claimed", [False, True])
+def test_a_failed_consumer_leaves_the_stage_only_after_publication_claimed_it(replica_workspace, claimed):
     root, token, stage, identity = replica_workspace
     with pytest.raises(RuntimeError, match="publication interrupted"):
         with snapshot.staged_collection_snapshot(
             root, directory=stage, deadline=time.monotonic() + 10, scratch_token=token,
-            workspace_identity=identity, cleanup=False,
+            workspace_identity=identity, cleanup=False, claimed=lambda: claimed,
         ) as artifact:
             raise RuntimeError("publication interrupted")
-    assert hashlib.sha256(artifact.path.read_bytes()).hexdigest() == artifact.file_sha256
+    if claimed:
+        assert hashlib.sha256(artifact.path.read_bytes()).hexdigest() == artifact.file_sha256
+    else:
+        assert not artifact.path.exists() and stage.is_dir()
 
 
 def test_validation_cancellation_is_reported_as_cancellation(genesis, monkeypatch) -> None:

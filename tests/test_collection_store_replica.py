@@ -9,6 +9,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 from contextlib import closing, contextmanager
 from contextvars import Context
@@ -255,6 +256,53 @@ def test_matching_installed_copy_retires_the_still_owned_redundant_stage(
     ).hexdigest()
     with closing(connection.open_reader(target)) as reader:
         assert reader.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+
+
+def test_a_stage_stopped_by_a_busy_gate_is_retired_once_the_gate_frees(store, monkeypatch):
+    from exomem.writer_lease import active_manager
+
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    _commit(writer)
+    original = snapshot.staged_collection_snapshot
+    manager = active_manager()
+    held, release = threading.Event(), threading.Event()
+    stages = []
+
+    def inventory_scan():
+        with manager.reserved_identity_guard(root, domains={reserved_paths.REPLICA_DESCRIPTOR_ID}, exclusive=True):
+            held.set()
+            release.wait(10)
+
+    scanner = threading.Thread(target=inventory_scan)
+
+    @contextmanager
+    def scan_starts_after_the_copy(*args, **kwargs):
+        with original(*args, **kwargs) as artifact:
+            stages.append(artifact.path)
+            scanner.start()
+            assert held.wait(5)
+            yield artifact
+
+    @contextmanager
+    def step(_patience, _cancelled):
+        yield writer, lambda: True
+
+    monkeypatch.setattr(snapshot, "staged_collection_snapshot", scan_starts_after_the_copy)
+    try:
+        result = replica.publish_replica_concurrently(root, step=step, deadline=time.monotonic() + 10)
+        assert result.status == "retry_pending"
+        # The scan excludes name changes, so the full copy waits at its name.
+        assert stages[0].is_file()
+    finally:
+        release.set()
+        scanner.join(10)
+    monkeypatch.setattr(snapshot, "staged_collection_snapshot", original)
+
+    result = replica.publish_replica_concurrently(root, step=step, deadline=time.monotonic() + 10)
+    assert result.status == "published", result
+    assert not stages[0].parent.exists()
+    assert not list(replica.replica_path(root).parent.glob(".exomem-collection-replica-work-*"))
 
 
 def _filesystem_type(root):
@@ -1029,7 +1077,7 @@ with connection.open_writer(connection.store_path(root), lease_check=lambda: Tru
 
 
 @pytest.mark.parametrize("boundary", ["intent", "allocation", "identity", "ready"])
-def test_hard_death_before_ready_retires_the_intent_without_touching_the_workspace(store, boundary):
+def test_hard_death_before_ready_retires_the_intent_and_keeps_only_a_workspace_with_bytes(store, boundary):
     root, writer = store
     writer.close()
     _crash_staging(root, boundary)
@@ -1045,9 +1093,11 @@ def test_hard_death_before_ready_retires_the_intent_without_touching_the_workspa
         if boundary == "ready":
             assert (workspace / pending["stage_leaf"]).is_file()
         result = _recover(root, reopened)
-        assert result.status == "retry_pending"
+        # Admission completes on this outcome: it carries no reason and leaves no intent.
+        assert result.status == "retry_pending" and result.reason is None
         assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(reopened)
-        assert workspace.exists() == (boundary != "intent")
+        # Only a workspace with bytes lacks the proof that removal needs; an empty one goes.
+        assert workspace.exists() == (boundary == "ready")
         assert _publish(root, reopened).status == "published"
 
 

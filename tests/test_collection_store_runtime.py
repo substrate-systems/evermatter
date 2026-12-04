@@ -15,7 +15,15 @@ from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifes
 from exomem import held_fs, reserved_paths, state_paths
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
-from exomem.collection_store import capability, connection, replica, schema, takeover, views
+from exomem.collection_store import (
+    capability,
+    connection,
+    replica,
+    schema,
+    snapshot,
+    takeover,
+    views,
+)
 from exomem.collection_store import runtime as store_runtime
 from exomem.collection_store.preview import preview_store
 from exomem.collection_store.runtime import CollectionStoreRuntime
@@ -227,6 +235,42 @@ def test_replica_verification_fences_foreign_bytes_while_the_inventory_holds_the
 
     assert path.read_bytes() == foreign
     assert not list(path.parent.glob(".foreign-*"))
+
+
+def test_replica_verification_hashes_restored_published_bytes_once_while_the_inventory_holds_the_gate(
+    runtime, monkeypatch,
+):
+    _create(runtime)
+    manager = runtime.manager
+    token = manager._fencing_token
+    assert manager._publish_collection_store(token, deadline=time.monotonic() + 10) is not None
+    path = replica.replica_path(runtime.root)
+    original = path.read_bytes()
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", lambda _root: float("inf"))
+    monkeypatch.setattr(store_runtime._Publisher, "run", lambda self: None)
+    monkeypatch.setattr(store_runtime, "WATCH_SECONDS", 0)
+    monkeypatch.setattr("exomem.writer_lease.active_manager", lambda: manager)
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
+    runtime.record_admission(token)
+    runtime._publisher.tick()
+    # A briefly replaced replica marks the watch foreign; then the published bytes return.
+    path.write_bytes(original + b"\0")
+    runtime._publisher.watch()
+    path.write_bytes(original)
+    hashes = []
+    file_sha256 = snapshot._file_sha256
+    monkeypatch.setattr(snapshot, "_file_sha256", lambda *args: hashes.append(args) or file_sha256(*args))
+
+    with ThreadPoolExecutor(max_workers=1) as publisher:
+        with manager.reserved_identity_guard(
+            runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
+        ):
+            for _ in range(3):
+                publisher.submit(runtime._publisher.tick).result(timeout=5)
+
+    assert len(hashes) == 1
+    assert path.read_bytes() == original
+    assert runtime._meta(schema.META_REPLICA_DIVERGENCE) == [None]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Windows pins the managed root during verification")
