@@ -450,6 +450,8 @@ class CollectionStoreRuntime:
         self._takeover = None
         # A settlement refusal for the current token, raised again until due (takeover.Refused).
         self._refused = None
+        # Until when a takeover's settlement waits out release pins; a new pin waits (design D15).
+        self._retire_drain_until = None
         # A producer re-derives custody for each publication, which writes into the vault.
         self._publication_custody = None
         # The producer session that bound this runtime, if any (the in-service owner route).
@@ -583,11 +585,44 @@ class CollectionStoreRuntime:
             resident_catalogue.forget(self.root)
         return True
 
-    def retire_idle_handle(self):
-        """Close the cached writer so a direct writer may open, only while nothing borrows it."""
+    def retire_idle_handle(self, *, drain_seconds=0.0):
+        """Close the cached writer so a direct writer may open, only while nothing borrows it.
+
+        With ``drain_seconds``, wait up to that long for checkout borrowers and release pins to
+        end. A new release pin waits for that drain (``await_retire_drain``), so reads cannot
+        keep it going.
+        """
         manager = self.manager
-        with manager._report_lock, manager._lock:
-            return not (manager._store_borrowers or manager._store_handoff) and self._retire_handle()
+        until = time.monotonic() + drain_seconds
+        if drain_seconds:
+            with manager._store_condition:
+                self._retire_drain_until = until
+        try:
+            while True:
+                # The report lock comes before the manager lock, so the wait holds neither.
+                with manager._report_lock, manager._lock:
+                    if (not (manager._store_borrowers or manager._store_handoff)
+                            and self._retire_handle()):
+                        return True
+                with manager._store_condition:
+                    if (left := until - time.monotonic()) <= 0:
+                        return False
+                    manager._store_condition.wait(min(0.05, left))
+        finally:
+            if drain_seconds:
+                with manager._store_condition:
+                    self._retire_drain_until = None
+                    manager._store_condition.notify_all()
+
+    def await_retire_drain(self):
+        """Hold a new release pin while a settlement waits out the current ones, within its bound.
+
+        The caller holds the manager lock, which the wait releases.
+        """
+        condition = self.manager._store_condition
+        while ((until := self._retire_drain_until) is not None
+               and (left := until - time.monotonic()) > 0):
+            condition.wait(min(0.05, left))
 
     def _refusal(self):
         if self._takeover is not None:
@@ -660,8 +695,6 @@ class CollectionStoreRuntime:
         self._identity = (head.store_id, head.instance_id)
 
     def _admit(self, token, *, reads=False):
-        from .takeover import SCHEMA_PENDING
-
         if self.manager.config.enabled:
             self.manager.validate_fencing_token(token)
         if not self.reporting_ready(token):
@@ -670,25 +703,41 @@ class CollectionStoreRuntime:
                 # A settlement refusal admits no reads (``takeover.Refused``): it reaches every
                 # read of this token, on either route, until a recheck settles again.
                 raise refused.error()
-            # Reads of an unadmitted copy continue, except while its migration fails: the
-            # refusal then names the failure and its retry, and reads never repeat the attempt.
-            if not (reads and self._takeover is not None and self._takeover.code != SCHEMA_PENDING
-                    and self.path.exists()):
+            if not (reads and self._takeover_admits_reads(token) and self.path.exists()):
                 raise self._refusal()
         self.sample_head()
 
-    def reads_pending_takeover(self, token):
-        """Whether a read goes on beside this token's writer with no recheck first (design D5).
+    def _takeover_admits_reads(self, token):
+        """Whether the pending takeover lets reads of the unadmitted local copy go on for ``token``.
 
-        True while the token's takeover stays pending, admits reads and is not due for its recheck,
-        and no settlement refusal stands for the token. Otherwise the store thread's checkout
-        rechecks the takeover, or raises the refusal, before the read goes on.
+        Not while the store's migration fails, so the refusal names the failure and its retry and
+        reads never repeat the attempt, nor while a settlement refusal stands for the token.
         """
         from .takeover import SCHEMA_PENDING
 
         pending, refused = self._takeover, self._refused
-        return (pending is not None and pending.token == token and pending.code != SCHEMA_PENDING
-                and (refused is None or refused.token != token) and not pending.due(self.root))
+        return (pending is not None and pending.code != SCHEMA_PENDING
+                and (refused is None or refused.token != token))
+
+    def takeover_without_recheck(self, token):
+        """This token's pending takeover while it needs no recheck, else None (design D5).
+
+        ``admission._resolve`` answers it as it stands, and reads go on beside its writer, so a
+        check added here reaches both.
+        """
+        pending = self._takeover
+        if pending is not None and pending.token == token and not pending.due(self.root):
+            return pending
+        return None
+
+    def reads_pending_takeover(self, token):
+        """Whether a read goes on beside this token's writer with no recheck first (design D5).
+
+        True while the token's takeover admits reads and needs no recheck. Otherwise the store
+        thread's checkout rechecks the takeover, or raises the refusal, before the read goes on.
+        """
+        return (self._takeover_admits_reads(token)
+                and self.takeover_without_recheck(token) is not None)
 
     def _record_schema(self, token, version, **authority):
         """Record what a store at ``version`` requires, around this runtime's migration of an earlier store."""
@@ -2322,8 +2371,9 @@ class StoreServer:
                         if moved:
                             raise connection.release_changed(kept_changing) from None
                         # A try after the read's units that the deadline ends before it reaches a
-                        # writer: the read spent its time waiting for one (D8).
-                        if reopen and sent and not reached and time.monotonic() >= acceptance:
+                        # writer, while none is open: the read spent its time waiting for one (D8).
+                        if (reopen and sent and not reached and time.monotonic() >= acceptance
+                                and not self._snapshot_writer_admitted(rechecked=True)):
                             raise self._no_snapshot_writer() from None
                         raise
                     except OpError as error:
@@ -2334,8 +2384,11 @@ class StoreServer:
                         ended = ("QUERY_TIMEOUT", "QUERY_BUSY", "COLLECTION_STORE_BUSY")
                         if moved and error.code in ended and time.monotonic() >= until:
                             raise connection.release_changed(kept_changing) from None
+                        # A writer that looks open keeps the wait's own answer, such as a full
+                        # reader gate's.
                         if (reopen and sent and not reached and error.code in ended
-                                and time.monotonic() >= acceptance):
+                                and time.monotonic() >= acceptance
+                                and not self._snapshot_writer_admitted(rechecked=True)):
                             raise self._no_snapshot_writer() from None
                         raise
                 fields["served"] = int(not exits)
@@ -2548,11 +2601,12 @@ class StoreServer:
             # A runtime that is not yet reporting resolves its takeover in a checkout on the store
             # thread, which the read's empty admission unit opens. A pending takeover that a unit
             # rechecked, or that needs no recheck yet, admits the token for reads, and the snapshot
-            # route proves that admission under the lease's lock (D5).
+            # route proves that admission under the lease's lock (D5). A borrowed read sends no
+            # unit, so it still queues or is refused busy during a takeover (task 2.12).
             opening = runtime is None or (
                 not unit_ran and runtime._bootstrap
                 and not runtime.reporting_ready(manager._fencing_token)
-                and not runtime.reads_pending_takeover(manager._fencing_token)
+                and (borrow or not runtime.reads_pending_takeover(manager._fencing_token))
             )
             token = None
 
@@ -2722,6 +2776,7 @@ class StoreServer:
             @contextmanager
             def pin_release(refusal=authority_changed):
                 with lock_waits.holding(manager._lock):
+                    runtime.await_retire_drain()
                     if not current_query_writer():
                         raise refusal()
                     manager._store_release_pins += 1

@@ -52,10 +52,16 @@ A read-only invocation that the service routes to a vault's collection store, su
 - **AND** the takeover lets reads of the store's local copy continue
 - **AND** no settlement refusal stands for the lease token
 - **THEN** the read answers from the snapshot route, beside the writer that the takeover admitted for reads
-- **AND** it sends no admission unit while the recheck is not due
+- **AND** it sends no admission unit while that writer stays open and the recheck is not due
 - **AND** a write is still refused
 - **AND** a read that names by its path a collection the store does not admit answers the store's own refusal
 - **AND** a query by that collection's title answers `INVALID_COLLECTION_PATH`, which design D5 records as old debt
+
+#### Scenario: The vault replica arrives while reads run beside the pending takeover
+
+- **WHEN** reads run beside the writer of a pending takeover and the vault replica arrives
+- **THEN** the next write settles the takeover and commits
+- **AND** settlement waits within a bound for the release steps of those reads to end, and holds new ones until then
 
 #### Scenario: A settlement refusal stands for the takeover
 
@@ -68,7 +74,13 @@ A read-only invocation that the service routes to a vault's collection store, su
 - **WHEN** each empty admission unit of a read runs and leaves no writer to read beside, because the lease was released again or its token has no open writer
 - **THEN** the read sends the next unit after a pause that doubles up to a cap
 - **AND** by its acceptance deadline, or its Records wall when that ends first, it answers `COLLECTION_STORE_BUSY` with a message that names the missing writer
-- **AND** it answers neither `QUERY_TIMEOUT` nor `QUERY_BUSY` for a wait that the deadline ended before the read reached a writer
+- **AND** it answers neither `QUERY_TIMEOUT` nor `QUERY_BUSY` for a wait that the deadline ended while no writer was open
+
+#### Scenario: The read's unit opens a writer and every reader slot stays held
+
+- **WHEN** a read's empty admission unit opens a writer
+- **AND** no slot of the reader gate frees by the read's acceptance deadline
+- **THEN** the read answers `QUERY_BUSY` with a retry hint, not the missing writer
 
 #### Scenario: The first save after an idle release holds the store thread
 
