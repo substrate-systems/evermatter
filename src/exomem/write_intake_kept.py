@@ -388,10 +388,11 @@ class Attempt:
     pinned_bytes: int = 0
 
 
-def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECONDS,
+def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
          limits: Limits | None = None, pinning: Pinning | None = None) -> Keeping:
     """Write one exit's row: a new `kept` row, or one more attempt on an identical open row.
 
+    `bound` defaults to `WRITE_BOUND_SECONDS`, read when `keep` runs.
     Never raises for a store fault: a miss within `bound` is `unavailable` and is counted.
     """
     from . import write_intake
@@ -399,6 +400,8 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float = WRITE_BOUND_SECON
     # One bound covers the whole kept write: the target key's read takes at most its share, and the
     # upsert has what is left.
     started = time.monotonic()
+    if bound is None:
+        bound = WRITE_BOUND_SECONDS
     deadline = started + bound
     if attempt.target is None:
         # Read before any cap can drop the input, so a row written without it still has its key.

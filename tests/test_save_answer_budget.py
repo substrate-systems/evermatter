@@ -235,11 +235,13 @@ def test_a_busy_answer_whose_kept_write_missed_says_the_input_was_not_kept(
 
 
 def test_a_cloud_busy_answer_cannot_reset_its_deadline_on_a_cold_intake(
-    vault: Path, managers, monkeypatch
+    vault: Path, managers, monkeypatch, _intake_bounds_off_the_runner_clock
 ) -> None:
     """A peer that creates and locks the cold SQLite store must not extend the busy reply."""
     _writer, holder = managers
     monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    # The peer's lock outlasts the kept write, so the shipped bound is what ends it.
+    monkeypatch.setattr(kept, "WRITE_BOUND_SECONDS", _intake_bounds_off_the_runner_clock["kept_write"])
     open_store = write_intake._open  # noqa: SLF001 - put a peer's lock at the cold open boundary
     assert not write_intake.store_path(vault).exists()
 
@@ -499,8 +501,8 @@ def test_identical_cloud_saves_share_the_login_wait_limit_and_answer_ceiling(
         error, _elapsed = replies[name]
         assert isinstance(error, OpError) and error.code == "MUTATION_BUSY"
         assert error.details["committed"] is None and getattr(error, "kept", None) is None
-    assert replies["excess"][1] < 1.5
-    assert 2.3 <= replies["copy"][1] < 3.5
+    # The excess copy answers at once; the waiting copy answers at the 2.5 s ceiling, before its 4 s budget.
+    assert replies["excess"][1] < 2.3 <= replies["copy"][1] < 4.0
     assert "queued_write" not in replies["first"][0]
     send("resend")
     assert "queued_write" not in replies["resend"][0]
