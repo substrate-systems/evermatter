@@ -13,25 +13,46 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
-#: Pictures pointed at from one result page, shared by its note hits in rank order. Under a policy each
-#: costs a full release decision, and every pointer costs the agent context, so the bound holds everywhere.
-MAX_POINTERS = 3
-#: Links of one note's body that are resolved: a long index note costs no more than this.
-MAX_TARGETS = 20
+
+class Budget(NamedTuple):
+    """What one surface spends on pictures: pointers kept, and the links of a body that it resolves."""
+
+    pointers: int
+    links: int
+
+
+#: A result page shares its pointers among its note hits in rank order. Under a policy each pointer
+#: costs a full release decision, and every one costs the agent context, so the bound holds everywhere.
+SEARCH_BUDGET = Budget(pointers=3, links=20)
+#: A read is of the one note the caller asked for, and each pointer is small.
+READ_BUDGET = Budget(pointers=12, links=200)
+
 #: What a read says when it could not tell which pictures a note links, so the agent does not take none for known.
-UNCHECKED = (
-    "linked pictures were not checked because the index is not ready, so this list may be short or empty; "
+NOT_READY = (
+    "linked pictures were not all checked because the index is not ready, so this list may be short or empty; "
     "read this page again shortly"
 )
+FAILED = "linked pictures could not be checked, so this list may be short or empty"
+TOO_MANY_LINKS = f"this page links more than {READ_BUDGET.links} pages, and the pictures past the first {READ_BUDGET.links} links were not checked"
 
 
 class Pointed(NamedTuple):
     """What one group of linked pages kept: the released pointers, whether the budget cut its pictures,
-    and whether a linked page could not be told from a picture, so the pointers may be short."""
+    why the pointers may be short (None when nothing is in doubt), and how many links name more than
+    one picture page and so point at none."""
 
     pictures: list[dict[str, str]]
     truncated: bool
-    unchecked: bool
+    unchecked: str | None
+    ambiguous: int
+
+
+class Resolved(NamedTuple):
+    """The pages a body's links name for one reader: the vault paths of the unambiguous ones, and for
+    each link that names several pages, those pages."""
+
+    paths: list[str]
+    ambiguous: list[tuple[str, ...]]
 
 
 def attach(vault_root: Path, hits: Sequence[Any], *, purpose: str | None = None) -> None:
@@ -55,7 +76,7 @@ def attach(vault_root: Path, hits: Sequence[Any], *, purpose: str | None = None)
         page = find_corpus.CACHE.resident(root, hit.path, hit.snapshot_hash) or find_corpus.CACHE.get(root / hit.path, root)
         if page is None or (hit.snapshot_hash and page.snapshot_hash != hit.snapshot_hash):
             continue
-        if links := _released_links(root, page.body, page.rel_path):
+        if links := _released_links(root, page.body, page.rel_path, SEARCH_BUDGET)[0]:
             linking.append((hit, page.rel_path, links))
     if not linking:
         return
@@ -65,22 +86,21 @@ def attach(vault_root: Path, hits: Sequence[Any], *, purpose: str | None = None)
     resolver = find.borrow_query_resolver(root, visible)
     if resolver is None:
         return
-    targets_by_hit = [
-        (hit, targets)
+    resolved_by_hit = [
+        (hit, resolved)
         for hit, owner, links in linking
-        if (targets := _resolved(root, owner, links, resolver=resolver, visible=visible))
+        if (resolved := _resolved(root, owner, links, resolver=resolver, visible=visible)).paths
     ]
-    kept = _released(root, [targets for _hit, targets in targets_by_hit], purpose=purpose)
-    for (hit, _targets), found in zip(targets_by_hit, kept, strict=True):
+    kept = _released(root, [resolved for _hit, resolved in resolved_by_hit], purpose=purpose, budget=SEARCH_BUDGET)
+    for (hit, _resolved_links), found in zip(resolved_by_hit, kept, strict=True):
         hit.pictures = found.pictures or None
         hit.pictures_truncated = found.truncated
 
 
-def for_note(vault_root: Path, note: str, body: str, *, purpose: str | None = None) -> Pointed | None:
-    """The pointers of the pictures a note's `body` links for this reader, or None when there is nothing to say.
+def for_note(vault_root: Path, note: str, body: str, *, purpose: str | None = None) -> Pointed:
+    """The pointers of the pictures a note's `body` links for this reader, and what is in doubt about them.
 
-    None: the reader does not receive the whole note, or the note links no page. `unchecked` is set when the
-    links could not be resolved (no resident resolver) or a linked page could not be told from a picture.
+    A reader who does not receive the whole note gets an empty answer: the links come from the whole body.
     `purpose` is the one the request declared: the whole-note decision is taken under it, as the read's own is.
     """
     from . import find
@@ -88,22 +108,25 @@ def for_note(vault_root: Path, note: str, body: str, *, purpose: str | None = No
 
     root = Path(vault_root)
     with principal.declared_purpose_scope(purpose):
-        # The links come from the whole body, so a note the reader receives only in part points at nothing.
         if note not in egress.full_release_among(root, [note], require_unstripped=True):
-            return None
-    if not (links := _released_links(root, body, note)):
-        return None
-    visible = egress.reader_view(root, purpose=purpose)
-    resolver = find.borrow_query_resolver(root, visible)
-    if resolver is None:
-        return Pointed([], False, True)
-    if not (targets := _resolved(root, note, links, resolver=resolver, visible=visible)):
-        return None
-    return _released(root, [targets], purpose=purpose)[0]
+            return Pointed([], False, None, 0)
+    links, cut = _released_links(root, body, note, READ_BUDGET)
+    pointed = Pointed([], False, None, 0)
+    if links:
+        visible = egress.reader_view(root, purpose=purpose)
+        resolver = find.borrow_query_resolver(root, visible)
+        if resolver is None:
+            return Pointed([], False, NOT_READY, 0)
+        resolved = _resolved(root, note, links, resolver=resolver, visible=visible)
+        pointed = _released(root, [resolved], purpose=purpose, budget=READ_BUDGET)[0]
+    reasons = [reason for reason in (pointed.unchecked, TOO_MANY_LINKS if cut else None) if reason]
+    return pointed._replace(unchecked="; ".join(reasons) or None)
 
 
-def _released(root: Path, groups: Sequence[Sequence[str]], *, purpose: str | None) -> list[Pointed]:
-    """The pointers each group of resolved pages keeps, one budget shared in order, and what it cut.
+def _released(
+    root: Path, groups: Sequence[Resolved], *, purpose: str | None, budget: Budget,
+) -> list[Pointed]:
+    """The pointers each group of resolved pages keeps, one budget shared in order, and what is in doubt.
 
     Pages come from the page cache's memory where it holds them, and one catalogue lookup serves the rest;
     a held row needs no read, and the release check re-reads a governed page against its pin.
@@ -111,26 +134,25 @@ def _released(root: Path, groups: Sequence[Sequence[str]], *, purpose: str | Non
     from . import find_corpus, lexstore, picture_terms
     from .governance import egress
 
-    if not any(groups):
-        return [Pointed([], False, False) for _ in groups]
-    held = {
-        path: page
-        for targets in groups for path in targets
-        if (page := find_corpus.CACHE.resident(root, path)) is not None
-    }
-    unheld = [path for targets in groups for path in targets if path not in held]
+    named = list(dict.fromkeys(
+        path for group in groups for path in (*group.paths, *(name for names in group.ambiguous for name in names))
+    ))
+    if not named:
+        return [Pointed([], False, None, 0) for _ in groups]
+    held = {path: page for path in named if (page := find_corpus.CACHE.resident(root, path)) is not None}
+    unheld = [path for path in named if path not in held]
     # One catalogue lookup for the whole result, for the linked pages the cache does not hold.
     file_types = lexstore.page_file_types(root, unheld) if unheld else {}
     releasable: Callable[[str, str | None], bool] | None = None  # built at the first picture, so a note that links none pays no policy read
-    budget = MAX_POINTERS
+    slots = budget.pointers
     out: list[Pointed] = []
-    for targets in groups:
+    for group in groups:
         pointers: list[dict[str, str]] = []
         truncated = False
-        for index, path in enumerate(targets):
-            if budget == 0:
+        for index, path in enumerate(group.paths):
+            if slots == 0:
                 # The agent learns that these pages hold more pictures than it was shown.
-                truncated = any(_candidate(rest, held, file_types) for rest in targets[index:])
+                truncated = any(_candidate(rest, held, file_types) for rest in group.paths[index:])
                 break
             if not _candidate(path, held, file_types):
                 continue
@@ -138,7 +160,7 @@ def _released(root: Path, groups: Sequence[Sequence[str]], *, purpose: str | Non
             if picture is None or not picture_terms.is_picture(picture.frontmatter) or not picture.media_file:
                 continue
             # A refused picture spends its slot too: the slot bounds the decisions, not the pointers kept.
-            budget -= 1
+            slots -= 1
             if releasable is None:
                 releasable = egress.pointer_release(root, purpose=purpose)
             if not releasable(path, picture.snapshot_hash):
@@ -147,9 +169,14 @@ def _released(root: Path, groups: Sequence[Sequence[str]], *, purpose: str | Non
             if label := picture.picture_label:
                 pointer["label"] = label
             pointers.append(pointer)
-        # A page with neither a held row nor a catalogue row is of unknown kind: no row is not "not a picture".
-        unchecked = any(path not in held and path not in file_types for path in targets)
-        out.append(Pointed(pointers, truncated, unchecked))
+        # A catalogue row that is owed and missing leaves the page's kind unknown. Pages the catalogue
+        # never holds (a suppressed Record, a reserved directory) are known not to be pictures.
+        unknown = any(
+            path not in held and path not in file_types and lexstore.owes_custody_row(root, path)
+            for path in (*group.paths, *(name for names in group.ambiguous for name in names))
+        )
+        ambiguous = sum(1 for names in group.ambiguous if any(_candidate(name, held, file_types) for name in names))
+        out.append(Pointed(pointers, truncated, NOT_READY if unknown else None, ambiguous))
     return out
 
 
@@ -163,31 +190,36 @@ def _candidate(path: str, held: dict[str, Any], file_types: dict[str, str]) -> b
     return file_types.get(path) == picture_terms.PICTURE_KIND
 
 
-def _released_links(root: Path, body: str, owner: str) -> list[str]:
-    """The link targets of a note's body as `link_summary` reads it for this caller, at most `MAX_TARGETS`."""
+def _released_links(root: Path, body: str, owner: str, budget: Budget) -> tuple[list[str], bool]:
+    """The link targets of a note's body as `link_summary` reads it for this caller, at most `budget.links`,
+    and whether the body links more."""
     from . import link_summary
     from .governance import egress
 
     prose = egress.prose_for_caller(root, body, owner_path=owner)
-    return [target for target in link_summary.outbound_link_targets(prose)[:MAX_TARGETS] if not target.endswith("/")]
+    targets = link_summary.outbound_link_targets(prose)
+    return [target for target in targets[: budget.links] if not target.endswith("/")], len(targets) > budget.links
 
 
-def _resolved(root: Path, owner: str, links: list[str], *, resolver: Any, visible: Any) -> list[str]:
-    """The vault paths of the pages `links` name, resolved over the reader's view."""
-    from .vault import normalize_wikilink
+def _resolved(root: Path, owner: str, links: list[str], *, resolver: Any, visible: Any) -> Resolved:
+    """The pages `links` name, resolved over the reader's view; a link that names several pages is listed apart."""
+    from .vault import AmbiguousWikilinkError, normalize_wikilink
 
-    out: list[str] = []
+    paths: list[str] = []
+    ambiguous: list[tuple[str, ...]] = []
     for target in links:
         try:
-            canonical, warning = normalize_wikilink(target, root, resolver=resolver, strict=False, visible=visible)
-        except Exception:  # noqa: BLE001 - a malformed link points at nothing; the hit stands
+            # Strict, so an ambiguous name raises its own error, which a warning's wording could not tell apart.
+            canonical, _warning = normalize_wikilink(target, root, resolver=resolver, strict=True, visible=visible)
+        except AmbiguousWikilinkError as error:
+            ambiguous.append(error.candidates)
             continue
-        if warning:
+        except Exception:  # noqa: BLE001 - a link no page carries, or a malformed one, points at nothing; the page stands
             continue
         rel = canonical.split("#", 1)[0].strip()
         if not rel:
             continue
         path = rel if rel.endswith(".md") else rel + ".md"
-        if path != owner and path not in out:
-            out.append(path)
-    return out
+        if path != owner and path not in paths:
+            paths.append(path)
+    return Resolved(paths, ambiguous)

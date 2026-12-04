@@ -9250,9 +9250,10 @@ def _with_picture_pointers(vault_root: Path, result: dict, *, frontmatter_only: 
     """`result` with `pictures`, the pointers to the pictures its body links, when it is a note read released in full.
 
     The pointers are the ones a search hit on this note carries (`picture_pointers`): label, media type, file.
-    `pictures_truncated` says the budget cut them, and `pictures_unchecked` says they could not be told, so a
-    short list is never taken for the whole one. A reply of another kind, a frontmatter-only read, a picture's own
-    page and a page below full release carry none. The pointers never fail the read.
+    `pictures_truncated` says the budget cut them, `pictures_unchecked` says why they could not all be told, and
+    `pictures_ambiguous` counts the links that name several picture pages, so a short list is never taken for the
+    whole one. A reply of another kind, a frontmatter-only read, a picture's own page and a page below full
+    release carry none. The pointers never fail the read.
     """
     body, frontmatter, path = result.get("body"), result.get("frontmatter"), result.get("path")
     if (
@@ -9269,15 +9270,14 @@ def _with_picture_pointers(vault_root: Path, result: dict, *, frontmatter_only: 
         pointed = picture_pointers_module.for_note(vault_root, path, body, purpose=purpose)
     except Exception:  # noqa: BLE001 - optional enrichment soft-fails; the read says its pictures are unknown
         log.warning("picture pointers unavailable on a page read", exc_info=True)
-        return {**result, "pictures_unchecked": picture_pointers_module.UNCHECKED}
-    if pointed is None:
-        return result
-    return {
-        **result,
+        return {**result, "pictures_unchecked": picture_pointers_module.FAILED}
+    added = {
         **({"pictures": pointed.pictures} if pointed.pictures else {}),
         **({"pictures_truncated": True} if pointed.truncated else {}),
-        **({"pictures_unchecked": picture_pointers_module.UNCHECKED} if pointed.unchecked else {}),
+        **({"pictures_ambiguous": pointed.ambiguous} if pointed.ambiguous else {}),
+        **({"pictures_unchecked": pointed.unchecked} if pointed.unchecked else {}),
     }
+    return {**result, **added} if added else result
 
 
 #: Citations a page read lists before it offers `more`; a page cited by many rows stays a small read.

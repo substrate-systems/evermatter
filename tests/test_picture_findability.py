@@ -21,9 +21,11 @@ from exomem import (
     commands,
     deferred_index,
     embeddings,
+    find_corpus,
     freshness,
     index_sync,
     lexstore,
+    picture_pointers,
     picture_terms,
     preserve,
     read_next_action,
@@ -142,8 +144,6 @@ def test_a_photo_is_found_by_its_album_and_month(vault, warm_managed_cell, route
 
 
 def _frontmatter_and_path(vault: Path, page: str) -> tuple[dict, str]:
-    from exomem import find_corpus
-
     parsed = find_corpus.CACHE.get(vault / page, vault)
     assert parsed is not None
     return parsed.frontmatter, parsed.rel_path
@@ -343,17 +343,35 @@ def test_a_declared_purpose_that_narrows_the_note_lists_no_picture(vault, warm_m
     assert not {"pictures", "pictures_truncated", "pictures_unchecked"} & declared.keys()
 
 
-def test_a_read_note_past_the_pointer_budget_says_its_pictures_were_cut(vault, warm_managed_cell):
-    names = ("20240714_180233.jpg", "20240714_180500.jpg", "20240715_091500.jpg", "20240715_092000.jpg")
-    for name in names:
-        _photo(vault, name, album="Summer trip", collection_path=f"Day 2/{name}")
+def test_a_read_note_past_the_pointer_budget_lists_twelve_in_link_order_and_says_it_cut(vault, warm_managed_cell):
+    names = [f"20240714_18{minute:02d}00.jpg" for minute in range(13)]
+    pages = [_photo(vault, name, album="Summer trip", collection_path=f"Day 2/{name}") for name in names]
     note = _note(vault, "Harbour walk", "Harbour walk.\n\n" + "\n\n".join(f"![[{name}]]" for name in names))
     _ready_for_pointers(vault, warm_managed_cell)
 
     read = _read(vault, note)
 
-    assert len(read["pictures"]) == 3
+    assert [pointer["path"] for pointer in read["pictures"]] == pages[:12]
     assert read["pictures_truncated"] is True
+
+
+def test_a_read_resolves_links_far_past_what_a_search_hit_does_and_says_when_it_stops(vault, warm_managed_cell):
+    """Search resolves 20 links of a note. A read resolves 200, and a note that links more says the rest went unchecked."""
+    first = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    middle = _photo(vault, "20240715_091500.jpg", album="Summer trip", collection_path="Day 3/20240715_091500.jpg")
+    _photo(vault, "20240716_101000.jpg", album="Summer trip", collection_path="Day 4/20240716_101000.jpg")
+    forward_links = [f"[[Quay {number}]]" for number in range(210)]
+    note = _note(
+        vault, "Harbour index",
+        "\n".join(["![[20240714_180233.jpg]]", *forward_links[:100], "![[20240715_091500.jpg]]", *forward_links[100:],
+                   "![[20240716_101000.jpg]]"]),
+    )
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    read = _read(vault, note)
+
+    assert [pointer["path"] for pointer in read["pictures"]] == [first, middle]
+    assert read["pictures_unchecked"] == picture_pointers.TOO_MANY_LINKS
 
 
 def test_a_read_that_cannot_resolve_links_says_its_pictures_were_not_checked(vault, warm_managed_cell):
@@ -367,7 +385,8 @@ def test_a_read_that_cannot_resolve_links_says_its_pictures_were_not_checked(vau
     nothing_to_check = _read(vault, plain)
 
     assert "pictures" not in read
-    assert "not checked" in read["pictures_unchecked"]
+    assert read["pictures_unchecked"] == picture_pointers.NOT_READY
+    assert "again shortly" in read["pictures_unchecked"]  # an index that is not ready comes ready, so the agent reads again
     assert "We walked the harbour." in read["body"]  # the page itself is served whole
     assert "pictures_unchecked" not in nothing_to_check
 
@@ -385,8 +404,81 @@ def test_a_failing_picture_check_leaves_the_read_whole_and_says_so(vault, warm_m
     read = _read(vault, note)
 
     assert "pictures" not in read
-    assert "not checked" in read["pictures_unchecked"]
+    assert read["pictures_unchecked"] == picture_pointers.FAILED
+    assert "again" not in read["pictures_unchecked"]  # a failed check is no reason to read again at once
     assert "We walked the harbour." in read["body"]
+
+
+def test_a_catalogue_that_owes_a_linked_photo_a_row_leaves_the_others_listed_and_says_so(vault, warm_managed_cell, monkeypatch):
+    """The catalogue owes every linked photo's page a row. One it lacks leaves that page's kind unknown, so the
+    photos that are known are listed and the read says its list may be short."""
+    shown = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    behind = _photo(vault, "20240715_091500.jpg", album="Summer trip", collection_path="Day 3/20240715_091500.jpg")
+    note = _note(vault, "Harbour walk", "![[20240714_180233.jpg]]\n\n![[20240715_091500.jpg]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+    find_corpus.CACHE.release()  # no page is held in memory, so each linked page's kind comes from the catalogue
+    catalogued = lexstore.page_file_types
+
+    def without_the_lagging_row(root, paths):
+        return {path: kind for path, kind in catalogued(root, paths).items() if path != behind}
+
+    monkeypatch.setattr(lexstore, "page_file_types", without_the_lagging_row)
+
+    read = _read(vault, note)
+
+    assert [pointer["path"] for pointer in read["pictures"]] == [shown]
+    assert read["pictures_unchecked"] == picture_pointers.NOT_READY
+
+
+def test_a_linked_record_the_catalogue_never_holds_is_not_an_unknown_page(vault, warm_managed_cell):
+    """A raw Record has no catalogue row by design, so its missing row says it is no picture, not that it is unknown."""
+    shown = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    record = vault / "Knowledge Base/Records/Health/items/raw.md"
+    record.parent.mkdir(parents=True)
+    record.write_text("private measurement\n", encoding="utf-8")
+    note = _note(vault, "Harbour walk", "![[20240714_180233.jpg]]\n\n[[Knowledge Base/Records/Health/items/raw]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+    find_corpus.CACHE.release()
+
+    read = _read(vault, note)
+
+    assert [pointer["path"] for pointer in read["pictures"]] == [shown]
+    assert "pictures_unchecked" not in read
+
+
+def test_a_link_that_names_two_photos_is_counted_never_named(vault, warm_managed_cell):
+    shown = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    _photo(vault, "IMG_0001.jpg", album="Summer trip", collection_path="Day 1/IMG_0001.jpg")
+    _photo(vault, "IMG_0001.jpg", scope="Private", album="Winter trip", collection_path="Day 1/IMG_0001.jpg")
+    note = _note(vault, "Harbour walk", "![[20240714_180233.jpg]]\n\n![[IMG_0001.jpg]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    read = _read(vault, note)
+
+    assert [pointer["path"] for pointer in read["pictures"]] == [shown]
+    assert read["pictures_ambiguous"] == 1
+    assert "IMG_0001" not in str({key: value for key, value in read.items() if key.startswith("pictures")})
+
+
+def test_a_note_released_with_its_source_stripped_lists_no_picture(vault, warm_managed_cell):
+    """An approved bridge page reaches an external reader whole but for its source, so it is not released unstripped
+    and its links are not the reader's to follow. The same photo is listed from an ordinary note."""
+    from test_governance_bridges import BRIDGE_PATH, _write_bridge_fixture
+
+    shown = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    _write_bridge_fixture(vault, approval=True, bridge_suffix="\n![[20240714_180233.jpg]]\n")
+    ordinary = _note(vault, "Harbour walk", "![[20240714_180233.jpg]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+    with request_scope(EXTERNAL):
+        assert BRIDGE_PATH in egress.full_release_among(vault, [BRIDGE_PATH])
+        assert BRIDGE_PATH not in egress.full_release_among(vault, [BRIDGE_PATH], require_unstripped=True)
+
+    on_ordinary = _read(vault, ordinary, EXTERNAL)
+    on_bridge = _read(vault, BRIDGE_PATH, EXTERNAL)
+
+    assert [pointer["path"] for pointer in on_ordinary["pictures"]] == [shown]
+    assert "unlimited evening capacity" in on_bridge["body"]
+    assert not {key for key in on_bridge if key.startswith("pictures")}
 
 
 # --- the next action ------------------------------------------------------------------------------
