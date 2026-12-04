@@ -2227,7 +2227,7 @@ class StoreServer:
                                            refreshed=refreshed, title_preflight=title_preflight,
                                            accept_until=acceptance, lock_waits=lock_waits)
                 attempt = 0
-                opening_writer = withdrawn = False
+                withdrawn = False
                 refreshing = False
                 while answer is _COMMIT_MOVED or isinstance(answer, (_StaleSnapshot, _WriterAdmission)):
                     # A commit moved a collection this read opened a second reader on (design D6). Read again from a
@@ -2236,6 +2236,7 @@ class StoreServer:
                     # commits on every try does not cost a full read each time.
                     moved = answer is _COMMIT_MOVED
                     reopen = isinstance(answer, _WriterAdmission)
+                    unit_ran = False
                     refreshing = refreshing or moved or bool(refreshed)
                     held.close()
                     if moved:
@@ -2255,29 +2256,12 @@ class StoreServer:
                         if reopen:
                             acceptance = min(acceptance, until)
                             if answer.open_writer:
-                                if opening_writer:
-                                    # The store thread's checkout ran and still admitted no writer.
-                                    # A collection that a fresh proof does not admit answers the
-                                    # store's own refusal, as its read body does on the queue (D8).
-                                    if initial is not None and collection is not None:
-                                        from . import ownership
-
-                                        proof = ownership.fresh_proof(self.root)
-                                        entry = proof.selected(self.root, collection)
-                                        cid = None if entry is None else entry["collection_id"]
-                                        if cid is not None and cid not in proof.admitted:
-                                            raise ownership.unavailable()
-                                    # Otherwise the takeover is pending: unavailable, not busy (D8).
-                                    raise connection.CollectionStoreError(
-                                        "COLLECTION_STORE_LEASE_REQUIRED",
-                                        "the takeover of the store's writer is still pending; "
-                                        "send the same read again")
                                 # A unit that another request's checkout made needless is
                                 # withdrawn once. The next unit runs, so a writer that
                                 # keeps failing admission ends the tries.
-                                opening_writer = self._open_snapshot_writer(
+                                unit_ran = self._open_snapshot_writer(
                                     acceptance, withdraw=not withdrawn)
-                                withdrawn = withdrawn or not opening_writer
+                                withdrawn = withdrawn or not unit_ran
                         else:
                             acceptance = min(until, self._deadlines(
                                 time.monotonic(), request_budget.current_checkpoint(),
@@ -2289,7 +2273,7 @@ class StoreServer:
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
                             records_query=False if moved else answer.records_query, exits=exits, borrow=False,
                             refreshing=refreshing, refreshed=refreshed, title_preflight=title_preflight,
-                            accept_until=acceptance, lock_waits=lock_waits)
+                            accept_until=acceptance, lock_waits=lock_waits, unit_ran=unit_ran)
                     except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
                         # The deadline ended inside a try that a commit made necessary: the read did not time out
                         # on its own work, the collection kept changing under it.
@@ -2404,11 +2388,13 @@ class StoreServer:
             yield
 
     def _read_beside(self, work, *, initial, collection, progress, queue, records_query, exits, accept_until,
-                     lock_waits, borrow=True, refreshing=False, refreshed, title_preflight=None):
+                     lock_waits, borrow=True, refreshing=False, refreshed, title_preflight=None,
+                     unit_ran=False):
         """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
 
         ``refreshed`` is shared by every try of one read, and holds a mark once a stale release gave the read its
         one fresh snapshot (design D4): a second stale release ends the read, whichever route runs it.
+        ``unit_ran`` marks the try after the read's empty admission unit ran on the store thread.
         """
         from ..cli_ops import OpError
         from ..collection_refs import TitleAmbiguity
@@ -2540,7 +2526,10 @@ class StoreServer:
                     # One rollback check after admission, as a borrow checks after its checkout.
                     capability.require_not_disabled(self.root)
                 handle = admitted_handle(token)
-            if handle is None and borrow:
+            # A borrowed read queues where no writer is admitted. So does a read whose unit ran
+            # and left none: the takeover is still pending, and the store thread serves reads
+            # while it is (D5).
+            if handle is None and (borrow or unit_ran):
                 if self._idle_released():
                     admission = "store_idle_release"
                 elif opening:
@@ -2554,7 +2543,7 @@ class StoreServer:
             if handle is None:
                 # No admitted writer: the lease was released when the store went idle, or the takeover is still
                 # pending. One empty request opens the store thread's checkout, which takes the lease again or
-                # resolves the takeover. The read body never queues, and the read goes on beside the thread.
+                # resolves the takeover, and the read goes on beside the thread.
                 return _WriterAdmission(records_query)
             entry = None if initial is None or collection is None else initial.selected(self.root, collection)
             if records_query and entry is None:

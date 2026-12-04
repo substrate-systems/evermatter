@@ -42,9 +42,15 @@ A read-only invocation that the service routes to a vault's collection store, su
 
 #### Scenario: The store is not open
 
-- **WHEN** the store is still opening at the read's deadline, or the store thread's attempt to take over the writer leaves the takeover pending
+- **WHEN** the store is still opening at the read's deadline
 - **THEN** the read answers a refusal that names why the store is not open
 - **AND** its body never runs on the store thread
+
+#### Scenario: The takeover of the writer stays pending
+
+- **WHEN** the read's empty admission unit ran and the takeover of the writer is still pending
+- **THEN** the read queues on the store thread, which serves reads while the takeover is pending
+- **AND** it answers as the queue does: a collection that the store does not admit answers the store's own refusal
 
 #### Scenario: The first save after an idle release holds the store thread
 
