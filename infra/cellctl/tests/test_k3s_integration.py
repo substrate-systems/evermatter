@@ -4321,6 +4321,8 @@ def test_local_storage_admission_confines_backup_clones_and_retains_before_a_cla
         patch(other_volume, retain),
         patch(cell_volume, {"spec": {**retain["spec"], "capacity": {"storage": "20Gi"}}}),
         patch(cell_volume, {**retain, "metadata": {"labels": {"exomem.io/cell": "other"}}}),
+        # Repointing the volume at another claim would hand a restore worker another cell's disk.
+        patch(cell_volume, {"spec": {**retain["spec"], "claimRef": {"namespace": spec.namespace, "name": "other"}}}),
     ):
         assert refused.returncode != 0 and "exomem-cellctl-scope" in refused.stderr, refused.stderr
 
@@ -5136,6 +5138,9 @@ class ProtectedExecutor:
     executor_ca: str
     executor_url: str
     cellctl_namespace: str
+    # The PV patch the chart grants cellctl for relocation's Retain step, when it renders that rule. Admission (rule 11)
+    # lets it change only the reclaim policy, and the PV's CSI source is immutable, so it cannot repoint the chain.
+    cellctl_retain_patch: bool
     created_namespaces: list[str]
     created_volumes: list[str]
 
@@ -5293,6 +5298,11 @@ def protected_executor(
             grant_public_key=grant_public_key, executor_ca=executor_ca,
             executor_url=executor_env["EXOMEM_EXECUTOR_URL"],
             cellctl_namespace=cellctl_namespace, created_namespaces=[], created_volumes=[],
+            cellctl_retain_patch=any(
+                doc["kind"] == "ClusterRole" and any(
+                    "persistentvolumes" in rule.get("resources", []) and "patch" in rule.get("verbs", [])
+                    for rule in doc.get("rules", []))
+                for doc in cellctl_identity),
         )
         stack.callback(_delete_case_objects, env)
         stack.callback(lambda: _print_executor_diagnostics(k3s.name, standin, state))
@@ -5568,16 +5578,20 @@ def _assert_the_chain_cannot_be_written(env: ProtectedExecutor) -> None:
     """Defect: an identity that a compromised controller holds can write the objects the executor trusts.
 
     The admin identity is the positive control for the check itself. Claims are not listed: cellctl writes them, and
-    admission (the claim and volume rules, covered by the admission tests in this file) confines what it may change."""
+    admission (the claim and volume rules, covered by the admission tests in this file) confines what it may change. The
+    same holds for cellctl's one volume patch, relocation's Retain step."""
     with _admin_api_client(env.k3s) as api:
         admin = ("system:admin", ["system:masters", "system:authenticated"])
         assert _may(api, admin, "create", "persistentvolumes"), "the check cannot see an allowed identity"
-        for namespace, account in ((env.cellctl_namespace, "cellctl"), (EXECUTOR_NAMESPACE, IMPORT_EXECUTOR_NAME)):
+        for namespace, account, confined in (
+            (env.cellctl_namespace, "cellctl", ["patch persistentvolumes"] if env.cellctl_retain_patch else []),
+            (EXECUTOR_NAMESPACE, IMPORT_EXECUTOR_NAME, []),
+        ):
             identity = _service_account(namespace, account)
             granted = [f"{verb} {resource}/{subresource}" if subresource else f"{verb} {resource}"
                        for group, resource, subresource, verbs in CHAIN_WRITES for verb in verbs
                        if _may(api, identity, verb, resource, group=group, subresource=subresource)]
-            assert not granted, f"{namespace}/{account} may write the chain: {granted}"
+            assert granted == confined, f"{namespace}/{account} may write the chain: {granted}"
         executor = _service_account(EXECUTOR_NAMESPACE, IMPORT_EXECUTOR_NAME)
         # What the executor reads, so the denials above are not an identity with no rights at all.
         for group, resource in (("", "namespaces"), ("", "pods"), ("", "persistentvolumeclaims"),

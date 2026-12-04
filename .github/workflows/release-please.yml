@@ -1421,8 +1421,8 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      # The platform chart consumes the protected executor image by digest (protectedExecutor.image) for both
-      # of its workloads. Neither is on the operator deploy identity's list, so the release attestation is the
+      # The platform chart consumes the protected executor image by digest (protectedExecutor.image) for its
+      # Deployment. That workload is not on the operator deploy identity's list, so the release attestation is the
       # image's provenance record, checked here and not at admission.
       - name: Join native protected executor image digests
         id: protected-executor-build

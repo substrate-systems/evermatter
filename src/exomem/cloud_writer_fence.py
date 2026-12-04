@@ -195,7 +195,7 @@ class WriterFenceJournal:
             )
 
     async def record_unmount(self, fence: WriterFence, *, evidence_id: UUID) -> bool:
-        """Release only this fence, using evidence from the independent mount observer."""
+        """Release only this fence, using evidence that the worker no longer mounts its volume."""
         async with bounded_connection(self._pool, _WRITE_TIMEOUT) as connection:
             return bool(await connection.fetchval(
                 "UPDATE exomem_cloud_writer_fences "
