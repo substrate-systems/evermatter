@@ -205,6 +205,51 @@ infra/scripts/apply_active_sops_secrets.py \
   --trust-contract infra/contracts/active-secret-registry-v1.json
 ```
 
+## Run cellctl under its seccomp profile
+
+By default cellctl's Pod runs under containerd's `RuntimeDefault` profile. The setting
+`cellctl.seccompProfile: Localhost` runs it under the static profile in
+`infra/helm/platform/files/seccomp/cellctl.json` instead. The profile is that default without pipe
+splicing, System V message queues, extended attribute writes, fileless execution, `ptrace` and
+`process_vm_*`. It allows only the unix, inet, inet6 and netlink socket families. It covers amd64 nodes only.
+
+The profile is static. A syscall that a later containerd adds to its default stays closed here. To change
+the profile, edit `infra/seccomp/cellctl/main.go`, run `GOARCH=amd64 go run .` in that directory and
+commit the new file. The Pod then needs the new file on its node first, as below.
+
+The deploy identity changes container images only, so the switch is an operator Helm upgrade. A node that
+joins later gets the file from the full `k3s` role run.
+
+1. Run the role's `cellctl_seccomp` tag over every node, with the inventory from "Converge the fleet". Do not pass `--limit`.
+
+   ```bash
+   cd infra/ansible
+   ansible-playbook --inventory inventory.yml site.yml --tags cellctl_seccomp
+   ```
+
+2. Print the profile's digest, then list the nodes that carry its label.
+
+   ```bash
+   digest=$(sha256sum infra/helm/platform/files/seccomp/cellctl.json | cut -c1-12)
+   kubectl get nodes -l "node-restriction.kubernetes.io/exomem-seccomp-cellctl-${digest}=installed"
+   ```
+
+3. Check that the node that `cellctl.nodeSelector` selects is in the list. Stop here if it is not.
+4. Set `cellctl.seccompProfile: Localhost` in the private platform values.
+5. Upgrade the release as in "Upgrade the release", then wait for cellctl.
+
+   ```bash
+   kubectl -n exomem-cloud rollout status deployment/cellctl --timeout=180s
+   kubectl -n exomem-cloud get deployment cellctl -o jsonpath='{.spec.template.spec.securityContext.seccompProfile}'
+   ```
+
+Expected result: the second command prints `"type":"Localhost"` and `exomem/cellctl-<digest>.json`, and the
+rollout completes. The `Recreate` strategy stops the old Pod first. With no labelled node, the new Pod stays
+`Pending` and the cells keep serving without cellctl's passes, so run steps 1 to 3 before step 5.
+
+To revert, set `cellctl.seccompProfile: RuntimeDefault` and upgrade the release. Files and labels of an
+older digest stay on the nodes and do no harm.
+
 ## Render and upgrade the release
 
 ### Prepare the cell image floor
