@@ -281,8 +281,8 @@ def _note_linking_two_photos_an_external_reader_may_see(vault: Path, warm_manage
     return note, first, second
 
 
-def test_a_picture_changed_after_the_page_cache_read_it_is_not_pointed_at_on_a_hit(vault, warm_managed_cell):
-    """The reader may see the photo, so only the pointer's own release check refuses a label that came from bytes the page no longer holds."""
+def test_a_picture_edited_outside_evermatter_is_still_pointed_at_on_a_hit(vault, warm_managed_cell):
+    """The page cache's memory still holds the photo's old bytes, and the reader may see the photo: the hit reads it as it is now."""
     note, changed, kept = _note_linking_two_photos_an_external_reader_may_see(vault, warm_managed_cell)
     before = next(hit for hit in _search(vault, "harbour walk", EXTERNAL) if hit["path"] == note)
     assert [pointer["path"] for pointer in before["pictures"]] == [changed, kept]
@@ -291,7 +291,7 @@ def test_a_picture_changed_after_the_page_cache_read_it_is_not_pointed_at_on_a_h
 
     after = next(hit for hit in _search(vault, "harbour walk", EXTERNAL) if hit["path"] == note)
 
-    assert [pointer["path"] for pointer in after["pictures"]] == [kept]
+    assert [pointer["path"] for pointer in after["pictures"]] == [changed, kept]
 
 
 def test_another_readers_hidden_picture_does_not_block_resolution(vault, warm_managed_cell):
@@ -335,8 +335,8 @@ def test_a_read_note_lists_the_released_photos_it_links_and_never_their_text(vau
     assert "red boat" not in str(read["pictures"]) and "HARBOUR SPECIAL" not in str(read["pictures"])
 
 
-def test_a_picture_changed_after_the_page_cache_read_it_is_not_listed_on_a_read(vault, warm_managed_cell):
-    """The reader may see the photo, so only the pointer's own release check refuses a label that came from bytes the page no longer holds."""
+def test_a_picture_edited_outside_evermatter_is_still_listed_on_a_read(vault, warm_managed_cell):
+    """The page cache's memory still holds the photo's old bytes, and the reader may see the photo: the read lists it as it is now."""
     note, changed, kept = _note_linking_two_photos_an_external_reader_may_see(vault, warm_managed_cell)
     assert [pointer["path"] for pointer in _read(vault, note, EXTERNAL)["pictures"]] == [changed, kept]
     with (vault / changed).open("a", encoding="utf-8") as page:
@@ -344,7 +344,8 @@ def test_a_picture_changed_after_the_page_cache_read_it_is_not_listed_on_a_read(
 
     read = _read(vault, note, EXTERNAL)
 
-    assert [pointer["path"] for pointer in read["pictures"]] == [kept]
+    assert [pointer["path"] for pointer in read["pictures"]] == [changed, kept]
+    assert "pictures_unchecked" not in read
 
 
 def test_a_note_read_only_as_an_excerpt_lists_no_picture(vault, warm_managed_cell):
@@ -562,6 +563,29 @@ def test_a_note_released_with_its_source_stripped_lists_no_picture(vault, warm_m
 
     assert [pointer["path"] for pointer in on_ordinary["pictures"]] == [shown]
     assert "unlimited evening capacity" in on_bridge["body"]
+    assert not {key for key in on_bridge if key.startswith("pictures")}
+
+
+def test_a_note_whose_links_cannot_be_read_says_so_only_to_a_reader_of_the_whole_note(vault, warm_managed_cell, monkeypatch):
+    """A failure to read the links is told as "could not be checked", but a stripped page must not tell it."""
+    from test_governance_bridges import BRIDGE_PATH, _write_bridge_fixture
+
+    from exomem import link_summary
+
+    _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    _write_bridge_fixture(vault, approval=True, bridge_suffix="\n![[20240714_180233.jpg]]\n")
+    ordinary = _note(vault, "Harbour walk", "![[20240714_180233.jpg]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    def unreadable(_prose):
+        raise ValueError("a link the parser cannot read")
+
+    monkeypatch.setattr(link_summary, "outbound_link_targets", unreadable)
+
+    on_ordinary = _read(vault, ordinary, EXTERNAL)
+    on_bridge = _read(vault, BRIDGE_PATH, EXTERNAL)
+
+    assert on_ordinary["pictures_unchecked"] == picture_pointers.FAILED
     assert not {key for key in on_bridge if key.startswith("pictures")}
 
 
