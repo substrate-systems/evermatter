@@ -467,6 +467,96 @@ def test_a_view_decision_is_not_kept_past_another_connections_commit(served, wri
 
 
 @pytest.mark.timeout(300)
+def test_a_kept_manifest_render_is_the_fresh_render_after_each_change(served, writer, monkeypatch):  # noqa: F811
+    """Defect: a manifest view's render, kept from one request to the next, outlives a change to the manifest or
+    to the view's stamp, so a caller is given a manifest view that the store no longer renders, or loses the
+    one it does.
+
+    Each request decides a store-owned manifest view by rendering the manifest again; renders are kept so that
+    an unchanged manifest parses no YAML again. The renders are warm before each change. After it, each
+    caller's decision on the view's bytes is the one with no kept render, the change moves a verdict, and a
+    render runs again only for a new manifest text or a new view stamp.
+    """
+    from exomem.collection_store import views
+
+    with closing(connection.open_reader(connection.store_path(served))) as reader:
+        (view,) = reader.execute(
+            "SELECT path FROM projection_state WHERE kind = 'manifest' AND collection_id = ?", (CID,)
+        ).fetchone()
+    restrict_external(served, "tags: [secret]")
+    scope = served / "Knowledge Base/_Governance/scopes/secret.yaml"
+    policy_text = scope.read_text()
+    callers = {"owner": owner_principal(surface="mcp"), "restricted": EXTERNAL}
+    tombstones = set()
+    real_tombstones = lifecycle.tombstoned_paths
+    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: real_tombstones(root) | frozenset(tombstones))
+    rendered = []
+    render = views._manifest_view
+
+    def counted(text, stamp):
+        # Only this collection's manifest: a view pass also renders the other collections' manifests.
+        if f"exomem_id: {CID}\n" in text:
+            rendered.append(stamp)
+        return render(text, stamp)
+
+    monkeypatch.setattr(views, "_manifest_view", counted)
+
+    def decide(who):
+        # The writer's kept decisions would answer without a render; each decision here renders the manifest.
+        writer.handle.release_cache.clear()
+        return admit(served, who, [view], kept=False)
+
+    def fresh(who):
+        # An empty set of renders for this decision alone: the kept ones stay warm for the next event.
+        kept = views._MANIFEST_VIEWS
+        views._MANIFEST_VIEWS = views._RenderedViews(1 << 20)
+        try:
+            return decide(who)
+        finally:
+            views._MANIFEST_VIEWS = kept
+
+    def revise(text):
+        guards = writer.inspect_collection(CID)["lifecycle_guards"]
+        writer.revise_collection(CID, manifest_text=text, why="revise", **guards)
+
+    (original,) = writer.connection.execute(
+        "SELECT m.manifest_text FROM collection_manifests m JOIN collections c ON c.collection_id = m.collection_id "
+        "AND c.manifest_version = m.manifest_version WHERE c.collection_id = ?", (CID,),
+    ).fetchone()
+    edited = original.replace("title: Work\n", "title: Work log\n")
+    assert edited != original
+    events = (
+        # (event, action, whether it moves a verdict, whether the manifest renders again)
+        ("no change", lambda: None, False, False),
+        ("revise the manifest", lambda: revise(edited), True, True),
+        ("write the revised view", lambda: writer.reconcile_views(limit=1024), True, False),
+        # The earlier text again, under a new manifest version: only the view stamp tells the renders apart.
+        ("revert the manifest to its earlier text", lambda: revise(original), True, True),
+        ("write the reverted view", lambda: writer.reconcile_views(limit=1024), True, False),
+        ("withhold the collection from the restricted audience",
+         lambda: scope.write_text(policy_text.replace("tags: [secret]", 'paths: ["Records/Work/**"]')), True, False),
+        ("restore the policy", lambda: scope.write_text(policy_text), True, False),
+        ("revoke the manifest with a tombstone", lambda: tombstones.add(view), True, False),
+        ("lift the tombstone", tombstones.clear, True, False),
+    )
+    before = {name: fresh(who) for name, who in callers.items()}
+    assert all(view in admitted for admitted in before.values()), "each caller starts with the view released"
+    for event, action, moves, again in events:
+        for who in callers.values():
+            decide(who)
+        # The writer renders a manifest it publishes, so a render counts from the change on.
+        rendered.clear()
+        action()
+        kept = {name: decide(who) for name, who in callers.items()}
+        rendered_again = list(rendered)
+        now = {name: fresh(who) for name, who in callers.items()}
+        assert kept == now, event
+        assert (now != before) == moves, (event, "the event must move a verdict, or a stale render would pass")
+        assert bool(rendered_again) == again, (event, "rendered again", rendered_again)
+        before = now
+
+
+@pytest.mark.timeout(300)
 def test_a_request_that_fails_its_ownership_proof_keeps_no_view_decision(served, writer, monkeypatch):  # noqa: F811
     """Defect: a request decides its views under one ownership proof, and an export completes before it
     ends, so the proof fails when the request proves it again. The request's decisions stay kept, and a
