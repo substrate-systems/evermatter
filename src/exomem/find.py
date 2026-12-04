@@ -10307,7 +10307,7 @@ def on_store_commit(
             semantic_contract.advance_corpus_for_store_commit(
                 root, before[1], after[1], list(paths)
             )
-        elif not semantic_contract.advance_corpus_to_audit_point(root):
+        elif not semantic_contract.advance_corpus_to_audit_point(root, named=paths):
             runtime.request_corpus_warm(root)
     except Exception:  # noqa: BLE001 - the commit has landed; a context left behind is reconciled by its next reader.
         log.debug("corpus context left behind by a store commit", exc_info=True)
