@@ -2308,9 +2308,9 @@ def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     on_unavailable: Callable[[], None] | None = None,
                     _registry_projection: bool = False) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
-    if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
-        return False
     with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
+        if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
+            return False
         if snapshot is None and artifact_copy is None and not derived:
             held = _held_fast_evidence(vault_root, path)
             if held is not None:
@@ -2361,10 +2361,9 @@ def content_permits_filter(
         return verdict
 
     def permits(path: str) -> bool:
-        if not _registry_bytes_permitted(vault_root, path, who):
-            return False
         with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
-            return containers_permit(path, unavailable) and boundary(path) and raw_protection.permits(vault_root, path, who)
+            return (_registry_bytes_permitted(vault_root, path, who) and containers_permit(path, unavailable)
+                    and boundary(path) and raw_protection.permits(vault_root, path, who))
         return False
 
     return permits

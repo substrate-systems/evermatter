@@ -326,13 +326,34 @@ def test_a_hand_edited_public_tie_to_a_private_key_shows_the_key_to_no_limited_c
     public_overlay.parent.mkdir(parents=True, exist_ok=True)
     public_overlay.write_text(yaml.safe_dump({"schema_version": 1, "entries": {
         "prescribes-hand": _tie("relations", "vault.prescribes", ["health"]),
+        "supports-mixed": _tie("relations", "supports", ["health", "harbour-medicine"]),
     }}), encoding="utf-8")
 
     with request_scope(limited):
         inspected = commands.op_schema_memory(vault, "inspect", subject=vocabulary_topics.NAME)
+        register = vocabulary_topics.registers(vault, ["health"])["health"]
 
     assert inspected["entries"] == []
     assert "vault.prescribes" not in str(inspected["findings"])
+    # The tie still ranks `supports` through the topic this caller can read.
+    assert [tie.key for tie in register.ties] == ["supports"]
+
+
+def test_a_register_with_a_dangling_tie_never_asks_for_raw_registry_access(
+    world: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A register that asked for raw access on each maps turn would pay the whole registry authority for a tie it drops."""
+    from exomem.vocabulary import contract
+
+    assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
+    assert _save_tie(world, "gone-health", _tie("relations", "x.gone", ["health"]))["valid"] is not None
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a register asked for raw registry access")
+
+    monkeypatch.setattr(contract, "raw_registry_refusal", refuse)
+
+    assert [tie.key for tie in vocabulary_topics.registers(world, ["health"])["health"].ties] == ["x.prescribes"]
 
 
 def test_a_private_tie_reaches_no_surface_of_a_caller_outside_its_instance(

@@ -256,8 +256,13 @@ def _unavailable(root: Path, spec: registry.RegistrySpec, snapshot: registry.Sna
 
 def _view(
     root: Path, snapshot: registry.Snapshot, *, registries: Collection[str] | None = None,
+    inspecting: bool = False,
 ) -> _View:
-    """Resolve every tie of `snapshot` once, reading each tied registry once."""
+    """Resolve every tie of `snapshot` once, reading each tied registry once.
+
+    Only `inspecting` lists rows that may name what a caller cannot read, so only it asks for raw access:
+    a register or a menu uses ties with a live key and their resolved topics, and asks nothing more.
+    """
     from . import source_taxonomy, vocabulary_resolution
     from .vocabulary import registry_specs
 
@@ -271,9 +276,9 @@ def _view(
         if registries is not None and name not in registries:
             continue
         topics = vocabulary_resolution.resolve_topics(taxonomy, _topics(entry))
-        if topics.unresolved and (admitted_domains is None or not raw()):
-            # An unresolved topic may name a domain this caller cannot read: only a caller who may read
-            # the raw ties sees such a tie, and a hidden topic never changes the visible register.
+        if topics.unresolved and (admitted_domains is None or (inspecting and not raw())):
+            # An unresolved topic may name a domain this caller cannot read, so only a caller who may read
+            # the raw ties is shown such a tie's row. Registers and menus rank by its resolved topics alone.
             continue
         grouped.setdefault(name, []).append((entry, frozenset(topics.resolved)))
     specs = registry_specs()
@@ -287,7 +292,7 @@ def _view(
             key = _survivor(tied, str(entry.attributes["key"]))
             if key is not None:
                 ties.append(_Resolved(entry, key, topics))
-            elif held is not None and raw():
+            elif held is not None and inspecting and raw():
                 # The key may be one that only another instance defines, so only a caller who may read
                 # the raw ties sees the dangling tie and the key it names.
                 ties.append(_Resolved(entry, None))
@@ -676,7 +681,7 @@ class _Adapter(registry.FixedPackAdapter):
         """
         if not _usable_snapshot(snapshot):
             raise _unavailable(Path(vault_root), spec, snapshot)
-        view = _view(Path(vault_root), snapshot)
+        view = _view(Path(vault_root), snapshot, inspecting=True)
         if domain is None:
             return [tie.entry for tie in view.ties], {}, list(view.findings)
         canonical = view.domain(domain)
