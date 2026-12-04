@@ -34,7 +34,7 @@ import os
 import re
 import stat
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Container, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cache
 from importlib.resources import files
@@ -192,7 +192,17 @@ class RegistrySpec:
     attributes: frozenset[str] = frozenset()
     #: Fields fixed once an entry exists: `parent` and `attributes.<name>` rows.
     immutable: frozenset[str] = frozenset()
+    #: Every deprecation names an active replacement, except where `root_revert` lets a revert
+    #: leave one out.
     replacement_required: bool = False
+    #: Says whether an entry is a root: one with no specific parent to fall back on. Only the
+    #: revert path reads it: a revert deprecates a root with no replacement, so pages and edges
+    #: that use it keep reading under its own key. Every other save may keep such a deprecation
+    #: but never add one (`validate_replacements`).
+    root_revert: Callable[[Entry], bool] | None = None
+    #: The replacement a revert gives a key it deprecates; absent, the key's parent where the
+    #: registry requires a replacement. A registry whose replacement is not its parent supplies it.
+    revert_replacement: Callable[[Entry], str | None] | None = None
     #: `propose-save` registries carry behaviour; `auto-register` ones only labels.
     promotion: str = "propose-save"
     #: The vocabulary review family a restricted principal's save is queued under.
@@ -684,17 +694,18 @@ def _check_in_place(spec: RegistrySpec, before: Entry, after: Entry) -> None:
 
 def apply_delta(
     spec: RegistrySpec, snapshot: Snapshot, delta: object, *, usage: Any = None
-) -> tuple[dict[str, Any], dict[str, Entry]]:
-    """The overlay document after a delta, and each touched key's proposed entry.
+) -> tuple[dict[str, Any], dict[str, Entry], frozenset[str]]:
+    """The overlay document after a delta, each touched key's proposed entry, and the keys its
+    `remove` reverted to a deprecation.
 
     Pure: nothing is written. The caller validates the resulting registry,
     which may drop a proposed entry that fails validation; the proposed entry
     is still returned so a caller can say what it collides with.
 
-    `remove` names vault keys to undo. It needs `usage`, the registry's counted
-    usage: a key nothing uses leaves the overlay, and a used key is deprecated
-    instead so the pages that carry it keep resolving. A removed key is returned
-    as the entry it had.
+    `remove` names vault keys to undo. A registry with a usage check counts it: a key
+    nothing uses leaves the overlay, and a used key is deprecated instead so the pages
+    that carry it keep resolving. A registry without one deprecates every key it names,
+    without counting. A removed key is returned as the entry it had.
     """
     if not isinstance(delta, Mapping) or not delta or set(delta) - _DELTA_VERBS:
         raise RegistryError(
@@ -747,7 +758,7 @@ def apply_delta(
     deprecations = delta.get("deprecate", {})
     if not isinstance(deprecations, Mapping):
         raise RegistryError("INVALID_REGISTRY_DELTA: deprecate must be an object")
-    removals, deprecations = _split_removals(
+    removals, deprecations, reverted = _split_removals(
         spec,
         working,
         delta.get("remove", ()),
@@ -767,7 +778,9 @@ def apply_delta(
             raise RegistryError(
                 f"INVALID_REGISTRY_DELTA: deprecate.{key} names a replacement key or null"
             )
-        if spec.replacement_required and not replacement:
+        if spec.replacement_required and not replacement and not (
+            key in reverted and spec.root_revert is not None and spec.root_revert(base)
+        ):
             raise RegistryError(
                 f"MISSING_REPLACEMENT: deprecating {key} needs an active replacement"
             )
@@ -795,7 +808,7 @@ def apply_delta(
     touched.extend(removals)
     return document, {
         key: working[key] if key in working else removed[key] for key in dict.fromkeys(touched)
-    }
+    }, frozenset(reverted)
 
 
 def _split_removals(
@@ -807,25 +820,21 @@ def _split_removals(
     canonical: Callable[[object, str], str],
     *,
     named: set[str],
-) -> tuple[list[str], Mapping[str, Any]]:
-    """The keys a `remove` verb takes out, and the deprecations it turns into.
+) -> tuple[list[str], Mapping[str, Any], set[str]]:
+    """The keys a `remove` verb takes out, the deprecations it turns into, and the keys it reverts.
 
-    The decision is made here, from counted usage and never from the caller: a
-    key that nothing uses is removed; a used one is deprecated, to its parent
-    where the registry requires a replacement. A count that could not be read
-    is not a zero, so it refuses.
+    A registry with a usage check decides from counted usage and never from the caller: a
+    key that nothing uses is removed; a used one is deprecated. A count that could not be
+    read is not a zero, so it refuses. A registry without a usage check deprecates every
+    key it names and counts nothing.
     """
     if not isinstance(raw, (list, tuple)):
         raise RegistryError("INVALID_REGISTRY_DELTA: remove must be a list of keys")
     if not raw:
-        return [], deprecations
-    if spec.usage is None:
-        raise RegistryError(
-            f"REMOVE_UNSUPPORTED: {spec.name} has no usage check, so a key cannot be shown "
-            "unused; deprecate it instead"
-        )
+        return [], deprecations, set()
     removals: list[str] = []
     turned = dict(deprecations)
+    reverted: set[str] = set()
     for raw_key in raw:
         key = canonical(raw_key, "remove")
         if key in named:
@@ -839,6 +848,11 @@ def _split_removals(
             )
         if base.origin != "vault":
             raise RegistryError(f"PACK_ENTRY_FIXED: {key!r} ships with Evermatter and cannot be removed")
+        if spec.usage is None:
+            if base.status != "deprecated":
+                turned[key] = _revert_replacement(spec, base)
+                reverted.add(key)
+            continue
         count = None if usage is None else usage.count(key)
         if count is None:
             reason = getattr(usage, "reason", None) or "not_counted"
@@ -849,17 +863,40 @@ def _split_removals(
         if count == 0:
             removals.append(key)
         elif base.status != "deprecated":
-            turned[key] = base.parent if spec.replacement_required else None
-    return list(dict.fromkeys(removals)), turned
+            turned[key] = _revert_replacement(spec, base)
+            reverted.add(key)
+    return list(dict.fromkeys(removals)), turned, reverted
 
 
-def validate_replacements(spec: RegistrySpec, entries: Mapping[str, Entry]) -> None:
-    """Every explicit replacement chain must end in an active final entry."""
+def _revert_replacement(spec: RegistrySpec, base: Entry) -> str | None:
+    if spec.revert_replacement is not None:
+        return spec.revert_replacement(base)
+    return base.parent if spec.replacement_required else None
+
+
+def unreplaced(entries: Mapping[str, Entry]) -> frozenset[str]:
+    """Keys deprecated with no replacement: what a revert of a root entry leaves."""
+    return frozenset(
+        key
+        for key, entry in entries.items()
+        if entry.status == "deprecated" and not entry.replaced_by
+    )
+
+
+def validate_replacements(
+    spec: RegistrySpec, entries: Mapping[str, Entry], *, unreplaced: Container[str] = ()
+) -> None:
+    """Every explicit replacement chain must end in an active final entry.
+
+    Where the registry needs a replacement, a deprecation without one passes only for a key in
+    `unreplaced`: one the saved overlay already holds so, or one this save's revert deprecates.
+    The overlay does not record which verb wrote a deprecation, so a save keeps one but adds none.
+    """
     for entry in entries.values():
         if entry.status != "deprecated":
             continue
         if not entry.replaced_by:
-            if spec.replacement_required:
+            if spec.replacement_required and entry.key not in unreplaced:
                 raise RegistryError(
                     f"MISSING_REPLACEMENT: deprecating {entry.key} needs an active replacement"
                 )

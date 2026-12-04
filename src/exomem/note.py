@@ -61,6 +61,7 @@ from . import (
     sensitivity_classes,
     source_closure,
     source_coverage,
+    source_taxonomy,
     tag_variants,
     temporal,
     title_occupancy,
@@ -327,6 +328,8 @@ class _PreparedNote:
     #: Set when navigation is deferred; `commit_prepared_notes` plans it for the whole batch.
     navigation: _NavigationEntry | None = None
     finish: _NoteFinish | None = None
+    #: The domains this note registers; the committer records them as promotions.
+    topic_plan: source_taxonomy.TaxonomyPlan | None = None
 
 
 def _plan_navigation(root: Path, entries: Sequence[_NavigationEntry]) -> _NavigationPlan:
@@ -1024,6 +1027,17 @@ def _definition_for_write(vault_root: Path, note_type: Any) -> note_types.NoteTy
     if reason is not None or definition is None:
         raise NoteError("INVALID_NOTE", ["note_type"], reason or "")
     return definition
+
+
+def summary_refusal(summary: Any) -> NoteError | None:
+    """Check a note summary's wire shape without consulting the vault."""
+    if summary is not None and (
+        not isinstance(summary, str)
+        or len(summary) > 1_024
+        or (summary and summary.splitlines() != [summary])
+    ):
+        return NoteError("INVALID_NOTE", ["summary"], "summary must be one line of at most 1024 characters")
+    return None
 
 
 def _validate(
@@ -2010,26 +2024,24 @@ def note(
     _preflight_operation: str = "create",
     _predecessor_path: str | None = None,
     _predecessor_content_hash: str | None = None,
+    _carried_sensitivity: Sequence[str] = (),
 ) -> NoteResult | semantic_writes.CreationPreflight | _PreparedNote:
     """Create or validate one compiled-note draft through the semantic boundary."""
     # Coarse per-stage wall-clock timings, logged (never returned) so a slow
     # write is attributable from service logs alone. Content-free by design.
     write_started = time.perf_counter()
     root = Path(vault_root)
-    if summary is not None and (
-        not isinstance(summary, str)
-        or len(summary) > 1_024
-        or (summary and summary.splitlines() != [summary])
-    ):
-        raise NoteError("INVALID_NOTE", ["summary"], "summary must be one line of at most 1024 characters")
+    if (summary_error := summary_refusal(summary)) is not None:
+        raise summary_error
     # Before anything is planned: an unknown class refuses the whole write.
     try:
-        classes = sensitivity_classes.validated(root, sensitivity)
+        classes = sensitivity_classes.validated(root, sensitivity, _carried_sensitivity)
     except sensitivity_classes.SensitivityError as error:
         raise NoteError(error.code, ["sensitivity"], error.reason) from error
     home_set = homes_module.load(root)
     home_warnings = _homes_warnings(home_set)
     topic_writes: tuple[PlannedWrite, ...] = ()
+    topic_plan: source_taxonomy.TaxonomyPlan | None = None
     topic_warnings: list[str] = []
     if topics is not None:
         try:
@@ -2338,6 +2350,8 @@ def note(
             vocabulary_binding=domain_binding,
             resolver=resolver,
             draft_bound=any(item is not None for item in (draft_id, draft_hash, draft_token)),
+            validate_only=validate_only,
+            reviewed_draft_hash=draft_hash,
         )
     except (semantic_writes.SemanticWriteError, relation_review.RelationReviewError) as error:
         raise _note_error(error) from error
@@ -2440,6 +2454,7 @@ def note(
                 identity,
                 destination,
                 encoded_token,
+                topic_plan=topic_plan,
             )
     # Feedback shares the candidate's selected definitions, without a post-commit page reread.
     feedback_registry = semantic_contract._authored_relations(
@@ -2481,6 +2496,7 @@ def note(
             encoded_token,
             navigation,
             finish,
+            topic_plan,
         )
     commit_started = time.perf_counter()
     from . import writer_lease
@@ -2501,6 +2517,8 @@ def note(
     except (semantic_writes.SemanticWriteError, relation_review.RelationReviewError) as error:
         raise _note_error(error) from error
     warnings.extend(committed.receipt_warnings())
+    if topic_plan is not None:
+        topic_plan.record_promotions(root)
     return _finish_note(
         root,
         finish,
@@ -2651,6 +2669,8 @@ def commit_prepared_notes(
         if isinstance(outcome, Exception):
             results.append(outcome)
             continue
+        if item.topic_plan is not None:
+            item.topic_plan.record_promotions(root)
         warnings = [*item.warnings, *navigation.warnings]
         if navigation.rotation_note is not None and index == len(prepared) - 1:
             warnings.append(navigation.rotation_note)

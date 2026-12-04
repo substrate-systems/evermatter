@@ -12,7 +12,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import held_fs, memory_refs, record_formats, reserved_paths, vault
+from .. import held_fs, memory_refs, record_formats, request_budget, reserved_paths, vault
 from . import (
     authority,
     capability,
@@ -964,9 +964,17 @@ def manifest_view(text: str, view_stamp: Mapping[str, str | int]) -> str:
 OWNED_VIEW_PATHS = "SELECT path FROM projection_state UNION SELECT view_path FROM items WHERE view_path IS NOT NULL"
 
 
-def owned_view_paths(operation) -> frozenset[str]:
-    """The vault-relative files this store owns as views, read in the operation's snapshot."""
-    return frozenset(path for (path,) in operation.conn.execute(OWNED_VIEW_PATHS))
+def owned_view_paths(conn, candidates: tuple[str, ...]) -> frozenset[str]:
+    """Return the inventory batch's owned files using the reader's existing SQL budget."""
+    request_budget.checkpoint()
+    paths = frozenset(path for (path,) in conn.execute(
+        "SELECT value FROM json_each(?) AS candidate "
+        "WHERE EXISTS (SELECT 1 FROM projection_state WHERE path=candidate.value) "
+        "OR EXISTS (SELECT 1 FROM items WHERE view_path=candidate.value)",
+        (json.dumps(candidates),),
+    ))
+    request_budget.checkpoint()
+    return paths
 
 
 def presentation_wikilinks(operation, *, fresh=False):

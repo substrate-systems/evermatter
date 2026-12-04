@@ -28,6 +28,7 @@ drops its arguments; applied rows are pruned after seven days.
 from __future__ import annotations
 
 import contextvars
+import hashlib
 import json
 import logging
 import math
@@ -153,6 +154,11 @@ _SCOPE_INDEX_LOCK_SECONDS = 0.05
 _SCOPE_INDEX_RETRY_SECONDS = 30.0
 #: How often a drainer looks again at a row that another live process is applying.
 _OTHER_OWNER_POLL_SECONDS = 5.0
+#: This many lookup errors before a definite answer ends the head save. A timeout neither counts
+#: as an error nor clears the errors already seen for that save.
+_REFUSAL_LOOKUP_ERROR_LIMIT = 3
+#: Per vault: the head save and replay generation whose lookup failed, and its run of failures.
+_REFUSAL_LOOKUP_ERRORS: dict[Path, tuple[tuple[str, int], int]] = {}
 #: An idle drainer waits for an acceptance; this read-only re-check only covers a missed one.
 _IDLE_RECHECK_SECONDS = 300.0
 _OUTCOME_LIMIT_BYTES = 16 * 1024
@@ -517,6 +523,7 @@ def principal_record(principal: RequestPrincipal | None) -> dict[str, Any] | Non
 
 
 def restore_principal(record: Mapping[str, Any]) -> Any:
+    """The principal of a stored record. A replay restores it through `replay_scope` instead."""
     from .governance import principal as principal_module
 
     binding = record.get("client_binding")
@@ -611,6 +618,7 @@ class _Claim:
     #: The reply of an earlier replay of this attached Source batch that stored some files while the boundary
     #: refused others. The next replay commits only the refused files and carries the stored outcomes.
     progress: dict[str, Any] | None = None
+    requeued_refusal: str | None = None
 
 
 @dataclass
@@ -621,6 +629,9 @@ class _Replay:
     claim: _Claim
     commit_reached: bool = False
     rolled_back_error: Exception | None = None
+    proved_retry_refusal: Exception | None = None
+    handed_off_refusal: str | None = None
+    reclaimed_refusal: bool = False
     requested_commit_confirmed: bool = False
     closed: bool = False
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -677,6 +688,135 @@ def replay_stopping() -> bool:
     return stop is not None and stop.is_set()
 
 
+def note_proved_retry_refusal(error: Exception) -> None:
+    """Link an exact idempotency refusal to this replay, never to a later error."""
+    replay = _REPLAY.get()
+    if replay is not None:
+        replay.proved_retry_refusal = error
+
+
+def _refusal_scope(vault_root: Path) -> str:
+    return hashlib.sha256(os.fsencode(store_path(vault_root))).hexdigest()
+
+
+def refusal_receipt_binding() -> tuple[Path, str, str, int] | None:
+    """The receiving intake store, exact receipt and replay generation for a replay's no-effect proof."""
+    replay = _REPLAY.get()
+    if replay is None:
+        return None
+    return replay.vault_root, _refusal_scope(replay.vault_root), replay.claim.id, replay.claim.generation
+
+
+def _retained_refusal(vault_root: Path, intake_id: str, generation: int) -> bool | None:
+    """Whether this replay identity's attempt left a retained refusal.
+
+    None means the store cannot say in time. Any other failure of the lookup raises.
+    """
+    from . import writer_lease
+
+    store = writer_lease.get_manager().idempotency
+    try:
+        return store.holds_refusal(_refusal_scope(vault_root), intake_id, generation)
+    except TimeoutError:
+        log.info("write intake could not check save %s for a retained refusal in time", intake_id)
+        return None
+
+
+def _refusal_lookup_keeps_failing(vault_root: Path, intake_id: str, generation: int) -> bool:
+    """Count one more failed lookup for this head save and replay identity.
+
+    True once the run of failures reaches its limit, which also clears the count.
+    """
+    head = (intake_id, generation)
+    previous = _REFUSAL_LOOKUP_ERRORS.pop(vault_root, None)
+    count = previous[1] + 1 if previous is not None and previous[0] == head else 1
+    if count < _REFUSAL_LOOKUP_ERROR_LIMIT:
+        _REFUSAL_LOOKUP_ERRORS[vault_root] = (head, count)
+        return False
+    return True
+
+
+def _end_unchecked_save(
+    conn: sqlite3.Connection, row: sqlite3.Row, now: float,
+) -> tuple[str | None, str, float | None]:
+    """End a save whose retained-refusal lookup keeps failing; it keeps arguments and identity."""
+    failure = OpError(
+        "RETAINED_REFUSAL_LOOKUP_FAILED",
+        "the service could not check whether an earlier attempt of this queued save was refused",
+        "Check the failed save in review using its receipt before trying again.",
+        details={"status": "failed", "committed": False},
+    ).as_public_dict()
+    expiry = conn.execute(
+        "UPDATE intake SET state = ?, owner = NULL, error_code = ?, error = ?, updated_at = ?, "
+        "finished_at = ? WHERE id = ? "
+        f"RETURNING {write_intake_access.retry_deadline_sql()}",
+        (FAILED, failure["code"], _json(failure), now, now, row["id"]),
+    ).fetchone()[0]
+    return row["origin"], row["id"], expiry
+
+
+def unsettled_refusal_receipts(vault_root: Path, receipt_ids: Sequence[str]) -> frozenset[str] | None:
+    """An unproved intake snapshot can never expire a refusal witness."""
+    try:
+        with _bounded_receipt_snapshot(vault_root) as conn:
+            return frozenset(receipt_id for receipt_id, in conn.execute(
+                "SELECT id FROM intake WHERE id IN (SELECT value FROM json_each(?)) AND state IN (?, ?)",
+                (_json(receipt_ids), QUEUED, APPLYING),
+            ))
+    except (OSError, sqlite3.Error, OpError, RuntimeError, ValueError):
+        return None
+
+
+def authorize_handed_off_refusal(error: OpError) -> None:
+    """The contention dispatcher has admitted a further attempt after this refusal."""
+    from . import mutation_journal
+
+    replay = _REPLAY.get()
+    if replay is not None and replay.proved_retry_refusal is not None and any(
+        cause is replay.proved_retry_refusal for cause in mutation_journal._causes(error)
+    ):
+        replay.handed_off_refusal = error.code
+
+
+def replay_can_reclaim(code: str, *, protocol_retry: bool) -> bool:
+    """Require an active replay and a retry grant for this exact stored refusal."""
+    replay = _REPLAY.get()
+    if replay is None:
+        return protocol_retry
+    return not replay.closed and (protocol_retry or code == replay.claim.requeued_refusal
+                                  or code == replay.handed_off_refusal)
+
+
+def prepare_refusal_retry() -> None:
+    """Clear the superseded commit marker before replacing an exact no-effect proof."""
+    replay = _REPLAY.get()
+    if replay is None:
+        return
+    try:
+        with replay.lock:
+            if replay.closed:
+                raise RuntimeError("the replay closed before the retry was admitted")
+            if replay.commit_reached:
+                conn = replay.conn
+                if conn is None:
+                    raise RuntimeError("the replay has no open intake connection")
+                (timeout_ms,) = conn.execute("PRAGMA busy_timeout").fetchone()
+                try:
+                    # The exact refusal is still held by the idempotency writer. Never make it wait on intake.
+                    conn.execute("PRAGMA busy_timeout=0")
+                    _write_replay_commit_marker(replay, reached=False)
+                finally:
+                    conn.execute(f"PRAGMA busy_timeout={int(timeout_ms)}")
+                replay.commit_reached = False
+            replay.reclaimed_refusal = True
+    except (OSError, sqlite3.Error, RuntimeError) as error:
+        raise OpError(
+            "MUTATION_BUSY", "the service could not open a new attempt for the queued save",
+            "Nothing to do: the service tries the queued save again.",
+            details={"status": "retryable", "committed": False},
+        ) from error
+
+
 def mark_replay_reached_commit() -> None:
     """Record, before a queued save's replay writes its first canonical byte, that it reached its commit.
 
@@ -720,14 +860,18 @@ def _mark_uncertain(replay: _Replay) -> None:
 
 
 def _mark_commit_reached(replay: _Replay) -> None:
+    _write_replay_commit_marker(replay, reached=True)
+
+
+def _write_replay_commit_marker(replay: _Replay, *, reached: bool) -> None:
     conn, claim = replay.conn, replay.claim
     if replay.closed or conn is None:
         raise RuntimeError("the replay has no open intake connection")
     conn.execute("BEGIN IMMEDIATE")
     try:
         cursor = conn.execute(
-            "UPDATE intake SET commit_reached = 1 WHERE id = ? AND generation = ? AND state = ?",
-            (claim.id, claim.generation, APPLYING),
+            "UPDATE intake SET commit_reached = ? WHERE id = ? AND generation = ? AND state = ?",
+            (int(reached), claim.id, claim.generation, APPLYING),
         )
         if cursor.rowcount != 1:
             raise RuntimeError("the queued save is no longer claimed by this replay")
@@ -1416,10 +1560,11 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
     overtakes the create it depends on. A save left applying by a live other process is
     that process's; this drainer waits for it. A row that does not decode keeps its
     arguments and the claim moves on. An earlier commit marker preserves its unresolved effect.
+    A save whose retained-refusal lookup keeps failing ends failed the same way.
     """
     mine, state_dir = _owner_identity()
     now = time.time()
-    undecodable: list[tuple[str | None, str, float | None]] = []
+    ended: list[tuple[str | None, str, float | None]] = []
     claimed: _Claim | float | None = None
     try:
         with _write(vault_root) as conn:
@@ -1447,7 +1592,7 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                         f"RETURNING {write_intake_access.retry_deadline_sql()}",
                         (FAILED, failure["code"], _json(failure), now, now, row["id"]),
                     ).fetchone()[0]
-                    undecodable.append((row["origin"], row["id"], expiry))
+                    ended.append((row["origin"], row["id"], expiry))
                     continue
                 generation = int(row["generation"])
                 if row["state"] == APPLYING and not row["commit_reached"]:
@@ -1457,7 +1602,24 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                     # outcome-unknown for good; a fresh identity replays the save instead of leaving
                     # it stuck. `commit_reached` is sticky per identity, so an identity that ever
                     # reached its commit (and so may have committed) is never abandoned this way.
-                    generation += 1
+                    # An attempt that stopped after its refusal was retained keeps the identity, so
+                    # the replay reports that refusal instead of running the save again.
+                    try:
+                        retained = _retained_refusal(vault_root, row["id"], generation)
+                    except (OSError, sqlite3.Error, RuntimeError, OpError):
+                        log.warning("write intake could not check save %s for a retained refusal",
+                                    row["id"], exc_info=True)
+                        if not _refusal_lookup_keeps_failing(vault_root, row["id"], generation):
+                            claimed = _OTHER_OWNER_POLL_SECONDS
+                            break
+                        ended.append(_end_unchecked_save(conn, row, now))
+                        continue
+                    if retained is None:
+                        claimed = _OTHER_OWNER_POLL_SECONDS
+                        break
+                    _REFUSAL_LOOKUP_ERRORS.pop(vault_root, None)
+                    if not retained:
+                        generation += 1
                 conn.execute(
                     "UPDATE intake SET state = ?, owner = ?, attempts = attempts + 1, updated_at = ?, "
                     "commit_reached = CASE WHEN generation = ? THEN commit_reached ELSE 0 END, "
@@ -1479,13 +1641,14 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                     replay_key=row["replay_key"] if "replay_key" in row.keys() else None,
                     replay_digest=row["replay_digest"] if "replay_digest" in row.keys() else None,
                     progress=_progress(row) if inputs is not None else None,
+                    requeued_refusal=row["error_code"] if row["state"] == QUEUED and not row["commit_reached"] else None,
                 )
                 break
     except FileNotFoundError:
         return None
-    for origin, intake_id, expiry in undecodable:
+    for origin, intake_id, expiry in ended:
         _note_finished(vault_root, origin, intake_id, expiry, state=FAILED)
-    if undecodable:
+    if ended:
         _note_failed(vault_root)
     return claimed
 
@@ -1521,8 +1684,10 @@ def _apply_in_context(
         _with_store_retry(lambda: _finish_applied(vault_root, claim, outcome[1]))
         _prune_applied(vault_root)
     elif outcome[0] == QUEUED:
-        if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait)):
-            _with_store_retry(lambda: _finish_gave_up(vault_root, claim, outcome[1]))
+        proved_no_effect = len(outcome) == 3 and outcome[2] is True
+        if not _with_store_retry(lambda: _requeue(vault_root, claim, outcome[1], head_wait=head_wait,
+                                                   proved_no_effect=proved_no_effect)):
+            _with_store_retry(lambda: _finish_gave_up(vault_root, claim, outcome[1], proved_no_effect=proved_no_effect))
     elif claim.progress is not None and not isinstance(outcome[2].get("files"), list):
         _with_store_retry(lambda: _finish_failed_pass(vault_root, claim, outcome))
     else:
@@ -1657,7 +1822,8 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     Every step from the command lookup to the dispatcher sits in one try, so any error ends
     in a recorded outcome and the row never stays applying behind the queue.
     """
-    from . import auth_sessions, cli_ops
+    from . import auth_sessions, cli_ops, mutation_journal
+    from .writer_lease import StoredRefusal
 
     replay = _Replay(vault_root, claim, commit_reached=claim.commit_reached, stop=stop)
     token = _REPLAY.set(replay)
@@ -1667,7 +1833,7 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         if command is None:
             raise OpError("INTAKE_COMMAND_UNKNOWN", f"no command named {claim.command}",
                           "Send the save again through a current tool.")
-        principal = restore_principal(claim.principal)
+        principal = stack.enter_context(replay_scope(claim.principal))
         login = login_state(principal)
         if login is auth_sessions.OriginLogin.UNREADABLE:
             return (QUEUED, LOGIN_UNREADABLE)
@@ -1724,10 +1890,15 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
     except Exception as error:  # noqa: BLE001 - every replay ends in a recorded outcome
         refusal = cli_ops.public_refusal(error)
         code = str(refusal.get("code")) if refusal else "INTERNAL"
+        proved_retry = replay.proved_retry_refusal is not None and any(
+            cause is replay.proved_retry_refusal for cause in mutation_journal._causes(error)
+        )
         if code in RETRY_REFUSALS:
             if code in UNCERTAIN_REFUSALS:
                 # Before the replay closes: its work may still commit late, and must find the mark.
                 _mark_uncertain(replay)
+            elif proved_retry:
+                return (QUEUED, code, True)
             return (QUEUED, code)
         if (
             stop is not None and stop.is_set() and refusal is not None
@@ -1735,8 +1906,11 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         ):
             # The stop ended a wait the save needed, such as episode reference re-planning: the
             # refusal proves nothing committed, so the save stays queued for the next process.
-            return (QUEUED, code)
-        rolled_back = not claim.commit_reached and replay.rolled_back_error is error
+            return (QUEUED, code, proved_retry)
+        # A stored refusal states what its first attempt left: that attempt refused before any commit.
+        rolled_back = isinstance(error, StoredRefusal) or (
+            (not claim.commit_reached or replay.reclaimed_refusal) and replay.rolled_back_error is error
+        )
         reported_commit = write_intake_access.failure_commit_status(refusal) is True
         cleanup_failure = code == write_intake_access.COMMITTED_FAILURE_CODE
         commit_proved = reported_commit and (not cleanup_failure or replay.requested_commit_confirmed)
@@ -1763,6 +1937,34 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
 @contextmanager
 def _nothing() -> Iterator[None]:
     yield
+
+
+_REPLAYED_LOGIN: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "exomem_replayed_login", default=None
+)
+
+
+@contextmanager
+def replay_scope(record: Mapping[str, Any]) -> Iterator[Any]:
+    """Restore a stored save's principal for its replay, with the login that its request proved.
+
+    A replay has no verifier, so `auth_sessions.current_receipt_family` finds no login family.
+    The record's `receipt_family` keeps the save on its login's connection
+    (`collection_store.runtime._request_connection`); a record from before receipt families has
+    none, so its replay keys on its origin session. The write intake's replay and the import filer
+    both restore through here, so neither restores without the binding. A context variable, not a
+    principal field: signed tokens and stored records carry `asdict(principal)`.
+    """
+    token = _REPLAYED_LOGIN.set(record.get("receipt_family"))
+    try:
+        yield restore_principal(record)
+    finally:
+        _REPLAYED_LOGIN.reset(token)
+
+
+def replayed_login() -> str | None:
+    """The login family of the save that this context replays, or None outside a replay."""
+    return _REPLAYED_LOGIN.get()
 
 
 @contextmanager
@@ -1818,7 +2020,9 @@ class _HeadWait:
             self._held = ((claim.id, generation), self._held[1])
 
 
-def _requeue(vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait | None = None) -> bool:
+def _requeue(
+    vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait | None = None, proved_no_effect: bool = False,
+) -> bool:
     """Queue the claim again after a retryable refusal; False, leaving it applying, once the head wait has passed.
 
     Only the drainer passes `head_wait`; a direct replay without one never gives up.
@@ -1830,16 +2034,17 @@ def _requeue(vault_root: Path, claim: _Claim, code: str, *, head_wait: _HeadWait
     with _write(vault_root) as conn:
         conn.execute(
             "UPDATE intake SET state = ?, owner = NULL, updated_at = ?, next_attempt_at = ?, error_code = ?, "
-            "commit_reached = CASE WHEN ? THEN 1 ELSE commit_reached END "
+            "commit_reached = CASE WHEN ? THEN 1 WHEN ? THEN 0 ELSE commit_reached END "
             "WHERE id = ? AND state = ? AND generation = ?",
-            (QUEUED, now, now + delay, code, code in UNCERTAIN_REFUSALS, claim.id, APPLYING, claim.generation),
+            (QUEUED, now, now + delay, code, code in UNCERTAIN_REFUSALS, proved_no_effect,
+             claim.id, APPLYING, claim.generation),
         )
     return True
 
 
-def _finish_gave_up(vault_root: Path, claim: _Claim, code: str) -> None:
+def _finish_gave_up(vault_root: Path, claim: _Claim, code: str, *, proved_no_effect: bool = False) -> None:
     """Record a give-up from the commit marker as the attempt left it; the attempt can set it after the claim."""
-    if _commit_marked(vault_root, claim) or code in UNCERTAIN_REFUSALS:
+    if code in UNCERTAIN_REFUSALS or (not proved_no_effect and _commit_marked(vault_root, claim)):
         unknown = _unproved_replay_effect()
         failure = unknown.code, unknown.as_public_dict()
         if claim.progress is not None:
@@ -1851,7 +2056,7 @@ def _finish_gave_up(vault_root: Path, claim: _Claim, code: str) -> None:
         _give_up_source_rest(vault_root, claim, claim.progress, _busy_source_files(claim, claim.progress), code)
         return
     # With no effect, the retry binding stays open until the owner dismisses the save, so the text holds after any wait.
-    _finish_failed(vault_root, claim, code, _gave_up(code), keep_binding=True)
+    _finish_failed(vault_root, claim, code, _gave_up(code), keep_binding=True, effect_proved=proved_no_effect)
 
 
 def _gave_up(code: str) -> dict[str, Any]:

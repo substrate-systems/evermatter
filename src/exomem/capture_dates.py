@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from functools import cache, lru_cache
 from pathlib import Path, PurePosixPath
 
@@ -24,13 +24,12 @@ FORMATS_PACK = "capture-date-name-formats.yaml"
 
 #: The code paths that can produce a date. A source entry names one, so the key stays data.
 # nosemgrep: ep-word-set -- closed set of code paths implemented in this module's callers, not vocabulary.
-PRODUCERS = frozenset({"file-metadata", "perceptual-match", "file-name", "captured-field"})
-#: `evidence` is a time that a file states. A `fallback` is derived from another fact and never stored.
+PRODUCERS = frozenset({"file-metadata", "perceptual-match", "file-name", "saved-name", "captured-field"})
+#: Evidence states when the original was captured. A fallback gives another known day.
 # nosemgrep: ep-word-set -- the closed trust classes this module and its callers implement.
 CLASSES = frozenset({"evidence", "fallback"})
 
-#: The groups a file-name pattern must capture: a name that states less than a time to the second
-#: does not state a capture time that the sidecar's `capture_time` field can carry.
+#: Groups fixed by the datetime constructor. A saved name needs only the calendar groups.
 # nosemgrep: ep-word-set -- the six fields of a calendar time, fixed by the datetime constructor, not vocabulary.
 _TIME_GROUPS = ("year", "month", "day", "hour", "minute", "second")
 _PATTERN_LIMIT = 400
@@ -108,6 +107,17 @@ def recorded_source(value: object) -> object:
     return source_for("file-metadata") if value is None else value
 
 
+def iso_day(value: object) -> str | None:
+    """A valid ISO calendar day in the capture fields' stored format."""
+    if not isinstance(value, str) or len(value) != 10:
+        return None
+    try:
+        day = date.fromisoformat(value).isoformat()
+    except ValueError:
+        return None
+    return day if day == value else None
+
+
 def survives_extraction(recorded: object, extracted: object) -> bool:
     """Whether a recorded date stays when a read of the file now states `extracted` (or no date, `None`).
 
@@ -125,11 +135,20 @@ def survives_extraction(recorded: object, extracted: object) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class NameDate:
-    """A capture time that a file name states, with the key of the format that read it."""
+    """The day or time a registered file name states."""
 
-    time: str
+    time: str | None
     date: str
     format: str
+    basis: str = "local"
+
+
+@dataclass(frozen=True, slots=True)
+class _NameFormat:
+    key: str
+    pattern: re.Pattern[str]
+    basis: str
+    saved: bool
 
 
 def registry_path(root: Path) -> Path:
@@ -146,10 +165,14 @@ def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None
         groups = re.compile(pattern, re.IGNORECASE).groupindex
     except re.error as error:
         raise registry.RegistryError(f"INVALID_NAME_FORMAT: pattern does not compile: {error}") from error
-    missing = [name for name in _TIME_GROUPS if name not in groups]
+    basis, denotes = attributes.get("basis", "local"), attributes.get("denotes", "capture")
+    if basis not in ("local", "utc") or denotes not in ("capture", "saved"):
+        raise registry.RegistryError("INVALID_NAME_FORMAT: basis is local or utc and denotes is capture or saved")
+    required = _TIME_GROUPS[:3] if denotes == "saved" else _TIME_GROUPS
+    missing = [name for name in required if name not in groups]
     if missing:
         raise registry.RegistryError(
-            "INVALID_NAME_FORMAT: pattern must name the groups " + ", ".join(_TIME_GROUPS)
+            "INVALID_NAME_FORMAT: pattern must name the groups " + ", ".join(required)
             + "; missing " + ", ".join(missing))
     if not isinstance(maker, str) or not maker.strip() or len(maker) > 80 or _CONTROL.search(maker):
         raise registry.RegistryError("INVALID_NAME_FORMAT: maker names what writes the shape, in one short line")
@@ -163,8 +186,8 @@ SPEC = registry.RegistrySpec(
     overlay=registry_path,
     adapter=registry.FixedPackAdapter(FORMATS_PACK, lambda: SPEC, _check),
     fields=frozenset({"label", "description", "status", "attributes"}),
-    attributes=frozenset({"pattern", "maker"}),
-    immutable=frozenset({"attributes.pattern", "attributes.maker"}),
+    attributes=frozenset({"pattern", "maker", "basis", "denotes"}),
+    immutable=frozenset({"attributes.pattern", "attributes.maker", "attributes.basis", "attributes.denotes"}),
     # Agents meet these shapes only through a recovery preview, not the bootstrap.
     summarize_keys=False,
 )
@@ -175,18 +198,24 @@ def _compiled(pattern: str) -> re.Pattern[str]:
     return re.compile(pattern, re.IGNORECASE)
 
 
-def formats(vault_root: Path) -> tuple[tuple[str, re.Pattern[str]], ...]:
-    """Each active format's key and compiled pattern: the shipped ones, then the vault's.
+def formats(vault_root: Path) -> tuple[_NameFormat, ...]:
+    """The active name formats, in registry order.
 
     An overlay with findings leaves the shipped formats in force (the adapter keeps them), so a
     malformed overlay never blocks an ingest; `schema_memory validate` reports it.
     """
     snapshot = registry.load(SPEC, vault_root)
-    return tuple((entry.key, _compiled(entry.attributes["pattern"])) for entry in snapshot.active)
+    return tuple(
+        _NameFormat(
+            entry.key, _compiled(entry.attributes["pattern"]), entry.attributes.get("basis", "local"),
+            entry.attributes.get("denotes", "capture") == "saved",
+        )
+        for entry in snapshot.active
+    )
 
 
 def from_file_name(vault_root: Path, name: object, *, now: datetime | None = None) -> NameDate | None:
-    """The capture time that `name` states in a registered format, or None.
+    """The capture time or saved day that `name` states in a registered format, or None.
 
     Never reads a file time: a name that matches no format, or one whose digits are not a real
     moment between 1990 and next year, states nothing.
@@ -198,18 +227,36 @@ def from_file_name(vault_root: Path, name: object, *, now: datetime | None = Non
     stem = base.rsplit(".", 1)[0] if "." in base else base
     stripped = _ORDINAL_PREFIX.sub("", stem, count=1)
     last_year = (now or datetime.now(UTC)).year + 1
+    name_formats = formats(vault_root)
     for candidate in dict.fromkeys((stem, stripped)):
         if not candidate or len(candidate) > _NAME_LIMIT:
             continue
-        for key, pattern in formats(vault_root):
-            match = pattern.fullmatch(candidate)
+        for name_format in name_formats:
+            match = name_format.pattern.fullmatch(candidate)
             if match is None:
                 continue
             try:
-                moment = datetime(*(int(match.group(group)) for group in _TIME_GROUPS))
-            except ValueError:
+                moment = _name_moment(match, saved=name_format.saved)
+            except (TypeError, ValueError):
                 continue
             if _FIRST_YEAR <= moment.year <= last_year:
-                text = moment.strftime("%Y-%m-%dT%H:%M:%S")
-                return NameDate(time=text, date=text[:10], format=key)
+                moment_text = None
+                if not name_format.saved:
+                    moment_text = moment.isoformat(timespec="seconds")
+                    if name_format.basis == "utc":
+                        moment_text += "Z"
+                return NameDate(moment_text, moment.date().isoformat(), name_format.key, name_format.basis)
     return None
+
+
+def _name_moment(match: re.Match[str], *, saved: bool) -> datetime:
+    if saved:
+        return datetime(*(int(match.group(group)) for group in _TIME_GROUPS[:3]))
+    parts = [int(match.group(group)) for group in _TIME_GROUPS]
+    # Optional AM/PM is a clock token, fixed by the name format's named group.
+    meridiem = match.groupdict().get("meridiem")
+    if meridiem is not None:
+        if not 1 <= parts[3] <= 12 or meridiem.upper() not in ("AM", "PM"):
+            raise ValueError("invalid twelve-hour time")
+        parts[3] = parts[3] % 12 + (12 if meridiem.upper() == "PM" else 0)
+    return datetime(*parts)

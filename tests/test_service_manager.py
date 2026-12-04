@@ -1714,7 +1714,9 @@ def test_an_owned_forward_over_the_stop_allowance_blocks_migration_and_promotion
             # the status names the step to fix before resuming.
             assert result["handoff"]["standby"] == "retained"
             assert "discard-standby" not in runtime.events
-            assert manager.status()["pending"]["failed_step"] == "stopping"
+            for record in (result["handoff"], manager.status()["pending"]):
+                assert record["failed_step"] == "stopping"
+                assert record["error_kind"] == "TimeoutError"
             release.set()
             await asyncio.to_thread(worker.join)
             resumed = await manager.upgrade(None, resume=True)
@@ -1735,16 +1737,51 @@ def test_an_owned_forward_over_the_stop_allowance_blocks_migration_and_promotion
     asyncio.run(scenario())
 
 
-def test_a_failed_promotion_retains_recovery_state_and_stops_every_owned_process(tmp_path):
+@pytest.mark.parametrize("descendant_exit_proven", [True, False])
+def test_a_failed_promotion_records_whether_all_owned_processes_stopped(tmp_path, descendant_exit_proven):
     async def scenario():
         manager, ingress, runtime, target = _standby_supervisor(tmp_path)
         runtime.standby_failure = "promote"
+        real_stop = runtime.stop
+
+        async def stop(**kwargs):
+            await real_stop(**kwargs)
+            if runtime.events.count("stop") > 1 and not descendant_exit_proven:
+                raise RuntimeError("the worker exited but its descendant remains")
+
+        runtime.stop = stop
         result = await manager.upgrade(target)
         assert result["ok"] is False
         assert "discard-standby" in runtime.events
         assert runtime.events[-1] == "stop"
-        assert manager.records.pending()["phase"] == "failed"
+        pending = manager.records.pending()
+        assert pending["phase"] == "failed"
+        assert pending["owned_exit_proven"] is descendant_exit_proven
         assert ingress.events[-1] == "unavailable"
+
+    asyncio.run(scenario())
+
+
+def test_a_resume_without_a_durable_receipt_does_not_start_a_worker(tmp_path, monkeypatch):
+    async def scenario():
+        manager, _, runtime, target = _standby_supervisor(tmp_path)
+        runtime.standby_failure = "promote"
+        assert not (await manager.upgrade(target))["ok"]
+        receipt = manager.records.pending()
+        assert receipt["owned_exit_proven"]
+        runtime.standby_failure = None
+        runtime.events.clear()
+
+        def no_space(*args, **fields):
+            raise OSError("the transition directory cannot accept a record")
+
+        monkeypatch.setattr(manager.records, "phase", no_space)
+        resumed = await manager.upgrade(None, resume=True)
+
+        assert not resumed["ok"]
+        assert manager.phase == "recovery-required"
+        assert manager.records.pending() == receipt
+        assert all(event == "inspect" for event in runtime.events)
 
     asyncio.run(scenario())
 

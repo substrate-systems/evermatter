@@ -27,7 +27,7 @@ The system SHALL treat resolved canonical note-level `## Relations` edges and re
 ### Requirement: Similarity-only suggestions remain semantically neutral
 
 The system SHALL represent candidates produced only by shared-source or embedding-proximity measurement as candidates that name no relation.
-Such a candidate SHALL carry the ranked specific relations that fit its pages and the plain link, and accepting it SHALL need a chosen relation or the plain link.
+It SHALL carry the ranked specific relations that fit its pages and no refused plain link; accepting it SHALL need a chosen relation.
 It MUST NOT propose `refines`, `supports`, `contradicts`, or another directional epistemic relation unless the candidate method observes evidence for that meaning.
 The candidate's internal identity SHALL NOT change, so a review decision recorded against it still applies.
 
@@ -35,7 +35,7 @@ The candidate's internal identity SHALL NOT change, so a review decision recorde
 
 - **WHEN** an embedding-neighbour candidate is returned without directional evidence
 - **THEN** it names no relation, its method remains `embedding_proximity`, and its similarity evidence is retained
-- **AND** it carries the ranked options and the plain link
+- **AND** it carries the ranked options and no plain link
 
 #### Scenario: Shared source does not assert refinement
 
@@ -66,7 +66,7 @@ Changing similarity candidate types SHALL NOT write Markdown, mutate accepted gr
 A structural suggestion method that observes only co-participation — two pages
 carrying the same open question, or two pages whose units answer or resolve the
 same target — SHALL name no relation, and SHALL carry the ranked specific
-relations and the plain link as a similarity-only candidate does. It MUST NOT
+relations as a similarity-only candidate does. It MUST NOT
 propose `duplicates`, `refines`, `supports`, `contradicts`, or any other
 directional epistemic relation, because a page-level target cannot express a
 claim that holds only between two semantic units.

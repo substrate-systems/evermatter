@@ -459,8 +459,15 @@ def record(
     owner = EpisodeInputOwner(vault_root)
     # Before anything else, so an unresolved caller writes nothing at all.
     audience = owner._owner()  # noqa: SLF001 - the facade's own owner resolution
-    # An unknown class refuses before any page is planned.
-    declared = None if sensitivity is None else sensitivity_classes.validated(vault_root, sensitivity)
+    # A class the registry never held refuses before any page is planned. A retired one passes here:
+    # a revision may restate the classes its page keeps, and a new page refuses it when `add` runs.
+    declared = (
+        None
+        if sensitivity is None
+        else sensitivity_classes.validated(
+            vault_root, sensitivity, sensitivity_classes.held_keys(vault_root)
+        )
+    )
     # Microseconds kept for the filename's order token only; the Source writer
     # dates the page to the second, as it dates every page.
     when = dt.datetime.now().astimezone()

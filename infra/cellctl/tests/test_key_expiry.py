@@ -20,6 +20,7 @@ from cellctl.key_expiry import (
     LAST_LIVE_KEY,
     OBJECT_VERSIONS,
     OBSERVED_HIDE,
+    backup_expiry,
     key_expiry,
     retained_inventory,
 )
@@ -92,6 +93,20 @@ def test_a_cell_in_the_legacy_bucket_stays_unknown_whatever_the_listings_show() 
     later = LAST_LIVE + timedelta(days=8)
 
     assert _expiry(_stores(), legacy=True, hidden=later, absent=later) is None
+
+
+def test_the_backup_date_uses_only_the_cells_own_known_window() -> None:
+    hidden = LAST_LIVE + timedelta(days=8)
+    own = _stores()[2]
+
+    assert _expiry([own], hidden=hidden) is None
+    assert backup_expiry([own], last_live_key=LAST_LIVE, legacy_store=False, hidden_at=hidden) == (
+        hidden + timedelta(seconds=LOCKED)
+    )
+    assert backup_expiry([own], last_live_key=LAST_LIVE, legacy_store=True, hidden_at=hidden) is None
+    assert backup_expiry([own], last_live_key=LAST_LIVE, legacy_store=False, hidden_at=None) is None
+    assert backup_expiry([own, {**own, "stale": True}], last_live_key=LAST_LIVE,
+                         legacy_store=False, hidden_at=hidden) is None
 
 
 def test_a_source_for_the_cells_own_bucket_that_counts_from_the_last_live_key_needs_no_listing() -> None:
@@ -211,11 +226,13 @@ async def test_a_locked_bucket_cell_gets_its_date_from_the_purges_hide_and_its_a
     """Defect: the date starts at a hide of one file while others stay current, or the first listing without a
     current file never records the hide, or a version that is only hidden is recorded as absent."""
     async with Deletion(cell_db) as deletion:
+        await db.write_observed(deletion.connection, CELL, {"custody_observation": json.dumps({"volume": "per-cell-key"})})
         # The purge is held: one file is hidden and another is current.
         _purged(deletion.backups, "restic/data/1", hidden_at=HIDDEN)
         deletion.backups.seed_object(f"cells/{CELL}/restic/data/2", action="upload", uploaded_at=IAT)
         row = await deletion.run(PURGE_AFTER)
         assert (row.backup_hidden_at, row.backup_absent_at, row.keys_expire_at) == (None, None, None)
+        assert json.loads(row.custody_observation) == {"volume": "per-cell-key"}
 
         # The purge ran: every file is hidden, and the hidden versions are still listed.
         deletion.backups = FakeB2()
@@ -225,6 +242,10 @@ async def test_a_locked_bucket_cell_gets_its_date_from_the_purges_hide_and_its_a
         assert row.backup_hidden_at == HIDDEN + timedelta(seconds=7)
         assert row.backup_absent_at is None
         assert row.keys_expire_at == HIDDEN + timedelta(seconds=7 + LOCKED)
+        assert json.loads(row.custody_observation) == {
+            "volume": "per-cell-key",
+            "backup_expires_at": (HIDDEN + timedelta(seconds=7 + LOCKED)).isoformat(),
+        }
 
         # The provider deleted the versions, and only the hide markers are left.
         deletion.backups = FakeB2()
@@ -235,6 +256,9 @@ async def test_a_locked_bucket_cell_gets_its_date_from_the_purges_hide_and_its_a
         assert row.backup_absent_at == later
         assert row.backup_hidden_at == HIDDEN + timedelta(seconds=7)
         assert row.keys_expire_at == HIDDEN + timedelta(seconds=7 + LOCKED)
+        assert json.loads(row.custody_observation)["backup_expires_at"] == (
+            HIDDEN + timedelta(seconds=7 + LOCKED)
+        ).isoformat()
 
 
 async def test_after_the_hide_is_recorded_a_pass_reads_no_further_than_the_first_stored_version(
@@ -262,6 +286,7 @@ async def test_a_cell_deleted_before_its_first_backup_gets_a_date_from_the_other
     assert row.backup_hidden_at is None
     assert row.backup_absent_at == PURGE_AFTER
     assert row.keys_expire_at == LAST_LIVE + timedelta(seconds=DATASTORE)
+    assert "backup_expires_at" not in json.loads(row.custody_observation or "{}")
 
 
 async def test_a_cell_that_keeps_a_stored_b2_key_records_no_listing_evidence_and_no_date(cell_db: CellDatabase) -> None:

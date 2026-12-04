@@ -35,10 +35,15 @@ from test_vault_store_read_surface import (
 )
 from test_vault_store_readers import EXTERNAL
 
-from exomem import memory_refs
+from exomem import memory_refs, runtime_resources
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import authorization_session_authority, authorization_session_lifecycle, egress
+from exomem.governance import (
+    authorization_session_authority,
+    authorization_session_lifecycle,
+    egress,
+    raw_protection,
+)
 from exomem.governance.principal import request_scope
 from exomem.vault_store import derivation, read, rederive, write
 
@@ -158,8 +163,7 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
         patch.setattr(egress.store, "open_authorization_session_read_connection",
                       lambda _root: SimpleNamespace(close=lambda: None))
         patch.setattr(authorization_session_authority, "active_session_grants", active_grants)
-        patch.setattr(authorization_session_authority, "active_session_grants_for_projection_resolver",
-                      grant_candidates)
+        patch.setattr(authorization_session_authority, "read_session_grant_index", grant_candidates)
         with request_scope(session), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
             snapshot.connection.set_trace_callback(statements.append)
             try:
@@ -176,6 +180,75 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
     ]
     assert body_reads == []
 
+    # A store with no current admission facts still uses exact release decisions. Its pending
+    # repair must not turn a bounded owner page into one metadata or body query per owner.
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as writer:
+        with writer.transaction() as tx:
+            tx.executemany("DELETE FROM page_admission WHERE path = ?", [(path,) for path in twins])
+    with read.snapshot(vault) as snapshot:
+        sizes = {path: meta.size for path, meta in snapshot.page_metas(twins).items()}
+    byte_limit = 2 * max(sizes.values())
+    clear_reader_caches(vault)
+    statements.clear()
+    grant_reads.clear()
+
+    def no_grants(_connection, *, context, audience, purpose, policy_fingerprint, **_kwargs):
+        grant_reads.append(None)
+        return authorization_session_authority.SessionGrantIndex(
+            {}, (context, audience, purpose, policy_fingerprint),
+        )
+
+    with (
+        monkeypatch.context() as patch,
+        request_scope(session), read.request_snapshot(vault), read.snapshot(vault) as snapshot,
+    ):
+        patch.setattr(runtime_resources, "SEMANTIC_SMALL_RESERVE_BYTES", byte_limit)
+        patch.setattr(egress.store, "open_authorization_session_read_connection",
+                      lambda _root: SimpleNamespace(close=lambda: None))
+        patch.setattr(authorization_session_authority, "active_session_grants", active_grants)
+        patch.setattr(authorization_session_authority, "read_session_grant_index", no_grants)
+        snapshot.connection.set_trace_callback(statements.append)
+        try:
+            page = answer(command, vault, {**arguments, "links": False}, source_schema, store=True)
+        finally:
+            snapshot.connection.set_trace_callback(None)
+    assert page.get("ref") == memory_refs.memory_ref(identity)
+    assert grant_reads.count(None) == 1 and not (set(grant_reads) & twins), grant_reads
+    exceptional_body_reads = [
+        sql for sql in statements
+        if "body FROM " in sql and "store_pages" in sql and any(path in sql for path in twins)
+    ]
+    assert 1 < len(exceptional_body_reads) < len(twins), exceptional_body_reads
+    assert all(sum(size for path, size in sizes.items() if path in sql) <= byte_limit for sql in exceptional_body_reads)
+
+    # A session whose grant memberships pass the catalog bound must still decide the owner
+    # batch with one grant read, not one full grant read per owner.
+    clear_reader_caches(vault)
+    grant_reads.clear()
+
+    def overflowing(_connection, *, context, audience, purpose, policy_fingerprint, paths=None, **_kwargs):
+        if paths is None:
+            grant_reads.append(None)
+            return None
+        grant_reads.append(frozenset(paths))
+        return authorization_session_authority.SessionGrantIndex(
+            {}, (context, audience, purpose, policy_fingerprint),
+        )
+
+    with (
+        monkeypatch.context() as patch,
+        request_scope(session), read.request_snapshot(vault),
+    ):
+        patch.setattr(egress.store, "open_authorization_session_read_connection",
+                      lambda _root: SimpleNamespace(close=lambda: None))
+        patch.setattr(authorization_session_authority, "active_session_grants", active_grants)
+        patch.setattr(authorization_session_authority, "read_session_grant_index", overflowing)
+        page = answer(command, vault, {**arguments, "links": False}, source_schema, store=True)
+    assert page.get("ref") == memory_refs.memory_ref(identity)
+    restricted = [paths for paths in grant_reads if isinstance(paths, frozenset)]
+    assert grant_reads.count(None) == 1 and not (set(grant_reads) & twins), grant_reads
+    assert 1 <= len(restricted) < len(twins) and twins <= frozenset().union(*restricted), grant_reads
+
     def point_and_hit_refs():
         page = external_answer(command, vault, arguments, source_schema)
         assert page["path"] == CLAIM
@@ -188,6 +261,35 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
     delete_pages(vault, twins)
     expected = memory_refs.memory_ref(identity)
     assert with_twin == point_and_hit_refs() == (expected, expected)
+
+
+def test_raw_duplicate_owners_share_authority_without_sharing_a_verdict(tmp_path, monkeypatch):
+    observed = []
+    now = [100]
+    monkeypatch.setattr(raw_protection, "time", SimpleNamespace(time=lambda: now[0]))
+
+    def authority(root, who, **_kwargs):
+        observed.append((root, who.audience_id, now[0]))
+        return False, None
+
+    monkeypatch.setattr(raw_protection, "_authority", authority)
+    batch = raw_protection.ReferenceAuthority(tmp_path, EXTERNAL)
+    path = f"{raw_protection.PREFIX}a.md"
+    other_path = f"{raw_protection.PREFIX}b.md"
+    another = replace(EXTERNAL, audience_id="another")
+    with batch.batch():
+        assert raw_protection.permits(tmp_path, path, EXTERNAL) is False
+        assert raw_protection.permits(tmp_path, other_path, EXTERNAL) is False
+        assert raw_protection.permits(tmp_path, path, another) is False
+        now[0] += 1
+        assert raw_protection.permits(tmp_path, other_path, EXTERNAL) is False
+    assert raw_protection.permits(tmp_path, path, EXTERNAL) is False
+    assert observed == [
+        (tmp_path, EXTERNAL.audience_id, 100),
+        (tmp_path, another.audience_id, 100),
+        (tmp_path, EXTERNAL.audience_id, 101),
+        (tmp_path, EXTERNAL.audience_id, 101),
+    ]
 
 
 @pytest.mark.parametrize("sample", sorted(READ_INVOCATIONS))
