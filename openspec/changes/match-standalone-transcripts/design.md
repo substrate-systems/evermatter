@@ -52,10 +52,16 @@ In step 1, the link travels in the extraction result with the supplied text and 
 
 One comparison adds all its matches together, and neither step adds to a page that already has the field. So a person removes a link by editing the list, also when that leaves it empty, and the link does not return. Deleting the whole field lets the next comparison decide again.
 
-A match that nobody confirmed must be visible and have one undo:
+A match that nobody confirmed must be visible and have one undo.
 
-- **Visible.** The automatic step writes the field `transcripts_matched_at` with the time of the match. A link that a person added has no such time. A page whose text was supplied also names `subtitles` as its source and holds the memory id of the transcript that supplied it.
-- **One undo.** When the list no longer holds the transcript that supplied the text, and that transcript still exists, media reconciliation treats the recording as not transcribed and queues speech recognition. The old text stays until the new text is published. A transcript that was deleted or moved changes nothing.
+**Visible.** Two fields on the recording's page show it, and both use the transcript's memory id, which a move keeps:
+
+- `transcripts_matched` maps each transcript that a comparison linked to the time of the match. A link that a person added has no entry, and removing a link removes its entry.
+- `text_from` names the transcript that supplied the text. It describes the published text, as the engine's name does, so every later publication of other text clears it.
+
+**One undo.** Removing the link to the transcript in `text_from` queues the existing job that transcribes a recording again. That job keeps the old text until the new text is published, and D3 already makes it skip both steps. The edit that removes the link queues the job when it commits. Media reconciliation makes the same check for an edit made in the file itself.
+
+The undo applies when no entry of the list resolves to the transcript in `text_from`, whether or not that transcript still exists. An entry that resolves to no page counts as held, so a moved, deleted or unreadable transcript never starts it. It queues nothing while the recording has an extraction job in any state, so a recording that fails is not tried again and again.
 
 ### D5. When the transcript's text is used
 
@@ -63,10 +69,10 @@ The recording takes the text only when all of these hold:
 
 - The transcript is timed, and the offset is at most a few seconds.
 - Its first cue and its last cue start near the two ends of the recording.
-- No gap between cues is longer than a set bound. A longer gap may hide speech, which only speech recognition can rule out.
+- No two cues in a row start further apart than a set bound. A longer gap may hide speech, which only speech recognition can rule out. The bound counts from start to start, because a page's timed lines hold no end times.
 - Nothing asks for speaker labels or separate microphones for this recording, by its job, its page or the deployment.
 
-In every other case the recording gets the link and is transcribed. D4 says how the page shows this.
+In every other case the recording gets the link and is transcribed. D4 says how the page shows this. The conditions are strict on purpose, so many true pairs are linked and still transcribed.
 
 Reading the transcript as a reference on each access was the alternative. Every reader of recording text would then need a second disclosure check, so this design copies the text once.
 
@@ -74,7 +80,7 @@ Reading the transcript as a reference on each access was the alternative. Every 
 
 The worker uses or links a transcript only when both pages have the same set of governance scopes, the same access tier and the same raw-protection mark. The parent checks this again at commit. Equality is exact, while "every reader of one may read the other" cannot be computed from the policy's selectors and exclusions. When one differs, the recording is transcribed and no link is added.
 
-The field `transcripts` joins the reference fields that disclosure removes for a reader who may not see the target. So a transcript that is restricted later is no longer named. Text that the recording already holds stays, as with any text that was copied between pages.
+The fields `transcripts`, `transcripts_matched` and `text_from` join the reference fields that disclosure removes for a reader who may not see the target. So a transcript that is restricted later is no longer named. Text that the recording already holds stays, as with any text that was copied between pages.
 
 ### D7. Failure
 
