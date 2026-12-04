@@ -71,7 +71,7 @@ class VolumeIdentity(NamedTuple):
 
 
 class StoredBinding(Protocol):
-    """A row of the executor's journal. `cellctl`'s `StorageBindingJournal` returns it."""
+    """A row of the executor's journal. `cloud_binding_store.StorageBindingJournal` returns it."""
 
     @property
     def storage_binding_id(self) -> UUID: ...

@@ -9,7 +9,7 @@ from uuid import UUID
 
 import asyncpg
 
-from .db import bounded_connection, bounded_transaction
+from .cloud_executor_db import bounded_connection, bounded_transaction
 
 
 @dataclass(frozen=True)

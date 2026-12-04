@@ -2,20 +2,12 @@
 
 from __future__ import annotations
 
-import os
 from base64 import b32encode
 from typing import NamedTuple
 from uuid import UUID, uuid4
 
 import asyncpg
-import pytest
-
-from cellctl.storage_binding import StorageBindingJournal
-
-_DATABASE = os.environ.get("CELLCTL_WRITER_TEST_POSTGRES_DSN")
-pytestmark = pytest.mark.skipif(
-    not _DATABASE, reason="set CELLCTL_WRITER_TEST_POSTGRES_DSN to an isolated migrated executor database"
-)
+from exomem.cloud_binding_store import StorageBindingJournal
 
 
 class Volume(NamedTuple):
@@ -37,11 +29,11 @@ def _topolvm(physical: str | None = None, lineage: tuple[str, ...] = ()) -> Volu
     return Volume("topolvm", handle, physical or f"{uuid4().hex[:6]}-{uuid4().hex[:4]}", lineage, uuid4(), uuid4(), uuid4())
 
 
-async def test_a_binding_keeps_the_identity_it_was_created_with() -> None:
+async def test_a_binding_keeps_the_identity_it_was_created_with(cell_db) -> None:
     cell, volume = _cell(), _topolvm(lineage=("origin-1", "origin-2"))
     hetzner = Volume("hetzner", str(uuid4().int % 10**9 + 1), None, (), uuid4(), uuid4(), uuid4())
 
-    async with asyncpg.create_pool(_DATABASE, min_size=1, max_size=2) as pool:
+    async with asyncpg.create_pool(cell_db.dsn(role="exomem_executor"), min_size=1, max_size=2) as pool:
         journal = StorageBindingJournal(pool)
         created = await journal.create(cell, uuid4(), volume)
         other = await journal.create(_cell(), uuid4(), hetzner)
@@ -56,10 +48,10 @@ async def test_a_binding_keeps_the_identity_it_was_created_with() -> None:
         assert await journal.get(uuid4()) is None
 
 
-async def test_a_cell_or_a_provider_volume_is_bound_once() -> None:
+async def test_a_cell_or_a_provider_volume_is_bound_once(cell_db) -> None:
     cell, volume = _cell(), _topolvm()
 
-    async with asyncpg.create_pool(_DATABASE, min_size=1, max_size=2) as pool:
+    async with asyncpg.create_pool(cell_db.dsn(role="exomem_executor"), min_size=1, max_size=2) as pool:
         journal = StorageBindingJournal(pool)
         first = await journal.create(cell, uuid4(), volume)
 
@@ -69,11 +61,11 @@ async def test_a_cell_or_a_provider_volume_is_bound_once() -> None:
         assert await journal.current(cell) == first
 
 
-async def test_a_replacement_supersedes_the_old_binding_and_a_volume_another_cell_holds_changes_nothing() -> None:
+async def test_a_replacement_supersedes_the_old_binding_and_a_volume_another_cell_holds_changes_nothing(cell_db) -> None:
     cell, other_cell = _cell(), _cell()
     old_volume, held_volume, new_volume = _topolvm(), _topolvm(), _topolvm(lineage=("origin-1",))
 
-    async with asyncpg.create_pool(_DATABASE, min_size=1, max_size=2) as pool:
+    async with asyncpg.create_pool(cell_db.dsn(role="exomem_executor"), min_size=1, max_size=2) as pool:
         journal = StorageBindingJournal(pool)
         old = await journal.create(cell, uuid4(), old_volume)
         await journal.create(other_cell, uuid4(), held_volume)

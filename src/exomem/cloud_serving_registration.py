@@ -6,7 +6,7 @@ from uuid import UUID
 
 import asyncpg
 
-from .db import bounded_connection
+from .cloud_executor_db import bounded_connection
 
 _REGISTRATION_WRITE_TIMEOUT = 1.0
 _REGISTER_KEY = """

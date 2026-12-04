@@ -96,7 +96,7 @@ class Fence(Protocol):
 
 
 class Journal(Protocol):
-    """The protected writer-fence journal. `cellctl`'s `WriterFenceJournal` implements it."""
+    """The protected writer-fence journal. `cloud_writer_fence.WriterFenceJournal` implements it."""
 
     async def active(self, cell_id: str) -> Fence | None: ...
 

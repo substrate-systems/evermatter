@@ -2,31 +2,36 @@
 
 from __future__ import annotations
 
-import os
 from base64 import b32encode
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from types import SimpleNamespace
+from uuid import UUID, uuid4
 
 import asyncpg
-import pytest
-
-from cellctl.writer_fence import WriterFenceJournal
-
-_DATABASE = os.environ.get("CELLCTL_WRITER_TEST_POSTGRES_DSN")
-pytestmark = pytest.mark.skipif(
-    not _DATABASE, reason="set CELLCTL_WRITER_TEST_POSTGRES_DSN to an isolated migrated executor database"
-)
+from exomem.cloud_binding_store import StorageBindingJournal
+from exomem.cloud_writer_fence import WriterFenceJournal
 
 
-async def test_committed_permit_recovers_only_for_the_recorded_worker() -> None:
+async def _bind(pool: asyncpg.Pool, cell: str) -> UUID:
+    """A fence names a binding the journal holds for its own cell, so each test records one first."""
+    binding = uuid4()
+    volume = SimpleNamespace(
+        provider="topolvm", csi_volume_handle=f"pvc-{uuid4()}", physical_uuid=f"{uuid4().hex[:6]}-{uuid4().hex[:4]}",
+        lineage=(), namespace_uid=uuid4(), claim_uid=uuid4(), volume_uid=uuid4(),
+    )
+    assert await StorageBindingJournal(pool).create(cell, binding, volume) is not None
+    return binding
+
+
+async def test_committed_permit_recovers_only_for_the_recorded_worker(cell_db) -> None:
     cell, attempt, writer = b32encode(uuid4().bytes[:10]).decode().lower(), uuid4(), uuid4()
     pod, account, grant, process = uuid4(), uuid4(), uuid4(), uuid4()
 
-    async with asyncpg.create_pool(_DATABASE, min_size=1, max_size=2) as pool:
+    async with asyncpg.create_pool(cell_db.dsn(role="exomem_executor"), min_size=1, max_size=2) as pool:
         journal = WriterFenceJournal(pool)
         active = await journal.open(
             writer_id=writer, attempt_id=attempt, cell_id=cell, operation="restore",
-            storage_binding_id=uuid4(), permit_until=datetime.now(UTC) + timedelta(minutes=1),
+            storage_binding_id=await _bind(pool, cell), permit_until=datetime.now(UTC) + timedelta(minutes=1),
         )
         assert active is not None
         bound = await journal.bind_worker(active, pod_uid=pod, account_uid=account)
@@ -35,7 +40,7 @@ async def test_committed_permit_recovers_only_for_the_recorded_worker() -> None:
             bound, pod_uid=pod, account_uid=account, process_nonce=process, grant_id=grant, receipt="receipt",
         )
 
-    async with asyncpg.create_pool(_DATABASE, min_size=1, max_size=2) as pool:
+    async with asyncpg.create_pool(cell_db.dsn(role="exomem_executor"), min_size=1, max_size=2) as pool:
         journal = WriterFenceJournal(pool)
         recovered = await journal.active(cell)
         assert recovered == bound
@@ -57,10 +62,11 @@ async def test_committed_permit_recovers_only_for_the_recorded_worker() -> None:
         assert await journal.record_unmount(recovered, evidence_id=uuid4())
 
 
-async def test_failed_rotation_keeps_the_fence_and_undo_gets_a_new_writer() -> None:
-    async with asyncpg.create_pool(_DATABASE, min_size=1, max_size=2) as pool:
+async def test_failed_rotation_keeps_the_fence_and_undo_gets_a_new_writer(cell_db) -> None:
+    async with asyncpg.create_pool(cell_db.dsn(role="exomem_executor"), min_size=1, max_size=2) as pool:
         journal = WriterFenceJournal(pool)
-        cell, attempt, binding = b32encode(uuid4().bytes[:10]).decode().lower(), uuid4(), uuid4()
+        cell, attempt = b32encode(uuid4().bytes[:10]).decode().lower(), uuid4()
+        binding = await _bind(pool, cell)
         deadline = datetime.now(UTC) + timedelta(minutes=1)
         active = await journal.open(
             writer_id=uuid4(), attempt_id=attempt, cell_id=cell, operation="restore",

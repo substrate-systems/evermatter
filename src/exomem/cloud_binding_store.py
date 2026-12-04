@@ -2,7 +2,7 @@
 
 A binding records which provider volume a cell's writer fence means by its `storage_binding_id`. Only the
 executor's database role can write it, and only from objects the storage provider owns: this module takes the
-volume as the executor read it from Kubernetes and never from a cell row that `cellctl` writes. A binding moves
+volume as the executor read it from Kubernetes and never from a cell row that the cloud controller writes. A binding moves
 to a successor only when the platform replaced the volume, and then the old binding refuses.
 """
 
@@ -14,7 +14,7 @@ from uuid import UUID
 
 import asyncpg
 
-from .db import bounded_connection, bounded_transaction
+from .cloud_executor_db import bounded_connection, bounded_transaction
 
 _WRITE_TIMEOUT = 2.0
 _READ_TIMEOUT = 0.5
