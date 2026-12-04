@@ -19416,6 +19416,38 @@ def _frontmatter_source_candidates(page) -> list[dict[str, Any]]:
     ]
 
 
+def named_in_field(vault_root: Path, field: str, rel_paths: Iterable[str]) -> set[str] | None:
+    """The pages among `rel_paths` that some page names in its frontmatter `field`; None while the graph cannot say.
+
+    The core pack binds the field to a relation and a direction, so the named page is one end of each edge that
+    the field projects (`_page_level_edges`). Only that field's edges count, whatever else links the pages.
+    """
+    binding = relation_registry.core_registry().frontmatter_fields().get(field)
+    if binding is None:
+        return set()
+    named_end = "src_key" if binding.direction == "reverse" else "dst_key"
+    keys = {_file_key(rel): rel for rel in rel_paths}
+    conn = EpistemicGraphIndex(vault_root)._open_read_snapshot(require_current_projection=False)
+    if conn is None:
+        return None
+    try:
+        found: set[str] = set()
+        ordered = sorted(keys)
+        for start in range(0, len(ordered), 500):
+            batch = ordered[start : start + 500]
+            found.update(
+                keys[str(row[0])]
+                for row in conn.execute(
+                    f"SELECT DISTINCT {named_end} FROM graph_edges WHERE {named_end} IN ({_marks(batch)}) "  # noqa: S608
+                    "AND origin = 'frontmatter' AND source_anchor = ?",
+                    (*batch, field),
+                )
+            )
+        return found
+    finally:
+        conn.close()
+
+
 def _shared_source_candidates(vault_root: Path, rel_path: str) -> list[dict[str, Any]]:
     idx = EpistemicGraphIndex(vault_root)
     conn = idx._open_read_snapshot()

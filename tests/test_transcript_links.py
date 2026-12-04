@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import random
+import sqlite3
 import struct
 from pathlib import Path
 
@@ -62,13 +63,13 @@ def wav(seconds: float = SECONDS, rate: int = 8000) -> bytes:
 class ScriptedEngine:
     """Hears `talk` in each sample window: the window's index in its file name says where it starts."""
 
-    def __init__(self, talk: list[str], duration: float = SECONDS) -> None:
+    def __init__(self, talk: list[str], heard: list[str], duration: float = SECONDS) -> None:
         self.talk = talk
         self.duration = duration
-        self.windows = 0
+        self.heard = heard
 
     def transcribe(self, path: Path):
-        self.windows += 1
+        self.heard.append(Path(path).name)
         index = int(Path(path).stem.rsplit("-", 1)[1])
         start = self.duration * transcript_match.SAMPLE_POSITIONS[index]
         heard = []
@@ -87,7 +88,7 @@ class Segment:
 @pytest.fixture
 def speech(monkeypatch: pytest.MonkeyPatch):
     """The scripted engine for samples and for whole transcriptions, and the whole transcriptions it made."""
-    state = {"talk": invented_talk(1), "transcribed": []}
+    state = {"talk": invented_talk(1), "transcribed": [], "sampled": []}
 
     def transcribe_whole(path, **kwargs):
         media_type = kwargs.get("media_type")
@@ -101,13 +102,16 @@ def speech(monkeypatch: pytest.MonkeyPatch):
 
     real_extract = extract.extract_text
     monkeypatch.setattr(extract, "extract_text", transcribe_whole)
-    monkeypatch.setattr(extract, "get_transcriber", lambda: ScriptedEngine(state["talk"]))
+    monkeypatch.setattr(extract, "get_transcriber", lambda: ScriptedEngine(state["talk"], state["sampled"]))
     return state
 
 
 @pytest.fixture
 def vault(duplicate_index: Path) -> Path:
-    """The fixture vault with its full-text index built, as a running service keeps it."""
+    """The fixture vault with its full-text index and graph built, as a running service keeps them."""
+    from exomem import epistemic_graph
+
+    epistemic_graph.EpistemicGraphIndex(duplicate_index).rebuild_all()
     return duplicate_index
 
 
@@ -327,3 +331,205 @@ def test_speech_waits_only_for_subtitles_that_can_still_publish(vault, subtitles
         assert claimed is None or claimed.media_type == "subtitles"
     else:
         assert claimed is not None and claimed.media_type == "audio"
+
+
+# --- Disclosure (D6) ------------------------------------------------------------------
+
+SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
+
+
+def restrict(vault: Path, glob: str, *, ceiling: int | None = None) -> None:
+    """A governance scope over `glob` and, with `ceiling`, a rule that caps what an external reader sees of it."""
+    from exomem.governance import egress, membership, policy
+
+    governance = vault / "Knowledge Base" / "_Governance"
+    (governance / "scopes").mkdir(parents=True, exist_ok=True)
+    (governance / "scopes" / "talks.yaml").write_text(
+        f'governance_version: 1\nid: {SCOPE_ID}\nname: Private talks\npaths: ["{glob}"]\n', encoding="utf-8"
+    )
+    if ceiling is not None:
+        (governance / "rules").mkdir(parents=True, exist_ok=True)
+        (governance / "rules" / "talks-external.yaml").write_text(
+            f'governance_version: 1\nid: {RULE_ID}\nscope_ids: ["{SCOPE_ID}"]\naudience: external\nceiling: {ceiling}\n',
+            encoding="utf-8",
+        )
+    policy._CACHE.clear()
+    membership.clear_memo()
+    egress.clear_decision_memo()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_governance():
+    from exomem.governance import egress, membership, policy
+
+    yield
+    policy._CACHE.clear()
+    membership.clear_memo()
+    egress.clear_decision_memo()
+
+
+def test_a_transcript_under_another_policy_is_neither_used_nor_named(vault, speech):
+    subtitles = file(vault, "talk.srt", srt(speech["talk"]).encode())
+    run_worker(vault)
+    recording = file(vault, "talk.wav", wav())
+    restrict(vault, "**/talk.srt*")
+    run_worker(vault)
+
+    fields, body = page(vault, recording)
+    assert speech["transcribed"] == ["talk.wav"]
+    assert "transcripts" not in fields and "text_from" not in fields
+    assert link(subtitles) not in body
+
+
+def test_a_raw_protected_transcript_is_neither_used_nor_named(vault, speech):
+    stored = preserve.preserve_bytes(
+        vault, scope="Talks", category="audio", filename="talk.srt", data=srt(speech["talk"]).encode(), raw_protection=True
+    )
+    media_processing.reconcile_media(vault, vault / stored.path, explicit=False)
+    run_worker(vault)
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+
+    fields, _body = page(vault, recording)
+    assert speech["transcribed"] == ["talk.wav"]
+    assert "transcripts" not in fields
+
+
+def test_a_scope_added_between_the_comparison_and_the_commit_transcribes_the_recording(vault, speech, monkeypatch):
+    subtitles = file(vault, "talk.srt", srt(speech["talk"]).encode())
+    run_worker(vault)
+    recording = file(vault, "talk.wav", wav())
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+    assert media_jobs.MediaJobStore(vault).pending_result_count() == 1  # the comparison chose the subtitles
+
+    restrict(vault, "**/talk.srt*")
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    worker._drain_parent_results()
+
+    ledger = media_jobs.MediaJobStore(vault)
+    returned = ledger.get_by_binary(vault / recording.path)
+    assert ledger.pending_result_count() == 0 and returned is not None and returned.state == "pending"
+    assert "transcripts" not in page(vault, recording)[0]  # nothing was published
+    with sqlite3.connect(media_jobs.job_store_path(vault)) as conn:
+        conn.execute("UPDATE jobs SET retry_at = NULL")  # the returned job's wait is over
+    run_worker(vault)
+
+    fields, _body = page(vault, recording)
+    assert speech["transcribed"] == ["talk.wav"]
+    assert "transcripts" not in fields and "text_from" not in fields
+    assert link(subtitles) not in (vault / recording.sidecar_path).read_text(encoding="utf-8")
+
+
+def test_a_reader_who_may_not_see_a_linked_transcript_sees_the_recording_without_any_link_to_it(vault, speech):
+    from exomem.governance import egress
+    from exomem.governance.principal import RequestPrincipal, owner_principal
+
+    recording, subtitles, _second = supplied_recording(vault, speech)
+    restrict(vault, "**/talk.srt*", ceiling=egress.LEVEL_NONE)
+    fields, body = page(vault, recording)
+    rel = Path(recording.sidecar_path).as_posix()
+
+    owner_view = egress.annotate_page(vault, {"path": rel, "body": body, "frontmatter": dict(fields)}, principal=owner_principal())
+    external = RequestPrincipal(audience_id="external", surface="mcp", purpose=None)
+    reader_view = egress.annotate_page(vault, {"path": rel, "body": body, "frontmatter": dict(fields)}, principal=external)
+
+    assert owner_view is not None and owner_view["frontmatter"]["text_from"] == link(subtitles)
+    assert reader_view is not None
+    shown = reader_view["frontmatter"]
+    assert "transcripts" not in shown and "transcripts_matched" not in shown and "text_from" not in shown
+    assert speech["talk"][30] in reader_view.get("body", "")  # text already copied stays, as copied text does
+
+
+
+# --- Before transcription (D3 step 1, D5) ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "subtitles",
+    [
+        pytest.param(lambda talk: srt(talk, shift=6.0), id="an-offset"),
+        pytest.param(lambda talk: "\n".join(block for block in srt(talk).split("\n\n") if not 31 <= int(block.split("\n", 1)[0] or 0) <= 37), id="a-cue-gap"),
+    ],
+)
+def test_subtitles_that_cannot_stand_in_for_the_speech_are_linked_and_the_recording_is_transcribed(vault, speech, subtitles):
+    transcript = file(vault, "talk.srt", subtitles(speech["talk"]).encode())
+    run_worker(vault)
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+
+    fields, _body = page(vault, recording)
+    assert speech["transcribed"] == ["talk.wav"]
+    assert fields["transcripts"] == [link(transcript)] and "text_from" not in fields
+
+
+@pytest.mark.parametrize("asked_by", ["job", "page"])
+def test_a_request_for_speaker_labels_transcribes_the_recording(vault, speech, asked_by):
+    file(vault, "talk.srt", srt(speech["talk"]).encode())
+    run_worker(vault)
+    recording = file(vault, "talk.wav", wav())
+    if asked_by == "job":
+        media_processing.process_declared_media(vault, vault / recording.path, diarize=True)
+    else:
+        sidecar = vault / recording.sidecar_path
+        sidecar.write_text(sidecar.read_text(encoding="utf-8").replace("---\n", "---\ndiarize_requested: true\n", 1), encoding="utf-8")
+    run_worker(vault)
+
+    assert speech["sampled"] == []
+    assert speech["transcribed"] == ["talk.wav"]
+    assert "text_from" not in page(vault, recording)[0]
+
+
+def test_a_transcript_that_changed_before_the_commit_is_compared_again(vault, speech):
+    subtitles = file(vault, "talk.srt", srt(speech["talk"]).encode())
+    run_worker(vault)
+    recording = file(vault, "talk.wav", wav())
+    assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == 0
+    sidecar = vault / subtitles.sidecar_path
+    content = sidecar.read_text(encoding="utf-8")
+    assert speech["talk"][34] in content
+    sidecar.write_text(content.replace(speech["talk"][34], "a person corrected this line"), encoding="utf-8")
+
+    media_worker.MediaWorker(vault, execution_mode="process")._drain_parent_results()
+    assert "transcripts" not in page(vault, recording)[0]  # the stale text was not published
+    with sqlite3.connect(media_jobs.job_store_path(vault)) as conn:
+        conn.execute("UPDATE jobs SET retry_at = NULL")
+    run_worker(vault)
+
+    fields, body = page(vault, recording)
+    assert len(speech["sampled"]) == 4  # sampled once per comparison
+    assert fields["text_from"] == link(subtitles) and "a person corrected this line" in body
+
+
+def test_a_vault_without_subtitles_takes_no_sample(vault, speech):
+    file(vault, "notes.txt", "\n".join(speech["talk"]).encode())  # a transcript, but one that cannot supply text
+    run_worker(vault)
+    file(vault, "talk.wav", wav())
+    run_worker(vault)
+    assert speech["sampled"] == [] and speech["transcribed"] == ["talk.wav"]
+
+
+def test_a_vault_whose_subtitles_all_belong_to_recordings_takes_no_sample(vault, speech):
+    supplied_recording(vault, speech)
+    sampled = list(speech["sampled"])
+    file(vault, "other.wav", wav())
+    run_worker(vault)
+    assert speech["sampled"] == sampled and speech["transcribed"] == ["other.wav"]
+
+
+def test_a_resumed_transcription_is_not_sampled_again(vault, speech):
+    import json
+
+    from exomem import onnx_asr_runtime
+
+    file(vault, "talk.srt", srt(speech["talk"]).encode())
+    run_worker(vault)
+    recording = file(vault, "talk.wav", wav())
+    record = onnx_asr_runtime._progress_path(vault, recording.path)
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"next_offset": 16000 * 60}), encoding="utf-8")
+    assert onnx_asr_runtime.progress_offset(vault, recording.path) > 0
+    run_worker(vault)
+
+    assert speech["sampled"] == []
+    assert speech["transcribed"] == ["talk.wav"]
