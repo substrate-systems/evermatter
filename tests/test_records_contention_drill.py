@@ -293,6 +293,11 @@ class Cell:
             # The refusal-code bar includes every observed route.
             "reads_refused_collection_store_busy": sum(read["outcome"] == "COLLECTION_STORE_BUSY" for read in self.reads),
             "reads_by_route": dict(Counter(read["route"] for read in self.reads)),
+            # Task 2.4 reads the owner's row alone: the restricted caller keeps its queue exit
+            # until S2.
+            "reads_by_client_and_route": {client: dict(Counter(
+                read["route"] for read in self.reads if read["client"] == client))
+                for client in sorted({read["client"] for read in self.reads})},
             "queued_reads_by_exit_reason": dict(exits),
             "queued_reads_by_exit_reason_after_policy_change": dict(Counter(
                 exit for read in self.reads if read["route"] == "queue" and read["after_policy_change"]

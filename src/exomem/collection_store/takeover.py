@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import secrets
 import sqlite3
@@ -26,8 +27,9 @@ from .. import held_fs
 from . import authority, chain, connection, legacy_originals, replica, schema, snapshot
 
 RECHECK_SECONDS = 10.0
-# How long settlement waits for checkout borrowers and the release pins of reads beside a pending
-# takeover before it stays pending; one shipped Records deadline, the longest a new pin waits.
+# How long settlement waits for checkout borrowers, release pins and, before an adoption, open
+# snapshot readers of reads beside a pending takeover, before it stays pending (design D15): one
+# shipped Records deadline. A new borrow or pin waits for it within its own read's deadline.
 SETTLE_DRAIN_SECONDS = 1.0
 ATTENTION_SECONDS = 15 * 60.0
 REMEDY = ("wait for vault sync to deliver Knowledge Base/_Collections/collections.sqlite, or "
@@ -134,8 +136,19 @@ class Pending:
         return time.monotonic() - self.since >= ATTENTION_SECONDS
 
     def due(self, root):
-        return (self.code == BUSY or time.monotonic() - self.checked >= RECHECK_SECONDS
+        return (time.monotonic() - self.checked >= self.pause()
                 or replica_signature(root) != self.signature)
+
+    def pause(self):
+        """Seconds from this check to the next. A busy verdict, such as a settlement whose drain
+        outlasted its bound, waits at least that bound, and as long again as it has stayed busy,
+        up to the ordinary recheck: settlement never runs on every unit while reads go on."""
+        if self.code != BUSY:
+            return RECHECK_SECONDS
+        return min(RECHECK_SECONDS, max(SETTLE_DRAIN_SECONDS, self.checked - self.since))
+
+    def seconds_to_recheck(self):
+        return max(1, math.ceil(self.checked + self.pause() - time.monotonic()))
 
     def status(self):
         return {"status": self.code.removeprefix("COLLECTION_STORE_").lower(), "code": self.code,
@@ -143,7 +156,9 @@ class Pending:
                 "recorded_commit_seq": self.recorded, "local_commit_seq": self.local}
 
     def error(self):
-        remedy = {SYNC_PENDING: REMEDY, BUSY: "reads continue; the takeover is rechecked on next use",
+        remedy = {SYNC_PENDING: REMEDY,
+                  BUSY: f"reads continue; send the write again in {self.seconds_to_recheck()} s, "
+                        "when the takeover is rechecked",
                   CUSTODY_LOST: "reads continue; collection writes and publication resume once "
                                 "single-host custody verifies again",
                   SCHEMA_PENDING: "the store keeps its earlier schema, and the migration is retried on the next "

@@ -2,7 +2,7 @@
 
 ### Requirement: A Store Read Answers Beside The Store Thread
 
-A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, unless an interim exit queues it. It MUST NOT queue behind other store-thread work nor wait for derivation; it MAY wait, within its deadline, for a writer while none is open or a takeover's recheck is due, or for a save of its connection. Routing SHALL use only the read classification.
+A read-only invocation that the service routes to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the store's last commit, unless an interim exit queues it. It MUST NOT queue behind store-thread work or wait for derivation. Within its deadline it MAY wait for a writer while none is admitted, for its connection's save, or up to 1 s for a takeover's settlement. Routing SHALL use only the read classification.
 
 #### Scenario: A maintenance job holds the store thread
 
@@ -52,7 +52,9 @@ A read-only invocation that the service routes to a vault's collection store, su
 - **AND** the takeover lets reads of the store's local copy continue
 - **AND** no settlement refusal stands for the lease token
 - **THEN** the read answers from the snapshot route, beside the writer that the takeover admitted for reads
+- **AND** import status and a preview read, which borrow that writer, also answer beside the store thread
 - **AND** it sends no admission unit while that writer stays open and the recheck is not due
+- **AND** a background read that never queues is refused busy instead of reading that writer
 - **AND** a write is still refused
 - **AND** a read that names by its path a collection the store does not admit answers the store's own refusal
 - **AND** a query by that collection's title answers `INVALID_COLLECTION_PATH`, which design D5 records as old debt
@@ -60,8 +62,13 @@ A read-only invocation that the service routes to a vault's collection store, su
 #### Scenario: The vault replica arrives while reads run beside the pending takeover
 
 - **WHEN** reads run beside the writer of a pending takeover and the vault replica arrives
-- **THEN** the next write settles the takeover and commits
-- **AND** settlement waits within a bound for the release steps of those reads to end, and holds new ones until then
+- **THEN** settlement waits up to 1 s for the borrows, release steps and open snapshots of those reads to end, and holds new ones until then
+- **AND** when they end within that 1 s, the next write settles the takeover and commits
+- **AND** a read waits for the settlement only within its own deadline, then answers `COLLECTION_STORE_BUSY` that names the settlement, never `QUERY_TIMEOUT`
+- **AND** a read never waits for it while it holds the vault's receipt lock
+- **WHEN** the reads outlast that 1 s
+- **THEN** the write answers `COLLECTION_STORE_BUSY` that says when to send it again
+- **AND** settlement runs again only after a pause that grows while the takeover stays busy, so it does not run for every read or write
 
 #### Scenario: A settlement refusal stands for the takeover
 

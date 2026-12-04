@@ -78,6 +78,10 @@ class _WriterAdmission(NamedTuple):
 #: across a coordinator call.
 _LEASE_LOCK_BUSY = ("the store's writer lease is busy with the coordinator; "
                     "send the same read again shortly")
+#: Why a read stopped waiting for a takeover's settlement, which holds new borrows and release
+#: pins while it drains the current ones (design D15).
+_SETTLING_BUSY = ("the store was settling a writer takeover until this read's deadline; "
+                  "send the same read again")
 
 
 class _LeaseLockWaits:
@@ -589,8 +593,8 @@ class CollectionStoreRuntime:
         """Close the cached writer so a direct writer may open, only while nothing borrows it.
 
         With ``drain_seconds``, wait up to that long for checkout borrowers and release pins to
-        end. A new release pin waits for that drain (``await_retire_drain``), so reads cannot
-        keep it going.
+        end. A new borrow or release pin of a read waits for that drain (``await_retire_drain``),
+        so reads cannot keep it going.
         """
         manager = self.manager
         until = time.monotonic() + drain_seconds
@@ -614,15 +618,19 @@ class CollectionStoreRuntime:
                     self._retire_drain_until = None
                     manager._store_condition.notify_all()
 
-    def await_retire_drain(self):
-        """Hold a new release pin while a settlement waits out the current ones, within its bound.
+    def await_retire_drain(self, until=None):
+        """Hold a new borrow or release pin while a settlement drains the current ones (design D15).
 
-        The caller holds the manager lock, which the wait releases.
+        ``until``, a ``time.monotonic`` instant, ends the wait first; then False, while the
+        drain lasts. The caller holds the manager lock, which the wait releases.
         """
         condition = self.manager._store_condition
-        while ((until := self._retire_drain_until) is not None
-               and (left := until - time.monotonic()) > 0):
+        while ((end := self._retire_drain_until) is not None
+               and (left := end - time.monotonic()) > 0):
+            if until is not None and (left := min(left, until - time.monotonic())) <= 0:
+                return False
             condition.wait(min(0.05, left))
+        return True
 
     def _refusal(self):
         if self._takeover is not None:
@@ -2209,13 +2217,13 @@ class StoreServer:
         open, and passes the same admission (``CollectionStoreRuntime.checkout``). The work runs
         under the views of placement, policy and ownership a store-thread read runs under
         (``_serve``), with a writer over a ``connection.SnapshotHandle``, which refuses every write.
-        Where this process holds no admitted writer, the request queues on the store thread as
-        before (``call``), whose checkout opens one. ``collection`` is the request's selector: a
-        collection the store keeps in full needs no read of the derived file. Work that reads no
-        import progress, as title resolution reads titles alone, passes ``progress`` False and
-        skips that file. A background reader passes ``queue`` False: where no admitted writer is
-        open it is refused as busy instead, so it never runs on the store thread or takes back a
-        lease the store released.
+        Where this process holds no admitted writer, the read sends an empty admission unit, whose
+        checkout on the store thread opens one, then reads beside it (design D5). ``collection`` is
+        the request's selector: a collection the store keeps in full needs no read of the derived
+        file. Work that reads no import progress, as title resolution reads titles alone, passes
+        ``progress`` False and skips that file. A background reader passes ``queue`` False: where no
+        admitted writer is open it is refused as busy instead, so it never runs on the store thread,
+        takes back a lease the store released or reads a takeover's writer that is not admitted.
 
         An ordinary Records query uses its query session for the store snapshot too. ``row_list`` binds the read to
         the Records deadline, row-visit allowance and lifetime on either snapshot route; ``records_query`` also
@@ -2256,7 +2264,9 @@ class StoreServer:
                     # A snapshot cannot hold a save of this caller that the store thread runs or
                     # has queued. A read inside a store request or another read is that save's own.
                     self._await_own_writes(acceptance, collection)
-                if queue and borrow and not records_query:
+                # Each try of a read that borrows the checkout borrows it; others use their own.
+                borrowed = borrow and not records_query
+                if queue and borrowed:
                     # A read that borrows the checkout waits out a store handoff as the queue does, to the same
                     # deadline, before a Records budget starts. The snapshot route waits only for a move of the lease.
                     self._await_admission(acceptance, initial_checkpoint)
@@ -2356,12 +2366,17 @@ class StoreServer:
                             acceptance = min(until, self._deadlines(
                                 time.monotonic(), request_budget.current_checkpoint(),
                             )[2])
-                        self._prepare_snapshot_attempt(acceptance)
-                        if slot:
-                            held.enter_context(self._read_slot(until=acceptance))
+                        if borrowed:
+                            # A borrowing read waits out a handoff, as its first try did.
+                            self._await_admission(acceptance, None)
+                        else:
+                            self._prepare_snapshot_attempt(acceptance)
+                            if slot:
+                                held.enter_context(self._read_slot(until=acceptance))
                         answer = self._read_beside(
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
-                            records_query=False if moved else answer.records_query, exits=exits, borrow=False,
+                            records_query=False if moved else answer.records_query, exits=exits,
+                            borrow=borrowed,
                             refreshing=refreshing, refreshed=refreshed, title_preflight=title_preflight,
                             accept_until=acceptance, lock_waits=lock_waits, unit_ran=unit_ran,
                             reached=reached)
@@ -2600,13 +2615,13 @@ class StoreServer:
             handle = None
             # A runtime that is not yet reporting resolves its takeover in a checkout on the store
             # thread, which the read's empty admission unit opens. A pending takeover that a unit
-            # rechecked, or that needs no recheck yet, admits the token for reads, and the snapshot
-            # route proves that admission under the lease's lock (D5). A borrowed read sends no
-            # unit, so it still queues or is refused busy during a takeover (task 2.12).
+            # rechecked, or that needs no recheck yet, admits the token for reads, and the read
+            # proves that admission under the lease's lock (D5). A background read sends no unit, so
+            # it keeps off the writer of a takeover that the store has not admitted.
             opening = runtime is None or (
                 not unit_ran and runtime._bootstrap
                 and not runtime.reporting_ready(manager._fencing_token)
-                and (borrow or not runtime.reads_pending_takeover(manager._fencing_token))
+                and (not queue or not runtime.reads_pending_takeover(manager._fencing_token))
             )
             token = None
 
@@ -2635,8 +2650,12 @@ class StoreServer:
             if not opening:
                 if borrow:
                     capability.require_not_disabled(self.root)
-                    checkout.enter_context(manager._collection_store_checkout(
-                        wait_for_publication=request_budget.store_read_checkpoint() is None))
+                    with request_budget.store_read_lock(manager._lock):
+                        # A new borrow waits out a settlement's drain, as a release pin does (D15).
+                        if not runtime.await_retire_drain(accept_until):
+                            raise connection.busy(_SETTLING_BUSY)
+                        checkout.enter_context(manager._collection_store_checkout(
+                            wait_for_publication=request_budget.store_read_checkpoint() is None))
                     # A rollback between the first check and borrowing must also refuse this read, as in ``checkout``.
                     capability.require_not_disabled(self.root)
                     with request_budget.store_read_lock(manager._lock):
@@ -2656,8 +2675,8 @@ class StoreServer:
                 handle = admitted_handle(token)
                 if handle is not None and reached is not None:
                     reached.append(True)
-            # A borrowed read queues where no writer is admitted.
-            if handle is None and borrow:
+            # A background read, which never queues, is refused where no writer is admitted.
+            if handle is None and borrow and not queue:
                 if self._idle_released():
                     admission = "store_idle_release"
                 elif opening:
@@ -2669,10 +2688,11 @@ class StoreServer:
                 return ordinary(scope, "no_admitted_writer", bounded_records=records_query,
                                 admission=admission)
             if handle is None:
-                # No admitted writer: the lease was released when the store went idle, or the takeover is still
-                # pending. One empty request opens the store thread's checkout, which takes the lease again or
-                # resolves the takeover, and the read goes on beside the thread. A unit that ran
-                # and left no writer sends the next one, until the acceptance deadline (D8).
+                # No admitted writer: the lease was released when the store went idle, or the
+                # takeover is still pending. One empty request opens the store thread's checkout,
+                # which takes the lease again or resolves the takeover, and the read goes on beside
+                # the thread, on either route. A unit that ran and left no writer sends the next
+                # one, until the acceptance deadline (D8).
                 return _WriterAdmission(records_query)
             entry = None if initial is None or collection is None else initial.selected(self.root, collection)
             if records_query and entry is None:
@@ -2773,10 +2793,35 @@ class StoreServer:
 
                 return _StaleQueryHistoryProjection("COLLECTION_NOT_FOUND", "collection was not found")
 
+            drain_awaited = False
+
+            def await_settlement_drain():
+                """Wait out a settlement's drain of release pins, with the manager lock held (D15).
+
+                The read's own deadline ends the wait first, as busy: the store held the read.
+                """
+                nonlocal drain_awaited
+                from ..query_engine import runtime as query_runtime
+
+                query = query_runtime.current_deadline()
+                ends = [] if query is None else [query.wall_until()]
+                if (check := request_budget.current_checkpoint()) is not None:
+                    ends.append(time.monotonic() + check.remaining())
+                if not runtime.await_retire_drain(min(ends, default=None)):
+                    raise connection.busy(_SETTLING_BUSY)
+                drain_awaited = True
+
+            def release_drain():
+                """Wait out a settlement's drain before the release's receipt append, which holds
+                the vault's receipt lock: the pin taken inside the append then waits no more."""
+                with lock_waits.holding(manager._lock):
+                    await_settlement_drain()
+
             @contextmanager
             def pin_release(refusal=authority_changed):
                 with lock_waits.holding(manager._lock):
-                    runtime.await_retire_drain()
+                    if not drain_awaited:
+                        await_settlement_drain()
                     if not current_query_writer():
                         raise refusal()
                     manager._store_release_pins += 1
@@ -2838,6 +2883,7 @@ class StoreServer:
                     verify=None if borrow else verify_query_authority,
                     records_snapshot=snapshot if records_query else None,
                     snapshot_release=admit_owner_snapshot if owner_snapshot else None,
+                    release_drain=None if borrow else release_drain,
                     own=not borrow,
                 ))
             if records_query:

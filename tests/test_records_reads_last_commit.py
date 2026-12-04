@@ -17,8 +17,9 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from functools import partial
 
 import pytest
+from test_collection_store_importer import ndjson, write_source
 from test_collection_store_s1_gate import _until
-from test_collection_store_service import CID, OWNER, call, runtime
+from test_collection_store_service import CID, MAPPING, OWNER, SOURCE, call, imported, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 
 from exomem import call_spans, commands, writer_lease
@@ -1162,12 +1163,11 @@ def test_a_read_whose_unit_ran_answers_a_settlement_refusal_recorded_after_the_u
     assert units == [True]
 
 
-@pytest.mark.parametrize("queue", [False, True])
-def test_a_borrowed_read_during_a_pending_takeover_keeps_off_its_unadmitted_writer(
-        service, monkeypatch, queue):
-    """Defect: a read that borrows the checkout, such as a background pass or import status, read
-    beside the writer of a pending takeover that the store had not admitted. Until such reads send
-    admission units (task 2.12), one that never queues is refused busy, and another queues."""
+def test_a_background_read_during_a_pending_takeover_keeps_off_its_unadmitted_writer(
+        service, monkeypatch):
+    """Defect: a background read, which borrows the checkout and never queues, read beside the
+    writer of a pending takeover that the store had not admitted. It sends no admission unit, so it
+    is refused busy and never runs on the store thread."""
     root, server = service.root, runtime._server(service.root)
     on_store_thread = []
 
@@ -1175,20 +1175,91 @@ def test_a_borrowed_read_during_a_pending_takeover_keeps_off_its_unadmitted_writ
         on_store_thread.append(threading.current_thread() is server.thread)
         return "read"
 
-    with monkeypatch.context() as pending:
+    with monkeypatch.context() as pending, pytest.raises(OpError) as refused:
+        units = counted_units(server, pending)
         pending_takeover(server, pending)
-        if queue:
-            _, proof = runtime._unbound_server(root)
-            answer = server.read_beside(work, initial=proof, progress=False, queue=True)
-        else:
-            with pytest.raises(OpError) as refused:
-                runtime.read_served(root, work)
+        runtime.read_served(root, work)
 
-    if queue:
-        assert answer == "read" and on_store_thread == [True], "the read did not queue"
-    else:
-        assert refused.value.code == "COLLECTION_STORE_BUSY" and on_store_thread == []
-        assert "never queues" in refused.value.message
+    assert refused.value.code == "COLLECTION_STORE_BUSY" and "never queues" in refused.value.message
+    assert on_store_thread == [] and units == []
+
+
+def finished_import(root):
+    """The continuation of a small import job that has finished, for import status to read."""
+    write_source(root, ndjson({"title": f"Imported {i}", "count": i} for i in range(3)), SOURCE)
+    job = imported(root, mode="start", source_ref=SOURCE, format="ndjson", mapping=MAPPING)
+    status = partial(imported, root, mode="status", continuation=job["continuation"])
+    _until(lambda: status()["state"] == "complete")
+    return job["continuation"]
+
+
+@pytest.mark.parametrize("cause", ["pending_takeover", "idle_release", "no_open_writer"])
+def test_import_status_and_a_preview_read_answer_beside_the_store_thread_with_no_admitted_writer(
+        service, monkeypatch, cause):
+    """Defect: import status and a preview read, which borrow the checkout, queued on the store
+    thread wherever no writer was admitted to read beside: during a pending takeover, after the
+    lease was released while idle, and while the token had no open writer. A held store thread
+    kept them waiting, and during a takeover they ran on that thread."""
+    root, server = service.root, runtime._server(service.root)
+    continuation = finished_import(root)
+    # No maintenance tick, views pass or row derivation opens a writer between the reads.
+    monkeypatch.setattr(server, "_tick_may_start", lambda name, now: False)
+    monkeypatch.setattr(server, "_views_tick", lambda: 3600.0)
+    monkeypatch.setattr(server, "_derive_owed", lambda: None)
+    _until(lambda: not server._maintenance_running)
+    on_store_thread = []
+
+    def decide():
+        # A preview read decides pages as `preview._request` does.
+        on_store_thread.append(threading.current_thread() is server.thread)
+        return "decided"
+
+    reads = {"import status": lambda: imported(root, mode="status", continuation=continuation),
+             "preview": lambda: server.read_beside(decide, initial=None, progress=False)}
+    answers, served, units_by_read = {}, {}, {}
+    for name, read in reads.items():
+        with monkeypatch.context() as patched:
+            units = counted_units(server, patched)
+            if cause == "pending_takeover":
+                pending_takeover(server, patched)
+                # The takeover admits reads with no recheck, so the read needs nothing of the
+                # store thread, which another request holds.
+                with ThreadPoolExecutor(max_workers=1) as caller, store_thread_held(server):
+                    answer, spans = caller.submit(with_spans, read).result(timeout=10)
+            else:
+                leave_no_writer(server, cause)
+                answer, spans = with_spans(read)
+        answers[name], units_by_read[name] = answer, units
+        names = {span["name"].split("@", 1)[0]: span for span in spans}
+        served[name] = names["store.read_beside"]["fields"]["served"]
+
+    assert answers["import status"]["state"] == "complete" and answers["preview"] == "decided"
+    assert on_store_thread == [False], "the preview read ran on the store thread"
+    assert served == {"import status": 1, "preview": 1}, "a read queued on the store thread"
+    # Only a read that finds no open writer sends an admission unit, which opens one.
+    sent = [] if cause == "pending_takeover" else [True]
+    assert units_by_read == {"import status": sent, "preview": sent}
+
+
+def test_import_status_and_a_preview_read_answer_a_settlement_refusal_that_stands(
+        service, monkeypatch):
+    """Guard: import status and a preview read, now beside a pending takeover's writer, still
+    answer the settlement refusal that stands for its token, as every other read does."""
+    from exomem.collection_store.connection import CollectionStoreError
+
+    root, server = service.root, runtime._server(service.root)
+    continuation = finished_import(root)
+    reads = [lambda: imported(root, mode="status", continuation=continuation),
+             lambda: server.read_beside(lambda: "decided", initial=None, progress=False)]
+    codes = []
+    with monkeypatch.context() as pending:
+        pending_takeover(server, pending, refused="COLLECTION_STORE_HEAD_INVALID")
+        for read in reads:
+            with pytest.raises((CollectionStoreError, OpError)) as refused:
+                read()
+            codes.append(refused.value.code)
+
+    assert codes == ["COLLECTION_STORE_HEAD_INVALID"] * 2
 
 
 def test_a_takeover_whose_replica_arrived_settles_while_reads_run_beside_its_writer(
@@ -1236,6 +1307,174 @@ def test_a_takeover_whose_replica_arrived_settles_while_reads_run_beside_its_wri
 
     assert appended["outcome"] == "committed"
     assert store.reporting_ready(token)
+
+
+@contextmanager
+def a_borrower_held(server):
+    """Hold a checkout borrow of the store's writer from another thread until the block ends, so a
+    settlement's drain of the writer outlasts its bound."""
+    entered, release = threading.Event(), threading.Event()
+
+    def borrow():
+        with server.manager._collection_store_checkout():
+            entered.set()
+            assert release.wait(30)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        held = worker.submit(borrow)
+        assert entered.wait(5)
+        try:
+            yield
+        finally:
+            release.set()
+            held.result(timeout=15)
+
+
+@contextmanager
+def settling(server, seconds):
+    """Run a settlement's drain of the store's writer for ``seconds`` while a borrower holds the
+    writer, so the drain lasts its whole bound and the block runs inside it."""
+    store = server.runtime
+    with a_borrower_held(server), ThreadPoolExecutor(max_workers=1) as worker:
+        drained = worker.submit(store.retire_idle_handle, drain_seconds=seconds)
+        _until(lambda: store._retire_drain_until is not None)
+        yield
+        assert drained.result(timeout=seconds + 10) is False
+
+
+def test_a_settlement_whose_drain_outlasts_its_bound_waits_before_it_runs_again(
+        service, monkeypatch):
+    """Defect: once a takeover's settlement found the writer still borrowed at the end of its
+    drain, its busy verdict was due again at once. Every read's empty admission unit and every
+    write then ran settlement again, and each run held the store thread for the whole drain."""
+    from exomem.collection_store import admission, takeover
+
+    root, server = service.root, runtime._server(service.root)
+    expected = call(root, "record_memory", **QUERY)["rows"]
+    monkeypatch.setattr(takeover, "SETTLE_DRAIN_SECONDS", 0.1)
+    settle, verdicts = admission._settle, []
+
+    def counted(*args, **kwargs):
+        verdicts.append(settle(*args, **kwargs))
+        return verdicts[-1]
+
+    monkeypatch.setattr(admission, "_settle", counted)
+    pending_takeover(server, monkeypatch)
+    units, answers = counted_units(server, monkeypatch), []
+    with a_borrower_held(server):
+        # The replica arrives, so the next recheck settles; the borrower outlasts every drain.
+        server.runtime._takeover.signature = ("arrived",)
+        end = time.monotonic() + 1.2
+        while time.monotonic() < end:
+            answers.append(call(root, "record_memory", **QUERY)["rows"])
+
+    assert answers and all(rows == expected for rows in answers)
+    assert verdicts and {code for code, _ in verdicts} == {takeover.BUSY}
+    # The pause after a busy verdict is one drain bound, and grows with the time that the
+    # takeover has stayed busy, so twelve bounds leave room for about four settlements.
+    assert len(verdicts) <= 5, f"settlement ran {len(verdicts)} times for {len(answers)} reads"
+    assert len(units) < len(answers), "every read sent a unit"
+
+
+def test_a_takeover_adopts_the_vault_replica_while_a_snapshot_read_has_its_reader_open(
+        service, monkeypatch):
+    """Defect: settlement adopted the vault replica while a snapshot read beside the pending
+    takeover's writer still had its own reader open on the store file. Replacing the file refuses
+    while any connection is open, so the write that settled answered COLLECTION_STORE_BUSY."""
+    from exomem.collection_store import admission, connection, takeover
+
+    root, server = service.root, runtime._server(service.root)
+    pending_takeover(server, monkeypatch)
+    state = server.runtime._takeover
+
+    def decide(**facts):
+        # As when the vault replica carries the recorded head that this store lacks.
+        return ("stage" if facts["staged"] is None else "adopt"), "the replica has the head"
+
+    monkeypatch.setattr(takeover, "decide", decide)
+    release, opened, marks = threading.Event(), threading.Event(), threading.local()
+    pin = connection.pin_commit
+
+    def held_once_its_reader_opened(reader):
+        commit = pin(reader)
+        if getattr(marks, "hold", False):
+            marks.hold = False
+            opened.set()
+            assert release.wait(15)
+        return commit
+
+    monkeypatch.setattr(connection, "pin_commit", held_once_its_reader_opened)
+    settle = admission._settle
+
+    def settle_while_the_read_ends(*args, **kwargs):
+        # The read ends within the settlement's drain bound.
+        threading.Timer(0.2, release.set).start()
+        return settle(*args, **kwargs)
+
+    monkeypatch.setattr(admission, "_settle", settle_while_the_read_ends)
+
+    def inspect():
+        marks.hold = True
+        return read_as(root, a_client("rest")[0], dict(action="inspect"))
+
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        inspection = reader.submit(inspect)
+        assert opened.wait(10)
+        state.signature = ("arrived",)
+        try:
+            appended = call(root, "record_memory", action="append", collection=CID,
+                            item={"title": "Once the replica is adopted"},
+                            why="a write while a snapshot read is open")
+        finally:
+            release.set()
+        assert inspection.result(timeout=15)["collections"]
+
+    assert appended["outcome"] == "committed"
+    assert server.runtime.reporting_ready(service.manager._fencing_token)
+
+
+def test_a_read_waits_out_a_settlement_drain_before_it_takes_the_receipt_lock(
+        service, monkeypatch):
+    """Defect: an owner read whose release waited out a takeover settlement's drain waited inside
+    its disclosure receipt's append, holding the vault's receipt lock and an exclusive receipt
+    transaction for the whole drain, so every other receipt of the vault waited too."""
+    from exomem.governance import receipts
+
+    root, server = service.root, runtime._server(service.root)
+    store = server.runtime
+    waiting, wait = threading.Event(), store.await_retire_drain
+
+    def noted(*args, **kwargs):
+        waiting.set()
+        return wait(*args, **kwargs)
+
+    monkeypatch.setattr(store, "await_retire_drain", noted)
+    with settling(server, 3.0), ThreadPoolExecutor(max_workers=1) as reader:
+        inspection = reader.submit(read_as, root, a_client("rest")[0], dict(action="inspect"))
+        assert waiting.wait(5)
+        started = time.monotonic()
+        receipts.append_event(root, event_type="disclosure", payload={"outcomes": []})
+        appended_in = time.monotonic() - started
+        assert inspection.result(timeout=15)["collections"]
+
+    assert appended_in < 1.0, "another receipt waited for the read's drain"
+
+
+@pytest.mark.query_deadline
+def test_a_records_query_that_a_settlement_drain_outlasts_answers_busy_at_its_deadline(service):
+    """Defect: a Records query whose release waited out a takeover settlement's drain ignored its
+    own deadline, so it ended with QUERY_TIMEOUT, whose repair asks for a narrower query, though
+    the store held it."""
+    root, server = service.root, runtime._server(service.root)
+    with settling(server, 4.0):
+        started = time.monotonic()
+        with pytest.raises(OpError) as refused:
+            call(root, "record_memory", **QUERY)
+        answered_in = time.monotonic() - started
+
+    assert refused.value.code == "COLLECTION_STORE_BUSY"
+    assert "settling a writer takeover" in refused.value.message
+    assert answered_in < 4.0, "the query waited out the whole drain"
 
 
 def leave_no_writer(server, cause):
