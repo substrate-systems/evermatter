@@ -488,6 +488,8 @@ _REDEEM_THEN_DIE = dedent(
     elif cut in ("commit_receipt_written", "partial_receipt_written"):
         write_receipt = graph_sync.write_graph_commit_receipt
         def die_after_the_receipt(vault_root, receipt):
+            if cut == "partial_receipt_written":
+                assert receipt.canonical_disposition == "committed_failure"
             write_receipt(vault_root, receipt)
             die()
         graph_sync.write_graph_commit_receipt = die_after_the_receipt
