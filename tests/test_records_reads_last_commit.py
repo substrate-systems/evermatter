@@ -1475,8 +1475,8 @@ def test_a_read_that_meets_the_gate_closed_for_an_adoption_answers_that_the_stor
         try:
             assert installing.wait(10)
             # The read waits at the gate to its acceptance deadline, after the write's own.
-            monkeypatch.setattr(service.manager, "_mutation_timeout_seconds", 1.0)
-            with pytest.raises(OpError) as refused:
+            with monkeypatch.context() as short, pytest.raises(OpError) as refused:
+                short.setattr(service.manager, "_mutation_timeout_seconds", 1.0)
                 read_as(root, a_client("rest")[0])
         finally:
             release.set()
@@ -1537,8 +1537,8 @@ def test_import_status_that_a_settlement_drain_outlasts_answers_busy_at_its_acce
     writer borrowed past the drain, and the takeover could not settle."""
     root, server = service.root, runtime._server(service.root)
     continuation = finished_import(root)
-    monkeypatch.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
-    with settling(server, 3.0):
+    with settling(server, 3.0), monkeypatch.context() as short:
+        short.setattr(service.manager, "_mutation_timeout_seconds", 0.5)
         started = time.monotonic()
         with pytest.raises(OpError) as refused:
             imported(root, mode="status", continuation=continuation)
