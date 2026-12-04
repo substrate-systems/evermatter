@@ -992,7 +992,8 @@ if module is None or module.origin is None:
 source = Path(module.origin).resolve(strict=True)
 if not source.is_file() or not source.is_relative_to(prefix):
     sys.exit(2)
-if sys.argv[1] and (site.PREFIXES != [sys.prefix] or PathFinder.find_spec('exomem', [sys.argv[1]]) is not None):
+# Python 3.14 lists the venv prefix twice; any other entry adds system or user site-packages.
+if sys.argv[1] and (set(site.PREFIXES) != {sys.prefix} or PathFinder.find_spec('exomem', [sys.argv[1]]) is not None):
     sys.exit(2)
 print(json.dumps(str(source)))
 """
