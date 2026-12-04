@@ -43,11 +43,14 @@ class Declaration:
     access: VaultAccess
     #: What the owner of a store-mode vault does instead, in a sentence that the refusal repeats. ``PAGES`` and ``RETIRED`` only.
     remedy: str = ""
+    #: ``STORE`` only: the command reads collection ownership, which needs the writer-lease environment.
+    lease: bool = False
 
 
 _NONE = Declaration(VaultAccess.NONE)
 _SELF_FENCED = Declaration(VaultAccess.SELF_FENCED)
 _STORE = Declaration(VaultAccess.STORE)
+_STORE_WITH_LEASE = Declaration(VaultAccess.STORE, lease=True)
 _ROLLBACK = "Run `evermatter store-mode rollback` to return the pages to files, then run this command again."
 
 
@@ -77,7 +80,7 @@ ACCESS: dict[str, Declaration] = {
     # folder that the store owns; without --vault it reads no vault.
     "package-skills": _STORE,
     # Scans the vault's top-level folders and writes its access file, which the vault keeps on disk.
-    "personalize": _STORE,
+    "personalize": _STORE_WITH_LEASE,
     "install-hook": _NONE,
     # With --vault it runs doctor, find, get and audit on that vault; without, on a bundled sample.
     "demo": _retired("Run `evermatter ask_memory QUERY` or `evermatter read_memory PAGE` to read from the store."),
@@ -129,7 +132,7 @@ ACCESS: dict[str, Declaration] = {
     "governance-schema restore-migration-backup": _NONE,
     "governance-schema downmigrate": _NONE,
     # The census reads the store's graph rows in store mode, as the service does.
-    "relations": _STORE,
+    "relations": _STORE_WITH_LEASE,
     # `collections` is one parser whose subcommands differ in what they touch, so each declares its own access.
     "collections backup": _NONE,
     "collections adopt-local": _retired(
@@ -205,8 +208,15 @@ def require(command: str, vault_root: Path) -> None:
         if not in_store_mode:
             availability.require_servable(vault_root)
         elif declared.access is VaultAccess.STORE:
-            # Only the claim, not the lease environment: `import` and `package-skills` read nothing that the lease
-            # guards, so a terminal without it must still run them. A displaced root would serve another root's pages.
+            if declared.lease:
+                # Collection ownership needs the lease manager, so a terminal without the environment gets this line
+                # that names what to set, not an unavailable error from deep in the read.
+                from .. import writer_lease
+
+                availability.require_supported_lease(writer_lease.LeaseConfig.from_env())
+            # Otherwise only the claim, not the lease environment: `import` and `package-skills` read nothing that
+            # the lease guards, so a terminal without it must still run them. A displaced root would serve another
+            # root's pages.
             availability.require_claim_standing(vault_root)
     except CollectionStoreError as refused:
         raise StoreFenceRefusal(refused.code, refused.reason) from None

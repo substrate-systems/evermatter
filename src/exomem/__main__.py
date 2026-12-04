@@ -2032,6 +2032,7 @@ def _relations_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     from . import relation_census
+    from .cli_ops import OpError
     from .governance.principal import library_scope
 
     try:
@@ -2094,6 +2095,9 @@ def _relations_main(argv: list[str]) -> int:
                         json.dumps(sample, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
                     )
                 ownership_scope.finish()
+    except OpError as error:
+        print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
+        return 1
     except (OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2

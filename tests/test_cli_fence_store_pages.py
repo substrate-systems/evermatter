@@ -199,3 +199,22 @@ def test_a_store_command_refuses_a_root_whose_store_claim_was_displaced_in_one_l
         assert "VAULT_STORE_CLAIM_DISPLACED" in err, (name, err)
         assert len(err.strip().splitlines()) == 1, (name, err)
     assert tree(vault) == before
+
+
+def test_a_command_that_reads_collection_ownership_names_the_lease_environment_that_a_terminal_lacks(
+    stored, tmp_path, monkeypatch, capsys
+):
+    """Defect: personalize or relations on a store-mode vault, run from a shell without the service's lease
+    environment, crash with an unavailable error that tells the owner to retry, while import still runs."""
+    for name in ("EXOMEM_WRITER_LEASE_URL", "EXOMEM_WRITER_LEASE_TOPOLOGY"):
+        monkeypatch.delenv(name, raising=False)
+
+    for argv in (["personalize", "--vault", str(stored), "--dry-run"], ["relations", "census", "--vault", str(stored)]):
+        status, out, err = run(capsys, *argv)
+
+        assert status == 1, argv
+        assert "EXOMEM_WRITER_LEASE_URL" in err, (argv, err)
+        assert len(err.strip().splitlines()) == 1, (argv, err)
+    (tmp_path / "folder").mkdir()
+    (tmp_path / "folder" / "a.txt").write_text("hello\n")
+    assert run(capsys, "import", str(tmp_path / "folder"), "--vault", str(stored))[0] == 0
