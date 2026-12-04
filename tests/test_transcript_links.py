@@ -26,6 +26,7 @@ from exomem import (
     transcript_links,
     transcript_match,
 )
+from exomem import vault as vault_module
 
 SECONDS = 300.0
 CUE_SECONDS = 5.0
@@ -172,3 +173,157 @@ def test_a_transcript_filed_after_its_recording_was_transcribed_is_linked_and_th
     assert fields["extracted_by"] == "scripted-engine"
     assert speech["transcribed"] == ["talk.wav"]
     assert media_jobs.MediaJobStore(vault).pending_jobs() == []
+
+
+def supplied_recording(vault: Path, speech, *, second_version: bool = False):
+    """A recording whose text its subtitles supplied, the subtitles that supplied it and, when asked, a shorter
+    version of the same subtitles that matched too."""
+    second = file(vault, "talk.en.srt", srt(speech["talk"]).encode()) if second_version else None
+    subtitles = file(vault, "talk.srt", srt(speech["talk"] + ["thank you all for listening tonight"]).encode())
+    run_worker(vault)
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+    assert page(vault, recording)[0]["text_from"] == link(subtitles)
+    return recording, subtitles, second
+
+
+def unlink(vault: Path, recording, kept: list[str]) -> None:
+    """A person's agent removes links from the recording's page, as a confirmed curation edit does."""
+    from exomem import set_frontmatter_field
+
+    set_frontmatter_field.set_pointer_field(
+        vault, path=Path(recording.sidecar_path).as_posix(), field="transcripts", value=kept,
+        why="these subtitles belong to another recording", expected_hash=None,
+    )
+
+
+def test_removing_the_link_that_supplied_the_text_transcribes_the_recording_once(vault, speech):
+    recording, subtitles, _copy = supplied_recording(vault, speech)
+    unlink(vault, recording, [])
+
+    fields, body = page(vault, recording)
+    assert fields["transcripts"] == [] and fields["transcripts_matched"] == []
+    assert speech["talk"][30] in body  # the supplied text stays readable until the new text is published
+    queued = media_jobs.MediaJobStore(vault).get_by_binary(vault / recording.path)
+    assert queued is not None and queued.do_ocr and queued.reprocess
+
+    run_worker(vault)
+    fields, _body = page(vault, recording)
+    assert speech["transcribed"] == ["talk.wav"]
+    assert fields["extracted_by"] == "scripted-engine"
+    assert "text_from" not in fields
+    assert fields["transcripts"] == []  # the link a person removed does not return
+
+    media_processing.reconcile_media(vault, vault / recording.path, explicit=False)
+    run_worker(vault)
+    assert speech["transcribed"] == ["talk.wav"]
+    # Nothing on the recording's page names the subtitles now, so a delete of them meets no inbound link.
+    linking = vault_module.find_inbound_wikilinks(vault, Path(subtitles.sidecar_path).as_posix())
+    assert Path(recording.sidecar_path).as_posix() not in {inbound.path for inbound in linking}
+
+
+def test_removing_the_link_in_the_file_itself_queues_the_same_transcription(vault, speech):
+    recording, subtitles, _copy = supplied_recording(vault, speech)
+    sidecar = vault / recording.sidecar_path
+    content = sidecar.read_text(encoding="utf-8")
+    sidecar.write_text(content.replace(f'transcripts: ["{link(subtitles)}"]', "transcripts: []", 1), encoding="utf-8")
+    assert page(vault, recording)[0]["transcripts"] == []
+
+    media_processing.reconcile_media(vault, vault / recording.path, explicit=False)
+    queued = media_jobs.MediaJobStore(vault).get_by_binary(vault / recording.path)
+    assert queued is not None and queued.do_ocr and queued.reprocess
+
+
+def test_removing_another_link_or_deleting_the_transcript_queues_nothing(vault, speech):
+    recording, subtitles, second = supplied_recording(vault, speech, second_version=True)
+    assert set(page(vault, recording)[0]["transcripts"]) == {link(subtitles), link(second)}
+
+    unlink(vault, recording, [link(subtitles)])
+    fields, _body = page(vault, recording)
+    assert fields["transcripts"] == [link(subtitles)] and fields["transcripts_matched"] == [link(subtitles)]
+    assert media_jobs.MediaJobStore(vault).get_by_binary(vault / recording.path) is None
+
+    # A person deletes the transcript's files: the recording's two fields still agree on the link.
+    (vault / subtitles.path).unlink()
+    (vault / subtitles.sidecar_path).unlink()
+    media_processing.reconcile_media(vault, vault / recording.path, explicit=False)
+    assert media_jobs.MediaJobStore(vault).get_by_binary(vault / recording.path) is None
+
+
+@pytest.mark.parametrize("recording_first", [True, False], ids=["recording-first", "subtitles-first"])
+def test_one_filing_call_with_both_files_gives_the_recording_the_subtitles_text(vault, speech, tmp_path, monkeypatch, recording_first):
+    import hashlib
+    import uuid
+
+    from exomem import client_artifacts, commands
+
+    payloads = {"talk.wav": wav(), "talk.srt": srt(speech["talk"]).encode()}
+    names = ["talk.wav", "talk.srt"] if recording_first else ["talk.srt", "talk.wav"]
+
+    def staged(file, _budget, **_kwargs):
+        data = payloads[file["file_id"]]
+        path = tmp_path / f"{uuid.uuid4().hex}.bin"
+        path.write_bytes(data)
+        return client_artifacts.StagedArtifact(
+            file_id=file["file_id"], path=path, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+            content_type="application/octet-stream", filename=file["file_id"],
+        )
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", staged)
+    result = commands.op_preserve_artifacts(
+        vault, scope="Talks", category="audio",
+        files=[{"download_url": f"https://files.example/{name}", "file_id": name} for name in names],
+    )
+    assert [item["file_id"] for item in result["files"]] == names  # the reply keeps the caller's order
+    stored = {item["file_id"]: item for item in result["files"]}
+    ledger = media_jobs.MediaJobStore(vault)
+    jobs = {job.media_type: job.id for job in ledger.pending_jobs()}
+    assert jobs["subtitles"] < jobs["audio"]
+
+    run_worker(vault)
+    recording = vault / stored["talk.wav"]["path"]
+    fields = yaml.safe_load((Path(str(recording) + ".md")).read_text(encoding="utf-8").split("\n---\n", 1)[0].removeprefix("---\n"))
+    assert speech["transcribed"] == []
+    assert fields["text_from"] == transcript_links.link_to(stored["talk.srt"]["path"] + ".md")
+
+
+@pytest.mark.parametrize(
+    ("subtitles_state", "holds"),
+    [
+        ("pending", True),
+        ("running", True),
+        ("fresh result", True),
+        ("blocked", False),
+        ("failed", False),
+        ("result older than the wait", False),
+    ],
+)
+def test_speech_waits_only_for_subtitles_that_can_still_publish(vault, subtitles_state, holds):
+    import sqlite3
+    import time
+
+    ledger = media_jobs.MediaJobStore(vault)
+    subtitles = media_jobs.MediaJob(vault / "talk.srt", vault / "talk.srt.md", "subtitles")
+    recording = media_jobs.MediaJob(vault / "talk.wav", vault / "talk.wav.md", "audio")
+    ledger.enqueue(subtitles)
+    ledger.enqueue(recording)
+    if subtitles_state != "pending":
+        claimed = ledger.claim_next()
+        assert claimed is not None and claimed.media_type == "subtitles"
+        if subtitles_state in {"blocked", "failed"}:
+            assert ledger.mark(claimed, subtitles_state, "the reader stopped")
+        elif subtitles_state != "running":
+            assert ledger.record_result(
+                claimed, kind="extraction", sidecar_before_hash="0" * 64,
+                binary_identity={"stat": [1, 2, 3, 4, 5], "sha256": None}, payload={"text": "[0:00] words", "engine": "subtitles"},
+            )
+            if subtitles_state == "result older than the wait":
+                with sqlite3.connect(media_jobs.job_store_path(vault)) as conn:
+                    conn.execute("UPDATE media_job_results SET created_at = ?", (time.time() - media_jobs.SUBTITLES_RESULT_WAIT_SECONDS - 1,))
+
+    assert ledger.speech_waits_for_subtitles() is holds
+    claimed = ledger.claim_next(skip_media_types={"audio", "video"} if ledger.speech_waits_for_subtitles() else ())
+    if holds:
+        assert claimed is None or claimed.media_type == "subtitles"
+    else:
+        assert claimed is not None and claimed.media_type == "audio"

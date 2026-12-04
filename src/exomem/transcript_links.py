@@ -224,6 +224,43 @@ def link_writes(vault_root: Path, links: Iterable[tuple[str, Iterable[str]]]) ->
     return writes
 
 
+def recording_original(vault_root: Path, sidecar_rel: str, frontmatter: Mapping[str, Any]) -> Path | None:
+    """The original that the recording's page at `sidecar_rel` describes, or None when the page names none."""
+    from . import originals
+
+    evidence = frontmatter.get("evidence_file")
+    if frontmatter.get("media_type") not in media_engines.SPEECH_KINDS or not isinstance(evidence, str) or not evidence:
+        return None
+    original = vault_root / evidence
+    return original if originals.sidecar_path(original) == vault_root / sidecar_rel else None
+
+
+def queue_undo(vault_root: Path, sidecar_rel: str, content: str) -> bool:
+    """Queue the transcription that a person asked for by removing the link that supplied the text (D4).
+
+    It queues the existing job that transcribes a recording again, which keeps the old text until the new
+    text is published. Nothing is queued while the recording has an extraction job in any state, so a
+    recording that fails is tried once.
+    """
+    from . import media_jobs, media_processing
+
+    frontmatter = parse_frontmatter(content)[0]
+    if not undo_due(vault_root, frontmatter):
+        return False
+    original = recording_original(vault_root, sidecar_rel, frontmatter)
+    if original is None:
+        return False
+    held = media_jobs.MediaJobStore(vault_root).get_by_binary(original)
+    if held is not None and held.do_ocr:
+        return False
+    try:
+        media_processing.reprocess_media(vault_root, original)
+    except media_processing.MediaProcessingError as error:
+        log.info("transcript link: %s keeps its text for now (%s)", sidecar_rel, error.code)
+        return False
+    return True
+
+
 # --- Disclosure ----------------------------------------------------------------------
 
 
