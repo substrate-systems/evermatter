@@ -73,7 +73,6 @@ from .mutation_terminal import (
     _CanonicalRequestReplay,
     as_replay,
     committed_terminal,
-    has_records_routing,
     is_canonical_terminal,
     is_reused_capture,
     needs_review_terminal,
@@ -8166,15 +8165,12 @@ class LeaseManager:
         # The stored outcome, before the mover's view drops what its caller may not see.
         stored_result = result
         result = caller_view(result)
-        from . import semantic_writes
         from .command_surface import outcome_verb_of
         from .governance import scrubber as governance_scrubber
 
         def present(terminal: Any) -> Any:
             projected = project_terminal(
-                terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs),
-                routing_release=partial(semantic_writes.release_records_routing, receipt_vault_root)
-                if receipt_vault_root is not None else None,
+                terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs)
             )
             return governance_scrubber._trusted_issuance_projection(
                 command.name,
@@ -8198,12 +8194,10 @@ class LeaseManager:
             deferred = _DeferredAdvice(
                 advice, stored_result, present, caller_view, key, digest
             )
-        # A stored route needs the reply's fresh authorization. Keep all other projections where
-        # the leaf's request-local bindings and seals are still live.
-        routed = deferred is None and has_records_routing(result)
-        public = present(result) if deferred is None and not routed else None
+        # Projected here, where the leaf's request-local bindings and seals are still live.
+        public = present(result) if deferred is None else None
         return _WorkerTerminal(
-            partial(present, result) if routed else lambda: public,
+            lambda: public,
             committed,
             result.get("advisory_result_ref") if committed else None,
             canonical_request if isinstance(canonical_request, str) else request_id,
@@ -10121,12 +10115,13 @@ def _foreground_priority_request(func):
 
 
 def _worker_write_reply(
-    server: StoreServer, run, command_name, vault_root, kwargs, request_id, collector
+    server: StoreServer, run, command_name, vault_root, kwargs, request_id, collector, leaf_started
 ):
     """Filter the returned or raised leaf payload in the post-write store context.
 
-    A save whose leaf left its advice in ``collector`` runs that advice first, in a snapshot of
-    its own, and attaches it to the stored outcome before the reply leaves (``write_advice``).
+    A save whose leaf left its advice in ``collector`` runs it in the snapshot that releases the
+    reply, and attaches it to the stored outcome before the reply leaves (``write_advice``).
+    ``leaf_started`` is non-empty once the store thread has started the leaf.
     """
     from . import foreground_priority
     from .collection_store import connection as store_connection
@@ -10134,30 +10129,17 @@ def _worker_write_reply(
     from .collection_store.runtime import TerminalReadUnavailable
     from .governance.egress import postfilter, postfilter_error
 
-    def release(work, *, advice=False):
-        label = "command.write_advice" if advice else "command.terminal_filter"
-
+    def release(work):
         def filter_bound():
             # The leaf's ownership proofs end with it. Decide against the commit this reader opened.
             with foreground_priority.request_foreground(), ownership.mutation_fence_scope(), \
-                    call_spans.span(label):
+                    call_spans.span("command.terminal_filter"):
                 return work()
 
-        return (server.read_write_advice if advice else server.read_write_terminal)(filter_bound)
+        return server.read_write_terminal(filter_bound)
 
     def unavailable_reason(failure):
         return failure.reason if isinstance(failure, TerminalReadUnavailable) else None
-
-    def advise(advice):
-        """Run the advice up to the reply's snapshot. A write step never waits on a snapshot."""
-        advice.before()
-        try:
-            release(advice.inside, advice=True)
-        # Marked, never dropped.
-        except (Exception, request_budget.ReadBudgetExhausted) as failure:  # noqa: BLE001
-            advice.unavailable = unavailable_reason(failure) or write_advice.INSIDE_FAILED
-            logger.warning("write advice did not run (%s)", type(failure).__name__)
-        advice.between()
 
     def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id):
         reason = (
@@ -10198,9 +10180,15 @@ def _worker_write_reply(
         terminal = run()
         call_spans.mark("command.write_leaf_returned")
     except BaseException as leaf_error:
+        if not leaf_started:
+            # The store queue refused the write before its leaf ran, as on a replica without the
+            # writer lease. Nothing committed and no commit's snapshot exists to filter it in, so
+            # it is filtered here, as the store-thread route filters a refusal before its store call.
+            postfilter_error(command_name, leaf_error, vault_root, request_kwargs=kwargs)
+            raise
         if isinstance(leaf_error, Exception) and collector.deferred():
             # A commit before the failure still owes its review-state writes.
-            advise(write_advice.Run(collector, {}))
+            write_advice.Run(collector, {}).before()
         committed = leaf_error.details.get("committed") if isinstance(leaf_error, OpError) else None
         if getattr(leaf_error, "committed", None) is True or isinstance(
             leaf_error, _ReceiptOnlyCleanupFailure
@@ -10227,11 +10215,14 @@ def _worker_write_reply(
             return postfilter(command_name, result, vault_root, request_kwargs=kwargs)
     else:
         advice = write_advice.Run(deferred.collector, deferred.stored)
-        advise(advice)
+        # Writes of review state, then the wait for the save's projection items. No snapshot.
+        advice.before()
 
         def reply():
             nonlocal advised
-            # The due-state count decides what this caller may see, so it runs here.
+            # The advice decides what this caller may see, so it runs in the reply's snapshot.
+            with call_spans.span("command.write_advice"):
+                advice.inside()
             advised = advice.merged(with_due=True)
             return postfilter(
                 command_name,
@@ -10282,6 +10273,8 @@ def invoke_command(
     **kwargs: Any,
 ) -> Any:
     worker_route = _WORKER_WRITE_ROUTE.get()
+    #: Set when the store thread starts the leaf of a worker write (`_worker_write_reply`).
+    leaf_started: list[bool] = []
     if worker_route is not None:
         # Consume this dispatch's route before any command can invoke another command in the
         # same context.
@@ -10445,6 +10438,7 @@ def invoke_command(
                 from . import foreground_priority
 
                 def run(_command, *_injected, **_kwargs):
+                    leaf_started.append(True)
                     with foreground_priority.request_foreground():
                         return _invoke_leaf()
 
@@ -10525,6 +10519,7 @@ def invoke_command(
                         kwargs,
                         mutation_request_id,
                         collector,
+                        leaf_started,
                     )
             try:
                 # The same fixed phase labels as the read-only path below.

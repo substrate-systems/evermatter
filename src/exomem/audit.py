@@ -129,7 +129,6 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from functools import lru_cache, wraps
-from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
@@ -412,7 +411,6 @@ class AuditReport:
     #: collection id and claims signal, for the recompute to persist. Never
     #: serialized.
     backfill_cursors: dict | None = None
-    observation_signals: dict | None = None  # Internal authored signals for the projection.
 
     def as_dict(self) -> dict:
         value = {
@@ -620,7 +618,6 @@ def audit(
     now: dt.datetime | None = None,
     semantic_detail: Literal["actionable", "full"] = "actionable",
     retain_reflected_observations: bool = False,
-    serve_observation_records: bool = False,
     status_basis: lifecycle_statuses.Basis | None = None,
     source_context: bool = True,
     budget: request_budget.RequestBudget | None = None,
@@ -672,7 +669,6 @@ def audit(
     metadata: dict = {}
     role_state = None
     backfill_cursors: dict[str, str] = {}
-    observation_signals: dict[str, dict[str, Any]] = {}
     completed: list[str] = []
 
     @contextmanager
@@ -842,9 +838,7 @@ def audit(
                     pages,
                     now=now,
                     retain_reflected=retain_reflected_observations,
-                    serve_records=serve_observation_records,
                     cursors_out=backfill_cursors,
-                    signals_out=observation_signals if retain_reflected_observations else None,
                     status_basis=status_basis,
                 )
             )
@@ -1007,7 +1001,6 @@ def audit(
         metadata=metadata or None,
         role_state=role_state,
         backfill_cursors=backfill_cursors,
-        observation_signals=observation_signals,
     )
 
 
@@ -6290,27 +6283,27 @@ def _link_targets_observation(
     observation_ref: str,
     observation_aliases: Iterable[str] = (),
 ) -> bool:
-    aliases = set(_observation_link_keys((page_path, observation_ref, *observation_aliases), targets=True))
-    return not aliases.isdisjoint(_observation_link_keys(value))
-
-
-def _observation_link_keys(value: Any, *, targets: bool = False) -> Iterable[str]:
-    values = value if isinstance(value, (list, tuple)) else (value,)
+    values = value if isinstance(value, (list, tuple)) else [value]
+    aliases = {
+        text
+        for raw in (page_path, observation_ref, *observation_aliases)
+        if (text := str(raw or "").strip())
+    }
+    path_keys = {
+        _relevance_canon(alias)
+        for alias in aliases
+        if context_refs.parse_ref(alias) is None
+    }
     for raw in values:
         text = str(raw or "").strip()
         if not text:
             continue
-        if context_refs.parse_ref(text) is not None:
-            yield text
-            if targets:
-                continue
-        yield f"path:{_relevance_canon(text)}"
-        if not targets:
-            yield from (f"path:{_relevance_canon(target)}" for target in WIKILINK_PATTERN.findall(text))
-
-
-def _observation_key_term(value: Any) -> str:
-    return unicodedata.normalize("NFKC", str(value or "")).strip().casefold()
+        if text in aliases or _relevance_canon(text) in path_keys:
+            return True
+        wikilinks = WIKILINK_PATTERN.findall(text)
+        if any(_relevance_canon(target) in path_keys for target in wikilinks):
+            return True
+    return False
 
 
 def _record_observation_support(
@@ -6321,59 +6314,33 @@ def _record_observation_support(
     observation_ref: str,
     matched_terms: Iterable[str],
     observation_aliases: Iterable[str] = (),
-    authored_terms: Iterable[str] | None = None,
 ) -> dict[str, Any] | None:
-    link_fields: list[str] = []
-    for name in _observation_link_fields(manifest):
-        if _link_targets_observation(
+    for name, spec in manifest.schema.fields.items():
+        is_link = spec.type == "link" or (
+            spec.type == "array" and spec.items is not None and spec.items.type == "link"
+        )
+        if (is_link or name == "sources") and _link_targets_observation(
             values.get(name),
             page_path=page_path,
             observation_ref=observation_ref,
             observation_aliases=observation_aliases,
         ):
-            if authored_terms is None:
-                return {"support": "link"}
-            link_fields.append(name)
-    matched = {_observation_key_term(term) for term in matched_terms}
-    key_terms = {
-        name: term
-        for name in manifest.schema.natural_key
-        if (term := _observation_key_term(values.get(name)))
+            return {"support": "link"}
+    matched = {
+        unicodedata.normalize("NFKC", str(term)).strip().casefold()
+        for term in matched_terms
     }
-    if authored_terms is not None:
-        from . import collection_claims
-
-        # A deferred route keeps only key terms the author's signal could match.
-        matched = collection_claims.matched_claims(
-            collection_claims.normalize_terms(authored_terms), frozenset(key_terms.values()),
-        )
-    supported = sorted(set(key_terms.values()).intersection(matched))
-    if authored_terms is not None and (link_fields or supported):
-        return {
-            "support": "link" if link_fields else "natural_key",
-            "terms": supported,
-            "link_fields": link_fields,
-            "key_fields": {name: term for name, term in key_terms.items() if term in matched},
+    key_terms = sorted(
+        {
+            term
+            for name in manifest.schema.natural_key
+            if (term := unicodedata.normalize("NFKC", str(values.get(name) or ""))
+                .strip()
+                .casefold())
+            and term in matched
         }
-    return {"support": "natural_key", "terms": supported} if supported else None
-
-
-def _observation_link_fields(manifest: Any) -> Iterable[str]:
-    for name, spec in manifest.schema.fields.items():
-        if name == "sources" or spec.type == "link" or (
-            spec.type == "array" and spec.items is not None and spec.items.type == "link"
-        ):
-            yield name
-
-
-def _observation_path_links(manifest: Any, values: Mapping[str, Any]) -> Iterable[str]:
-    """Literal path candidates from the fields that can reflect an observation."""
-    for name in _observation_link_fields(manifest):
-        value = values.get(name)
-        for raw in value if isinstance(value, (list, tuple)) else (value,):
-            if not isinstance(raw, str) or context_refs.parse_ref(raw.strip()) is not None:
-                continue
-            yield from WIKILINK_PATTERN.findall(raw) or (raw,)
+    )
+    return {"support": "natural_key", "terms": key_terms} if key_terms else None
 
 
 @call_spans.timed("audit.unreflected_observations")
@@ -6383,9 +6350,7 @@ def _check_unreflected_observations(
     *,
     now: dt.datetime | None = None,
     retain_reflected: bool = False,
-    serve_records: bool = False,
     cursors_out: dict[str, str] | None = None,
-    signals_out: dict[str, dict[str, Any]] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
 ) -> list[AuditFinding]:
     """Claimed compiled/Evidence observations with no reflecting record.
@@ -6396,8 +6361,6 @@ def _check_unreflected_observations(
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     from . import collection_claims, due_state, memory_refs, record_formats
-    from .collection_store import runtime
-    from .vault_store import mode, read
 
     root = Path(vault_root)
     effective_now = now or dt.datetime.now(dt.UTC)
@@ -6405,42 +6368,20 @@ def _check_unreflected_observations(
         effective_now = effective_now.replace(tzinfo=dt.UTC)
     effective_now = effective_now.astimezone(dt.UTC)
     authorize = _release_filter(root)
-
-    def read_records(work):
-        return runtime.read_served(root, work) if serve_records else work()
-
-    def record_targets():
-        claims = due_state._recompute_claims(root, authorize_path=authorize)
-        targets = due_state.routing_targets(
-            root, payload={"claims": claims}, authorize_path=authorize, projected=True,
-        )
-        manifests = {
-            str(target.collection): due_state._load_manifest(root, str(target.collection))
-            for target in targets
-        }
-        owned = {path for path, manifest in manifests.items()
-                 if manifest is not None and selected_writer(root, manifest) is not None}
-        return targets, manifests, owned
-
-    targets, manifests, owned = read_records(record_targets)
+    claims_payload = {
+        "claims": due_state._recompute_claims(root, authorize_path=authorize)
+    }
+    targets = due_state.routing_targets(root, payload=claims_payload, authorize_path=authorize)
+    if not targets:
+        return []
     language = semantic_language_registry.load_registry(root)
     relations = relation_registry.load_registry(root)
     projection = due_state.load(root) or {}
-    categories = projection.get("categories") or {}
-    unrouted = categories.get(due_state._UNROUTED_OBSERVATIONS) or {}
-    versions = {}
-    recover_store = runtime.worker_writes_enabled()
-    if signals_out is not None and (recover_store or unrouted) and mode.store_mode_for_reads(root):
-        with read.snapshot(root, holder="observation-rebuild") as view:
-            versions = view.page_metas(
-                page.rel_path for page in pages
-                if page.rel_path in unrouted or (recover_store and due_state._observation_path(page.rel_path))
-            )
-    if not targets and not versions:
-        return []
     stored_components = [
         component
-        for bucket in chain((categories.get("unreflected_observations") or {}).values(), unrouted.values())
+        for bucket in (
+            (projection.get("categories") or {}).get("unreflected_observations", {}).values()
+        )
         for entry in due_state._unbucket(bucket)
         if isinstance((component := entry.get("component")), Mapping)
     ]
@@ -6450,21 +6391,17 @@ def _check_unreflected_observations(
     def collection_state(collection: str) -> tuple[Any, Any] | None:
         cached = collection_cache.get(collection)
         if cached is None:
-            manifest = manifests.get(collection)
+            manifest = due_state._load_manifest(root, collection)
             if manifest is None:
                 return None
-
-            def read_snapshot():
-                try:
-                    return record_formats.load_adapter(
-                        root,
-                        manifest,
-                        authorize_path=None if retain_reflected else authorize,
-                    ).read()
-                except Exception:  # noqa: BLE001 -- incomplete collection cannot settle the signal
-                    return None
-
-            snapshot = read_records(read_snapshot)
+            try:
+                snapshot = record_formats.load_adapter(
+                    root,
+                    manifest,
+                    authorize_path=None if retain_reflected else authorize,
+                ).read()
+            except Exception:  # noqa: BLE001 -- incomplete collection cannot settle the signal
+                snapshot = None
             cached = collection_cache[collection] = (manifest, snapshot)
         return cached
 
@@ -6482,7 +6419,7 @@ def _check_unreflected_observations(
     scans: dict[str, dict[str, Any]] = {}
     for target in targets:
         request_budget.checkpoint()
-        manifest = manifests.get(str(target.collection))
+        manifest = due_state._load_manifest(root, str(target.collection))
         if manifest is None:
             continue
         signal = _claims_signal(manifest)
@@ -6546,24 +6483,10 @@ def _check_unreflected_observations(
             if not charged:
                 continue
         terms, facets = _observation_page_signal(page, language=language, relations=relations)
-        version = due_state._page_version(versions.get(page.rel_path))
-        recover = signals_out is not None and not historical and version is not None and (
-            page.rel_path in unrouted or not due_state._observation_version_settled(projection, page.rel_path, version)
-        )
-        if recover:
-            signal = due_state._observation_signal(
-                page.rel_path, observation_ref, (artifact_path,), facets, version, observed_at,
-            )
-            reflectors = due_state._observation_reflectors(unrouted.get(page.rel_path), observation_ref)
-            signals_out[page.rel_path] = due_state._unrouted_observation(signal, terms, reflectors)
-            if page.rel_path in unrouted:
-                continue
         routing = collection_claims.route(terms, targets, facets=facets)
         if routing is None:
             continue
         collection = str(routing["collection"])
-        if recover and collection in owned:
-            continue
         if historical and (
             collection not in charged
             # Only a confident route joins the group: a moderate word overlap
@@ -6575,8 +6498,6 @@ def _check_unreflected_observations(
         if cached is None:
             continue
         manifest, snapshot = cached
-        if recover and (snapshot is None or snapshot.diagnostics):
-            continue
         matched = list(routing.get("matched_terms") or ())
         reflectors = []
         for record in snapshot.records if snapshot is not None else ():
@@ -6607,9 +6528,6 @@ def _check_unreflected_observations(
             continue
         if reflectors and not retain_reflected:
             continue
-        if recover:
-            # A stationary file-backed observation has the audit's admitted Records census.
-            signals_out.pop(page.rel_path)
         component = {
             "collection": collection,
             "collection_id": str(manifest.collection_id),

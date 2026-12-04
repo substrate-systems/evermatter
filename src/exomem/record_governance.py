@@ -2457,7 +2457,6 @@ def inspect_collection(
         except collections.CollectionError:
             audit = {"status": "history_incomplete", "gaps": []}
         guards = None
-        coverage_snapshot = shared
         if not diagnostics:
             try:
                 snapshot = (
@@ -2471,7 +2470,6 @@ def inspect_collection(
                         ),
                     ).read()
                 )
-                coverage_snapshot = snapshot
                 if not snapshot.diagnostics and all(
                     _authorize(root, version.path, receipt=True)
                     for version in snapshot.source_versions
@@ -2514,7 +2512,6 @@ def inspect_collection(
                     committed=inspection.record_count,
                     authorize=lambda path: _authorize(root, path, receipt=True),
                     references=True,
-                    file_snapshot=coverage_snapshot,
                 ),
                 # Item-derived, so it rides the same authorized item pass the rest
                 # of this payload does; nothing recomputes it from unfiltered bytes.
@@ -2547,7 +2544,6 @@ def _collection_coverage(
     authorize: Callable[[str], bool],
     references: bool,
     observations: Mapping[str, Any] | None = None,
-    file_snapshot: record_formats.AdapterSnapshot | None = None,
 ) -> dict[str, Any]:
     """Committed and held counts for one collection, under the item release filter.
 
@@ -2562,8 +2558,7 @@ def _collection_coverage(
     census = records.held_census(root, manifest, authorize_path=authorize, load=references)
     if observations is None:
         observations = due_state.collection_observation_coverage(
-            root, str(manifest.path), authorize_path=authorize,
-            file_snapshot=(manifest, file_snapshot) if file_snapshot is not None else None,
+            root, str(manifest.path), authorize_path=authorize
         )
     unreflected_refs = list(observations["unreflected"])
     pending_refs = list(observations["pending"])
@@ -2659,7 +2654,6 @@ def _inventory_coverage(
     *,
     observations: Mapping[str, Any] | None = None,
     writer: Any,
-    unverified_file_links: bool = False,
 ) -> tuple[dict[str, Any], Any, frozenset[str]]:
     """Inventory-grade coverage: counts only, and `None` when items are unreadable.
 
@@ -2680,11 +2674,8 @@ def _inventory_coverage(
             observations = due_state.collection_observation_coverage(
                 root, str(manifest.path), authorize_path=authorize
             )
-        unreflected = (
-            None if manifest.semantic_profile == "records" and not observations["complete"]
-            else len(observations["unreflected"])
-        )
-        return {"committed": committed, "held": held, "unreflected": unreflected}, selection, frozenset()
+        return {"committed": committed, "held": held,
+                "unreflected": len(observations["unreflected"])}, selection, frozenset()
     snapshot = None
     try:
         snapshot = record_formats.load_adapter(root, manifest, authorize_path=authorize).read()
@@ -2695,8 +2686,6 @@ def _inventory_coverage(
         root, manifest, committed=committed, authorize=authorize, references=False,
         observations=observations,
     )
-    if unverified_file_links:
-        coverage["unreflected"] = None
     # "markdown-items" is a storage strategy the adapters implement, not a vocabulary entry:
     # only there is one record one file, so only there do the item paths name files the legacy
     # sweep need not open again.
@@ -2896,14 +2885,12 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
             for m in dark))
     from . import due_state
 
-    unverified_file_links: set[str] = set()
     with call_spans.span("records.inventory_observations"):
         # Discovery loaded these manifests under this same read, so observations compare their
         # version hashes instead of loading each manifest again.
         observations = due_state._collection_observation_coverages(
             root, (str(manifest.path) for manifest, _ in released), authorize_path=authorize,
             manifests={str(manifest.path): manifest for manifest, _ in released},
-            unverified_file_links=unverified_file_links,
         )
     inventory, selections = [], []
     accounted: set[str] = set()
@@ -2938,7 +2925,7 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
             store_connection.track_release_files(_file_collection_proof(root, manifest))
         coverage, selection, items = _inventory_coverage(
             root, manifest, authorize, observations=observations[str(manifest.path)],
-            writer=store_writer, unverified_file_links=str(manifest.path) in unverified_file_links)
+            writer=store_writer)
         accounted |= items
         inventory.append({
             "collection_id": manifest.collection_id,

@@ -84,17 +84,14 @@ import hashlib
 import json
 import logging
 import os
-import sqlite3
 import tempfile
 import threading
 import time
 import uuid
-import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, fields, is_dataclass
-from itertools import chain, islice
+from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -107,11 +104,9 @@ from .collection_store.preview import (
     selected_projection_writer,
     selected_writer,
 )
-from .kbdir import managed_form, managed_join, managed_respell
 from .planning_values import PlanningValues
 
 if TYPE_CHECKING:
-    from .record_formats import AdapterSnapshot
     from .structured_collections import CollectionManifest
 
 log = logging.getLogger(__name__)
@@ -292,7 +287,15 @@ _FAR_FUTURE = dt.date(9999, 12, 31)
 #: letting it take every slot in a five-item `top` ahead of real overdue work.
 _NO_DATE = dt.date.min.isoformat()
 
+#: Why a due-state read may miss a commit: a lost update waits for its rebuild (S1 arm, design D8).
+REBUILDING = "projection_rebuilding"
+
 _LOCK = threading.Lock()
+#: The emission state, the unpersisted copies and the rebuild schedule each have their own short
+#: lock: on the S1 arm the store thread reaches them, and only background work takes `_LOCK`.
+_EMISSION_LOCK = threading.Lock()
+_UNPERSISTED_LOCK = threading.Lock()
+_SCHEDULE_LOCK = threading.Lock()
 
 #: Emission governance state, keyed by (session, audience, vault). In memory by
 #: design: it is per-conversation presentation state, not a durable fact about the
@@ -315,12 +318,48 @@ _WARMING: set[str] = set()
 #: The (vault, job) pairs running in a background worker (`_in_background`): the ownership
 #: rotation and the name-drift refresh. One worker per job and vault at a time.
 _BACKGROUND: set[tuple[str, str]] = set()
-_BACKGROUND_LOCK = threading.Lock()
 
 #: The fallback session key for stdio and CLI, where the transport supplies no
 #: session identity. One key per process lifetime, which is exactly the scope of
 #: a stdio conversation.
 _PROCESS_SESSION_KEY = f"process:{uuid.uuid4().hex}"
+
+
+def _queued(delta: Callable[..., Any]) -> Callable[..., Any]:
+    """On the S1 arm, append `delta` to the vault's projection queue and return None.
+
+    The drainer runs it later with the same arguments (`due_state_queue`, design D8). Elsewhere,
+    and inside the drainer, the delta runs here as before the change.
+    """
+
+    @functools.wraps(delta)
+    def offer(vault_root: Path, *args: Any, **kwargs: Any) -> Any:
+        from . import due_state_queue
+
+        if due_state_queue.offer(vault_root, functools.partial(delta, vault_root, *args, **kwargs)):
+            return None
+        return delta(vault_root, *args, **kwargs)
+
+    return offer
+
+
+def _merge(vault_root: Path, merge: Callable[[], None], points: Any) -> None:
+    """Run a background job's merge here, or append it to the S1 queue as a merge-only item."""
+    from . import due_state_queue
+
+    if not due_state_queue.offer(vault_root, merge, points=points, merge=True):
+        merge()
+
+
+def _projection_exists(vault_root: Path) -> bool:
+    """Whether a delta has a projection to change. On the S1 arm the drainer decides when it applies."""
+    from . import due_state_queue
+
+    if (draining := due_state_queue.draining(vault_root)) is not None:
+        return draining.payload is not None
+    if due_state_queue.serves(vault_root):
+        return True
+    return state_path(vault_root).exists()
 
 
 # --------------------------------------------------------------------------
@@ -342,6 +381,11 @@ def side_path(vault_root: Path) -> Path:
 
 def _projection_token(vault_root: Path) -> tuple[Any, Any] | None:
     """Identity of the projection's bytes across both files, or None when it is absent."""
+    from . import due_state_queue
+
+    if (held := due_state_queue.payload(vault_root)) is not due_state_queue.NOT_HELD:
+        # The S1 arm: in-process readers read the queue's payload, which the saver writes later.
+        return held[0] if held[1] is not None else None
     main = _file_token(state_path(vault_root))
     if main is None:
         return None
@@ -360,7 +404,14 @@ def load(vault_root: Path) -> dict[str, Any] | None:
 
     Never raises. A projection is derived state: an unreadable one is a reason to
     recompute, never a reason to fail a caller who asked about something else.
+
+    On the S1 arm an in-process reader gets the drainer's payload, which the file trails by up to
+    one save interval. That payload is shared, so the caller must not change it.
     """
+    from . import due_state_queue
+
+    if (held := due_state_queue.payload(vault_root)) is not due_state_queue.NOT_HELD:
+        return held[1]
     path = state_path(vault_root)
     if not path.exists():
         return None
@@ -401,6 +452,10 @@ def _load_shared(vault_root: Path) -> dict[str, Any] | None:
     between is parsed again on the next call, never served stale. Callers never
     change the result; a writer copies the branches its delta changes.
     """
+    from . import due_state_queue
+
+    if (held := due_state_queue.payload(vault_root)) is not due_state_queue.NOT_HELD:
+        return held[1]
     token = _projection_token(vault_root)
     if token is None:
         return None
@@ -492,7 +547,7 @@ def _replace_json(path: Path, payload: Any) -> tuple[tuple[int, int, int], int]:
 
 
 @call_spans.timed("due_state.save")
-def save(vault_root: Path, payload: dict[str, Any]) -> None:
+def save(vault_root: Path, payload: dict[str, Any]) -> bool:
     """Atomically replace the projection state. Best effort; never raises.
 
     The saved payload becomes the shared parse-cache entry every reader gets,
@@ -508,7 +563,15 @@ def save(vault_root: Path, payload: dict[str, Any]) -> None:
     the old candidates beside the new main file until the next reconcile, since
     `reconcile` does not hold `_LOCK`. Each half is the last-replace-wins lost
     update the projection already accepts, and the families are independent.
+
+    Returns whether the files were written. Inside the S1 drainer's apply step it writes nothing:
+    the payload becomes the step's result, and the projection saver writes it later.
     """
+    from . import due_state_queue
+
+    if (draining := due_state_queue.draining(vault_root)) is not None:
+        draining.payload = payload
+        return True
     call_spans.measure(call_spans.PROJECTION_SAVE_ATTEMPTS)
     path = state_path(vault_root)
     key = str(vault_root)
@@ -558,6 +621,8 @@ def save(vault_root: Path, payload: dict[str, Any]) -> None:
         with _SHARED_LOCK:
             _SHARED.pop(key, None)
         log.debug("could not persist the due-state projection", exc_info=True)
+        return False
+    return True
 
 
 #: The emission ledger lives beside the projection, not inside it. It changes
@@ -659,7 +724,13 @@ def _bump_ledger(
     and the caller gets the unbumped section to copy. A copy that was ahead
     would be silently outvoted by the stale sidecar on every later read, and
     nothing would heal it.
+
+    The S1 drainer applies an item again after a rebuild; that apply bumps nothing.
     """
+    from . import due_state_queue
+
+    if (draining := due_state_queue.draining(vault_root)) is not None and not draining.counts:
+        return _ledger_section(vault_root, payload)
     with _LEDGER_LOCK:
         before = _ledger_section(vault_root, payload)
         section = _emission_delta(
@@ -901,11 +972,8 @@ def _survivors_only(
     vault_root: Path,
     entry: dict[str, Any],
     keep: Any,
-    routing: _ProjectionRouting,
+    routing: Callable[[], list[Any]],
     refs: Callable[[list[str]], dict[str, str]] | None = None,
-    *,
-    claims: Mapping[str, Any] | None = None,
-    check_observation_version: bool = True,
 ) -> dict[str, Any] | None:
     """Re-derive one entry from the joined pages THIS audience may see.
 
@@ -995,51 +1063,29 @@ def _survivors_only(
             if finding is None:
                 return None
             return _entry(vault_root, finding, refs([finding.path]))
-        neutral = component.get("kind") == _UNROUTED_OBSERVATION
         page_path = str(component.get("page_path") or "")
-        if not page_path or not keep(page_path):
-            return None
-        if not neutral and (not collection or not keep(collection)):
-            return None
-        if check_observation_version and not _current_observation_source(
-            vault_root, page_path, component,
-        ):
+        if not collection or not page_path or not keep(collection) or not keep(page_path):
             return None
         from . import audit as audit_module
         from . import collection_claims
 
-        terms = component.get("terms") or ()
-        facets = component.get("facets") or None
-        advisory = (
-            routing.recovered_route(terms, facets)
-            if neutral else collection_claims.route(terms, routing(), facets=facets)
+        advisory = collection_claims.route(
+            component.get("terms") or (),
+            routing(),
+            facets=component.get("facets") or None,
         )
-        if not advisory:
-            return None
-        if neutral:
-            if routing.collections is not None and advisory.get("collection") not in routing.collections:
-                return None
-            component = _bind_observation_route(component, advisory, claims)
-            if component is None:
-                return None
-            collection = str(component["collection"])
-        elif advisory.get("collection") != collection:
+        if not advisory or advisory.get("collection") != collection:
             return None
         matched = {str(term) for term in advisory.get("matched_terms") or ()}
         previous = {str(term) for term in component.get("matched_terms") or ()}
-        writer = None if neutral else selected_writer(vault_root, collection)
-        if neutral:
-            if routing.recovered_reflection(component, matched) is not False:
-                return None
-        for record in (() if neutral else component.get("reflecting_records") or ()):
+        writer = selected_writer(vault_root, collection)
+        for record in component.get("reflecting_records") or ():
             if (
                 not isinstance(record, Mapping)
                 or type(record.get("path")) is not str
-                or not (
-                    (writer._allows_item(collection, str(record.get("key") or ""))
-                     if writer is not None else keep(record["path"]))
-                    and _page_exists(vault_root, record["path"])
-                )
+                or not (writer._allows_item(collection, str(record.get("key") or ""))
+                        if writer is not None else keep(record["path"]))
+                or not _page_exists(vault_root, record["path"])
             ):
                 continue
             support = record.get("support")
@@ -1293,7 +1339,6 @@ def recompute(
     *,
     today: dt.date | None = None,
     now: dt.datetime | None = None,
-    serve_claims: bool = False,
 ) -> dict[str, Any]:
     """Rebuild the whole projection from canonical state. Read-only over the vault.
 
@@ -1302,7 +1347,6 @@ def recompute(
     the real `today`. Callers must be outside the mutation critical section.
     """
     from . import audit as audit_module
-    from .collection_store import runtime
 
     if now is not None and now.tzinfo is None:
         now = now.replace(tzinfo=dt.UTC)
@@ -1314,7 +1358,6 @@ def recompute(
         today=_FAR_FUTURE,
         now=now,
         retain_reflected_observations=True,
-        serve_observation_records=serve_claims,
         # The projection stores no excerpt, so the rebuild does not build one.
         source_context=False,
     )
@@ -1334,17 +1377,6 @@ def recompute(
             path: _bucket(entries, today, now=now)
             for path, entries in sorted(pages.items())
         }
-    if report.observation_signals:
-        categories[_UNROUTED_OBSERVATIONS] = {
-            path: _bucket([signal], today, now=now)
-            for path, signal in report.observation_signals.items()
-        }
-    root = Path(vault_root)
-    reflection_proof = runtime.worker_writes_enabled() or bool(report.observation_signals)
-    claims = (
-        runtime.read_served(root, lambda: _recompute_claims(root, reflection_proof=reflection_proof))
-        if serve_claims else _recompute_claims(root, reflection_proof=reflection_proof)
-    )
     return {
         "version": SCHEMA_VERSION,
         "computed_on": today.isoformat(),
@@ -1355,7 +1387,7 @@ def recompute(
         # -- a delta that resolves a binding this index does not have yet adds
         # it, and the next reconcile rebuilds the whole thing.
         "bindings": audit_module.outcome_binding_index(Path(vault_root)),
-        "claims": claims,
+        "claims": _recompute_claims(Path(vault_root)),
         # The row/group index the structured delta maintains between reconciles:
         # a write may not re-read Records (see `apply_record_write_delta`), so the full
         # pass persists what the delta needs to recompute only the groups its
@@ -1392,9 +1424,7 @@ def _claim_values(manifest: Any, values: Mapping[str, Any]) -> dict[str, Any]:
     return selected
 
 
-def _claim_projection_row(manifest: Any, snapshot: Any | None, *, record_head: str | None = None) -> dict[str, Any]:
-    from . import audit as audit_module
-
+def _claim_projection_row(manifest: Any, snapshot: Any | None) -> dict[str, Any]:
     items = []
     if snapshot is not None:
         items = [
@@ -1406,7 +1436,7 @@ def _claim_projection_row(manifest: Any, snapshot: Any | None, *, record_head: s
             for record in snapshot.records
             if not record.ambiguous
         ]
-    row = {
+    return {
         "collection_id": str(manifest.collection_id),
         "title": str(manifest.title),
         "manifest_hash": str(manifest.manifest_version.hash),
@@ -1414,21 +1444,6 @@ def _claim_projection_row(manifest: Any, snapshot: Any | None, *, record_head: s
         "complete": bool(snapshot is not None and not snapshot.diagnostics),
         "items": items,
     }
-    if record_head is not None and row["complete"] and len(items) == len(snapshot.records):
-        # A cold claims census already reads these rows. Keep exact candidates at its canonical point.
-        links: dict[str, dict[str, list[list[str]]]] = {}
-        keys: dict[str, dict[str, list[list[str]]]] = {}
-        link_fields = tuple(audit_module._observation_link_fields(manifest))
-        for record in snapshot.records:
-            pair = [str(record.identity.key), str(record.source.path)]
-            for name in link_fields:
-                for alias in set(audit_module._observation_link_keys(record.values.get(name))):
-                    links.setdefault(alias, {}).setdefault(name, []).append(pair)
-            for name in manifest.schema.natural_key:
-                if term := audit_module._observation_key_term(record.values.get(name)):
-                    keys.setdefault(term, {}).setdefault(name, []).append(pair)
-        row["reflection"] = {"head": record_head, "links": links, "keys": keys}
-    return row
 
 
 def apply_manifest_write_delta(
@@ -1437,29 +1452,35 @@ def apply_manifest_write_delta(
     """Refresh one committed manifest's claims without discovering other collections."""
     if manifest.semantic_profile != "records":
         return
+    # The row reads the caller's snapshot, so it is computed here, before a queue hands it on.
+    row = _claim_projection_row(manifest, snapshot)
+    _apply_manifest_row(vault_root, str(manifest.path), row, retain=snapshot is None)
+
+
+@_queued
+def _apply_manifest_row(vault_root: Path, path: str, row: dict[str, Any], *, retain: bool) -> None:
     with _LOCK:
         current = _load_shared(vault_root)
         if current is None:
             return
         claims = dict(current.get("claims") or {})
-        row = _claim_projection_row(manifest, snapshot)
-        retained = claims.get(str(manifest.path))
-        if snapshot is None and isinstance(retained, Mapping):
+        row = dict(row)
+        retained = claims.get(path)
+        if retain and isinstance(retained, Mapping):
             row["items"] = retained.get("items", [])
             row["complete"] = retained.get("complete") is True
-        claims[str(manifest.path)] = row
+        claims[path] = row
         save(vault_root, {**current, "claims": claims})
-        _track_batch_path(vault_root, str(manifest.path))
+        _track_batch_path(vault_root, path)
 
 
 @canonical_read
 def _recompute_claims(
-    vault_root: Path, *, authorize_path: Any = None, reflection_proof: bool = False,
+    vault_root: Path, *, authorize_path: Any = None
 ) -> dict[str, dict[str, Any]]:
     """Rebuild a claims census, filtering supports before an audience-scoped read."""
     from . import record_formats
     from . import structured_collections as collections_module
-    from .governance.egress import unrestricted_content_access
 
     claims: dict[str, dict[str, Any]] = {}
     discovered, _unreadable = collections_module.discover_collections_with_errors(
@@ -1473,38 +1494,23 @@ def _recompute_claims(
                 and not authorize_path(manifest.storage.source))
         ):
             continue
-        record_head = None
         try:
-            writer = selected_writer(vault_root, manifest) if reflection_proof else None
-            operation = writer._operation if writer is not None else None
-            undecided = operation.undecided if operation is not None else None
             snapshot = record_formats.load_adapter(
                 vault_root, manifest, authorize_path=authorize_path
             ).read()
-            if (operation is not None and not manifest.derived and not operation.failed
-                    and operation.undecided == undecided and unrestricted_content_access(vault_root, operation.who)):
-                record_head = _collection_record_head(writer, manifest.collection_id)
         except (collections_module.CollectionError, OSError, ValueError):
             snapshot = None
-        claims[str(manifest.path)] = _claim_projection_row(manifest, snapshot, record_head=record_head)
+        claims[str(manifest.path)] = _claim_projection_row(manifest, snapshot)
     return claims
-
-
-def _collection_record_head(writer, collection_id: str) -> str | None:
-    row = writer.connection.execute(
-        "SELECT audit_head FROM collections WHERE collection_id=?", (collection_id,),
-    ).fetchone()
-    return row[0] if row is not None else None
 
 
 def _observed_claim_counts(
     manifest: Any, items: list[dict[str, Any]]
 ) -> dict[str, dict[str, int]]:
-    from . import collection_claims, request_budget
+    from . import collection_claims
 
     counts: dict[str, dict[str, int]] = {}
     for item in items:
-        request_budget.checkpoint()
         values = item.get("values")
         if not isinstance(values, Mapping):
             continue
@@ -1572,8 +1578,6 @@ def routing_targets(
     purpose: str | None = None,
     projected: bool = False,
     require_visible_claims: bool = False,
-    collection: str | None = None,
-    evidence: dict[str, Any] | None = None,
 ) -> list[Any]:
     """Recompose routing targets after filtering every supporting item.
 
@@ -1581,27 +1585,20 @@ def routing_targets(
     the projection. `projected` reads the maintained projection there instead, for the advisory route
     of a save: its deltas keep each collection's row, where a rebuild rereads every collection on every
     save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
+    `require_visible_claims` raises where a fault would otherwise skip a collection this caller may
+    read, so a save's reply can mark its route unknown instead of reporting no route.
     """
-    from . import request_budget
     from . import structured_collections as collections_module
     from .collection_store import ownership
 
     root = Path(vault_root)
     bound = bound_writer(root) is not None
     state = None if bound and not projected else payload or _load_shared(root)
-    if collection is None and bound and not isinstance((state or {}).get("claims"), Mapping):
+    if bound and not isinstance((state or {}).get("claims"), Mapping):
         state = {"claims": _recompute_claims(root)}
     rows = (state or {}).get("claims")
     if not isinstance(rows, Mapping):
         return []
-    if collection is not None:
-        from .query_engine.runtime import PROFILES
-
-        row = rows.get(collection)
-        items = row.get("items") if isinstance(row, Mapping) else None
-        if not isinstance(items, list) or len(items) > PROFILES["records"]["max_row_visits"]:
-            return []
-        rows = {collection: row}
     try:
         keep = routing_visibility(root, authorize_path=authorize_path, principal=principal, purpose=purpose)
     except Exception:  # noqa: BLE001 -- disclosure failure costs the advisory
@@ -1610,13 +1607,12 @@ def routing_targets(
         return []
     manifests: dict[str, Any] = {}
     for manifest_path, row in rows.items():
-        request_budget.checkpoint()
         if type(manifest_path) is not str or not isinstance(row, Mapping):
             continue
         try:
             manifests[manifest_path] = collections_module.load_manifest(root, root / manifest_path)
         except Exception:  # noqa: BLE001 -- stale projections heal on reconcile
-            if require_visible_claims and keep(manifest_path):
+            if require_visible_claims and keep(manifest_path) and (root / manifest_path).exists():
                 raise
             continue
     # Naming the pages lets the store decide every store-owned one in one request, not one per page.
@@ -1624,38 +1620,26 @@ def routing_targets(
     named: list[str] = []
     if not ownership.file_only(root):
         for manifest_path, manifest in manifests.items():
+            items = rows[manifest_path].get("items")
+            item_paths = [
+                item["path"] for item in (items if isinstance(items, list) else ())
+                if isinstance(item, Mapping) and type(item.get("path")) is str
+            ]
             named.extend(
-                path for path in (manifest_path, manifest.storage.source)
+                path for path in (manifest_path, manifest.storage.source, *item_paths)
                 if ownership.relevant(path)
             )
-            for item in _routing_items(rows[manifest_path]):
-                path = item["path"]
-                if ownership.relevant(path):
-                    named.append(path)
     with published_admission.deciding(named):
-        return _routing_targets(root, rows, manifests, keep, evidence=evidence, exact_rows=collection is not None)
-
-
-def _routing_items(row: Mapping[str, Any]) -> Iterable[Mapping]:
-    from . import request_budget
-
-    items = row.get("items")
-    if isinstance(items, list):
-        for item in items:
-            request_budget.checkpoint()
-            if isinstance(item, Mapping) and type(item.get("path")) is str:
-                yield item
+        return _routing_targets(root, rows, manifests, keep)
 
 
 def _routing_targets(
-    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any,
-    *, evidence: dict[str, Any] | None = None, exact_rows: bool = False,
+    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any
 ) -> list[Any]:
-    from . import collection_claims, record_governance, request_budget
+    from . import collection_claims, record_governance
 
     targets: list[collection_claims.RoutingTarget] = []
     for manifest_path, row in sorted(rows.items()):
-        request_budget.checkpoint()
         if type(manifest_path) is not str or not isinstance(row, Mapping) or not keep(manifest_path):
             continue
         manifest = manifests.get(manifest_path)
@@ -1671,30 +1655,14 @@ def _routing_targets(
         stored_items = row.get("items")
         if not isinstance(stored_items, list):
             continue
-        uniform = (evidence is not None and writer is not None
-                   and writer._operation.permits_records_snapshot())
+        items = [item for item in stored_items if isinstance(item, Mapping) and type(item.get("path")) is str]
         if writer is not None:
-            if evidence is not None and not writer._operation.holds_every_field(manifest):
-                # The maintained claims rows carry full values, so a field projection cannot use them.
-                continue
-            items = list(_routing_items(row))
-            if exact_rows and not uniform:
-                items = _current_routing_items(writer, manifest, items)
-            else:
-                allowed = writer._allowed_item_keys(
-                    manifest.collection_id, [str(item.get("key") or "") for item in items]
-                )
-                items = [item for item in items if str(item.get("key") or "") in allowed]
-        elif exact_rows:
-            from . import record_formats
-
-            snapshot = record_formats.load_adapter(root, manifest, authorize_path=keep).read()
-            if snapshot.diagnostics:
-                continue
-            row = _claim_projection_row(manifest, snapshot)
-            items = row["items"]
+            allowed = writer._allowed_item_keys(
+                manifest.collection_id, [str(item.get("key") or "") for item in items]
+            )
+            items = [item for item in items if str(item.get("key") or "") in allowed]
         else:
-            items = [item for item in _routing_items(row) if keep(item["path"])]
+            items = [item for item in items if keep(str(item["path"]))]
         visible = [dict(item) for item in items]
         claims = record_governance.effective_claims(
             manifest,
@@ -1702,25 +1670,13 @@ def _routing_targets(
         )
         if not record_governance.is_routing_target(manifest, claims):
             continue
-        if evidence is not None and uniform:
-            evidence[manifest_path] = ("point", None)
-        elif evidence is not None:
-            current = writer._collection_row(manifest) if writer is not None else None
-            native = _routing_collection_point(current) if current is not None else None
-            evidence[manifest_path] = (
-                "native" if native is not None else "file",
-                (manifest.manifest_version.hash, row.get("complete"), native, visible),
-            )
-        natural_values = set()
-        for item in visible:
-            request_budget.checkpoint()
-            values = item.get("values")
-            if isinstance(values, Mapping):
-                natural_values.update(
-                    str(values[name])
-                    for name in manifest.schema.natural_key
-                    if type(values.get(name)) in {str, int, float, bool}
-                )
+        natural_values = {
+            collection_claims.normalize_text(values[name])
+            for item in visible
+            if isinstance((values := item.get("values")), Mapping)
+            for name in manifest.schema.natural_key
+            if type(values.get(name)) in {str, int, float, bool}
+        }
         targets.append(
             collection_claims.RoutingTarget(
                 collection=manifest.path,
@@ -1736,63 +1692,6 @@ def _routing_targets(
             )
         )
     return targets
-
-
-def _current_routing_items(writer, manifest, projected) -> list[dict[str, Any]]:
-    """Use projected keys to select current, released claim values in bounded batches."""
-    from . import request_budget
-    from .collection_store import governance, typed_storage
-    from .collection_store.reader import shared_row_source
-    from .governance import raw_protection
-    from .governance.egress import LEVEL_FULL
-    from .query_engine.runtime import PROFILES, Deadline
-
-    cid = manifest.collection_id
-    operation = writer._operation
-    shared = shared_row_source(manifest)
-    limits = PROFILES["records"]
-    visits = Deadline(limits["timeout_ms"]), limits["max_row_visits"]
-    sources = {(str(row["key"]), row["path"]) for row in projected if row.get("key")}
-    if shared is None:
-        released = operation.released_item_views(manifest, sources, record_visits=visits)
-        if released is None:
-            raise request_budget.ReadBudgetExhausted()
-        admitted = dict(released)
-    else:
-        if not raw_protection.permits(writer.root, shared, operation.who):
-            return []
-        admitted = {
-            subject.basis.identity.rsplit("/", 1)[-1]: shared
-            for subject in governance.iter_subjects(
-                writer.connection, cid, operation.logical_vault_id,
-                item_keys={key for key, _path in sources}, record_visits=visits,
-            )
-            if operation.decision(subject).level >= LEVEL_FULL
-        }
-    visits[0].charge_record_visits(len(admitted), visits[1])
-    keys = list(admitted)
-    current = []
-    for offset in range(0, len(keys), 32):
-        request_budget.checkpoint()
-        if visits[0].expired() is not None:
-            raise request_budget.ReadBudgetExhausted()
-        # Retain only claim fields before fetching the next bounded batch of admitted rows.
-        for key, values in typed_storage.keyed_values(writer.connection, cid, keys[offset:offset + 32]):
-            current.append({"path": admitted[key], "key": key, "values": _claim_values(manifest, values)})
-    return current
-
-
-def _routing_collection_point(row: Mapping[str, Any]) -> tuple[Any, ...]:
-    return tuple(row[key] for key in ("collection_id", "manifest_version", "generation", "audit_head"))
-
-
-def records_routing_is_uniform(vault_root: Path, collection: str) -> bool:
-    """Whether the selected native collection still releases every Record to this caller."""
-    writer = selected_writer(vault_root, collection)
-    if writer is None:
-        return False
-    with writer.read_snapshot():
-        return writer._operation.permits_records_snapshot()
 
 
 @canonical_read
@@ -1826,383 +1725,21 @@ def visible_claim_items(vault_root: Path, manifest_path: str) -> list[dict[str, 
     ]
 
 
-# The match keys on its visible inputs. The reader still proves release and source version.
-_ROUTE_MEMO_LOCK = threading.Lock()
-_ROUTE_MEMO: dict[tuple[Any, ...], dict[str, Any] | None] = {}
-_ROUTE_MEMO_LIMIT = 32768
-_RECOVERY_TARGETS: dict[tuple[Any, ...], tuple[Mapping, list[Any], bytes]] = {}
-_RECOVERY_TARGETS_LIMIT = 16
-# These are optional reads shared across all observations and collections in one answer.
-_REFLECTION_ROW_LIMIT = 128
-_NativeReflectionSources = Callable[[int, tuple[Any, int]], tuple[tuple[str, str], ...] | None]
-
-
-def _target_signature(targets: list[Any]) -> bytes:
-    from . import request_budget
-
-    digest = hashlib.sha256()
-    encoder = json.JSONEncoder(default=sorted, sort_keys=True, separators=(",", ":"))
-    for target in targets:
-        row = tuple(getattr(target, field.name) for field in fields(target))
-        for part in encoder.iterencode(row):
-            request_budget.checkpoint()
-            digest.update(part.encode())
-    return digest.digest()
-
-
-class _ProjectionRouting:
-    """Routing and reflection admission shared within one view and its audience."""
-
-    def __init__(self, root: Path, payload: dict[str, Any], keep: Callable[[str], bool],
-                 file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None,
-                 collections: frozenset[str] | None,
-                 native_sources: _NativeReflectionSources | None) -> None:
-        self.root = root
-        self.payload = payload
-        self.keep = keep
-        self.targets: list[Any] | None = None
-        self.admissions: dict[str, _ReflectionBasis | None] = {}
-        self.reflection_rows: dict[str, tuple[tuple[dict[str, Any], ...], bool]] = {}
-        self.reflection_visits = None
-        self.unverified_links: dict[str, set[str]] = {}
-        self.file_snapshot = file_snapshot
-        self.collections = collections
-        self.native_sources = native_sources
-        self.recovery_targets: tuple[list[Any], tuple[bytes, ...]] | None = None
-
-    def __call__(self) -> list[Any]:
-        if self.targets is None:
-            self.targets = routing_targets(
-                self.root, payload=self.payload, authorize_path=self.keep,
-            )
-        return self.targets
-
-    def _projected_targets(self, claims: Mapping, *, complete: bool = False) -> list[Any]:
-        return routing_targets(
-            self.root, payload={"claims": claims}, authorize_path=self.keep, projected=True,
-            require_visible_claims=complete,
-        )
-
-    def _recovery_view(self) -> tuple[list[Any], tuple[bytes, ...]]:
-        from .collection_store import chain as store_chain
-
-        claims = self.payload.get("claims")
-        # A missing claims projection is a background rebuild, never an inline census.
-        if not isinstance(claims, Mapping):
-            return [], ()
-        writer = bound_writer(self.root)
-        if writer is not None:
-            with writer.read_snapshot():
-                operation = writer._operation
-                stamp = (
-                    None if operation.mutation else operation._kept_projection_key("", None)
-                )
-                if stamp is not None:
-                    return self._canonical_recovery_view(
-                        claims, operation, (stamp, store_chain.recorded_head(writer.connection)),
-                    )
-        targets = self._projected_targets(claims)
-        return targets, (_target_signature(targets),)
-
-    def _canonical_recovery_view(self, claims, operation, stamp):
-        from . import request_budget
-        from .structured_collections import CollectionError
-
-        proof = operation.projection_ownership()
-        owned, files = {}, {}
-        undecided = operation.undecided
-        for path, row in claims.items():
-            request_budget.checkpoint()
-            owner = proof.owner(self.root, path)
-            if owner is None or owner["manifest_path"] != path:
-                files[path] = row
-            elif owner["collection_id"] in proof.admitted and operation.allows_file(path):
-                owned[path] = row
-        # Recheck each manifest. A store-chain head and the operation's full
-        # release inputs bind its current rows. Local file claims stay live.
-        key = (self.root, id(claims), stamp, tuple(sorted(owned)))
-        with _ROUTE_MEMO_LOCK:
-            hit = _RECOVERY_TARGETS.get(key) if operation.undecided == undecided else None
-        if hit is None:
-            try:
-                targets = self._projected_targets(owned, complete=True)
-            except (CollectionError, OSError, ValueError):
-                targets = self._projected_targets(claims)
-                return targets, (_target_signature(targets),)
-            hit = (claims, targets, _target_signature(targets))
-            if operation.undecided == undecided:
-                with _ROUTE_MEMO_LOCK:
-                    if len(_RECOVERY_TARGETS) >= _RECOVERY_TARGETS_LIMIT:
-                        _RECOVERY_TARGETS.pop(next(iter(_RECOVERY_TARGETS)))
-                    # The cache holds the claim mapping so its identity cannot be recycled.
-                    _RECOVERY_TARGETS[key] = hit
-        _, targets, basis = hit
-        if not files:
-            return targets, (basis,)
-        live = self._projected_targets(files)
-        return [*targets, *live], (basis, _target_signature(live))
-
-    def recovered_route(self, terms, facets):
-        from . import collection_claims
-
-        if self.recovery_targets is None:
-            self.recovery_targets = self._recovery_view()
-        targets, basis = self.recovery_targets
-        key = (basis, tuple(terms), tuple(sorted(
-            (name, tuple(values)) for name, values in (facets or {}).items()
-        )))
-        with _ROUTE_MEMO_LOCK:
-            if key in _ROUTE_MEMO:
-                return _ROUTE_MEMO[key]
-        found = collection_claims.route(terms, targets, facets=facets)
-        with _ROUTE_MEMO_LOCK:
-            if len(_ROUTE_MEMO) >= _ROUTE_MEMO_LIMIT:
-                _ROUTE_MEMO.pop(next(iter(_ROUTE_MEMO)))
-            _ROUTE_MEMO[key] = found
-        return found
-
-    def recovered_reflection(self, component, matched) -> bool | None:
-        """Whether the reader's current Records evidence settles this observation."""
-        from .collection_store.connection import CollectionStoreError
-        from .query_engine.runtime import RecordVisitLimit
-        from .structured_collections import CollectionError
-
-        collection = component["collection"]
-        try:
-            if collection not in self.admissions:
-                self.admissions[collection] = self._reflection_basis(component)
-            if (basis := self.admissions[collection]) is not None:
-                if basis.writer is None:
-                    reflected = self._file_reflection(basis, component, matched)
-                else:
-                    with basis.writer.read_snapshot():
-                        reflected = self._canonical_reflection(basis, component, matched)
-                if reflected is not None:
-                    return reflected
-        except (CollectionError, CollectionStoreError, RecordVisitLimit, sqlite3.Error):
-            pass
-        self.unverified_links.setdefault(collection, set()).add(component["page_path"])
-        return None
-
-    def _record_visits(self):
-        from .query_engine.runtime import PROFILES, Deadline
-
-        if self.reflection_visits is None:
-            self.reflection_visits = Deadline(PROFILES["records"]["timeout_ms"])
-        return self.reflection_visits
-
-    def _reflection_basis(self, component):
-        from . import request_budget
-        from .collection_store.governance import subject_factory
-        from .collection_store.reader import shared_row_source
-        from .governance import raw_protection
-
-        collection = component["collection"]
-        writer = selected_writer(self.root, collection)
-        if writer is None:
-            if self.file_snapshot is not None and self.file_snapshot[0].path == collection:
-                manifest, _ = self.file_snapshot
-                if manifest.collection_id == component["collection_id"]:
-                    return _ReflectionBasis(manifest)
-            return None
-        with writer.read_snapshot():
-            operation = writer._operation
-            manifest = operation.field_manifest(component["collection_id"])
-            if manifest.path != collection or manifest.derived or operation.failed:
-                return None
-            plan = operation.field_plan(manifest)
-            fields = None if plan.holds_every_field(manifest) else plan.whole_fields
-            shared = shared_row_source(manifest)
-            if shared is None:
-                # Individual item views never release a fraction of their fields.
-                readable = fields is None
-            elif manifest.storage.strategy == "markdown-log":
-                # Release each row of a log even when a sibling withholds the shared file.
-                owner = operation.projection_ownership().owner(self.root, shared)
-                readable = (owner is not None and owner["collection_id"] == manifest.collection_id
-                            and raw_protection.permits(self.root, shared, operation.who))
-            else:
-                readable = self.keep(shared)
-            uniform = operation.permits_records_snapshot()
-            if not uniform and manifest.view_mode == "summary":
-                cid = manifest.collection_id
-                uniform = operation.admits_all_native_summary_rows(
-                    manifest, subject_factory(writer.connection, cid, operation.logical_vault_id),
-                    check=request_budget.checkpoint, row_metadata=cid in operation.collections_declaring_row_metadata((cid,)),
-                )
-            proof = ((self.payload.get("claims") or {}).get(collection) or {}).get("reflection") if uniform else None
-            if (not isinstance(proof, Mapping) or not isinstance(proof.get("head"), str)
-                    or proof["head"] != _collection_record_head(writer, manifest.collection_id)):
-                proof = None
-            return _ReflectionBasis(manifest, writer, shared, fields, readable, uniform, proof)
-
-    def _canonical_reflection(self, basis, component, matched):
-        from . import audit as audit_module
-        from .collection_store import reference_index
-        from .structured_collections import declared_links
-
-        if not basis.readable:
-            return False
-        visits = self._record_visits()
-        if visits.expired() is not None:
-            return None
-        limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT) // 3
-        if not basis.uniform:
-            return self._scoped_reflection(basis, component, matched, limit)
-        if basis.proof is not None:
-            candidates = (
-                pair for kind, terms in (
-                    ("links", set(audit_module._observation_link_keys(component["observation_aliases"], targets=True))),
-                    ("keys", {audit_module._observation_key_term(term) for term in matched}),
-                )
-                for term in sorted(terms)
-                for name, pairs in (basis.proof[kind].get(term) or {}).items()
-                if basis.fields is None or name in basis.fields
-                for pair in pairs
-            )
-            rows = list(islice(candidates, limit + 1))
-            allowed = self._released_reflectors(basis, rows[:limit])
-            if allowed:
-                return True
-            return False if allowed is not None and len(rows) <= limit else None
-
-        collection = basis.manifest.path
-        cached = self.reflection_rows.get(collection)
-        if cached is not None and cached[1]:
-            return self._matches_reflection(basis.manifest, cached[0], component, matched)
-        if limit and component.get("reflecting_records"):
-            rows = [(record["key"], record["path"]) for record in component["reflecting_records"][:limit]]
-            values, _ = self._current_reflectors(basis, rows)
-            if self._matches_reflection(basis.manifest, values, component, matched):
-                return True
-            limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT) // 3
-        if limit:
-            link_fields = set(audit_module._observation_link_fields(basis.manifest))
-            indexed = [declaration.dotted for declaration in declared_links(basis.manifest.schema)
-                       if declaration.dotted in link_fields
-                       and (basis.fields is None or declaration.dotted in basis.fields)]
-            if indexed:
-                rows = reference_index.page_link_sources(
-                    basis.writer.connection, basis.manifest.collection_id, indexed,
-                    component["observation_ref"], limit,
-                )
-                values, _ = self._current_reflectors(basis, rows)
-                if self._matches_reflection(basis.manifest, values, component, matched):
-                    return True
-        if collection not in self.reflection_rows:
-            # Exact link lookups also spend the request's allowance before the legacy census.
-            limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT) // 3
-            if not limit:
-                return None
-            rows = basis.writer.connection.execute(
-                "SELECT item_key,view_path FROM items WHERE collection_id=? ORDER BY row_id LIMIT ?",
-                (basis.manifest.collection_id, limit + 1),
-            ).fetchall()
-            values, verified = self._current_reflectors(basis, rows[:limit])
-            self.reflection_rows[collection] = values, verified and len(rows) <= limit
-        values, complete = self.reflection_rows[collection]
-        reflected = self._matches_reflection(basis.manifest, values, component, matched)
-        return reflected if reflected or complete else None
-
-    def _scoped_reflection(self, basis, component, matched, limit):
-        collection = basis.manifest.path
-        if collection not in self.reflection_rows:
-            if self.native_sources is None or self.collections != frozenset((collection,)):
-                return None
-            rows = self.native_sources(limit + 1, (self._record_visits(), _REFLECTION_ROW_LIMIT))
-            if rows is None:
-                return None
-            values, verified = self._reflector_values(basis, set(rows[:limit]))
-            self.reflection_rows[collection] = values, verified and len(rows) <= limit
-        values, complete = self.reflection_rows[collection]
-        reflected = self._matches_reflection(basis.manifest, values, component, matched)
-        return reflected if reflected or complete else None
-
-    def _released_reflectors(self, basis, rows):
-        if not rows:
-            return set()
-        writer = basis.writer
-        operation = writer._operation
-        undecided = operation.undecided
-        sources = {(key, basis.shared or path) for key, path in rows if basis.shared or path}
-        visits = self._record_visits()
-        visits.charge_record_visits(len(rows), _REFLECTION_ROW_LIMIT)
-        if basis.shared is None:
-            released = operation.released_item_views(
-                basis.manifest, sources, record_visits=(visits, _REFLECTION_ROW_LIMIT),
-            )
-        else:
-            visits.charge_record_visits(len(sources), _REFLECTION_ROW_LIMIT)
-            keys = {key for key, _ in sources}
-            released = {(key, basis.shared) for key in writer._allowed_item_keys(basis.manifest.path, keys, point=True)}
-        return released if not operation.failed and operation.undecided == undecided else None
-
-    def _current_reflectors(self, basis, rows):
-        released = self._released_reflectors(basis, rows)
-        return self._reflector_values(basis, released) if released is not None else ((), False)
-
-    def _reflector_values(self, basis, released):
-        from .collection_store import typed_storage
-
-        if not released:
-            return (), True
-        self._record_visits().charge_record_visits(len(released), _REFLECTION_ROW_LIMIT)
-        values = typed_storage.keyed_values(
-            basis.writer.connection, basis.manifest.collection_id, {key for key, _ in released},
-        )
-        visible = tuple(row if basis.fields is None else {name: row[name] for name in basis.fields if name in row}
-                        for _, row in values)
-        return visible, len(values) == len(released)
-
-    def _file_reflection(self, basis, component, matched):
-        # The file inspector already holds this caller's view, including ambiguous items.
-        collection = basis.manifest.path
-        if collection not in self.reflection_rows:
-            _, snapshot = self.file_snapshot
-            visits = self._record_visits()
-            limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT)
-            rows = snapshot.records[:limit]
-            visits.charge_record_visits(len(rows), _REFLECTION_ROW_LIMIT)
-            values = tuple(row.values for row in rows if not row.ambiguous)
-            self.reflection_rows[collection] = values, len(snapshot.records) == len(values)
-        values, complete = self.reflection_rows[collection]
-        reflected = self._matches_reflection(basis.manifest, values, component, matched)
-        return reflected if reflected or complete else None
-
-    def _matches_reflection(self, manifest, values, component, matched):
-        from . import audit as audit_module
-        from . import request_budget
-
-        for row in values:
-            request_budget.checkpoint()
-            if self._record_visits().expired() is not None:
-                return None
-            if audit_module._record_observation_support(
-                manifest, row, page_path=component["page_path"], observation_ref=component["observation_ref"],
-                matched_terms=matched, observation_aliases=component["observation_aliases"],
-            ) is not None:
-                return True
-        return False
-
-
-@dataclass(frozen=True)
-class _ReflectionBasis:
-    manifest: Any
-    writer: Any = None
-    shared: str | None = None
-    fields: frozenset[str] | None = None
-    readable: bool = True
-    uniform: bool = False
-    proof: Mapping | None = None
-
-
 def _routing_snapshot(
-    vault_root: Path, payload: dict[str, Any], keep: Any, *,
-    file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
-    collections: frozenset[str] | None = None,
-    native_sources: _NativeReflectionSources | None = None,
-) -> _ProjectionRouting:
-    return _ProjectionRouting(vault_root, payload, keep, file_snapshot, collections, native_sources)
+    vault_root: Path, payload: dict[str, Any], keep: Any
+) -> Callable[[], list[Any]]:
+    """Reuse routing only within one projection read and its audience."""
+    targets: list[Any] | None = None
+
+    def routing() -> list[Any]:
+        nonlocal targets
+        if targets is None:
+            # Reloading the whole projection for every finding multiplies
+            # carrier latency by the number of collection candidates.
+            targets = routing_targets(vault_root, payload=payload, authorize_path=keep)
+        return targets
+
+    return routing
 
 
 def collection_observation_coverage(
@@ -2211,15 +1748,10 @@ def collection_observation_coverage(
     *,
     authorize_path: Any,
     now: dt.datetime | None = None,
-    file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
-    native_sources: _NativeReflectionSources | None = None,
 ) -> dict[str, Any]:
     """Count and name claimed observations after audience recomposition."""
     return _collection_observation_coverages(
-        vault_root, (manifest_path,), authorize_path=authorize_path, now=now,
-        manifests={manifest_path: file_snapshot[0]} if file_snapshot is not None else None,
-        file_snapshot=file_snapshot,
-        native_sources=native_sources,
+        vault_root, (manifest_path,), authorize_path=authorize_path, now=now
     )[manifest_path]
 
 
@@ -2231,9 +1763,6 @@ def _collection_observation_coverages(
     authorize_path: Any,
     now: dt.datetime | None = None,
     manifests: Mapping[str, CollectionManifest] | None = None,
-    file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
-    native_sources: _NativeReflectionSources | None = None,
-    unverified_file_links: set[str] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Share immutable projection data and lazy routing within one canonical read operation.
 
@@ -2249,33 +1778,20 @@ def _collection_observation_coverages(
     effective_now = effective_now.astimezone(dt.UTC)
     payload = _load_shared(vault_root)
     if payload is None:
-        _schedule_reconcile(vault_root, today=effective_now.date(), inline=False)
         return {path: {"complete": False, "unreflected": [], "pending": []} for path in paths}
-    current = _observation_repairs_current(Path(vault_root), payload, authorize_path=authorize_path)
-    routing = _routing_snapshot(
-        vault_root, payload, authorize_path, file_snapshot=file_snapshot, collections=frozenset(paths),
-        native_sources=native_sources,
-    )
-    neutral_entries: dict[str, dict[str, Any] | None] = {}
-    coverage = {
+    routing = _routing_snapshot(vault_root, payload, authorize_path)
+    return {
         path: _observation_coverage(
-            vault_root, path, payload, authorize_path, routing, effective_now, manifests,
-            neutral_entries, current,
+            vault_root, path, payload, authorize_path, routing, effective_now, manifests
         )
         for path in paths
     }
-    if unverified_file_links is not None:
-        unverified_file_links.update(routing.unverified_links)
-    return coverage
 
 
 def _observation_coverage(
-    vault_root, manifest_path, payload, authorize_path, routing, effective_now, manifests,
-    neutral_entries, current,
+    vault_root, manifest_path, payload, authorize_path, routing, effective_now, manifests=None
 ):
     """Compose one collection using the batch's current operation and decoded projection."""
-    if not authorize_path(manifest_path):
-        return {"complete": False, "unreflected": [], "pending": []}
     categories = payload.get("categories")
     claims = payload.get("claims")
     manifest = (
@@ -2297,37 +1813,24 @@ def _observation_coverage(
         or manifest is None
         or claim_row.get("manifest_hash") != manifest.manifest_version.hash
         or not isinstance(pages, Mapping)
+        or not authorize_path(manifest_path)
     ):
         return {"complete": False, "unreflected": [], "pending": []}
     open_refs: set[str] = set()
     pending_refs: set[str] = set()
-    unrouted = categories.get(_UNROUTED_OBSERVATIONS) or {}
-    for path, bucket in chain(pages.items(), unrouted.items()):
+    for bucket in pages.values():
         for entry in _unbucket(bucket):
             component = entry.get("component")
             if (
                 not isinstance(component, Mapping)
                 or component.get("family") != _OBSERVATION_FAMILY
-                or (
-                    component.get("kind") != _UNROUTED_OBSERVATION
-                    and component.get("collection") != manifest_path
-                )
+                or str(component.get("collection") or "") != manifest_path
             ):
                 continue
-            neutral = component.get("kind") == _UNROUTED_OBSERVATION
-            if neutral and path in neutral_entries:
-                rebuilt = neutral_entries[path]
-            else:
-                rebuilt = _survivors_only(
-                    Path(vault_root), entry, authorize_path, routing, claims=claims,
-                )
-                if neutral:
-                    neutral_entries[path] = rebuilt
+            rebuilt = _survivors_only(Path(vault_root), entry, authorize_path, routing)
             if rebuilt is None:
                 continue
             component = rebuilt.get("component") or {}
-            if component.get("collection") != manifest_path:
-                continue
             if component.get("kind") == BACKFILL_KIND:
                 open_refs.update(
                     str(row["ref"])
@@ -2346,10 +1849,13 @@ def _observation_coverage(
                 pending_refs.add(reference)
             else:
                 open_refs.add(reference)
+    from . import due_state_queue
+
     return {
         # A partial claims census degrades derived claims, not the observations
         # the projection already tracks: `complete` flags it, the lists answer.
-        "complete": current and claim_row.get("complete") is True and manifest_path not in routing.unverified_links,
+        # A lost update that waits for its rebuild (S1 arm) leaves the lists unproved too.
+        "complete": claim_row.get("complete") is True and not due_state_queue.lost(vault_root),
         "unreflected": sorted(open_refs),
         "pending": sorted(pending_refs),
     }
@@ -2360,24 +1866,23 @@ def reconcile(
     *,
     today: dt.date | None = None,
     now: dt.datetime | None = None,
-    missing_only: bool = False,
-    repair_basis: list[str | int] | None = None,
 ) -> dict[str, Any]:
     """Full recompute plus persist — the healer after out-of-band edits.
 
     The returned payload is the shared cache entry `save` stored; callers read it
     and never edit it.
-    """
-    from .collection_store import runtime
 
+    On the S1 arm the build is handed to the projection queue, which replays onto it the deltas
+    that landed while it built, then publishes it (`due_state_queue`, design D8).
+    """
+    from . import due_state_queue
+
+    if due_state_queue.serves(vault_root):
+        return due_state_queue.rebuild(vault_root, lambda: _rebuilt(vault_root, today=today, now=now))
     existing = load(vault_root) or _UNPERSISTED.get(str(vault_root))
-    recovery = runtime.worker_writes_enabled()
-    revision = _cold_store_revision(vault_root) if missing_only or recovery else None
     # Before the recompute, so the rebuilt projection already holds today's ownership items.
     _rotate_ownership(vault_root, today=today or dt.date.today(), deltas=False)
-    if repair_basis is not None and revision is None:
-        return {}
-    payload = recompute(vault_root, today=today, now=now, serve_claims=missing_only or repair_basis is not None)
+    payload = recompute(vault_root, today=today, now=now)
     # The projection is derived and rebuilt from authored state; the emission
     # ledger is a MEASUREMENT of what this vault has told its callers, and a
     # heal is not a reason to forget it.
@@ -2388,298 +1893,20 @@ def reconcile(
     # unfiltered count under the same name, which gave the field two meanings
     # and let an anti-vacuity gate read a pre-dismissal number as evidence that
     # a later batch had something to say. One writer, one meaning.
-    overtaken = False
-    with _LOCK:
-        if missing_only and (published := _load_shared(vault_root)) is not None:
-            return published
-        if repair_basis is not None and (_load_shared(vault_root) or {}).get(_OBSERVATION_AUDIT_POINT) != repair_basis:
-            return {}
-        if revision is not None:
-            if _cold_store_revision(vault_root) == revision:
-                if recovery:
-                    payload[_OBSERVATION_AUDIT_POINT] = revision[0]
-            elif repair_basis is not None:
-                # A repair rebuilds from one basis; a basis that moved must not publish.
-                return {}
-            else:
-                previous = _load_shared(vault_root) or existing or {}
-                payload.update((key, previous[key]) for key in _OBSERVATION_RECOVERY_KEYS if key in previous)
-                if missing_only:
-                    # A write that found the projection missing could not apply its delta, and commits
-                    # that keep landing would discard every missing-only build. Publish it at the point
-                    # it began from, so reads report the commits that overtook it as unreflected until
-                    # one ordinary reconcile (or the observation repair) reflects them.
-                    overtaken = True
-                    if recovery:
-                        payload[_OBSERVATION_AUDIT_POINT] = revision[0]
-        payload["emission"] = _ledger_section(vault_root, existing)
-        save(vault_root, payload)
+    payload["emission"] = _ledger_section(vault_root, existing)
+    save(vault_root, payload)
     _remember_unpersisted(vault_root, payload)
-    if overtaken:
-        _schedule_catch_up(vault_root, today=today, now=now)
     return payload
 
 
-def _cold_store_revision(root: Path) -> tuple[list[str | int], int] | None:
-    from .vault_store import mode, read
-
-    if not mode.store_mode_for_reads(root):
-        return None
-    with read.snapshot(root, join_request=False, holder="due-state-warm") as view:
-        record_point = view.connection.execute(
-            "SELECT COALESCE(MAX(txn_id), 0) FROM txns"
-        ).fetchone()[0]
-        return _observation_checkpoint(view), record_point
-
-
-_OBSERVATION_AUDIT_POINT = "observation_audit_point"
-_OBSERVATION_NO_MATCH = "observation_no_match"
-_OBSERVATION_MOVES = "observation_move_evidence"
-_OBSERVATION_RECOVERY_KEYS = (_OBSERVATION_AUDIT_POINT, _OBSERVATION_NO_MATCH, _OBSERVATION_MOVES)
-
-
-def _observation_checkpoint(view, through: int | None = None) -> list[str | int]:
-    """The audit position and its witness, even if a restored store reused the sequence."""
-    point = view.audit_point() if through is None else through
-    store_id = view.connection.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()[0]
-    row = view.connection.execute(
-        "SELECT revision, path, operation, sha256, at, from_path FROM store_audit WHERE seq=?", (point,),
-    ).fetchone()
-    witness = hashlib.sha256(json.dumps(row).encode()).hexdigest() if row is not None else ""
-    return [store_id, point, witness]
-
-
-def _read_observation_checkpoint(payload: Mapping[str, Any]) -> list[str | int] | None:
-    value = payload.get(_OBSERVATION_AUDIT_POINT)
-    if (isinstance(value, list) and len(value) == 3 and type(value[1]) is int
-            and isinstance(value[0], str) and isinstance(value[2], str)):
-        return value
-    return None
-
-
-def _observation_path(path: str) -> bool:
-    return path.startswith((managed_join("Notes/"), managed_join("Evidence/")))
-
-
-def seed_observation_repair(root: Path) -> None:
-    """Anchor an existing projection before an upgraded worker can take a save."""
-    try:
-        with _LOCK:
-            current = _load_shared(root)
-            if current is None or _read_observation_checkpoint(current) is not None:
-                return
-            revision = _cold_store_revision(root)
-            if revision is not None:
-                save(root, {**current, _OBSERVATION_AUDIT_POINT: revision[0]})
-    except Exception:  # noqa: BLE001 - a derived projection cannot keep the store from opening
-        log.warning("could not anchor observation recovery", exc_info=True)
-
-
-def _observation_repairs_current(
-    root: Path, payload: Mapping[str, Any], *, authorize_path=None, paths=None, principal=None,
-) -> bool:
-    """Ask the existing background worker to replay a missed page delta."""
-    from .collection_store import runtime
-    from .governance.egress import unrestricted_content_access
-    from .governance.principal import effective_principal
-    from .vault_store import derivation, mode, read
-
-    point = _read_observation_checkpoint(payload)
-    if point is None or not runtime.worker_writes_enabled() or not mode.store_mode_for_reads(root):
-        return True
-    affected = None
-    try:
-        with read.snapshot(root, holder="observation-repair-check") as view:
-            head = _observation_checkpoint(view)
-            if head == point:
-                return True
-            if authorize_path is not None and head[0] == point[0]:
-                changes = view.audit_page_window(point[1], limit=derivation.BATCH_PAGES)
-                changed_paths = {
-                    path for row in changes for path in (row.path, row.from_path)
-                    if path and _observation_path(path) and (paths is None or path in paths)
-                }
-                versions = view.page_metas(changed_paths)
-                visible = any(
-                    not _observation_version_settled(payload, path, _page_version(versions.get(path)))
-                    and authorize_path(path) for path in changed_paths
-                )
-                if visible or (changes and changes[-1].seq == head[1] and all(row.path for row in changes)):
-                    affected = visible
-    except Exception:  # noqa: BLE001 - serve the verified projection; the next read retries repair
-        pass
-    else:
-        _in_background(root, "observation-repair", lambda: _repair_observations(root))
-    # A global lag cannot establish that a restricted or path-scoped read missed a visible page.
-    if affected is None:
-        return paths is not None or not unrestricted_content_access(root, principal or effective_principal())
-    return not affected
-
-
-def _repair_observations(root: Path) -> None:
-    """Recover a bounded window without borrowing a store-thread turn."""
-    from . import audit as audit_module
-    from . import (
-        find_corpus,
-        lifecycle_statuses,
-        memory_refs,
-        relation_registry,
-        semantic_language_registry,
-    )
-    from .vault_store import derivation, read
-
-    try:
-        payload = _load_shared(root)
-        point = _read_observation_checkpoint(payload or {})
-        if point is None:
-            return
-        with read.snapshot(root, join_request=False, holder="observation-repair") as view:
-            head = _observation_checkpoint(view)
-            window = derivation.BATCH_PAGES
-            changes = view.audit_page_window(point[1], limit=window + 1)
-            if len(changes) > window:
-                boundary, following = changes[-2:]
-                # The canonical commit appends a move's source immediately before its destination.
-                if not following.from_path or following.from_path != boundary.path or following.revision != boundary.revision:
-                    changes = changes[:window]
-            diverged = head[1] < point[1] or _observation_checkpoint(view, point[1]) != point
-            end = _observation_checkpoint(view, changes[-1].seq) if changes else head
-            stamps = {
-                name: (row.revision, row.at, row.operation) for row in changes for name in (row.path, row.from_path)
-                if name and _observation_path(name)
-            }
-            meta = view.page_metas(stamps)
-            bodies = view.bodies(path for path, version in meta.items() if version.revision == stamps[path][0])
-        if diverged or any(row.path is None for row in changes):
-            # A migration or a replaced store cannot be repaired from the previous audit lineage.
-            reconcile(root, repair_basis=point)
-            return
-        if not changes:
-            return
-        language = semantic_language_registry.load_registry(root)
-        relations = relation_registry.load_registry(root)
-        statuses = lifecycle_statuses.Basis(root)
-        repairs = {}
-        for path, body in bodies.items():
-            page = find_corpus.parse_page(root / path, meta[path].mtime, root, content=body)
-            if page is None:
-                return
-            if not statuses.classify(
-                page.frontmatter.get("status"), path=path, frontmatter=page.frontmatter,
-            ).live:
-                continue
-            identity = memory_refs.read_identity(page.frontmatter).id
-            at = audit_module._observation_moment(page) or _datetime(stamps[path][1])
-            if not identity or at is None:
-                continue
-            terms, facets = audit_module._observation_page_signal(page, language=language, relations=relations)
-            ref = memory_refs.memory_ref(identity)
-            companion = page.frontmatter.get("governance_companion")
-            alias = companion.get("artifact_path") if isinstance(companion, Mapping) else None
-            aliases = (alias, path) if isinstance(alias, str) else (path,)
-            version = meta[path].revision, meta[path].sha256
-            repairs[path] = (_observation_signal(path, ref, aliases, facets, version, at), terms, at)
-        eligible = {path for path, (revision, _at, _operation) in stamps.items()
-                    if path not in meta or meta[path].revision == revision}
-        moves = [(row.path, row.from_path) for row in changes if row.path and row.from_path]
-        deleted = {path for path, (_revision, _at, operation) in stamps.items() if operation == "delete"}
-        _publish_observation_repairs(root, point, end, eligible, meta, repairs, moves, deleted)
-    except Exception:  # noqa: BLE001 - later reads can retry a missed advisory delta
-        log.warning("could not repair observations from committed pages", exc_info=True)
-
-
-def _publish_observation_repairs(root: Path, point: list, end: list, paths, planned, repairs, moves, deleted) -> None:
-    from .vault_store import read
-
-    with _LOCK:
-        latest = _load_shared(root)
-        if latest is None or latest.get(_OBSERVATION_AUDIT_POINT) != point:
-            return
-        with read.snapshot(root, join_request=False, holder="observation-repair-publish") as view:
-            if _observation_checkpoint(view, end[1]) != end:
-                return
-            current_versions = view.page_metas(paths)
-        categories = dict(latest.get("categories") or {})
-        routed = dict(categories.get(_OBSERVATION_FAMILY) or {})
-        unrouted = dict(categories.get(_UNROUTED_OBSERVATIONS) or {})
-        no_match = dict(latest.get(_OBSERVATION_NO_MATCH) or {})
-        move_evidence = dict(latest.get(_OBSERVATION_MOVES) or {})
-        for destination, source in moves:
-            previous = move_evidence.pop(source, None)
-            bucket = routed.get(source) or unrouted.get(source) or previous
-            if bucket and _observation_path(destination):
-                move_evidence[destination] = bucket
-        for path in paths:
-            version, present = planned.get(path), current_versions.get(path)
-            stamp = _page_version(version)
-            if stamp != _page_version(present):
-                # A later audit row names the version this window did not see.
-                continue
-            prior_no_match = no_match.pop(path, None)
-            prior = routed.get(path) or unrouted.get(path)
-            from_move = move_evidence.get(path)
-            if stamp is not None or path in deleted:
-                move_evidence.pop(path, None)
-            moved_reflectors = ()
-            if from_move and path in repairs:
-                moved_reflectors = tuple(_moved_reflectors(from_move, repairs[path][0]))
-            if _observation_version_settled(latest, path, stamp) and (
-                not moved_reflectors or prior_no_match == list(stamp or ())
-            ):
-                continue
-            routed.pop(path, None)
-            unrouted.pop(path, None)
-            if path in repairs:
-                signal, terms, at = repairs[path]
-                reflectors = {
-                    (row["collection"], row["path"], row["key"]): row
-                    for row in chain(moved_reflectors, _observation_reflectors(prior, signal["observation_ref"]))
-                }
-                row = _unrouted_observation(signal, terms, reflectors.values())
-                unrouted[path] = _bucket([row], at.date(), now=at)
-        categories[_OBSERVATION_FAMILY] = routed
-        if unrouted:
-            categories[_UNROUTED_OBSERVATIONS] = unrouted
-        else:
-            categories.pop(_UNROUTED_OBSERVATIONS, None)
-        save(root, {**latest, "categories": categories, _OBSERVATION_AUDIT_POINT: end,
-                    _OBSERVATION_NO_MATCH: no_match, _OBSERVATION_MOVES: move_evidence})
-
-
-def _page_version(meta) -> tuple[int, str] | None:
-    return (meta.revision, meta.sha256) if meta is not None else None
-
-
-def _observation_version_settled(payload: Mapping[str, Any], path: str, version: tuple[int, str] | None) -> bool:
-    categories = payload.get("categories") or {}
-    buckets = [(categories.get(family) or {}).get(path) for family in (_OBSERVATION_FAMILY, _UNROUTED_OBSERVATIONS)]
-    if version is None:
-        return not any(buckets)
-    if (payload.get(_OBSERVATION_NO_MATCH) or {}).get(path) == list(version):
-        return True
-    return any(_observation_source_version(entry.get("component")) == version
-               for bucket in buckets for entry in _unbucket(bucket))
-
-
-def _observation_write_point(root: Path, payload: Mapping[str, Any], path: str, version) -> list[str | int] | None:
-    """Settle a last write, including a no-match, when no earlier observation is owed."""
-    from .vault_store import read
-
-    point = _read_observation_checkpoint(payload)
-    if point is None or version is None:
-        return None
-    try:
-        with read.snapshot(root, holder="observation-delta") as view:
-            head = _observation_checkpoint(view)
-            changes = view.pages_changed_since(point[1]) if _observation_checkpoint(view, point[1]) == point else None
-            if changes is None:
-                return None
-            _, changed = changes
-            if any(name != path and _observation_path(name) for name in changed):
-                return None
-            return head if _page_version(view.page_meta(path)) == version else None
-    except Exception:  # noqa: BLE001 - a later bounded read can replay the audit trail
-        return None
+def _rebuilt(
+    vault_root: Path, *, today: dt.date | None = None, now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """The S1 arm's build: `reconcile` without its save."""
+    _rotate_ownership(vault_root, today=today or dt.date.today(), deltas=False)
+    payload = recompute(vault_root, today=today, now=now)
+    payload["emission"] = _ledger_section(vault_root, None)
+    return payload
 
 
 def _sync_due_state_warm() -> bool:
@@ -2691,23 +1918,25 @@ def _sync_due_state_warm() -> bool:
     }
 
 
-_WARMING_LOCK = threading.Lock()
-
-
 def _schedule_reconcile(
-    vault_root: Path, *, today: dt.date, inline: bool = True,
+    vault_root: Path, *, today: dt.date
 ) -> dict[str, Any] | None:
     """Start one fail-soft projection rebuild without delaying the caller."""
-    if inline and _sync_due_state_warm():
+    from . import due_state_queue
+
+    if due_state_queue.serves(vault_root):
+        due_state_queue.request_rebuild(vault_root)
+        return None
+    if _sync_due_state_warm():
         # The pytest suite creates hundreds of disposable vaults and then tears
         # them down immediately. Let those tests preserve deterministic carrier
         # assertions without leaving daemon workers racing tmpdir cleanup; the
         # focused warm-up tests remove this seam and exercise the production path.
-        return reconcile(vault_root, today=today, missing_only=True)
+        return reconcile(vault_root, today=today)
     vault_root = Path(vault_root)
     key = str(vault_root)
 
-    with _WARMING_LOCK:
+    with _SCHEDULE_LOCK:
         if key in _WARMING or key in _UNPERSISTED:
             return
         # A second caller can have observed the old missing state just before the
@@ -2724,7 +1953,7 @@ def _schedule_reconcile(
 
             # An owner-local worker: a request's principal does not cross into this thread.
             with background_scope(vault_root), library_scope():
-                reconcile(vault_root, today=today, missing_only=True)
+                reconcile(vault_root, today=today)
         except Exception:  # noqa: BLE001
             # Due state is advisory. Its recovery may be retried by a later read,
             # but it must never fail the read that happened to notice the gap.
@@ -2734,7 +1963,7 @@ def _schedule_reconcile(
                 exc_info=True,
             )
         finally:
-            with _WARMING_LOCK:
+            with _SCHEDULE_LOCK:
                 _WARMING.discard(key)
 
     try:
@@ -2744,29 +1973,13 @@ def _schedule_reconcile(
             daemon=True,
         ).start()
     except RuntimeError:
-        with _WARMING_LOCK:
+        with _SCHEDULE_LOCK:
             _WARMING.discard(key)
         log.warning(
             "could not start background due-state projection rebuild for %s",
             vault_root,
             exc_info=True,
         )
-
-
-def _schedule_catch_up(vault_root: Path, *, today: dt.date | None, now: dt.datetime | None) -> None:
-    """Start the one ordinary reconcile that follows a missing-projection build that commits overtook.
-
-    It is not `missing_only`, so no later commit discards it. It never runs inside the build that
-    schedules it, whose own run has ended by then.
-    """
-
-    def catch_up() -> None:
-        try:
-            reconcile(vault_root, today=today, now=now)
-        except Exception:  # noqa: BLE001 -- advisory; a later reconcile reflects the same commits
-            log.warning("due-state catch-up reconcile failed for %s", vault_root, exc_info=True)
-
-    _in_background(Path(vault_root), "due-state-catch-up", catch_up, inline=False)
 
 
 @_owner_local
@@ -2809,19 +2022,18 @@ def _schedule_ownership_rotation(vault_root: Path, *, today: dt.date) -> None:
     _in_background(root, "ownership-rotation", lambda: _rotate_ownership(root, today=today))
 
 
-def _in_background(root: Path, job: str, work: Callable[[], None], *, inline: bool = True) -> None:
+def _in_background(root: Path, job: str, work: Callable[[], None]) -> None:
     """Run owner-local advisory `work` without delaying the caller, one worker per job and vault.
 
     A job already running for this vault is not started twice: the running one reads the state
-    that the caller's change left. `work` reports its own faults. `inline=False` starts the
-    worker even where the suite asks for inline work, as `_schedule_reconcile` does for a cold read.
+    that the caller's change left. `work` reports its own faults.
     """
-    if inline and _sync_due_state_warm():
+    if _sync_due_state_warm():
         # The suite asks for background work inline (see `_schedule_reconcile`).
         work()
         return
     key = (str(root), job)
-    with _BACKGROUND_LOCK:
+    with _SCHEDULE_LOCK:
         if key in _BACKGROUND:
             return
         _BACKGROUND.add(key)
@@ -2835,13 +2047,13 @@ def _in_background(root: Path, job: str, work: Callable[[], None], *, inline: bo
             with background_scope(root), library_scope():
                 work()
         finally:
-            with _BACKGROUND_LOCK:
+            with _SCHEDULE_LOCK:
                 _BACKGROUND.discard(key)
 
     try:
         threading.Thread(target=_run, name=f"exomem-{job}", daemon=True).start()
     except RuntimeError:
-        with _BACKGROUND_LOCK:
+        with _SCHEDULE_LOCK:
             _BACKGROUND.discard(key)
         log.warning("could not start %s for %s", job, root, exc_info=True)
 
@@ -2856,27 +2068,33 @@ def apply_ownership_delta(
     no governed write happened, and it runs no Source half.
     """
     from . import audit as audit_module
+    from . import due_state_queue
 
     today = today or dt.date.today()
     if not pages or _load_shared(vault_root) is None:
         return
     root = Path(vault_root)
+    points = due_state_queue.store_points(root)
     grouped = _entries_from_findings(root, audit_module._check_ownership_review(root, pages))
     rows = grouped.get("ownership_review") or {}
-    with _LOCK:
-        current = _load_shared(root)
-        if current is None:
-            return
-        categories = dict(current.get("categories") or {})
-        pages_map = dict(categories.get("ownership_review") or {})
-        for page in pages:
-            entries = rows.get(page.rel_path)
-            if entries:
-                pages_map[page.rel_path] = _bucket(entries, today)
-            else:
-                pages_map.pop(page.rel_path, None)
-        categories["ownership_review"] = pages_map
-        _persist_delta(root, current, categories, today, count_write=False)
+
+    def merge() -> None:
+        with _LOCK:
+            current = _load_shared(root)
+            if current is None:
+                return
+            categories = dict(current.get("categories") or {})
+            pages_map = dict(categories.get("ownership_review") or {})
+            for page in pages:
+                entries = rows.get(page.rel_path)
+                if entries:
+                    pages_map[page.rel_path] = _bucket(entries, today)
+                else:
+                    pages_map.pop(page.rel_path, None)
+            categories["ownership_review"] = pages_map
+            _persist_delta(root, current, categories, today, count_write=False)
+
+    _merge(root, merge, points)
 
 
 def schedule_name_drift_refresh(vault_root: Path) -> None:
@@ -2919,24 +2137,30 @@ def refresh_name_drift(vault_root: Path, *, today: dt.date | None = None) -> Non
     It bumps no emission counter, because no governed write happened.
     """
     from . import audit as audit_module
+    from . import due_state_queue
     from .vault import kb_root
 
     today = today or dt.date.today()
     root = Path(vault_root)
     if _load_shared(root) is None:
         return
+    points = due_state_queue.store_points(root)
     pages = audit_module._parse_all(kb_root(root), root)  # noqa: SLF001 -- the audit's own corpus read
     findings = audit_module._check_name_drift(root, pages)
     rows = _entries_from_findings(root, findings).get(NAME_DRIFT) or {}
-    with _LOCK:
-        current = _load_shared(root)
-        if current is None:
-            return
-        categories = dict(current.get("categories") or {})
-        categories[NAME_DRIFT] = {
-            path: _bucket(entries, today) for path, entries in sorted(rows.items())
-        }
-        _persist_delta(root, current, categories, today, count_write=False)
+
+    def merge() -> None:
+        with _LOCK:
+            current = _load_shared(root)
+            if current is None:
+                return
+            categories = dict(current.get("categories") or {})
+            categories[NAME_DRIFT] = {
+                path: _bucket(entries, today) for path, entries in sorted(rows.items())
+            }
+            _persist_delta(root, current, categories, today, count_write=False)
+
+    _merge(root, merge, points)
 
 
 def _remember_unpersisted(vault_root: Path, payload: dict[str, Any]) -> None:
@@ -2952,7 +2176,7 @@ def _remember_unpersisted(vault_root: Path, payload: dict[str, Any]) -> None:
     if state_path(vault_root).exists():
         return
     key = str(vault_root)
-    with _LOCK:
+    with _UNPERSISTED_LOCK:
         first = key not in _UNPERSISTED
         if len(_UNPERSISTED) >= _UNPERSISTED_CAP:
             _UNPERSISTED.pop(next(iter(_UNPERSISTED)), None)
@@ -3180,8 +2404,11 @@ def _apply_source_half(
     never ages the page state the rows are computed from. Only the Source rows are
     merged, so nothing a later write stored for these pages is overwritten.
     """
+    from . import due_state_queue
     from . import find as find_module
 
+    # Read before the walk: a rebuild that read a later point already holds these rows.
+    points = due_state_queue.store_points(vault_root)
     snapshot = find_module.writer_resolver_snapshot(vault_root)
     page_of = {
         write.path: find_module._CACHE.get(vault_root / write.path, vault_root)
@@ -3191,13 +2418,17 @@ def _apply_source_half(
         vault_root, writes, page_of, resolver=lambda: snapshot
     )
     grouped = _entries_from_findings(vault_root, findings)
-    with _LOCK:
-        current = _load_shared(vault_root)
-        if current is None:
-            return
-        categories = dict(current.get("categories") or {})
-        categories.update(_backlog_rows(categories, source_paths, episode_paths, grouped, today))
-        _save_unless_unchanged(vault_root, current, {**current, "categories": categories})
+
+    def merge() -> None:
+        with _LOCK:
+            current = _load_shared(vault_root)
+            if current is None:
+                return
+            categories = dict(current.get("categories") or {})
+            categories.update(_backlog_rows(categories, source_paths, episode_paths, grouped, today))
+            _save_unless_unchanged(vault_root, current, {**current, "categories": categories})
+
+    _merge(vault_root, merge, points)
 
 
 def _defer_source_half(vault_root: Path, writes: list[PageWrite], *, today: dt.date) -> None:
@@ -3281,6 +2512,7 @@ def _drop_deferred_source(vault_root: Path, key: str) -> None:
         )
 
 
+@_queued
 @_owner_local
 def apply_write_deltas(
     vault_root: Path,
@@ -3308,11 +2540,7 @@ def apply_write_deltas(
     today = today or dt.date.today()
     payload = _load_shared(vault_root)
     if payload is None:
-        # A cold builder can be publishing the projection while this write commits.
-        with _LOCK:
-            payload = _load_shared(vault_root)
-        if payload is None:
-            return None
+        return None
 
     vault_root = Path(vault_root)
     writes = [
@@ -3440,7 +2668,7 @@ def apply_write_deltas(
             # nothing about row groups and must not drop their index.
             "recurrence": current.get("recurrence") or {},
             "role_state": role_index,
-            **_carried_projection_cursors(current),
+            **_carried_backfill_cursors(current),
         }
         _save_unless_unchanged(vault_root, current, updated)
     if source_deferred:
@@ -3457,99 +2685,6 @@ def apply_write_deltas(
 _OUTCOME_FAMILY = "unreflected_outcomes"
 _OBSERVATION_FAMILY = "unreflected_observations"
 _RECURRENCE_FAMILY = "recurring_outcomes"
-_UNROUTED_OBSERVATION = "unrouted"
-# Private projection inputs. The reader renders them as the existing observation family.
-_UNROUTED_OBSERVATIONS = "unrouted_observations"
-
-
-@dataclass(eq=False)
-class PendingObservation:
-    """The committed input while its request worker is still preparing advice."""
-
-    path: str
-    entries: dict[str, Any] | None
-    superseded: bool = False
-    previous: PendingObservation | None = None
-
-
-_PENDING_OBSERVATION_LOCK = threading.Lock()
-_PENDING_OBSERVATIONS: dict[Path, weakref.WeakSet[PendingObservation]] = {}
-
-
-def stage_observation(
-    root: Path,
-    path: str,
-    *,
-    ref: str,
-    terms: Iterable[str],
-    aliases: Iterable[str],
-    facets: Mapping[str, Iterable[str]] | None,
-    source_version: tuple[int, str] | None,
-) -> PendingObservation:
-    """Let a Record that commits next reflect this page before its advice lands."""
-    now = dt.datetime.now(dt.UTC)
-    signal = _observation_signal(path, ref, aliases, facets, source_version, now)
-    entries = None
-    if ref:
-        entries = _bucket([_unrouted_observation(signal, terms, [])], now.date(), now=now)
-    pending = PendingObservation(path, entries)
-    # This runs on the store thread. It never waits on the projection's file I/O lock.
-    with _PENDING_OBSERVATION_LOCK:
-        active = _PENDING_OBSERVATIONS.setdefault(root, weakref.WeakSet())
-        for earlier in active:
-            if earlier.path == path and not earlier.superseded:
-                earlier.superseded = True
-                pending.previous = earlier
-        active.add(pending)
-    return pending
-
-
-def _pending_observation_buckets(pending: PendingObservation | None) -> Iterable[Any]:
-    # Each newer leaf points at the previous in-flight leaf for this path. The stable ref
-    # and the currently matched terms decide which of that leaf's evidence still applies.
-    buckets = []
-    while pending is not None:
-        buckets.append(pending.entries)
-        pending = pending.previous
-    return reversed(buckets)
-
-
-def _observation_signal(
-    path: str,
-    ref: str,
-    aliases: Iterable[str],
-    facets: Mapping[str, Iterable[str]] | None,
-    source_version: tuple[int, str] | None,
-    now: dt.datetime,
-) -> dict[str, Any]:
-    return {
-        "page_path": path,
-        "observation_ref": ref,
-        "observation_aliases": sorted({
-            text for raw in (path, ref, *aliases) if (text := str(raw or "").strip())
-        })[:3],
-        "observed_at": now.isoformat(),
-        **({"source_version": list(source_version)} if source_version is not None else {}),
-        **observation_facets_component(facets),
-    }
-
-
-def _unrouted_observation(
-    signal: dict[str, Any], terms: Iterable[str], reflectors: Iterable[dict[str, Any]],
-) -> dict[str, Any]:
-    return {
-        "path": signal["page_path"],
-        "ref": "",
-        "due": observation_due_at(signal["observed_at"]),
-        "component": {
-            **signal,
-            "family": _OBSERVATION_FAMILY,
-            "kind": _UNROUTED_OBSERVATION,
-            # The matcher also uses the whole title and natural key. Keep authored terms.
-            "terms": list(terms),
-            "reflecting_records": list(reflectors),
-        },
-    }
 
 
 def _settles_at_write_time() -> bool:
@@ -3574,108 +2709,7 @@ def _recurrence_at_write_time() -> bool:
     return _RECURRENCE_FAMILY in STRUCTURED_DELTA_CATEGORIES
 
 
-def _observation_reflectors(bucket: Any, observation_ref: str) -> Iterable[dict[str, Any]]:
-    for previous in _unbucket(bucket):
-        prior = previous.get("component")
-        if not isinstance(prior, Mapping) or prior.get("observation_ref") != observation_ref:
-            continue
-        for record in prior.get("reflecting_records") or ():
-            if not isinstance(record, Mapping) or not record.get("path") or not record.get("key"):
-                continue
-            collection = record.get("collection") or prior.get("collection")
-            if collection:
-                yield {
-                    **record,
-                    "collection": collection,
-                    "basis_terms": record.get("basis_terms", prior.get("matched_terms") or ()),
-                }
-
-
-def _moved_reflectors(bucket: Any, signal: Mapping[str, Any]) -> Iterable[dict[str, Any]]:
-    aliases = set(signal["observation_aliases"])
-    for record in _observation_reflectors(bucket, signal["observation_ref"]):
-        path_fields = record.pop("path_link_fields", None)
-        if path_fields is not None:
-            fields = set(record.pop("stable_link_fields", ()))
-            for alias in aliases:
-                fields.update(path_fields.get(alias, ()))
-            record["link_fields"] = sorted(fields)
-            if not fields:
-                if not record.get("key_fields"):
-                    continue
-                record["support"] = "natural_key"
-        elif record.get("support") == "link":
-            # Older projections recorded the supporting row without the link's target.
-            record["recheck_moved_link"] = True
-        yield record
-
-
-def _matched_reflection(record: Mapping[str, Any], matched: set[str]) -> dict[str, Any] | None:
-    support = record.get("support")
-    saved = {
-        key: value for key, value in record.items() if key not in {"collection", "basis_terms"}
-    }
-    if support == "link":
-        return saved
-    if support == "natural_key":
-        terms = sorted(matched.intersection(record.get("terms") or ()))
-        return {**saved, "terms": terms} if terms else None
-    return saved if matched == set(record.get("basis_terms") or ()) else None
-
-
-def _bind_observation_route(
-    signal: Mapping[str, Any], route: Mapping[str, Any], claims: Mapping[str, Any] | None,
-) -> dict[str, Any] | None:
-    collection = str(route.get("collection") or "")
-    claim = claims.get(collection) if isinstance(claims, Mapping) else None
-    if not isinstance(claim, Mapping) or not claim.get("collection_id"):
-        return None
-    matched = set(route.get("matched_terms") or ())
-    return {
-        **{key: value for key, value in signal.items() if key != "kind"},
-        "collection": collection,
-        "collection_id": claim["collection_id"],
-        "collection_title": route.get("title"),
-        "matched_terms": sorted(matched),
-        "reflecting_records": [
-            support for record in signal.get("reflecting_records") or ()
-            if isinstance(record, Mapping) and record.get("collection") == collection
-            and (support := _matched_reflection(record, matched)) is not None
-        ],
-    }
-
-
-def _current_observation_source(root: Path, path: str, component: Mapping[str, Any]) -> bool:
-    version = _observation_source_version(component)
-    if version is None:
-        return True
-    from .collection_store.connection import CollectionStoreError
-    from .vault_store import mode, read
-
-    try:
-        meta = read.owned_meta(root, path)
-        if meta is not None:
-            return (meta.revision, meta.sha256) == version
-        if not mode.store_mode_for_reads(root):
-            from . import vault
-
-            content = vault.read_bytes_without_pinning(root / path, root)
-            return hashlib.sha256(content).hexdigest() == version[1]
-    except (OSError, CollectionStoreError):
-        return False
-    return False
-
-
-def _observation_source_version(component: Any) -> tuple[int, str] | None:
-    version = component.get("source_version") if isinstance(component, Mapping) else None
-    if (
-        isinstance(version, list) and len(version) == 2
-        and type(version[0]) is int and isinstance(version[1], str)
-    ):
-        return version[0], version[1]
-    return None
-
-
+@_queued
 def apply_observation_write_delta(
     vault_root: Path,
     *,
@@ -3686,73 +2720,49 @@ def apply_observation_write_delta(
     observed_at: dt.datetime | None = None,
     observation_aliases: Iterable[str] = (),
     facets: Mapping[str, Iterable[str]] | None = None,
-    routing_available: bool = True,
-    source_version: tuple[int, str] | None = None,
-    pending: PendingObservation | None = None,
 ) -> dict[str, Any] | None:
     """Fold one committed observation into its own structured family.
 
     `facets` are the page's type, category, project and tags; they are stored
     so a serve under a narrower audience re-applies `claims.match` exactly as
     the write did. Return None when the bucket is unchanged or state is unavailable.
-    If routing was unavailable, keep the page signal for the read's own routing decision.
     """
-    from . import collection_claims
-
-    if not _observations_at_write_time():
+    if not _observations_at_write_time() or not _projection_exists(vault_root):
         return None
     now = observed_at or dt.datetime.now(dt.UTC)
     if now.tzinfo is None:
         now = now.replace(tzinfo=dt.UTC)
     now = now.astimezone(dt.UTC)
     with _LOCK:
-        if pending is not None and pending.superseded:
-            return None
         current = _load_shared(vault_root)
         if current is None:
             return None
         categories = dict(current.get("categories") or {})
         pages = dict(categories.get(_OBSERVATION_FAMILY) or {})
-        unrouted = dict(categories.get(_UNROUTED_OBSERVATIONS) or {})
-        previous_bucket = pages.get(path) or unrouted.get(path)
-        previous = _unbucket(previous_bucket)
-        if source_version is not None and any(
-            (version := _observation_source_version(entry.get("component"))) is not None
-            and version[0] > source_version[0]
-            for entry in previous
-        ):
-            return None
-        signal = _observation_signal(
-            path, observation_ref, observation_aliases, facets, source_version, now,
-        )
-        reflectors = {
-            (record["collection"], record["path"], record["key"]): record
-            for bucket in chain((previous_bucket,), _pending_observation_buckets(pending))
-            for record in _observation_reflectors(bucket, observation_ref)
-        }
-        # A newer write can inherit reflection evidence from a worker whose route
-        # has not landed. Keep that evidence for the reader's row and field checks.
-        neutral = not routing_available or any(
-            "link_fields" in record or "key_fields" in record for record in reflectors.values()
-        )
-        collection = str(routing.get("collection") or "") if isinstance(routing, Mapping) else ""
-        manifest = _load_manifest(Path(vault_root), collection) if not neutral and collection else None
-        if isinstance(routing, Mapping) and (manifest is None or manifest.semantic_profile != "records"):
-            # A selected route that cannot be confirmed is different from a definite no-match.
-            neutral = True
         replacement: dict[str, Any] | None = None
-        if neutral:
-            replacement = _unrouted_observation(signal, terms, reflectors.values())
-        elif isinstance(routing, Mapping):
+        if isinstance(routing, Mapping):
+            collection = str(routing.get("collection") or "")
+            manifest = _load_manifest(Path(vault_root), collection) if collection else None
             if manifest is not None and manifest.semantic_profile == "records":
                 from . import audit as audit_module
+                from . import collection_claims
 
                 component = {
-                    **signal,
                     "collection": collection,
                     "collection_id": str(manifest.collection_id),
                     "collection_title": str(manifest.title),
+                    "page_path": str(path),
+                    "observation_ref": str(observation_ref),
+                    "observation_aliases": sorted(
+                        {
+                            text
+                            for raw in (path, observation_ref, *observation_aliases)
+                            if (text := str(raw or "").strip())
+                        }
+                    )[:3],
                     "terms": sorted(collection_claims.normalize_terms(terms)),
+                    "observed_at": now.isoformat(),
+                    **observation_facets_component(facets),
                 }
                 finding = audit_module.unreflected_observation_component(
                     component,
@@ -3770,102 +2780,68 @@ def apply_observation_write_delta(
                             for term in (finding.component or {}).get("matched_terms") or ()
                         )
                         retained: dict[tuple[str, str], dict[str, Any]] = {}
-                        for record in reflectors.values():
-                            if record["collection"] != collection:
+                        for previous in _unbucket(pages.get(str(path))):
+                            prior = previous.get("component")
+                            if (
+                                not isinstance(prior, Mapping)
+                                or prior.get("collection") != collection
+                                or prior.get("observation_ref") != str(observation_ref)
+                            ):
                                 continue
-                            record_path, record_key = record["path"], record["key"]
-                            if _page_exists(Path(vault_root), record_path) is False:
-                                continue
-                            support = _matched_reflection(record, matched)
-                            if support is not None:
-                                retained[(record_path, record_key)] = support
+                            old_matched = {
+                                str(term) for term in prior.get("matched_terms") or ()
+                            }
+                            for record in prior.get("reflecting_records") or ():
+                                if not isinstance(record, Mapping):
+                                    continue
+                                record_path = str(record.get("path") or "")
+                                record_key = str(record.get("key") or "")
+                                if (
+                                    not record_path
+                                    or not record_key
+                                    or _page_exists(Path(vault_root), record_path) is False
+                                ):
+                                    continue
+                                support = record.get("support")
+                                if support == "link":
+                                    retained[(record_path, record_key)] = dict(record)
+                                elif support == "natural_key":
+                                    terms_supported = sorted(
+                                        matched
+                                        & {
+                                            str(term)
+                                            for term in record.get("terms") or ()
+                                        }
+                                    )
+                                    if terms_supported:
+                                        retained[(record_path, record_key)] = {
+                                            "path": record_path,
+                                            "key": record_key,
+                                            "support": "natural_key",
+                                            "terms": terms_supported,
+                                        }
+                                elif matched == old_matched:
+                                    retained[(record_path, record_key)] = dict(record)
                         replacement["component"] = {
                             **dict(replacement.get("component") or {}),
                             "reflecting_records": [
                                 retained[key] for key in sorted(retained)
                             ],
                         }
-        target = unrouted if neutral else pages
-        other = pages if neutral else unrouted
         bucket = _bucket([replacement], now.date(), now=now) if replacement is not None else None
         _track_batch_path(vault_root, str(path))
-        point = _observation_write_point(Path(vault_root), current, path, source_version)
-        prior_no_match = current.get(_OBSERVATION_NO_MATCH) or {}
-        no_match = dict(prior_no_match)
-        if (source_version is not None and point is None and not neutral and bucket is None
-                and _read_observation_checkpoint(current) is not None):
-            # An earlier unfinished write can hold the cursor. Preserve this write's definite absence.
-            no_match[path] = list(source_version)
-        else:
-            no_match.pop(path, None)
-        point_moved = point is not None and point != current.get(_OBSERVATION_AUDIT_POINT)
-        no_match_changed = no_match != prior_no_match
-        if bucket == target.get(path) and path not in other and not point_moved and not no_match_changed:
-            return None
-        other.pop(path, None)
         if bucket is None:
-            target.pop(path, None)
+            if str(path) not in pages:
+                return None
+            pages.pop(str(path), None)
         else:
-            target[path] = bucket
+            if bucket == pages.get(str(path)):
+                return None
+            pages[str(path)] = bucket
         categories[_OBSERVATION_FAMILY] = pages
-        if unrouted:
-            categories[_UNROUTED_OBSERVATIONS] = unrouted
-        else:
-            categories.pop(_UNROUTED_OBSERVATIONS, None)
         return _persist_delta(
-            Path(vault_root), current, categories, now.date(), count_write=False, observation_point=point,
-            observation_no_match=no_match if no_match_changed else None,
+            Path(vault_root), current, categories, now.date(), count_write=False
         )
-
-
-def _observation_move_targets(root: Path, moves, manifest, values) -> dict[str, tuple[str, ...]]:
-    """Find the current aliases of parked identities in one canonical snapshot."""
-    from . import audit as audit_module
-    from . import memory_refs, request_budget
-    from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
-    from .vault_store import read
-
-    links = set(audit_module._observation_path_links(manifest, values))
-    if not links:
-        return {}
-    wanted = {
-        identity: ref for bucket in moves.values() for entry in _unbucket(bucket)
-        if (ref := (entry.get("component") or {}).get("observation_ref"))
-        if (identity := memory_refs.parse_memory_ref(ref)) is not None
-    }
-    explicit = set()
-    for raw in links:
-        path = managed_form(managed_respell(raw.strip().replace("\\", "/")))
-        if _observation_path(path):
-            explicit.add(path if path.lower().endswith(".md") else f"{path}.md")
-    allowance = request_budget.ReadCheckpoint(
-        request_budget.current() or request_budget.RequestBudget(seconds=request_budget.ACTIVATION_DOOR_BUDGET_SECONDS),
-        bound_store_reads=True,
-        parent=request_budget.current_checkpoint(),
-    )
-    try:
-        with request_budget.checking(allowance), read.snapshot(
-            root, join_request=False, holder="observation-move-targets",
-        ) as view:
-            # The index may lag a move. Check both its candidates and the Record's own literal paths.
-            indexed = memory_refs.store_identity_candidates_at(view.connection, list(wanted))
-            metadata = view.page_metas(explicit | {path for _, path in indexed if _observation_path(path)})
-    except (CollectionStoreError, CollectionStoreUnavailable, OSError, sqlite3.Error,
-            request_budget.ReadBudgetExhausted):
-        log.debug("stored observation aliases unavailable", exc_info=True)
-        return {}
-    targets: dict[str, set[str]] = {}
-    for path, meta in metadata.items():
-        frontmatter = json.loads(meta.frontmatter_json or "{}")
-        if (ref := wanted.get(memory_refs.read_identity(frontmatter).id)) is None:
-            continue
-        companion = frontmatter.get("governance_companion")
-        alias = companion.get("artifact_path") if isinstance(companion, Mapping) else None
-        aliases = targets.setdefault(ref, set())
-        aliases.add(path)
-        if isinstance(alias, str):
-            aliases.add(alias)
-    return {ref: tuple(sorted(paths)) for ref, paths in targets.items()}
 
 
 def _settle_observations_for_record(
@@ -3876,13 +2852,10 @@ def _settle_observations_for_record(
     values: Mapping[str, Any],
     today: dt.date,
     affected_paths: set[str] | None = None,
-    *,
-    move_targets: Mapping[str, tuple[str, ...]] | None = None,
 ) -> None:
     """Refresh one record's reflection support without rescanning Records."""
     from . import audit as audit_module
 
-    parked = move_targets is not None
     for page_path in list(pages):
         retained: list[dict[str, Any]] = []
         changed = False
@@ -3891,10 +2864,10 @@ def _settle_observations_for_record(
             if not isinstance(component, Mapping) or component.get("family") != _OBSERVATION_FAMILY:
                 retained.append(entry)
                 continue
-            kind = component.get("kind")
-            neutral = kind == _UNROUTED_OBSERVATION
-            collection = str(manifest.path)
-            if kind == BACKFILL_KIND or (not neutral and component.get("collection") != collection):
+            if (
+                str(component.get("collection") or "") != str(manifest.path)
+                or component.get("kind") == BACKFILL_KIND
+            ):
                 # A grouped backfill is recompute-only: reconcile re-derives
                 # which of its pages a record now reflects.
                 retained.append(entry)
@@ -3906,38 +2879,20 @@ def _settle_observations_for_record(
                 and not (
                     str(record.get("path") or "") == str(path)
                     and str(record.get("key") or "") == str(key)
-                    and (not neutral or record.get("collection") == collection)
                 )
             ]
-            observation_ref = str(component.get("observation_ref") or "")
-            authored_terms = (component.get("terms") or ()) if (parked or neutral) else None
-            targets = move_targets.get(observation_ref, ()) if move_targets is not None else ()
             support = audit_module._record_observation_support(
                 manifest,
                 values,
-                page_path="" if parked else str(component.get("page_path") or ""),
-                observation_ref=observation_ref,
+                page_path=str(component.get("page_path") or ""),
+                observation_ref=str(component.get("observation_ref") or ""),
                 matched_terms=component.get("matched_terms") or (),
-                observation_aliases=targets if parked else component.get("observation_aliases") or (),
-                authored_terms=authored_terms,
+                observation_aliases=component.get("observation_aliases") or (),
             )
             if support is not None:
-                reflector = {"path": str(path), "key": str(key), **support}
-                if parked and support.get("link_fields"):
-                    link_fields = support["link_fields"]
-                    reflector["path_link_fields"] = {
-                        target: [name for name in link_fields if audit_module._link_targets_observation(
-                            values.get(name), page_path=target, observation_ref="",
-                        )] for target in targets
-                    }
-                    reflector["stable_link_fields"] = [
-                        name for name in link_fields if audit_module._link_targets_observation(
-                            values.get(name), page_path="", observation_ref=observation_ref,
-                        )
-                    ]
-                if neutral:
-                    reflector["collection"] = collection
-                reflectors.append(reflector)
+                reflectors.append(
+                    {"path": str(path), "key": str(key), **support}
+                )
             retained.append(
                 {
                     **entry,
@@ -3963,19 +2918,6 @@ def _settle_observations_for_record(
             pages[page_path] = replacement
         else:
             pages.pop(page_path, None)
-
-
-def _settle_pending_observations(root: Path, manifest: Any, path: str, key: str,
-                                 values: Mapping[str, Any], today: dt.date) -> None:
-    # The caller holds the projection lock. Registration only holds the short in-memory lock.
-    with _PENDING_OBSERVATION_LOCK:
-        pending = tuple(_PENDING_OBSERVATIONS.get(root, ()))
-    for observation in pending:
-        if observation.entries is None:
-            continue
-        pages = {observation.path: observation.entries}
-        _settle_observations_for_record(pages, manifest, path, key, values, today)
-        observation.entries = pages[observation.path]
 
 
 def _bindings_index(payload: Any) -> dict[str, list[dict[str, Any]]]:
@@ -4305,9 +3247,6 @@ def _persist_delta(
     claims: dict[str, Any] | None = None,
     recurrence: dict[str, Any] | None = None,
     count_write: bool = True,
-    observation_point: list[str | int] | None = None,
-    observation_no_match: dict | None = None,
-    observation_moves: dict | None = None,
 ) -> dict[str, Any]:
     updated = {
         "version": SCHEMA_VERSION,
@@ -4329,25 +3268,16 @@ def _persist_delta(
         "claims": claims if claims is not None else current.get("claims") or {},
         "recurrence": recurrence if recurrence is not None else current.get("recurrence") or {},
         "role_state": current.get("role_state"),
-        **_carried_projection_cursors(current),
+        **_carried_backfill_cursors(current),
     }
-    if observation_point is not None:
-        updated[_OBSERVATION_AUDIT_POINT] = observation_point
-    if observation_no_match is not None:
-        updated[_OBSERVATION_NO_MATCH] = observation_no_match
-    if observation_moves is not None:
-        updated[_OBSERVATION_MOVES] = observation_moves
     _save_unless_unchanged(vault_root, current, updated)
     return updated
 
 
-def _carried_projection_cursors(current: Mapping[str, Any]) -> dict[str, Any]:
-    """Other deltas preserve the observation audit and backfill progress."""
+def _carried_backfill_cursors(current: Mapping[str, Any]) -> dict[str, Any]:
+    """A write learns nothing about backfill progress; keep what recompute left."""
     cursors = current.get("backfill_cursors")
-    return {
-        **({"backfill_cursors": dict(cursors)} if isinstance(cursors, dict) else {}),
-        **{key: current[key] for key in _OBSERVATION_RECOVERY_KEYS if key in current},
-    }
+    return {"backfill_cursors": dict(cursors)} if isinstance(cursors, dict) else {}
 
 
 def _prune_missing_joined(
@@ -4396,6 +3326,7 @@ def _prune_missing_joined(
 
 
 @canonical_read
+@_queued
 def apply_record_write_delta(
     vault_root: Path,
     manifest: Any,
@@ -4423,6 +3354,11 @@ def apply_record_write_delta(
     from . import audit as audit_module
 
     today = today or dt.date.today()
+    # A cheap existence probe, not a parse: the only question before the lock is
+    # "is there a projection at all?", and answering it by decoding a 100 KB file
+    # doubled the write's JSON cost to skip a lock nobody else is holding.
+    if not _projection_exists(vault_root):
+        return None
     with _LOCK:
         current = _load_shared(vault_root)
         if current is None:
@@ -4457,22 +3393,12 @@ def apply_record_write_delta(
         claim_row["items"] = items
         claims[str(manifest.path)] = claim_row
         categories = dict(current.get("categories") or {})
-        observation_moves = None
         if _observations_at_write_time():
-            for family in (_OBSERVATION_FAMILY, _UNROUTED_OBSERVATIONS):
-                if family in categories:
-                    observation_pages = dict(categories[family])
-                    _settle_observations_for_record(
-                        observation_pages, manifest, path, key, values, today, affected_paths
-                    )
-                    categories[family] = observation_pages
-            if pending_moves := current.get(_OBSERVATION_MOVES):
-                observation_moves = dict(pending_moves)
-                targets = _observation_move_targets(Path(vault_root), observation_moves, manifest, values)
-                _settle_observations_for_record(
-                    observation_moves, manifest, path, key, values, today, move_targets=targets,
-                )
-            _settle_pending_observations(Path(vault_root), manifest, path, key, values, today)
+            observation_pages = dict(categories.get(_OBSERVATION_FAMILY) or {})
+            _settle_observations_for_record(
+                observation_pages, manifest, path, key, values, today, affected_paths
+            )
+            categories[_OBSERVATION_FAMILY] = observation_pages
         recurrence = None
         if _recurrence_at_write_time():
             recurrence = _apply_recurrence_delta(
@@ -4494,7 +3420,6 @@ def apply_record_write_delta(
                 today,
                 claims=claims,
                 recurrence=recurrence,
-                observation_moves=observation_moves,
             )
         index = _bindings_index(current)
         # A summary collection declares no planning join (its manifest refuses
@@ -4580,11 +3505,11 @@ def apply_record_write_delta(
             bindings=registered,
             claims=claims,
             recurrence=recurrence,
-            observation_moves=observation_moves,
         )
 
 
 @canonical_read
+@_queued
 def apply_plan_write_delta(
     vault_root: Path,
     manifest: Any,
@@ -4613,6 +3538,11 @@ def apply_plan_write_delta(
     from . import audit as audit_module
 
     today = today or dt.date.today()
+    # A cheap existence probe, not a parse: the only question before the lock is
+    # "is there a projection at all?", and answering it by decoding a 100 KB file
+    # doubled the write's JSON cost to skip a lock nobody else is holding.
+    if not _projection_exists(vault_root):
+        return None
     with _LOCK:
         current = _load_shared(vault_root)
         if current is None:
@@ -4754,12 +3684,10 @@ def block_for_structured_write(
     carry the block, and recording delivery here would burn the session's one
     emission on a response that never showed it.
     """
-    # Check before opening the authorization snapshot. On a miss, wait for
-    # any cold publication that may have checked its revision before the commit.
-    if not state_path(vault_root).exists():
-        with _LOCK:
-            if not state_path(vault_root).exists():
-                return None
+    # No projection means no advisory read. Check before the canonical delta
+    # opens its authorization snapshot; populated projections still use it.
+    if not _projection_exists(vault_root):
+        return None
     profile = str(getattr(manifest, "semantic_profile", "") or "")
     delta = apply_plan_write_delta if profile == "planning" else apply_record_write_delta
     affected_paths = {path}
@@ -5378,7 +4306,6 @@ def served_entries(
     recover: bool = True,
     payload: dict[str, Any] | None = None,
     include_triaged: bool = False,
-    _unverified_observations: list[bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Every open item this audience may see, most-overdue first.
 
@@ -5388,7 +4315,7 @@ def served_entries(
     """
     rows = _served_rows(
         vault_root, today=today, now=now, principal=principal, purpose=purpose,
-        paths=paths, recover=recover, payload=payload, unverified_observations=_unverified_observations,
+        paths=paths, recover=recover, payload=payload,
     )
     return rows if include_triaged else [row for row in rows if not row.get(TRIAGED)]
 
@@ -5403,7 +4330,6 @@ def _served_rows(
     paths: frozenset[str] | None = None,
     recover: bool = True,
     payload: dict[str, Any] | None = None,
-    unverified_observations: list[bool] | None = None,
 ) -> list[dict[str, Any]]:
     """Every item this audience may see, triaged ones flagged, most-overdue first -- memoised.
 
@@ -5462,60 +4388,24 @@ def _served_rows(
         now = now.astimezone(dt.UTC)
     effective_now = now or dt.datetime.now(dt.UTC)
     today = today or effective_now.date()
-
-    def check_repair() -> None:
-        if payload is None:
-            return
-        release = None
-
-        def permits(path):
-            nonlocal release
-            if release is None:
-                writer = bound_writer(vault_root)
-                release = writer._operation.allows_file if writer is not None else (
-                    egress_module.release_walk_filter(vault_root, principal=principal, purpose=purpose)
-                    or (lambda _path: True)
-                )
-            return release(path)
-
-        if not _observation_repairs_current(vault_root, payload, authorize_path=permits, paths=paths,
-                                            principal=principal) and unverified_observations is not None:
-            unverified_observations.append(True)
-
     if paths is not None or not recover:
         # A partial audience view never populates or reuses the full served cache.
-        payload = payload if payload is not None else _load_shared(vault_root)
-        check_repair()
-        rows, *_ = _served_entries_uncached(
+        return _served_entries_uncached(
             vault_root, today=today, now=effective_now, principal=principal,
             purpose=purpose, paths=paths, recover=recover, payload=payload,
-            include_unrouted=False,
-        )
-        return _with_unrouted_observations(
-            vault_root, rows, payload, today=today, now=effective_now,
-            principal=principal, purpose=purpose, paths=paths, unverified_observations=unverified_observations,
-        )
+        )[0]
     writer = bound_writer(vault_root)
     if writer is not None:
-        payload = _load_shared(vault_root)
-        check_repair()
         return _served_entries_uncached(
-            vault_root, today=today, now=effective_now, principal=principal, purpose=purpose, payload=payload,
-            unverified_observations=unverified_observations,
+            vault_root, today=today, now=effective_now, principal=principal, purpose=purpose
         )[0]
     with call_spans.span("recall.due_state.identity", {}):
         projection_token, payload, review_token = _served_identity(vault_root)
-    check_repair()
     if projection_token is None or review_token is None:
         rows, *_ = _served_entries_uncached(
-            vault_root, today=today, now=effective_now, principal=principal, purpose=purpose,
-            include_unrouted=False,
+            vault_root, today=today, now=effective_now, principal=principal, purpose=purpose
         )
-        return _with_unrouted_observations(
-            vault_root, rows, payload if payload is not None else _load_shared(vault_root),
-            today=today, now=effective_now,
-            principal=principal, purpose=purpose, unverified_observations=unverified_observations,
-        )
+        return rows
     # The bound principal, or None for a call no surface bound, exactly as the uncached build
     # above receives it. Resolving an unbound call to the floor principal here made an owner-only
     # family (`owner_only_aggregate`) appear in a first, uncached answer and vanish from the next.
@@ -5594,92 +4484,12 @@ def _served_rows(
                 _schedule_served_refresh(
                     vault_root, key, today=today, now=now, principal=who, purpose=purpose
                 )
-            return _with_unrouted_observations(
-                vault_root, rows, payload, today=today, now=effective_now,
-                principal=who, purpose=purpose, unverified_observations=unverified_observations,
-            )
+            return rows
     rows, _stored = _build_served(
         vault_root, key, today=today, now=effective_now, principal=who,
         purpose=purpose, payload=payload, built=monotonic, role_state=role_state,
     )
-    return _with_unrouted_observations(
-        vault_root, rows, payload, today=today, now=effective_now, principal=who, purpose=purpose,
-        unverified_observations=unverified_observations,
-    )
-
-
-def _with_unrouted_observations(
-    vault_root: Path,
-    rows: list[dict[str, Any]],
-    payload: dict[str, Any] | None,
-    *,
-    today: dt.date,
-    now: dt.datetime,
-    principal: Any,
-    purpose: str | None,
-    paths: frozenset[str] | None = None,
-    unverified_observations: list[bool] | None = None,
-) -> list[dict[str, Any]]:
-    # The memo holds routed entries. These have to prove current source bytes and route anew.
-    unrouted = ((payload or {}).get("categories") or {}).get(_UNROUTED_OBSERVATIONS) or {}
-    if paths is not None:
-        unrouted = {path: unrouted[path] for path in paths if path in unrouted}
-    if not unrouted:
-        return rows
-    from . import request_budget
-    from .cli_ops import OpError
-    from .collection_store import runtime
-    from .collection_store.connection import CollectionStoreError
-    from .governance.egress import release_walk_filter
-    from .governance.principal import current_principal, declared_purpose_scope
-
-    pending = {
-        "categories": {_UNROUTED_OBSERVATIONS: unrouted},
-        "claims": (payload or {}).get("claims"),
-    }
-
-    def resolve():
-        writer = bound_writer(vault_root)
-        unverified: list[bool] = []
-        with writer.read_snapshot() if writer is not None else nullcontext():
-            entries = _served_entries_uncached(
-                vault_root, today=today, now=now, principal=principal, purpose=purpose,
-                payload=pending, recover=False, unverified_observations=unverified,
-            )[0]
-        return entries, bool(unverified)
-
-    caller = current_principal()
-    if caller is not None and (principal is None or principal == caller):
-        allowance = request_budget.ReadCheckpoint(
-            request_budget.current() or request_budget.RequestBudget(
-                seconds=request_budget.ACTIVATION_DOOR_BUDGET_SECONDS,
-            ),
-            bound_store_reads=True,
-            parent=request_budget.current_checkpoint(),
-        )
-        try:
-            with declared_purpose_scope(purpose), request_budget.checking(allowance):
-                resolved, unverified = runtime.read_served(vault_root, resolve)
-                allowance.result_ready()
-        except (OpError, CollectionStoreError, request_budget.ReadBudgetExhausted) as error:
-            # A background store read must not queue behind a write.
-            log.debug("optional observation read unavailable (%s)", type(error).__name__)
-            resolved, unverified = [], False
-            if unverified_observations is not None:
-                try:
-                    keep = release_walk_filter(vault_root, principal=principal, purpose=purpose)
-                    unverified = any(
-                        any((due := _datetime(entry.get("due"))) is not None and due <= now
-                            for entry in _unbucket(bucket)) and (keep is None or keep(path))
-                        for path, bucket in unrouted.items()
-                    )
-                except Exception:  # noqa: BLE001 - a coverage marker also requires release
-                    pass
-    else:
-        resolved, unverified = resolve()
-    if unverified and unverified_observations is not None:
-        unverified_observations.append(True)
-    return sorted([*rows, *resolved], key=_served_row_order) if resolved else rows
+    return rows
 
 
 def _serve_slot(key: tuple[Any, ...]) -> tuple[Any, ...]:
@@ -6016,9 +4826,6 @@ def reset_serve_cache() -> None:
         _FINGERPRINTS.clear()
     with _SHARED_LOCK:
         _SHARED.clear()
-    with _ROUTE_MEMO_LOCK:
-        _RECOVERY_TARGETS.clear()
-        _ROUTE_MEMO.clear()
     _LEDGER_WRITE_FAILED.clear()
 
 
@@ -6090,8 +4897,6 @@ def _served_entries_uncached(
     recover: bool = True,
     sources: dict[tuple[str, str, str], list[tuple[str, str, str, str]]] | None = None,
     role_state: _ServedRoleState | None = None,
-    include_unrouted: bool = True,
-    unverified_observations: list[bool] | None = None,
 ) -> tuple[list[dict[str, Any]], dt.datetime | None, dict[str, bool], str | None]:
     """The build behind `served_entries`, and what a memo of it must re-check.
 
@@ -6114,7 +4919,6 @@ def _served_entries_uncached(
     dropped, only after the audience filter: `outstanding` counts what the
     audience may see, before review state.
     """
-    from . import request_budget
     from .governance import egress as egress_module
 
     horizon: dt.datetime | None = None
@@ -6198,13 +5002,9 @@ def _served_entries_uncached(
     routing = _routing_snapshot(vault_root, payload, keep)
     refs = _refs_resolver(vault_root, payload, keep)
 
+    order = {category: rank for rank, category in enumerate(PROJECTION_CATEGORIES)}
     rows: list[dict[str, Any]] = []
     categories = dict(payload.get("categories") or {})
-    unrouted = categories.get(_UNROUTED_OBSERVATIONS)
-    if include_unrouted and sources is None and unrouted:
-        categories[_OBSERVATION_FAMILY] = {
-            **(categories.get(_OBSERVATION_FAMILY) or {}), **unrouted,
-        }
     role_index = payload.get("role_state")
     role_families: frozenset[str] = frozenset()
     if isinstance(role_index, dict):
@@ -6268,7 +5068,6 @@ def _served_entries_uncached(
                 continue
             for bucket_key, date_key in (("open", "due_since"), ("pending", "due_on")):
                 for entry in entries.get(bucket_key) or []:
-                    request_budget.checkpoint()
                     if not isinstance(entry, dict):
                         continue
                     due = _date(entry.get(date_key))
@@ -6288,9 +5087,7 @@ def _served_entries_uncached(
                         continue  # withheld: contributes to nothing, anywhere
                     stored = entry
                     if keep is not None:
-                        entry = _survivors_only(
-                            vault_root, entry, keep, routing, refs, claims=payload.get("claims")
-                        )
+                        entry = _survivors_only(vault_root, entry, keep, routing, refs)
                         if entry is None:
                             # Every page this finding was ABOUT is withheld from
                             # this audience, so under that audience there is no
@@ -6324,11 +5121,7 @@ def _served_entries_uncached(
                         # `outstanding` keeps it, so a counter never re-raises it.
                         **({TRIAGED: True} if triaged else {}),
                     }
-                    neutral_observation = (
-                        isinstance(component, Mapping)
-                        and component.get("kind") == _UNROUTED_OBSERVATION
-                    )
-                    if sources is not None and not neutral_observation:
+                    if sources is not None:
                         origins = sources.setdefault(
                             (category, row["ref"], row["fingerprint"]), []
                         )
@@ -6361,23 +5154,16 @@ def _served_entries_uncached(
     # The backlogs sort after every obligation for the same reason: an import of
     # thousands of old captures, or a vault of long notes, must not push a due
     # prediction out. The backlogs keep the order of `BACKLOG_CATEGORIES`.
-    rows.sort(key=_served_row_order)
-    if routing.unverified_links and unverified_observations is not None:
-        unverified_observations.append(True)
-    return rows, horizon, asked, role_token
-
-
-def _served_row_order(row: dict[str, Any]) -> tuple[Any, ...]:
-    return (
-        _backlog_rank(row["category"]),
-        row["due_since"] == _NO_DATE,
-        row["due_since"],
-        _SERVED_CATEGORY_ORDER[row["category"]],
-        row["ref"],
+    rows.sort(
+        key=lambda row: (
+            _backlog_rank(row["category"]),
+            row["due_since"] == _NO_DATE,
+            row["due_since"],
+            order[row["category"]],
+            row["ref"],
+        )
     )
-
-
-_SERVED_CATEGORY_ORDER = {category: rank for rank, category in enumerate(PROJECTION_CATEGORIES)}
+    return rows, horizon, asked, role_token
 
 
 def _backlog_rank(category: str) -> int:
@@ -6694,10 +5480,8 @@ def served(
     once a day, and it appears only once the rotation has run.
     """
     _schedule_ownership_rotation(vault_root, today=today or dt.date.today())
-    unverified: list[bool] = []
     rows = served_entries(
-        vault_root, today=today, principal=principal, purpose=purpose, include_triaged=True,
-        _unverified_observations=unverified,
+        vault_root, today=today, principal=principal, purpose=purpose, include_triaged=True
     )
     with call_spans.span("recall.due_state.promotions", {}):
         promoted = promotions_module.served_rows(
@@ -6710,9 +5494,13 @@ def served(
     backlog = [row for row in rows if _backlog_rank(row["category"])]
     before_notice = max(0, TOP_LIMIT - len(leading) - bool(trailing))
     rows = [*leading, *authored[:before_notice], *trailing, *authored[before_notice:], *backlog]
-    if not rows and not unverified:
-        return None
-    result = block(rows) or {"total": 0, "categories": {}, "top": []}
+    from . import due_state_queue
+
+    # A lost update that waits for its rebuild (S1 arm): the counts may miss it, and say so.
+    incomplete = {"incomplete": REBUILDING} if due_state_queue.lost(vault_root) else {}
+    if not rows:
+        return {"total": 0, "categories": {}, "top": [], **incomplete} if incomplete else None
+    result = {**(block(rows) or {"total": 0, "categories": {}, "top": []}), **incomplete}
     from . import ownership_rotation
 
     # The count is vault-wide, so no filter can remove what a withheld page contributed to it:
@@ -6728,7 +5516,6 @@ def served(
         **result,
         "outstanding_total": len(rows),
         "outstanding": _counted(rows),
-        **({"observation_coverage": "incomplete"} if unverified else {}),
         **({"ownership_never_asked": never_asked} if never_asked is not None else {}),
     }
 
@@ -6762,22 +5549,6 @@ def block_for_write(
     )
     if payload is None:
         return None
-    return affected_block_for_write(vault_root, rel_path, payload=payload, today=today)
-
-
-def affected_block_for_write(
-    vault_root: Path,
-    rel_path: str,
-    *,
-    payload: dict[str, Any],
-    today: dt.date | None = None,
-) -> dict[str, Any] | None:
-    """The serve half of `block_for_write`, over the projection its `apply_write_delta` returned.
-
-    A store-mode save runs the delta on its request worker and this serve in the served snapshot
-    bound as the writer, because counting is an egress decision
-    (``keep-saves-off-the-store-thread``).
-    """
     from .governance import egress as egress_module
 
     with egress_module.disclosure_boundary(Path(vault_root), "due_state_advisory"):
@@ -6901,7 +5672,7 @@ def _digest(payload: dict[str, Any]) -> str:
 
 
 def _remember_emission(key: tuple[str, str, str, str], digest: str) -> bool:
-    """Record `digest` for `key` under `_LOCK`; False when it already held it."""
+    """Record `digest` for `key` under `_EMISSION_LOCK`; False when it already held it."""
     if _EMISSION.get(key) == digest:
         return False
     if len(_EMISSION) >= _EMISSION_CAP:
@@ -6920,7 +5691,7 @@ def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) ->
     ledger: the value is the carrier's own, and `scope` keeps it apart from the
     due-state digests.
     """
-    with _LOCK:
+    with _EMISSION_LOCK:
         return _EMISSION.get((*emission_key(vault_root, session=session), scope))
 
 
@@ -6933,7 +5704,7 @@ def claim(
     preparation. A claim changes only the in-process ledger.
     """
     key = (*emission_key(vault_root, session=session), scope)
-    with _LOCK:
+    with _EMISSION_LOCK:
         if _EMISSION.get(key) != previous:
             return False
         return _remember_emission(key, value)
@@ -6953,7 +5724,7 @@ def would_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = None
         # Inside a batch the answer is always "not now": the leaf's terminal
         # decides once, after the scope exits.
         return False
-    with _LOCK:
+    with _EMISSION_LOCK:
         key = (*emission_key(vault_root), str(payload.get("scope") or ""))
         return _EMISSION.get(key) != _digest(payload)
 
@@ -6974,7 +5745,7 @@ def mark_emitted(payload: dict[str, Any] | None, *, vault_root: Path | None = No
         return
     key = (*emission_key(vault_root), str(payload.get("scope") or ""))
     digest = _digest(payload)
-    with _LOCK:
+    with _EMISSION_LOCK:
         if not _remember_emission(key, digest):
             return
     # Outside the lock: the ledger write reads and replaces the projection file,
@@ -7007,8 +5778,9 @@ def should_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = Non
 
 def reset_emission_state() -> None:
     """Forget what has been emitted. For tests and for a deliberate session reset."""
-    with _LOCK:
+    with _EMISSION_LOCK:
         _EMISSION.clear()
+    with _UNPERSISTED_LOCK:
         _UNPERSISTED.clear()
     _BATCH_PATHS.set(None)
     _BATCH_REFERENTS.set(None)

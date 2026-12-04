@@ -61,21 +61,7 @@ from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
 from . import context_pack as context_pack_module
-from . import (
-    context_refs,
-    fastmcp_types,
-    find_types,
-    note_types,
-    operation_entries,
-    query_log,
-    retrieval_models,
-    semantic_census,
-    source_capture,
-    source_corrections,
-    upload_tokens,
-    vault,
-    vocabulary_resolution,
-)
+from . import context_refs
 from . import context_roles as context_roles_module
 from . import context_views as context_views_module
 from . import contradiction_stance as contradiction_stance_module
@@ -99,6 +85,20 @@ from . import episode_nudge as episode_nudge_module
 from . import episode_workflow as episode_workflow_module
 from . import epistemic_graph as epistemic_graph_module
 from . import evolution as evolution_module
+from . import (
+    fastmcp_types,
+    find_types,
+    note_types,
+    operation_entries,
+    query_log,
+    retrieval_models,
+    semantic_census,
+    source_capture,
+    source_corrections,
+    upload_tokens,
+    vault,
+    vocabulary_resolution,
+)
 from . import find as find_module
 from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
@@ -5903,41 +5903,54 @@ def op_preserve(
     # The facets the sidecar's own frontmatter carries, so `claims.match`
     # decides an Evidence write exactly as the recompute will.
     routing_facets = {"type": ["source"], "tags": routing_tags}
-    from . import write_advice
 
-    observation = {
-        "path": str(result.sidecar_path or ""),
-        "ref": str(result.ref or ""),
-        "terms": routing_terms,
-        "aliases": (str(result.path or ""),),
-        "facets": routing_facets,
-    }
-    if (collector := write_advice.current(vault_root)) is not None:
-        # A store-mode save routes on its request worker, after the commit.
+    def observe(routing: Mapping[str, Any] | None) -> None:
+        try:
+            from . import due_state
+
+            with (
+                call_spans_module.meter(*call_spans_module.PROJECTION_WRITE_FIELDS) as measured,
+                call_spans_module.span("post_commit.observation_delta", measured),
+            ):
+                due_state.apply_observation_write_delta(
+                    vault_root,
+                    path=str(result.sidecar_path or ""),
+                    observation_ref=str(result.ref or ""),
+                    terms=routing_terms,
+                    routing=routing,
+                    observation_aliases=(str(result.path or ""),),
+                    facets=routing_facets,
+                )
+        except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
+            log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
+
+    from . import due_state_queue, write_advice
+
+    # On the S1 arm the drainer routes the observation as the owner, so its stored route is
+    # owner-level, as a rebuild stores it.
+    queued = due_state_queue.offer(
+        vault_root,
+        lambda: observe(
+            semantic_writes._records_routing_from_terms(vault_root, routing_terms, routing_facets)
+        ),
+    )
+    if queued and (collector := write_advice.current(vault_root)) is not None:
+        # A store-mode save routes its reply on its request worker, after the commit.
         payload[write_advice.SLOT_KEY] = collector.defer(
-            semantic_writes.TermsRoutingAdvice(
-                vault_root, **observation, source_version=write_advice.observation_version(
-                    vault_root, observation["path"]
-                ),
-            )
+            semantic_writes.TermsRoutingAdvice(vault_root, routing_terms, routing_facets)
         )
         return payload
     with call_spans_module.span("post_commit.records_routing"):
-        routing, unverified = semantic_writes._routing_outcome(
-            lambda: semantic_writes._records_routing_from_terms(
-                vault_root, routing_terms, routing_facets, require_visible_claims=True, release_proof=True,
-            )
+        routing = semantic_writes._records_routing_from_terms(
+            vault_root, routing_terms, routing_facets
         )
-    semantic_writes.terms_observation_delta(
-        vault_root, routing=routing, routing_available=not unverified, **observation,
-    )
+    if not queued:
+        observe(routing)
     delivered_routing = semantic_writes._records_routing_for_delivery(
         vault_root, routing
     )
     if delivered_routing is not None:
         payload["records_routing"] = delivered_routing
-    if unverified:
-        payload[write_advice.ROUTING_UNVERIFIED_KEY] = True
     return payload
 
 
@@ -12194,6 +12207,12 @@ def _carrying_due_state(vault_root: Path, result: Any) -> Any:
     if not isinstance(result, dict) or "due_state" in result:
         return result
     if not active_mutation_committed():
+        return result
+    from . import due_state_queue
+
+    if due_state_queue.serves(vault_root):
+        # The batch's deltas apply on the drainer, so a block here would count before them, and
+        # no reply carries a batch's due block.
         return result
     try:
         from . import due_state as due_state_module

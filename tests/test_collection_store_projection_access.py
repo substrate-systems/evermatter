@@ -548,61 +548,6 @@ def test_partial_log_inspection_preserves_visible_metadata_across_hidden_edit(st
         assert egress.release_level_for_path_only(store.root, path) == 0
 
 
-def test_recovered_observation_stays_reflected_when_only_its_log_row_is_visible(store):
-    import yaml
-    from conftest import initialize_vault_state_offline
-    from test_collection_field_admission import GUEST, govern, release_document, tool
-
-    from exomem import due_state
-    from exomem.collection_store.preview import bound_writer
-
-    initialize_vault_state_offline(store.root, source="log field-release fixture")
-    path = manifest_path()
-    manifest = (_log_manifest()
-                .replace("details: {type: array,", "details: {type: array, classification: location,")
-                .replace("\n---\n", "\nclaims:\n  terms: [cedar, grove]\n---\n"))
-    store.create_collection(path, manifest, why="create")
-    store.append_record(CID, item={"title": "Private"}, item_key=OTHER, why="capture")
-    store.reconcile_views()
-    with preview_store(store.root, store.handle):
-        due_state.reconcile(store.root)
-    observation = "Knowledge Base/Notes/Cedar grove.md"
-    ref = "exomem://memory/33333333-3333-4333-8333-333333333333"
-    page = store.root / observation
-    page.parent.mkdir(parents=True, exist_ok=True)
-    page.write_text("---\ntype: insight\nexomem_id: 33333333-3333-4333-8333-333333333333\n---\nCedar grove\n")
-    due_state.apply_observation_write_delta(store.root, path=observation, observation_ref=ref,
-                                           terms=["cedar", "grove"], routing=None, routing_available=False)
-    write_scope(store.root, paths="Unrelated/**")
-    scope = store.root / "Knowledge Base/_Governance/scopes/patterns.yaml"
-    scope.write_text(scope.read_text() + f"refs: [exomem://record/{CID}/{OTHER}]\n")
-    write_rule(store.root, ceiling=0, audience=GUEST.audience_id)
-    basis = tool(store, "record_memory", action="inspect", collection=CID)["field_release_basis"]
-    document = yaml.safe_load(release_document(basis, GUEST))
-    document["field_release"]["paths"] = [{"path": "details", "subtree": True}]
-    proposal = govern(store, operation="propose", intent="Release reviewed log details",
-                      documents={"grants/log-details.yaml": yaml.safe_dump(document)},
-                      selector_paths=[basis["path"]], target_ceiling=6, duration="standing")
-    govern(store, operation="commit", proposal_id=proposal["proposal_id"])
-
-    def coverage():
-        with preview_store(store.root, store.handle), request_scope(GUEST):
-            writer = bound_writer(store.root)
-            with writer.read_snapshot():
-                return due_state.collection_observation_coverage(
-                    store.root, path, authorize_path=writer._operation.allows_file,
-                )
-
-    assert coverage() == {"complete": True, "pending": [ref], "unreflected": []}
-
-    record = store.append_record(CID, item={"title": "Cedar"}, item_key=KEY, why="reflect")
-    with preview_store(store.root, store.handle), request_scope(GUEST):
-        assert egress.release_level_for_path_only(store.root, record["affected_paths"][0]) == 0
-        assert store.inspect_collection(CID)["coverage"]["committed"] == 1
-    reflected = coverage()
-    assert reflected["pending"] == reflected["unreflected"] == []
-
-
 def test_terminal_filter_rechecks_distinct_views_after_bytes_and_policy_change(store):
     """Sharing a terminal read cannot share the first path's verdict or old authority."""
     store.create_collection(manifest_path(), manifest_text(), why="create")

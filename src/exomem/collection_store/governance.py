@@ -20,15 +20,7 @@ from itertools import chain, islice, zip_longest
 from pathlib import Path
 from typing import Any
 
-from .. import (
-    access,
-    capabilities,
-    context_refs,
-    find_corpus,
-    sensitivity_classes,
-    state_paths,
-    vault,
-)
+from .. import access, capabilities, context_refs, find_corpus, sensitivity_classes, state_paths, vault
 from .. import structured_collections as collections
 from ..find_types import ParsedPage
 from ..governance import authorization_session_authority as authority
@@ -369,7 +361,6 @@ class SummaryRelease:
     released: int
     held: tuple[tuple[CanonicalSubject, Decision], ...]
     snapshot: str
-    reflection_sources: tuple[tuple[str, str], ...] | None = None
 
     @property
     def complete(self) -> bool:
@@ -802,22 +793,19 @@ def _subject_batches(cursor, batch_size, record_visits):
 
 
 def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, identity=None,
-                  view_path=None, view_paths=None, row_key=None, row_ids=None, item_keys=None,
-                  held_ids=None, include_held=True,
+                  view_path=None, row_key=None, row_ids=None, item_keys=None, held_ids=None, include_held=True,
                   batch_size=128, query_order=False, retained=False, record_visits=None) -> Iterator[CanonicalSubject]:
     """Stream canonical metadata; a row key, a set of row ids or a set of item keys selects no manifest or held candidate.
 
     ``row_ids`` and ``item_keys`` select the rows of a set from one statement, so a reader that decides
     many known rows reads their subjects once instead of once a row.
-    ``view_paths`` includes item and held subjects at the named views, as a single path does.
     ``held_ids`` selects only the named held candidates.
     ``retained`` also yields a retracted row, which only a reader that judges that row's history or holds
     may ask for; every other caller sees the current rows of the ``items`` view.
     """
     if type(batch_size) is not int or not 1 <= batch_size <= 128:
         raise ValueError("canonical subject batches must contain 1 to 128 rows")
-    if sum(selector is not None for selector in (
-            identity, view_path, view_paths, row_key, row_ids, item_keys, held_ids)) > 1:
+    if sum(selector is not None for selector in (identity, view_path, row_key, row_ids, item_keys, held_ids)) > 1:
         raise ValueError("canonical subject lookup must have one selector")
 
     contract = subject_factory(conn, cid, logical_vault_id)
@@ -829,8 +817,6 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         identity, f"{context_refs.SCHEME}://{declared.item_type}/{cid}/") is not None else None)
     held_key = (identity.rsplit("/", 1)[-1] if identity and _row_rest(
         identity, f"{context_refs.SCHEME}://collection-held/{cid}/") is not None else None)
-    item_source = "item_rows" if retained else "items"
-    held_source = "held_candidates h"
     item_filter, held_filter, item_args, held_args = "", "", (), ()
     if identity:
         item_filter, held_filter = " AND item_key=?", " AND held_id=?"
@@ -838,29 +824,22 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     elif view_path is not None:
         item_filter = held_filter = " AND view_path=?"
         item_args = held_args = (view_path,)
-    elif view_paths is not None:
-        # A collection scan could visit every row even when only a few of its views were named.
-        item_source = f"json_each(?) wanted CROSS JOIN {item_source}"
-        held_source = f"json_each(?) wanted CROSS JOIN {held_source}"
-        item_filter = held_filter = " AND view_path=wanted.value"
-        item_args = held_args = (_json(list(dict.fromkeys(view_paths))),)
     elif row_key is not None:
         item_filter, item_args = " AND item_key=?", (row_key,)
     elif row_ids is not None:
         item_filter, item_args = " AND row_id IN (SELECT value FROM json_each(?))", (json.dumps(list(row_ids)),)
     elif item_keys is not None:
-        # A short list of named item keys drives indexed seeks even in a large collection.
-        item_source = f"json_each(?) wanted CROSS JOIN {item_source}"
-        item_filter, item_args = " AND item_key=wanted.value", (_json(list(dict.fromkeys(item_keys))),)
+        item_filter, item_args = " AND item_key IN (SELECT value FROM json_each(?))", (json.dumps(list(item_keys)),)
     if held_ids is not None:
         held_filter, held_args = " AND held_id IN (SELECT value FROM json_each(?))", (json.dumps(held_ids),)
     else:
         # Admission needs no result ordering; item keys follow the existing index
         # without a sorter whose spill files escape the private TEMP-table quota.
-        item_order = "" if view_paths is not None else (" ORDER BY item_key" if query_order else " ORDER BY row_id")
+        item_order = "item_key" if query_order else "row_id"
         with closing(conn.execute(
-            f"SELECT {_ROW_COLUMNS} FROM {item_source} WHERE collection_id=?" + item_filter + item_order,
-            (*item_args, cid) if view_paths is not None or item_keys is not None else (cid, *item_args),
+            f"SELECT {_ROW_COLUMNS} " + ("FROM item_rows" if retained else "FROM items")
+            + " WHERE collection_id=?" + item_filter + " ORDER BY " + item_order,
+            (cid, *item_args),
         )) as cursor:
             for batch in _subject_batches(cursor, batch_size, record_visits):
                 for row in batch:
@@ -868,10 +847,10 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     if not include_held or row_key is not None or row_ids is not None or item_keys is not None:
         return
     # Legacy summary corrections have no persisted floor; canonical source ownership supplies the same held basis.
-    held_order = "" if view_paths is not None else " ORDER BY held_id"
     with closing(conn.execute(
-        f"SELECT {_HELD_SUBJECT_COLUMNS} FROM {held_source} WHERE collection_id=?" + held_filter + held_order,
-        (*held_args, cid) if view_paths is not None else (cid, *held_args),
+        f"SELECT {_HELD_SUBJECT_COLUMNS} FROM held_candidates h "
+        "WHERE collection_id=?" + held_filter + " ORDER BY held_id",
+        (cid, *held_args),
     )) as cursor:
         for batch in _subject_batches(cursor, batch_size, record_visits):
             for held_id, path, raw_metadata, payload, quarantined in batch:
@@ -1646,10 +1625,11 @@ class OperationAuthorization:
             check()
         return result
 
-    def _held_decisions(self, cid, holds, *, session=True, record_visits, candidates=None):
+    def _queued_held_decisions(self, cid, holds, *, session=True, record_visits, candidates=None):
         """Batch only holds with a nonzero base decision. Keep their independent proof states."""
         from .. import request_budget
 
+        deadline, limit = record_visits
         decisions = {}
         visible = []
         for index, subject in enumerate(holds):
@@ -1663,7 +1643,7 @@ class OperationAuthorization:
         candidates = {} if candidates is None else candidates
         missing = (subject for subject in visible if subject.row_id not in candidates)
         loaded = {held_id: _held_target_input(candidate)
-                  for held_id, candidate in self._held_refresh_rows(cid, missing, record_visits, point=True)}
+                  for held_id, candidate in self._held_refresh_rows(cid, missing, record_visits)}
         loaded.update(candidates)
         keys = set()
         whole_log = False
@@ -1687,8 +1667,7 @@ class OperationAuthorization:
                 targets = by_key.get(key, ()) if key is not None else (whole if shows_log else ())
                 if key is None and shows_log and whole:
                     # Reusing the scan still visits every retained row for another hold's decision.
-                    if whole_checked and record_visits is not None:
-                        deadline, limit = record_visits
+                    if whole_checked:
                         deadline.charge_record_visits(len(whole), limit)
                     whole_checked = True
             identity = subject.basis.identity
@@ -1883,7 +1862,7 @@ class OperationAuthorization:
                 held = tuple((subject, self.decision(subject)) for subject in held_subjects)
             else:
                 held_subjects = tuple(held_subjects)
-                decisions = self._held_decisions(
+                decisions = self._queued_held_decisions(
                     cid, held_subjects, record_visits=record_visits)
                 held = tuple((subject, decisions[subject.basis.identity][0])
                              for subject in held_subjects)
@@ -1945,17 +1924,11 @@ class OperationAuthorization:
             query.charge_record_visits(rows, limit)
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         visible = hashlib.sha256(b"exomem.collection-summary-visible.v1\0" + selection.manifest.basis.fingerprint.encode())
-        reflection_sources = None
         if selection.uniform_rows_complete is not None:
             released = rows if selection.uniform_rows_complete else 0
-            if not released:
-                reflection_sources = ()
         else:
-            from ..due_state import _REFLECTION_ROW_LIMIT
-
             runtime.charge_queued_record_visits(rows)
             released = visited = 0
-            sources = []
             with closing(iter_subjects(self.conn, cid, self.logical_vault_id, identity=None, view_path=None,
                                        include_held=False)) as stream:
                 for subject in stream:
@@ -1969,14 +1942,10 @@ class OperationAuthorization:
                     if self.decision(_bound(subject, self.logical_vault_id)).level >= 6:
                         released += 1
                         visible.update(f"{subject.row_id}:{subject.basis.version}\n".encode())
-                        if len(sources) < _REFLECTION_ROW_LIMIT + 1:
-                            key = subject.basis.identity.removeprefix(selection.row_prefix)
-                            sources.append((key, subject.basis.subject.path))
-            reflection_sources = tuple(sources)
         if released == rows:
             visible.update(selection.container.encode())
         release = SummaryRelease(selection.manifest, selection.decision, selection.row_prefix,
-                                 rows, released, selection.held, "", reflection_sources)
+                                 rows, released, selection.held, "")
         release = replace(release, snapshot=selection.container if release.complete else visible.hexdigest())
         self.summary_memo = {memo: release}
         return release
@@ -2202,18 +2171,17 @@ class OperationAuthorization:
         manifest = self.manifest_subject(cid)
         return manifest, self.decision(manifest)
 
-    def _held_refresh_rows(self, cid, subjects, record_visits, *, point=False):
+    def _held_refresh_rows(self, cid, subjects, record_visits):
         from .. import request_budget
 
-        if record_visits is None and not point:
+        if record_visits is None:
             yield from self.conn.execute(
                 "SELECT held_id,candidate_json FROM held_candidates WHERE collection_id=?", (cid,),
             )
             return
+        deadline, limit = record_visits
         ids = [subject.row_id for subject in subjects if isinstance(subject.row_id, str)]
-        if record_visits is not None:
-            deadline, limit = record_visits
-            deadline.charge_record_visits(len(ids), limit)
+        deadline.charge_record_visits(len(ids), limit)
         for offset in range(0, len(ids), 128):
             request_budget.checkpoint()
             batch = ids[offset:offset + 128]
@@ -2239,7 +2207,7 @@ class OperationAuthorization:
         summary = state.summaries.get(dependency)
         if summary is None:
             undecided = self.undecided
-            held = (self._held_decisions(
+            held = (self._queued_held_decisions(
                 cid, (subject for subject in state.subjects.values() if subject.basis.domain == "held"),
                 session=False, record_visits=record_visits,
             ) if record_visits is not None else {})
@@ -2266,7 +2234,7 @@ class OperationAuthorization:
                 identity = f"{context_refs.SCHEME}://collection-held/{cid}/{held_id}"
                 if (key in changed or shows_log) and identity in state.subjects:
                     dirty.setdefault(identity, state.subjects[identity])
-        held = (self._held_decisions(
+        held = (self._queued_held_decisions(
             cid, (subject for subject in dirty.values() if subject is not None and subject.basis.domain == "held"),
             session=False, record_visits=record_visits, candidates=candidates,
         ) if record_visits is not None else {})
@@ -2832,10 +2800,6 @@ class OperationAuthorization:
             return tuple(subject for subject in self.catalog(cid) if subject.row_id is None
                          or isinstance(subject.row_id, int))
         catalog = subjects(self.conn, cid, self.logical_vault_id, view_path=path)
-        return self._item_view_targets(projection, catalog)
-
-    @staticmethod
-    def _item_view_targets(projection, catalog) -> tuple[CanonicalSubject, ...]:
         row_ids = {subject.row_id for subject in catalog if subject.row_id is not None}
         if not row_ids:
             return ()
@@ -2846,107 +2810,6 @@ class OperationAuthorization:
         ):
             return ()
         return catalog
-
-    def released_item_views(self, manifest, sources: set[tuple[str, str]], *, record_visits) -> set[tuple[str, str]] | None:
-        """Admit named (item key, item view) pairs from one canonical snapshot."""
-        from .. import request_budget
-
-        try:
-            if not sources or not self.holds_every_field(manifest):
-                return set()
-            cid = manifest.collection_id
-            proof = self.projection_ownership()
-            if cid not in proof.admitted:
-                return set()
-            paths = [path for path in sorted({path for _, path in sources})
-                     if self._item_view_eligible(proof, cid, path)]
-            if not paths:
-                return set()
-            head = self.manifest_subject(cid)
-            if self.decision(head).level < egress.LEVEL_FULL:
-                return set()
-            prefix = f"{context_refs.SCHEME}://{types.type_for_manifest(manifest).item_type}/{cid}/"
-            projections = {path: (collection, row_id, kind) for path, collection, row_id, kind in self.conn.execute(
-                "SELECT path,collection_id,row_id,kind FROM projection_state WHERE path IN (SELECT value FROM json_each(?))",
-                (_json(paths),),
-            )}
-            by_path = {}
-            holds = []
-            for subject in iter_subjects(self.conn, cid, self.logical_vault_id, view_paths=paths,
-                                         record_visits=record_visits):
-                request_budget.checkpoint()
-                if subject.row_id is not None:
-                    by_path.setdefault(subject.basis.subject.path, []).append(subject)
-                    if subject.basis.domain == "held":
-                        holds.append(subject)
-            held_decisions = self._held_decisions(cid, holds, record_visits=record_visits) if holds else {}
-            admitted = set()
-            for path, catalog in by_path.items():
-                request_budget.checkpoint()
-                projection = projections.get(path)
-                if projection is not None and projection[0] != cid:
-                    continue
-                targets = self._item_view_targets(projection, tuple(catalog))
-                if not targets or any(
-                    (held_decisions[subject.basis.identity][0] if subject.basis.domain == "held"
-                     else self.decision(subject)).level < egress.LEVEL_FULL
-                    for subject in targets
-                ):
-                    continue
-                admitted.update((subject.basis.identity.removeprefix(prefix), path) for subject in targets
-                                if subject.basis.domain == "row")
-            return sources & admitted
-        except _PROJECTION_RELEASE_ERRORS:
-            return None
-
-    def _item_view_eligible(self, proof, cid, path):
-        owner = proof.owner(self.root, path)
-        return (owner is not None and owner["collection_id"] == cid
-                and raw_protection.permits(self.root, path, self.who))
-
-    def inspection_reflection_sources(self, manifest, selection, limit, record_visits):
-        """Use the inspector's held decisions and count only fully released item views."""
-        from itertools import islice
-
-        from .. import request_budget
-        from .reader import shared_row_source
-
-        pairs = ((subject.basis.identity.rsplit("/", 1)[-1], subject.basis.subject.path)
-                 for subject in selection.released if isinstance(subject.row_id, int))
-        if shared_row_source(manifest) is not None:
-            return tuple(islice(pairs, limit))
-        deadline, _ = record_visits
-        blocked = set()
-        for subject, decision in zip(selection.catalog, selection.notice_decisions, strict=True):
-            request_budget.checkpoint()
-            if deadline.expired() is not None:
-                return None
-            if subject.basis.domain == "held" and decision.level < egress.LEVEL_FULL:
-                blocked.add(subject.basis.subject.path)
-        proof = self.projection_ownership()
-        cid = manifest.collection_id
-        admitted = []
-        window = []
-        for key, path in pairs:
-            request_budget.checkpoint()
-            if deadline.expired() is not None:
-                return None
-            if path in blocked or not self._item_view_eligible(proof, cid, path):
-                continue
-            window.append((key, path))
-            if len(window) == limit - len(admitted):
-                released = self.released_item_views(manifest, set(window), record_visits=record_visits)
-                if released is None:
-                    return None
-                admitted.extend(pair for pair in window if pair in released)
-                if len(admitted) == limit:
-                    return tuple(admitted)
-                window.clear()
-        released = self.released_item_views(manifest, set(window), record_visits=record_visits)
-        if released is None:
-            return None
-        admitted.extend(pair for pair in window if pair in released)
-        return tuple(admitted)
 
     def projection_present(self, path: str) -> bool:
         """Which paths need the full projection release check, including unresolved paths."""

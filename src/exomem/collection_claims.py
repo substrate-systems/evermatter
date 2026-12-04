@@ -50,15 +50,6 @@ class RoutingTarget:
     #: `capture.method` as the author wrote it; unresolved here, because only a delivery needs the page.
     capture_method: str | None = None
 
-    def __post_init__(self) -> None:
-        from . import request_budget
-
-        normalized = set()
-        for value in self.natural_key_values:
-            request_budget.checkpoint()
-            normalized.add(normalize_text(value))
-        object.__setattr__(self, "natural_key_values", frozenset(normalized))
-
 
 def normalize_text(value: object) -> str:
     """Normalize claim-bearing text without changing its authored storage."""
@@ -202,8 +193,9 @@ def _matches_type(value: str, kind: str) -> bool:
 
 
 def _strong(raw_terms: Sequence[str], target: RoutingTarget) -> bool:
+    observed = {normalize_text(value) for value in target.natural_key_values}
     return any(
-        normalize_text(value) in target.natural_key_values
+        normalize_text(value) in observed
         or any(_matches_type(value, kind) for kind in target.natural_key_types)
         for value in raw_terms
     )

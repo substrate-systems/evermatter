@@ -1067,8 +1067,6 @@ class CreationCommit:
     # never affects the commit.
     structure_suggestion: dict[str, Any] | None = None
     records_routing: dict[str, Any] | None = None
-    #: A routing fault left the route unknown, so the reply says so (`_routing_outcome`).
-    routing_unverified: bool = False
     # Advisory only, and a DIFFERENT kind of advisory: `structure_suggestion` is
     # a question about the page just written, while this is a bounded count of what
     # the whole vault currently owes. It rides the same post-commit seam because
@@ -1122,8 +1120,6 @@ class CreationCommit:
             value["structure_suggestion"] = self.structure_suggestion
         if self.records_routing is not None:
             value["records_routing"] = self.records_routing
-        if self.routing_unverified:
-            value[write_advice.ROUTING_UNVERIFIED_KEY] = True
         if self.due_state is not None:
             value["due_state"] = self.due_state
         if self.capture_sweep is not None:
@@ -1242,8 +1238,6 @@ class ExistingCommit:
     # never affects the commit.
     structure_suggestion: dict[str, Any] | None = None
     records_routing: dict[str, Any] | None = None
-    #: A routing fault left the route unknown, so the reply says so (`_routing_outcome`).
-    routing_unverified: bool = False
     # Advisory only, and a DIFFERENT kind of advisory: `structure_suggestion` is
     # a question about the page just written, while this is a bounded count of what
     # the whole vault currently owes. It rides the same post-commit seam because
@@ -1291,8 +1285,6 @@ class ExistingCommit:
             value["structure_suggestion"] = self.structure_suggestion
         if self.records_routing is not None:
             value["records_routing"] = self.records_routing
-        if self.routing_unverified:
-            value[write_advice.ROUTING_UNVERIFIED_KEY] = True
         if self.due_state is not None:
             value["due_state"] = self.due_state
         if self.capture_sweep is not None:
@@ -3108,18 +3100,17 @@ def _records_routing_from_terms(
     facets: Mapping[str, Sequence[str]] | None = None,
     *,
     require_visible_claims: bool = False,
-    release_proof: bool = False,
 ) -> dict[str, Any] | None:
     """Route authored terms through visible projected claims, naming the collection's capture method.
 
-    Advisory; fail open.
+    Advisory; fail open. `require_visible_claims` raises where a fault would leave the route unknown,
+    for a caller that marks it (`_routing_outcome`).
     """
     from . import capture_method, collection_claims, due_state
 
-    evidence: dict[str, Any] | None = {} if release_proof else None
     try:
         targets = due_state.routing_targets(
-            vault_root, projected=True, require_visible_claims=require_visible_claims, evidence=evidence,
+            vault_root, projected=True, require_visible_claims=require_visible_claims
         )
         routed = collection_claims.route(terms, targets, facets=facets)
     except Exception:  # noqa: BLE001 -- routing advice never breaks a commit
@@ -3129,8 +3120,6 @@ def _records_routing_from_terms(
         return None
     if routed is None:
         return None
-    if evidence is not None:
-        routed["_release_proof"] = _routing_proof(evidence[str(routed["collection"])])
     try:
         declared = next(
             (target.capture_method for target in targets if target.collection == routed["collection"]), None
@@ -3152,101 +3141,25 @@ def _records_routing_from_terms(
 
 @call_spans.timed("post_commit.records_routing")
 def _records_routing(
-    vault_root: Path, state: Any, *, require_visible_claims: bool = False, release_proof: bool = False,
+    vault_root: Path, state: Any, *, require_visible_claims: bool = False
 ) -> dict[str, Any] | None:
     """Collect only the written compiled page's declared routing vocabulary."""
     return _records_routing_from_terms(
         vault_root, _records_routing_terms(state), _records_routing_facets(state),
-        require_visible_claims=require_visible_claims, release_proof=release_proof,
+        require_visible_claims=require_visible_claims,
     )
 
 
 def _routing_outcome(route: Callable[[], dict[str, Any] | None]) -> tuple[dict[str, Any] | None, bool]:
-    """A save's route and whether a fault left it unknown: a fault costs the routing advice, not the commit.
+    """A save's route and whether a fault left it unknown. A fault costs only the routing advice.
 
-    `route` computes with `require_visible_claims=True`, which raises where it would otherwise skip a
-    collection it cannot read. The reply marks an unknown route `records_routing_unverified`, and the
-    observation delta treats it as unknown, not as unrouted.
+    On the S1 arm the reply marks an unknown route `records_routing_unverified` (`write_advice`).
     """
     try:
         return route(), False
     except Exception as error:  # noqa: BLE001 -- a routing fault costs the routing advice, not the page's other blocks
         log.warning("records routing advice failed (%s)", type(error).__name__)
         return None, True
-
-
-def _routing_proof(evidence: tuple[str, Any]) -> str:
-    kind, basis = evidence
-    if kind == "point":
-        # Uniform release makes every Record readable, so no version of the collection is part of the proof.
-        return "point:"
-    digest = hashlib.sha256()
-    encode = json.JSONEncoder(sort_keys=True, separators=(",", ":")).encode
-    manifest_hash, complete, native, items = basis
-    digest.update(encode((manifest_hash, complete, native)).encode())
-    # Rows arrive in adapter order, which can differ between a rebuild and its deltas.
-    for item in sorted(items, key=lambda row: (row["path"], row.get("key") or "")):
-        request_budget.checkpoint()
-        digest.update(b"\n")
-        digest.update(encode(item).encode())
-    return f"{kind}:{digest.hexdigest()}"
-
-
-def release_records_routing(vault_root: Path, routing: Mapping[str, Any]) -> bool | None:
-    """Whether this advice's collection and supporting rows may be rendered to this caller now.
-
-    True releases the advice. False means the caller cannot read the collection, which no reply
-    names or marks. None means release cannot be proved (a changed claim row, a collection over its
-    row visits, a fault, an exhausted budget): the reply then marks its route as unverified.
-    """
-    from . import capture_method, due_state
-    from .collection_store.preview import selected_writer
-    from .query_engine.runtime import PROFILES
-
-    collection = routing.get("collection")
-    proof = routing.get("_release_proof")
-    if not isinstance(collection, str):
-        return False
-
-    def unproved() -> bool | None:
-        return None if due_state.routing_visibility(vault_root)(collection) else False
-
-    try:
-        if not isinstance(proof, str):
-            return unproved()
-        if proof.startswith("native:") and selected_writer(vault_root, collection) is None:
-            return unproved()
-        if proof.startswith("point:"):
-            # Release was uniform, so a later Record changes nothing to show: recheck only that it still is.
-            if not due_state.records_routing_is_uniform(vault_root, collection):
-                return unproved()
-        else:
-            evidence: dict[str, Any] = {}
-            with request_budget.bound_to(PROFILES["records"]["timeout_ms"] / 1000) as budget:
-                check = request_budget.ReadCheckpoint(budget, parent=request_budget.current_checkpoint())
-                with request_budget.checking(check):
-                    due_state.routing_targets(
-                        vault_root, projected=True, collection=collection, evidence=evidence,
-                    )
-                    if collection not in evidence or _routing_proof(evidence[collection]) != proof:
-                        return unproved()
-                    check()
-        method = routing.get("method")
-        if method is None:
-            return True
-        reference = method.get("read_ref") if isinstance(method, Mapping) else None
-        current = capture_method.resolve(
-            vault_root, reference, readable=due_state.routing_visibility(vault_root),
-        ) if isinstance(reference, str) else None
-        if current is not None and method == {"title": current.title, "read_ref": current.ref}:
-            return True
-        return unproved()
-    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 -- advice is optional
-        log.debug("collection routing proof unavailable", exc_info=True)
-        try:
-            return unproved()
-        except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 -- doubt is marked
-            return None
 
 
 @call_spans.timed("post_commit.records_delivery")
@@ -3355,10 +3268,6 @@ def _observation_delta(
     vault_root: Path,
     state: Any,
     routing: Mapping[str, Any] | None,
-    *,
-    routing_available: bool = True,
-    source_version: tuple[int, str] | None = None,
-    pending: Any = None,
 ) -> None:
     """Maintain claimed-observation state after a compiled write; fail open."""
     with (
@@ -3379,12 +3288,23 @@ def _observation_delta(
                 routing=routing,
                 observation_aliases=(str(getattr(state, "path", "") or ""),),
                 facets=_records_routing_facets(state),
-                routing_available=routing_available,
-                source_version=source_version,
-                pending=pending,
             )
         except Exception:  # noqa: BLE001 -- observation advice never breaks a commit
             log.debug("observation due-state delta failed (non-fatal)", exc_info=True)
+
+
+def _queue_observation_delta(vault_root: Path, state: Any) -> bool:
+    """On the S1 arm, append the observation delta, which the drainer routes as the owner.
+
+    So every stored route is owner-level, as a rebuild stores it (design D8). False where no
+    projection queue serves the vault: the caller then applies the delta with its own route.
+    """
+    from . import due_state_queue
+
+    root = Path(vault_root)
+    return due_state_queue.offer(
+        root, lambda: _observation_delta(root, state, _records_routing(root, state))
+    )
 
 
 def _due_state_block(
@@ -3559,187 +3479,6 @@ def _relation_advisory_context(vault_root: Path, state: Any) -> dict[str, Any]:
     }
 
 
-@dataclass
-class _PageAdvice:
-    """One committed page's advice, run by the request worker of a store-mode save.
-
-    The steps of the inline advice in `commit_existing` and `_creation_post_commit`, in the same
-    order, split where `write_advice` opens and closes the served snapshot. ``previous`` is the
-    page before an edit; ``referent_previous`` is what the referents compare with (the
-    predecessor's state for a successor page).
-    """
-
-    vault_root: Path
-    path: str
-    state: Any
-    corpus: Any
-    record: Callable[[], Any] | None
-    previous: Any
-    referent_previous: Any
-    created: bool
-    source_version: tuple[int, str] | None
-    prior_markdown: str | None = None
-    related_pages: tuple[str, ...] = ()
-    _ledger: Any = None
-    _projection: Any = None
-    _pending: Any = None
-
-    def __post_init__(self) -> None:
-        from . import due_state
-
-        ref = _page_reference(self.state) if self.state.eligible_compiled else None
-        self._pending = due_state.stage_observation(
-            self.vault_root, self.path, ref=ref or "", terms=_records_routing_terms(self.state),
-            aliases=(self.path,), facets=_records_routing_facets(self.state),
-            source_version=self.source_version,
-        )
-
-    def before(self) -> None:
-        from . import capture_sweep
-
-        try:
-            if self.record is not None:
-                self.record()
-        finally:
-            self._ledger = capture_sweep.note_write(
-                self.vault_root, ref=_page_reference(self.state)
-            )
-
-    def inside(self) -> dict[str, Any]:
-        from . import capture_sweep
-
-        root, state, corpus = self.vault_root, self.state, self.corpus
-        routing, unverified = _routing_outcome(
-            lambda: _records_routing(root, state, require_visible_claims=True, release_proof=True)
-        )
-        with call_spans.span("post_commit.capture_sweep"):
-            sweep = capture_sweep.advisory(root, self._ledger, page_state=state, corpus=corpus)
-        candidate = _entity_candidate_block(root, state, corpus, previous_state=self.previous)
-        return {
-            **({write_advice.ROUTING_UNVERIFIED_KEY: True} if unverified else {}),
-            "_routing": routing,
-            "structure_suggestion": _structure_suggestion(
-                root, state, created=self.created, previous=self.previous
-            ),
-            "records_routing": _records_routing_for_delivery(
-                root, routing, state=state, created=self.created
-            ),
-            "capture_sweep": sweep,
-            "entity_candidate": candidate,
-            "undeclared_referents": _undeclared_referents_block(
-                root, state, corpus, previous_state=self.referent_previous, candidate=candidate
-            ),
-        }
-
-    def between(self, inside: Mapping[str, Any] | None) -> None:
-        _observation_delta(
-            self.vault_root, self.state, inside.get("_routing") if inside is not None else None,
-            routing_available=inside is not None and not inside.get(write_advice.ROUTING_UNVERIFIED_KEY),
-            source_version=self.source_version, pending=self._pending,
-        )
-        with (
-            call_spans.meter(*call_spans.PROJECTION_WRITE_FIELDS) as measured,
-            call_spans.span("post_commit.due_state", measured),
-        ):
-            from . import due_state
-
-            self._projection = due_state.apply_write_delta(
-                self.vault_root, self.path, prior_markdown=self.prior_markdown,
-                related_pages=self.related_pages,
-            )
-
-    def due(self) -> dict[str, Any] | None:
-        if self._projection is None:
-            return None
-        from . import due_state
-
-        block = due_state.affected_block_for_write(
-            self.vault_root, self.path, payload=self._projection
-        )
-        return {"due_state": {**block, "_vault": str(self.vault_root)}} if block else {}
-
-
-@dataclass
-class TermsRoutingAdvice:
-    """The records routing of a write that names its own terms, as Evidence custody does."""
-
-    vault_root: Path
-    path: str
-    ref: str
-    terms: list[str]
-    facets: dict[str, list[str]]
-    aliases: tuple[str, ...]
-    source_version: tuple[int, str] | None
-    _pending: Any = None
-
-    def __post_init__(self) -> None:
-        from . import due_state
-
-        self._pending = due_state.stage_observation(
-            self.vault_root, self.path, ref=self.ref, terms=self.terms,
-            aliases=self.aliases, facets=self.facets, source_version=self.source_version,
-        )
-
-    def before(self) -> None:
-        return None
-
-    def inside(self) -> dict[str, Any]:
-        with call_spans.span("post_commit.records_routing"):
-            routing, unverified = _routing_outcome(lambda: _records_routing_from_terms(
-                self.vault_root, self.terms, self.facets, require_visible_claims=True, release_proof=True,
-            ))
-        return {
-            **({write_advice.ROUTING_UNVERIFIED_KEY: True} if unverified else {}),
-            "_routing": routing,
-            "records_routing": _records_routing_for_delivery(self.vault_root, routing),
-        }
-
-    def between(self, inside: Mapping[str, Any] | None) -> None:
-        terms_observation_delta(
-            self.vault_root, path=self.path, ref=self.ref, terms=self.terms,
-            routing=inside.get("_routing") if inside is not None else None,
-            aliases=self.aliases, facets=self.facets,
-            routing_available=inside is not None and not inside.get(write_advice.ROUTING_UNVERIFIED_KEY),
-            source_version=self.source_version,
-            pending=self._pending,
-        )
-
-    def due(self) -> dict[str, Any]:
-        return {}
-
-
-def terms_observation_delta(
-    vault_root: Path,
-    *,
-    path: str,
-    ref: str,
-    terms: list[str],
-    routing: Mapping[str, Any] | None,
-    aliases: tuple[str, ...],
-    facets: Mapping[str, Sequence[str]],
-    routing_available: bool = True,
-    source_version: tuple[int, str] | None = None,
-    pending: Any = None,
-) -> None:
-    """Maintain claimed-observation state after a write that names its own terms; fail open."""
-    try:
-        from . import due_state
-
-        with (
-            call_spans.meter(*call_spans.PROJECTION_WRITE_FIELDS) as measured,
-            call_spans.span("post_commit.observation_delta", measured),
-        ):
-            due_state.apply_observation_write_delta(
-                vault_root, path=path, observation_ref=ref, terms=terms, routing=routing,
-                observation_aliases=aliases, facets=facets,
-                routing_available=routing_available,
-                source_version=source_version,
-                pending=pending,
-            )
-    except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
-        log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
-
-
 def _predecessor_state(corpus: Any, predecessor_path: str | None) -> Any:
     """The predecessor page's state in the preflight corpus, or None when there is no predecessor."""
     pages = getattr(corpus, "pages", None)
@@ -3760,6 +3499,90 @@ def _page_reference(state: Any) -> str | None:
         return memory_refs.memory_ref(state.identity)
     except Exception:  # noqa: BLE001
         return None
+
+
+@dataclass
+class _PageAdvice:
+    """One committed page's advice, run by the request worker of a store-mode save (`write_advice`).
+
+    The steps of the inline advice in `commit_existing` and `_creation_post_commit`, in the same
+    order, split where the served snapshot opens. ``previous`` is the page before an edit;
+    ``referent_previous`` is what the referents compare with (the predecessor's state for a
+    successor page). Its due-state deltas went to the projection queue at the commit, and no reply
+    carries a page's due block, so it owes none.
+    """
+
+    vault_root: Path
+    state: Any
+    corpus: Any
+    record: Callable[[], Any] | None
+    previous: Any
+    referent_previous: Any
+    created: bool
+    owes_due: bool = False
+    _ledger: Any = None
+
+    def before(self) -> None:
+        from . import capture_sweep
+
+        try:
+            if self.record is not None:
+                self.record()
+        finally:
+            self._ledger = capture_sweep.note_write(self.vault_root, ref=_page_reference(self.state))
+
+    def inside(self) -> dict[str, Any]:
+        from . import capture_sweep
+
+        root, state, corpus = self.vault_root, self.state, self.corpus
+        suggestion = _structure_suggestion(root, state, created=self.created, previous=self.previous)
+        routing, unverified = _routing_outcome(
+            lambda: _records_routing(root, state, require_visible_claims=True)
+        )
+        with call_spans.span("post_commit.capture_sweep"):
+            sweep = capture_sweep.advisory(root, self._ledger, page_state=state, corpus=corpus)
+        candidate = _entity_candidate_block(root, state, corpus, previous_state=self.previous)
+        return {
+            **({write_advice.ROUTING_UNVERIFIED_KEY: True} if unverified else {}),
+            "structure_suggestion": suggestion,
+            "records_routing": _records_routing_for_delivery(
+                root, routing, state=state, created=self.created
+            ),
+            "capture_sweep": sweep,
+            "entity_candidate": candidate,
+            "undeclared_referents": _undeclared_referents_block(
+                root, state, corpus, previous_state=self.referent_previous, candidate=candidate
+            ),
+        }
+
+    def due(self) -> dict[str, Any]:
+        return {}
+
+
+@dataclass
+class TermsRoutingAdvice:
+    """The records routing of a write that names its own terms, as Evidence custody does (`write_advice`)."""
+
+    vault_root: Path
+    terms: Sequence[str]
+    facets: Mapping[str, Sequence[str]]
+    owes_due: bool = False
+
+    def before(self) -> None:
+        return None
+
+    def inside(self) -> dict[str, Any]:
+        with call_spans.span("post_commit.records_routing"):
+            routing, unverified = _routing_outcome(lambda: _records_routing_from_terms(
+                self.vault_root, self.terms, self.facets, require_visible_claims=True,
+            ))
+        return {
+            **({write_advice.ROUTING_UNVERIFIED_KEY: True} if unverified else {}),
+            "records_routing": _records_routing_for_delivery(self.vault_root, routing),
+        }
+
+    def due(self) -> dict[str, Any]:
+        return {}
 
 
 def commit_existing(
@@ -3796,12 +3619,13 @@ def commit_existing(
         corpus=preflight.after_corpus,
         transition_id=_existing_transition_id(preflight.transition_token),
     )
-    if (collector := write_advice.current(vault_root)) is not None:
+    queued = _queue_observation_delta(vault_root, preflight.after)
+    if queued and (collector := write_advice.current(vault_root)) is not None:
+        # On the S1 arm the page delta goes to the projection queue too. No reply carries its block.
+        _due_state_block(vault_root, preflight.path, prior_markdown=preflight.before_source)
         advice = _PageAdvice(
-            vault_root, preflight.path, preflight.after, preflight.after_corpus, record=record,
+            vault_root, preflight.after, preflight.after_corpus, record=record,
             previous=preflight.before, referent_previous=preflight.before, created=False,
-            source_version=write_advice.observation_version(vault_root, preflight.path),
-            prior_markdown=preflight.before_source,
         )
         return replace(
             committed,
@@ -3815,10 +3639,9 @@ def commit_existing(
     suggestion = _structure_suggestion(
         vault_root, preflight.after, previous=preflight.before
     )
-    routing, unverified = _routing_outcome(
-        lambda: _records_routing(vault_root, preflight.after, require_visible_claims=True, release_proof=True)
-    )
-    _observation_delta(vault_root, preflight.after, routing, routing_available=not unverified)
+    routing = _records_routing(vault_root, preflight.after)
+    if not queued:
+        _observation_delta(vault_root, preflight.after, routing)
     delivered_routing = _records_routing_for_delivery(
         vault_root, routing, state=preflight.after, created=False
     )
@@ -3847,7 +3670,6 @@ def commit_existing(
         not_a_skill=_leaves_no_skill(preflight.after),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
-        routing_unverified=unverified,
         due_state=due,
         capture_sweep=sweep,
         entity_candidate=candidate,
@@ -6445,21 +6267,23 @@ def _creation_post_commit(
         vault_root, preflight.destination, before_source=None, after_source=preflight.source,
         origin=promotion_origin, corpus=preflight.corpus, source_state=preflight.semantic_state,
     )
-    if (collector := write_advice.current(vault_root)) is not None:
-        advice = _PageAdvice(
-            vault_root, preflight.destination, preflight.semantic_state, preflight.corpus,
-            record=record, previous=None, created=True,
-            source_version=write_advice.observation_version(vault_root, preflight.destination),
-            referent_previous=_predecessor_state(preflight.corpus, predecessor_path),
+    queued = _queue_observation_delta(vault_root, preflight.semantic_state)
+    if queued and (collector := write_advice.current(vault_root)) is not None:
+        # On the S1 arm the page delta goes to the projection queue too. No reply carries its block.
+        _due_state_block(
+            vault_root,
+            preflight.destination,
             related_pages=(predecessor_path,) if predecessor_path else (),
+        )
+        advice = _PageAdvice(
+            vault_root, preflight.semantic_state, preflight.corpus, record=record, previous=None,
+            referent_previous=_predecessor_state(preflight.corpus, predecessor_path), created=True,
         )
         return replace(
             committed,
             after_hash=vault.content_hash(preflight.source),
             not_a_skill=_leaves_no_skill(preflight.semantic_state),
-            relation_advisory_context=_relation_advisory_context(
-                vault_root, preflight.semantic_state
-            ),
+            relation_advisory_context=_relation_advisory_context(vault_root, preflight.semantic_state),
             vocabulary_resolution=(
                 preflight.vocabulary_binding.as_dict()
                 if preflight.vocabulary_binding is not None
@@ -6472,10 +6296,9 @@ def _creation_post_commit(
     # A successor asks the ownership question too: a supersede is a write that can carry
     # a wrong project forward.
     suggestion = _structure_suggestion(vault_root, preflight.semantic_state, created=True)
-    routing, unverified = _routing_outcome(lambda: _records_routing(
-        vault_root, preflight.semantic_state, require_visible_claims=True, release_proof=True,
-    ))
-    _observation_delta(vault_root, preflight.semantic_state, routing, routing_available=not unverified)
+    routing = _records_routing(vault_root, preflight.semantic_state)
+    if not queued:
+        _observation_delta(vault_root, preflight.semantic_state, routing)
     delivered_routing = _records_routing_for_delivery(
         vault_root, routing, state=preflight.semantic_state
     )
@@ -6504,7 +6327,6 @@ def _creation_post_commit(
         not_a_skill=_leaves_no_skill(preflight.semantic_state),
         structure_suggestion=suggestion,
         records_routing=delivered_routing,
-        routing_unverified=unverified,
         due_state=due,
         capture_sweep=sweep,
         entity_candidate=candidate,

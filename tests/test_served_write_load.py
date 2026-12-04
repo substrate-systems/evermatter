@@ -241,8 +241,9 @@ def save(root, case, index, scheduled, dispatched, client):
         "filter_fallback": sorted(
             spans.get("store.terminal_fallback", {}).get("fields", {}).keys() - call_spans.CPU_FIELDS
         ),
+        # The advice runs in the reply's one snapshot, so it falls back with the filter.
         "advice_fallback": sorted(
-            spans.get("store.advice_fallback", {}).get("fields", {}).keys() - call_spans.CPU_FIELDS
+            spans.get("store.terminal_fallback", {}).get("fields", {}).keys() - call_spans.CPU_FIELDS
         ),
         "advice_unavailable": advice_unavailable,
         "cut_reply": (result.get("withheld") or {}).get("reason") if committed is True else None,
@@ -610,7 +611,7 @@ def half_report(root, cell, cases, conflicts, occupancy, contract, start_overlay
         )
     return {
         "pid": os.getpid(),
-        "worker_advice_instrumented": runtime.worker_writes_enabled() and hasattr(server, "read_write_advice"),
+        "worker_advice_instrumented": runtime.worker_writes_enabled(),
         "samples": rows, "wall_seconds": end - wall, "process_cpu_seconds": cpu_after - cpu_before,
         "scripted_saves": len(cases), "overlay_change": overlay,
         "configured_saves_per_second": rate, "configured_clients": clients,

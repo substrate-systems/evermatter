@@ -1932,7 +1932,7 @@ def _store_identity_owners(
     wanted = list(dict.fromkeys(ids))
     root = Path(vault_root)
     return _from_store_identities(
-        root, lambda conn: _owners_at(conn, root, wanted, _underived_identities(conn, root))
+        vault_root, lambda conn: _owners_at(conn, root, wanted, _underived_identities(conn, root))
     )
 
 
@@ -1953,21 +1953,6 @@ def _underived_identities(
     )
 
 
-def store_identity_candidates_at(
-    conn: sqlite3.Connection, wanted: list[str],
-) -> list[tuple[str, str]]:
-    """Indexed identity candidates. Callers must verify them against current page metadata."""
-    rows: list[tuple[str, str]] = []
-    for start in range(0, len(wanted), REFS_QUERY_CHUNK):
-        chunk = wanted[start : start + REFS_QUERY_CHUNK]
-        rows.extend((str(exomem_id), str(path)) for exomem_id, path in conn.execute(
-            "SELECT exomem_id, path FROM identities "  # noqa: S608 - placeholders only
-            f"WHERE status = 'valid' AND exomem_id IN ({','.join('?' for _ in chunk)})",
-            chunk,
-        ))
-    return rows
-
-
 def _owners_at(
     conn: sqlite3.Connection,
     root: Path,
@@ -1983,7 +1968,14 @@ def _owners_at(
     once their rows arrive. A moved or deleted page has no bytes and claims nothing.
     """
     found: dict[str, list[str]] = {identifier: [] for identifier in wanted}
-    rows = store_identity_candidates_at(conn, wanted)
+    rows: list[tuple[str, str]] = []
+    for start in range(0, len(wanted), REFS_QUERY_CHUNK):
+        chunk = wanted[start : start + REFS_QUERY_CHUNK]
+        rows.extend((str(exomem_id), str(path)) for exomem_id, path in conn.execute(
+            "SELECT exomem_id, path FROM identities "  # noqa: S608 - placeholders only
+            f"WHERE status = 'valid' AND exomem_id IN ({','.join('?' for _ in chunk)})",
+            chunk,
+        ))
     # The rows name few pages (one per owner of a wanted id): a keyed read finds the pending ones.
     pending = _underived_identities(conn, root, {path for _id, path in rows})
     for exomem_id, path in rows:

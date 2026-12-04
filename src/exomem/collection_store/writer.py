@@ -542,12 +542,11 @@ class CollectionWriter:
     def _allows_item(self, selector, key):
         return key in self._allowed_item_keys(selector, (key,))
 
-    def _allowed_item_keys(self, selector, keys, *, point=False):
+    def _allowed_item_keys(self, selector, keys):
         """Which of these item keys of one collection this operation may read.
 
         One collection resolve and one catalog pass for the whole set, so a caller that asks about every
         item of a collection pays for the collection once, not once per item.
-        A caller with only a few known rows asks for point admission.
         """
         with self.read_snapshot():
             try:
@@ -555,7 +554,7 @@ class CollectionWriter:
             except collections.CollectionError:
                 return frozenset()
             prefix = f"{context_refs.SCHEME}://{declared.item_type}/{manifest.collection_id}/"
-            if point or manifest.view_mode == summary.SUMMARY:
+            if manifest.view_mode == summary.SUMMARY:
                 return frozenset(
                     subject.basis.identity.removeprefix(prefix)
                     for subject in governance.iter_subjects(self.connection, manifest.collection_id,
@@ -691,7 +690,7 @@ class CollectionWriter:
                 lambda subject: self._inspection_record(manifest, subject),
             )
         if release is not None:
-            # Counts, guards and view states need no row values.
+            # Counts, guards and view states only: a summary inspection reads no row.
             versions = (manifest.manifest_version,)
             inspection = record_formats.CollectionInspection(
                 collection_id=manifest.collection_id, snapshot=release.snapshot, source_versions=versions,
@@ -828,19 +827,13 @@ class CollectionWriter:
             # The closed planning contract refuses an extra key (PLAN_RESPONSE_TOO_LARGE); this hides a declared capture block.
             payload["contract"].pop("capture", None)
             return planning._project_inspection(payload, manifest), selection
-        def native_sources(limit, record_visits):
-            if release is not None:
-                return release.reflection_sources
-            return self._operation.inspection_reflection_sources(manifest, selection, limit, record_visits)
-
         observations = due_state.collection_observation_coverage(
             self.root, manifest.path, authorize_path=self._operation.allows_file,
             now=dt.datetime.fromtimestamp(self._operation.now, dt.UTC),
-            native_sources=native_sources,
         )
         payload.update({
             "legacy": None,
-            # Summary inspection reports no value vocabulary.
+            # Summary inspection reads no row, so it has no value vocabulary to report.
             **({} if release is not None else {"observed_values": dict(inspection.observed_values or {})}),
             "coverage": {
                 "committed": committed, "held": len(held), "unreadable": 0,
@@ -3169,18 +3162,16 @@ class CollectionWriter:
                 _import(self, result)
         writer_lease.mark_active_mutation_committed()
         advisory = None
-        recurrence = None
+        recurring = records.RecurrenceCarrier(self.root, manifest)
         # Reuse placement within this synchronous batch; each carrier still reads live state.
         with state_paths.resolution_scope():
             for key, values, _, path, before, _ in plans:
                 advisory = records._due_state_carrier(
                     self.root, manifest, path=path or manifest.path, key=key, values=values,
                     previous=None if before is None or _revived(before) else json.loads(before["values_json"]))
-                recurrence = records._recurrence_carrier(
-                    self.root, manifest, path=path or manifest.path, key=key, values=values,
-                ) or recurrence
+                recurring.add(path=path or manifest.path, key=key, values=values)
         result = {"due_state": advisory, **result} if advisory else result
-        result = {**result, "recurrence": recurrence} if recurrence else result
+        result = recurring.carry(result)
         result = self._reference_check(result, manifest, [values for _, values, *_ in plans])
         created = [outcome["item_key"] for outcome in outcomes if outcome["outcome"] == "inserted"]
         related = prepared.related.notes(created) if prepared.related is not None else {}
@@ -3198,10 +3189,9 @@ class CollectionWriter:
         sweep = records._capture_sweep_carrier(self.root, manifest, key=key)
         result = {"due_state": advisory, **result} if advisory else result
         result = {"capture_sweep": sweep, **result} if sweep else result
-        recurrence = records._recurrence_carrier(
-            self.root, manifest, path=path, key=key, values=values
-        )
-        result = {**result, "recurrence": recurrence} if recurrence else result
+        recurring = records.RecurrenceCarrier(self.root, manifest)
+        recurring.add(path=path, key=key, values=values)
+        result = recurring.carry(result)
         result = self._reference_check(result, manifest, [values] if values is not None else [])
         if manifest.semantic_profile == "planning" and previous is not None and values is not None:
             result = {**result, **planning.completion_advisory(self.root, manifest, previous, values)}

@@ -4,13 +4,15 @@ Behind ``EXOMEM_STORE_WRITE_WORKER`` (``keep-saves-off-the-store-thread``, desig
 request worker opens a collector before it sends the leaf to the store thread. The store
 thread runs the leaf in a copy of the worker's context, so a commit there finds the same
 collector. Such a commit registers its advice instead of computing it, and its result carries
-a slot that names the advice. After the leaf returns, the worker runs the advice in four steps:
+a slot that names the advice. After the leaf returns, the worker runs the advice in three steps:
 
-1. ``before``: writes of review state that need no snapshot, on the worker. Never skipped.
-2. ``inside``: reads and release decisions, in a served snapshot bound as the writer, or on the
-   store thread when no snapshot opens. This step can fail as a whole.
-3. ``between``: writes that need the answer of step 2, on the worker. Never skipped.
-4. ``due``: the due-state count, inside the snapshot that releases the reply.
+1. ``before``: writes of review state that need no snapshot, on the worker. Never skipped. Then,
+   when its advice owes a due block, the worker waits, up to an allowance, for the projection
+   queue to apply the due-state items that the leaf appended (``due_state_queue``).
+2. ``inside``: reads and release decisions, in the served snapshot that releases the reply, bound
+   as the writer, or on the store thread when no snapshot opens.
+3. ``due``: the due-state advice that the reply carries, in the same snapshot, once its items
+   have applied. Only a Records write's recurrence advisory owes one: no reply carries a due block.
 
 The worker then fills each slot and attaches the advice to the stored outcome. Advice that
 could not run is marked, never dropped (``mutation_terminal.with_unavailable_worker_advice``).
@@ -39,7 +41,7 @@ NOT_ATTACHED = "advice_not_attached"
 #: Why advice that never ran inside a snapshot or on the store thread is missing.
 INSIDE_FAILED = "advice_failed"
 
-#: Why only the records routing is missing: the route could not be computed or its release proved.
+#: Why only the records routing is missing: a fault left the route unknown.
 ROUTING_UNVERIFIED = "records_routing_unverified"
 
 #: The inside block that tells `Run.merged` the route could not be computed. Server-internal.
@@ -47,13 +49,14 @@ ROUTING_UNVERIFIED_KEY = "_routing_unverified"
 
 
 class Advice(Protocol):
-    """One commit's advice, in the four steps of the module docstring."""
+    """One commit's advice, in the three steps of the module docstring."""
+
+    #: Whether ``due`` can return a block that the reply carries, so that a skipped ``due`` is marked.
+    owes_due: bool
 
     def before(self) -> None: ...
 
     def inside(self) -> Mapping[str, Any]: ...
-
-    def between(self, inside: Mapping[str, Any] | None) -> None: ...
 
     def due(self) -> Mapping[str, Any] | None: ...
 
@@ -70,6 +73,8 @@ class Collector:
     trace: Any = None
     #: Whether the leaf left the vocabulary advice of its terminal to the worker.
     vocabulary: bool = False
+    #: The projection queue's items that the leaf appended, which the reply waits for.
+    projection: list[int] = field(default_factory=list)
 
     def defer(self, advice: Advice) -> str:
         slot = uuid.uuid4().hex
@@ -77,7 +82,7 @@ class Collector:
         return slot
 
     def deferred(self) -> bool:
-        return bool(self.entries or self.steps or self.vocabulary)
+        return bool(self.entries or self.steps or self.vocabulary or self.projection)
 
 
 _COLLECTOR: ContextVar[Collector | None] = ContextVar("exomem_write_advice", default=None)
@@ -104,40 +109,29 @@ def suspended() -> Iterator[None]:
         _COLLECTOR.reset(token)
 
 
-def current(vault_root: Path) -> Collector | None:
+def current(vault_root: Path, *, in_batch: bool = False) -> Collector | None:
     """The collector that a commit of ``vault_root`` registers its advice with, or None.
 
-    A batch scope keeps its advice in the leaf: its terminal counts the paths of every write in
-    the scope, which the scope records while each write's advice runs. A Source capture keeps it
-    too, because its result carries the attribution of each Source it names.
+    A batch scope keeps a page's advice in the leaf: the batch's terminal reads what each write's
+    advice notes, such as the names its pages link. ``in_batch`` asks for the collector inside a
+    batch scope too, for advice that notes nothing for the batch. A Source capture keeps its
+    advice in the leaf, because its result carries the attribution of each Source it names.
     """
     collector = _COLLECTOR.get()
     if collector is None or collector.vault_root != Path(vault_root).resolve():
         return None
     from . import due_state, source_result_attribution
 
-    if due_state.batch_active(vault_root) or source_result_attribution.active():
+    if (not in_batch and due_state.batch_active(vault_root)) or source_result_attribution.active():
         return None
     return collector
 
 
-def observation_version(vault_root: Path, path: str) -> tuple[int, str] | None:
-    """The authored page's version on the leaf's own store connection."""
-    import sqlite3
-
-    from .collection_store.preview import bound_writer
-
-    writer = bound_writer(vault_root)
-    if writer is None or not path:
-        return None
-    try:
-        row = writer.connection.execute(
-            "SELECT revision, sha256 FROM store_pages WHERE path = ?", (path,)
-        ).fetchone()
-    except sqlite3.Error:
-        log.warning("write advice could not record the observation version")
-        return None
-    return (row[0], row[1]) if row is not None else None
+def note_projection_item(vault_root: Path, seq: int) -> None:
+    """Make the reply of the save whose leaf appended ``seq`` wait for it, in any scope."""
+    collector = _COLLECTOR.get()
+    if collector is not None and collector.vault_root == Path(vault_root).resolve():
+        collector.projection.append(seq)
 
 
 def fill(value: Any, blocks: Mapping[str, Mapping[str, Any]]) -> Any:
@@ -176,8 +170,8 @@ class Run:
         self.canonical = canonical
         self.inside_blocks: dict[str, Mapping[str, Any]] = {}
         self.inside_failed = False
-        #: Why the advice that needs a snapshot did not run, or None when it ran.
-        self.unavailable: str | None = None
+        #: Why the due-state advice cannot be computed (`due_state_queue.wait`), or None.
+        self.projection: str | None = None
         self.delivery = (
             WorkerDelivery(collector.vault_root, canonical) if collector.vocabulary else None
         )
@@ -200,6 +194,15 @@ class Run:
                 _guarded("advice before", advice.before)
             if self.delivery is not None:
                 _guarded("vocabulary notice", self.delivery.notice)
+        if self.collector.projection:
+            from . import due_state_queue
+
+            # Holds no lock and no snapshot.
+            self.projection = due_state_queue.wait(
+                self.collector.vault_root,
+                self.collector.projection,
+                owed=any(advice.owes_due for advice in self.collector.entries.values()),
+            )
 
     def inside(self) -> None:
         """Run in the served snapshot, or on the store thread when none opens."""
@@ -214,15 +217,7 @@ class Run:
                     self.inside_failed = True
             if self.delivery is not None:
                 _guarded("vocabulary carrier", self.delivery.carrier_work)
-
-    def between(self) -> None:
-        with self._leaf_context():
-            for slot, advice in self.collector.entries.items():
-                answer = None if self.unavailable is not None else self.inside_blocks.get(slot)
-                _guarded(
-                    "advice between", lambda advice=advice, answer=answer: advice.between(answer)
-                )
-            if self.delivery is not None and self.unavailable is None:
+                # Reserves the carrier's notice in review state, which the snapshot does not hold.
                 _guarded("vocabulary carrier take", self.delivery.take_carrier)
 
     def merged(self, *, with_due: bool, mark: str | None = None) -> Mapping[str, Any]:
@@ -235,11 +230,14 @@ class Run:
 
         blocks: dict[str, dict[str, Any]] = {}
         routing_unverified = False
+        projection_missed = False
         for slot, advice in self.collector.entries.items():
             produced = dict(self.inside_blocks.get(slot, {}))
-            produced.pop("_routing", None)
             routing_unverified = bool(produced.pop(ROUTING_UNVERIFIED_KEY, False)) or routing_unverified
-            if with_due and self.unavailable is None:
+            if self.projection is not None:
+                # Counted from a projection that lacks this save's items, it would be wrong.
+                projection_missed = projection_missed or advice.owes_due
+            elif with_due:
                 with self._leaf_context():
                     due = _guarded("advice due state", advice.due)
                 if due is None:
@@ -251,7 +249,9 @@ class Run:
         terminal.pop("_worker_advice_unavailable", None)
         if "leaf_result" in terminal:
             terminal["leaf_result"] = fill(terminal["leaf_result"], blocks)
-        reason = self.unavailable or (INSIDE_FAILED if self.inside_failed else mark)
+        reason = INSIDE_FAILED if self.inside_failed else mark
+        if reason is None and projection_missed:
+            reason = self.projection
         if reason is None and routing_unverified:
             reason = ROUTING_UNVERIFIED
         if reason is not None:

@@ -435,20 +435,6 @@ def cited_fields(conn, declared: Mapping[str, tuple], keys: Iterable[str]) -> di
     return found
 
 
-def page_link_sources(conn, cid: str, fields: Iterable[str], ref: str, limit: int) -> list[tuple[str, str | None]]:
-    """Point-select current Records with a declared link to this page, before row admission."""
-    match_key = link_match(ref)
-    if match_key is None:
-        return []
-    return conn.execute(
-        "SELECT i.item_key, i.view_path FROM json_each(?) w CROSS JOIN item_references r "
-        "JOIN item_reference_state s ON s.collection_id=r.collection_id AND s.field_path=r.field_path "
-        "JOIN items i ON i.row_id=r.row_id AND i.collection_id=r.collection_id "
-        "WHERE r.collection_id=? AND r.field_path=w.value AND r.match=? AND s.target_id=? LIMIT ?",
-        (json.dumps(sorted(fields)), cid, match_key, collections.LINK_TARGET, limit),
-    ).fetchall()
-
-
 def link_entries(conn, row_ids: Iterable[int]) -> dict[int, list[str]]:
     """The link entries (`link_match` spellings) that the index holds for each of `row_ids`; a row with none is absent.
 

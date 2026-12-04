@@ -642,10 +642,9 @@ def append_record(
     )
     sweep = _capture_sweep_carrier(root, after_manifest, key=key)
     committed = {"due_state": advisory, **committed} if advisory else committed
-    recurrence = _recurrence_carrier(
-        root, after_manifest, path=committed_path, key=key, values=values
-    )
-    committed = {**committed, "recurrence": recurrence} if recurrence else committed
+    recurring = RecurrenceCarrier(root, after_manifest)
+    recurring.add(path=committed_path, key=key, values=values)
+    committed = recurring.carry(committed)
     committed = _with_row_sensitivity(root, after_manifest, values, committed, rel_path=committed_path)
     return {"capture_sweep": sweep, **committed} if sweep else committed
 
@@ -2305,10 +2304,9 @@ def update_record(
     )
     sweep = _capture_sweep_carrier(root, after_manifest, key=item_key)
     committed = {"due_state": advisory, **committed} if advisory else committed
-    recurrence = _recurrence_carrier(
-        root, after_manifest, path=committed_path, key=item_key, values=values
-    )
-    committed = {**committed, "recurrence": recurrence} if recurrence else committed
+    recurring = RecurrenceCarrier(root, after_manifest)
+    recurring.add(path=committed_path, key=item_key, values=values)
+    committed = recurring.carry(committed)
     return {"capture_sweep": sweep, **committed} if sweep else committed
 
 
@@ -6406,6 +6404,80 @@ def _recurrence_carrier(
     except Exception:  # noqa: BLE001 -- a recurrence advisory never breaks a commit
         log.debug("structured recurrence advisory failed (non-fatal)", exc_info=True)
         return None
+
+
+class RecurrenceCarrier:
+    """The recurrence advisory of a mutation's Records writes, after their deltas (`_recurrence_carrier`).
+
+    Off the S1 arm each write's advisory is read after its own delta, and the last one found is
+    carried. On the S1 arm the drainer applies the deltas after the commit, so the request worker
+    reads the advisory once they apply (`write_advice`). A write that no request worker serves
+    carries none there, because no step can wait for its delta.
+    """
+
+    def __init__(self, root: Path, manifest: collections.CollectionManifest) -> None:
+        from . import due_state_queue
+
+        self.root = root
+        self.manifest = manifest
+        self.deferred = due_state_queue.serves(root)
+        self.writes: list[tuple[str, str, Mapping[str, Any]]] = []
+        self.recurrence: dict[str, Any] | None = None
+
+    def add(self, *, path: str, key: str, values: Mapping[str, Any]) -> None:
+        """Note one committed write, after its due-state carrier."""
+        if self.deferred:
+            # A write without values, such as a removal, gets no advisory inline either.
+            if isinstance(values, Mapping):
+                self.writes.append((path, key, values))
+            return
+        self.recurrence = _recurrence_carrier(
+            self.root, self.manifest, path=path, key=key, values=values
+        ) or self.recurrence
+
+    def carry(self, result: dict[str, Any]) -> dict[str, Any]:
+        """``result`` with the advisory, or with the slot where the request worker puts it."""
+        from . import recurrence as recurrence_module
+        from . import write_advice
+
+        if not self.deferred:
+            return {**result, "recurrence": self.recurrence} if self.recurrence else result
+        collector = write_advice.current(self.root, in_batch=True)
+        if (
+            collector is None
+            or not self.writes
+            or not isinstance(recurrence_module.parse_binding(self.manifest), recurrence_module.Binding)
+        ):
+            return result
+        return {**result, write_advice.SLOT_KEY: collector.defer(_RecurrenceAdvice(self))}
+
+
+class _RecurrenceAdvice:
+    """A `RecurrenceCarrier`'s advisory, on the request worker after the writes' deltas apply."""
+
+    #: The manifest has a recurrence binding, so a reply whose items missed their wait is marked.
+    owes_due = True
+
+    def __init__(self, carrier: RecurrenceCarrier) -> None:
+        self.carrier = carrier
+
+    def before(self) -> None:
+        return None
+
+    def inside(self) -> Mapping[str, Any]:
+        return {}
+
+    def due(self) -> Mapping[str, Any]:
+        from . import due_state
+
+        carrier = self.carrier
+        recurrence = None
+        for path, key, values in carrier.writes:
+            # Unguarded: a fault marks the reply's advice, where the inline carrier stays quiet.
+            recurrence = due_state.recurrence_advisory(
+                carrier.root, carrier.manifest, path=path, key=key, values=values
+            ) or recurrence
+        return {"recurrence": recurrence} if recurrence else {}
 
 
 def _capture_sweep_carrier(
