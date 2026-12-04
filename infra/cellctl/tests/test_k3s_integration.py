@@ -44,10 +44,15 @@ report:
   `k8s_client.py`'s `pvc_volume_id` (read from `pv.spec.csi.volume_handle`)
   never populates -- a known, narrow gap in this stand-in's coverage, not a
   code defect (see the delivery report).
+- Protected executor: the last test in this file runs the executor and the node
+  observer from the platform chart. Its stand-ins for Substrate, the control
+  database, the node's volume and the restore-execution slice are named in the
+  comment above that test. It restarts the K3s container, so it must stay last.
 """
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import base64
 import copy
@@ -58,7 +63,9 @@ import json
 import os
 import random
 import re
+import secrets
 import shutil
+import socket
 import ssl
 import subprocess
 import tarfile
@@ -66,7 +73,7 @@ import time
 import uuid
 import zipfile
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -79,10 +86,33 @@ import pytest
 import yaml
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+from exomem.cloud_binding_store import StorageBindingJournal
+from exomem.cloud_executor_db import executor_pool
+from exomem.cloud_executor_service import METRICS_PORT
+from exomem.cloud_grant import GRANT_PUBLIC_KEY_ENV
+from exomem.cloud_node_observation import HetznerBinding, hetzner_device_path
+from exomem.cloud_restore_permission import (
+    _CREDENTIAL_PATH as RESTORE_CREDENTIAL_DIR,
+)
+from exomem.cloud_restore_permission import (
+    RESTORE_EXECUTOR_URL_ENV,
+    RESTORE_PERMISSION_PATH,
+    RESTORE_POD_UID_ENV,
+    verify_permission,
+)
+from exomem.cloud_restore_worker import (
+    WORKER_CONTAINER,
+    WORKER_MOUNT_PATH,
+    WORKER_SERVICE_ACCOUNT,
+    worker_pod_name,
+)
+from exomem.cloud_storage_binding import VolumeIdentity
+from exomem.cloud_writer_fence import WriterFence, WriterFenceJournal
 from kubernetes import client as k8s
 from kubernetes import config as k8s_config
+from prometheus_client.parser import text_string_to_metric_families
 
 from cellctl.capacity import CapacityConfig
 from cellctl.decide import ReconcileConfig
@@ -92,6 +122,9 @@ from cellctl.imports import PHASES, job_name
 from cellctl.k8s_client import ClusterClient
 from cellctl.manifests import (
     BACKUP_JOB_NAME,
+    IMPORT_EXECUTOR_CA_CONFIGMAP,
+    IMPORT_EXECUTOR_NAME,
+    IMPORT_EXECUTOR_PORT,
     JOB_IMAGE_CHECK_LABEL,
     JOB_KIND_BACKUP,
     JOB_KIND_LABEL,
@@ -117,7 +150,7 @@ from cellctl.state import (
 )
 from cellctl.storage.fake_hetzner import FakeHetznerVolumeProvider
 
-from .conftest import CellDatabase
+from .conftest import CellDatabase, PostgresServer, _bootstrap_roles, _create_cell_db, _wait_ready
 from .test_key_custodian_chart import CUSTODIAN
 
 CELLCTL_ROOT = Path(__file__).resolve().parents[1]
@@ -477,6 +510,46 @@ def _issue_sa_token(k3s: K3sCluster, *, name: str, namespace: str, duration: str
     ).stdout.strip()
 
 
+def _disposable_tls(address: str, *, name: str) -> tuple[bytes, bytes, bytes]:
+    """A one-day CA and a server certificate for one container IP, as PEM: the CA, the leaf and the leaf's PKCS8 key."""
+    now = datetime.now(UTC)
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"{name} CA")])
+    ca = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
+          .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
+          .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1))
+          .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+          .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+          .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False,
+                         key_encipherment=False, data_encipherment=False, key_agreement=False,
+                         key_cert_sign=True, crl_sign=True, encipher_only=None, decipher_only=None), critical=True)
+          .sign(ca_key, hashes.SHA256()))
+    leaf_key = ec.generate_private_key(ec.SECP256R1())
+    leaf = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+            .issuer_name(ca_name).public_key(leaf_key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(address))]), critical=False)
+            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .sign(ca_key, hashes.SHA256()))
+    return (ca.public_bytes(serialization.Encoding.PEM), leaf.public_bytes(serialization.Encoding.PEM),
+            leaf_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                   serialization.NoEncryption()))
+
+
+def _trusting_image(source_image: str, ca_pem: bytes, tag: str, context: Path) -> None:
+    """Build `tag` from `source_image` with one more root CA in its certificate bundle; nothing else changes."""
+    context.mkdir(parents=True, exist_ok=True)
+    (context / "ca.crt").write_bytes(ca_pem)
+    (context / "Dockerfile").write_text(
+        f"FROM {source_image}\nUSER 0:0\nCOPY ca.crt /tmp/import-ca.crt\n"
+        "RUN cat /tmp/import-ca.crt >> /etc/ssl/certs/ca-certificates.crt && rm /tmp/import-ca.crt\n"
+        "USER 10001:10001\n", encoding="utf-8")
+    _run(["docker", "build", "--tag", tag, str(context)])
+
+
 @pytest.fixture
 def import_storage(k3s: K3sCluster, tmp_path: Path) -> Iterator[dict[str, Any]]:
     source_image = os.environ.get("CELLCTL_K3S_IMPORT_IMAGE")
@@ -503,35 +576,12 @@ def import_storage(k3s: K3sCluster, tmp_path: Path) -> Iterator[dict[str, Any]]:
         address = _container_ip(name)
         # Docker assigns the address at start; restart this owned fixture after issuing its IP certificate.
         _run(["docker", "stop", name])
-        now = datetime.now(UTC)
-        ca_key = ec.generate_private_key(ec.SECP256R1())
-        ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Disposable import CA")])
-        ca = (x509.CertificateBuilder().subject_name(ca_name).issuer_name(ca_name)
-              .public_key(ca_key.public_key()).serial_number(x509.random_serial_number())
-              .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1))
-              .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-              .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
-              .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False,
-                             key_encipherment=False, data_encipherment=False, key_agreement=False,
-                             key_cert_sign=True, crl_sign=True, encipher_only=None, decipher_only=None), critical=True)
-              .sign(ca_key, hashes.SHA256()))
-        leaf_key = ec.generate_private_key(ec.SECP256R1())
-        leaf = (x509.CertificateBuilder().subject_name(x509.Name([
-                    x509.NameAttribute(NameOID.COMMON_NAME, "Disposable import storage")]))
-                .issuer_name(ca_name).public_key(leaf_key.public_key())
-                .serial_number(x509.random_serial_number())
-                .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(days=1))
-                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-                .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
-                .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(address))]), critical=False)
-                .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
-                .sign(ca_key, hashes.SHA256()))
+        ca_pem, leaf_pem, key_pem = _disposable_tls(address, name="Disposable import storage")
         ca_path = work / "ca.crt"
-        ca_path.write_bytes(ca.public_bytes(serialization.Encoding.PEM))
-        (certificates / "public.crt").write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
+        ca_path.write_bytes(ca_pem)
+        (certificates / "public.crt").write_bytes(leaf_pem)
         private_key = certificates / "private.key"
-        private_key.write_bytes(leaf_key.private_bytes(serialization.Encoding.PEM,
-                              serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        private_key.write_bytes(key_pem)
         private_key.chmod(0o600)
         _run(["docker", "start", name])
         assert _container_ip(name) == address
@@ -546,11 +596,7 @@ def import_storage(k3s: K3sCluster, tmp_path: Path) -> Iterator[dict[str, Any]]:
         storage.put_bucket_versioning(Bucket=BUCKET_NAME, VersioningConfiguration={"Status": "Enabled"})
         assert storage.get_bucket_versioning(Bucket=BUCKET_NAME)["Status"] == "Enabled"
         # Trust is the sole image change; the product and baked model remain the source image's bytes.
-        (work / "Dockerfile").write_text(
-            f"FROM {source_image}\nUSER 0:0\nCOPY ca.crt /tmp/import-ca.crt\n"
-            "RUN cat /tmp/import-ca.crt >> /etc/ssl/certs/ca-certificates.crt && rm /tmp/import-ca.crt\n"
-            "USER 10001:10001\n", encoding="utf-8")
-        _run(["docker", "build", "--tag", trusted_image, str(work)])
+        _trusting_image(source_image, ca_pem, trusted_image, work)
         product_hash = (
             "import hashlib,json; from pathlib import Path; "
             "roots=[Path('/app/.venv'),Path('/opt/exomem-models')]; "
@@ -2936,9 +2982,11 @@ RESTRICTED_POD_SECURITY = {
 }
 
 
-def _render_platform(*templates: str, settings: tuple[str, ...] = ()) -> list[dict[str, Any]]:
-    """The chart's documents from these template paths, in render order. A
-    path the chart does not have contributes nothing, so the same fixture
+def _render_platform(
+    *templates: str, settings: tuple[str, ...] = (), prefixes: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
+    """The chart's documents from these template paths, and from every path under one of `prefixes` (a subchart's
+    templates), in render order. A path the chart does not have contributes nothing, so the same fixture
     runs against an older chart and fails on behaviour, not on rendering."""
 
     rendered = _run(
@@ -2953,7 +3001,7 @@ def _render_platform(*templates: str, settings: tuple[str, ...] = ()) -> list[di
     for chunk in re.split(r"^---$", rendered, flags=re.MULTILINE):
         source = re.search(r"^# Source: [^/]+/(.+)$", chunk, flags=re.MULTILINE)
         document = yaml.safe_load(chunk)
-        if source and source.group(1) in templates and isinstance(document, dict):
+        if source and (source.group(1) in templates or source.group(1).startswith(prefixes)) and isinstance(document, dict):
             documents.append(document)
     return documents
 
@@ -4987,3 +5035,887 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     assert dry_run(backup).returncode == 0
     result = dry_run(unrelated)
     assert result.returncode != 0 and "registration egress label" in result.stderr, result.stderr
+
+
+# contain-cloud-controller-compromise D4: the protected executor on a real cluster. A restore worker gets one
+# permission only when the journal, its Kubernetes identity, the node's own evidence of the mounted volume and
+# Substrate all agree, so each refusal case below differs from the admitted one in exactly one of them.
+#
+# Stand-ins, each named once here:
+# - Substrate is a small signer run from the executor image. It checks the executor's HMAC and signs only what
+#   its own table (the test's "journal") holds for the operation; its table is empty until the admitted case.
+# - Postgres is a container, because the executor's Pod cannot reach this process's own database.
+# - The node's volume is a LUKS2 device on a loop device that the runner mounts into the K3s container, with
+#   a second loop device as a decoy for the provider's by-id name. The Pod mounts it through a `local` volume.
+# - The restore-execution slice that creates the worker's ServiceAccount, its credential projection and its
+#   NetworkPolicy is not part of this change, so each case creates those the way the chart's restore Job
+#   pattern does (manifests.py, the import registration projection).
+EXECUTOR_VALUES = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text(encoding="utf-8"))["protectedExecutor"]
+EXECUTOR_NAMESPACE = EXECUTOR_VALUES["namespace"]
+OBSERVER_NAMESPACE = EXECUTOR_VALUES["observerNamespace"]
+OBSERVER_NAME = "exomem-node-observer"
+EXECUTOR_IMAGE_ENV = "CELLCTL_K3S_PROTECTED_EXECUTOR_IMAGE"
+PROTECTED_MOUNT = "/mnt/protected-a"
+# The K3s image keeps `mount` outside its default PATH.
+K3S_TOOLS_PATH = "/bin:/bin/aux:/sbin:/usr/bin:/usr/sbin:/usr/local/bin"
+SCHEDULING_GATE = "exomem.test/journal-bound"
+IMPOSTOR_ACCOUNT = "impostor"
+# One provider volume ID per case: a binding is unique to its volume. Each ID's by-id link is set in `_volume_links`.
+VOLUME_IDS = {"identity": "1001", "journal": "1002", "node": "1003", "restore": "1004", "witness": "1005"}
+SEED_SNAPSHOT_CLAIM = "seed-data"
+
+SUBSTRATE_STANDIN = r'''
+import hashlib, hmac, http.server, json, os, ssl, time, uuid
+from pathlib import Path
+
+import jwt
+from exomem.cloud_grant import GRANT_AUDIENCE
+from exomem.cloud_restore_executor import EXECUTOR_SIGNATURE_HEADER, SUBSTRATE_PERMISSION_PATH
+
+STATE = Path("/state")
+SECRET = os.environ["STANDIN_SECRET"].encode()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, document=None):
+        body = json.dumps(document or {}).encode()
+        self.send_response(status)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get("content-length", "0")))
+        expected = "v1=" + hmac.new(SECRET, raw, hashlib.sha256).hexdigest()
+        presented = self.headers.get(EXECUTOR_SIGNATURE_HEADER, "")
+        if self.path != SUBSTRATE_PERMISSION_PATH or not hmac.compare_digest(presented.encode(), expected.encode()):
+            return self.reply(401)
+        request = json.loads(raw)
+        with (STATE / "requests.jsonl").open("a") as log:
+            log.write(json.dumps(request) + "\n")
+        journal = json.loads((STATE / "journal.json").read_text())
+        entry = journal.get(request["operation_id"])
+        if entry is None or any(request.get(name) != value for name, value in entry["match"].items()):
+            return self.reply(409)
+        now = int(time.time())
+        claims = {
+            "aud": GRANT_AUDIENCE, "iat": now, "exp": now + 600, "jti": str(uuid.uuid4()),
+            "tenant_id": entry["tenant_id"], "cell_id": request["cell_id"], "operation": "restore",
+            "operation_id": request["operation_id"], "pod_uid": request["pod_uid"],
+            "fence_generation": request["fence_generation"], "process_nonce": request["process_nonce"],
+            "source": entry["source"],
+            "destination": {**entry["destination"], "storage_binding_id": request["storage_binding_id"],
+                            "physical_device_id": request["physical_device_id"],
+                            "fingerprint": request["fingerprint"]},
+        }
+        self.reply(200, {"grant": jwt.encode(claims, (STATE / "grant.key").read_text(), algorithm="EdDSA")})
+
+
+while not (STATE / "server.key").exists():
+    time.sleep(0.2)
+context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+context.load_cert_chain(STATE / "server.crt", STATE / "server.key")
+server = http.server.ThreadingHTTPServer(("0.0.0.0", 443), Handler)
+server.socket = context.wrap_socket(server.socket, server_side=True)
+server.serve_forever()
+'''
+
+# Run inside the executor's Pod, so the request carries the executor's own client certificate and trust, as the
+# executor's own call to a node does. It prints the observer's answer and the certificate that the node served.
+OBSERVER_PROBE = r'''
+import asyncio, base64, json, os, secrets, socket, sys
+from pathlib import Path
+
+import httpx
+from exomem.cloud_executor_service import CA, CERTIFICATE, KEY, OBSERVER_CLIENT_DIR_ENV, SERVICE_ACCOUNT_DIR
+from exomem.cloud_node_observation import HetznerBinding, OBSERVATION_PATH, ObservationRequest, hetzner_device_path
+from exomem.cloud_restore_evidence import observer_tls_context
+
+address, node, pod_uid, container_id, mount_path, volume_id, port = sys.argv[1:8]
+client = Path(os.environ[OBSERVER_CLIENT_DIR_ENV])
+context = observer_tls_context(
+    ca_file=str(SERVICE_ACCOUNT_DIR / CA), cert_file=str(client / CERTIFICATE), key_file=str(client / KEY),
+)
+request = ObservationRequest(
+    challenge=secrets.token_hex(16), pod_uid=pod_uid, container_id=container_id, mount_path=mount_path,
+    binding=HetznerBinding(kind="hetzner", volume_id=volume_id, device_path=hetzner_device_path(volume_id)),
+)
+
+
+async def ask():
+    async with httpx.AsyncClient(verify=context, timeout=10, trust_env=False) as http:
+        response = await http.post(
+            f"https://{address}:{port}{OBSERVATION_PATH}", content=request.model_dump_json().encode(),
+            headers={"content-type": "application/json"}, extensions={"sni_hostname": node},
+        )
+        return response.status_code, response.json()
+
+
+status, body = asyncio.run(ask())
+with socket.create_connection((address, int(port)), timeout=10) as raw, \
+        context.wrap_socket(raw, server_hostname=node) as tls:
+    certificate = base64.b64encode(tls.getpeercert(binary_form=True)).decode()
+print(json.dumps({"status": status, "body": body, "certificate": certificate}))
+'''
+
+
+def _rehearsal_pin(name: str) -> str:
+    """A third-party image reference from the cloud rehearsal's one pinned list."""
+    source = (REPO_ROOT / "infra/cloud-rehearsal/src/cloud_rehearsal/images.py").read_text(encoding="utf-8")
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Assign) and [t.id for t in node.targets if isinstance(t, ast.Name)] == [name]:
+            return ast.literal_eval(node.value)
+    raise AssertionError(f"the rehearsal pins no {name}")
+
+
+def _sudo(*command: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    return _run(["sudo", "-n", *command], check=check)
+
+
+@dataclass(frozen=True)
+class ProtectedDisks:
+    """The cell's encrypted volume and a decoy, as the node's kernel names them."""
+
+    protected_loop: str
+    decoy_loop: str
+    dm_name: str
+    dm_major: int
+    dm_minor: int
+
+
+def _close_mapper(mapper: str) -> None:
+    if _sudo("cryptsetup", "close", mapper, check=False).returncode != 0:
+        _sudo("cryptsetup", "close", "--deferred", mapper, check=False)
+
+
+def _attach_protected_disks(work: Path, stack: ExitStack) -> ProtectedDisks:
+    """An ext4 filesystem inside LUKS2 on one loop device, and a second loop device that backs nothing."""
+    mapper = f"exomem-pe-{uuid.uuid4().hex[:8]}"
+    loops: list[str] = []
+    for label in ("protected", "decoy"):
+        image = work / f"{label}.img"
+        with image.open("wb") as handle:
+            handle.truncate(256 * 1024 * 1024)
+        device = _sudo("losetup", "--find", "--show", str(image)).stdout.strip()
+        stack.callback(_sudo, "losetup", "--detach", device, check=False)
+        loops.append(device)
+    key = work / "volume.key"
+    key.write_bytes(secrets.token_bytes(32))
+    key.chmod(0o600)
+    _sudo("cryptsetup", "luksFormat", "--batch-mode", "--type", "luks2", "--pbkdf", "pbkdf2",
+          "--pbkdf-force-iterations", "1000", "--key-file", str(key), loops[0])
+    _sudo("cryptsetup", "open", "--key-file", str(key), loops[0], mapper)
+    stack.callback(_close_mapper, mapper)
+    mapped = f"/dev/mapper/{mapper}"
+    _sudo("mkfs.ext4", "-q", mapped)
+    device_number = os.stat(mapped).st_rdev
+    return ProtectedDisks(
+        protected_loop=Path(loops[0]).name, decoy_loop=Path(loops[1]).name,
+        dm_name=Path(os.path.realpath(mapped)).name,
+        dm_major=os.major(device_number), dm_minor=os.minor(device_number),
+    )
+
+
+def _volume_links(disks: ProtectedDisks) -> dict[str, str]:
+    """Which loop device the provider's by-id name of each volume ID points at: only the node case's names the decoy."""
+    return {volume: disks.decoy_loop if case == "node" else disks.protected_loop
+            for case, volume in VOLUME_IDS.items()}
+
+
+def _node(k3s_name: str, script: str, *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """A root shell in the K3s container, which is the node: its kubelet, its mounts and its /dev."""
+    return _run(["docker", "exec", "-e", f"PATH={K3S_TOOLS_PATH}", k3s_name, "sh", "-ec", script], check=check)
+
+
+def _prepare_node(k3s_name: str, disks: ProtectedDisks, links: dict[str, str], *, seed: bool) -> None:
+    """Show the node the volume as a cloud node shows an attached one: mounted, and under the provider's by-id name.
+
+    A restarted container gets a fresh /dev and mount namespace, so this runs again after the restart; the
+    filesystem keeps its files, so only the first run seeds them."""
+    steps = [
+        f"mkdir -p {PROTECTED_MOUNT} /dev/disk/by-id",
+        f"[ -b /dev/{disks.dm_name} ] || mknod /dev/{disks.dm_name} b {disks.dm_major} {disks.dm_minor}",
+        f"grep -q ' {PROTECTED_MOUNT} ' /proc/mounts || mount /dev/{disks.dm_name} {PROTECTED_MOUNT}",
+    ]
+    if seed:
+        steps += [f"mkdir -p {PROTECTED_MOUNT}/vault {PROTECTED_MOUNT}/host",
+                  f"printf before > {PROTECTED_MOUNT}/vault/marker",
+                  f"printf before-host > {PROTECTED_MOUNT}/host/marker",
+                  f"chown -R 10001:10001 {PROTECTED_MOUNT}"]
+    steps += [f"chown 10001:10001 {PROTECTED_MOUNT}", f"chmod 2770 {PROTECTED_MOUNT}"]
+    steps += [f"ln -sfn ../../{loop} {hetzner_device_path(volume)}" for volume, loop in links.items()]
+    _node(k3s_name, "\n".join(steps))
+
+
+def _secret(namespace: str, name: str, data: dict[str, str]) -> dict[str, Any]:
+    return {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name, "namespace": namespace},
+            "type": "Opaque", "stringData": data}
+
+
+def _uid(k3s_name: str, kind: str, name: str, namespace: str | None = None) -> uuid.UUID:
+    scope = [] if namespace is None else ["--namespace", namespace]
+    return uuid.UUID(_kubectl(k3s_name, ["get", kind, name, *scope, "--output=jsonpath={.metadata.uid}"]).stdout.strip())
+
+
+def _tls_answers(address: str, ca_pem: bytes) -> bool:
+    context = ssl.create_default_context(cadata=ca_pem.decode("ascii"))
+    with socket.create_connection((address, 443), timeout=3) as raw, context.wrap_socket(raw, server_hostname=address):
+        return True
+
+
+@dataclass
+class ProtectedExecutor:
+    """What the scenario reads: the cluster, the node's disks, the stand-ins and the facts read off the chart."""
+
+    k3s: K3sCluster
+    disks: ProtectedDisks
+    storage: dict[str, Any]
+    database: CellDatabase
+    substrate_state: Path
+    grant_public_key: str
+    executor_ca: str
+    executor_url: str
+    node_name: str
+    cellctl_namespace: str
+    created_namespaces: list[str]
+    created_volumes: list[str]
+
+    @property
+    def permission_url(self) -> str:
+        return self.executor_url + RESTORE_PERMISSION_PATH
+
+
+def _install_cert_manager(k3s_name: str, documents: list[dict[str, Any]]) -> None:
+    """cert-manager's CRDs, workloads and webhooks as the chart renders them, ready to admit the executor's Certificates."""
+    crds = [doc for doc in documents if doc["kind"] == "CustomResourceDefinition"]
+    rest = [doc for doc in documents if doc["kind"] != "CustomResourceDefinition"]
+    _apply_server_side(k3s_name, crds)
+    for crd in crds:
+        _kubectl(k3s_name, ["wait", "--for=condition=Established", f"crd/{crd['metadata']['name']}", "--timeout=60s"])
+    _apply_server_side(k3s_name, rest)
+    for doc in rest:
+        if doc["kind"] == "Deployment":
+            _kubectl(k3s_name, ["rollout", "status", f"deployment/{doc['metadata']['name']}",
+                                f"--namespace={doc['metadata']['namespace']}", "--timeout=300s"])
+        elif doc["kind"] in ("ValidatingWebhookConfiguration", "MutatingWebhookConfiguration"):
+            _wait_for_ca_bundle(k3s_name, doc["kind"].lower(), doc["metadata"]["name"])
+
+
+def _wait_for_ca_bundle(k3s_name: str, kind: str, name: str) -> None:
+    """The cainjector fills each webhook's CA bundle; a webhook without one cannot admit a Certificate."""
+    _wait_for(lambda: _kubectl(k3s_name, ["get", kind, name, "--output=jsonpath={.webhooks[0].clientConfig.caBundle}"]
+                               ).stdout.strip() != "", timeout=180, description=f"{kind}/{name} to carry its CA bundle")
+
+
+def _print_executor_diagnostics(k3s_name: str, standin: str, state: Path) -> None:
+    for namespace, workload in ((EXECUTOR_NAMESPACE, "deployment/" + IMPORT_EXECUTOR_NAME),
+                                (OBSERVER_NAMESPACE, "daemonset/" + OBSERVER_NAME)):
+        logs = _kubectl(k3s_name, ["logs", workload, f"--namespace={namespace}", "--tail=80"], check=False)
+        print(f"[executor] {workload} log:\n{logs.stdout}{logs.stderr}")
+    pods = _kubectl(k3s_name, ["get", "pods", "--all-namespaces", "--output=wide"], check=False)
+    print(f"[executor] pods:\n{pods.stdout}{pods.stderr}")
+    standin_logs = _run(["docker", "logs", standin], check=False)
+    print(f"[executor] Substrate stand-in log:\n{standin_logs.stdout}{standin_logs.stderr}")
+    requests_log = state / "requests.jsonl"
+    print("[executor] Substrate stand-in requests:\n" + (requests_log.read_text() if requests_log.exists() else "none"))
+
+
+def _delete_case_objects(env: ProtectedExecutor) -> None:
+    for namespace in env.created_namespaces:
+        _kubectl(env.k3s.name, ["delete", "namespace", namespace, "--wait=true", "--timeout=120s"], check=False)
+    for volume in env.created_volumes:
+        _kubectl(env.k3s.name, ["delete", "persistentvolume", volume, "--wait=false"], check=False)
+
+
+@pytest.fixture
+def protected_executor(
+    k3s: K3sCluster, import_storage: dict[str, Any], tmp_path: Path,
+) -> Iterator[ProtectedExecutor]:
+    base_image = os.environ.get(EXECUTOR_IMAGE_ENV)
+    if not base_image:
+        pytest.skip(f"set {EXECUTOR_IMAGE_ENV} to the built protected executor image")
+    if shutil.which("cryptsetup") is None or _run(["sudo", "-n", "true"], check=False).returncode != 0:
+        pytest.skip("the scenario attaches loop devices: it needs cryptsetup and passwordless sudo")
+    work = tmp_path / "protected-executor"
+    work.mkdir()
+    with ExitStack() as stack:
+        disks = _attach_protected_disks(work, stack)
+        _prepare_node(k3s.name, disks, _volume_links(disks), seed=True)
+        stack.callback(_node, k3s.name, f"umount -l {PROTECTED_MOUNT}", check=False)
+
+        database_name = f"{k3s.name}-executor-db"
+        _run(["docker", "run", "--detach", "--name", database_name, "--network", k3s.network,
+              "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "--tmpfs", "/var/lib/postgresql/data",
+              _rehearsal_pin("POSTGRES")])
+        stack.callback(_run, ["docker", "rm", "--force", "--volumes", database_name], check=False)
+        database_address = _container_ip(database_name)
+        server = PostgresServer(host=database_address, port=5432,
+                                admin_dsn=f"postgresql://postgres@{database_address}:5432/postgres")
+        asyncio.run(_wait_ready(server.admin_dsn, timeout=90))
+        asyncio.run(_bootstrap_roles(server.admin_dsn))
+        database = CellDatabase(server=server, name=asyncio.run(_create_cell_db(server)))
+
+        state = work / "substrate"
+        state.mkdir()
+        grant_key = ed25519.Ed25519PrivateKey.generate()
+        (state / "grant.key").write_bytes(grant_key.private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+        grant_public_key = grant_key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode("ascii")
+        (state / "journal.json").write_text("{}", encoding="utf-8")
+        hmac_secret = secrets.token_urlsafe(32)
+        standin = f"{k3s.name}-substrate"
+        _run(["docker", "run", "--detach", "--name", standin, "--network", k3s.network, "--user", "0:0",
+              "--mount", f"type=bind,src={state},dst=/state", "-e", f"STANDIN_SECRET={hmac_secret}",
+              "--entrypoint", "python", base_image, "-c", SUBSTRATE_STANDIN])
+        stack.callback(_run, ["docker", "rm", "--force", standin], check=False)
+        standin_address = _container_ip(standin)
+        standin_ca, standin_certificate, standin_key = _disposable_tls(standin_address, name="Disposable Substrate")
+        # The certificate lands first and the key last: the stand-in starts listening when the key appears.
+        (state / "server.crt").write_bytes(standin_certificate)
+        (state / "server.key.partial").write_bytes(standin_key)
+        os.replace(state / "server.key.partial", state / "server.key")
+        _wait_for(lambda: _tls_answers(standin_address, standin_ca), timeout=60,
+                  description="the Substrate stand-in to answer over its certificate")
+
+        # The executor trusts Substrate's CA as an image does, through its certificate bundle; so does the observer's
+        # copy of the image, which keeps the two workloads on one digest.
+        trusted = f"cellctl-protected-executor-trust:{uuid.uuid4().hex[:12]}"
+        _trusting_image(base_image, standin_ca, trusted, work / "executor-image")
+        stack.callback(_run, ["docker", "image", "rm", trusted], check=False)
+        executor_image = _import_image(k3s.name, trusted, repository="cellctl-import.test/exomem-protected-executor")
+
+        api_address = _kubectl(k3s.name, ["get", "endpoints", "kubernetes",
+                                          "--output=jsonpath={.subsets[0].addresses[0].ip}"]).stdout.strip()
+        assert api_address, "the kubernetes Service has no endpoint"
+        settings = (
+            "--set", "protectedExecutor.enabled=true",
+            "--set-string", f"protectedExecutor.image={executor_image}",
+            "--set-string", f"protectedExecutor.substrateOrigin=https://{standin_address}",
+            "--set-json", f'protectedExecutor.substrateEgressCidrs=["{standin_address}/32"]',
+            "--set-json", "cellOperations.grantPublicKeys=" + json.dumps([grant_public_key]),
+            "--set-json", f'edge.apiServerCidrs=["{api_address}/32"]',
+            "--set-json", f'cellctl.databaseEgressCidrs=["{database_address}/32"]',
+            # The cainjector fills the webhooks' CA bundles; the startup check needs a Job the scenario does not need.
+            "--set", "cert-manager.cainjector.enabled=true", "--set", "cert-manager.startupapicheck.enabled=false",
+        )
+        print("[executor] installing cert-manager as the chart renders it")
+        _install_cert_manager(k3s.name, _render_platform(settings=settings, prefixes=("charts/cert-manager/",)))
+
+        chart = _render_platform("templates/protected-executor.yaml", "templates/node-observer.yaml", settings=settings)
+        # cellctl's own identity, as the chart renders it, is what the certificate-approval checks ask the API about.
+        cellctl_documents = _render_platform("templates/cellctl.yaml", settings=settings)
+        cellctl_namespace = next(doc["metadata"]["namespace"] for doc in cellctl_documents
+                                 if doc["kind"] == "ServiceAccount" and doc["metadata"]["name"] == "cellctl")
+        cellctl_identity = [
+            doc for doc in cellctl_documents
+            if (doc["kind"] == "Namespace" and doc["metadata"]["name"] == cellctl_namespace) or (
+                doc["kind"] in ("ServiceAccount", "ClusterRole", "ClusterRoleBinding")
+                and doc["metadata"]["name"] == "cellctl")]
+        _apply_server_side(k3s.name, [doc for doc in chart if doc["kind"] == "Namespace"])
+        _apply_server_side(k3s.name, [
+            _secret(EXECUTOR_NAMESPACE, EXECUTOR_VALUES["databaseDsnSecretName"], {
+                EXECUTOR_VALUES["databaseDsnSecretKey"]: database.dsn(role="exomem_executor")}),
+            _secret(EXECUTOR_NAMESPACE, EXECUTOR_VALUES["restoreSecretName"], {
+                EXECUTOR_VALUES["restoreSecretKey"]: hmac_secret}),
+        ])
+        rest = [doc for doc in chart if doc["kind"] != "Namespace"]
+
+        def applied() -> bool:
+            _apply_server_side(k3s.name, rest)
+            return True
+
+        # cert-manager's webhook may still refuse the first Certificates; the apply is idempotent.
+        _wait_for(applied, timeout=180, interval=5, description="cert-manager to admit the executor's Certificates")
+        _apply_server_side(k3s.name, cellctl_identity)
+        _kubectl(k3s.name, ["wait", "--for=condition=Ready", "certificate", "--all",
+                            f"--namespace={EXECUTOR_NAMESPACE}", "--timeout=180s"])
+        _kubectl(k3s.name, ["rollout", "status", f"deployment/{IMPORT_EXECUTOR_NAME}",
+                            f"--namespace={EXECUTOR_NAMESPACE}", "--timeout=240s"])
+        _kubectl(k3s.name, ["rollout", "status", f"daemonset/{OBSERVER_NAME}",
+                            f"--namespace={OBSERVER_NAMESPACE}", "--timeout=240s"])
+        ca_path = "--output=jsonpath={.data.ca\\.pem}"
+        _wait_for(lambda: _kubectl(k3s.name, ["get", "configmap", IMPORT_EXECUTOR_CA_CONFIGMAP,
+                                              f"--namespace={OBSERVER_NAMESPACE}", ca_path]).stdout.strip() != "",
+                  timeout=120, description="the executor to publish its CA")
+        executor_ca = _kubectl(k3s.name, ["get", "configmap", IMPORT_EXECUTOR_CA_CONFIGMAP,
+                                          f"--namespace={OBSERVER_NAMESPACE}", ca_path]).stdout
+        deployment = next(doc for doc in chart if doc["kind"] == "Deployment")
+        executor_env = {item["name"]: item.get("value") for item in
+                        deployment["spec"]["template"]["spec"]["containers"][0]["env"]}
+        env = ProtectedExecutor(
+            k3s=k3s, disks=disks, storage=import_storage, database=database, substrate_state=state,
+            grant_public_key=grant_public_key, executor_ca=executor_ca,
+            executor_url=executor_env["EXOMEM_EXECUTOR_URL"],
+            node_name=_kubectl(k3s.name, ["get", "nodes", "--output=jsonpath={.items[0].metadata.name}"]).stdout.strip(),
+            cellctl_namespace=cellctl_namespace, created_namespaces=[], created_volumes=[],
+        )
+        stack.callback(_delete_case_objects, env)
+        stack.callback(lambda: _print_executor_diagnostics(k3s.name, standin, state))
+        yield env
+
+
+@dataclass
+class RestoreCase:
+    """One cell namespace with a claim on the node's volume, the journal's record of that volume and an open restore."""
+
+    spec: CellManifestSpec
+    volume_id: str
+    volume_name: str
+    namespace_uid: uuid.UUID
+    claim_uid: uuid.UUID
+    volume_uid: uuid.UUID
+    account_uid: uuid.UUID
+    binding_id: uuid.UUID
+    operation_id: str
+    fence: WriterFence
+
+    @property
+    def namespace(self) -> str:
+        return self.spec.namespace
+
+
+@dataclass(frozen=True)
+class WorkerResult:
+    phase: str
+    exit_code: int
+    message: str
+    pod_uid: uuid.UUID
+    log: str
+
+
+def _with_journals(dsn: str, work):
+    """Run `work(pool)` on the executor role's own pool, which the journals' timeouts expect."""
+
+    async def run():
+        pool = await executor_pool(dsn)
+        try:
+            return await work(pool)
+        finally:
+            await pool.close()
+
+    return asyncio.run(run())
+
+
+def _fetchrow(dsn: str, query: str, *args: object):
+    async def run():
+        connection = await asyncpg.connect(dsn)
+        try:
+            return await connection.fetchrow(query, *args)
+        finally:
+            await connection.close()
+
+    return asyncio.run(run())
+
+
+def _stage_restore_case(env: ProtectedExecutor, case_name: str) -> RestoreCase:
+    """A cell namespace whose claim is bound to the node's encrypted volume, recorded in the journal under its own provider ID."""
+    from cellctl.manifests import CellManifestSpec, render_namespace, render_network_policies
+
+    k3s, volume_id = env.k3s, VOLUME_IDS[case_name]
+    spec = CellManifestSpec(
+        cell_id=_cell_id(), image=env.storage["image"], replicas=0, read_only=False, storage_class="local-path",
+        local_volume=True, hold_started_at="2026-01-01T00:00:00+00:00",
+    )
+    volume = f"protected-{case_name}-{uuid.uuid4().hex[:8]}"
+    env.created_namespaces.append(spec.namespace)
+    env.created_volumes.append(volume)
+    # A pod in a labelled cell namespace is admitted only once the default-deny policy exists.
+    _apply_server_side(k3s.name, [render_namespace(spec), *render_network_policies(spec)])
+    _apply_server_side(k3s.name, [
+        _secret(spec.namespace, "cell-credentials", {"backup-password": "k3s-test-password"}),
+        _secret(spec.namespace, OBJECT_STORE_KEY_SECRET, {OBJECT_STORE_KEY_ID_FIELD: MINIO_ACCESS_KEY,
+                                                           OBJECT_STORE_KEY_SECRET_FIELD: MINIO_SECRET_KEY}),
+        *({"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": account, "namespace": spec.namespace}}
+          for account in (WORKER_SERVICE_ACCOUNT, IMPOSTOR_ACCOUNT)),
+        # Published by the restore-execution slice in production, which copies the executor's CA into the namespace.
+        {"apiVersion": "v1", "kind": "ConfigMap",
+         "metadata": {"name": IMPORT_EXECUTOR_CA_CONFIGMAP, "namespace": spec.namespace},
+         "data": {"ca.pem": env.executor_ca}},
+        {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+         "metadata": {"name": "restore-worker-to-executor", "namespace": spec.namespace},
+         "spec": {"podSelector": {"matchLabels": {JOB_KIND_LABEL: JOB_KIND_RESTORE}}, "policyTypes": ["Egress"],
+                  "egress": [{"to": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": EXECUTOR_NAMESPACE}},
+                                      "podSelector": {"matchLabels": {"app.kubernetes.io/name": IMPORT_EXECUTOR_NAME}}}],
+                              "ports": [{"protocol": "TCP", "port": IMPORT_EXECUTOR_PORT}]}]}},
+        # The node's own directory, as a local volume: what the claim binds to is what the observer then finds mounted.
+        {"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": volume},
+         "spec": {"capacity": {"storage": "200Mi"}, "accessModes": ["ReadWriteOnce"],
+                  "persistentVolumeReclaimPolicy": "Retain", "storageClassName": "", "local": {"path": PROTECTED_MOUNT},
+                  "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [
+                      {"key": "kubernetes.io/hostname", "operator": "In", "values": [env.node_name]}]}]}},
+                  "claimRef": {"namespace": spec.namespace, "name": spec.pvc_name}}},
+        {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": spec.pvc_name, "namespace": spec.namespace},
+         "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": "", "volumeName": volume,
+                  "resources": {"requests": {"storage": "100Mi"}}}},
+    ])
+    _kubectl(k3s.name, ["wait", "--for=jsonpath={.status.phase}=Bound", f"pvc/{spec.pvc_name}",
+                        f"--namespace={spec.namespace}", "--timeout=60s"])
+    namespace_uid = _uid(k3s.name, "namespace", spec.namespace)
+    claim_uid = _uid(k3s.name, "persistentvolumeclaim", spec.pvc_name, spec.namespace)
+    volume_uid = _uid(k3s.name, "persistentvolume", volume)
+    binding_id, operation_id = uuid.uuid4(), uuid.uuid4()
+
+    async def record(pool):
+        identity = VolumeIdentity("hetzner", volume_id, None, (), namespace_uid, claim_uid, volume_uid)
+        assert await StorageBindingJournal(pool).create(spec.cell_id, binding_id, identity) is not None
+        fence = await WriterFenceJournal(pool).open(
+            writer_id=uuid.uuid4(), attempt_id=operation_id, cell_id=spec.cell_id, operation="restore",
+            storage_binding_id=binding_id, permit_until=datetime.now(UTC) + timedelta(minutes=30),
+        )
+        assert fence is not None, "the journal opened no restore for the cell"
+        return fence
+
+    fence = _with_journals(env.database.dsn(role="exomem_executor"), record)
+    return RestoreCase(
+        spec=spec, volume_id=volume_id, volume_name=volume, namespace_uid=namespace_uid, claim_uid=claim_uid,
+        volume_uid=volume_uid, binding_id=binding_id, operation_id=str(operation_id), fence=fence,
+        account_uid=_uid(k3s.name, "serviceaccount", WORKER_SERVICE_ACCOUNT, spec.namespace),
+    )
+
+
+def _run_job(k3s_name: str, namespace: str, document: dict[str, Any], *, timeout: int = 240) -> None:
+    name = document["metadata"]["name"]
+    _kubectl(k3s_name, ["create", "--filename=-"], documents=[document])
+    waited = _kubectl(k3s_name, ["wait", "--for=condition=complete", f"job/{name}", f"--namespace={namespace}",
+                                 f"--timeout={timeout}s"], check=False)
+    logs = _kubectl(k3s_name, ["logs", f"job/{name}", f"--namespace={namespace}"], check=False)
+    assert waited.returncode == 0, f"{waited.stderr}\n{logs.stdout}{logs.stderr}"
+
+
+def _snapshot_of_marker_files(env: ProtectedExecutor, case: RestoreCase) -> str:
+    """A restic snapshot of two marker files, which the cell's own backup Job takes from a second, ordinary volume."""
+    from cellctl.k8s_client import _backup_report
+    from cellctl.manifests import render_backup_job
+
+    namespace, endpoint = case.namespace, env.storage["endpoint"]
+    _apply_server_side(env.k3s.name, [{
+        "apiVersion": "v1", "kind": "PersistentVolumeClaim",
+        "metadata": {"name": SEED_SNAPSHOT_CLAIM, "namespace": namespace},
+        "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": "local-path",
+                 "resources": {"requests": {"storage": "64Mi"}}},
+    }])
+    _run_job(env.k3s.name, namespace, {
+        "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": "seed-snapshot-source", "namespace": namespace},
+        "spec": {"backoffLimit": 0, "template": {"spec": {
+            "restartPolicy": "Never",
+            "securityContext": {"runAsNonRoot": True, "runAsUser": 10001, "runAsGroup": 10001, "fsGroup": 10001,
+                                "fsGroupChangePolicy": "OnRootMismatch", "seccompProfile": {"type": "RuntimeDefault"}},
+            "containers": [{
+                "name": "seed", "image": env.storage["image"],
+                "command": ["sh", "-c", "mkdir -p /data/vault/.exomem/schema /data/host && "
+                                        "touch /data/vault/.exomem/schema/SKILL.md && "
+                                        "printf restic > /data/vault/marker && printf backed-up-host > /data/host/marker"],
+                "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
+                                    "capabilities": {"drop": ["ALL"]}},
+                "volumeMounts": [{"name": "data", "mountPath": "/data"}]}],
+            "volumes": [{"name": "data", "persistentVolumeClaim": {"claimName": SEED_SNAPSHOT_CLAIM}}]}}},
+    })
+    backup = render_backup_job(case.spec, bucket_name=BUCKET_NAME, endpoint=endpoint, claim_name=SEED_SNAPSHOT_CLAIM,
+                               retention="none", backup_endpoint=endpoint, backup_bucket=BUCKET_NAME)
+    _run_job(env.k3s.name, namespace, backup)
+    with _admin_api_client(env.k3s) as api:
+        report = ClusterClient(api)._job_pod_termination_message(namespace, backup["metadata"]["name"])
+    snapshot, _, _ = _backup_report(report)
+    assert snapshot is not None and re.fullmatch(r"[a-f0-9]{64}", snapshot), report
+    return snapshot
+
+
+def _worker_pod(env: ProtectedExecutor, case: RestoreCase, *, snapshot: str, service_account: str) -> dict[str, Any]:
+    """The restore Job's Pod as cellctl renders it, held by a scheduling gate and carrying what the restore-execution slice adds.
+
+    That slice (not part of this change) adds the executor's address, the Pod UID and the projected credential, and
+    runs the protected command; the gate lets the journal learn the Pod before the worker starts."""
+    from cellctl.manifests import _cell_command, render_restore_job
+
+    endpoint = env.storage["endpoint"]
+    job = render_restore_job(case.spec, bucket_name=BUCKET_NAME, endpoint=endpoint, snapshot_id=snapshot,
+                             backup_endpoint=endpoint, backup_bucket=BUCKET_NAME)
+    template = copy.deepcopy(job["spec"]["template"])
+    spec = template["spec"]
+    container = spec["containers"][0]
+    assert container["name"] == WORKER_CONTAINER
+    # The protected command writes nothing under /data before its permission verifies, so it creates no scratch
+    # directory there, and its temporary files go to the Pod's memory volume instead.
+    container["command"] = _cell_command(["exomem", "cell-restore", "--snapshot", snapshot, "--operation-id",
+                                          case.operation_id, "--protected"], scratch=False)
+    container["env"] = [item for item in container["env"] if item["name"] != "TMPDIR"] + [
+        {"name": "TMPDIR", "value": "/tmp"},
+        {"name": RESTORE_EXECUTOR_URL_ENV, "value": env.permission_url},
+        {"name": RESTORE_POD_UID_ENV, "valueFrom": {"fieldRef": {"apiVersion": "v1", "fieldPath": "metadata.uid"}}},
+        {"name": GRANT_PUBLIC_KEY_ENV, "value": env.grant_public_key},
+    ]
+    container["volumeMounts"].append({"name": "authority", "mountPath": str(RESTORE_CREDENTIAL_DIR), "readOnly": True})
+    spec["volumes"].append({"name": "authority", "projected": {"defaultMode": 0o440, "sources": [
+        {"serviceAccountToken": {"audience": env.permission_url, "expirationSeconds": 600, "path": "token"}},
+        {"configMap": {"name": IMPORT_EXECUTOR_CA_CONFIGMAP, "items": [{"key": "ca.pem", "path": "ca.pem"}]}},
+    ]}})
+    spec["serviceAccountName"] = service_account
+    spec["schedulingGates"] = [{"name": SCHEDULING_GATE}]
+    return {"apiVersion": "v1", "kind": "Pod", "spec": spec,
+            "metadata": {"name": worker_pod_name(case.fence.writer_id), "namespace": case.namespace,
+                         "labels": template["metadata"]["labels"]}}
+
+
+def _admit_in_substrate(env: ProtectedExecutor, case: RestoreCase, *, pod_uid: uuid.UUID, snapshot: str,
+                        repository: str) -> None:
+    """Put the restore into the stand-in's table, as Substrate's own journal holds a current restore before it signs."""
+    binding = HetznerBinding(kind="hetzner", volume_id=case.volume_id, device_path=hetzner_device_path(case.volume_id))
+    entry = {
+        "match": {"cell_id": case.spec.cell_id, "writer_id": str(case.fence.writer_id),
+                  "fence_generation": case.fence.fence_generation, "pod_uid": str(pod_uid),
+                  "account_uid": str(case.account_uid), "storage_binding_id": str(case.binding_id),
+                  "physical_device_id": binding.physical_device_id},
+        "tenant_id": str(uuid.uuid4()),
+        "source": {"kind": "restic", "snapshot_id": snapshot, "repository": repository, "repository_generation": None},
+        "destination": {"namespace_uid": str(case.namespace_uid), "claim_uid": str(case.claim_uid),
+                        "volume_uid": str(case.volume_uid), "csi_handle": case.volume_id},
+    }
+    table = env.substrate_state / "journal.json"
+    table.with_suffix(".partial").write_text(json.dumps({case.operation_id: entry}), encoding="utf-8")
+    os.replace(table.with_suffix(".partial"), table)
+
+
+def _run_worker(
+    env: ProtectedExecutor, case: RestoreCase, snapshot: str, *, service_account: str = WORKER_SERVICE_ACCOUNT,
+    journal_pod_uid: uuid.UUID | None = None, admitted: bool = False,
+) -> WorkerResult:
+    """Create the gated worker, record it in the journal, release it and wait for it to end."""
+    k3s = env.k3s
+    pod = _worker_pod(env, case, snapshot=snapshot, service_account=service_account)
+    name = pod["metadata"]["name"]
+    _kubectl(k3s.name, ["create", "--filename=-"], documents=[pod])
+    pod_uid = _uid(k3s.name, "pod", name, case.namespace)
+    bound = _with_journals(env.database.dsn(role="exomem_executor"), lambda pool: WriterFenceJournal(pool).bind_worker(
+        case.fence, pod_uid=journal_pod_uid or pod_uid, account_uid=case.account_uid))
+    assert bound is not None, "the journal refused to bind the worker"
+    if admitted:
+        repository = next(item["value"] for item in pod["spec"]["containers"][0]["env"]
+                          if item["name"] == "RESTIC_REPOSITORY")
+        _admit_in_substrate(env, case, pod_uid=pod_uid, snapshot=snapshot, repository=repository)
+    _kubectl(k3s.name, ["patch", "pod", name, f"--namespace={case.namespace}", "--type=json",
+                        "--patch", '[{"op":"remove","path":"/spec/schedulingGates"}]'])
+
+    def phase() -> str:
+        return _kubectl(k3s.name, ["get", "pod", name, f"--namespace={case.namespace}",
+                                   "--output=jsonpath={.status.phase}"]).stdout.strip()
+
+    try:
+        _wait_for(lambda: phase() in ("Succeeded", "Failed"), timeout=240, interval=2,
+                  description=f"restore worker {name} to end")
+    except AssertionError:
+        described = _kubectl(k3s.name, ["describe", "pod", name, f"--namespace={case.namespace}"], check=False)
+        print(f"[executor] worker did not end:\n{described.stdout}{described.stderr}")
+        raise
+    document = json.loads(_kubectl(k3s.name, ["get", "pod", name, f"--namespace={case.namespace}",
+                                              "--output=json"]).stdout)
+    terminated = document["status"]["containerStatuses"][0]["state"]["terminated"]
+    log = _kubectl(k3s.name, ["logs", name, f"--namespace={case.namespace}"], check=False)
+    return WorkerResult(phase=document["status"]["phase"], exit_code=terminated["exitCode"],
+                        message=terminated.get("message", ""), pod_uid=pod_uid, log=log.stdout + log.stderr)
+
+
+def _permission_outcomes(k3s_name: str) -> dict[str, float]:
+    """The executor's own count of restore permission requests by outcome, read from inside its Pod."""
+    source = f"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:{METRICS_PORT}/metrics', timeout=5).read().decode())"
+    text = _kubectl(k3s_name, ["exec", f"--namespace={EXECUTOR_NAMESPACE}", f"deployment/{IMPORT_EXECUTOR_NAME}",
+                               "--", "python", "-c", source]).stdout
+    return {sample.labels["outcome"]: sample.value
+            for family in text_string_to_metric_families(text) for sample in family.samples
+            if sample.name == "exomem_executor_restore_permission_total"}
+
+
+def _substrate_requests(env: ProtectedExecutor) -> list[dict[str, Any]]:
+    log = env.substrate_state / "requests.jsonl"
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.exists() else []
+
+
+def _volume_file(env: ProtectedExecutor, path: str) -> str | None:
+    """A file's content on the node's volume, as the node's root sees it, or None when there is none."""
+    read = _node(env.k3s.name, f"cat {PROTECTED_MOUNT}/{path}", check=False)
+    return read.stdout if read.returncode == 0 else None
+
+
+def _volume_has(env: ProtectedExecutor, path: str) -> bool:
+    return _node(env.k3s.name, f"test -e {PROTECTED_MOUNT}/{path}", check=False).returncode == 0
+
+
+def _start_witness(env: ProtectedExecutor, case: RestoreCase, name: str) -> tuple[uuid.UUID, str]:
+    """A Pod that holds the case's claim open at /data and does nothing: the Pod UID and container ID the observer is asked about."""
+    pod = _probe_pod(name, case.namespace, env.storage["image"])
+    pod["spec"]["securityContext"] = {**pod["spec"]["securityContext"], "runAsUser": 10001, "runAsGroup": 10001,
+                                      "fsGroup": 10001, "fsGroupChangePolicy": "OnRootMismatch"}
+    pod["spec"]["containers"][0]["volumeMounts"] = [{"name": "data", "mountPath": WORKER_MOUNT_PATH}]
+    pod["spec"]["volumes"] = [{"name": "data", "persistentVolumeClaim": {"claimName": case.spec.pvc_name}}]
+    _kubectl(env.k3s.name, ["create", "--filename=-"], documents=[pod])
+    _wait_pods_ready(env.k3s.name, case.namespace, name)
+    document = json.loads(_kubectl(env.k3s.name, ["get", "pod", name, f"--namespace={case.namespace}",
+                                                  "--output=json"]).stdout)
+    return (uuid.UUID(document["metadata"]["uid"]),
+            document["status"]["containerStatuses"][0]["containerID"].partition("://")[2])
+
+
+def _observe(env: ProtectedExecutor, witness: tuple[uuid.UUID, str], volume_id: str) -> dict[str, Any]:
+    """Ask the node's observer about the witness's mount from the executor's Pod, with the executor's own trust."""
+    address = _kubectl(env.k3s.name, ["get", "pods", f"--namespace={OBSERVER_NAMESPACE}", f"--selector=app={OBSERVER_NAME}",
+                                      "--output=jsonpath={.items[0].status.podIP}"]).stdout.strip()
+    pod_uid, container_id = witness
+    reply = _kubectl(env.k3s.name, [
+        "exec", f"--namespace={EXECUTOR_NAMESPACE}", f"deployment/{IMPORT_EXECUTOR_NAME}", "--", "python", "-c",
+        OBSERVER_PROBE, address, env.node_name, str(pod_uid), container_id, WORKER_MOUNT_PATH, volume_id,
+        str(EXECUTOR_VALUES["observerPort"]),
+    ]).stdout
+    return json.loads(reply.strip().splitlines()[-1])
+
+
+def _may_approve_certificates(api: k8s.ApiClient, user: str, groups: list[str]) -> dict[str, bool]:
+    """Whether the API server lets this identity approve a certificate request that the server CA would sign."""
+    authorization = k8s.AuthorizationV1Api(api)
+
+    def allowed(**attributes: str) -> bool:
+        review = k8s.V1SubjectAccessReview(spec=k8s.V1SubjectAccessReviewSpec(
+            user=user, groups=groups, resource_attributes=k8s.V1ResourceAttributes(group="certificates.k8s.io", **attributes)))
+        return bool(authorization.create_subject_access_review(review).status.allowed)
+
+    return {
+        # The two signers that K3s's controller manager signs with the server CA (Kubernetes' documented signer names).
+        **{f"approve {signer}": allowed(resource="signers", verb="approve", name=signer)
+           for signer in ("kubernetes.io/kubelet-serving", "kubernetes.io/legacy-unknown")},
+        "update approval": allowed(resource="certificatesigningrequests", subresource="approval", verb="update"),
+    }
+
+
+def _service_account(namespace: str, name: str) -> tuple[str, list[str]]:
+    return (f"system:serviceaccount:{namespace}:{name}",
+            ["system:serviceaccounts", f"system:serviceaccounts:{namespace}", "system:authenticated"])
+
+
+def _refresh_kubeconfig(k3s: K3sCluster) -> None:
+    """A restarted K3s container publishes its API on a new port and writes a new admin kubeconfig. The module's
+    fixture is shared, so it takes the new address for every test after this one."""
+    port = _run(["docker", "port", k3s.name, "6443/tcp"]).stdout.strip().split(":")[-1]
+    raw = _run(["docker", "exec", k3s.name, "cat", "/etc/rancher/k3s/k3s.yaml"]).stdout
+    k3s.kubeconfig.write_text(raw.replace("https://127.0.0.1:6443", f"https://127.0.0.1:{port}"), encoding="utf-8")
+    k3s.host = f"https://127.0.0.1:{port}"
+
+
+def _rotate_k3s_certificates(env: ProtectedExecutor) -> None:
+    """Rotate through K3s's own command with the server stopped, then bring the node, its volume and the workloads back."""
+    k3s = env.k3s
+    address = _container_ip(k3s.name)
+    _run(["docker", "stop", "--time", "60", k3s.name])
+    _run(["docker", "run", "--rm", "--network", "none", "--volumes-from", k3s.name, K3S_IMAGE, "certificate", "rotate"])
+    _run(["docker", "start", k3s.name])
+    assert _container_ip(k3s.name) == address, "the restarted K3s container took another address"
+    # The container's /dev and mount namespace are new; the filesystem on the volume keeps its files.
+    _prepare_node(k3s.name, env.disks, _volume_links(env.disks), seed=False)
+    _wait_for(lambda: _run(["docker", "exec", k3s.name, "kubectl", "get", "--raw=/readyz"], check=False).stdout.strip() == "ok",
+              timeout=180, description="the restarted API server")
+    _refresh_kubeconfig(k3s)
+    _kubectl(k3s.name, ["rollout", "status", f"daemonset/{OBSERVER_NAME}", f"--namespace={OBSERVER_NAMESPACE}",
+                        "--timeout=240s"])
+
+
+def test_protected_executor_permits_only_the_admitted_restore_worker(protected_executor: ProtectedExecutor) -> None:
+    """The restore permission is issued only to the journal's worker on the journal's volume, and never to a worker that differs
+    in one of them. Each refusal case differs from the admitted case in exactly one factor, so the admitted case proves the
+    others hold, and the executor's own counters and Substrate's request log show where each refusal came from."""
+    env = protected_executor
+    k3s, disks = env.k3s, env.disks
+
+    # Neither cellctl's nor the executor's service account can approve a certificate request for the server CA's signers,
+    # so neither can obtain a certificate that the observer's clients trust. The admin identity is the positive control.
+    with _admin_api_client(k3s) as api:
+        operator = _may_approve_certificates(api, "system:admin", ["system:masters", "system:authenticated"])
+        assert all(operator.values()), f"the check cannot see an allowed identity: {operator}"
+        for namespace, account in ((env.cellctl_namespace, "cellctl"), (EXECUTOR_NAMESPACE, IMPORT_EXECUTOR_NAME)):
+            granted = _may_approve_certificates(api, *_service_account(namespace, account))
+            assert not any(granted.values()), f"{namespace}/{account} may approve: {granted}"
+    signing = [line for line in (_run(["docker", "logs", k3s.name], check=False).stdout).splitlines() if "cluster-signing" in line]
+    print(f"[executor] controller manager signing settings: {signing[:3]}")
+
+    observer_log = _kubectl(k3s.name, ["logs", f"daemonset/{OBSERVER_NAME}", f"--namespace={OBSERVER_NAMESPACE}"]).stdout
+    confinement = [line for line in observer_log.splitlines() if "node observer confinement:" in line]
+    assert confinement, observer_log
+    print(f"[executor] {confinement[0]}")
+
+    before = _permission_outcomes(k3s.name)
+
+    def assert_refused(case_name: str, **worker: Any) -> RestoreCase:
+        nonlocal before
+        case = _stage_restore_case(env, case_name)
+        result = _run_worker(env, case, secrets.token_hex(32), **worker)
+        after = _permission_outcomes(k3s.name)
+        assert (result.phase, result.exit_code, result.message) == ("Failed", 1, "RESTORE_PROTECTED_NOT_COMPLETE"), result
+        assert after.get("refused", 0) - before.get("refused", 0) == 1, (case_name, before, after)
+        assert after.get("granted", 0) == before.get("granted", 0), (case_name, before, after)
+        # Refused before Substrate was asked, and before the worker wrote anything to the volume.
+        assert [item for item in _substrate_requests(env) if item["operation_id"] == case.operation_id] == []
+        assert _volume_file(env, "vault/marker") == "before" and _volume_file(env, "host/marker") == "before-host"
+        assert not _volume_has(env, f".restore-{case.operation_id}")
+        before = after
+        return case
+
+    # One factor each: the Pod runs as another ServiceAccount; the journal knows another Pod; the node names another device.
+    assert_refused("identity", service_account=IMPOSTOR_ACCOUNT)
+    assert_refused("journal", journal_pod_uid=uuid.uuid4())
+    node_case = assert_refused("node")
+
+    admitted = _stage_restore_case(env, "restore")
+    snapshot = _snapshot_of_marker_files(env, admitted)
+    result = _run_worker(env, admitted, snapshot, admitted=True)
+    after = _permission_outcomes(k3s.name)
+    assert (result.phase, result.exit_code, result.message) == ("Succeeded", 0, ""), result
+    assert after.get("granted", 0) - before.get("granted", 0) == 1, (before, after)
+    assert _volume_file(env, "vault/marker") == "restic" and _volume_file(env, "host/marker") == "backed-up-host"
+    # The restore retains what it replaced.
+    assert _volume_file(env, f".restore-{admitted.operation_id}/prior/vault/marker") == "before"
+
+    row = _fetchrow(env.database.dsn(role="substrate_owner"),
+                    "SELECT worker_pod_uid, worker_account_uid, grant_process_nonce, grant_receipt, grant_consumed_at "
+                    "FROM exomem_cloud_writer_fences WHERE writer_id = $1", admitted.fence.writer_id)
+    assert row["grant_consumed_at"] is not None and row["worker_pod_uid"] == result.pod_uid
+    permission = verify_permission(
+        row["grant_receipt"], cell_id=admitted.spec.cell_id, operation_id=admitted.operation_id,
+        pod_uid=str(result.pod_uid), process_nonce=str(row["grant_process_nonce"]), public_key=env.grant_public_key)
+    expected_device = HetznerBinding(kind="hetzner", volume_id=admitted.volume_id,
+                                     device_path=hetzner_device_path(admitted.volume_id)).physical_device_id
+    assert permission.destination.physical_device_id == expected_device
+    # The permission names the encrypted device's own number, which the node, not the Pod, reported.
+    assert (permission.destination.fingerprint.device_major, permission.destination.fingerprint.device_minor) == (
+        disks.dm_major, disks.dm_minor)
+    assert permission.source.snapshot_id == snapshot
+    requests = [item for item in _substrate_requests(env) if item["operation_id"] == admitted.operation_id]
+    assert len(requests) == 1 and requests[0]["pod_uid"] == str(result.pod_uid), requests
+
+    # The node's answer for the decoy name, asked directly from the executor's Pod, and for a name that points at the volume.
+    witness = _start_witness(env, node_case, "witness")
+    contradicted = _observe(env, witness, VOLUME_IDS["node"])
+    assert contradicted["status"] == 409, contradicted
+    confirmed = _observe(env, witness, VOLUME_IDS["witness"])
+    assert confirmed["status"] == 200, confirmed
+    assert confirmed["body"]["physical_device_id"] == f"hetzner:{VOLUME_IDS['witness']}", confirmed
+
+    # The certificate that the observer serves is the kubelet's, issued directly by the cluster CA, and the executor
+    # verified it by that chain and the node's name. It changes when K3s rotates its certificates.
+    def cluster_ca() -> x509.Certificate:
+        pem = _kubectl(k3s.name, ["get", "configmap", "kube-root-ca.crt", "--namespace=default",
+                                  "--output=jsonpath={.data.ca\\.crt}"]).stdout
+        return x509.load_pem_x509_certificate(pem.encode("ascii"))
+
+    served = x509.load_der_x509_certificate(base64.b64decode(confirmed["certificate"]))
+    served.verify_directly_issued_by(cluster_ca())
+
+    _kubectl(k3s.name, ["delete", "pod", "witness", f"--namespace={node_case.namespace}", "--wait=true"])
+    _rotate_k3s_certificates(env)
+    witness = _start_witness(env, node_case, "witness-after-rotation")
+    reply: list[dict[str, Any]] = []
+    _wait_for(lambda: reply.append(_observe(env, witness, VOLUME_IDS["witness"])) or reply[-1]["status"] == 200,
+              timeout=180, interval=5, description="the observer to answer again after the certificates rotated")
+    rotated = x509.load_der_x509_certificate(base64.b64decode(reply[-1]["certificate"]))
+    rotated.verify_directly_issued_by(cluster_ca())
+    assert rotated.serial_number != served.serial_number

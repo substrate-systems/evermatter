@@ -43,6 +43,12 @@ LIVE_PATHS = {
     "src/exomem/cloud_export.py",
     "src/exomem/cell_backup.py",
     "src/exomem/cloud_grant.py",
+    # The protected executor scenario runs these modules in the executor and observer images.
+    "src/exomem/cloud_executor_service.py",
+    "src/exomem/cloud_restore_permission.py",
+    "src/exomem/cloud_node_observer_service.py",
+    "src/exomem/cloud_mount.py",
+    "src/exomem/cloud_service_config.py",
     # The export Jobs run this step module, which the real export test drives.
     "src/exomem/cloud_export_steps.py",
     ".github/actions/free-runner-disk/action.yml",
