@@ -52,6 +52,11 @@ In step 1, the link travels in the extraction result with the supplied text and 
 
 One comparison adds all its matches together, and neither step adds to a page that already has the field. So a person removes a link by editing the list, also when that leaves it empty, and the link does not return. Deleting the whole field lets the next comparison decide again.
 
+A match that nobody confirmed must be visible and have one undo:
+
+- **Visible.** The automatic step writes the field `transcripts_matched_at` with the time of the match. A link that a person added has no such time. A page whose text was supplied also names `subtitles` as its source and holds the memory id of the transcript that supplied it.
+- **One undo.** When the list no longer holds the transcript that supplied the text, and that transcript still exists, media reconciliation treats the recording as not transcribed and queues speech recognition. The old text stays until the new text is published. A transcript that was deleted or moved changes nothing.
+
 ### D5. When the transcript's text is used
 
 The recording takes the text only when all of these hold:
@@ -61,7 +66,7 @@ The recording takes the text only when all of these hold:
 - No gap between cues is longer than a set bound. A longer gap may hide speech, which only speech recognition can rule out.
 - Nothing asks for speaker labels or separate microphones for this recording, by its job, its page or the deployment.
 
-In every other case the recording gets the link and is transcribed. The page names `subtitles` as what supplied its text.
+In every other case the recording gets the link and is transcribed. D4 says how the page shows this.
 
 Reading the transcript as a reference on each access was the alternative. Every reader of recording text would then need a second disclosure check, so this design copies the text once.
 
@@ -81,7 +86,7 @@ The store target is 20,000 pages, and the Cloud target is 10,000 tenants. One co
 
 ## Risks
 
-- **A wrong transcript replaces speech recognition.** Both samples, their order, one offset, both ends and the gap bound must agree. The page shows where its text came from, the recording's bytes never change, and a request transcribes it again.
+- **A wrong transcript replaces speech recognition.** Both samples, their order, one offset, both ends and the gap bound must agree. The page shows where its text came from, the recording's bytes never change, and removing the link transcribes the recording.
 - **Two transcripts fit one recording**, such as two versions of the same subtitles. Both are linked, and the one with more cue text gives the text.
 - **The samples fall in music or silence.** Then nothing matches, the recording is transcribed, and step 2 of D3 can still link it.
 - **An excerpt holds neither sample.** It does not link. A person can add the link.
