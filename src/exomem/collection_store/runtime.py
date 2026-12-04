@@ -139,6 +139,8 @@ class _Publisher:
         self.dirty = None  # (first, latest) unpublished commit, monotonic
         self.published = None  # last coalesced publication, monotonic
         self.foreign = False
+        # The foreign bytes are the ones owner adopt-local recorded; settlement replaces them once the gate frees.
+        self.adopted = False
         self.retry = None
         self.signature = None
         # The pause after a failed tick and the failure it last logged; both clear once nothing is pending.
@@ -216,7 +218,7 @@ class _Publisher:
             due = self.due(now)
             if due is None or due > now:
                 return
-            dirty, foreign = self.dirty, self.foreign
+            dirty, foreign, adopted = self.dirty, self.foreign, self.adopted
         # A diverged store waits for the owner; the store is read only when something is due.
         if runtime._meta(schema.META_REPLICA_DIVERGENCE) != [None]:
             with self.condition:
@@ -230,7 +232,8 @@ class _Publisher:
         from .. import metrics, reserved_paths
 
         wait = reserved_paths.identity_projection_wait(runtime.root)
-        if wait and not foreign:
+        # Gated verification only finds adopted bytes again, by hashing the whole replica.
+        if wait and (not foreign or adopted):
             with self.condition:
                 self.retry = now + min(wait, WATCH_SECONDS)
             return
@@ -259,10 +262,11 @@ class _Publisher:
         signature = replica_watch_signature(self.runtime.root)
         if signature == self.signature:
             return
-        matches = self.runtime.replica_matches(signature)
+        state = self.runtime.replica_state(signature)
         self.signature = signature
-        if not matches:
-            with self.condition:
+        with self.condition:
+            self.adopted = state == "adopted"
+            if state != "published":
                 self.foreign = True
                 self.retry = None
 
@@ -550,8 +554,8 @@ class CollectionStoreRuntime:
             json.loads(published)["commit_seq"], json.loads(published)["head_hash"]
         ) == (head.commit_seq, head.head_hash)
 
-    def replica_matches(self, signature):
-        """Whether the observed replica is safe and holds this instance's published bytes.
+    def replica_state(self, signature):
+        """``published`` for this instance's bytes, ``adopted`` for the bytes owner adopt-local recorded, else ``foreign``.
 
         A ready publication intent may also account for the installed bytes.
         """
@@ -560,18 +564,22 @@ class CollectionStoreRuntime:
         if signature is not None:
             _, regular, links = signature
             if not regular or links != 1:
-                return False
-        digest, pending = self._meta(schema.META_LAST_PUBLISHED_REPLICA_SHA256,
-                                     schema.META_PENDING_REPLICA_PUBLICATION)
+                return "foreign"
+        digest, pending, adopted = self._meta(schema.META_LAST_PUBLISHED_REPLICA_SHA256,
+                                              schema.META_PENDING_REPLICA_PUBLICATION,
+                                              schema.META_ADOPTED_FOREIGN_REPLICA)
         try:
             allowed = replica.installed_digests(digest, json.loads(pending) if pending is not None else None)
             descriptor, _ = _open_regular_source_native(replica.replica_path(self.root))
             with os.fdopen(descriptor, "rb") as file:
-                return hashlib.file_digest(file, "sha256").hexdigest() in allowed
+                found = hashlib.file_digest(file, "sha256").hexdigest()
         except FileNotFoundError:
-            return digest is None
+            return "published" if digest is None else "foreign"
         except (KeyError, TypeError, ValueError, PortabilityError):
-            return False
+            return "foreign"
+        if found in allowed:
+            return "published"
+        return "adopted" if adopted is not None and found == adopted else "foreign"
 
     def releases_without_head(self, token):
         """Whether an unadmitted producer token can hand the lease back without a head.

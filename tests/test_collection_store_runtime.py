@@ -287,6 +287,7 @@ def test_replica_verification_fences_foreign_bytes_while_the_inventory_holds_the
 
 
 def test_an_adopted_replica_waits_out_the_inventory_gate_and_then_settles(runtime, monkeypatch):
+    """Defect, too: each gated tick hashed the whole adopted replica again, once a second."""
     _create(runtime)
     manager = runtime.manager
     token = manager._fencing_token
@@ -315,17 +316,26 @@ def test_an_adopted_replica_waits_out_the_inventory_gate_and_then_settles(runtim
     monkeypatch.setattr(manager, "_mutation_timeout_seconds", 20.0)
     runtime.record_admission(token)
 
+    digest = replica._Publisher.digest
+    gated_hashes = []
+    monkeypatch.setattr(replica._Publisher, "digest",
+                        lambda self, *args, **kwargs: gated_hashes.append(1) or digest(self, *args, **kwargs))
+
     with ThreadPoolExecutor(max_workers=1) as publisher:
         with manager.reserved_identity_guard(
             runtime.root, domains={replica._DESCRIPTOR}, exclusive=True, allow_domain_reads=True,
         ):
             publisher.submit(runtime._publisher.tick).result(timeout=5)
+            runtime._publisher.retry = None
+            publisher.submit(runtime._publisher.tick).result(timeout=5)
         assert path.read_bytes() == adopted
+        assert gated_hashes == []
+        monkeypatch.setattr(replica._Publisher, "digest", digest)
         pause[0] = 0
         publisher.submit(runtime._publisher.tick).result(timeout=5)
 
     assert [file.read_bytes() for file in path.parent.glob(".foreign-*")] == [adopted]
-    assert runtime.replica_matches(takeover.replica_watch_signature(runtime.root))
+    assert runtime.replica_state(takeover.replica_watch_signature(runtime.root)) == "published"
     with preview_store(runtime.root, runtime) as writer:
         writer.append_record(CID, item={"title": "Kept"}, item_key=KEY, why="capture")
 
