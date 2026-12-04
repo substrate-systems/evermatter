@@ -35,9 +35,6 @@ SOURCE_UNAVAILABLE_OR_AMBIGUOUS = "SOURCE_UNAVAILABLE_OR_AMBIGUOUS"
 _BRIDGE_REQUIRED = frozenset({"bridge_of", "bridge_scope", "bridge_review"})
 _BRIDGE_PREFIX = "bridge_"
 _SCOPE_RE = re.compile(r"^[a-z][a-z0-9-]{0,63}$")
-_BRIDGE_BYTES_RE = re.compile(
-    rb"(?m)^(?:bridge_[A-Za-z0-9_-]+|['\"]bridge_[A-Za-z0-9_-]+['\"])\s*:"
-)
 _WIKILINK_RE = re.compile(r"\[\[([^]]+)\]\]")
 _MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
 _REFERENCE_FIELDS = frozenset(
@@ -136,15 +133,6 @@ class BridgeReviewSignal:
     review_date: str
     dependency_digest: str
     signal_version: str
-
-
-def maybe_bridge(raw: bytes) -> bool:
-    """Cheap cache guard: bridge-shaped bytes depend on live source state."""
-    if not raw.startswith(b"---"):
-        return False
-    boundary = raw.find(b"\n---", 3)
-    frontmatter = raw if boundary < 0 else raw[:boundary]
-    return _BRIDGE_BYTES_RE.search(frontmatter) is not None
 
 
 def _decode_fixed_point(value: str) -> str:

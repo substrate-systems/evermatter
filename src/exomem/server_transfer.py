@@ -13,6 +13,7 @@ import tempfile
 from dataclasses import dataclass
 from email.utils import formatdate
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 from urllib.parse import quote
 
@@ -100,12 +101,21 @@ class _AllowanceSessionError(upload_sessions.SessionError):
         self.headers = answer.headers
 
 
-async def _ticket_admission(vault_root: Path, request: Request, lane: str) -> None:
+async def _ticket_admission(
+    vault_root: Path, request: Request, lane: str, declared_file: Mapping[str, Any] | None = None,
+) -> None:
     """A ticket's before-body allowance check, which `claim_upload` runs before it spends the ticket (D5).
 
-    Content-Length less the framing allowance is the least the file can hold. With no name yet, only a Source
-    upload can be refused here; any other request reads its form and asks again after the claim.
+    A ticket that declares its file's size and name is checked on that declaration. Otherwise Content-Length
+    less the framing allowance is the least the file can hold. With no name yet, only a Source upload can be
+    refused here; any other request reads its form and asks again after the claim.
     """
+    if declared_file is not None:
+        answer = await _allowance_refused(
+            vault_root, declared_file["size_bytes"], declared_file["filename"], lane, before_body=True)
+        if answer is not None:
+            raise _AllowanceStop(answer)
+        return
     declared = _header_count(request.headers.get("content-length", ""))
     if declared is not None and declared > _FORM_OVERHEAD_BYTES:
         answer = await _allowance_refused(
@@ -121,8 +131,9 @@ async def _allowance_refused(
     """The answer for an upload that the media allowance cannot hold now, read before its bytes are kept (D10).
 
     In the Evidence lane the file's name decides whether it charges the allowance. A multipart body names its
-    file only in the body, so the multipart lanes ask once the form is read, before they hold or file a byte. The
-    ticket lane also asks before the body, from Content-Length, with no name: that can refuse only a Source upload.
+    file only in the body, so the multipart lanes ask once the form is read, before they hold or file a byte.
+    The ticket lane asks before the body from the ticket's declaration. Without one, Content-Length
+    can establish only a minimum Source size.
     A resumable session names its file at creation, before any byte. A request without a size carries nothing to
     admit here; offload's own admission then keeps its original local. In store mode an allowance that is still
     counting a large backlog answers busy (503 with `Retry-After`) and admits nothing when the check runs before
@@ -141,7 +152,7 @@ async def _allowance_refused(
         return _AllowanceAnswer(503, {
             "code": media_store.STORE_BUSY_CODE,
             "reason": f"the media allowance is still counting recent changes; retry after {reason.retry_after} seconds",
-            "diagnostics": {"audit_rows": reason.rows},
+            **({"diagnostics": {"audit_rows": reason.rows}} if reason.rows is not None else {}),
         }, {"Retry-After": str(reason.retry_after)})
     return _AllowanceAnswer(413, {"code": media_allowance.MEDIA_ALLOWANCE_EXCEEDED, "reason": reason}, {})
 
@@ -1048,6 +1059,7 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
     if declared is not None and declared > maximum + _FORM_OVERHEAD_BYTES:
         return 413, {"code": "TOO_LARGE", "reason": "upload exceeds the handoff limit"}
     # The allowance's before-body check ran in `claim_upload`, before the ticket was spent (`_ticket_admission`).
+    file = ticket.get("declared_file")
     try:
         async with multipart_upload.form(
             bounded, vault_root, max_files=1, max_fields=3, max_part_size=_FORM_OVERHEAD_BYTES,
@@ -1058,14 +1070,17 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                     or set(form) - {"file", "lane", "hold", "filename"}
                     or any(len(form.getlist(key)) != 1 for key in form)):
                 return 400, {"code": "INVALID_UPLOAD",
-                             "reason": f"send only the form fields file, lane={ticket['lane']} and hold=1"}
+                             "reason": (f"send file, lane={ticket['lane']} and hold=1 once each. "
+                                        "The only optional form field is filename")}
             upload = form.get("file")
             if not hasattr(upload, "file"):
                 return 400, {"code": "INVALID_UPLOAD", "reason": "multipart field `file` is required"}
             if not await upload_handoff._active(vault_root, ticket["principal"]):
                 # The cause alone: the refusal's remedy is the spent ticket's, which the caller adds.
                 return 401, {"code": "UPLOAD_HANDOFF_UNAVAILABLE", "reason": upload_handoff.UNAVAILABLE_REASON}
-            filename = str(form.get("filename") or upload.filename or "")
+            filename = held_uploads.upload_filename(str(form.get("filename") or upload.filename or ""))
+            if file is not None and (upload.size != file["size_bytes"] or file["filename"] not in (None, filename)):
+                return 400, {"code": "INVALID_UPLOAD", "reason": "send the file with the declared size and name"}
             if (answer := await _allowance_refused(
                     vault_root, upload.size, filename, ticket["lane"], before_body=False)) is not None:
                 return answer.status, answer.body
@@ -1113,6 +1128,7 @@ form.onsubmit = async (event) => {
   const body = new FormData();
   body.append("lane", "evidence");
   body.append("hold", "1");
+  body.append("filename", file.name);
   body.append("file", file, file.name);
   form.hidden = true;
   out.textContent = "Saving...";
@@ -1217,21 +1233,16 @@ def _handoff_unavailable() -> JSONResponse:
     return JSONResponse({"code": "UPLOAD_HANDOFF_UNAVAILABLE", "reason": upload_handoff.TICKET_UNUSABLE_REASON}, status_code=401)
 
 
-def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path, cell_bearer: Any) -> None:
+def register_cloud_upload_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
     """Register a Cloud cell's one byte route, which receives held-upload tickets from the gateway.
 
-    Custom routes sit outside the MCP bearer check, so this route checks the
-    cell bearer itself. It then requires the gateway's fresh proof for this
-    exact ticket, and only then claims the ticket or reads a body byte.
+    The route requires the gateway's proof for the exact ticket before it
+    claims the ticket or reads a body byte.
     """
     from . import cloud_cell, cloud_origin
 
     @mcp_app.custom_route("/upload", methods=["POST"])
     async def _cloud_upload(request: Request) -> JSONResponse:
-        header = request.headers.get("authorization", "")
-        presented = header[len("Bearer "):].strip() if header.startswith("Bearer ") else ""
-        if not presented or not cell_bearer.matches(presented):
-            return JSONResponse({"code": "UNAUTHORIZED", "reason": "missing or invalid cell credential"}, status_code=401)
         ticket = request.headers.get(cloud_origin.TICKET_HEADER, "")
         if upload_handoff.parse_ticket(ticket) is None:
             return _handoff_unavailable()
@@ -1327,12 +1338,11 @@ class _CloudOriginalDownloadResponse(Response):
             await refusal(scope, receive, send)
 
 
-def register_cloud_download_route(mcp_app: FastMCP, *, vault_root: Path, cell_bearer: Any) -> None:
+def register_cloud_download_route(mcp_app: FastMCP, *, vault_root: Path) -> None:
     """Register a Cloud cell's exact-original download, which only the gateway can reach.
 
-    A custom route sits outside the MCP bearer check, so this route checks the
-    cell bearer itself. It then requires the gateway's proof for this exact
-    path, and only then resolves the path or reads a byte.
+    The route requires the gateway's proof for the exact path before it
+    resolves the path or reads a byte.
     """
     from . import cloud_origin
 
@@ -1342,10 +1352,8 @@ def register_cloud_download_route(mcp_app: FastMCP, *, vault_root: Path, cell_be
 
     @mcp_app.custom_route("/download", methods=["GET"])
     async def _cloud_download(request: Request) -> Response:
-        header = request.headers.get("authorization", "")
-        presented = header[len("Bearer "):].strip() if header.startswith("Bearer ") else ""
         paths = request.query_params.getlist("path")
-        if not presented or not cell_bearer.matches(presented) or len(paths) != 1 or not paths[0]:
+        if len(paths) != 1 or not paths[0]:
             return unavailable()
         request_origin = cloud_origin.verify_request(request.headers, download_path=paths[0])
         if request_origin is None:
@@ -1858,7 +1866,8 @@ def register_transfer_routes(
             if delegated:
                 try:
                     ticket = await upload_handoff.claim_upload(
-                        vault_root, token, resumable=True, size_bytes=declared, sha256=sha256, admit=admit_source,
+                        vault_root, token, resumable=True, size_bytes=declared, sha256=sha256,
+                        admit=admit_source,
                     )
                 except upload_handoff.SourceOriginBusy:
                     return _tus_refusal("UPLOAD_ORIGIN_BUSY", "the issuing login cannot be checked yet", 503)

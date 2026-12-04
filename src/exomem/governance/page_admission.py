@@ -18,7 +18,7 @@ from pathlib import Path
 from .. import document_containers, find_corpus, vault
 from ..find_types import ParsedPage
 from ..kbdir import managed_root_rel
-from . import bridges, membership, raw_protection
+from . import bridges, membership, raw_protection, trusted_views
 from .policy import Policy
 
 # Bump when normalized subjects or the simple-page proof change; independent of policy revisions.
@@ -76,7 +76,7 @@ def scope_reading(path: str, raw: bytes, page: ParsedPage | None) -> tuple[tuple
     # A container claim names its parent through a stored binding, which no path names.
     if "container_member" in frontmatter:
         return None, "container_child"
-    # Only the parsed bridge grammar proves absence; the byte probe is a positive cache guard.
+    # Parse bridge metadata before treating the page as independent of its sources.
     if bridges.parse_bridge_frontmatter(frontmatter) != (None, None):
         return None, "bridge"
     if document_containers.in_payload_tree(path):
@@ -197,8 +197,13 @@ def _scope_header(root: Path, policy: Policy, memo: dict) -> tuple:
     key = (__name__, "scope header", policy.fingerprint, managed_root_rel())
     kept = memo.get(key)
     if kept is None:
-        kept = memo[key] = (FACTS_VERSION, *membership.subject_inputs(root, policy))
+        kept = memo[key] = scope_header(root, policy)
     return kept
+
+
+def scope_header(root: Path, policy: Policy) -> tuple:
+    """The header of the process map of scope sets, computed anew: a caller that holds no request memo keeps it itself."""
+    return (FACTS_VERSION, *membership.subject_inputs(root, policy))
 
 
 def _remember(root: Path, header: tuple, touched: list[str], fresh: dict[str, tuple]) -> None:
@@ -255,6 +260,30 @@ def _resolve(
         fresh[text] = (path, found)
     if touched or fresh:
         _remember(root, header, touched, fresh)
+
+
+def subject_scopes(root: Path, policy: Policy, header: tuple, path: str, text: str) -> frozenset[str] | None:
+    """The scope set of one stored subject, from the process map under `header` or evaluated and kept on a miss.
+
+    It reads no request memo, so a worker thread of a request takes it as the request's own thread does.
+    None when the subject text is malformed or its membership is unresolved: the caller treats the page as
+    one that no scope set describes.
+    """
+    held = _SCOPE_MEMOS.get(str(root))
+    if held is not None and held.header == header:
+        entry = held.entries.get(text)
+        if entry is not None and entry[0] == path:  # a row that names another page is no hit
+            return entry[1]
+    try:
+        subject = _subject(text, path)
+    except (TypeError, ValueError):
+        return None
+    try:
+        found = membership.evaluate_subject(root, subject, policy)
+    except membership.MembershipUnresolved:
+        found = None  # Unresolved stays unresolved: an empty set would release the page as unscoped.
+    _remember(root, header, [], {text: (path, found)})
+    return found
 
 
 def scopes_many(root: Path, paths: list[str], policy: Policy) -> dict[str, frozenset[str]]:
@@ -314,9 +343,12 @@ def _facts(root: Path, memo: dict, unique_paths: dict[str, None]) -> dict:
                 for start in range(0, len(wanted), read.KEYS_PER_QUERY):
                     chunk = wanted[start:start + read.KEYS_PER_QUERY]
                     facts.update(dict.fromkeys(chunk))
+                    # The governance kernel reads the facts whole, through trusted views (D9).
+                    facts_src = trusted_views.source(conn, "page_admission")
+                    meta_src = trusted_views.source(conn, "store_pages_meta")
                     for path, sha256, version, simple, raw, size in conn.execute(
                         "SELECT f.path, f.sha256, f.facts_version, f.simple, f.subject, p.size "
-                        "FROM page_admission f JOIN store_pages p INDEXED BY store_pages_meta "
+                        f"FROM {facts_src} f JOIN {meta_src} p "
                         "ON p.path = f.path AND p.sha256 = f.sha256 "
                         "WHERE f.path IN (SELECT value FROM json_each(?))", (json.dumps(chunk),),
                     ):

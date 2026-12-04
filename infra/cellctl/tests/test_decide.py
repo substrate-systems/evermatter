@@ -648,6 +648,24 @@ def test_nightly_backup_deadline_miss_restarts_cell_with_backup_failed_and_sets_
     assert decision.backup_retry_minutes == 15
 
 
+@pytest.mark.parametrize("hold", ["backup", "snapshot-backup"])
+def test_failed_prune_keeps_the_restore_point_without_advancing_backup_freshness(hold) -> None:
+    started = NOW - timedelta(minutes=5)
+    decision = decide(
+        row(hold_kind="backup", hold_started_at=started, observed_image=IMAGE_A,
+            last_backup_at=NOW - timedelta(days=2)),
+        rollout(),
+        obs(statefulset_exists=True, statefulset_image=IMAGE_A, statefulset_hold_kind=hold,
+            statefulset_hold_started_at=started, backup_job_failed=True,
+            backup_job_failure_code="BACKUP_PRUNE_FAILED", backup_job_snapshot_id=NIGHTLY_SNAPSHOT),
+        now=NOW, cell_image=IMAGE_A, start_upgrade=False, config=CONFIG,
+    )
+    assert decision.row_updates["last_backup_snapshot"] == NIGHTLY_SNAPSHOT
+    assert decision.row_updates["last_error_code"] == BACKUP_FAILED
+    assert "last_backup_at" not in decision.row_updates
+    assert decision.backup_retry_after is not None
+
+
 def test_backup_backoff_doubles_on_a_second_consecutive_failure_capped_at_four_hours() -> None:
     decision = decide(
         row(hold_kind="backup", hold_started_at=NOW - timedelta(minutes=20), observed_image=IMAGE_A),

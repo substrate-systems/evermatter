@@ -108,7 +108,7 @@ def test_a_slow_ranking_query_stops_at_the_deadline_and_the_budget_names_its_lan
     refusal, budget, elapsed = _refused(managed_vault, BUDGET_SECONDS)
 
     _ends_within(budget, elapsed)
-    assert "bm25" in budget.truncated
+    assert budget.truncated == ["bm25"]
     # The refusal says that time ran out, not that an index is warming, and advises a wait that does
     # not invite an immediate repeat of the same call.
     assert refusal.code == "SEARCH_DEADLINE_REACHED" and "ran out of time" in refusal.message
@@ -167,7 +167,7 @@ def test_a_unit_search_whose_statistics_fill_meets_the_deadline_is_refused(
 
     assert served, "the unit search took another path"
     assert refusal.code == "SEARCH_DEADLINE_REACHED"
-    assert "semantic_units" in budget.truncated
+    assert budget.truncated == ["semantic_units"]
 
 
 def test_a_slow_unit_lexical_query_on_the_legacy_path_stops_at_the_deadline(
@@ -197,7 +197,7 @@ def test_a_slow_unit_lexical_query_on_the_legacy_path_stops_at_the_deadline(
     assert served, "the unit search took another path"
     _ends_within(budget, elapsed)
     assert refusal.code == "SEARCH_DEADLINE_REACHED"
-    assert "semantic_units" in budget.truncated
+    assert budget.truncated == ["semantic_units"]
 
 
 def test_a_request_waiting_for_another_requests_catalogue_fill_stops_at_its_deadline(
@@ -411,7 +411,7 @@ def test_an_unmanaged_keyword_search_whose_legacy_query_is_held_stops_at_the_dea
 
     assert held, "the keyword search took another path"
     _ends_within(budget, time.monotonic() - started)
-    assert "keyword" in budget.truncated
+    assert budget.truncated == ["keyword"]
 
 
 def test_an_unmanaged_widening_cut_by_the_deadline_names_its_lane_not_a_failure(
@@ -444,6 +444,70 @@ def test_an_unmanaged_widening_cut_by_the_deadline_names_its_lane_not_a_failure(
     assert find_module._OUTSIDE_KB_STAGE in budget.truncated
     assert "outside_kb_lexical" not in (cut.get("degraded") or [])
     assert "Reference/widen-outside.md" not in [hit["path"] for hit in cut["hits"]]
+
+
+def test_an_unmanaged_widening_whose_maintained_ranking_read_is_cut_names_its_lane_not_a_failure(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An offline or store-mode reader above the inline-repair page cap widens through the maintained
+    ranking read. When the deadline stopped that read, the whole search ended with a retry naming the
+    search, though the knowledge-base results were in hand. The widening is optional: the search answers
+    without it and its budget names the widening."""
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text("# Widen\n\nmetabolism outside\n", encoding="utf-8")
+    lexstore.ensure_fresh(vault)
+    commands.op_find(vault, query=QUERY, limit=7, widen_outside_kb=True)
+    monkeypatch.setattr(find_module, "_FOREGROUND_LEXICAL_REPAIR_PAGE_CAP", 0)
+    budget = request_budget.RequestBudget(seconds=3600.0)
+    ranking = lexstore.LexicalStore._bm25_query
+
+    def at_the_deadline(self, conn, tokens, k, scope, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if scope == "vault":
+            budget.deadline = time.monotonic()
+        return ranking(self, conn, tokens, k, scope, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", at_the_deadline)
+    token = request_budget.set_current(budget)
+    try:
+        cut = commands.op_find(vault, query=QUERY, limit=5, widen_outside_kb=True)
+    finally:
+        request_budget.reset_current(token)
+
+    assert budget.truncated == [find_module._OUTSIDE_KB_STAGE]
+    assert "outside_kb_lexical" not in (cut.get("degraded") or [])
+    assert "Reference/widen-outside.md" not in [hit["path"] for hit in cut["hits"]]
+
+
+def test_a_cut_search_that_also_degraded_tells_the_agent_that_time_ran_out(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A search whose knowledge-base side found nothing carries `degraded: ["keyword"]`. When the deadline
+    also cut its widening, ask_memory said that a search method failed, though the time limit was the
+    cause and a retry is the remedy. The notice now names the time limit."""
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "auto")
+    outside = vault / "Reference" / "widen-outside.md"
+    outside.parent.mkdir(exist_ok=True)
+    outside.write_text("# Widen\n\nzyxwvutsrq outside\n", encoding="utf-8")
+    lexstore.ensure_fresh(vault)
+    budget = request_budget.RequestBudget(seconds=3600.0)
+    ranking = lexstore.LexicalStore._bm25_query
+
+    def at_the_deadline(self, conn, tokens, k, scope, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if scope == "vault":
+            budget.deadline = time.monotonic()
+        return ranking(self, conn, tokens, k, scope, *args, **kwargs)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", at_the_deadline)
+    token = request_budget.set_current(budget)
+    try:
+        cut = commands.op_ask_memory(vault, query="zyxwvutsrq", limit=5, widen_outside_kb=True)
+    finally:
+        request_budget.reset_current(token)
+
+    assert budget.truncated == [find_module._OUTSIDE_KB_STAGE]
+    assert cut["notice"] == commands._SEARCH_NOTICE_BUDGET
 
 
 def test_a_caller_that_stops_at_the_budget_without_a_search_keeps_the_warming_refusal(

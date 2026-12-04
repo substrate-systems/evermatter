@@ -26,7 +26,17 @@ from typing import TYPE_CHECKING, Any
 from .. import epistemic_graph, lexstore, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
-from . import derivation, derive, mode, ownership, read, rederive, relationships, unit_anchors
+from . import (
+    derivation,
+    derive,
+    mode,
+    name_mention_pass,
+    ownership,
+    read,
+    rederive,
+    relationships,
+    unit_anchors,
+)
 from .read import AFTER, NOT_ACTIVE
 
 if TYPE_CHECKING:
@@ -1019,6 +1029,10 @@ def commit(
         revision = row[1] + 1
         before = read.vault_triple(tx, row[1])
         check(tx, change.expect)
+        # Read before the puts land: the overlay's stored bytes are the version this commit replaces.
+        settle = overlay and rederive.changes_rows(
+            tx, writer.root, change.paths, {put.rel: put.body for put in change.puts},
+        )
         _refuse_owned_refresh(tx, change.refresh)
         retained_moves = _marked_moves(tx, change)
         prepared = allocations.enter_context(
@@ -1027,6 +1041,8 @@ def commit(
         _degrade_moves(tx, change.paths)
         now = timestamp()
         audit = _Trail(tx, revision, change, now)
+        entities = name_mention_pass.entity_paths(change.page_paths)
+        prior_names = name_mention_pass.canonical_name_spellings(tx, writer.root, entities)
         for put in change.puts:
             expected = change.expect.get(put.rel) if change.relationship_change is not None else None
             _put_page(
@@ -1068,7 +1084,7 @@ def commit(
                 audit.intents[base.path] = ("delete", None)
         if change.anchor_landings:
             unit_anchors.land(tx, change.anchor_landings)
-        if overlay:
+        if settle:
             # The overlay job settles the rows that the registries under ``_Schema`` derive.
             rederive.record_overlay_change(tx, revision)
         _enqueue(tx, audit.intents, revision, now)
@@ -1085,6 +1101,9 @@ def commit(
                 *(move.dst for move in change.moves),
                 *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
             )),
+        )
+        name_mention_pass.retain(
+            tx, entities, prior_names, name_mention_pass.canonical_name_spellings(tx, writer.root, entities),
         )
         for held in change.resolves_held:
             _drop_held(tx, held)

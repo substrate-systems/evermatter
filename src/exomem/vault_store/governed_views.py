@@ -1,0 +1,179 @@
+"""The governed page views: what a store connection may read of the pages, as the bound admitted view releases it.
+
+OpenSpec join-page-visibility-in-the-store, D6. Each plain store reader creates TEMP views when it opens,
+before `PRAGMA query_only=ON` refuses DDL. An inner view with a random name per connection does the base
+read: each page, and its level for the caller. The public names wrap it and cut it by level.
+
+The level is SQL: a page's row is one index probe, its scope set's level and an override's level are joins to
+two small tables that the admitted view hands over as JSON, once for each statement. Python runs for a page
+only on the stale route (a simple page whose row fails only the epoch check), where it evaluates the page's
+stored subject. The functions read the connection's slot, which holds the admitted view that the request
+bound. They never answer from an unbound connection: they raise, so a missing binding shows as a failure and
+never as an empty result.
+
+The functions live for the connection and the binding for one request, so a pooled connection serves many
+requests with its views and its cached statements untouched, and the request decides who sees what. No
+function is declared deterministic, because its answer follows the request's binding: SQLite may keep the
+result of a deterministic call with constant arguments in a prepared statement, and a pooled connection
+would then serve one request's answer to the next. A plain function inside an uncorrelated subquery or a
+materialized CTE still runs once for each statement.
+"""
+
+from __future__ import annotations
+
+import secrets
+import sqlite3
+from typing import Protocol
+
+#: The columns that identify and describe a stored page; no view exposes the body.
+META_COLUMNS = "path, revision, sha256, size, mtime_ns, frontmatter_json"
+#: The covering index that serves them without reading the body.
+META_INDEX = "store_pages_meta"
+#: The public views: each one's columns and its cut by level (`{named}`, `{released}`, `{full}` are the level floors).
+#: A public view reads only the connection's inner view, never a table: the store guard relies on that.
+_PUBLIC = {
+    "named_pages": ("path, level", "level >= {named}"),
+    "released_pages": (META_COLUMNS, "level >= {released}"),
+    "full_pages": (META_COLUMNS, "level = {full}"),
+    "notice_pages": ("path, level", "level >= {named} AND level < {released}"),
+}
+PUBLIC_VIEWS = frozenset(_PUBLIC)
+#: The trusted views, by the name a reader asks for: what each reads whole, for governance kernel reads, background
+#: builders and the byte chokepoint, which no request's visibility cuts. A view joins when a reader that no governed
+#: view can serve needs it; each costs a statement at every connection open. `store_pages_meta` keeps the covering
+#: index that metadata reads use, so they never touch a body.
+TRUSTED_SOURCES = {
+    "store_pages": "SELECT * FROM store_pages WHERE path = path",
+    "store_pages_meta": f"SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX} WHERE path = path",
+    "page_admission": "SELECT * FROM page_admission WHERE path = path",
+    # The id index orders equal ids by rowid. The alias lets a keyed reader resume there.
+    "identities": "SELECT *, rowid AS identity_rowid FROM identities WHERE path = path",
+    "prior_paths": "SELECT * FROM prior_paths WHERE path = path",
+    "page_scope_set": "SELECT * FROM page_scope_set WHERE path = path",
+    "scope_set": "SELECT * FROM scope_set WHERE scope_set_id = scope_set_id",
+    "scope_set_queue": "SELECT * FROM scope_set_queue WHERE path = path",
+}
+#: What a trusted name reads on a connection with no views, where a FROM clause names the table itself. A subquery
+#: keeps the index hint and still takes an alias, which SQLite refuses after `INDEXED BY`.
+UNGUARDED_SOURCES = {"store_pages_meta": f"(SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX})"}
+
+
+class GovernedViewUnbound(RuntimeError):
+    """A governed read ran on a connection that no request bound, or with no governed views."""
+
+
+class Admitted(Protocol):
+    """What the views read of the bound admitted view (`governance.admitted_view.AdmittedView`)."""
+
+    def ensure_built(self, conn: sqlite3.Connection) -> None: ...
+    def require_built(self) -> None: ...
+    def epoch(self) -> str: ...
+    def fill(self) -> int | None: ...
+    def set_levels(self) -> str: ...
+    def overrides(self) -> str: ...
+    def stale_level(self, path: str, subject: str) -> int: ...
+    def recall_excluded(self, path: str) -> bool: ...
+
+
+class Slot:
+    """What one connection keeps of its governed views: the admitted view that the request holding it has bound (or
+    None), the name of its inner view and the names of its trusted views, by table."""
+
+    __slots__ = ("admitted", "inner", "trusted")
+
+    def __init__(self, inner: str, trusted: dict[str, str]) -> None:
+        self.admitted: Admitted | None = None
+        self.inner = inner
+        self.trusted = trusted
+
+
+def install(conn: sqlite3.Connection) -> None:
+    """Create the connection's functions and views. Call it before `PRAGMA query_only=ON`."""
+    from ..governance import page_admission, scope_sets
+    from ..governance.egress import LEVEL_FULL, LEVEL_NOTICE, RELEASE_FLOOR
+
+    inner = f"gv_{secrets.token_hex(8)}_pages"
+    slot = Slot(inner, {table: f"tv_{secrets.token_hex(8)}_{table}" for table in TRUSTED_SOURCES})
+
+    def bound() -> Admitted:
+        admitted = slot.admitted
+        if admitted is None:
+            raise GovernedViewUnbound("no request has bound an admitted view to this connection")
+        return admitted
+
+    def gate() -> int:
+        bound().require_built()
+        return 1
+
+    conn.create_function("exomem_gv_open", 0, gate)
+    conn.create_function("exomem_gv_epoch", 0, lambda: bound().epoch())
+    conn.create_function("exomem_gv_fill", 0, lambda: bound().fill())
+    conn.create_function("exomem_gv_sets", 0, lambda: bound().set_levels())
+    conn.create_function("exomem_gv_over", 0, lambda: bound().overrides())
+    conn.create_function("exomem_gv_stale", 2, lambda path, subject: bound().stale_level(path, subject))
+    conn.create_function("exomem_recall_excluded", 1, lambda path: int(bound().recall_excluded(path)))
+    # `ctl`, `lv` and `ov` are materialized once for each statement, and the joins to them are index probes (an
+    # automatic index with a bloom filter), so a page that no override names and whose row answers runs no Python.
+    # An unfiltered or withheld caller (`fill` set) probes no row at all. A row that fails only the epoch check
+    # (D3 without check 2) is the stale route's: its page's stored subject, from `page_admission`, reaches
+    # `exomem_gv_stale`; a page whose row fails any other check, or that has none, is at level 0.
+    # Each statement parses `exomem_gv_sets()` and `exomem_gv_over()` again; their size is bounded by the distinct
+    # scope sets and the named exceptions, never by the number of pages.
+    proof = scope_sets.proof_conditions("s", "p", None)
+    conn.execute(f"""CREATE TEMP VIEW "{inner}" AS
+        WITH ctl(epoch, fill) AS MATERIALIZED (SELECT exomem_gv_epoch(), exomem_gv_fill()),
+             lv(id, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_sets()))),
+             ov(path, level) AS MATERIALIZED (SELECT key, value FROM json_each((SELECT exomem_gv_over())))
+        SELECT p.path, p.revision, p.sha256, p.size, p.mtime_ns, p.frontmatter_json,
+               CASE
+                 WHEN ov.path IS NOT NULL THEN ov.level
+                 WHEN (SELECT fill FROM ctl) IS NOT NULL THEN (SELECT fill FROM ctl)
+                 WHEN s.epoch = (SELECT epoch FROM ctl) THEN COALESCE(lv.level, 0)
+                 WHEN f.subject IS NOT NULL THEN exomem_gv_stale(p.path, f.subject)
+                 ELSE 0
+               END AS level
+        FROM store_pages AS p INDEXED BY {META_INDEX}
+        LEFT JOIN ov ON ov.path = p.path
+        LEFT JOIN page_scope_set AS s ON (SELECT fill FROM ctl) IS NULL AND {proof}
+        LEFT JOIN lv ON lv.id = s.scope_set_id
+        LEFT JOIN page_admission AS f
+          ON s.epoch <> (SELECT epoch FROM ctl) AND f.path = p.path AND f.sha256 = p.sha256
+         AND f.facts_version = {page_admission.FACTS_VERSION} AND f.simple = 1
+        WHERE (SELECT exomem_gv_open())""")
+    levels = {"named": LEVEL_NOTICE, "released": RELEASE_FLOOR, "full": LEVEL_FULL}
+    for name, (columns, cut) in _PUBLIC.items():
+        conn.execute(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
+    for table, name in slot.trusted.items():
+        # Each source filters on a key column, so a count or an existence test over the view names the view to the
+        # store guard; with none, SQLite flattens the view and probes the table with no column and no view name. The
+        # filter must be one SQLite cannot drop: `path IS NOT NULL` folds away on a key it knows is never NULL.
+        conn.execute(f'CREATE TEMP VIEW "{name}" AS {TRUSTED_SOURCES[table]}')
+    conn.governed_slot = slot  # type: ignore[attr-defined] - a store connection class carries the slot
+
+
+def bind(conn: sqlite3.Connection, admitted: Admitted) -> Admitted | None:
+    """Bind `admitted` to `conn` for the request that holds it, and return what was bound before.
+
+    A connection with no governed views (a head reader, a test's own) takes no binding.
+    """
+    slot = getattr(conn, "governed_slot", None)
+    if slot is None:
+        return None
+    previous, slot.admitted = slot.admitted, admitted
+    return previous
+
+
+def restore(conn: sqlite3.Connection, previous: Admitted | None) -> None:
+    """End a binding: put back what `bind` returned, so a nested scope leaves its outer one standing."""
+    slot = getattr(conn, "governed_slot", None)
+    if slot is not None:
+        slot.admitted = previous
+
+
+def ready(conn: sqlite3.Connection) -> sqlite3.Connection:
+    """`conn`, with its bound admitted view built, ready for a statement over the governed views."""
+    slot = getattr(conn, "governed_slot", None)
+    if slot is None or slot.admitted is None:
+        raise GovernedViewUnbound("this connection has no admitted view bound; read inside a request")
+    slot.admitted.ensure_built(conn)
+    return conn

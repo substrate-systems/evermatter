@@ -8,6 +8,9 @@ import re
 import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -29,6 +32,35 @@ _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 class AuthorityUnreadable(RuntimeError):
     """The protected authority stores could not be checked."""
+
+
+@dataclass(slots=True)
+class ReferenceAuthority:
+    """Share the authority check for one reply's duplicate-owner decisions."""
+
+    root: Path
+    who: RequestPrincipal
+    checked: int | None = None
+    result: tuple[bool, str | None] = (False, None)
+
+    @contextmanager
+    def batch(self):
+        token = _REFERENCE_AUTHORITY.set(self)
+        try:
+            yield
+        finally:
+            _REFERENCE_AUTHORITY.reset(token)
+
+    def read(self) -> tuple[bool, str | None]:
+        # Session, purpose and custody all compare integer wall time. Recheck as that input moves.
+        now = int(time.time())
+        if self.checked != now:
+            self.result = _authority(self.root, self.who)
+            self.checked = now
+        return self.result
+
+
+_REFERENCE_AUTHORITY: ContextVar[ReferenceAuthority | None] = ContextVar("raw_reference_authority", default=None)
 
 
 def marked(path: str) -> bool:
@@ -197,7 +229,10 @@ def permits(
     # RAW release never approves extracted pixels for another audience.
     if derived and not owner:
         return False
-    valid, trusted_purpose = _authority(root, who)
+    batch = _REFERENCE_AUTHORITY.get()
+    valid, trusted_purpose = (
+        batch.read() if batch is not None and batch.root == root and batch.who == who else _authority(root, who)
+    )
     if not valid:
         return False if resolve_bytes or derived else None
     if owner:

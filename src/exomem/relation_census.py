@@ -137,6 +137,7 @@ def added_edges(
     current_path: str,
     prior_facts: Any = None,
     current_facts: Any = None,
+    origins: frozenset[str] = _AUTHORED_ORIGINS,
 ) -> AddedEdges:
     """The authored edges a write added, from the corpora before and after it.
 
@@ -144,7 +145,8 @@ def added_edges(
     or the same stable endpoints, so resolver or registry drift never adds one. `prior_path`
     names the page the new one replaces: the page itself, or a predecessor. A caller that
     reads the facts as a restricted writer sees them passes them as `prior_facts` and
-    `current_facts`; otherwise the corpora's own facts are read.
+    `current_facts`; otherwise the corpora's own facts are read. `origins` names the fact
+    origins that count as authored: a caller that also judges a `related:` entry adds `frontmatter`.
     """
 
     def authored(context: Any, path: str | None, facts: Any) -> list[Any]:
@@ -154,7 +156,7 @@ def added_edges(
         return [
             fact
             for fact in facts
-            if fact.authored_path == path and fact.authored and fact.origin in _AUTHORED_ORIGINS
+            if fact.authored_path == path and fact.authored and fact.origin in origins
         ]
 
     operand = fact_operand
@@ -665,7 +667,7 @@ def generic_share_review(vault_root: Path) -> tuple[list[audit.AuditFinding], di
             "Review the recorded choices through "
             f"{capabilities.active_call_text('schema_memory', {'subject': 'relations', 'operation': 'census'})}. "
             "Use a specific relation when the evidence supports it; "
-            "otherwise propose a relation, or write a plain link where one is allowed (never between two entities). This signal never blocks a write."
+            "otherwise propose a relation, or keep the link in the body as a prose link. This signal never blocks a write."
         ),
         meta={
             "signal_version": hashlib.sha256(
@@ -1003,7 +1005,7 @@ _POPULATION_SQL = (
     "exomem_edge_status({columns}) AS registry_status, "
     "exomem_edge_behaves({columns}, 'plain_link') AS plain_link "
     "FROM graph_edges AS e "
-    "WHERE e.origin NOT IN ('semantic_unit', 'semantic_block', 'wikilink') "
+    "WHERE e.origin NOT IN ('semantic_unit', 'semantic_block', 'wikilink', ?) "
     "AND exomem_census_eligible(e.source_path)) AS e {{join}}"
     "JOIN graph_nodes AS s ON s.node_key = e.src_key "
     "JOIN graph_nodes AS d ON d.node_key = e.dst_key "
@@ -1164,7 +1166,7 @@ class _Reader:
             f"{population.format(join='')} "
             "AND e.relation_type IN (SELECT value FROM json_each(?)) "
             "GROUP BY min(s.path, d.path), max(s.path, d.path), e.relation_type)",
-            (json.dumps(directed),),
+            (relation_registry.NAME_MENTION_ORIGIN, json.dumps(directed)),
         ).fetchone()
         # Each inverse-bearing relation maps to (class, representative?, counted?):
         # an edge typed by the non-representative member is the same fact as the
@@ -1191,7 +1193,7 @@ class _Reader:
             "FROM (SELECT SUM(counted) AS n, SUM(rep) AS reps, SUM(1 - rep) AS others "
             "FROM oriented GROUP BY CASE WHEN rep THEN a ELSE b END, "
             "CASE WHEN rep THEN b ELSE a END, grp)",
-            (json.dumps(inverses),),
+            (json.dumps(inverses), relation_registry.NAME_MENTION_ORIGIN),
         ).fetchone()
         return (
             {"applicable": int(both[0]), "violations": int(both[1])},
@@ -1292,12 +1294,17 @@ def _census_payload(
             return None
         return types.family_of(definition.id)
 
+    def is_person(path: str) -> bool:
+        page = reader.pages[path]
+        return types.has_trait(page.entity_type, entity_types.TRAIT_PERSON)
+
     entity_pages = {path for path in eligible if entity_family(path) is not None}
     pages_with_sources = reader.sources_pages()
     chain = reader.supersession_chains()
 
     by_status = dict.fromkeys(_STATUS_KEYS, 0)
     authored_edges = 0
+    derived_name_mentions = 0
     unresolved_target_edges = 0
     fragment_edges = dict.fromkeys(_FRAGMENT_OUTCOMES, 0)
     fragment_listing: list[tuple[str, str, str, str, str]] = []
@@ -1331,6 +1338,9 @@ def _census_payload(
     for row in reader.rows():
         request_budget.checkpoint()
         source = row.source_path
+        if row.origin == relation_registry.NAME_MENTION_ORIGIN:
+            derived_name_mentions += int(row.in_view and source in eligible)
+            continue
         if not row.in_view:
             if source in eligible and row.origin in _AUTHORED_ORIGINS:
                 unresolved_target_edges += 1
@@ -1412,10 +1422,11 @@ def _census_payload(
     core_used = sorted(key for key in predicate_edges if key in registry.core)
     extension_used = sorted(key for key in predicate_edges if key in registry.extensions)
     disconnected = eligible - connected
-    persons = {path for path in entity_pages if entity_family(path) == "person"}
+    persons = {path for path in entity_pages if is_person(path)}
 
     metrics: dict[str, Any] = {
         "authored_edges": authored_edges,
+        "derived_name_mentions": derived_name_mentions,
         "unresolved_target_edges": unresolved_target_edges,
         # A `[[Page#unit]]` target that did not land on a unit keeps its page
         # edge. `unresolved_fragment_edges` counts a unit address that names

@@ -96,8 +96,10 @@ _RESOLUTION_MEMO: ContextVar[dict[tuple[Any, ...], Any] | None] = ContextVar(
 
 
 @contextmanager
-def resolution_scope() -> Iterator[None]:
+def resolution_scope(memo: dict[tuple[Any, ...], Any] | None = None) -> Iterator[None]:
     """Memoise this request's pure placement resolutions for its duration.
+
+    `memo` is a dict that the caller owns and keeps from one scope to the next, for `pinned_lookups`.
 
     What may be memoised inside a scope: the resolution of a configured path to
     its canonical form, and the placement decisions derived from it. Those are
@@ -127,11 +129,48 @@ def resolution_scope() -> Iterator[None]:
     if _RESOLUTION_MEMO.get() is not None:
         yield
         return
-    token = _RESOLUTION_MEMO.set({})
+    token = _RESOLUTION_MEMO.set({} if memo is None else memo)
     try:
         yield
     finally:
         _RESOLUTION_MEMO.reset(token)
+
+
+#: The observations of the world that one owner keeps for its request, unlike `_RESOLUTION_MEMO`, which refuses them
+#: (see `resolution_scope`). Only an owner that accepts them as stale for its request sets it.
+_PINNED_LOOKUPS: ContextVar[dict[tuple[Any, ...], Any] | None] = ContextVar("exomem_state_pinned_lookups", default=None)
+
+
+@contextmanager
+def pinned_lookups(memo: dict[tuple[Any, ...], Any]) -> Iterator[None]:
+    """Answer this call's lookups from `memo`, which an owner keeps for its request, in any thread.
+
+    Host configuration answers as in a `resolution_scope`, and `pinned_lookup` observations answer from `memo`
+    as well. A request's admitted view uses it for a stale simple page (join-page-visibility-in-the-store, D4):
+    its worker threads hold no scope of their own, and would read the registry's storage for every page.
+    """
+    token = _PINNED_LOOKUPS.set(memo)
+    try:
+        with resolution_scope(memo):
+            yield
+    finally:
+        _PINNED_LOOKUPS.reset(token)
+
+
+def pinned_memo() -> dict[tuple[Any, ...], Any] | None:
+    """The memo that the call's owner pinned with `pinned_lookups`, or None."""
+    return _PINNED_LOOKUPS.get()
+
+
+def pinned_lookup(name: str, parts: tuple[Any, ...], compute: Callable[[], _T]) -> _T:
+    """`compute()` once per owner's pinned memo, and every time without one."""
+    memo = _PINNED_LOOKUPS.get()
+    if memo is None:
+        return compute()
+    key = (name, *parts)
+    if key not in memo:
+        memo[key] = compute()
+    return memo[key]
 
 
 @contextmanager

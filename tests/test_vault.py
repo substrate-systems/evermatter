@@ -125,6 +125,18 @@ def test_custody_frontmatter_refuses_a_closed_block_behind_repeated_byte_order_m
     assert vault.parse_frontmatter("\ufeff\ufeffA plain note.\n", custody=True)[2] is None
 
 
+def test_custody_readers_recognise_an_opener_with_a_lone_carriage_return() -> None:
+    """Both custody readers must distinguish an unsupported header from a page without metadata."""
+    source = "---\rtitle: Note\r---\rBody.\r"
+
+    with pytest.raises(vault.FrontmatterError, match="LF or CRLF") as text_error:
+        vault.parse_frontmatter(source, custody=True)
+    with pytest.raises(vault.FrontmatterError, match="LF or CRLF") as bytes_error:
+        vault.read_frontmatter_header(io.BytesIO(source.encode()), 1024)
+
+    assert text_error.value.code == bytes_error.value.code == "INVALID_FRONTMATTER"
+
+
 def test_strict_frontmatter_reads_a_note_opening_with_a_thematic_break_as_plain() -> None:
     """Strict readers across the vault keep their meaning.
 

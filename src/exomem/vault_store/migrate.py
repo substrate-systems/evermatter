@@ -1,9 +1,9 @@
 """Move a file-mode vault into store mode (OpenSpec make-vault-store-canonical D8, tasks 1.1, 1.3 and 1.4).
 
-Migration runs offline, as the owner. It stages the vault's exact bytes, the lexical and reference
-sidecars' current rows and the graph, inbound-link and admission rows that the owners derive from the
-files in a private database, proves that the staged rows equal what the owners derive, and only then
-installs everything in one writer transaction. A refusal or a kill leaves file mode as it was.
+Migration runs offline, as the owner. It stages the vault's exact bytes, the lexical sidecar's current
+rows and the graph, reference, inbound-link and admission rows that the owners derive from the files in
+a private database, proves that the staged rows equal what the owners derive, and only then installs
+everything in one writer transaction. A refusal or a kill leaves file mode as it was.
 """
 
 from __future__ import annotations
@@ -46,6 +46,7 @@ from . import (
     graph_state,
     marker,
     mode,
+    name_mention_pass,
     ownership,
     read,
     rederive,
@@ -80,6 +81,15 @@ class FileFact:
     mtime_ns: int
 
 
+@dataclass(frozen=True, slots=True)
+class SidecarDrift:
+    """How a sidecar's rows differed from the derivation that staging took instead, or why they were not compared."""
+
+    differences: tuple[verify.Difference, ...] = ()
+    #: Why the sidecar was not compared. None means it was, so `differences` is what it held that the files do not give.
+    not_checked: str | None = None
+
+
 @dataclass(slots=True)
 class Staged:
     """What staging loaded, and the objects the owners' schema created in the staged database."""
@@ -100,6 +110,10 @@ class Staged:
     derived_link_tables: list[str] = field(default_factory=list)
     #: How the graph sidecar's rows differed from the files' derivation, which staging took instead.
     graph_sidecar: tuple[verify.Difference, ...] = ()
+    #: The same for the reference sidecar, or why it was not compared: staging takes no row from it.
+    reference_sidecar: SidecarDrift = field(
+        default_factory=lambda: SidecarDrift(not_checked="staging did not compare it")
+    )
     timings: dict[str, float] = field(default_factory=dict)
 
 
@@ -152,6 +166,7 @@ def create_owner_schema(
     vault.create_inbound_schema(conn)
     page_admission.create_schema(conn)
     dependency_pass.create_schema(conn)
+    name_mention_pass.create_schema(conn)
     unit_anchors.create_schema(conn)
     block_names.create_schema(conn)
     referrer_review.create_schema(conn)
@@ -171,8 +186,8 @@ def stage(
     """Load the exact bytes of every owned file into ``conn``, a staged store, and fill its tables.
 
     The one derivation of the files goes to a new database at ``expected``, which `verify_staged`
-    compares with next. The graph, inbound-link and admission tables are that derivation's rows; the
-    lexical and reference tables are the sidecars' rows, which `verify_staged` proves against it.
+    compares with next. The graph, reference, inbound-link and admission tables are that derivation's
+    rows; the lexical tables are the sidecar's rows, which `verify_staged` proves against it.
     """
     staged = Staged()
     started = time.perf_counter()
@@ -193,6 +208,9 @@ def stage(
     started = time.perf_counter()
     staged.graph_sidecar = _graph_sidecar_differences(vault_root, expected, staged)
     staged.timings["graph_sidecar_s"] = time.perf_counter() - started
+    started = time.perf_counter()
+    staged.reference_sidecar = _reference_sidecar_drift(vault_root, expected, staged)
+    staged.timings["reference_sidecar_s"] = time.perf_counter() - started
     started = time.perf_counter()
     _copy_sidecars(vault_root, conn, staged, expected)
     staged.timings["copy_sidecars_s"] = time.perf_counter() - started
@@ -319,6 +337,28 @@ def _graph_sidecar_differences(
         return verify.compare_tables(sidecar, expected, only=tables).differences
 
 
+def _reference_sidecar_drift(vault_root: Path, expected: Path, staged: Staged) -> SidecarDrift:
+    """How the reference sidecar's rows differ from the derivation in ``expected``, taken instead.
+
+    Staging takes no row from that sidecar, so one that is absent, at another schema version or
+    unreadable is reported as not compared and never refuses.
+    """
+    path = memory_refs.sidecar_path(vault_root)
+    if (state := _sidecar_state(path, "ref_meta", memory_refs.SCHEMA_VERSION)) is not None:
+        return SidecarDrift(
+            not_checked=f"the reference index is {state}, not at version {memory_refs.SCHEMA_VERSION}"
+        )
+    try:
+        with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sidecar:
+            return SidecarDrift(
+                verify.compare_tables(sidecar, expected, only=staged.refs_tables).differences
+            )
+    except sqlite3.Error as error:
+        return SidecarDrift(
+            not_checked=f"the reference index could not be read: {type(error).__name__}: {error}"
+        )
+
+
 def _copy_sidecars(
     vault_root: Path, conn: sqlite3.Connection, staged: Staged, expected: Path
 ) -> None:
@@ -327,17 +367,17 @@ def _copy_sidecars(
     The graph row tables come from the derivation, not the graph sidecar: the sidecar can keep an
     unchanged page's edges to a target that has since left the catalogue, when the path that removed
     the target did not derive its linkers again, and a copy would carry them into the store. The
-    derivation's row ids keep a page's edges in the order of one write. The inbound-link and
-    admission rows come from the same derivation, so staging reads the files for rows once.
+    derivation's row ids keep a page's edges in the order of one write. The reference, inbound-link
+    and admission rows come from the same derivation, so staging reads the files for rows once and
+    needs no reference sidecar.
     """
     sources = (
         (lexstore.lexical_path(vault_root), staged.lexical_tables),
-        (expected, [*_graph_row_tables(staged), *staged.derived_link_tables]),
+        (expected, [*_graph_row_tables(staged), *staged.refs_tables, *staged.derived_link_tables]),
         (
             epistemic_graph.sidecar_path(vault_root),
             [name for name in staged.graph_tables if name in epistemic_graph.BUILD_STAMP_TABLES],
         ),
-        (memory_refs.sidecar_path(vault_root), staged.refs_tables),
     )
 
     def copy() -> None:
@@ -449,11 +489,16 @@ def preflight(vault_root: Path) -> dict:
         "binaries": owned[ownership.Ownership.BINARY],
         "skipped": _skipped_report(skipped),
     }
-    # The dry run derives nothing, so it cannot say how far the graph sidecar trails the files.
+    # The dry run derives nothing, so it cannot say how far the graph or reference sidecar trails the files.
     report["graph_sidecar"] = {
         "checked": False,
         "apply": "stages the graph tables from the files, so a stale graph index does not refuse "
         "it, and reports how many rows the graph index differed by",
+    }
+    report["reference_sidecar"] = {
+        "checked": False,
+        "apply": "stages the reference tables from the files, so an absent or stale reference index "
+        "neither refuses nor fails it, and reports how many rows it differed by, or that it was not checked",
     }
     if queued := queued_graph_work(vault_root):
         # Not a refusal: apply drains this queue before it stages, so the dry run only says so.
@@ -546,6 +591,7 @@ def _skipped_report(skipped: list[ownership.Skipped]) -> dict[str, int]:
 
 
 def _require_sidecars(vault_root: Path) -> None:
+    """Refuse when a sidecar that staging copies is not at its schema version; the reference sidecar is not copied."""
     sidecars = (
         ("lexical", lexstore.lexical_path(vault_root), "meta", lexstore.SCHEMA_VERSION),
         (
@@ -554,29 +600,32 @@ def _require_sidecars(vault_root: Path) -> None:
             "graph_meta",
             epistemic_graph.SCHEMA_VERSION,
         ),
-        ("references", memory_refs.sidecar_path(vault_root), "ref_meta", memory_refs.SCHEMA_VERSION),
     )
     for label, path, table, wanted in sidecars:
-        found = _stamped_version(path, table)
-        if found != str(wanted):
+        if (state := _sidecar_state(path, table, wanted)) is not None:
             raise OpError(
                 "VAULT_STORE_SIDECAR_NOT_READY",
-                f"the {label} index is {'missing' if found is None else f'at version {found}'}, not at version {wanted}",
+                f"the {label} index is {state}, not at version {wanted}",
                 "Start the service once so that it builds the indexes, stop it, then run this command again.",
             )
 
 
-def _stamped_version(path: Path, table: str) -> str | None:
+def _sidecar_state(path: Path, table: str, wanted: int) -> str | None:
+    """Why a sidecar is not at its schema version (missing, unreadable, unstamped or at version N), or None when it is."""
     if not path.is_file():
-        return None
+        return "missing"
     try:
         with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as sidecar:
             row = sidecar.execute(
                 f"SELECT value FROM {table} WHERE key = 'schema_version'"
             ).fetchone()
-    except sqlite3.Error:
+    except sqlite3.Error as error:
+        return f"unreadable ({type(error).__name__}: {error})"
+    if row is None:
+        return "without a version stamp"
+    if str(row[0]) == str(wanted):
         return None
-    return None if row is None else str(row[0])
+    return f"at version {row[0]}"
 
 
 def dry_run(vault_root: Path) -> dict:
@@ -584,8 +633,8 @@ def dry_run(vault_root: Path) -> dict:
     return {"status": "dry-run", **preflight(Path(vault_root).resolve())}
 
 
-def _graph_sidecar_report(differences: tuple[verify.Difference, ...]) -> dict:
-    """What the apply says of the graph sidecar: the rows that differed, and the first keys."""
+def _sidecar_report(differences: tuple[verify.Difference, ...]) -> dict:
+    """What the apply says of a sidecar that it compared: the rows that differed, and the first keys."""
     return {
         "checked": True,
         "differing_rows": sum(difference.rows for difference in differences),
@@ -594,6 +643,13 @@ def _graph_sidecar_report(differences: tuple[verify.Difference, ...]) -> dict:
             for difference in differences
         },
     }
+
+
+def _reference_sidecar_report(drift: SidecarDrift) -> dict:
+    """What the apply says of the reference sidecar: its drift, or that it was not checked and why."""
+    if drift.not_checked is not None:
+        return {"checked": False, "reason": drift.not_checked}
+    return _sidecar_report(drift.differences)
 
 
 def apply_route(vault_root: Path, *, why: str, aliases_from: Path | None = None) -> dict:
@@ -685,8 +741,8 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
                     else ""
                 ),
                 (
-                    "The search or reference index is behind the files, as a service that "
-                    "stopped early leaves it. Run `evermatter maintain --reconcile` to bring them up "
+                    "The search index is behind the files, as a service that "
+                    "stopped early leaves it. Run `evermatter maintain --reconcile` to bring it up "
                     "to date, then run this command again."
                     if comparison.differences
                     else "The store cannot reproduce the named pages' bytes, so keep this vault "
@@ -711,7 +767,8 @@ def _cutover(root: Path, session, token, writer, *, why: str, aliases_from: Path
         "skipped": _skipped_report(staged.skipped),
         "verified_tables": len(comparison.tables),
         **({"unit_aliases_restored": restored_aliases} if aliases_from is not None else {}),
-        "graph_sidecar": _graph_sidecar_report(staged.graph_sidecar),
+        "graph_sidecar": _sidecar_report(staged.graph_sidecar),
+        "reference_sidecar": _reference_sidecar_report(staged.reference_sidecar),
         **({"graph_catch_up": caught_up} if caught_up else {}),
         "timings": {name: round(seconds, 2) for name, seconds in timings.items()},
     }

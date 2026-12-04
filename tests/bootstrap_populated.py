@@ -14,6 +14,8 @@ The blocks and what bounds them in the core and sections:
 - custom entity types: nothing in the code caps their count, so `CUSTOM_ENTITY_TYPES` is
   a stated bound (32, well over the 12 keys the `vocabulary` section lists, so its cap
   is exercised); the core lists none and points at the `vocabulary` section.
+- recent vocabulary: each registry that teaches a description has one full list of
+  promotions with descriptions at the display limit.
 """
 
 from __future__ import annotations
@@ -25,10 +27,54 @@ from contextlib import contextmanager
 
 import pytest
 
-from exomem import due_state, entity_types, latency_watch
+from exomem import (
+    due_state,
+    entity_types,
+    latency_watch,
+    lifecycle_statuses,
+    note_types,
+    relation_registry,
+    semantic_language_registry,
+)
+from exomem.governance.principal import library_scope
+from exomem.vocabulary import registry, registry_specs
+from exomem.vocabulary.bootstrap import NEW_KEYS
 
 CUSTOM_ENTITY_TYPES = 32
 LONG_REF = "Knowledge Base/Predictions/" + "a-long-prediction-title-that-is-realistic-" * 2 + "2026-09-30"
+PROMOTED_DESCRIPTION = ("A synthetic description for this entry. " + "🧭" * 120)[:119] + "."
+
+
+def _promotions(root: pathlib.Path) -> None:
+    language = semantic_language_registry
+    cases = (
+        (relation_registry.SPEC, "extensions", "vault.sample", {"parent": "relates_to"}),
+        (language.KIND_SPEC, "kinds", "fixture_kind_", {}),
+        (language.CATEGORY_SPEC, "categories", "fixture_category_", {}),
+        (note_types.SPEC, "entries", "fixture-note-", {"parent": "insight"}),
+        (lifecycle_statuses.SPEC, "entries", "fixture-status-", {"attributes": {"class": "live"}}),
+    )
+    listed = registry_specs()
+    with library_scope():
+        for spec, field, prefix, attributes in cases:
+            if spec.name not in listed:
+                continue
+            snapshot = registry.load(spec, root)
+            document = spec.adapter.document(snapshot.overlay_text)
+            entries = {
+                f"{prefix}{index}": {**attributes, "description": PROMOTED_DESCRIPTION}
+                for index in range(NEW_KEYS)
+            }
+            if spec == note_types.SPEC:
+                for index, entry in enumerate(entries.values()):
+                    entry["attributes"] = {"folder": f"Notes/Fixture Notes {index}"}
+            document[field].update(entries)
+            typed = spec.adapter.parse_document(document)
+            assert entries.keys() <= spec.adapter.entries(typed).keys()
+            registry.commit(
+                spec, root, spec.adapter.render(document), operation="save", why="Fill the teaching fixture.",
+                before_hash=snapshot.content_hash, previous=snapshot.overlay_text, added=tuple(entries),
+            )
 
 
 def populated_root() -> pathlib.Path:
@@ -48,6 +94,7 @@ def populated_root() -> pathlib.Path:
         },
     }
     entity_types.save_registry(root, proposal, expected_hash=None, observed_ids=())
+    _promotions(root)
     return root
 
 

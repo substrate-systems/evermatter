@@ -246,7 +246,8 @@ def bound_private_session(private_instances, vault, tmp_path, monkeypatch, reque
     wire._configure_v4_authority(vault, custody_root, monkeypatch)
     custody_root.chmod(0o700)
     now = int(time.time())
-    _publish_floor_two(authorization_custody.load_authorization_custody(vault, now=now))
+    if policy_shape != "v1":
+        _publish_floor_two(authorization_custody.load_authorization_custody(vault, now=now))
     custody = authorization_custody.load_authorization_custody(vault, now=now)
     connection = store.open_authorization_session_connection(vault)
     try:
@@ -1272,7 +1273,7 @@ def test_prospective_selector_never_overrides_canonical_destination(private_inst
 
 
 def test_entity_creation_selects_instance_before_type_derived_folder(private_instances, vault):
-    from exomem import commands
+    from exomem import commands, epistemic_graph
     from exomem.governance import principal
 
     with principal.request_scope(private_instances("full")):
@@ -1305,6 +1306,14 @@ def test_entity_creation_selects_instance_before_type_derived_folder(private_ins
         )
     assert Path(public["path"]).parent.name == "Public Venues"
     assert Path(private["path"]).parent.name == "Private Venues"
+    source = "Knowledge Base/Notes/scoped-venue-reference.md"
+    (vault / source).write_text("---\ntype: insight\nproject: private-project\n---\n\nPrivate venue opened.\n")
+    with principal.request_scope(private_instances("full")):
+        index = epistemic_graph.EpistemicGraphIndex(vault)
+        index.rebuild_all()
+    assert [edge["dst_key"] for edge in index.edges(source_path=source) if edge["origin"] == "name_mention"] == [
+        f"file:{private['path']}",
+    ]
 
 
 def test_legacy_armed_registry_requires_explicit_assignment(configured_boundary, vault):
@@ -1873,7 +1882,8 @@ def test_an_owner_only_page_without_units_that_leaves_its_project_still_ranks(
     The earlier build read the owner-only page but kept nothing of it. A build that expects every
     read parent among the kept ones fails on it, and every later search of the set fails too.
     """
-    from exomem import epistemic_graph, find as find_module, freshness, lexstore
+    from exomem import epistemic_graph, freshness, lexstore
+    from exomem import find as find_module
     from exomem.governance import principal
     from exomem.vocabulary import instances, registry_spec
 
@@ -2642,3 +2652,22 @@ def test_an_outcome_takes_the_verdicts_of_its_page_instance(private_instances, v
 
     assert on_private is None
     assert on_public is not None and "`outcome:` must be exactly one of" in on_public
+
+
+@pytest.mark.parametrize("bound_private_session", ["v1"], indirect=True)
+def test_a_read_stops_releasing_the_tie_table_once_its_session_expires(bound_private_session, vault, monkeypatch):
+    """A raw-access verdict kept for the whole read would keep releasing the tie table after the session lapsed."""
+    from exomem import vocabulary_topics
+    from exomem.governance import egress, policy
+    from exomem.governance.principal import request_scope
+
+    who, _custody = bound_private_session
+    tie_table = vocabulary_topics.registry_path(vault).relative_to(vault).as_posix()
+    with request_scope(who), policy.request_policy_snapshot():
+        walk = egress.content_permits_filter(vault, who)
+        assert egress.content_permits(vault, tie_table, who) and walk(tie_table)
+        lapsed = time.time() + 3600
+        monkeypatch.setattr(time, "time", lambda: lapsed)
+
+        assert not egress.content_permits(vault, tie_table, who)
+        assert not walk(tie_table)

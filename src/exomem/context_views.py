@@ -310,9 +310,9 @@ class CallerView:
         visible = egress.restricted_release_filter(root, principal=principal, purpose=declared)
         binding = _digest(json.dumps([who.audience_id, who.authorization_session_id, declared]))
         # The project registry is a vault file like any other: a restricted caller reads it only at full release.
-        projects_admitted = visible is None or egress.release_level_for_path_only(
-            root, project_keys.registry_relpath(), principal=principal, purpose=declared
-        ) >= egress.LEVEL_FULL
+        projects_admitted = project_keys.registry_admitted(
+            root, unrestricted=visible is None, principal=principal, purpose=declared,
+        )
         return cls(
             visible, declared, binding, _registry_admitted(root, principal, purpose, source_taxonomy.DOMAIN_SPEC),
             projects_admitted, _registry_admitted(root, principal, purpose, topic_carriers.SPEC),
@@ -394,6 +394,7 @@ class Row:
     topics: tuple[str, ...]
     lifecycle_class: str | None
     activity: str
+    collection_profile: str = ""
 
     def item(self) -> dict[str, Any]:
         item: dict[str, Any] = {
@@ -413,6 +414,12 @@ class Row:
             item["anchor_kind"] = self.anchor_kind
         if self.kind == KIND_ANCHOR:
             item["profile"] = anchor_profile_ref(self.ref)
+        if self.collection_profile:
+            item["collection_profile"] = self.collection_profile
+        if self.collection_profile == "planning":
+            tool, _ = capabilities.active_spell_call("plan_memory", {"action": "query", "collection": self.ref})
+            if tool in capabilities.active_tools("plan_memory", "read"):
+                item["collection_read_tool"] = tool
         if self.path:
             item["path"] = self.path
         return item
@@ -511,6 +518,7 @@ def _row(entry: context_catalogue.Entry, topics: tuple[str, ...], activity: str)
         topics=topics,
         lifecycle_class=entry.lifecycle_class,
         activity=activity,
+        collection_profile=entry.collection_profile,
     )
 
 
@@ -928,9 +936,12 @@ def _compile_profile(prepared: _Prepared) -> View:
 
 def map_item_line(item: Mapping[str, Any]) -> str:
     """Render one map item, including the current state's own date and source when present."""
-    text = f"{item['kind']} {item['title']}"
+    kind = "Planning collection" if item.get("collection_profile") == "planning" else item["kind"]
+    text = f"{kind} {item['title']}"
     if item.get("description"):
         text += f": {item['description']}"
+    if item.get("collection_read_tool"):
+        text += f"; read current items with {item['collection_read_tool']} when relevant"
     state = item.get("state")
     if isinstance(state, Mapping) and state.get("statement"):
         text += f"; {state['statement']}"

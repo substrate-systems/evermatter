@@ -42,6 +42,10 @@ ENTITY_WRITER_OPTIONAL_FRONTMATTER = (
     "decision_status",
 )
 SUPPORTED_OPTIONAL_FRONTMATTER = frozenset(ENTITY_WRITER_OPTIONAL_FRONTMATTER)
+#: The behaviours a type's `traits` may name. Code implements each one, so the set is closed; only
+#: the shipped pack sets traits, and a vault type takes its parent's.
+TRAIT_PERSON = "person"
+ENTITY_TRAITS = frozenset({TRAIT_PERSON})
 #: Vault-declared facets (`facets:` in the extension registry, keyed by an
 #: active type id, core or vault-defined). Bounded: a facet is a name, one
 #: cardinality and one value kind; a type declares at most 16.
@@ -51,6 +55,11 @@ MAX_FACET_TEXT_CHARS = 256
 FACET_CARDINALITIES = ("single", "multi")
 FACET_VALUE_KINDS = ("text", "wikilink", "date")
 _FACET_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+#: The Entity frontmatter field that keeps one Entity's names out of mention derivation. Its value
+#: is `skip` or, as the default when absent, `derive`; any other value derives. Not `off`: YAML 1.1
+#: reads a bare `off` as false. `name_mentions.index_frontmatter` is the one reader.
+NAME_MENTIONS_FIELD = "name_mentions"
+NAME_MENTIONS_SKIP = "skip"
 #: Frontmatter keys the entity writer, graph, recall or lifecycle already own.
 #: A facet can never shadow one, so a declared facet cannot change what an
 #: existing key means.
@@ -86,6 +95,7 @@ RESERVED_ENTITY_FRONTMATTER = frozenset(
         "kind",
         "note_type",
         "facets",
+        NAME_MENTIONS_FIELD,
         *ENTITY_WRITER_OPTIONAL_FRONTMATTER,
     }
 )
@@ -131,6 +141,12 @@ class EntityTypeDefinition:
     core: bool = True
     #: A page of this type may carry the owner's self mark (`page_fields.IDENTITY_ROLE`).
     self_identity: bool = False
+    #: The H2 sections, lower-cased and in priority order, that hold a page's conclusion.
+    claim_sections: tuple[str, ...] = ()
+    #: `(field, allowed values)` for fields of `optional_frontmatter` that accept a closed set.
+    frontmatter_values: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    #: Closed behaviours from `ENTITY_TRAITS`; read them through `EntityTypeRegistry.has_trait`.
+    traits: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,9 +176,19 @@ def _pack_definitions() -> tuple[EntityTypeDefinition, ...]:
                 optional_frontmatter=tuple(attributes.get("optional_frontmatter") or ()),
                 cue_nouns=tuple(attributes.get("cue_nouns") or ()),
                 self_identity=attributes.get("self_identity") is True,
+                claim_sections=tuple(attributes.get("claim_sections") or ()),
+                frontmatter_values=_values_tuple(attributes.get("frontmatter_values")),
+                traits=tuple(attributes.get("traits") or ()),
             )
         )
     return tuple(out)
+
+
+def _values_tuple(raw: Any) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """`{field: [values]}` as the hashable `(field, values)` pairs a definition stores."""
+    if not isinstance(raw, Mapping):
+        return ()
+    return tuple((str(name), tuple(str(value) for value in values)) for name, values in raw.items())
 
 
 #: The core-only definitions, read from the shipped pack.
@@ -307,6 +333,49 @@ class EntityTypeRegistry:
     def self_identity_ids(self) -> tuple[str, ...]:
         """The active type ids whose pages may carry the owner's self mark, sorted."""
         return tuple(sorted(item.id for item in self.active_definitions if item.self_identity))
+
+    def _lineage(self, value: str) -> tuple[EntityTypeDefinition, ...]:
+        """The type and its parent, nearest first: where a child reads what it inherits."""
+        definition = self.resolve(value)
+        if definition is None:
+            return ()
+        parent = (
+            self.core.get(definition.parent) or self.extensions.get(definition.parent)
+            if definition.parent
+            else None
+        )
+        return (definition,) if parent is None else (definition, parent)
+
+    def claim_sections_of(self, value: str) -> tuple[str, ...]:
+        """The H2 sections that hold the conclusion of a page of this type, or none."""
+        return next(
+            (item.claim_sections for item in self._lineage(value) if item.claim_sections), ()
+        )
+
+    def allowed_values(self, value: str, field_name: str) -> tuple[str, ...] | None:
+        """The values `field_name` accepts on this type, or None when it takes any.
+
+        A type's own list for the field wins over its parent's.
+        """
+        for item in self._lineage(value):
+            for name, values in item.frontmatter_values:
+                if name == field_name:
+                    return values
+        return None
+
+    def claim_sections_digest(self) -> str:
+        """A digest of `claim_sections_of` for every name `resolve` accepts that has sections, which
+        is all a claim reads from this registry. A name with none takes the claim from the page's
+        note type, as an unknown name does, so adding one leaves the digest unchanged."""
+        names = sorted({*self.by_id, *self.by_alias, *self.by_folder})
+        rows = [
+            [name, list(sections)] for name in names if (sections := self.claim_sections_of(name))
+        ]
+        return hashlib.sha256(json.dumps(rows).encode("utf-8")).hexdigest()
+
+    def has_trait(self, value: str, trait: str) -> bool:
+        """Whether the type, or its parent, carries the closed trait `trait`."""
+        return any(trait in item.traits for item in self._lineage(value))
 
     def resolve(self, value: str) -> EntityTypeDefinition | None:
         normalized = _normalized(value)
@@ -571,6 +640,8 @@ def _parse_extension_data(
         "aliases",
         "cue_nouns",
         "optional_frontmatter",
+        "claim_sections",
+        "frontmatter_values",
         "capture_guidance",
         "parent",
         "status",
@@ -644,6 +715,22 @@ def _parse_extension_data(
         optional_frontmatter = _strings(
             raw_value.get("optional_frontmatter", []),
             f"{span}.optional_frontmatter",
+            local,
+            type_id,
+        )
+        claim_sections = [
+            section.lower()
+            for section in _strings(
+                raw_value.get("claim_sections", []),
+                f"{span}.claim_sections",
+                local,
+                type_id,
+            )
+        ]
+        frontmatter_values = _parse_frontmatter_values(
+            raw_value.get("frontmatter_values"),
+            optional_frontmatter,
+            f"{span}.frontmatter_values",
             local,
             type_id,
         )
@@ -766,6 +853,8 @@ def _parse_extension_data(
             replaced_by=replaced_by,
             core=False,
             self_identity=self_identity,
+            claim_sections=tuple(dict.fromkeys(claim_sections)),
+            frontmatter_values=frontmatter_values,
         )
         extensions[type_id] = definition
         folder_owners[folder.casefold()] = type_id
@@ -827,6 +916,52 @@ def _parse_extension_data(
         ordered_findings,
         declared_facets,
     )
+
+
+def _parse_frontmatter_values(
+    raw: Any,
+    optional_frontmatter: list[str],
+    path: str,
+    findings: list[dict[str, str]],
+    entity_type: str,
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Validate `frontmatter_values: {field: [allowed values]}` against the type's own fields."""
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        findings.append(
+            _finding(
+                "invalid_frontmatter_values", path, "must be an object", entity_type=entity_type
+            )
+        )
+        return ()
+    out: list[tuple[str, tuple[str, ...]]] = []
+    for raw_field, raw_values in raw.items():
+        field_name = str(raw_field)
+        field_path = f"{path}.{field_name}"
+        if field_name not in optional_frontmatter:
+            findings.append(
+                _finding(
+                    "invalid_frontmatter_values",
+                    field_path,
+                    "must name a field of this type's optional_frontmatter",
+                    entity_type=entity_type,
+                )
+            )
+            continue
+        values = _strings(raw_values, field_path, findings, entity_type)
+        if not values or any("\n" in value or "\r" in value for value in values):
+            findings.append(
+                _finding(
+                    "invalid_frontmatter_values",
+                    field_path,
+                    "must list one or more single-line values",
+                    entity_type=entity_type,
+                )
+            )
+            continue
+        out.append((field_name, tuple(dict.fromkeys(values))))
+    return tuple(out)
 
 
 def _parse_facets(
@@ -1027,6 +1162,14 @@ class _Adapter:
                 attributes["cue_nouns"] = list(definition.cue_nouns)
             if definition.self_identity:
                 attributes["self_identity"] = True
+            if definition.claim_sections:
+                attributes["claim_sections"] = list(definition.claim_sections)
+            if definition.frontmatter_values:
+                attributes["frontmatter_values"] = {
+                    name: list(values) for name, values in definition.frontmatter_values
+                }
+            if definition.traits:
+                attributes["traits"] = list(definition.traits)
             out[definition.id] = vocabulary_registry.Entry(
                 key=definition.id,
                 label=definition.label,
@@ -1083,9 +1226,9 @@ class _Adapter:
             raw["label"] = entry.label
             raw["aliases"] = list(entry.aliases)
             raw["capture_guidance"] = entry.guidance
-            for name in ("cue_nouns", "optional_frontmatter"):
+            for name in _OVERLAY_ATTRIBUTES:
                 if name in entry.attributes:
-                    raw[name] = list(entry.attributes[name] or ())
+                    raw[name] = _plain_attribute(entry.attributes[name])
             raw["status"] = entry.status
             if entry.replaced_by:
                 raw["replaced_by"] = entry.replaced_by
@@ -1097,9 +1240,9 @@ class _Adapter:
             "aliases": list(entry.aliases),
             "capture_guidance": entry.guidance,
         }
-        for name in ("cue_nouns", "optional_frontmatter"):
+        for name in _OVERLAY_ATTRIBUTES:
             if name in entry.attributes:
-                row[name] = list(entry.attributes[name] or ())
+                row[name] = _plain_attribute(entry.attributes[name])
         if entry.parent:
             row["parent"] = entry.parent
         row["status"] = entry.status
@@ -1129,6 +1272,15 @@ def _put_self_identity(row: dict[str, Any], entry: vocabulary_registry.Entry) ->
         row["self_identity"] = True
     else:
         row.pop("self_identity", None)
+#: The attributes a vault row may carry besides its immutable `folder`; `traits` is pack-only.
+_OVERLAY_ATTRIBUTES = ("cue_nouns", "optional_frontmatter", "claim_sections", "frontmatter_values")
+
+
+def _plain_attribute(value: Any) -> Any:
+    """An attribute as plain YAML: a list, or for `frontmatter_values` a map of lists."""
+    if isinstance(value, Mapping):
+        return {str(name): list(values or ()) for name, values in value.items()}
+    return list(value or ())
 
 
 def _usage(vault_root: Path, snapshot: vocabulary_registry.Snapshot) -> Any:
@@ -1146,7 +1298,16 @@ SPEC = vocabulary_registry.RegistrySpec(
         {"label", "aliases", "status", "replaced_by", "parent", "attributes", "guidance"}
     ),
     # nosemgrep: ep-word-set -- Closed attributes the registry schema declares; this module reads.
-    attributes=frozenset({"folder", "cue_nouns", "optional_frontmatter", "self_identity"}),
+    attributes=frozenset(
+        {
+            "folder",
+            "cue_nouns",
+            "optional_frontmatter",
+            "self_identity",
+            "claim_sections",
+            "frontmatter_values",
+        }
+    ),
     # A type's family and its folder are what its pages already rely on.
     immutable=frozenset({"parent", "attributes.folder"}),
     family="entity-type/v1",

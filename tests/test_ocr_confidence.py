@@ -5,16 +5,17 @@ from __future__ import annotations
 import hashlib
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 from _identity_pdf import make_pdf
 
+import exomem
 from exomem import (
     commands,
     extract,
     find_types,
-    image_tags,
     media_jobs,
     media_processing,
     media_worker,
@@ -25,7 +26,12 @@ from exomem import (
 )
 from exomem.find import find
 from exomem.governance import catalog_publication, egress
-from exomem.ocr_facts import MAX_EXTRACTION_ENGINE_BYTES, OcrFacts, engine_with_ocr_text, ocr_text_available
+from exomem.ocr_facts import (
+    MAX_EXTRACTION_ENGINE_BYTES,
+    OcrFacts,
+    engine_with_ocr_text,
+    ocr_text_available,
+)
 from exomem.ocr_models import OcrReading, OcrWord
 from exomem.vault import parse_frontmatter
 
@@ -102,7 +108,7 @@ def test_a_word_tesseract_doubts_is_kept_in_the_sidecar_but_never_found(
 @pytest.mark.skipif(sys.platform == "win32", reason="the fake Tesseract is a POSIX script")
 @pytest.mark.parametrize(
     ("word_floor", "available", "extracted"),
-    [("70", True, "harbour lantern  was repaired\n\nTags: whiteboard"), ("100", False, "Tags: whiteboard")],
+    [("70", True, "harbour lantern  was repaired"), ("100", False, "")],
 )
 def test_page_read_reports_image_ocr_text_availability(
     vault, tmp_path, monkeypatch: pytest.MonkeyPatch, word_floor: str, available: bool, extracted: str
@@ -110,12 +116,24 @@ def test_page_read_reports_image_ocr_text_availability(
     pytest.importorskip("PIL.Image")
     monkeypatch.setenv("EXOMEM_TESSERACT_CMD", _fake_tesseract(tmp_path))
     monkeypatch.setenv(ocr_models.WORD_FLOOR_ENV, word_floor)
-    monkeypatch.delenv("EXOMEM_VISION_CAPTION", raising=False)
+    # These settings used to enable both generators. Supply their dependencies so
+    # a legacy call would emit text instead of silently falling back to OCR.
+    monkeypatch.setenv("EXOMEM_VISION_CAPTION", "1")
     monkeypatch.setenv("EXOMEM_IMAGE_TAGS", "1")
-    monkeypatch.setattr(image_tags, "compute_tags", lambda _path: ["whiteboard"])
+    monkeypatch.setitem(
+        sys.modules, "transformers",
+        SimpleNamespace(pipeline=lambda *args, **kwargs: lambda _image: [{"generated_text": "Automatic caption"}]),
+    )
+    monkeypatch.setattr(
+        exomem, "image_tags",
+        SimpleNamespace(compute_tags=lambda _path: ["whiteboard"], format_tags_line=lambda _tags: "Tags: whiteboard"),
+        raising=False,
+    )
     picture = Path(__file__).parent / "fixtures" / "media-samples" / "ocr-eng.png"
+    description = "A label photographed for the rental inventory."
     stored = preserve.preserve_bytes(
-        vault, scope="Rental", category="image", filename="label.png", data=picture.read_bytes()
+        vault, scope="Rental", category="image", filename="label.png", data=picture.read_bytes(),
+        description=description,
     )
     monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
     store = media_jobs.MediaJobStore(vault)
@@ -133,7 +151,7 @@ def test_page_read_reports_image_ocr_text_availability(
     page = egress.postfilter("read_memory", commands.op_read_memory(vault, **options), vault, request_kwargs=options)
     assert page["frontmatter"]["processing_state"] == "completed"
     assert preserve.extracted_text(page["body"]) == extracted
-    assert [hit.path for hit in find(vault, query="whiteboard", mode="keyword")] == [stored.sidecar_path]
+    assert f"{preserve.DESCRIPTION_HEADING}\n\n{description}" in page["body"]
     assert find(vault, query="blorft", mode="keyword") == []
     assert page.get("ocr_text_available") is available
     assert "text_available" not in pending.payload["ocr"]
@@ -142,6 +160,53 @@ def test_page_read_reports_image_ocr_text_availability(
     assert page["content_hash"] == hashlib.sha256(raw).hexdigest()
     assert page["frontmatter"] == parse_frontmatter(page["content"])[0]
     assert "ocr_text_available" not in page["frontmatter"]
+
+
+def test_upgrade_publishes_an_old_image_extraction_receipt(vault, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An image already computed by an old worker can publish through the upgraded worker."""
+    monkeypatch.delenv("EXOMEM_DISABLE_MEDIA_EXTRACTION", raising=False)
+    picture = Path(__file__).parent / "fixtures" / "media-samples" / "ocr-eng.png"
+    stored = preserve.preserve_bytes(
+        vault, scope="Rental", category="image", filename="label.png", data=picture.read_bytes()
+    )
+    binary, sidecar = vault / stored.path, vault / stored.sidecar_path
+    store = media_jobs.MediaJobStore(vault)
+    store.enqueue(media_jobs.MediaJob(binary_path=binary, sidecar_path=sidecar, media_type="image"))
+    job = store.claim_next()
+    assert job is not None
+    identity = media_worker._binary_identity(binary)
+    assert identity is not None
+    old_text = "A whiteboard by the harbour.\n\nTags: whiteboard"
+    old_engine = "ocr-v1:0:tesseract+blip-image-captioning-base+tags"
+    old_ocr = OcrFacts(confidence=31.0, low_confidence_text="zyxqv", text_available=False)
+    assert store.record_result(
+        job,
+        kind="extraction",
+        sidecar_before_hash=hashlib.sha256(sidecar.read_bytes()).hexdigest(),
+        binary_identity=media_worker._result_binary_identity(identity),
+        payload={
+            "text": old_text,
+            "engine": old_engine,
+            "speakers": [],
+            "speaker_verification": "unavailable",
+            "ocr": old_ocr.as_payload(),
+        },
+    )
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+
+    worker._publish_parent_results(store.pending_results())
+
+    raw = sidecar.read_text(encoding="utf-8")
+    assert preserve.extracted_text(raw) == old_text
+    fields = _frontmatter_of(raw)
+    assert fields["extracted_by"] == old_engine
+    assert fields["ocr_confidence"] == 31.0
+    assert "zyxqv" in raw.partition(preserve.LOW_CONFIDENCE_OCR_HEADING)[2]
+    [status] = commands.op_process_media(vault, operation="status", path=stored.path)["results"]
+    assert status["processing"]["state"] == "completed"
+    assert status["result_publication"]["pending_count"] == 0
+    assert [hit.path for hit in find(vault, query="whiteboard", mode="keyword")] == [stored.sidecar_path]
+    assert find(vault, query="zyxqv", mode="keyword") == []
 
 
 def test_dropping_a_word_keeps_the_spacing_tesseract_measured_for_the_words_that_stay() -> None:
@@ -321,7 +386,8 @@ def test_a_scanned_pdf_page_keeps_all_of_its_text(tmp_path, monkeypatch: pytest.
     make_pdf(tmp_path / "scan.pdf", [""])  # no text layer, as a scanned page has none
     reading = _reading(("steady", 95.0), ("qz", 10.0), text="steady qz")
     monkeypatch.setattr(extract, "resolve_tesseract_cmd", lambda: "tesseract")
-    monkeypatch.setattr(ocr_models, "read_image", lambda _cmd, _image: reading)
+    # A PDF page keeps no confidence floor, so it never takes the combined always-read pass.
+    monkeypatch.setattr(ocr_models, "read_image", lambda _cmd, _image, *, combined: None if combined else reading)
 
     assert extract.extract_text(tmp_path / "scan.pdf").text == "[page 1]\nsteady qz"
 

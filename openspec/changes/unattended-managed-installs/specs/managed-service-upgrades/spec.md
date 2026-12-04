@@ -71,13 +71,12 @@ Before a launcher refresh stops the unit, the script SHALL prove the opt-in, eac
 
 - **WHEN** a refresh is due and every other precondition passes
 - **THEN** the script stops the unit only after consecutive status reads over a bounded window show no active and no queued requests
-- **AND** the script sends SIGTERM to the supervisor's captured main process alone, so in-flight calls get its graceful-shutdown grace while the worker still answers them
-- **AND** once that process has exited, the script stops the unit before the unit's automatic restart begins
-- **AND** only a call that starts after the last read and outlasts that grace is cut, and its client retries
+- **AND** the stop gives late calls the supervisor's graceful-shutdown interval
+- **AND** a call that outlasts the interval loses its connection and its client retries
 
 #### Scenario: The stop cannot be signalled or proven
 
-- **WHEN** the unit's control group cannot be read before the stop, or no signal reaches the captured main process
+- **WHEN** the unit's control group cannot be read before the stop, or the stop is definitively rejected before dispatch
 - **THEN** nothing stops, no transition receipt remains, and the report names the check and shows the unit unchanged
 
 #### Scenario: Ingress stays busy
@@ -85,9 +84,95 @@ Before a launcher refresh stops the unit, the script SHALL prove the opt-in, eac
 - **WHEN** active or queued requests remain throughout the bounded window
 - **THEN** nothing stops and the report names the busy ingress
 
-### Requirement: A failed launcher refresh stops and reports
+### Requirement: Managed upgrades reserve the serving worker before a stop
 
-A launcher refresh SHALL record a transition receipt before the stop. A failed launcher install SHALL reinstall the previous launcher version from the local cache without network access. A failed start or verification SHALL leave the unit stopped and SHALL NOT start an older worker. Each outcome that needs the operator SHALL write an owner-only report, fail the transient unit until the next run and appear in doctor. No transition SHALL resume automatically.
+The managed operator SHALL verify support before a protected stop. A handoff or launcher refresh SHALL reserve the stop before writing its transition receipt or detaching streams. A matrix warm or full lexical repair SHALL prevent the reservation. A worker SHALL defer this work while the stop is reserved and preserve pending repair work.
+
+#### Scenario: Background work wins the reservation
+
+- **WHEN** a matrix warm or full lexical repair has claimed the right to run
+- **THEN** the upgrade declines the stop, leaves the current worker and streams serving, and reports what holds the stop
+- **AND** the attempt leaves no stop receipt
+
+#### Scenario: The stop wins the reservation
+
+- **WHEN** a new matrix warm or full lexical repair tries to start after the upgrade reserves the stop
+- **THEN** the worker defers that work, including a lexical flight that could escalate
+- **AND** the reservation covers signal dispatch through proof of exit
+
+#### Scenario: A file-mode worker can lose its final repair write
+
+- **WHEN** the stop operator is about to dispatch a protected stop for a file-mode worker
+- **THEN** the operator first persists a repair fallback that the replacement can read
+- **AND** only the exact outgoing worker can reduce it after proving that its request and repair producers stopped
+- **AND** a failure to persist the fallback leaves the worker serving
+
+#### Scenario: The launcher cannot prove the serving vault
+
+- **WHEN** the effective unit setting or running worker disagrees with the backup's vault or state root, or the running worker has no placement proof
+- **THEN** the launcher refuses both backup and stop for that binding
+- **AND** an earlier worker without placement proof keeps serving
+- **AND** an unattended run that found such a worker stages the release through the ordinary handoff and reports that the launcher refresh waits for a later run
+- **AND** when the supervisor reports an upgrade blocker, or the operator requested the refresh, the run changes nothing and names offline launcher maintenance or the unattended run as the next step
+
+#### Scenario: The upgrade ends while stopping
+
+- **WHEN** the upgrade cancels before it can dispatch a stop, or recovery proves that dispatch was never possible
+- **THEN** it withdraws the reservation and any stop receipt, and lets the last serving artifact continue or recover
+- **WHEN** the stop may have been dispatched and exit is unproven
+- **THEN** the reservation still applies to the old worker and status names the recovery step
+
+#### Scenario: The serving release predates stop reservation
+
+- **WHEN** the upgrade verifies the serving artifact predates stop reservation
+- **THEN** it uses the existing managed path and reports that it cannot reserve a stop on that release
+- **WHEN** the artifact supports stop reservation and the upgrade cannot prove the identity or support of the stop path
+- **THEN** the old release keeps serving and the upgrade reports the failed proof
+
+#### Scenario: The launcher refresh stops a protected unit
+
+- **WHEN** the verified worker and unit support reservation and a launcher refresh holds it
+- **THEN** one systemd job stops the bound unit after giving the supervisor its graceful shutdown interval
+- **AND** the launcher proves its cgroup is empty before it changes the launcher
+- **AND** a replacement within the bound unit honours the reservation until the stop is proved or withdrawn
+- **AND** other managed unit changes wait for the stop to settle, including after launcher death
+
+#### Scenario: The replacement uses the serving placement
+
+- **WHEN** a managed handoff has a proved serving vault and state directory
+- **THEN** the supervisor verifies the replacement's placement before it stops the serving worker
+- **AND** the offline migrator and held-upload cleanup verify that placement before entering maintenance
+- **AND** explicit resume and automatic restart verify that placement before opening state
+- **AND** a cold start verifies it while a stop intent or launcher refresh receipt is open
+
+#### Scenario: The operator moves the vault or state directory
+
+- **WHEN** the unit starts with no transition, stop intent or launcher refresh receipt open, and its environment gives a placement other than the accepted worker record
+- **THEN** the supervisor proves the new placement in the worker's interpreter, starts the worker on it and records its digest
+- **AND** the journal notes the change without naming the paths
+- **WHEN** a crashed worker's restart finds a changed placement
+- **THEN** the supervisor refuses that restart and stops, and the unit's next start records the new placement
+
+#### Scenario: An installed launcher is interrupted during startup
+
+- **WHEN** an explicit resume finds a verified forward install or offline rollback in the receipt
+- **THEN** the launcher resumes after proving a safe start or verifies its already-serving replacement
+- **AND** verification binds the loaded command and live process to the verified launcher package
+- **AND** before opening state, the worker verifies its effective placement against the launcher receipt
+- **AND** resume uses the verified install without repeating it
+- **AND** a forward install proceeds through warm-up
+- **AND** a verified offline rollback confirms the previous release serves and reports the failed refresh
+
+#### Scenario: The target cannot recover deferred search repair
+
+- **WHEN** the current file-mode worker supports stop reservation and the target cannot replay its pending repair
+- **THEN** the upgrade leaves the current worker serving and names the missing recovery support
+- **WHEN** the target serves the same vault from the canonical store
+- **THEN** the retired file catalogue issues no repair and does not block the protected stop
+
+### Requirement: A failed launcher refresh retains recovery and reports
+
+A launcher refresh SHALL keep its transition receipt in the installed unit's runtime until verification or explicit recovery completes. A failed launcher install SHALL reinstall the previous launcher version from the local cache without network access. Cleanup SHALL stop only a proved replacement with a protected stop. Each outcome that needs the operator SHALL write an owner-only report, fail the transient unit until the next run and appear in doctor. Recovery SHALL require an explicit resume.
 
 #### Scenario: The launcher install fails
 
@@ -98,14 +183,15 @@ A launcher refresh SHALL record a transition receipt before the stop. A failed l
 #### Scenario: The restart does not verify
 
 - **WHEN** the unit fails to start or to verify after the maintenance
-- **THEN** the unit stays stopped, no older worker starts, and the report names the journal unit and the next step
-- **AND** that next step is the explicit resume of the refresh with the run's own options
+- **THEN** the run proves the unit is stopped or uses protected cleanup on the exact replacement
+- **AND** the report records the observed unit state and names the journal unit and the explicit resume
+- **AND** if proof is incomplete, the replacement stays under the existing unit and the receipt remains active
 
-#### Scenario: A later run meets a refresh that left the unit stopped
+#### Scenario: Another operator meets an unfinished launcher refresh
 
-- **WHEN** an unattended or refresh run starts while the receipt of an earlier refresh exists and the unit is stopped
-- **THEN** it refuses before any other check and names the explicit resume of the refresh
-- **AND** the earlier report still shows the unit stopped, so doctor keeps failing
+- **WHEN** an install, restart, handoff, or fresh refresh finds an earlier launcher receipt in the runtime
+- **THEN** it holds the requested change and names the explicit resume of the refresh
+- **AND** this applies even when the caller uses a different external state root
 
 #### Scenario: The caller ends during the install
 
@@ -117,13 +203,23 @@ A launcher refresh SHALL record a transition receipt before the stop. A failed l
 
 - **WHEN** SIGTERM or SIGINT ends the run while one of its commands is in flight
 - **THEN** the run writes a failed report that names the step it reached, whatever status that command exits with
-- **AND** past the stop, the unit stays stopped and the report names the explicit resume of the refresh
+- **AND** past the stop, the bound receipt and the report identify the explicit resume of the refresh
 
 #### Scenario: A step fails after the handoff
 
 - **WHEN** the target handoff completes and a later step of the run fails
 - **THEN** the report shows that the new release serves and names that step
 - **AND** doctor does not describe the run as one that left the serving release unchanged
+
+### Requirement: Exact cleanup keeps its worker binding
+
+Failure cleanup SHALL target the worker generation the launcher verified. The supervisor SHALL hold worker admission while exact cleanup can dispatch. Before retiring a same-boot cleanup, resume SHALL verify the unit binding, original worker exit and absence of a stop job. It SHALL retain the forward receipt. A held supervisor SHALL resume worker startup after retirement. Resume SHALL verify an already-serving replacement before retirement.
+
+#### Scenario: An exact cleanup loses its reply and its worker exits
+
+- **WHEN** a protected cleanup loses its reply and the recorded worker exits while no stop job remains
+- **THEN** explicit resume verifies the loaded binding and retires the obsolete intent
+- **AND** it keeps the forward-install receipt through replacement verification
 
 ## MODIFIED Requirements
 
@@ -218,8 +314,10 @@ A resume SHALL promote a retained standby that still reports cutover readiness, 
 - **THEN** the supervisor completes or records the failed transition and reports its state to a later status request
 
 #### Scenario: Supervisor restarts mid-transition
-- **WHEN** the supervisor starts with an incomplete upgrade record
-- **THEN** it does not launch the prior release and offers explicit roll-forward recovery
+- **WHEN** the supervisor starts with a record that could have dispatched a stop
+- **THEN** it offers explicit roll-forward recovery before launching a worker
+- **WHEN** the supervisor proves that dispatch was never possible
+- **THEN** it clears the prepared attempt and recovers the last serving artifact
 
 #### Scenario: Resume promotes a retained standby
 - **WHEN** an operator resumes a transition whose retained standby still reports cutover readiness
