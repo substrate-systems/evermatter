@@ -437,6 +437,7 @@ def build_cluster_config() -> ClusterConfig:
         enforce_pod_templates=os.environ.get("CELLCTL_ENFORCE_POD_TEMPLATES") == "true",
         require_qualified_images=os.environ.get("CELLCTL_REQUIRE_QUALIFIED_IMAGES") == "true",
         import_registration_url=os.environ.get("CELLCTL_IMPORT_REGISTRATION_URL", ""),
+        protected_executor_namespace=os.environ.get("CELLCTL_PROTECTED_EXECUTOR_NAMESPACE", ""),
         media_engine_cell_ids=media_engine_cell_ids,
         media_engine_fleet_default=tuple(media_default_raw),
         source_erasure_cell_ids={system: tuple(ids) for system, ids in erasure_raw.items()},

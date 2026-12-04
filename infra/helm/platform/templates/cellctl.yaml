@@ -55,9 +55,12 @@ int64 keeps Helm from printing a large JSON number as 1.073741824e+09.
 {{- $grantKeys := .Values.cellOperations.grantPublicKeys }}
 {{- $closedWorkload := .Values.cellOperations.enforcePodTemplates }}
 {{- $allowImportRegistration := .Values.cellOperations.allowProtectedImportRegistration }}
-{{- $importExecutorName := "exomem-protected-executor" }}
-{{- $importExecutorPort := 8770 }}
-{{- $importRegistrationUrl := printf "https://%s.%s.svc:%d/internal/v1/import-recipient/register" $importExecutorName .Values.cellctl.namespace $importExecutorPort }}
+{{- $importExecutorName := include "exomem.protectedExecutorName" . }}
+{{- $importExecutorPort := include "exomem.protectedExecutorPort" . }}
+{{- $importRegistrationUrl := printf "%s/internal/v1/import-recipient/register" (include "exomem.protectedExecutorUrl" .) }}
+{{- if and $allowImportRegistration (not .Values.protectedExecutor.enabled) }}
+{{- fail "cellOperations.allowProtectedImportRegistration requires protectedExecutor.enabled" }}
+{{- end }}
 {{- if and $allowImportRegistration (not $closedWorkload) }}
 {{- fail "cellOperations.allowProtectedImportRegistration requires closed pod templates" }}
 {{- end }}
@@ -634,6 +637,8 @@ spec:
             {{- if $allowImportRegistration }}
             - name: CELLCTL_IMPORT_REGISTRATION_URL
               value: {{ $importRegistrationUrl | quote }}
+            - name: CELLCTL_PROTECTED_EXECUTOR_NAMESPACE
+              value: {{ .Values.protectedExecutor.namespace | quote }}
             {{- end }}
             {{- if .Values.cells.jobEgressExcept }}
             - name: CELLCTL_JOB_EGRESS_EXCEPT
@@ -965,7 +970,7 @@ spec:
           v.projected.sources[0] == {'serviceAccountToken': {
             'audience': dyn({{ $importRegistrationUrl | toJson }}), 'expirationSeconds': dyn(600), 'path': dyn('token')}} &&
           v.projected.sources[1] == {'configMap': {
-            'name': dyn('exomem-import-executor-ca'), 'items': dyn([{'key': 'ca.pem', 'path': 'ca.pem'}])}})
+            'name': dyn({{ include "exomem.protectedExecutorCaConfigMap" . | toJson }}), 'items': dyn([{'key': 'ca.pem', 'path': 'ca.pem'}])}})
     {{- end }}
     - name: isExportUpload
       expression: >-
@@ -1931,7 +1936,7 @@ spec:
           variables.np.podSelector.?matchExpressions.orValue([]) ==
             [{'key': 'exomem.io/cell-job', 'operator': 'DoesNotExist'}] &&
           !has(variables.np.ingress) && size(variables.np.egress) == 2 &&
-          {{ include "exomem.cellctl.egressRule" (dict "index" 0 "namespace" .Values.cellctl.namespace "pod" $importExecutorName "port" $importExecutorPort) }} &&
+          {{ include "exomem.cellctl.egressRule" (dict "index" 0 "namespace" .Values.protectedExecutor.namespace "pod" $importExecutorName "port" $importExecutorPort) }} &&
           {{ include "exomem.cellctl.dnsEgressRule" (dict "index" 1) }})
       message: A protected cell's import registration policy may connect only its own serving Pod to the executor and cluster DNS.
     {{- end }}

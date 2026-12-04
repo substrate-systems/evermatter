@@ -1,0 +1,214 @@
+{{- if .Values.protectedExecutor.enabled }}
+{{- /*
+contain-cloud-controller-compromise D4, "Mounted storage evidence": one observer Pod on every node reports what
+the node itself shows about a mounted volume: the mount table, the block device behind it and the provider's
+name for that device. The protected executor asks the observer on a restore worker's node and trusts the answer
+because the observer serves the node's own kubelet certificate, which chains to the cluster CA, and accepts only a
+client certificate from the executor's CA.
+
+The observer needs the host's process table, the container runtime's socket and the device names, so it cannot run
+under a restricted Pod Security level. It runs as uid 0, because the runtime socket is root-owned, with every
+capability dropped but SYS_PTRACE, which a process of another container needs to read /proc. It is not privileged,
+does not use the host network, mounts the host's paths read-only and holds no Kubernetes credential. hostPID and
+SYS_PTRACE together read every process of the node, tenant data included, so a compromised observer is a
+compromised node, which the threat model leaves out of reach (design.md, D4).
+
+This renders the node-local lineage only. A TopoLVM node needs a privileged observer for `lvs`, which ships with
+the restore-execution slice and its rehearsal proof; there the observer answers unavailable.
+*/ -}}
+{{- $executor := .Values.protectedExecutor }}
+{{- $name := "exomem-node-observer" }}
+{{- $executorName := include "exomem.protectedExecutorName" . }}
+{{- $dir := "/run/exomem" }}
+{{- $caConfigMap := include "exomem.protectedExecutorCaConfigMap" . }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $executor.observerNamespace }}
+  labels:
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/part-of: exomem-cloud
+    pod-security.kubernetes.io/enforce: privileged
+    pod-security.kubernetes.io/enforce-version: v1.35
+  annotations:
+    helm.sh/resource-policy: keep
+---
+# Default-deny: the policy below admits only the executor's Pods, on the observer's TLS port, and no egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: {{ $executor.observerNamespace }}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ $executor.observerNamespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $name }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $executor.namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $executorName }}
+      ports:
+        - protocol: TCP
+          port: {{ $executor.observerPort }}
+  egress: []
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ $executor.observerNamespace }}
+automountServiceAccountToken: false
+---
+# The executor publishes its CA here, for the observers to mount. Helm creates the ConfigMap empty and keeps it,
+# so the executor needs no create verb and a chart upgrade never withdraws a CA that observers still trust.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $caConfigMap }}
+  namespace: {{ $executor.observerNamespace }}
+  labels:
+    app.kubernetes.io/part-of: exomem-cloud
+  annotations:
+    helm.sh/resource-policy: keep
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ $executor.observerNamespace }}
+  labels:
+    app: {{ $name }}
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/part-of: exomem-cloud
+spec:
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app: {{ $name }}
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/part-of: exomem-cloud
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: false
+      hostPID: true
+      hostNetwork: false
+      terminationGracePeriodSeconds: 10
+      # Every node can run a restore worker, so every node runs an observer.
+      tolerations:
+        - operator: Exists
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: observer
+          image: {{ $executor.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["python", "-m", "exomem.cloud_node_observer_service"]
+          env:
+            - name: EXOMEM_NODE_OBSERVER_NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: EXOMEM_NODE_OBSERVER_PORT
+              value: {{ $executor.observerPort | quote }}
+            - name: EXOMEM_NODE_OBSERVER_HEALTH_PORT
+              value: {{ $executor.observerHealthPort | quote }}
+            - name: EXOMEM_NODE_OBSERVER_CERT_FILE
+              value: {{ $dir }}/kubelet/tls.crt
+            - name: EXOMEM_NODE_OBSERVER_KEY_FILE
+              value: {{ $dir }}/kubelet/tls.key
+            - name: EXOMEM_NODE_OBSERVER_CA_FILE
+              value: {{ $dir }}/executor-ca/ca.pem
+            - name: CONTAINER_RUNTIME_ENDPOINT
+              value: unix://{{ $dir }}/cri.sock
+          ports:
+            - name: https
+              containerPort: {{ $executor.observerPort }}
+            - name: health
+              containerPort: {{ $executor.observerHealthPort }}
+          # The health listener binds only once the executor's CA has loaded and the TLS listener is up; the
+          # kubelet cannot present a client certificate to the TLS port, so it probes the plain one.
+          readinessProbe:
+            tcpSocket:
+              port: health
+            periodSeconds: 10
+          resources:
+            {{- $executor.observerResources | toYaml | nindent 12 }}
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            privileged: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+              add: [SYS_PTRACE]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: cri-socket
+              mountPath: {{ $dir }}/cri.sock
+              readOnly: true
+            - name: disk-by-id
+              mountPath: /host/dev/disk/by-id
+              readOnly: true
+            - name: kubelet-certificate
+              mountPath: {{ $dir }}/kubelet/tls.crt
+              readOnly: true
+            - name: kubelet-key
+              mountPath: {{ $dir }}/kubelet/tls.key
+              readOnly: true
+            - name: executor-ca
+              mountPath: {{ $dir }}/executor-ca
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: cri-socket
+          hostPath:
+            path: {{ $executor.criSocket }}
+            type: Socket
+        - name: disk-by-id
+          hostPath:
+            path: /dev/disk/by-id
+            type: Directory
+        # K3s rewrites these files in place at each agent start, so a single-file mount follows a rotation.
+        - name: kubelet-certificate
+          hostPath:
+            path: {{ $executor.kubeletCertFile }}
+            type: File
+        - name: kubelet-key
+          hostPath:
+            path: {{ $executor.kubeletKeyFile }}
+            type: File
+        # Absent until the executor first publishes its CA: the observer waits, it does not crash.
+        - name: executor-ca
+          configMap:
+            name: {{ $caConfigMap }}
+            optional: true
+            items:
+              - key: ca.pem
+                path: ca.pem
+{{- end }}

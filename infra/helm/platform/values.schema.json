@@ -15,7 +15,8 @@
     {"if": {"required": ["memoryHealth"], "properties": {"memoryHealth": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"properties": {"cloudGateway": {"properties": {"image": {"$ref": "#/properties/cloudGateway/then/properties/image"}, "databaseEgressCidrs": {"minItems": 1}}}}}},
     {"if": {"required": ["cellctl"], "properties": {"cellctl": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}, "stagingBucketName": {"minLength": 1}, "endpoint": {"minLength": 1}}}}}},
     {"if": {"required": ["keyCustodian"], "properties": {"keyCustodian": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketName": {"minLength": 1}, "backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}}}},
-    {"if": {"required": ["lockExtender"], "properties": {"lockExtender": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}}}}
+    {"if": {"required": ["lockExtender"], "properties": {"lockExtender": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellData"], "properties": {"cellData": {"properties": {"backupBucketId": {"minLength": 1}}}, "keyCustodian": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}}}}}},
+    {"if": {"required": ["protectedExecutor"], "properties": {"protectedExecutor": {"required": ["enabled"], "properties": {"enabled": {"const": true}}}}}, "then": {"required": ["cellctl", "cellOperations"], "properties": {"protectedExecutor": {"properties": {"image": {"$ref": "#/$defs/digestPinnedImage"}, "substrateOrigin": {"minLength": 1}}}, "cellctl": {"properties": {"databaseEgressCidrs": {"minItems": 1}}}, "cellOperations": {"properties": {"grantPublicKeys": {"minItems": 1}}}}}}
   ],
   "properties": {
     "runtime": false,
@@ -429,6 +430,46 @@
         "parallelism": {"type": "integer", "minimum": 1, "maximum": 64},
         "parallelListing": {"type": "boolean"},
         "resources": {
+          "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
+          "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
+        }
+      }
+    },
+    "protectedExecutor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled", "image", "namespace", "observerNamespace", "observerPort", "observerHealthPort", "nodeSelector",
+        "databaseDsnSecretName", "databaseDsnSecretKey", "restoreSecretName", "restoreSecretKey", "substrateOrigin",
+        "substrateEgressCidrs", "metricsScrapeNamespace", "kubeletCertFile", "kubeletKeyFile", "criSocket",
+        "resources", "observerResources"
+      ],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"type": "string"},
+        "namespace": {"type": "string", "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+        "observerNamespace": {"type": "string", "maxLength": 63, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+        "observerPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "observerHealthPort": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "nodeSelector": {"type": "object", "additionalProperties": {"type": "string"}},
+        "databaseDsnSecretName": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+        "databaseDsnSecretKey": {"type": "string", "pattern": "^[-._a-zA-Z0-9]+$"},
+        "restoreSecretName": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+        "restoreSecretKey": {"type": "string", "pattern": "^[-._a-zA-Z0-9]+$"},
+        "substrateOrigin": {"type": "string", "pattern": "^(|https://[^\\s/?#@]+)$"},
+        "substrateEgressCidrs": {
+          "type": "array", "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "pattern": "^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])/(?:[0-9]|[1-2][0-9]|3[0-2])$"}
+        },
+        "metricsScrapeNamespace": {"type": "string", "maxLength": 63, "pattern": "^([a-z0-9]([-a-z0-9]*[a-z0-9])?)?$"},
+        "kubeletCertFile": {"type": "string", "pattern": "^/[^\\s]+$"},
+        "kubeletKeyFile": {"type": "string", "pattern": "^/[^\\s]+$"},
+        "criSocket": {"type": "string", "pattern": "^/[^\\s]+$"},
+        "resources": {
+          "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
+          "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
+        },
+        "observerResources": {
           "type": "object", "additionalProperties": false, "required": ["requests", "limits"],
           "properties": {"requests": {"type": "object"}, "limits": {"type": "object"}}
         }

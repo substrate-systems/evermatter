@@ -367,6 +367,54 @@ lockExtender:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {cpu: 200m, memory: 192Mi}
 
+# contain-cloud-controller-compromise D4: the protected executor and the node observers. The executor
+# serves the restore permission from its own namespace, with its own database role and no cellctl code;
+# an observer on each node reports what the node itself shows about a mounted volume. Both run one image,
+# built from the Dockerfile target protected-executor on each release tag (release-please.yml).
+# Off until the executor's database role, its Secrets and Substrate's signing endpoint exist
+# (docs/runbooks/cloud-platform-deploy.md). cert-manager must be on: it issues the executor's certificates.
+protectedExecutor:
+  enabled: false
+  # ghcr.io/substrate-systems/evermatter-protected-executor@sha256:<digest>. Always a digest, never a tag;
+  # the schema refuses to render the executor without one. Neither workload is on the deploy identity
+  # (operatorDeploy.workloads): the release workflow verifies the image attestation instead.
+  image: ""
+  # The executor's namespace (restricted) and the observers' (privileged: hostPID, hostPath, uid 0). Neither
+  # may match the cell namespace pattern or be cellctl's namespace, and the two differ, so cellctl's
+  # admission scope reaches neither.
+  namespace: exomem-protected-executor
+  observerNamespace: exomem-node-observer
+  # The observer's TLS port (the executor dials it at the Pod address) and its plain readiness port.
+  observerPort: 8771
+  observerHealthPort: 8772
+  # The control database holds the writer-fence journal and the storage bindings; admission allowlists the
+  # K3s server node, so the executor runs there, like cellctl. Its egress uses cellctl.databaseEgressCidrs.
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: "true"
+  # Each Secret holds one value: the DSN of the database role exomem_executor, and the HMAC secret that
+  # Substrate checks on every permission request (32 or more printable ASCII characters, no whitespace).
+  databaseDsnSecretName: exomem-executor-database-dsn
+  databaseDsnSecretKey: dsn
+  restoreSecretName: exomem-restore-executor-secret
+  restoreSecretKey: secret
+  # Substrate's signing endpoint as an https origin without a path, and the addresses it is reached at when
+  # they are private: the public HTTPS egress rule excludes every private range.
+  substrateOrigin: ""
+  substrateEgressCidrs: []
+  # The namespace of the metrics scraper, which may reach the executor's metrics port. Empty admits none.
+  metricsScrapeNamespace: ""
+  # Where the node's own K3s agent writes its kubelet serving certificate and key, and the CRI socket the
+  # observer asks about running containers. K3s rewrites both certificate files in place at each agent start.
+  kubeletCertFile: /var/lib/rancher/k3s/agent/serving-kubelet.crt
+  kubeletKeyFile: /var/lib/rancher/k3s/agent/serving-kubelet.key
+  criSocket: /run/k3s/containerd/containerd.sock
+  resources:
+    requests: {cpu: 50m, memory: 128Mi}
+    limits: {cpu: 500m, memory: 384Mi}
+  observerResources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {cpu: 200m, memory: 192Mi}
+
 # automate-cell-storage-deletion: the key custodian and the media edge purge a deleted cell's files only on a
 # deletion grant that Substrate signed. Both read these values from a mounted file on each pass, so a change
 # restarts neither (runbook: cloud-cell-deletion.md).

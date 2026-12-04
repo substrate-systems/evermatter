@@ -4653,7 +4653,9 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     bucket = "cell-backups"
     staging_bucket = "cell-staging"
     cell_id, ordinary_cell_id, registration_cell_id = _cell_id(), _cell_id(), _cell_id()
-    registration_url = "https://exomem-protected-executor.exomem-cloud.svc:8770/internal/v1/import-recipient/register"
+    registration_url = (
+        "https://exomem-protected-executor.exomem-protected-executor.svc:8770/internal/v1/import-recipient/register"
+    )
     model_env = {"EXOMEM_DISABLE_CLIP": "1"}
     settings = (
         *ARTIFACT_BROKER_ARGS,
@@ -4664,6 +4666,10 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         "--set-string", "operatorDeploy.minimumRelease=1.2.3",
         "--set", "cellOperations.enforcePodTemplates=true",
         "--set", "cellOperations.allowProtectedImportRegistration=true",
+        # Registration requires the executor's chart; only the namespace and the address are read from it here.
+        "--set", "protectedExecutor.enabled=true",
+        "--set-string", "protectedExecutor.image=" + STANDIN_REPOSITORY + "@sha256:" + "b" * 64,
+        "--set-string", "protectedExecutor.substrateOrigin=https://substrate.example",
         "--set", "cellStorage.local.enabled=true",
         "--set", "cellStorage.local.reservations=false",
         "--set-json", f"cellOperations.proofPublicKeys={json.dumps([proof_key])}",
@@ -4697,7 +4703,8 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     )
     ordinary_spec = replace(spec, cell_id=ordinary_cell_id, faces_hosted=False)
     registration_spec = replace(ordinary_spec, cell_id=registration_cell_id,
-                                import_registration_url=registration_url)
+                                import_registration_url=registration_url,
+                                protected_executor_namespace=env["CELLCTL_PROTECTED_EXECUTOR_NAMESPACE"])
     registration_namespace = render_namespace(registration_spec)
     registration_namespace["metadata"]["labels"]["exomem.io/import-registration"] = "true"
     *registration_baseline, registration_egress = render_network_policies(registration_spec)

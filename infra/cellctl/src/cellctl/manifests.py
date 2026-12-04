@@ -66,8 +66,11 @@ logger = logging.getLogger("cellctl")
 RENDER_VERSION = 4
 
 GATEWAY_NAMESPACE = "exomem-cloud"
+# The protected executor serves the import registration from its own namespace, which the chart passes in
+# (spec.protected_executor_namespace); the name and port are fixed by the chart's executor Service.
 IMPORT_EXECUTOR_NAME = "exomem-protected-executor"
 IMPORT_EXECUTOR_PORT = 8770
+IMPORT_EXECUTOR_CA_CONFIGMAP = "exomem-protected-executor-ca"
 IMPORT_REGISTRATION_LABEL = "exomem.io/import-registration"
 GATEWAY_POD_LABEL = "app.kubernetes.io/name"
 GATEWAY_POD_LABEL_VALUE = "exomem-cloud-gateway"
@@ -405,6 +408,7 @@ class CellManifestSpec:
     grant_next_public_key: str = ""
     enforce_pod_templates: bool = False
     import_registration_url: str = ""
+    protected_executor_namespace: str = ""
     # cloud-multimodal-processing D7: the media engines switched on in this cell,
     # comma-separated, or "" to leave the image's default (every engine off).
     media_engines: str = ""
@@ -713,6 +717,8 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
         })
     policies = [default_deny, runtime_ingress, job_egress]
     if spec.import_registration_url:
+        if not spec.protected_executor_namespace:
+            raise ValueError("import registration requires the protected executor namespace")
         policies.append({
             "apiVersion": "networking.k8s.io/v1",
             "kind": "NetworkPolicy",
@@ -725,7 +731,9 @@ def render_network_policies(spec: CellManifestSpec) -> list[dict]:
                 "policyTypes": ["Egress"],
                 "egress": [
                     {"to": [{
-                        "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": GATEWAY_NAMESPACE}},
+                        "namespaceSelector": {"matchLabels": {
+                            "kubernetes.io/metadata.name": spec.protected_executor_namespace,
+                        }},
                         "podSelector": {"matchLabels": {GATEWAY_POD_LABEL: IMPORT_EXECUTOR_NAME}},
                     }], "ports": [{"protocol": "TCP", "port": IMPORT_EXECUTOR_PORT}]},
                     dns_egress,
@@ -1138,7 +1146,7 @@ def render_statefulset(spec: CellManifestSpec) -> dict:
                             "path": "token",
                         }},
                         {"configMap": {
-                            "name": "exomem-import-executor-ca",
+                            "name": IMPORT_EXECUTOR_CA_CONFIGMAP,
                             "items": [{"key": "ca.pem", "path": "ca.pem"}],
                         }},
                     ],

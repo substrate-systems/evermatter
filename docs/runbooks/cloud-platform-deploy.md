@@ -33,6 +33,11 @@ Prepare one private values file for the release. It must set:
   The chart refuses to render the key custodian without it. A release without a key custodian image of its
   own refuses the value: remove it before you roll back to such a release.
 
+- `protectedExecutor.image` to the release's protected executor image,
+  `ghcr.io/substrate-systems/evermatter-protected-executor@sha256:<digest>`, when `protectedExecutor.enabled` is `true`.
+  Take the digest from the protected executor attestation asset of the release that you choose. The chart refuses
+  to render the executor without it.
+
 
 Keep its mode `0600` outside the repository and set its path in
 `EXOMEM_PLATFORM_VALUES`.
@@ -222,6 +227,29 @@ The platform upgrade command omits `--atomic` when the independent floor is sele
 
 The verifier adds an image only after its published proof qualifies. A desired image awaiting qualification leaves the current cell serving.
 To raise the floor, hold new upgrades and restores until existing attempts finish. Check their recovery images before changing the record.
+
+### Enable the protected executor
+
+`protectedExecutor.enabled` is `false` by default and a release changes nothing until you set it. When it is
+`true`, the chart renders the executor in its own namespace (`protectedExecutor.namespace`) and one node observer on
+every node in another (`protectedExecutor.observerNamespace`). It needs `cert-manager.enabled`, which issues the
+executor's certificates.
+
+1. Create the control database role `exomem_executor` where you create `exomem_cellctl`.
+2. Create the Secret `protectedExecutor.databaseDsnSecretName` in the executor namespace, with the role's DSN under the key `protectedExecutor.databaseDsnSecretKey`.
+3. Generate the shared HMAC secret: 32 or more printable ASCII characters, no whitespace.
+4. Create the Secret `protectedExecutor.restoreSecretName` in the executor namespace with that secret, and give Substrate the same value.
+5. Set `protectedExecutor.substrateOrigin` to Substrate's https origin. If Substrate answers on a private address, set `protectedExecutor.substrateEgressCidrs` to it.
+6. Set `protectedExecutor.metricsScrapeNamespace` to the namespace of your metrics scraper, or leave it empty to admit none.
+7. Render and apply the release. The executor and every observer become Ready; an observer stays not Ready until the executor has published its CA, which takes seconds.
+
+An observer reads the node's kubelet serving certificate from the K3s agent directory. K3s rewrites that file at
+each agent start, and the observer loads the new one without a restart. A TopoLVM node answers "unavailable" until
+the restore-execution release adds its privileged observer.
+
+An observer's trust in the executor CA only grows while it runs. When you withdraw a CA early, because its key leaked,
+restart the observers so that they drop it: `kubectl -n exomem-node-observer rollout restart daemonset/exomem-node-observer`.
+A CA that expires needs no restart.
 
 ### Render the key retention sources
 
