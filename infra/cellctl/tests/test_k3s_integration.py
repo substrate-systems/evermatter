@@ -4642,6 +4642,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         render_network_policies,
         render_restic_verify_job,
         render_restore_job,
+        render_secret,
         render_statefulset,
     )
 
@@ -4913,6 +4914,49 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     ], check=False)
     assert denied.returncode != 0 and "exomem-cellctl-scope" in denied.stderr, denied.stderr
 
+    # The closed rule lists the cell Secret's fields by hand. Every field render_secret
+    # can write must pass it, or a new field would stop every cell's reconcile.
+    media_endpoint = "http://10.0.0.5:8769"
+    full_secret = render_secret(replace(
+        spec, b2_key_id="key-id", b2_key_secret="key-secret", bearer_previous="previous",
+        local_volume=True, backed_up=True, volume_passphrase="passphrase",
+        media_edge_url=media_endpoint, media_edge_credential="credential", media_age_identity="identity",
+        media_recipient="recipient", media_name_key=b"\0" * 32, media_key_version=1, media_max_object_bytes=1024,
+        media_collector_url=media_endpoint, media_collector_credential="collector",
+    ))
+    result = dry_run(full_secret)
+    assert result.returncode == 0, result.stderr
+    full_secret["data"]["undeclared"] = "eA=="
+    result = dry_run(full_secret)
+    assert result.returncode != 0 and "declared fields of the cell credentials Secret" in result.stderr, result.stderr
+
+    # With prewarm off, nothing pins a catalogue build's env or volumes, so closed
+    # templates must refuse the role itself: a forged build could otherwise load
+    # its own code from a Secret beside the writable vault.
+    without_prewarm = _render_platform("templates/cellctl.yaml", settings=(
+        *settings, "--set", "cellctl.cataloguePrewarm=false",
+    ))
+    _apply_server_side(k3s.name, [
+        item for item in without_prewarm
+        if item["kind"] == "ValidatingAdmissionPolicy" and item["metadata"]["name"] == "exomem-cellctl-scope"
+    ])
+
+    def scope_policy_settled():
+        policy = json.loads(_kubectl(k3s.name, ["get", "validatingadmissionpolicy",
+                                              "exomem-cellctl-scope", "-o=json"]).stdout)
+        status = policy.get("status", {})
+        return status.get("observedGeneration") == policy["metadata"]["generation"]
+
+    _wait_for(scope_policy_settled, timeout=30, description="admission to load the policy without prewarm")
+    forged_build = render_catalogue_build_job(spec, deadline_seconds=60, node=k3s.name)
+    forged_pod = forged_build["spec"]["template"]["spec"]
+    forged_pod["containers"][0].setdefault("env", []).append({"name": "PYTHONPATH", "value": "/run/forged"})
+    forged_pod["containers"][0].setdefault("volumeMounts", []).append({"name": "forged", "mountPath": "/run/forged"})
+    forged_pod.setdefault("volumes", []).append({"name": "forged", "secret": {"secretName": f"export-{'0' * 32}-verify-get"}})
+    result = dry_run(forged_build)
+    assert result.returncode != 0 and "must name the same operation" in result.stderr, result.stderr
+    assert dry_run(backup).returncode == 0
+
     # A previous SSA apply can leave this separate policy in place across a chart rollback.
     _apply_server_side(k3s.name, [registration_egress])
     compatibility = _render_platform("templates/cellctl.yaml", settings=(
@@ -4925,13 +4969,7 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
         if item["kind"] == "ValidatingAdmissionPolicy" and item["metadata"]["name"] == "exomem-cellctl-scope"
     ])
 
-    def compatibility_settled():
-        policy = json.loads(_kubectl(k3s.name, ["get", "validatingadmissionpolicy",
-                                              "exomem-cellctl-scope", "-o=json"]).stdout)
-        status = policy.get("status", {})
-        return status.get("observedGeneration") == policy["metadata"]["generation"]
-
-    _wait_for(compatibility_settled, timeout=30, description="admission to load the compatibility policy")
+    _wait_for(scope_policy_settled, timeout=30, description="admission to load the compatibility policy")
     assert dry_run(backup).returncode == 0
     result = dry_run(unrelated)
     assert result.returncode != 0 and "registration egress label" in result.stderr, result.stderr

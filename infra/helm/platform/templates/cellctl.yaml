@@ -1254,12 +1254,14 @@ spec:
             : !has(variables.podSpec.initContainers)))
       message: A cell workload may use only its expected containers, cluster DNS, and no service-link environment.
     # These role names belong to the controller's manifest contract. The same role drives network policy.
+    # catalogue-build is listed only with prewarm on: its env and volumes are pinned only by the prewarm
+    # rule below, so with prewarm off the role would stay open to forged env and mounts.
     - expression: >-
         !variables.checksPodTemplate ||
         (request.resource.resource == 'statefulsets'
           ? !('exomem.io/cell-job' in variables.podLabels)
           : variables.servingContainer.name in ['backup', 'restore', 'restic-verify', 'prepare',
-              'catalogue-build', 'import', 'export', 'export-pause', 'export-pack'] &&
+              {{- if .Values.cellctl.cataloguePrewarm }} 'catalogue-build',{{ end }} 'import', 'export', 'export-pause', 'export-pack'] &&
             'exomem.io/cell-job' in variables.labels && 'exomem.io/cell-job' in variables.podLabels &&
             variables.labels['exomem.io/cell-job'] == variables.servingContainer.name &&
             variables.podLabels['exomem.io/cell-job'] == variables.servingContainer.name)

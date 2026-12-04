@@ -1625,6 +1625,30 @@ def test_cellctl_gets_no_operation_grant_key_while_the_list_is_empty() -> None:
 
 
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_closed_workloads_drop_every_clip_alias_that_cellctl_drops() -> None:
+    """The failure: a new alias prefix in cellctl drops that CLIP name on a face cell while
+    admission still requires it, so every face cell's StatefulSet is refused."""
+    from cellctl.setting_alias import ALIAS_PREFIXES, CANONICAL_PREFIX
+
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+    )
+    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
+    variable = next(v for v in policy["spec"]["variables"] if v["name"] == "modelEnvironmentNames")
+    expected = {prefix + "DISABLE_CLIP" for prefix in (CANONICAL_PREFIX, *ALIAS_PREFIXES)}
+    # CEL has no parser here; the filter holds only quoted setting names, so literal counting is exact.
+    assert all(f"'{name}'" in variable["expression"] for name in expected), variable["expression"]
+    assert variable["expression"].count("_DISABLE_CLIP'") == len(expected), variable["expression"]
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_closed_workloads_receive_both_slots_of_their_keys() -> None:
     proof, next_proof, grant, next_grant = (_public_key_pem() for _ in range(4))
     documents = _helm_template(
