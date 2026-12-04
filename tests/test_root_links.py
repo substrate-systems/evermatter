@@ -135,28 +135,29 @@ def test_a_source_capture_links_its_page_in_the_sources_index(root_vault: Path) 
 def test_a_link_to_an_entity_resolves_after_the_entity_is_written(root_vault: Path) -> None:
     """The entity writer renders connections against its own snapshot, which holds the page it is creating."""
     with library_scope():
-        person = commands.op_connect_memory(
-            root_vault,
-            operation="create-entity",
-            entity_type="person",
-            name="Mira Okafor",
-            summary="Maintains the pump fleet.",
-            why_in_kb="She owns the maintenance runbook.",
-        )
-        note = _remember(root_vault, "Runbook owner", "insight")
-        commands.op_connect_memory(
+        organization = commands.op_connect_memory(
             root_vault,
             operation="create-entity",
             entity_type="organization",
             name="Pump Works",
             summary="Builds the pumps.",
             why_in_kb="It supplies the seals.",
-            connections=[person["path"].removesuffix(".md"), note.removesuffix(".md")],
+        )
+        note = _remember(root_vault, "Runbook owner", "insight")
+        commands.op_connect_memory(
+            root_vault,
+            operation="create-entity",
+            entity_type="person",
+            name="Mira Okafor",
+            summary="Maintains the pump fleet.",
+            why_in_kb="She owns the maintenance runbook.",
+            connections=[note.removesuffix(".md")],
+            relations=[{"kind": "member_of", "target": organization["path"].removesuffix(".md")}],
         )
 
-    organization = next(path for path in (root_vault / "Entities").rglob("Pump Works.md"))
-    landed = _resolved(root_vault, organization.relative_to(root_vault).as_posix())
-    assert set(landed) == {person["path"], note}
+    person = next(path for path in (root_vault / "Entities").rglob("Mira Okafor.md"))
+    landed = _resolved(root_vault, person.relative_to(root_vault).as_posix())
+    assert set(landed) == {organization["path"], note}
 
 
 def test_a_store_mode_vault_counts_the_machinery_files_it_stores_and_the_ones_it_does_not(
