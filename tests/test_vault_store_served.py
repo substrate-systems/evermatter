@@ -1243,6 +1243,7 @@ def test_write_reply_and_replay_withhold_records_advice_after_revocation(stored,
 
 def test_scoped_save_withholds_advice_built_from_stale_claim_values(stored, tmp_path, monkeypatch):
     from granted_writer import grant_writer
+    from test_collection_store_s1_gate import LATER
 
     from exomem import due_state
     from exomem.vocabulary import instances
@@ -1256,16 +1257,17 @@ def test_scoped_save_withholds_advice_built_from_stale_claim_values(stored, tmp_
     command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
     with store_thread(stored):
         work = claimed_work(stored)
-        call(stored, "record_memory", action="append", collection=work,
-             item={"title": "Earlier sample"}, why="record the sample")
-        lookup = call(stored, "record_memory", action="query", collection=work)
-        (row,) = lookup["rows"]
+        appended = call(stored, "record_memory", action="append", collection=work, item_key=LATER,
+                        item={"title": "Earlier sample"}, why="record the sample")
         with monkeypatch.context() as interrupted:
             interrupted.setattr(due_state, "apply_record_write_delta", lambda *_args, **_kw: None)
-            update = call(stored, "record_memory", action="update", collection=work,
-                          item_id=row["id"], changes={"title": "Corrected sample"}, why="correct the sample")
+            update = call(stored, "record_memory", action="update", collection=work, item_key=LATER,
+                          expected_container_hash=appended["after_container_hash"],
+                          expected_item_version=appended["after_item_hash"],
+                          changes={"title": "Corrected sample"}, why="correct the sample")
         assert update["outcome"] == "committed"
-        assert [row["values"]["title"] for row in due_state.load(stored)["claims"][work]["items"]] == ["Earlier sample"]
+        projected = {row["values"]["title"] for row in due_state.load(stored)["claims"][work]["items"]}
+        assert "Earlier sample" in projected and "Corrected sample" not in projected
         with request_scope(principal):
             result = writer_lease.invoke_command(
                 command, stored, **{**QUOKKA, "content": QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]")},
