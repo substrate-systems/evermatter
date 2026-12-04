@@ -161,6 +161,21 @@ def test_a_transcribed_recording_keeps_its_transcript_and_parts_when_its_folder_
     assert applied["apply_result"]["kept_speech"]["filled"] == 1
 
 
+def test_a_kept_transcript_queues_the_comparison_of_its_text(
+    vault: Path, owner: Path, monkeypatch: pytest.MonkeyPatch, long_transcripts: None
+) -> None:
+    """Kept text bypasses the media ledger's result transaction, so its settlement queues the comparison
+    with the transcripts that the vault holds as files (match-standalone-transcripts D3)."""
+    binary, old_page = _transcribed(owner, monkeypatch, "interview.m4a", lines=40)
+    _stage(vault, binary, old_page)
+
+    _planned, applied = _adopt(vault)
+
+    page = applied["outcomes"][f"{STAGE}/{binary.name}"]["target_path"]
+    job = media_jobs.MediaJobStore(vault).get_by_binary(vault / page.removesuffix(".md"))
+    assert job is not None and job.do_match and not job.do_ocr
+
+
 def _stored_pages(vault: Path) -> list[Path]:
     """The Source pages of the vault, without the part pages that belong to one."""
     pages = (vault / "Knowledge Base" / "Sources").rglob("*.md")

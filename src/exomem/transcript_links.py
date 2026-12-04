@@ -446,6 +446,20 @@ def supply_holds(vault_root: Path, recording_rel: str, recording: Mapping[str, A
 # --- Comparison after publication (D3 step 2) ----------------------------------------
 
 
+def queue_comparison(vault_root: Path, binary: Path, sidecar: Path, media_type: str, text: str) -> None:
+    """Queue the comparison of text that a publisher outside the media ledger's result transaction put on a page.
+
+    Attached speech and a kept transcript from adoption call it after their page commit, so a crash between
+    the two loses only this comparison (D3 step 2).
+    """
+    from . import media_jobs
+
+    if can_hold_samples(text):
+        media_jobs.MediaJobStore(vault_root).enqueue(
+            media_jobs.MediaJob(binary, sidecar, media_type, do_ocr=False, do_match=True)
+        )
+
+
 def can_hold_samples(text: str) -> bool:
     """Whether published text is long enough for a comparison: two samples of at least the word minimum."""
     return len(text.split()) >= 2 * transcript_match.MIN_WORDS
