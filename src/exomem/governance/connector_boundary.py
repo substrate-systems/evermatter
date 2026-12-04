@@ -747,12 +747,12 @@ def inbox_destination(root: Path, folder: str, leaf: str) -> str | None:
 
 def require_target(root: Path, path: str) -> None:
     """Decide an existing target before a write door resolves or reads it."""
-    _require_target(root, path, existing=True)
-    if (Path(root) / path).is_dir():
-        from ..vocabulary import instances
+    from ..vocabulary import instances
 
-        if instances.cross_registry_storage(Path(root), path, moving_tree=True) is not None:
-            raise ValueError("WRITE_REFUSED: use the vocabulary registry to change this path")
+    _require_target(root, path, existing=True)
+    # Only a folder can hold registry storage, and the check is lexical: no stat of the target.
+    if instances.cross_registry_storage(Path(root), path, moving_tree=True) is not None:
+        raise ValueError("WRITE_REFUSED: use the vocabulary registry to change this path")
 
 
 def capture_namespace(root: Path, path: str) -> bool:

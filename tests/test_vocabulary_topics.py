@@ -217,6 +217,17 @@ def test_a_path_policy_applies_to_tie_authoring_and_registry_bytes(world: Path) 
             connector_boundary.require_write(world, overlay, content=b"schema_version: 1\n")
 
 
+def test_a_write_door_refuses_the_folder_that_holds_the_tie_table(world: Path) -> None:
+    """Moving or trashing that folder would carry the registry's bytes past its own door."""
+    from exomem.governance import connector_boundary
+
+    assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
+    folder = vocabulary_topics.registry_path(world).parent.relative_to(world).as_posix()
+
+    with pytest.raises(ValueError, match="use the vocabulary registry"):
+        connector_boundary.require_target(world, folder)
+
+
 def test_an_unreadable_tie_table_names_no_tied_key_to_a_caller_without_registry_access(world: Path) -> None:
     """A refusal that copied the parse finding would name `x.prescribes`, which this caller may not read."""
     import yaml
