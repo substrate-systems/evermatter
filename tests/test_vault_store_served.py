@@ -1814,8 +1814,11 @@ def test_a_recovered_observation_routes_for_each_reader(stored, tmp_path, monkey
             assert rows == [] and coverage_status == []
 
 
-def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stored, monkeypatch):
-    from exomem import due_state
+@pytest.mark.parametrize("support", ["natural_key", "indexed_link"])
+def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stored, monkeypatch, support):
+    from test_collection_store_writer import CID, manifest_path, manifest_text
+
+    from exomem import due_state, memory_refs
     from exomem.collection_store.preview import bound_writer
 
     worker_writes(monkeypatch)
@@ -1840,14 +1843,36 @@ def test_a_record_saved_after_the_observation_worker_exits_settles_recovery(stor
     monkeypatch.setattr(due_state, "_in_background", pause_repair)
 
     with store_thread(stored), request_scope(owner_principal(surface="mcp")):
-        collection = claimed_work(stored)
         server = runtime._SERVERS[stored.resolve()]
+        if support == "indexed_link":
+            collection = manifest_path().replace("Work", "Census")
+            manifest = (
+                manifest_text().replace(CID, "66666666-6666-4666-8666-666666666666")
+                .replace("title: Work", "title: Census")
+                .replace("    count: {type: integer}", "    observation: {type: link}")
+                .replace("\n---\n", "\nclaims:\n  terms: [quokka, census]\n---\n")
+            )
+            call(stored, "record_memory", action="create", why="track the census",
+                 manifest_path=collection, manifest_text=manifest)
+            for number in range(5):
+                call(stored, "record_memory", action="append", collection=collection,
+                     item={"title": f"Earlier record {number}"}, why="prior observations")
+            server.call(lambda: bound_writer(stored).rebuild_references(collection))
+            server.call(lambda: due_state.reconcile(stored))
+            monkeypatch.setattr(due_state, "_REFLECTION_ROW_LIMIT", 9)
+        else:
+            collection = claimed_work(stored)
         with monkeypatch.context() as cut:
             cut.setattr(server, "read_write_advice", no_advice_turn)
             saved = call(stored, "remember", **{**QUOKKA, "status": "active"})
         assert saved["sync"] == {"state": "unavailable", "reason": "terminal_read_not_taken"}
+        item = {"title": "Quokka"}
+        if support == "indexed_link":
+            identity = memory_refs.identity_from_markdown(read.owned_bytes(stored, saved["path"]).decode())
+            assert identity is not None
+            item = {"title": "Linked observation", "observation": memory_refs.memory_ref(identity)}
         receipt = call(stored, "record_memory", action="append", collection=collection,
-                       item={"title": "Quokka"}, why="record the census")
+                       item=item, why="record the census")
         assert receipt["outcome"] == "committed"
         unverified = []
         assert not due_state.served_entries(
@@ -1943,6 +1968,7 @@ def test_a_cold_records_read_recovers_a_preexisting_store_observation(stored, mo
         before = inspect()
         assert len(before["pending"]) == 1
         due_state.state_path(stored).unlink()
+        monkeypatch.setattr(due_state, "_REFLECTION_ROW_LIMIT", 1)
         assert inspect() == {"complete": False, "unreflected": [], "pending": []}
         _until(lambda: due_state.state_path(stored).exists(), seconds=15)
         assert inspect() == before

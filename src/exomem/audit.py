@@ -6290,27 +6290,22 @@ def _link_targets_observation(
     observation_ref: str,
     observation_aliases: Iterable[str] = (),
 ) -> bool:
-    values = value if isinstance(value, (list, tuple)) else [value]
-    aliases = {
-        text
-        for raw in (page_path, observation_ref, *observation_aliases)
-        if (text := str(raw or "").strip())
-    }
-    path_keys = {
-        _relevance_canon(alias)
-        for alias in aliases
-        if context_refs.parse_ref(alias) is None
-    }
+    aliases = set(_observation_link_keys((page_path, observation_ref, *observation_aliases)))
+    return not aliases.isdisjoint(_observation_link_keys(value))
+
+
+def _observation_link_keys(value: Any) -> Iterable[str]:
+    values = value if isinstance(value, (list, tuple)) else (value,)
     for raw in values:
         text = str(raw or "").strip()
         if not text:
             continue
-        if text in aliases or _relevance_canon(text) in path_keys:
-            return True
-        wikilinks = WIKILINK_PATTERN.findall(text)
-        if any(_relevance_canon(target) in path_keys for target in wikilinks):
-            return True
-    return False
+        yield text if context_refs.parse_ref(text) is not None else _relevance_canon(text)
+        yield from (_relevance_canon(target) for target in WIKILINK_PATTERN.findall(text))
+
+
+def _observation_key_term(value: Any) -> str:
+    return unicodedata.normalize("NFKC", str(value or "")).strip().casefold()
 
 
 def _record_observation_support(
@@ -6334,15 +6329,11 @@ def _record_observation_support(
             if authored_terms is None:
                 return {"support": "link"}
             link_fields.append(name)
-    matched = {
-        unicodedata.normalize("NFKC", str(term)).strip().casefold()
-        for term in matched_terms
-    }
+    matched = {_observation_key_term(term) for term in matched_terms}
     key_terms = {
         name: term
         for name in manifest.schema.natural_key
-        if (term := unicodedata.normalize("NFKC", str(values.get(name) or ""))
-            .strip().casefold())
+        if (term := _observation_key_term(values.get(name)))
     }
     if authored_terms is not None:
         from . import collection_claims

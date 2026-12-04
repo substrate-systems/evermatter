@@ -94,7 +94,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, fields, is_dataclass
-from itertools import chain
+from itertools import chain, islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -1017,6 +1017,8 @@ def _survivors_only(
         if not advisory:
             return None
         if neutral:
+            if routing.collections is not None and advisory.get("collection") not in routing.collections:
+                return None
             component = _bind_observation_route(component, advisory, claims)
             if component is None:
                 return None
@@ -1338,9 +1340,10 @@ def recompute(
             for path, signal in report.observation_signals.items()
         }
     root = Path(vault_root)
+    reflection_proof = runtime.worker_writes_enabled() or bool(report.observation_signals)
     claims = (
-        runtime.read_served(root, lambda: _recompute_claims(root))
-        if serve_claims else _recompute_claims(root)
+        runtime.read_served(root, lambda: _recompute_claims(root, reflection_proof=reflection_proof))
+        if serve_claims else _recompute_claims(root, reflection_proof=reflection_proof)
     )
     return {
         "version": SCHEMA_VERSION,
@@ -1389,7 +1392,9 @@ def _claim_values(manifest: Any, values: Mapping[str, Any]) -> dict[str, Any]:
     return selected
 
 
-def _claim_projection_row(manifest: Any, snapshot: Any | None) -> dict[str, Any]:
+def _claim_projection_row(manifest: Any, snapshot: Any | None, *, record_head: str | None = None) -> dict[str, Any]:
+    from . import audit as audit_module
+
     items = []
     if snapshot is not None:
         items = [
@@ -1401,7 +1406,7 @@ def _claim_projection_row(manifest: Any, snapshot: Any | None) -> dict[str, Any]
             for record in snapshot.records
             if not record.ambiguous
         ]
-    return {
+    row = {
         "collection_id": str(manifest.collection_id),
         "title": str(manifest.title),
         "manifest_hash": str(manifest.manifest_version.hash),
@@ -1409,6 +1414,21 @@ def _claim_projection_row(manifest: Any, snapshot: Any | None) -> dict[str, Any]
         "complete": bool(snapshot is not None and not snapshot.diagnostics),
         "items": items,
     }
+    if record_head is not None and row["complete"] and len(items) == len(snapshot.records):
+        # A cold claims census already reads these rows. Keep exact candidates at its canonical point.
+        links: dict[str, dict[str, list[list[str]]]] = {}
+        keys: dict[str, dict[str, list[list[str]]]] = {}
+        link_fields = tuple(audit_module._observation_link_fields(manifest))
+        for record in snapshot.records:
+            pair = [str(record.identity.key), str(record.source.path)]
+            for name in link_fields:
+                for alias in set(audit_module._observation_link_keys(record.values.get(name))):
+                    links.setdefault(alias, {}).setdefault(name, []).append(pair)
+            for name in manifest.schema.natural_key:
+                if term := audit_module._observation_key_term(record.values.get(name)):
+                    keys.setdefault(term, {}).setdefault(name, []).append(pair)
+        row["reflection"] = {"head": record_head, "links": links, "keys": keys}
+    return row
 
 
 def apply_manifest_write_delta(
@@ -1434,11 +1454,12 @@ def apply_manifest_write_delta(
 
 @canonical_read
 def _recompute_claims(
-    vault_root: Path, *, authorize_path: Any = None
+    vault_root: Path, *, authorize_path: Any = None, reflection_proof: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Rebuild a claims census, filtering supports before an audience-scoped read."""
     from . import record_formats
     from . import structured_collections as collections_module
+    from .governance.egress import unrestricted_content_access
 
     claims: dict[str, dict[str, Any]] = {}
     discovered, _unreadable = collections_module.discover_collections_with_errors(
@@ -1452,14 +1473,28 @@ def _recompute_claims(
                 and not authorize_path(manifest.storage.source))
         ):
             continue
+        record_head = None
         try:
+            writer = selected_writer(vault_root, manifest) if reflection_proof else None
+            operation = writer._operation if writer is not None else None
+            undecided = operation.undecided if operation is not None else None
             snapshot = record_formats.load_adapter(
                 vault_root, manifest, authorize_path=authorize_path
             ).read()
+            if (operation is not None and not manifest.derived and not operation.failed
+                    and operation.undecided == undecided and unrestricted_content_access(vault_root, operation.who)):
+                record_head = _collection_record_head(writer, manifest.collection_id)
         except (collections_module.CollectionError, OSError, ValueError):
             snapshot = None
-        claims[str(manifest.path)] = _claim_projection_row(manifest, snapshot)
+        claims[str(manifest.path)] = _claim_projection_row(manifest, snapshot, record_head=record_head)
     return claims
+
+
+def _collection_record_head(writer, collection_id: str) -> str | None:
+    row = writer.connection.execute(
+        "SELECT audit_head FROM collections WHERE collection_id=?", (collection_id,),
+    ).fetchone()
+    return row[0] if row is not None else None
 
 
 def _observed_claim_counts(
@@ -1802,15 +1837,18 @@ class _ProjectionRouting:
     """Routing and reflection admission shared within one view and its audience."""
 
     def __init__(self, root: Path, payload: dict[str, Any], keep: Callable[[str], bool],
-                 file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None) -> None:
+                 file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None,
+                 collections: frozenset[str] | None) -> None:
         self.root = root
         self.payload = payload
         self.keep = keep
         self.targets: list[Any] | None = None
-        self.admissions: dict[str, _ReflectorAdmission] = {}
+        self.admissions: dict[str, _ReflectionBasis | None] = {}
+        self.reflection_rows: dict[str, tuple[tuple[dict[str, Any], ...], bool]] = {}
         self.reflection_visits = None
         self.unverified_links: dict[str, set[str]] = {}
         self.file_snapshot = file_snapshot
+        self.collections = collections
         self.recovery_targets: tuple[list[Any], tuple[bytes, ...]] | None = None
 
     def __call__(self) -> list[Any]:
@@ -1906,38 +1944,24 @@ class _ProjectionRouting:
 
     def recovered_reflection(self, component, matched) -> bool | None:
         """Whether the reader's current Records evidence settles this observation."""
-        from . import audit as audit_module
-        from . import request_budget
         from .collection_store.connection import CollectionStoreError
+        from .query_engine.runtime import RecordVisitLimit
         from .structured_collections import CollectionError
 
         collection = component["collection"]
-        if collection not in self.admissions:
-            try:
-                writer = selected_writer(self.root, collection)
-                if writer is not None:
-                    admission = self._admit_collection(writer, collection, component)
-                elif self.file_snapshot is not None and self.file_snapshot[0].path == collection:
-                    admission = self._admit_file_collection(component)
+        try:
+            if collection not in self.admissions:
+                self.admissions[collection] = self._reflection_basis(component)
+            if (basis := self.admissions[collection]) is not None:
+                if basis.writer is None:
+                    reflected = self._file_reflection(basis, component, matched)
                 else:
-                    admission = _ReflectorAdmission(None)
-            except (CollectionError, CollectionStoreError):
-                admission = _ReflectorAdmission(None)
-            self.admissions[collection] = admission
-        admission = self.admissions[collection]
-        for values in admission.values:
-            request_budget.checkpoint()
-            if self._record_visits().expired() is not None:
-                break
-            if audit_module._record_observation_support(
-                admission.manifest, values, page_path=component["page_path"],
-                observation_ref=component["observation_ref"], matched_terms=matched,
-                observation_aliases=component["observation_aliases"],
-            ) is not None:
-                return True
-        else:
-            if admission.complete:
-                return False
+                    with basis.writer.read_snapshot():
+                        reflected = self._canonical_reflection(basis, component, matched)
+                if reflected is not None:
+                    return reflected
+        except (CollectionError, CollectionStoreError, RecordVisitLimit, sqlite3.Error):
+            pass
         self.unverified_links.setdefault(collection, set()).add(component["page_path"])
         return None
 
@@ -1948,97 +1972,188 @@ class _ProjectionRouting:
             self.reflection_visits = Deadline(PROFILES["records"]["timeout_ms"])
         return self.reflection_visits
 
-    def _admit_file_collection(self, component):
-        # The file inspector already holds this caller's view, including ambiguous items.
-        manifest, snapshot = self.file_snapshot
-        if manifest.collection_id != component["collection_id"]:
-            return _ReflectorAdmission(manifest)
-        visits = self._record_visits()
-        limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT)
-        rows = snapshot.records[:limit]
-        visits.charge_record_visits(len(rows), _REFLECTION_ROW_LIMIT)
-        return _ReflectorAdmission(
-            manifest, tuple(row.values for row in rows if not row.ambiguous),
-            len(snapshot.records) <= limit and not any(row.ambiguous for row in rows),
-        )
-
-    def _admit_collection(self, writer, collection, component):
-        from .collection_store import typed_storage
-        from .collection_store.connection import CollectionStoreError
+    def _reflection_basis(self, component):
         from .collection_store.reader import shared_row_source
         from .governance import raw_protection
-        from .query_engine.runtime import RecordVisitLimit
-        from .structured_collections import CollectionError
 
+        collection = component["collection"]
+        writer = selected_writer(self.root, collection)
+        if writer is None:
+            if self.file_snapshot is not None and self.file_snapshot[0].path == collection:
+                manifest, _ = self.file_snapshot
+                if manifest.collection_id == component["collection_id"]:
+                    return _ReflectionBasis(manifest)
+            return None
+        with writer.read_snapshot():
+            operation = writer._operation
+            manifest = operation.field_manifest(component["collection_id"])
+            if manifest.path != collection or manifest.derived or operation.failed:
+                return None
+            plan = operation.field_plan(manifest)
+            fields = None if plan.holds_every_field(manifest) else plan.whole_fields
+            shared = shared_row_source(manifest)
+            if shared is None:
+                # Individual item views never release a fraction of their fields.
+                readable = fields is None
+            elif manifest.storage.strategy == "markdown-log":
+                # Release each row of a log even when a sibling withholds the shared file.
+                owner = operation.projection_ownership().owner(self.root, shared)
+                readable = (owner is not None and owner["collection_id"] == manifest.collection_id
+                            and raw_protection.permits(self.root, shared, operation.who))
+            else:
+                readable = self.keep(shared)
+            proof = ((self.payload.get("claims") or {}).get(collection) or {}).get("reflection")
+            if (not isinstance(proof, Mapping) or not isinstance(proof.get("head"), str)
+                    or proof["head"] != _collection_record_head(writer, manifest.collection_id)):
+                proof = None
+            return _ReflectionBasis(manifest, writer, shared, fields, readable, proof)
+
+    def _canonical_reflection(self, basis, component, matched):
+        from . import audit as audit_module
+        from .collection_store import reference_index
+        from .structured_collections import declared_links
+
+        if not basis.readable:
+            return False
         visits = self._record_visits()
+        if visits.expired() is not None:
+            return None
         limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT) // 3
-        if not limit:
-            return _ReflectorAdmission(None)
-        try:
-            with writer.read_snapshot():
-                operation = writer._operation
-                undecided = operation.undecided
-                manifest = operation.field_manifest(component["collection_id"])
-                if manifest.path != collection:
-                    return _ReflectorAdmission(manifest)
-                plan = operation.field_plan(manifest)
-                fields = None if plan.holds_every_field(manifest) else plan.whole_fields
-                shared = shared_row_source(manifest)
-                if shared is None and fields is not None:
-                    # Individual item views never release a fraction of their fields.
-                    return _ReflectorAdmission(manifest, complete=True)
-                # The collection/row index bounds the witness even for a path or natural key
-                # which the inverse reference index cannot resolve.
-                rows = writer.connection.execute(
-                    "SELECT item_key,view_path FROM items WHERE collection_id=? ORDER BY row_id LIMIT ?",
-                    (manifest.collection_id, limit + 1),
-                ).fetchall()
-                visits.charge_record_visits(len(rows), _REFLECTION_ROW_LIMIT)
-                complete = len(rows) <= limit
-                sources = {(key, shared or path) for key, path in rows[:limit] if shared or path}
-                if shared is None:
-                    admitted = operation.released_item_views(
-                        manifest, sources, record_visits=(visits, _REFLECTION_ROW_LIMIT),
-                    )
-                    if admitted is None:
-                        return _ReflectorAdmission(manifest)
-                else:
-                    # A log row can release while a sibling withholds the shared file.
-                    if manifest.storage.strategy == "markdown-log":
-                        owner = operation.projection_ownership().owner(self.root, shared)
-                        allowed = (owner is not None and owner["collection_id"] == manifest.collection_id
-                                   and raw_protection.permits(self.root, shared, operation.who))
-                    else:
-                        allowed = self.keep(shared)
-                    if not allowed:
-                        return _ReflectorAdmission(manifest, complete=True)
-                    visits.charge_record_visits(len(sources), _REFLECTION_ROW_LIMIT)
-                    keys = {key for key, _ in sources}
-                    admitted = {(key, shared) for key in writer._allowed_item_keys(collection, keys, point=True)} if keys else set()
-                visits.charge_record_visits(len(admitted), _REFLECTION_ROW_LIMIT)
-                values = typed_storage.keyed_values(
-                    writer.connection, manifest.collection_id, {key for key, _ in admitted},
-                ) if admitted else ()
-                visible = tuple(row if fields is None else {name: row[name] for name in fields if name in row}
-                                for _, row in values)
-                verified = not operation.failed and operation.undecided == undecided and len(values) == len(admitted)
-                return _ReflectorAdmission(manifest, visible, complete and verified)
-        except (CollectionError, CollectionStoreError, RecordVisitLimit, sqlite3.Error):
-            return _ReflectorAdmission(None)
+        if basis.proof is not None:
+            candidates = (
+                pair for kind, terms in (
+                    ("links", set(audit_module._observation_link_keys(component["observation_aliases"]))),
+                    ("keys", {audit_module._observation_key_term(term) for term in matched}),
+                )
+                for term in sorted(terms)
+                for name, pairs in (basis.proof[kind].get(term) or {}).items()
+                if basis.fields is None or name in basis.fields
+                for pair in pairs
+            )
+            rows = list(islice(candidates, limit + 1))
+            allowed = self._released_reflectors(basis, rows[:limit])
+            if allowed:
+                return True
+            return False if allowed is not None and len(rows) <= limit else None
+
+        collection = basis.manifest.path
+        cached = self.reflection_rows.get(collection)
+        if cached is not None and cached[1]:
+            return self._matches_reflection(basis.manifest, cached[0], component, matched)
+        if limit and component.get("reflecting_records"):
+            rows = [(record["key"], record["path"]) for record in component["reflecting_records"][:limit]]
+            values, _ = self._current_reflectors(basis, rows)
+            if self._matches_reflection(basis.manifest, values, component, matched):
+                return True
+            limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT) // 3
+        if limit:
+            link_fields = set(audit_module._observation_link_fields(basis.manifest))
+            indexed = [declaration.dotted for declaration in declared_links(basis.manifest.schema)
+                       if declaration.dotted in link_fields
+                       and (basis.fields is None or declaration.dotted in basis.fields)]
+            if indexed:
+                rows = reference_index.page_link_sources(
+                    basis.writer.connection, basis.manifest.collection_id, indexed,
+                    component["observation_ref"], limit,
+                )
+                values, _ = self._current_reflectors(basis, rows)
+                if self._matches_reflection(basis.manifest, values, component, matched):
+                    return True
+        if collection not in self.reflection_rows:
+            # Exact link lookups also spend the request's allowance before the legacy census.
+            limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT) // 3
+            if not limit:
+                return None
+            rows = basis.writer.connection.execute(
+                "SELECT item_key,view_path FROM items WHERE collection_id=? ORDER BY row_id LIMIT ?",
+                (basis.manifest.collection_id, limit + 1),
+            ).fetchall()
+            values, verified = self._current_reflectors(basis, rows[:limit])
+            self.reflection_rows[collection] = values, verified and len(rows) <= limit
+        values, complete = self.reflection_rows[collection]
+        reflected = self._matches_reflection(basis.manifest, values, component, matched)
+        return reflected if reflected or complete else None
+
+    def _released_reflectors(self, basis, rows):
+        if not rows:
+            return set()
+        writer = basis.writer
+        operation = writer._operation
+        undecided = operation.undecided
+        sources = {(key, basis.shared or path) for key, path in rows if basis.shared or path}
+        visits = self._record_visits()
+        visits.charge_record_visits(len(rows), _REFLECTION_ROW_LIMIT)
+        if basis.shared is None:
+            released = operation.released_item_views(
+                basis.manifest, sources, record_visits=(visits, _REFLECTION_ROW_LIMIT),
+            )
+        else:
+            visits.charge_record_visits(len(sources), _REFLECTION_ROW_LIMIT)
+            keys = {key for key, _ in sources}
+            released = {(key, basis.shared) for key in writer._allowed_item_keys(basis.manifest.path, keys, point=True)}
+        return released if not operation.failed and operation.undecided == undecided else None
+
+    def _current_reflectors(self, basis, rows):
+        from .collection_store import typed_storage
+
+        released = self._released_reflectors(basis, rows)
+        if not released:
+            return (), released is not None
+        self._record_visits().charge_record_visits(len(released), _REFLECTION_ROW_LIMIT)
+        values = typed_storage.keyed_values(
+            basis.writer.connection, basis.manifest.collection_id, {key for key, _ in released},
+        )
+        visible = tuple(row if basis.fields is None else {name: row[name] for name in basis.fields if name in row}
+                        for _, row in values)
+        return visible, len(values) == len(released)
+
+    def _file_reflection(self, basis, component, matched):
+        # The file inspector already holds this caller's view, including ambiguous items.
+        collection = basis.manifest.path
+        if collection not in self.reflection_rows:
+            _, snapshot = self.file_snapshot
+            visits = self._record_visits()
+            limit = visits.remaining_record_visits(_REFLECTION_ROW_LIMIT)
+            rows = snapshot.records[:limit]
+            visits.charge_record_visits(len(rows), _REFLECTION_ROW_LIMIT)
+            values = tuple(row.values for row in rows if not row.ambiguous)
+            self.reflection_rows[collection] = values, len(snapshot.records) == len(values)
+        values, complete = self.reflection_rows[collection]
+        reflected = self._matches_reflection(basis.manifest, values, component, matched)
+        return reflected if reflected or complete else None
+
+    def _matches_reflection(self, manifest, values, component, matched):
+        from . import audit as audit_module
+        from . import request_budget
+
+        for row in values:
+            request_budget.checkpoint()
+            if self._record_visits().expired() is not None:
+                return None
+            if audit_module._record_observation_support(
+                manifest, row, page_path=component["page_path"], observation_ref=component["observation_ref"],
+                matched_terms=matched, observation_aliases=component["observation_aliases"],
+            ) is not None:
+                return True
+        return False
 
 
 @dataclass(frozen=True)
-class _ReflectorAdmission:
+class _ReflectionBasis:
     manifest: Any
-    values: tuple[dict[str, Any], ...] = ()
-    complete: bool = False
+    writer: Any = None
+    shared: str | None = None
+    fields: frozenset[str] | None = None
+    readable: bool = True
+    proof: Mapping | None = None
 
 
 def _routing_snapshot(
     vault_root: Path, payload: dict[str, Any], keep: Any, *,
     file_snapshot: tuple[CollectionManifest, AdapterSnapshot] | None = None,
+    collections: frozenset[str] | None = None,
 ) -> _ProjectionRouting:
-    return _ProjectionRouting(vault_root, payload, keep, file_snapshot)
+    return _ProjectionRouting(vault_root, payload, keep, file_snapshot, collections)
 
 
 def collection_observation_coverage(
@@ -2085,7 +2200,9 @@ def _collection_observation_coverages(
         _schedule_reconcile(vault_root, today=effective_now.date(), inline=False)
         return {path: {"complete": False, "unreflected": [], "pending": []} for path in paths}
     current = _observation_repairs_current(Path(vault_root), payload, authorize_path=authorize_path)
-    routing = _routing_snapshot(vault_root, payload, authorize_path, file_snapshot=file_snapshot)
+    routing = _routing_snapshot(
+        vault_root, payload, authorize_path, file_snapshot=file_snapshot, collections=frozenset(paths),
+    )
     neutral_entries: dict[str, dict[str, Any] | None] = {}
     coverage = {
         path: _observation_coverage(
@@ -5314,7 +5431,8 @@ def _served_rows(
             include_unrouted=False,
         )
         return _with_unrouted_observations(
-            vault_root, rows, payload, today=today, now=effective_now,
+            vault_root, rows, payload if payload is not None else _load_shared(vault_root),
+            today=today, now=effective_now,
             principal=principal, purpose=purpose, unverified_observations=unverified_observations,
         )
     # The bound principal, or None for a call no surface bound, exactly as the uncached build
