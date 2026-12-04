@@ -111,9 +111,8 @@ link = [
     "yt-dlp>=2026.11.23",
     "av>=11,<19",
 ]
-# The platform executor and the node observer (`exomem.cloud_executor_service`,
-# `exomem.cloud_node_observer_service`): the executor's control-database pool and its metrics. Neither
-# service ships in a cell, so a cell install never carries these.
+# The platform executor (`exomem.cloud_executor_service`): its control-database pool and its metrics. The
+# service does not ship in a cell, so a cell install never carries these.
 cloud-executor = [
     "asyncpg>=0.30,<1",
     "prometheus-client>=0.26,<1",

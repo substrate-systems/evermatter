@@ -22,10 +22,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from exomem import cloud_grant
-from exomem.cloud_mount import MountFingerprint
 from exomem.cloud_restore_executor import (
     EXECUTOR_SIGNATURE_HEADER,
-    MountEvidence,
     PermissionRefused,
     PermissionRequest,
     PermissionUnavailable,
@@ -39,10 +37,7 @@ TENANT = str(uuid4())
 SECRET = "executor-secret-for-tests-0123456789"
 AUDIENCE = "https://executor.example"
 WORKER_TOKEN = "worker.projected.token"
-EVIDENCE = MountEvidence(
-    "device-fixture",
-    MountFingerprint(mount_id="18446744073709551615", device_major=8, device_minor=17, inode="2", read_only=False),
-)
+PHYSICAL_DEVICE_ID = "device-fixture"
 
 
 @dataclass(frozen=True)
@@ -116,7 +111,7 @@ class Substrate:
                 "destination": {
                     "storage_binding_id": body["storage_binding_id"], "namespace_uid": str(uuid4()),
                     "claim_uid": str(uuid4()), "volume_uid": str(uuid4()), "csi_handle": "volume-2",
-                    "physical_device_id": body["physical_device_id"], "fingerprint": body["fingerprint"],
+                    "physical_device_id": body["physical_device_id"],
                 },
             },
             self.key, algorithm="EdDSA",
@@ -140,8 +135,8 @@ def _issuer(
             }},
         }})
 
-    async def evidence(_fence) -> MountEvidence:
-        return EVIDENCE
+    async def physical_device_id(_fence) -> str:
+        return PHYSICAL_DEVICE_ID
 
     return RestorePermissionIssuer(
         journal=journal,
@@ -153,7 +148,7 @@ def _issuer(
         ),
         audience=AUDIENCE, grant_public_key=key or substrate.public_key, grant_next_public_key=next_key,
         worker_names=lambda _fence: WorkerNames("cell-example", "restore", "restore-job"),
-        mount_evidence=evidence,
+        physical_device_id=physical_device_id,
     )
 
 

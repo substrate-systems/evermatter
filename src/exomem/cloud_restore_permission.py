@@ -15,7 +15,6 @@ import httpx
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from . import cloud_cell, cloud_grant, cloud_origin
-from .cloud_mount import MountFingerprint
 from .cloud_worker_identity import TOKEN_MAX_BYTES
 from .originals import is_sha256
 
@@ -63,7 +62,6 @@ class BoundMount(_PermissionShape):
     volume_uid: CanonicalId
     csi_handle: _StorageIdentity
     physical_device_id: _StorageIdentity
-    fingerprint: MountFingerprint
 
 
 class ResticSource(_PermissionShape):

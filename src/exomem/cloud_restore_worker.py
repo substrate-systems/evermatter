@@ -14,7 +14,7 @@ from .cloud_restore_executor import Fence, WorkerNames
 
 WORKER_SERVICE_ACCOUNT = "exomem-restore-worker"
 WORKER_CONTAINER = "restore"
-# The worker writes the restored data through this mount, so the node observer must find it read-write.
+# The worker writes the restored data through this mount, so the executor requires it read-write.
 WORKER_MOUNT_PATH = "/data"
 WORKER_MOUNT_READ_ONLY = False
 

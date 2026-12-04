@@ -2,13 +2,13 @@
 {{- /*
 contain-cloud-controller-compromise D4: the protected executor serves the restore permission. A restore worker
 sends its Kubernetes credential and the name of its operation; the executor checks the writer-fence journal,
-reads the node's evidence of the mounted storage, has Substrate sign the permission and consumes it once. It
-runs its own image, in its own namespace, with its own database role, so that a compromise of cellctl reaches
-no part of that exchange. cellctl's admission scope (cellctl.yaml, rule 1) confines it to cell namespaces and
-its own, so it can write neither this namespace nor the observers'.
+reads the worker's Pod, claim, volume and LogicalVolume from the Kubernetes API, has Substrate sign the
+permission and consumes it once. It runs its own image, in its own namespace, with its own database role, so
+that a compromise of cellctl reaches no part of that exchange. cellctl's admission scope (cellctl.yaml, rule 1)
+confines it to cell namespaces and its own, so it cannot write this namespace.
 
-Its callers trust the CA that cert-manager mints here; it publishes that CA into the observers' ConfigMap
-(node-observer.yaml) and its own listener serves a certificate from the same CA. Secrets enter by reference only.
+Its callers trust the CA that cert-manager mints here, and its own listener serves a certificate from that CA.
+Secrets enter by reference only.
 */ -}}
 {{- include "exomem.requirePrivateRangesDenied" (dict "root" . "feature" "protectedExecutor") }}
 {{- $executor := .Values.protectedExecutor }}
@@ -19,18 +19,12 @@ Its callers trust the CA that cert-manager mints here; it publishes that CA into
 {{- if not (index .Values "cert-manager").enabled }}
 {{- fail "protectedExecutor.enabled requires cert-manager.enabled, which issues the executor's certificates" }}
 {{- end }}
-{{- range $namespace := list $executor.namespace $executor.observerNamespace }}
-{{- if or (regexMatch $cellPattern $namespace) (eq $namespace $.Values.cellctl.namespace) }}
-{{- fail (printf "protectedExecutor namespace %s must be neither a cell namespace nor cellctl.namespace" $namespace) }}
-{{- end }}
-{{- end }}
-{{- if eq $executor.namespace $executor.observerNamespace }}
-{{- fail "protectedExecutor.namespace and protectedExecutor.observerNamespace must differ" }}
+{{- if or (regexMatch $cellPattern $executor.namespace) (eq $executor.namespace .Values.cellctl.namespace) }}
+{{- fail (printf "protectedExecutor namespace %s must be neither a cell namespace nor cellctl.namespace" $executor.namespace) }}
 {{- end }}
 {{- /* namespaces.yaml already refuses an empty edge.apiServerCidrs. */ -}}
 {{- $apiServerCidrs := .Values.edge.apiServerCidrs }}
 {{- $tlsDir := "/run/exomem/tls" }}
-{{- $clientDir := "/run/exomem/observer-client" }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -64,8 +58,9 @@ metadata:
   namespace: {{ $executor.namespace }}
 automountServiceAccountToken: true
 ---
-# The executor reviews each worker's token, reads the worker's Pod to find its node and its mounts, and reads
-# that node. It holds no other cluster-wide access.
+# The executor reviews each worker's token and reads, by name, the worker's Pod and the chain from its claim to
+# the disk: the cell's namespace, the claim, the volume and, for TopoLVM, the LogicalVolume. It writes nothing
+# and holds no other cluster-wide access.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -75,7 +70,10 @@ rules:
     resources: ["tokenreviews"]
     verbs: ["create"]
   - apiGroups: [""]
-    resources: ["pods", "nodes"]
+    resources: ["namespaces", "pods", "persistentvolumeclaims", "persistentvolumes"]
+    verbs: ["get"]
+  - apiGroups: ["topolvm.io"]
+    resources: ["logicalvolumes"]
     verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -91,38 +89,7 @@ subjects:
     name: {{ $name }}
     namespace: {{ $executor.namespace }}
 ---
-# In the observers' namespace the executor lists the observer Pods to find the one on a worker's node, and
-# publishes its CA into the one ConfigMap that Helm creates there (node-observer.yaml), so it needs no create verb.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: {{ $name }}
-  namespace: {{ $executor.observerNamespace }}
-rules:
-  - apiGroups: [""]
-    resources: ["pods"]
-    verbs: ["list"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
-    resourceNames: [{{ include "exomem.protectedExecutorCaConfigMap" . | quote }}]
-    verbs: ["get", "update"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: {{ $name }}
-  namespace: {{ $executor.observerNamespace }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
-  name: {{ $name }}
-subjects:
-  - kind: ServiceAccount
-    name: {{ $name }}
-    namespace: {{ $executor.namespace }}
----
-# One private CA for the executor and its observers' clients. The serving certificate carries the server auth
-# usage only and the client certificate the client auth usage only, so neither can stand in for the other.
+# One private CA for the executor. Its serving certificate carries the server auth usage only.
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
@@ -179,26 +146,6 @@ spec:
     - {{ $name }}.{{ $executor.namespace }}
     - {{ $name }}.{{ $executor.namespace }}.svc
     - {{ $name }}.{{ $executor.namespace }}.svc.cluster.local
-  issuerRef:
-    name: {{ $name }}-ca
-    kind: Issuer
-    group: cert-manager.io
----
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata:
-  name: {{ $name }}-observer-client
-  namespace: {{ $executor.namespace }}
-spec:
-  secretName: {{ $name }}-observer-client
-  commonName: {{ $name }}
-  duration: 720h
-  renewBefore: 240h
-  privateKey:
-    algorithm: ECDSA
-    size: 256
-    rotationPolicy: Always
-  usages: [digital signature, client auth]
   issuerRef:
     name: {{ $name }}-ca
     kind: Issuer
@@ -291,14 +238,8 @@ spec:
             {{- end }}
             - name: EXOMEM_EXECUTOR_CELL_NAMESPACE_PREFIX
               value: {{ include "exomem.cellNamespacePrefix" . | quote }}
-            - name: EXOMEM_EXECUTOR_OBSERVER_NAMESPACE
-              value: {{ $executor.observerNamespace | quote }}
-            - name: EXOMEM_EXECUTOR_OBSERVER_PORT
-              value: {{ $executor.observerPort | quote }}
             - name: EXOMEM_EXECUTOR_TLS_DIR
               value: {{ $tlsDir }}
-            - name: EXOMEM_EXECUTOR_OBSERVER_CLIENT_DIR
-              value: {{ $clientDir }}
           ports:
             - name: api
               containerPort: {{ $port }}
@@ -332,9 +273,6 @@ spec:
             - name: serving
               mountPath: {{ $tlsDir }}
               readOnly: true
-            - name: observer-client
-              mountPath: {{ $clientDir }}
-              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
@@ -342,14 +280,11 @@ spec:
         - name: serving
           secret:
             secretName: {{ $name }}-serving
-        - name: observer-client
-          secret:
-            secretName: {{ $name }}-observer-client
 ---
 # Ingress: the restore workers, and the serving Pods that register an import, in cell namespaces (every one
 # carries exomem.io/cloud-cell); the metrics port only from the named scraper namespace. Egress: the control
 # database, the API server at its own address on 6443 (kube-router evaluates egress after DNAT, so the Service
-# IP does not match), the observers, cluster DNS, and Substrate's signing endpoint over public HTTPS.
+# IP does not match), cluster DNS, and Substrate's signing endpoint over public HTTPS.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -395,16 +330,6 @@ spec:
       ports:
         - protocol: TCP
           port: 6443
-    - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ $executor.observerNamespace }}
-          podSelector:
-            matchLabels:
-              app: exomem-node-observer
-      ports:
-        - protocol: TCP
-          port: {{ $executor.observerPort }}
     - to:
         - namespaceSelector:
             matchLabels:

@@ -18,9 +18,3 @@ def setting(env: Mapping[str, str], name: str) -> str:
         raise ServiceConfigError(f"{name} is not set")
     return value
 
-
-def port(env: Mapping[str, str], name: str) -> int:
-    value = setting(env, name)
-    if not (value.isascii() and value.isdecimal() and 0 < int(value) < 65536):
-        raise ServiceConfigError(f"{name} is not a port")
-    return int(value)

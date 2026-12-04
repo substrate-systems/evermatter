@@ -1,204 +1,101 @@
-"""The executor's mounted-storage evidence for a restore worker (contain-cloud-controller-compromise D4).
+"""The executor's evidence of the storage a restore worker has mounted (contain-cloud-controller-compromise D4).
 
-`MountEvidenceReader` is the issuer's `mount_evidence`. It finds where Kubernetes says the admitted worker
-runs, asks that node's observer (`cloud_node_observer`) over mutually authenticated TLS, and returns the
-mount only when the node's reply matches the expectation: its fresh challenge, the node and boot Kubernetes
-reports, the Pod and container, the path, the mode, the provider binding and the provider-qualified physical
-device that the node found. A reply that differs refuses.
-A node that does not answer in time leaves the request pending without taking the capacity that healthy
-nodes need.
+`MountEvidenceReader` is the issuer's `physical_device_id`. It reads the Pod-to-disk chain from the Kubernetes
+API with the executor's own identity and returns the provider-qualified physical device only when every link
+agrees with the journal: the worker Pod that the journal admitted, its restore container's one mount at the
+worker's path (no subPath, the required mode), the claim that mount names, the volume that claim is bound to
+and, for TopoLVM, the LogicalVolume with its physical UUID and origin chain.
+
+`cellctl` cannot alter that chain. The Pod's volumes are immutable and its UID is pinned by the journal, and the
+chart's admission rules and RBAC deny `cellctl` the writes that would repoint a claim, a volume, a
+LogicalVolume or a snapshot. A faulty kubelet or storage driver is outside the model: it would mount another
+volume than the API object names.
+Every read is bounded and the whole exchange runs under one deadline.
 """
 
 from __future__ import annotations
 
 import asyncio
-import secrets
-import ssl
-from collections.abc import Awaitable, Callable
-from typing import NamedTuple
+from collections.abc import Callable
 from urllib.parse import quote
 
 import httpx
-from pydantic import ValidationError
 
 from .cloud_kubernetes import field, kubernetes_object
-from .cloud_node_observation import (
-    OBSERVATION_PATH,
-    REPLY_MAX_BYTES,
-    MountPath,
-    Observation,
-    ObservationRequest,
-    Refusal,
-    StorageBinding,
-)
-from .cloud_restore_executor import (
-    Fence,
-    MountEvidence,
-    PermissionRefused,
-    PermissionUnavailable,
-    WorkerNames,
-)
+from .cloud_restore_executor import Fence, PermissionRefused, PermissionUnavailable, WorkerNames
+from .cloud_storage_binding import BindingStore, journal_volume, read_cell_volume
 
 _DEADLINE_SECONDS = 2.0
 
 
-class ExpectedMount(NamedTuple):
-    """What the executor requires of one of the worker's mounts, from its protected journal and the provider."""
-
-    mount_path: MountPath
-    read_only: bool
-    binding: StorageBinding
+def _items(document: object, *path: str) -> list[dict]:
+    items = field(document, *path)
+    return [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
 
 
-class Placement(NamedTuple):
-    """Where Kubernetes says the worker's container runs."""
-
-    node_name: str
-    boot_id: str
-    container_id: str
-
-
-def observer_tls_context(*, ca_file: str, cert_file: str, key_file: str) -> ssl.SSLContext:
-    """The executor's side of the node channel: trust only the observer CA and present the executor's certificate."""
-    context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=ca_file)
-    context.minimum_version = ssl.TLSVersion.TLSv1_3
-    context.load_cert_chain(cert_file, key_file)
-    return context
-
-
-async def read_placement(api: httpx.AsyncClient, names: WorkerNames, *, pod_uid: str, container: str) -> Placement:
-    """The node, its boot and the running container of the admitted worker, as the kubelet reported them."""
-    pod = await kubernetes_object(
-        api, f"/api/v1/namespaces/{quote(names.namespace, safe='')}/pods/{quote(names.pod_name, safe='')}",
-        absent="Kubernetes no longer holds the worker's Pod",
-    )
-    if field(pod, "metadata", "uid") != pod_uid:
-        raise PermissionRefused("the Pod that Kubernetes holds under the worker's name is another Pod")
-    node_name = field(pod, "spec", "nodeName")
-    statuses = field(pod, "status", "containerStatuses")
-    running = [
-        status for status in statuses if isinstance(status, dict) and status.get("name") == container
-    ] if isinstance(statuses, list) else []
-    # The kubelet writes `<runtime>://<ID>`; the observer verifies the ID against its own runtime.
-    container_id = running[0].get("containerID", "").partition("://")[2] if len(running) == 1 else ""
-    if not isinstance(node_name, str) or not node_name or not container_id or not field(running[0], "state", "running"):
-        raise PermissionUnavailable("the worker's container is not running on a node yet")
-    node = await kubernetes_object(
-        api, f"/api/v1/nodes/{quote(node_name, safe='')}", absent="Kubernetes no longer holds the worker's node",
-    )
-    boot_id = field(node, "status", "nodeInfo", "bootID")
-    if field(node, "metadata", "name") != node_name or not isinstance(boot_id, str):
-        raise PermissionUnavailable("Kubernetes did not report the worker's node boot")
-    return Placement(node_name, boot_id, container_id)
-
-
-class _NodeShare:
-    """One node's slice of the observer capacity, kept only while a request holds or awaits it."""
-
-    __slots__ = ("holders", "semaphore")
-
-    def __init__(self, limit: int) -> None:
-        self.semaphore = asyncio.Semaphore(limit)
-        self.holders = 0
+def _mounted_claim(pod: dict, *, container: str, mount_path: str, read_only: bool) -> str:
+    """The name of the claim at the container's one mount of `mount_path`, which must have the required mode."""
+    containers = [item for item in _items(pod, "spec", "containers") if item.get("name") == container]
+    mounts = [mount for mount in _items(containers[0], "volumeMounts") if mount.get("mountPath") == mount_path] \
+        if len(containers) == 1 else []
+    if len(mounts) != 1 or mounts[0].get("subPath") or mounts[0].get("subPathExpr"):
+        raise PermissionRefused("the worker does not mount a whole volume at its data path")
+    volumes = [volume for volume in _items(pod, "spec", "volumes") if volume.get("name") == mounts[0].get("name")]
+    source = field(volumes[0], "persistentVolumeClaim") if len(volumes) == 1 else None
+    claim_name = field(source, "claimName")
+    if not isinstance(claim_name, str) or not claim_name:
+        raise PermissionRefused("the worker's data mount is not a claim")
+    if (bool(mounts[0].get("readOnly")) or bool(field(source, "readOnly"))) != read_only:
+        raise PermissionRefused("the worker's data mount does not have the required mode")
+    return claim_name
 
 
 class MountEvidenceReader:
-    """The mount evidence of the worker that the journal admitted for `fence`.
-
-    Capacity is bounded per node and overall, and every wait for it counts against the same deadline as the
-    node's answer. A node holds at most `per_node_limit` of the `total_limit` slots, so a node that never
-    answers cannot take the slots that healthy nodes need. Its requests wait, then fail as unavailable.
-    """
+    """The physical device under the data mount of the worker that the journal admitted for `fence`."""
 
     def __init__(
         self,
         *,
         kubernetes_api: httpx.AsyncClient,
-        observer: httpx.AsyncClient,
-        observer_url: Callable[[str], Awaitable[str]],
+        store: BindingStore,
         worker_names: Callable[[Fence], WorkerNames],
         container: str,
-        expected: Callable[[Fence], Awaitable[ExpectedMount]],
-        total_limit: int = 8,
-        per_node_limit: int = 2,
+        mount_path: str,
+        read_only: bool,
         deadline_seconds: float = _DEADLINE_SECONDS,
     ) -> None:
-        if not 1 <= per_node_limit < total_limit:
-            raise ValueError("a node's share of the observer capacity must be smaller than the whole")
-        self._api, self._observer, self._url, self._names = kubernetes_api, observer, observer_url, worker_names
-        self._container, self._expected, self._deadline = container, expected, deadline_seconds
-        self._total = asyncio.Semaphore(total_limit)
-        self._per_node_limit = per_node_limit
-        self._shares: dict[str, _NodeShare] = {}
+        self._api, self._store, self._names = kubernetes_api, store, worker_names
+        self._container, self._mount_path, self._read_only = container, mount_path, read_only
+        self._deadline = deadline_seconds
 
-    async def __call__(self, fence: Fence) -> MountEvidence:
+    async def __call__(self, fence: Fence) -> str:
         try:
             async with asyncio.timeout(self._deadline):
                 return await self._evidence(fence)
         except TimeoutError:
-            raise PermissionUnavailable("the node observer did not answer in time") from None
+            raise PermissionUnavailable("Kubernetes did not answer in time") from None
 
-    async def _evidence(self, fence: Fence) -> MountEvidence:
+    async def _evidence(self, fence: Fence) -> str:
         pod_uid = fence.worker_pod_uid
         if pod_uid is None:
             raise PermissionRefused("the journal holds no worker Pod for this fence")
-        expected = await self._expected(fence)
-        placement = await read_placement(
-            self._api, self._names(fence), pod_uid=str(pod_uid), container=self._container,
+        bound = await journal_volume(self._store, fence)
+        names = self._names(fence)
+        pod = await kubernetes_object(
+            self._api, f"/api/v1/namespaces/{quote(names.namespace, safe='')}/pods/{quote(names.pod_name, safe='')}",
+            absent="Kubernetes no longer holds the worker's Pod",
         )
-        request = ObservationRequest(
-            challenge=secrets.token_hex(16), pod_uid=str(pod_uid), container_id=placement.container_id,
-            mount_path=expected.mount_path, binding=expected.binding,
+        if field(pod, "metadata", "uid") != str(pod_uid) or field(pod, "metadata", "deletionTimestamp"):
+            raise PermissionRefused("the Pod that Kubernetes holds under the worker's name is not the admitted worker")
+        statuses = [item for item in _items(pod, "status", "containerStatuses") if item.get("name") == self._container]
+        if field(pod, "status", "phase") != "Running" or len(statuses) != 1 or not (
+            statuses[0].get("started") is True and field(statuses[0], "state", "running")
+        ):
+            raise PermissionUnavailable("the worker's container is not running yet")
+        claim_name = _mounted_claim(
+            pod, container=self._container, mount_path=self._mount_path, read_only=self._read_only,
         )
-        # The address lookup is a Kubernetes read, so it runs inside the deadline and before any observer slot.
-        reply = await self._ask(placement.node_name, await self._url(placement.node_name), request)
-        self._check(reply, request, placement, expected)
-        return MountEvidence(reply.physical_device_id, reply.fingerprint)
-
-    async def _ask(self, node_name: str, url: str, request: ObservationRequest) -> Observation:
-        share = self._shares.setdefault(node_name, _NodeShare(self._per_node_limit))
-        share.holders += 1
-        try:
-            # Wait for the node's own share first, so that waiting on a dead node never holds an overall slot.
-            async with share.semaphore, self._total:
-                return await self._post(node_name, url, request)
-        finally:
-            share.holders -= 1
-            if share.holders == 0:
-                del self._shares[node_name]
-
-    async def _post(self, node_name: str, url: str, request: ObservationRequest) -> Observation:
-        reply = bytearray()
-        try:
-            # The certificate must name this node: the executor connects by address but verifies the node's name.
-            async with self._observer.stream(
-                "POST", url + OBSERVATION_PATH, content=request.model_dump_json().encode(),
-                headers={"content-type": "application/json"}, extensions={"sni_hostname": node_name},
-                follow_redirects=False,
-            ) as response:
-                async for chunk in response.aiter_bytes(chunk_size=REPLY_MAX_BYTES):
-                    if len(reply) + len(chunk) > REPLY_MAX_BYTES:
-                        raise PermissionUnavailable("the node observer's reply exceeded its bound")
-                    reply += chunk
-                status = response.status_code
-        except httpx.HTTPError:
-            raise PermissionUnavailable("the node observer could not be reached") from None
-        try:
-            if status == 200:
-                return Observation.model_validate_json(reply)
-            reason = Refusal.model_validate_json(reply).reason
-        except ValidationError:
-            raise PermissionUnavailable("the node observer returned an unreadable reply") from None
-        if status == 409:
-            raise PermissionRefused(f"the node contradicts the expected mount: {reason}")
-        raise PermissionUnavailable(f"the node could not observe the mount: {reason}")
-
-    @staticmethod
-    def _check(reply: Observation, request: ObservationRequest, placement: Placement, expected: ExpectedMount) -> None:
-        # One comparison over every fact the reply binds; any difference means the node saw something else.
-        observed = (reply.challenge, reply.node_name, reply.boot_id, reply.pod_uid, reply.container_id,
-                    reply.mount_path, reply.binding, reply.physical_device_id, reply.fingerprint.read_only)
-        required = (request.challenge, placement.node_name, placement.boot_id, request.pod_uid, placement.container_id,
-                    expected.mount_path, expected.binding, expected.binding.physical_device_id, expected.read_only)
-        if observed != required:
-            raise PermissionRefused("the node's reply does not match the expected worker, node and mount")
+        mounted = await read_cell_volume(self._api, fence.cell_id, namespace=names.namespace, claim_name=claim_name)
+        if mounted != bound:
+            raise PermissionRefused("the volume under the worker's data mount is not the one its protected binding names")
+        return mounted.physical_device_id

@@ -25,7 +25,6 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import cloud_cell, cloud_origin
-from .cloud_mount import MountFingerprint
 from .cloud_restore_permission import CanonicalId, RestorePermission, verify_permission
 from .cloud_worker_identity import (
     BoundWorker,
@@ -62,15 +61,6 @@ class PermissionRequest(BaseModel):
     operation_id: CanonicalId
     pod_uid: CanonicalId
     process_nonce: CanonicalId
-
-
-class MountEvidence(NamedTuple):
-    """The mounted storage the node observer reports for the admitted writer.
-
-    `physical_device_id` is qualified by its provider; Substrate signs it as it is."""
-
-    physical_device_id: str
-    fingerprint: MountFingerprint
 
 
 class WorkerNames(NamedTuple):
@@ -168,7 +158,9 @@ class RestorePermissionIssuer:
     audience: str
     grant_public_key: str
     worker_names: Callable[[Fence], WorkerNames]
-    mount_evidence: Callable[[Fence], Awaitable[MountEvidence]]
+    # The provider-qualified physical device under the admitted worker's data mount, read from the Kubernetes API.
+    # Substrate signs it as it is.
+    physical_device_id: Callable[[Fence], Awaitable[str]]
     grant_next_public_key: str = ""
 
     async def issue(self, request: PermissionRequest, token: str) -> str:
@@ -204,14 +196,13 @@ class RestorePermissionIssuer:
                 identity = {"pod_uid": pod_uid, "account_uid": account_uid, "process_nonce": process_nonce}
                 if receipt := await self.journal.read_consumed_grant(fence, **identity):
                     return receipt
-                evidence = await self.mount_evidence(fence)
+                physical_device_id = await self.physical_device_id(fence)
                 signed = await self.signer.sign({
                     "cell_id": request.cell_id, "operation_id": request.operation_id,
                     "writer_id": str(fence.writer_id), "fence_generation": fence.fence_generation,
                     "pod_uid": str(pod_uid), "account_uid": str(account_uid),
                     "process_nonce": request.process_nonce, "storage_binding_id": str(fence.storage_binding_id),
-                    "physical_device_id": evidence.physical_device_id,
-                    "fingerprint": evidence.fingerprint.model_dump(mode="json"),
+                    "physical_device_id": physical_device_id,
                 }, deadline=deadline)
         except TimeoutError:
             raise PermissionUnavailable("the permission could not be signed in time") from None

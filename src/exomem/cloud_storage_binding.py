@@ -1,7 +1,7 @@
 """The executor's protected storage binding (contain-cloud-controller-compromise D4, "Mounted storage evidence").
 
 A restore writer fence names a storage binding by ID. The binding record says which provider volume that ID
-means, and `BoundMount` turns it into the mount that the node observer must find.
+means, and `restore_evidence` checks the live Pod-to-disk chain against it.
 
 The executor creates a binding from objects that the storage provider owns and reads with its own Kubernetes
 identity: the volume that the cell's claim is bound to and, for TopoLVM, the LogicalVolume with its physical
@@ -15,6 +15,7 @@ Refusals use the executor's two outcomes: `PermissionRefused` does not change on
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import NamedTuple, Protocol
@@ -22,18 +23,8 @@ from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import httpx
-from pydantic import ValidationError
 
 from .cloud_kubernetes import field, kubernetes_object
-from .cloud_node_observation import (
-    MAX_ORIGINS,
-    HetznerBinding,
-    MountPath,
-    StorageBinding,
-    TopoLvmBinding,
-    hetzner_device_path,
-)
-from .cloud_restore_evidence import ExpectedMount
 from .cloud_restore_executor import Fence, PermissionRefused
 
 # The CSI driver names of the two providers, which each provider's documentation fixes.
@@ -41,6 +32,21 @@ _TOPOLVM_DRIVER = "topolvm.io"
 _HETZNER_DRIVER = "csi.hetzner.cloud"
 # The platform labels a cell's namespace with its cell ID; the same label the operator's restore preview checks.
 _CELL_LABEL = "exomem.io/cloud-cell"
+# The longest snapshot and clone chain that a binding names, as the executor's journal bounds it too.
+MAX_ORIGINS = 8
+# The two patterns below check the shape of a provider identifier, never its meaning. `lvs -o lv_uuid` prints 32
+# characters in groups of 6-4-4-4-4-4-6, the identity TopoLVM reports as `physicalUUID`; a Hetzner volume ID is a
+# positive integer that fits 64 bits.
+_LVM_UUID = re.compile(r"[0-9A-Za-z]{6}(-[0-9A-Za-z]{4}){5}-[0-9A-Za-z]{6}")
+_HETZNER_VOLUME_ID = re.compile(r"[1-9][0-9]{0,18}")
+
+
+def qualified_device_id(provider: str, identifier: str) -> str:
+    """A physical device's identity as the executor and Substrate carry it: the provider, then its own identifier.
+
+    Substrate signs this string as it is and never reads inside it, so one provider's identifier cannot pass for another's.
+    """
+    return f"{provider}:{identifier}"
 
 
 class VolumeIdentity(NamedTuple):
@@ -50,23 +56,22 @@ class VolumeIdentity(NamedTuple):
     csi_volume_handle: str
     # TopoLVM's physical logical-volume UUID. A Hetzner volume's handle is its identity, so it has none.
     physical_uuid: str | None
-    # TopoLVM's snapshot and clone origins by physical UUID, nearest first; exactly what the node must find.
+    # TopoLVM's snapshot and clone origins by physical UUID, nearest first.
     lineage: tuple[str, ...]
     namespace_uid: UUID
     claim_uid: UUID
     volume_uid: UUID
 
-    def storage_binding(self) -> StorageBinding:
-        """What the node observer verifies. Refuses an identity that has no valid provider shape."""
-        try:
-            if self.provider == "topolvm" and self.physical_uuid is not None:
-                return TopoLvmBinding(kind="topolvm", physical_uuid=self.physical_uuid, origins=self.lineage)
-            if self.provider == "hetzner" and self.physical_uuid is None and not self.lineage:
-                return HetznerBinding(
-                    kind="hetzner", volume_id=self.csi_volume_handle, device_path=hetzner_device_path(self.csi_volume_handle),
-                )
-        except ValidationError:
-            pass
+    @property
+    def physical_device_id(self) -> str:
+        """The provider-qualified physical device. Refuses an identity that has no valid provider shape."""
+        if self.provider == "topolvm" and self.physical_uuid is not None:
+            chain = (self.physical_uuid, *self.lineage)
+            if len(self.lineage) <= MAX_ORIGINS and all(_LVM_UUID.fullmatch(item) for item in chain):
+                return qualified_device_id("topolvm", self.physical_uuid)
+        elif (self.provider == "hetzner" and self.physical_uuid is None and not self.lineage
+              and _HETZNER_VOLUME_ID.fullmatch(self.csi_volume_handle)):
+            return qualified_device_id("hetzner", self.csi_volume_handle)
         raise PermissionRefused("the recorded volume has no valid provider identity")
 
 
@@ -203,8 +208,8 @@ async def read_cell_volume(api: httpx.AsyncClient, cell_id: str, *, namespace: s
     elif driver == _HETZNER_DRIVER:
         identity = VolumeIdentity("hetzner", handle, None, (), namespace_uid, claim_uid, volume_uid)
     else:
-        raise PermissionRefused("the cell's volume is not on a provider whose volumes the node can verify")
-    identity.storage_binding()  # the identity must have a valid provider shape before anything records it
+        raise PermissionRefused("the cell's volume is not on a provider whose volumes the executor can verify")
+    _ = identity.physical_device_id  # the identity must have a valid provider shape before anything records it
     return identity
 
 
@@ -261,23 +266,13 @@ class StorageBindings:
         return replaced
 
 
-@dataclass(frozen=True, slots=True)
-class BoundMount:
-    """`MountEvidenceReader`'s `expected`: the mount that the fence's protected binding names.
-
-    The worker's mount path and mode come from the executor's admitted worker template, not from the journal row.
-    """
-
-    store: BindingStore
-    mount_path: MountPath
-    read_only: bool
-
-    async def __call__(self, fence: Fence) -> ExpectedMount:
-        record = await self.store.get(fence.storage_binding_id)
-        if record is None:
-            raise PermissionRefused("the journal holds no storage binding for this writer")
-        if record.cell_id != fence.cell_id:
-            raise PermissionRefused("the writer's storage binding belongs to another cell")
-        if record.superseded:
-            raise PermissionRefused("the platform replaced this writer's volume after its binding was recorded")
-        return ExpectedMount(self.mount_path, self.read_only, volume_of(record).storage_binding())
+async def journal_volume(store: BindingStore, fence: Fence) -> VolumeIdentity:
+    """The provider volume that the fence's protected binding names."""
+    record = await store.get(fence.storage_binding_id)
+    if record is None:
+        raise PermissionRefused("the journal holds no storage binding for this writer")
+    if record.cell_id != fence.cell_id:
+        raise PermissionRefused("the writer's storage binding belongs to another cell")
+    if record.superseded:
+        raise PermissionRefused("the platform replaced this writer's volume after its binding was recorded")
+    return volume_of(record)

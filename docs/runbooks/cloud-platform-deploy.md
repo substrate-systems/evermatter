@@ -231,9 +231,9 @@ To raise the floor, hold new upgrades and restores until existing attempts finis
 ### Enable the protected executor
 
 `protectedExecutor.enabled` is `false` by default and a release changes nothing until you set it. When it is
-`true`, the chart renders the executor in its own namespace (`protectedExecutor.namespace`) and one node observer on
-every node in another (`protectedExecutor.observerNamespace`). It needs `cert-manager.enabled`, which issues the
-executor's certificates.
+`true`, the chart renders the executor in its own namespace (`protectedExecutor.namespace`). It needs
+`cert-manager.enabled`, which issues the executor's serving certificate. The executor reads each restore worker's
+Pod, claim, volume and LogicalVolume from the Kubernetes API with get-only access.
 
 1. Create the control database role `exomem_executor` where you create `exomem_cellctl`.
 2. Create the Secret `protectedExecutor.databaseDsnSecretName` in the executor namespace, with the role's DSN under the key `protectedExecutor.databaseDsnSecretKey`.
@@ -241,15 +241,9 @@ executor's certificates.
 4. Create the Secret `protectedExecutor.restoreSecretName` in the executor namespace with that secret, and give Substrate the same value.
 5. Set `protectedExecutor.substrateOrigin` to Substrate's https origin. If Substrate answers on a private address, set `protectedExecutor.substrateEgressCidrs` to it.
 6. Set `protectedExecutor.metricsScrapeNamespace` to the namespace of your metrics scraper, or leave it empty to admit none.
-7. Render and apply the release. The executor and every observer become Ready; an observer stays not Ready until the executor has published its CA, which takes seconds.
+7. Render and apply the release. The executor becomes Ready.
 
-An observer reads the node's kubelet serving certificate from the K3s agent directory. K3s rewrites that file at
-each agent start, and the observer loads the new one without a restart. A TopoLVM node answers "unavailable" until
-the restore-execution release adds its privileged observer.
-
-An observer's trust in the executor CA only grows while it runs. When you withdraw a CA early, because its key leaked,
-restart the observers so that they drop it: `kubectl -n exomem-node-observer rollout restart daemonset/exomem-node-observer`.
-A CA that expires needs no restart.
+A faulty kubelet or storage driver that mounts another volume than the Pod's claim names is outside this design.
 
 ### Render the key retention sources
 

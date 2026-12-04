@@ -33,10 +33,7 @@ def _env(**changes: str) -> dict[str, str]:
         service.SECRET_ENV: SECRET,
         service.cloud_grant.GRANT_PUBLIC_KEY_ENV: KEY,
         service.NAMESPACE_PREFIX_ENV: "exo-cell-",
-        service.OBSERVER_NAMESPACE_ENV: "exo-node-observer",
-        service.OBSERVER_PORT_ENV: "8771",
         service.TLS_DIR_ENV: "/run/executor/tls",
-        service.OBSERVER_CLIENT_DIR_ENV: "/run/executor/observer-client",
         "KUBERNETES_SERVICE_HOST": "10.43.0.1",
         "KUBERNETES_SERVICE_PORT": "443",
     }

@@ -13,7 +13,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from . import cloud_cell, cloud_grant
-from .cloud_mount import open_verified_mount, sync_mount
+from .cloud_mount import open_mount_root, sync_mount
 from .cloud_restore_permission import CloneSource, ResticSource, request_permission
 
 
@@ -85,23 +85,21 @@ def run_protected_restore(
     permission = asyncio.run(request_permission(cell_id, operation_id))
     deadline = time.monotonic() + (permission.exp - time.time())
     source = permission.source
-    expected = permission.destination.fingerprint
-    if expected.read_only:
-        raise ValueError("the restore destination must be writable")
     repository = None
     if isinstance(source, ResticSource):
         if source.snapshot_id != snapshot_id:
             raise ValueError("the Job and its permission name different snapshots")
         repository = _restic_repository(source, cell_id)
-    elif (snapshot_id is not None or not source.mount.fingerprint.read_only
-          or source.mount.physical_device_id == permission.destination.physical_device_id):
-        raise ValueError("the restore permission does not name a separate read-only clone")
+    elif snapshot_id is not None or source.mount.physical_device_id == permission.destination.physical_device_id:
+        raise ValueError("the restore permission does not name a separate clone")
 
     with ExitStack() as opened:
-        data_fd = opened.enter_context(open_verified_mount(data, expected))
+        data_fd = opened.enter_context(open_mount_root(data, read_only=False))
         clone_fd = None
         if isinstance(source, CloneSource):
-            clone_fd = opened.enter_context(open_verified_mount(clone, source.mount.fingerprint))
+            clone_fd = opened.enter_context(open_mount_root(clone, read_only=True))
+            if os.fstat(clone_fd).st_dev == os.fstat(data_fd).st_dev:
+                raise OSError("the clone is mounted from the destination's own filesystem")
             _validate_roots(roots, clone_fd)
         prior = _validate_roots(roots, data_fd, missing_allowed=True)
         _remaining(deadline)

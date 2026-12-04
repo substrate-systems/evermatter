@@ -13,9 +13,8 @@ exomem-protected-executor
 {{- end -}}
 
 {{- /*
-The ConfigMap that holds the executor's CA bundle under the key ca.pem: in the observers' namespace, where the
-executor publishes it, and in a cell namespace, where an import registration mounts it. The code reads the same
-name from CA_CONFIGMAP (cloud_observer_directory) and IMPORT_EXECUTOR_CA_CONFIGMAP (cellctl.manifests).
+The ConfigMap that holds the executor's CA bundle under the key ca.pem, in a cell namespace, where an import
+registration mounts it. The code reads the same name from IMPORT_EXECUTOR_CA_CONFIGMAP (cellctl.manifests).
 */ -}}
 {{- define "exomem.protectedExecutorCaConfigMap" -}}
 exomem-protected-executor-ca

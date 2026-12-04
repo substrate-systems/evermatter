@@ -894,7 +894,7 @@ jobs:
             org.opencontainers.image.version=${{ steps.meta.outputs.version }}
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
 
-      # The protected executor and node observer image: a slim target of the root Dockerfile, built from the
+      # The protected executor image: a slim target of the root Dockerfile, built from the
       # same source as the cloud image (contain-cloud-controller-compromise D4). The plan lists it only for a
       # tag whose tree has the executor service, so an older tag skips these steps.
       - name: Build and push native protected executor image

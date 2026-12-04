@@ -18,10 +18,8 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from exomem import cloud_executor_service as service
 from exomem import cloud_grant, cloud_restore_executor
-from exomem.cloud_mount import MountFingerprint
 from exomem.cloud_restore_executor import (
     EXECUTOR_SIGNATURE_HEADER,
-    MountEvidence,
     RestorePermissionIssuer,
     SubstrateSigner,
     WorkerNames,
@@ -34,10 +32,7 @@ from tests.test_writer_fence import _bind
 
 AUDIENCE = "https://executor.example.test" + RESTORE_PERMISSION_PATH
 NAMES = WorkerNames("cell-example", "restore", "restore-job")
-EVIDENCE = MountEvidence(
-    "device-fixture",
-    MountFingerprint(mount_id="18446744073709551615", device_major=8, device_minor=17, inode="2", read_only=False),
-)
+PHYSICAL_DEVICE_ID = "device-fixture"
 
 
 class Substrate:
@@ -69,7 +64,7 @@ class Substrate:
             "destination": {
                 "storage_binding_id": body["storage_binding_id"], "namespace_uid": str(uuid4()),
                 "claim_uid": str(uuid4()), "volume_uid": str(uuid4()), "csi_handle": "volume-2",
-                "physical_device_id": body["physical_device_id"], "fingerprint": body["fingerprint"],
+                "physical_device_id": body["physical_device_id"],
             },
         }, self.key, algorithm="EdDSA")
         return httpx.Response(200, json={"grant": grant})
@@ -98,8 +93,8 @@ async def _worker_route(cell_db):
                 }},
             }})
 
-        async def evidence(_fence) -> MountEvidence:
-            return EVIDENCE
+        async def physical_device_id(_fence) -> str:
+            return PHYSICAL_DEVICE_ID
 
         issuer = RestorePermissionIssuer(
             journal=journal,
@@ -111,7 +106,7 @@ async def _worker_route(cell_db):
                 base_url="https://kubernetes.example.test", transport=httpx.MockTransport(token_review),
             ),
             audience=AUDIENCE, grant_public_key=substrate.public_key, worker_names=lambda _fence: NAMES,
-            mount_evidence=evidence,
+            physical_device_id=physical_device_id,
         )
         app = service.restore_app(issuer, CollectorRegistry())
         body = {"cell_id": cell, "operation_id": str(fence.attempt_id), "pod_uid": str(pod), "process_nonce": str(nonce)}

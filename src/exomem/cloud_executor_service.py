@@ -2,7 +2,7 @@
 (contain-cloud-controller-compromise D4, "Restore execution").
 
 A restore worker sends its Kubernetes credential and the name of its operation. The route authenticates that
-worker against the writer-fence journal, collects the node's evidence of the mounted storage, has Substrate
+worker against the writer-fence journal, reads the storage under its data mount from the Kubernetes API, has Substrate
 sign the permission, consumes it once in the journal and returns the receipt. The exchange itself is
 `cloud_restore_executor`; this module configures it, serves it and keeps its credentials current.
 
@@ -36,8 +36,7 @@ from starlette.routing import Route
 from . import cloud_cell, cloud_grant, cloud_origin
 from .cloud_binding_store import StorageBindingJournal
 from .cloud_executor_db import executor_pool
-from .cloud_observer_directory import CaBundlePublisher, ObserverDirectory
-from .cloud_restore_evidence import MountEvidenceReader, observer_tls_context
+from .cloud_restore_evidence import MountEvidenceReader
 from .cloud_restore_executor import (
     SUBSTRATE_PERMISSION_PATH,
     PermissionRefused,
@@ -53,9 +52,8 @@ from .cloud_restore_worker import (
     WORKER_MOUNT_READ_ONLY,
     worker_names,
 )
-from .cloud_service_config import ServiceConfigError, port, setting
+from .cloud_service_config import ServiceConfigError, setting
 from .cloud_service_tls import reload_when_rewritten, server, server_context
-from .cloud_storage_binding import BoundMount
 from .cloud_worker_identity import TOKEN_MAX_BYTES
 from .cloud_writer_fence import WriterFenceJournal
 
@@ -64,16 +62,13 @@ DATABASE_DSN_ENV = "EXOMEM_EXECUTOR_DATABASE_DSN"
 SUBSTRATE_ORIGIN_ENV = "EXOMEM_EXECUTOR_SUBSTRATE_ORIGIN"
 SECRET_ENV = "EXOMEM_CLOUD_RESTORE_EXECUTOR_SECRET"
 NAMESPACE_PREFIX_ENV = "EXOMEM_EXECUTOR_CELL_NAMESPACE_PREFIX"
-OBSERVER_NAMESPACE_ENV = "EXOMEM_EXECUTOR_OBSERVER_NAMESPACE"
-OBSERVER_PORT_ENV = "EXOMEM_EXECUTOR_OBSERVER_PORT"
 TLS_DIR_ENV = "EXOMEM_EXECUTOR_TLS_DIR"
-OBSERVER_CLIENT_DIR_ENV = "EXOMEM_EXECUTOR_OBSERVER_CLIENT_DIR"
 
 LISTEN_PORT = 8770
 METRICS_PORT = 9090
 # Where Kubernetes mounts a Pod's own credential and the cluster CA; fixed by Kubernetes.
 SERVICE_ACCOUNT_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
-# The files that cert-manager writes into a certificate's Secret.
+# The files that cert-manager writes into a certificate's Secret; the CA name is the file next to the cluster credential.
 CERTIFICATE, KEY, CA = "tls.crt", "tls.key", "ca.crt"
 
 # The route's capacity and the listener's, which is larger so that the route can answer "busy" itself.
@@ -85,7 +80,6 @@ _CLIENT_TIMEOUT = httpx.Timeout(2.0, connect=1.0)
 # Shape checks of fields whose format Kubernetes or the shared secret's definition fixes, not word lists.
 # The secret is printable ASCII without whitespace and at least 32 characters; Substrate checks the same shape.
 _SECRET_SHAPE = re.compile(r"[\x21-\x7e]{32,}")
-_NAMESPACE_SHAPE = re.compile(r"[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?")
 # A cell namespace is the prefix and a 16-character cell ID, inside the 63-character limit of a name.
 _NAMESPACE_PREFIX_SHAPE = re.compile(r"(?=.{1,47}$)[a-z0-9][-a-z0-9]*-")
 
@@ -121,10 +115,7 @@ class ExecutorConfig:
     grant_public_key: str
     grant_next_public_key: str
     namespace_prefix: str
-    observer_namespace: str
-    observer_port: int
     tls_dir: Path
-    observer_client_dir: Path
     kubernetes_origin: str
 
     @classmethod
@@ -133,11 +124,8 @@ class ExecutorConfig:
         if not _SECRET_SHAPE.fullmatch(env.get(SECRET_ENV, "")):
             raise ServiceConfigError(f"{SECRET_ENV} must be 32 or more printable ASCII characters without whitespace")
         namespace_prefix = setting(env, NAMESPACE_PREFIX_ENV)
-        observer_namespace = setting(env, OBSERVER_NAMESPACE_ENV)
         if not _NAMESPACE_PREFIX_SHAPE.fullmatch(namespace_prefix):
             raise ServiceConfigError(f"{NAMESPACE_PREFIX_ENV} is not a cell namespace prefix")
-        if not _NAMESPACE_SHAPE.fullmatch(observer_namespace):
-            raise ServiceConfigError(f"{OBSERVER_NAMESPACE_ENV} is not a namespace name")
         host, kube_port = env.get("KUBERNETES_SERVICE_HOST", ""), env.get("KUBERNETES_SERVICE_PORT", "")
         if not host or not (kube_port.isascii() and kube_port.isdecimal()):
             raise ServiceConfigError("the Pod has no in-cluster Kubernetes address")
@@ -152,10 +140,7 @@ class ExecutorConfig:
             ),
             grant_next_public_key=_grant_key(grant_next, cloud_grant.GRANT_NEXT_PUBLIC_KEY_ENV) if grant_next else "",
             namespace_prefix=namespace_prefix,
-            observer_namespace=observer_namespace,
-            observer_port=port(env, OBSERVER_PORT_ENV),
             tls_dir=Path(setting(env, TLS_DIR_ENV)),
-            observer_client_dir=Path(setting(env, OBSERVER_CLIENT_DIR_ENV)),
             kubernetes_origin=f"https://{f'[{host}]' if ':' in host else host}:{kube_port}",
         )
 
@@ -283,13 +268,11 @@ def restore_app(issuer: RestorePermissionIssuer, registry: prometheus_client.Col
 
 
 def build_issuer(
-    config: ExecutorConfig, *, pool: asyncpg.Pool, kubernetes_api: httpx.AsyncClient, observer: httpx.AsyncClient,
-    substrate: httpx.AsyncClient,
+    config: ExecutorConfig, *, pool: asyncpg.Pool, kubernetes_api: httpx.AsyncClient, substrate: httpx.AsyncClient,
 ) -> RestorePermissionIssuer:
     def names(fence):
         return worker_names(fence, config.cell_namespace)
 
-    directory = ObserverDirectory(kubernetes_api, namespace=config.observer_namespace, port=config.observer_port)
     return RestorePermissionIssuer(
         journal=WriterFenceJournal(pool),
         signer=SubstrateSigner(substrate, config.substrate_origin + SUBSTRATE_PERMISSION_PATH, config.secret),
@@ -298,10 +281,9 @@ def build_issuer(
         grant_public_key=config.grant_public_key,
         grant_next_public_key=config.grant_next_public_key,
         worker_names=names,
-        mount_evidence=MountEvidenceReader(
-            kubernetes_api=kubernetes_api, observer=observer, observer_url=directory.url, worker_names=names,
-            container=WORKER_CONTAINER,
-            expected=BoundMount(StorageBindingJournal(pool), WORKER_MOUNT_PATH, WORKER_MOUNT_READ_ONLY),
+        physical_device_id=MountEvidenceReader(
+            kubernetes_api=kubernetes_api, store=StorageBindingJournal(pool), worker_names=names,
+            container=WORKER_CONTAINER, mount_path=WORKER_MOUNT_PATH, read_only=WORKER_MOUNT_READ_ONLY,
         ),
     )
 
@@ -309,39 +291,28 @@ def build_issuer(
 async def serve(config: ExecutorConfig) -> None:
     cluster_ca = SERVICE_ACCOUNT_DIR / CA
     own = (config.tls_dir / CERTIFICATE, config.tls_dir / KEY)
-    client = (config.observer_client_dir / CERTIFICATE, config.observer_client_dir / KEY)
     listener_context = server_context(*own)
-    observer_context = observer_tls_context(
-        ca_file=str(cluster_ca), cert_file=str(client[0]), key_file=str(client[1]),
-    )
     kubernetes_api = httpx.AsyncClient(
         base_url=config.kubernetes_origin, verify=ssl.create_default_context(cafile=cluster_ca),
         auth=ServiceAccountAuth(SERVICE_ACCOUNT_DIR / "token"), timeout=_CLIENT_TIMEOUT, trust_env=False,
     )
-    observer = httpx.AsyncClient(verify=observer_context, timeout=_CLIENT_TIMEOUT, trust_env=False)
     substrate = httpx.AsyncClient(
         verify=ssl.create_default_context(), timeout=httpx.Timeout(1.5), trust_env=False,
     )
     pool = await executor_pool(config.database_dsn)
     background: list[asyncio.Task] = []
     try:
-        issuer = build_issuer(config, pool=pool, kubernetes_api=kubernetes_api, observer=observer, substrate=substrate)
+        issuer = build_issuer(config, pool=pool, kubernetes_api=kubernetes_api, substrate=substrate)
         app = restore_app(issuer, prometheus_client.REGISTRY)
         prometheus_client.start_http_server(METRICS_PORT, registry=prometheus_client.REGISTRY)
-        # The listener and the observer client load their certificates again when cert-manager rewrites the files.
-        background = [asyncio.create_task(task) for task in (
-            CaBundlePublisher(
-                kubernetes_api, namespace=config.observer_namespace, ca_file=config.observer_client_dir / CA,
-            ).run(),
-            reload_when_rewritten(own, lambda: listener_context.load_cert_chain(*own)),
-            reload_when_rewritten(client, lambda: observer_context.load_cert_chain(*client)),
-        )]
+        # The listener loads its certificate again when cert-manager rewrites the files.
+        background = [asyncio.create_task(reload_when_rewritten(own, lambda: listener_context.load_cert_chain(*own)))]
         await server(app, listener_context, port=LISTEN_PORT, concurrency=_LISTENER_CONCURRENCY).serve()
     finally:
         for task in background:
             task.cancel()
         await asyncio.gather(*background, return_exceptions=True)
-        await asyncio.gather(kubernetes_api.aclose(), observer.aclose(), substrate.aclose(), pool.close())
+        await asyncio.gather(kubernetes_api.aclose(), substrate.aclose(), pool.close())
 
 
 def main() -> None:

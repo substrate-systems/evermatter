@@ -1,4 +1,4 @@
-"""A certificate that cert-manager or the kubelet rewrites is served on the next handshake, with no restart."""
+"""A certificate that cert-manager rewrites is served on the next handshake, with no restart."""
 
 import asyncio
 import datetime

@@ -1,14 +1,12 @@
-"""TLS serving for the protected cloud services, with certificate files replaced in place.
+"""TLS serving for the protected executor, with certificate files replaced in place.
 
-The executor and the node observer each serve over TLS from files that cert-manager or the kubelet rewrite
-before the old certificate expires. A server context is loaded again when a file changes, so new handshakes
-use the new certificate and no process restarts.
+The executor serves over TLS from files that cert-manager rewrites before the old certificate expires. A server
+context is loaded again when a file changes, so new handshakes use the new certificate and no process restarts.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import hashlib
 import logging
 import ssl
@@ -23,14 +21,11 @@ _RELOAD_POLL_SECONDS = 10.0
 _KEEP_ALIVE_SECONDS = 5
 
 
-def server_context(cert_file: Path, key_file: Path, *, client_ca_file: Path | None = None) -> ssl.SSLContext:
-    """A TLS 1.3 server context. With `client_ca_file`, a client must present a certificate that chains to it."""
+def server_context(cert_file: Path, key_file: Path) -> ssl.SSLContext:
+    """A TLS 1.3 server context."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.load_cert_chain(cert_file, key_file)
-    if client_ca_file is not None:
-        context.verify_mode = ssl.CERT_REQUIRED
-        context.load_verify_locations(client_ca_file)
     return context
 
 
@@ -72,23 +67,9 @@ def server(app: Callable, context: ssl.SSLContext, *, port: int, concurrency: in
     return uvicorn.Server(_config(app, port=port, concurrency=concurrency, context=context))
 
 
-class _ReadinessServer(uvicorn.Server):
-    # The TLS listener owns the process signals; this one stops when the caller asks it to.
-    @contextlib.contextmanager
-    def capture_signals(self):  # type: ignore[override]
-        yield
-
-
-def readiness_server(app: Callable, *, port: int) -> uvicorn.Server:
-    """A plain listener for a probe that cannot present a client certificate. It carries no secret."""
-    return _ReadinessServer(_config(app, port=port, concurrency=8, lifespan="off"))
-
-
-def _config(
-    app: Callable, *, port: int, concurrency: int, context: ssl.SSLContext | None = None, lifespan: str = "auto",
-) -> uvicorn.Config:
+def _config(app: Callable, *, port: int, concurrency: int, context: ssl.SSLContext) -> uvicorn.Config:
     return uvicorn.Config(
         app, host="0.0.0.0", port=port, ws="none", proxy_headers=False, server_header=False,
         limit_concurrency=concurrency, timeout_keep_alive=_KEEP_ALIVE_SECONDS, access_log=False, log_config=None,
-        lifespan=lifespan, ssl_context_factory=(lambda _config, _default: context) if context is not None else None,
+        ssl_context_factory=lambda _config, _default: context,
     )

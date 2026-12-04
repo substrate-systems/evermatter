@@ -27,7 +27,7 @@
   - Undo: add the undo source for the exact recorded prior copy to the permission verifier and to Substrate's signer.
   - Live fence: build the admission webhook (design, "Live fence failure"). Define the operator's recorded close for a fence that never clears, and the executor availability alert.
   - Deletion: move enrolled-cell storage deletion from `cellctl` to the executor. Amend `automate-cell-storage-deletion` so that, for an enrolled cell, the executor removes the namespace after the content keys retire.
-  - Built so far, not complete: the executor serves only the restore permission route. Substrate's route signs only restic sources in a generation repository, onto the confirmed destination. The node observer answers unavailable on a TopoLVM node, so only Hetzner volumes can produce mount evidence. No production code opens a fence, creates a restore worker or creates a storage binding.
+  - Built so far, not complete: the executor serves only the restore permission route. Substrate's route signs only restic sources in a generation repository, onto the confirmed destination. The executor reads the Pod-to-disk chain from the Kubernetes API for both TopoLVM and Hetzner volumes. No production code opens a fence, creates a restore worker or creates a storage binding.
 
 ## 4. Command pin
 
