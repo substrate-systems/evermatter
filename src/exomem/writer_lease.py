@@ -10743,6 +10743,10 @@ def invoke_command(
                 ):
                     if record_release_check is not None:
                         record_release_check()
+                    drain = ownership_scope.release_drain
+                    if (records_ready or snapshot_ready) and drain is not None:
+                        # Before the receipt lock, so the release pin inside the append never waits.
+                        drain()
                     if records_ready:
                         appended = emit_boundary_receipt(collector, admit=admit_disclosure,
                                                          on_disclosure_commit=disclosure_committed,

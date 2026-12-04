@@ -22,7 +22,18 @@ from .. import held_fs, state_migration, state_paths, writer_lease
 from .. import structured_collections as collections
 from ..cli_ops import OpError
 from ..kbdir import managed_root
-from . import authority, capability, chain, connection, custody, owner, replica, schema, takeover
+from . import (
+    authority,
+    capability,
+    chain,
+    connection,
+    custody,
+    owner,
+    reader_gate,
+    replica,
+    schema,
+    takeover,
+)
 from .connection import CollectionStoreError
 
 logger = logging.getLogger(__name__)
@@ -439,8 +450,11 @@ def _resolve(session, *, force=False):
                     raise
             if action == "admitted":
                 return {"status": "admitted"}
-            state = takeover.Pending(token, action, reason, None if recorded is None else recorded.commit_seq,
-                                     None if local is None else local.commit_seq, signature)
+            outlasted = action == takeover.OUTLASTED
+            state = takeover.Pending(token, takeover.BUSY if outlasted else action, reason,
+                                     None if recorded is None else recorded.commit_seq,
+                                     None if local is None else local.commit_seq, signature,
+                                     outlasted=outlasted)
             if previous is not None and (previous.code, previous.recorded) == (state.code, state.recorded):
                 state.since = previous.since
             with manager._report_lock:
@@ -1263,20 +1277,32 @@ def _settle(session, runtime, token, facts, staged, action, reason, check, *, un
             or (staged is not None and (staged.signature is None
                                         or takeover.replica_signature(session.root) != staged.signature))):
         return takeover.BUSY, "the store or vault replica changed during takeover"
-    if not runtime.retire_idle_handle(drain_seconds=takeover.SETTLE_DRAIN_SECONDS):
-        return takeover.BUSY, "the live store is still borrowed"
-    try:
-        if action == "adopt":
-            # The installed copy has the current schema, so the manifest records its IDs first.
-            state_migration.record_collection_store_schema(session.root, authority_check=lambda: session.require(token))
-            runtime._identity = takeover.install(session, staged, token, check)
-        elif action == "continue":
-            with session.writer(token) as writer:
-                runtime._identity = takeover.continue_in_place(writer, staged, token)
-    except CollectionStoreError as error:
-        if error.code != takeover.BUSY:
-            raise
-        return takeover.BUSY, str(error)
+    with ExitStack() as gate:
+        until = time.monotonic() + takeover.SETTLE_DRAIN_SECONDS
+        if not runtime.retire_idle_handle(drain_seconds=takeover.SETTLE_DRAIN_SECONDS):
+            return takeover.OUTLASTED, "the live store is still borrowed"
+        # An adoption replaces the store file, which no reader may hold open. It closes the gate
+        # only after the drain, because a read takes its release pin while it holds its slot: a
+        # gate closed during the drain would wait for a pin that waits for the drain. With the
+        # writer retired, no new read admits a snapshot; the gate holds new ones until the
+        # installation ends and waits for the open ones, within the same bound (D15).
+        if action == "adopt" and not gate.enter_context(
+                reader_gate.gate_for(runtime.path).closed_for_copy(
+                    max(0.0, until - time.monotonic()), refusal=connection.settling_busy)):
+            return takeover.OUTLASTED, "the live store is still open"
+        try:
+            if action == "adopt":
+                # The installed copy has the current schema, so the manifest records its IDs first.
+                state_migration.record_collection_store_schema(
+                    session.root, authority_check=lambda: session.require(token))
+                runtime._identity = takeover.install(session, staged, token, check)
+            elif action == "continue":
+                with session.writer(token) as writer:
+                    runtime._identity = takeover.continue_in_place(writer, staged, token)
+        except CollectionStoreError as error:
+            if error.code != takeover.BUSY:
+                raise
+            return takeover.BUSY, str(error)
     # Every admission enrolls compatibility, so a crash after installation recovers here.
     state_migration.record_collection_store_compatibility(
         session.root, authority_check=lambda: session.require(token))
