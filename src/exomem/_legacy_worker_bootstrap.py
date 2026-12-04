@@ -50,10 +50,14 @@ def main(argv: list[str]) -> int:
     if argv[0] != "worker":
         raise ValueError("the legacy placement bootstrap requires a worker or migrator")
 
+    from exomem.dotenv_guard import dotenv_load_guard
+
     load_dotenv = env_compat.load_dotenv
 
-    def checked_dotenv(*args, **kwargs):
-        loaded = load_dotenv(*args, **kwargs)
+    def checked_dotenv(dotenv_path=None, **kwargs):
+        # The released server passes the `.env` its own guard accepted. Load only a file the shared guard accepts.
+        path = None if dotenv_path is None else dotenv_load_guard(Path(dotenv_path))
+        loaded = False if path is None else load_dotenv(dotenv_path=path, **kwargs)
         require_placement(expected)
         os.environ["EXOMEM_VAULT_PATH"], os.environ["EXOMEM_STATE_ROOT"] = expected[:2]
         return loaded

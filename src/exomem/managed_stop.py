@@ -742,13 +742,14 @@ def _read_bounded_regular_file(path: Path, limit: int, label: str, *, follow_sym
 
 
 def read_environment_file(path: Path) -> str:
-    """Read a bounded UTF-8 environment file from one checked regular descriptor."""
+    """Read a bounded UTF-8 environment file from one checked regular descriptor, with CRLF line ends as LF."""
     raw = _read_bounded_regular_file(path, _ENVIRONMENT_FILE_LIMIT, "the managed EnvironmentFile",
                                      follow_symlinks=True)
     try:
-        return raw.decode("utf-8")
+        text = raw.decode("utf-8")
     except UnicodeDecodeError:
         raise OSError("the managed EnvironmentFile must be UTF-8") from None
+    return text.replace("\r\n", "\n")
 
 
 def _unit_name(unit: str) -> str:
@@ -776,7 +777,7 @@ def _request_unit_stop(unit: str) -> bool:
             f"--dest={_SYSTEMD}", "/org/freedesktop/systemd1", f"{_SYSTEMD}.Manager.StopUnit",
             f"string:{_unit_name(unit)}", "string:fail",
         ],
-        capture_output=True, text=True, timeout=6,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6,
     )
     if result.returncode:
         # This named systemd error is emitted before the transaction queues any job.
@@ -965,7 +966,7 @@ def _loaded_unit_settings(
     # systemd applies its environment file after inline settings and removes unsets last.
     for path, optional in files:
         if not optional or path.is_file():
-            text = read_environment_file(path).replace("\r\n", "\n")
+            text = read_environment_file(path)
             effective.update(_file_placement(text, names))
             if observe_file is not None:
                 observe_file(text)
@@ -1033,8 +1034,9 @@ def verify_unit_launcher(directory: Path, unit: str, unit_file: Path, python: Pa
         started = process_start(main_pid) if main_pid else None
     except OSError:
         raise ValueError(mismatch) from None
-    result = subprocess.run([str(python), "-I", "-c", _LAUNCHER_MODULE_PROBE, cwd],
-                            capture_output=True, text=True, timeout=5, cwd="/", env={})
+    # The probe prints ASCII JSON; a replaced byte yields a path that fails the identity checks below.
+    result = subprocess.run([str(python), "-I", "-c", _LAUNCHER_MODULE_PROBE, cwd], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace", timeout=5, cwd="/", env={})
     try:
         module = Path(json.loads(result.stdout))
         if result.returncode or not module.is_absolute():
