@@ -428,6 +428,78 @@ def _login(name: str):
     )
 
 
+def test_identical_cloud_saves_share_the_login_wait_limit_and_answer_ceiling(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Copies waiting for one in-process save must leave workers free and preserve its claim."""
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.delenv("EXOMEM_SYNCHRONOUS_SAVE_ANSWER")
+    monkeypatch.setenv("EXOMEM_SAVE_ABSORB_PER_LOGIN", "1")
+    monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "2500")
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    caller = _login("a")
+    entered, release, waiting = threading.Event(), threading.Event(), threading.Event()
+    replies = {}
+    operation_context = vocabulary_gate.operation_context
+    condition = drainer._condition  # noqa: SLF001 - synchronise with the copy entering its wait
+    wait = condition.wait
+
+    def send(name: str) -> None:
+        token = request_budget.set_current(request_budget.RequestBudget(
+            seconds=request_budget.DELIVERY_RESERVE_SECONDS + 4.0,
+        ))
+        started = time.monotonic()
+        try:
+            answer = _send(_command("observe_memory"), vault, _PENDING_SAVE, principal=caller)
+        except OpError as error:
+            answer = error
+        finally:
+            request_budget.reset_current(token)
+        replies[name] = answer, time.monotonic() - started
+
+    first = threading.Thread(target=send, args=("first",))
+    copy = threading.Thread(target=send, args=("copy",))
+
+    @contextmanager
+    def hold_first(*args, **kwargs):
+        if threading.current_thread() is first:
+            entered.set()
+            assert release.wait(12)
+        with operation_context(*args, **kwargs) as context:
+            yield context
+
+    def note_wait(timeout=None):
+        if threading.current_thread() is copy:
+            waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(vocabulary_gate, "operation_context", hold_first)
+    monkeypatch.setattr(condition, "wait", note_wait)
+    first.start()
+    try:
+        assert entered.wait(8)
+        copy.start()
+        assert waiting.wait(8)
+        send("excess")
+        copy.join(6)
+    finally:
+        release.set()
+        first.join(10)
+        if copy.ident is not None:
+            copy.join(10)
+
+    for name in ("copy", "excess"):
+        error, _elapsed = replies[name]
+        assert isinstance(error, OpError) and error.code == "MUTATION_BUSY"
+        assert error.details["committed"] is None and getattr(error, "kept", None) is None
+    assert replies["excess"][1] < 1.5
+    assert 2.3 <= replies["copy"][1] < 3.5
+    assert "queued_write" not in replies["first"][0]
+    send("resend")
+    assert "queued_write" not in replies["resend"][0]
+    assert (vault / _PAGE).read_text(encoding="utf-8").count(_PENDING_SAVE["content"]) == 1
+
+
 def test_a_login_past_its_share_of_waiting_saves_answers_at_once_and_another_login_still_waits(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

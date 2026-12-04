@@ -1166,19 +1166,29 @@ class Drainer:
         is known, or mark this send in flight and return None; the caller ends that mark with
         `end_accept`. A retry that found no receipt can take the mark even if the cache still names one.
         """
-        from . import request_budget
+        from . import writer_lease
 
         deadline = time.monotonic() + _ACCEPT_WAIT_SECONDS
         budget = request_budget.current()
         if budget is not None:
             # Never wait past the time the caller can still receive a reply.
             deadline = min(deadline, budget.deadline - request_budget.DELIVERY_RESERVE_SECONDS)
-        with self._condition:
+        ceiling = save_answer.ceiling_deadline()
+        if ceiling is not None:
+            deadline = min(deadline, ceiling)
+        needs_slot = ceiling is not None and not save_answer.holds_entry_slot()
+        with ExitStack() as waiting, self._condition:
             observed = None
             while (flight := self._accepting.get(origin)) is not None:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or self._stop.is_set():
                     raise TimeoutError(f"a send of origin {origin[:12]} did not finish")
+                if needs_slot:
+                    login = save_answer.current_login()
+                    if not writer_lease._take_capture_waiter_slot(login):  # noqa: SLF001 - share the boundary wait cap
+                        raise TimeoutError("no slot to wait for the same save")
+                    waiting.callback(writer_lease._release_capture_waiter_slot, login)  # noqa: SLF001
+                    needs_slot = False
                 self._condition.wait(min(remaining, 1.0))
                 if flight.accepted is not None:
                     observed = (flight.accepted, QUEUED)
