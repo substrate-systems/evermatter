@@ -277,6 +277,17 @@ def bound(conn: sqlite3.Connection) -> Admitted | None:
     return None if slot is None else slot.admitted
 
 
+def decides_by_page(conn: sqlite3.Connection) -> bool:
+    """Whether `conn`'s bound view decides its pages one by one, built if it was not.
+
+    A view that withholds every page at once (a caller that it cannot decide, tombstones that it cannot read, scope
+    sets that are not current) gives a governed reader no page-by-page answer, so that reader keeps its own filter.
+    """
+    from ..governance.egress import DISCLOSURE_MIN
+
+    return ready(conn).governed_slot.admitted.fill() != DISCLOSURE_MIN  # type: ignore[attr-defined]
+
+
 def ready(conn: sqlite3.Connection) -> sqlite3.Connection:
     """`conn`, with its bound admitted view built, ready for a statement over the governed views."""
     slot = getattr(conn, "governed_slot", None)

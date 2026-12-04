@@ -96,6 +96,7 @@ def governed_reads(vault_root: Path, *, purpose: str | None = None) -> Iterator[
     from .collection_store.preview import bound_writer
     from .governance import egress
     from .governance.principal import effective_principal
+    from .vault_store import governed_views
     from .vault_store import read as store_read
     from .vault_store.mode import store_mode_for_reads
 
@@ -108,5 +109,6 @@ def governed_reads(vault_root: Path, *, purpose: str | None = None) -> Iterator[
         if governed:
             scope.enter_context(store_read.request_snapshot(root))
             snapshot = scope.enter_context(store_read.snapshot(root))
-            scope.enter_context(snapshot.governed(principal=effective_principal(), purpose=purpose))
+            conn = scope.enter_context(snapshot.governed(principal=effective_principal(), purpose=purpose))
+            governed = governed_views.decides_by_page(conn)
         yield governed

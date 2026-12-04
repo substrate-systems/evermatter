@@ -9976,10 +9976,12 @@ def _store_inbound(
     """`store_inbound_wikilinks` at this request's snapshot, or None when the vault reads files.
 
     A request snapshot binds its caller's admitted view. A write path that asks for a governed read outside
-    one (a reclassify, a revert) binds it here (`governed_reads`); where that binding does not apply (a bound
-    writer) the read keeps the legacy route, which `visible` filters.
+    one (a reclassify, a revert) binds it here (`governed_reads`). Where that binding does not apply (a bound
+    writer), or the view withholds every page at once (`governed_views.decides_by_page`), the read keeps the
+    legacy route, which `visible` filters.
     """
     from .graph_released import governed_reads
+    from .vault_store import governed_views
     from .vault_store import read as store_read
 
     with ExitStack() as scope:
@@ -9988,7 +9990,8 @@ def _store_inbound(
             bound = scope.enter_context(governed_reads(vault_root))
         return _at_store_snapshot(
             vault_root, lambda conn: store_inbound_wikilinks(
-                conn, targets, visible, governed_root=vault_root if bound else None,
+                conn, targets, visible,
+                governed_root=vault_root if bound and governed_views.decides_by_page(conn) else None,
                 omit_waiting=omit_waiting,
             ),
         )

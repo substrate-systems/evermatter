@@ -6995,7 +6995,7 @@ def op_list_inbound_links(
             payload.update(inbound=[], count=0)
         else:
             result = list_inbound_links_module.list_for_target(
-                vault_root, target_norm, visible=visible, governed=True,
+                vault_root, target_norm, visible=visible, governed=restricted,
             )
             payload = result.as_dict()
     for row in payload.get("inbound", ()):
