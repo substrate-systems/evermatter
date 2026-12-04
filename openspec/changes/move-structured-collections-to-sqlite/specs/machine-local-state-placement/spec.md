@@ -98,9 +98,7 @@ Batch and held-publication intermediates SHALL be classified separately as
 `target-adjacent`: they SHALL remain beside the publication destination for
 same-volume atomic rename/link, SHALL exist only during an active publication
 or bounded crash recovery, and SHALL NOT be treated as migratable persistent
-state. The exception is an interrupted collection replica stage whose content
-recovery cannot prove as its own: it can hold the owner's bytes, so it SHALL
-stay in its workspace, and the service log SHALL name that workspace. Collection replica staging and retirement SHALL use an exclusively
+state. Collection replica staging and retirement SHALL use an exclusively
 owned child workspace under that destination parent, excluded from incoming
 and outgoing file replication before use. Shared replica names SHALL remain
 external inputs; cleanup SHALL NOT unlink them. After migration completes, no persistent machine-local state SHALL
@@ -198,7 +196,6 @@ No plugin bit, declaration, or boolean override SHALL grant custody.
 - **WHEN** a batch or held publication stages a destination
 - **THEN** its target-adjacent intermediate is created under the destination parent on the same volume
 - **AND** it is cleaned after publication or surfaced through bounded crash recovery
-- **AND** an interrupted replica stage that its content does not prove stays in its workspace, which the service log names
 - **AND** it is never migrated to the external state root merely because it is reserved
 
 #### Scenario: Ordinary store operations preserve the warm handle until quiescent handoff

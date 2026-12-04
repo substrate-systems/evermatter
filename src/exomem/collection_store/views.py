@@ -125,10 +125,9 @@ class _AliasInput:
 class PublicationBatch:
     """Stage in one canonical transaction, then install after its COMMIT."""
 
-    def __init__(self, writer, *, stop: Callable[[], bool] | None = None, defer_physical=False):
+    def __init__(self, writer, *, stop: Callable[[], bool] | None = None):
         self.writer = writer
         self.stop = stop
-        self.defer_physical = defer_physical
         self.identity = store_identity(writer.connection)
         self.stack = ExitStack()
         self.filesystem = None
@@ -526,9 +525,6 @@ class PublicationBatch:
         return True
 
     def stage_all(self):
-        if self.defer_physical:
-            self.pending |= bool(self.publications or self.pair_cleanup)
-            return
         publications = [publication for publication in self.publications.values()
                         if publication.projection is not None and self.eligible(publication.projection)]
         pairs = {path: pair for path, pair in self.pair_cleanup.items()
@@ -711,10 +707,7 @@ class PublicationBatch:
     def publish(self):
         publications = [publication for publication in self.publications.values()
                         if self.eligible(publication.projection or self.previous(publication.path))]
-        work = self.cleanup or self.alias_cleanup or publications
-        if self.defer_physical:
-            self.pending |= bool(work)
-        elif work:
+        if self.cleanup or self.alias_cleanup or publications:
             with self._boundary():
                 for projection, parent, leaf, destination, digest in self.alias_cleanup:
                     if self.stopped():
@@ -864,7 +857,7 @@ class PublicationBatch:
         return witness
 
     def rollback(self):
-        if self.defer_physical or not any(publication.parent is not None for publication in self.publications.values()):
+        if not any(publication.parent is not None for publication in self.publications.values()):
             return
         with self._boundary():
             for publication in self.publications.values():

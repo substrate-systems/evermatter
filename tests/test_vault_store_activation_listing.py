@@ -7,10 +7,6 @@ file until a test writes one.
 
 from __future__ import annotations
 
-import json
-import threading
-
-import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, vault  # noqa: F401
 from test_vault_store_read_write import NEW, put, stored, writer  # noqa: F401
@@ -63,77 +59,6 @@ def test_a_page_is_listed_as_soon_as_it_is_committed(stored, writer):  # noqa: F
     assert index.resolve_names(["Gamma"]) == {"gamma": (NEW,)}
     _state, catalogue, _unlisted = context_catalogue.ensure_unlisted(stored, freshness_stamp=stamp)
     assert NEW in {entry.path for entry in catalogue.entries()}
-
-
-@pytest.mark.parametrize("remembered_container", [False, True], ids=["container-proof", "connector-membership"])
-def test_activation_packet_keeps_stored_evidence_without_waiting_for_a_file_candidate(
-    stored, writer, monkeypatch, remembered_container,  # noqa: F811
-):
-    from exomem import context_refs, document_containers, readiness, request_budget
-    from exomem import vault as vault_module
-    from exomem.cli_ops import OpError
-    from exomem.governance import connector_boundary, egress
-    from exomem.governance.principal import owner_principal, request_scope
-    from exomem.vault_store import read
-
-    write.commit(writer, put(NEW, PAGE))
-    file_path = "Reference/Unverified member.md"
-    outside = stored / file_path
-    outside.parent.mkdir()
-    header = b"title: Unverified member" if remembered_container else b"container_member: unresolved"
-    outside.write_bytes(b"---\n" + header + b"\n---\nPrivate candidate bytes.\n")
-    assert not (stored / NEW).exists()
-    assert read.serves(stored, NEW) and not read.serves(stored, file_path)
-    who = owner_principal(surface="rest")
-    if remembered_container:
-        monkeypatch.setattr(vault_module, "STAT_GENERATION_TRUSTED", True)
-        monkeypatch.setattr(vault_module, "GENERATION_RACY_WINDOW_NS", 0)
-        assert document_containers.parent_for_path(stored, file_path) is None
-        assert document_containers._remembered_unclaimed(stored.resolve(), file_path)
-        ceiling = connector_boundary.Snapshot("fixture", frozenset({"protected-scope"}), (), ())
-        monkeypatch.setattr(connector_boundary, "snapshot", lambda *a, **k: ceiling)
-
-    started, release = threading.Event(), threading.Event()
-    build = reserved_paths._build_baseline_identity_catalogue
-    join = reserved_paths.await_identity_catalogue_warm
-
-    def held_build(root, **kwargs):
-        started.set()
-        assert release.wait(30)
-        return build(root, **kwargs)
-
-    def unexpected_join(*args, **kwargs):
-        pytest.fail("the mixed packet joined the held file inventory build")
-
-    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
-    monkeypatch.setattr(reserved_paths, "_build_baseline_identity_catalogue", held_build)
-    monkeypatch.setattr(reserved_paths, "await_identity_catalogue_warm", unexpected_join)
-    reserved_paths.schedule_identity_catalogue_warm(stored, defer_projections=True)
-    try:
-        assert started.wait(10)
-        with pytest.raises(OpError, match="MUTATION_WARMING"), reserved_paths.without_identity_catalogue_wait():
-            egress.content_permits(stored, file_path, who)
-
-        units = [
-            {"ref": f"{context_refs.vault_ref(path)}#unit-evidence", "role": "constraints",
-             "text": text, "provenance": {"path": path, "level": "unit"}}
-            for path, text in [(NEW, "Stored evidence."), (file_path, "Private candidate bytes.")]
-        ]
-        packet = {"anchors": [{"ref": NEW, "path": NEW, "status": "resolved"}], "units": units,
-                  "pointers": [], "roles": [], "ambiguity": [], "missing": [], "abstained": False}
-        with request_scope(who), read.request_snapshot(stored), request_budget.bound_to(50):
-            guarded = egress.guard_working_set(stored, packet, egress.AnnotatedHits(hits=[]))
-            keep = egress.content_permits_filter(stored, who)
-            assert keep(NEW) and not keep(file_path)
-            admission = egress.admission_of(egress.content_admission(stored, who))
-            assert admission.decide(file_path, True) == (False, False)
-        assert guarded is not None and not guarded["abstained"]
-        assert [unit["text"] for unit in guarded["units"]] == ["Stored evidence."]
-        assert guarded["missing"] == [] and file_path not in json.dumps(guarded)
-        assert not reserved_paths.identity_catalogue_ready(stored)
-    finally:
-        release.set()
-        join(stored, 10)
 
 
 def test_an_edit_that_only_the_store_holds_replaces_the_entry_that_the_old_file_gave(
