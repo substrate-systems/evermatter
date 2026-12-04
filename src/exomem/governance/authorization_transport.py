@@ -50,10 +50,12 @@ from .authorization_request import (
     AuthorizationContextUnavailable,
     AuthorizationRouteUnclassified,
     RecordsRelease,
+    WireOrigin,
     credential_rule,
     enforce_credential_rule,
     records_release_scope,
     verify_authorization_context,
+    wire_origin_scope,
 )
 from .credential_carrier import CredentialCarrier
 
@@ -728,7 +730,7 @@ async def prepare_exact_receipt(
     `verify()` returns the bound principal and its arguments, `boundary(bound, require_details)` reads the
     host view, `invoke(bound, arguments)` runs the lookup and `render(candidate)` builds the reply.
     Return None to refuse the receipt as missing. Raise `write_intake_access.StatusUnavailable` when the
-    login or the store could not be checked before the lookup read a row.
+    login or the store could not be checked in time.
     """
     from ..command_surface import run_exact_receipt_work
 
@@ -758,7 +760,11 @@ async def prepare_exact_receipt(
         response = candidate if render is None else await render(candidate)
     if (await run_exact_receipt_work(boundary, bound, delivery.stored_details))[0] != revision:
         return None
-    if not await run_exact_receipt_work(write_intake_access.can_release, bound):
+    login = await run_exact_receipt_work(write_intake_access.release_state, bound)
+    if login is auth_sessions.OriginLogin.UNREADABLE:
+        # Own, foreign and missing references all reach this check: a retry answer reveals no row.
+        raise write_intake_access.StatusUnavailable
+    if login is not auth_sessions.OriginLogin.VALID:
         return None
     return response
 
@@ -894,12 +900,10 @@ class AuthorizationSessionMiddleware(Middleware):
                 name = context.message.name
                 if (name == "query_records" and arguments.get("collection") is not None
                         or name == "record_memory" and arguments.get("action") == "query"):
-                    records_release = RecordsRelease(
-                        asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound),
-                        boundary_view, boundary_before,
-                    )
+                    records_release = RecordsRelease(boundary_view, boundary_before)
                     scopes.enter_context(records_release_scope(records_release))
-                with principal_module.request_scope(bound):
+                origin = WireOrigin(asyncio.get_running_loop(), lambda: auth_sessions.origin_session_active(bound))
+                with principal_module.request_scope(bound), wire_origin_scope(origin):
                     result = await call_next(context.copy(message=sanitized_message))
                 post_started = time.perf_counter()
                 phase = "post"

@@ -513,7 +513,10 @@ def test_shared_open_question_spans_both_question_axes(tmp_path: Path) -> None:
             for other in ("rich", "override", "compact")
             if other != name
         }, name
-        assert all(c["relation_type"] is None and c["plain_link"] for c in candidates)
+        # A shared question does not state how the pages relate: the candidate names no relation, and no plain link.
+        assert all(
+            c["relation_type"] is None and "plain_link" not in c and c["options"] for c in candidates
+        )
 
 
 def test_shared_open_question_evidence_carries_the_other_pages_unit_identity(
@@ -641,7 +644,8 @@ def test_shared_resolution_target_pairs_pages_answering_the_same_target(
     candidate = candidates[0]
     assert candidate["to"] == f"{KB}/beta.md"
     assert candidate["relation_type"] is None
-    assert candidate["plain_link"]
+    assert "plain_link" not in candidate
+    assert candidate["options"]
     match = candidate["evidence"]["matches"][0]
     assert match["target"] == f"{KB}/question.md"
     assert match["relation"] == "answers"

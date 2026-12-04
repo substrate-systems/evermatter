@@ -1434,7 +1434,7 @@ while the line was present keeps the value in its own environment, and each
 new worker inherits it.
 
 A cloud cell reads no `.env` file. Set the same variable in the cell model
-environment that `cellctl` renders (`CELLCTL_CELL_MODEL_ENV`), then roll the
+environment, the platform chart's `cellctl.modelEnvironment`, then roll the
 cell.
 
 A value other
@@ -1482,7 +1482,7 @@ only remove the line. A managed supervisor that started while the line was
 present keeps the value in its own environment, and each new worker inherits it.
 
 A cloud cell reads no `.env` file. Set the same variable in the cell model
-environment that `cellctl` renders (`CELLCTL_CELL_MODEL_ENV`), then roll the
+environment, the platform chart's `cellctl.modelEnvironment`, then roll the
 cell.
 
 Any value other than `off` serves the slice. A value other than `on` or `off`
@@ -1729,15 +1729,8 @@ cuDNN PATH-prepend otherwise shadows torch's cuDNN and breaks CLIP's Conv2d). Th
 clash is CUDA-only, so on Apple Silicon CLIP keeps the **MPS** GPU even with ASR
 running. Override with `EVERMATTER_CLIP_DEVICE=cuda`/`mps`/`cpu` if needed.
 
-Zero-shot **image tags** (`EVERMATTER_IMAGE_TAGS`, default off) reuse that same loaded
-CLIP model — no extra dependency. When set, each extracted image is cosine-scored
-against a fixed generic tag vocabulary and the top matches are appended to its
-indexed text as a `Tags: invoice, table, screenshot` line, so a photo is findable
-by what it depicts (not just its OCR text). It is a frozen cosine measurement (no
-LLM), inherits the CLIP device logic above, and soft-fails to no tags when CLIP is
-absent. Tune with `EVERMATTER_IMAGE_TAGS_TOPK` (default 5) and
-`EVERMATTER_IMAGE_TAGS_THRESHOLD` (raw cosine, default 0.22); only newly-extracted
-images are tagged.
+New image extractions use OCR. Text from earlier captions and tags stays searchable.
+You can remove the retired caption and image tag settings from your deployment.
 
 **Video scene frames** (`EVERMATTER_VIDEO_SCENE_FRAMES`, default off) upgrade video
 indexing from uniform-interval keyframes to visual-change scene detection, and

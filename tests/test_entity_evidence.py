@@ -25,6 +25,7 @@ from exomem import (
     entity_evidence,
     entity_recurrence,
     find,
+    find_corpus,
     markdown_relations,
     request_budget,
 )
@@ -39,8 +40,7 @@ RESTRICTED = RequestPrincipal(audience_id="external", surface="mcp", resolved=Tr
 SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
 LATENCY_CORPUS_SIZE = 2_000
-WARM_TO_COLD_CPU_RATIO_CEILING = 0.9
-# The ratio cannot catch a slowdown shared by both sweeps; allow ample runner headroom.
+# The work counts cannot catch a slower walk or aggregation; allow ample runner headroom.
 WARM_CPU_SECONDS_CEILING = 6.0
 #: Far past the store's racy window, so a fixture file never looks freshly written.
 LONG_AGO_NS = 1_600_000_000_000_000_000
@@ -350,7 +350,13 @@ def test_store_path_matches_a_full_sweep_for_every_audience_across_edits(
         assert again["pages_reextracted"] == 0, f"{name}: a repeat sweep re-extracted {again}"
 
 
-def test_a_warm_sweep_of_a_large_vault_extracts_no_page_and_stays_cheap(tmp_path: Path) -> None:
+def test_a_warm_sweep_of_a_large_vault_extracts_no_page_and_stays_cheap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A change time cannot be backdated, so close the racy window: the cold sweep's rows then stand
+    # on their stat identity, as the rows of pages that nobody edited in the last seconds do.
+    monkeypatch.setattr(vault_module, "STAT_GENERATION_TRUSTED", True)
+    monkeypatch.setattr(entity_evidence, "RACY_WINDOW_NS", 0)
     vault = tmp_path / "vault"
     _write(
         vault, f"{KB}/Entities/Organizations/amber-guild.md", _entity("Amber Guild", ("Amber Co",))
@@ -367,19 +373,27 @@ def test_a_warm_sweep_of_a_large_vault_extracts_no_page_and_stays_cheap(tmp_path
             _page(f"Note {index}", body, sources=(f"Source {index}",)),
         )
 
-    cold_started = time.thread_time()
-    _stored_sweep(vault, None)
-    cold_cpu = time.thread_time() - cold_started
+    _, cold = _stored_sweep(vault, None)
+    reads = 0
+    read_page_bytes = find_corpus.read_page_bytes
+
+    def counted_read(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        return read_page_bytes(*args, **kwargs)
+
+    monkeypatch.setattr(find_corpus, "read_page_bytes", counted_read)
     started = time.thread_time()
     _, fields = _stored_sweep(vault, None)
     warm_cpu = time.thread_time() - started
 
-    assert fields["pages_reextracted"] == 0
+    assert cold["pages_reextracted"] == LATENCY_CORPUS_SIZE + 1
+    # The warm sweep answers from the stored rows: it extracts no page and reads no page's bytes,
+    # also not to compare a page whose stat identity changed.
+    assert fields["pages_reextracted"] == 0, fields
+    assert reads == 0, f"the warm sweep read {reads} pages"
     assert warm_cpu < WARM_CPU_SECONDS_CEILING, (
         f"warm sweep {warm_cpu:.3f}s exceeds the {WARM_CPU_SECONDS_CEILING:.1f}s CPU ceiling"
-    )
-    assert warm_cpu < WARM_TO_COLD_CPU_RATIO_CEILING * cold_cpu, (
-        f"warm sweep {warm_cpu:.3f}s at {warm_cpu / cold_cpu:.3f}x the cold sweep's {cold_cpu:.3f}s"
     )
 
 

@@ -70,18 +70,20 @@ def classify(
         _absolute, rel = resolve_under_vault(
             root, path, must_exist=True, must_be_file=True, refuse_withheld=True
         )
-        classes = (
-            sensitivity_classes.validated(root, sensitivity) if sensitivity is not None else ()
-        )
     except VaultPathError as error:
-        raise ClassifyError(error.code, error.reason) from None
-    except sensitivity_classes.SensitivityError as error:
         raise ClassifyError(error.code, error.reason) from None
     try:
         text, _guard = read_guarded_text(root, root / rel)
     except (OSError, UnicodeError):
         raise ClassifyError("UNREADABLE", f"could not safely read {rel}") from None
     previous = _held(parse_frontmatter(text)[0])
+    try:
+        # The page may keep a deprecated class it already holds, and may not add one.
+        classes = (
+            sensitivity_classes.validated(root, sensitivity, previous) if sensitivity is not None else ()
+        )
+    except sensitivity_classes.SensitivityError as error:
+        raise ClassifyError(error.code, error.reason) from None
     field = sensitivity_classes.FIELD
     try:
         if revert_record is not None:

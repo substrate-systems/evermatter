@@ -15,6 +15,24 @@ exomem_service_name() { echo "exomem"; }
 
 EXOMEM_SERVICE_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXOMEM_TRANSITION_RECEIPT_TOOL="$EXOMEM_SERVICE_COMMON_DIR/service-transition-receipt.py"
+EXOMEM_MANAGED_STOP_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/exomem/managed_stop.py"
+
+exomem_lock_managed_operator() {
+    exomem_lock_file "$1/operator.lock" "$2"
+}
+
+exomem_lock_file() {
+    local path="$1" old_mask
+    local -n lock_descriptor="$2"
+    old_mask="$(umask)"
+    umask 077
+    if [[ -L "$path" ]] || ! exec {lock_descriptor}<>"$path"; then
+        umask "$old_mask"
+        return 1
+    fi
+    umask "$old_mask"
+    flock -xn "$lock_descriptor"
+}
 
 # Setting names. The package (env_compat) holds this rule; the shell readers keep
 # this one copy, and tests/test_setting_names_in_step.py keeps it in step. A setting
@@ -96,9 +114,20 @@ exomem_transition_receipt_path() {
     printf '%s/%s.json\n' "$root" "$service_id"
 }
 
+exomem_launcher_receipt_path() {
+    "$1" "$EXOMEM_TRANSITION_RECEIPT_TOOL" launcher-path --runtime "$2"
+}
+
+exomem_assert_no_launcher_recovery() {
+    local path
+    path="$(exomem_launcher_receipt_path "$1" "$2")" || return 1
+    [[ ! -e "$path" && ! -L "$path" ]]
+}
+
 exomem_create_transition_receipt() {
     local python="$1" receipt="$2" service_id="$3" binding="$4" state_root="$5"
-    local vault="$6" port="$7" target_port="$8" worker_pid="$9" listener_pids="${10:-}"
+    local vault="$6" port="$7" target_port="$8" worker_pid="$9" listener_pids="${10:-}" stop_attempt="${11:-}"
+    local captured_boot="${12:-}"
     local args=(
         create --path "$receipt" --service-id "$service_id"
         --binding-path "$binding" --state-root "$state_root" --vault "$vault"
@@ -107,6 +136,8 @@ exomem_create_transition_receipt() {
     while IFS= read -r pid; do
         [[ "$pid" =~ ^[1-9][0-9]*$ ]] && args+=(--listener-pid "$pid")
     done <<< "$listener_pids"
+    [[ -z "$stop_attempt" ]] || args+=(--stop-attempt "$stop_attempt")
+    [[ -z "$captured_boot" ]] || args+=(--captured-boot "$captured_boot")
     "$python" "$EXOMEM_TRANSITION_RECEIPT_TOOL" "${args[@]}"
 }
 
@@ -268,7 +299,8 @@ from pathlib import Path
 for line in Path(sys.argv[1]).read_text(encoding="utf-8").splitlines():
     if line.startswith("ExecStart="):
         args = shlex.split(line.partition("=")[2])
-        if args[1:4] == ["-m", "exomem.service_manager", "serve"]:
+        start = 2 if args[1:2] == ["-I"] else 1
+        if args[start:start + 3] == ["-m", "exomem.service_manager", "serve"]:
             print(args[args.index("--runtime-dir") + 1])
             break
 PY
@@ -470,6 +502,7 @@ exomem_assert_stopped_resume_authority() {
     phase="$(exomem_transition_receipt_field \
         "$python" "$receipt" "$service_id" "$binding" "$state_root" "$vault" "$target_port" phase)" \
         || return 1
+    [[ "$phase" != superseded ]] || return 1
     if [[ "$phase" == "starting" || "$phase" == "started" ]]; then
         echo "transition receipt records an incomplete start with no complete process proof; recovery refused." >&2
         return 1
@@ -655,8 +688,9 @@ exomem_service_binding_path() {
 # A copy of install_info.DISTRIBUTION_NAMES, temporary: openspec rename-to-evermatter task 4.2 retires it.
 exomem_installed_version() {
     local python="$1"
+    shift
     [[ -x "$python" ]] || return 1
-    "$python" -c "
+    "$python" "$@" -c "
 import importlib.metadata as m
 for name in ('evermatter', 'exomem'):
     try:
@@ -939,9 +973,9 @@ exomem_managed_manifest_path() {
 
 exomem_write_managed_manifest() {
     local python="$1" service_version="$2" service_profile="$3" service_target="$4"
-    local path
+    local vault_root="${5:-}" path
     path="$(exomem_managed_manifest_path)"
-    "$python" - "$path" "$service_version" "$service_profile" "$service_target" <<'PY'
+    "$python" - "$path" "$service_version" "$service_profile" "$service_target" "$vault_root" <<'PY'
 import json
 import os
 import sys
@@ -957,6 +991,9 @@ payload = {
     "cli_profile": "lean",
     "cli_route": "direct",
 }
+# Local CLI commands read the service's vault from here when the shell does not name one.
+if sys.argv[5]:
+    payload["vault_root"] = sys.argv[5]
 temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
 temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 os.chmod(temporary, 0o600)
@@ -970,7 +1007,7 @@ PY
 # second service on this machine leaves it where it points.
 exomem_write_owned_managed_manifest() {
     local unit="$1" python="$2" service_version="$3" service_profile="$4" service_target="$5"
-    local path current=""
+    local vault_root="${6:-}" path current=""
     path="$(exomem_managed_manifest_path)"
     if ! exomem_unit_is_default "$unit" && [[ -f "$path" ]]; then
         # An unreadable manifest is the default service's to repair, not ours to claim.
@@ -980,7 +1017,12 @@ exomem_write_owned_managed_manifest() {
             return 0
         fi
     fi
-    exomem_write_managed_manifest "$python" "$service_version" "$service_profile" "$service_target"
+    # The unit's own environment names the vault the service serves. The field is optional.
+    [[ -n "$vault_root" ]] \
+        || vault_root="$(exomem_unit_env_value "$unit" EXOMEM_VAULT_PATH "$python")" \
+        || vault_root=""
+    exomem_write_managed_manifest \
+        "$python" "$service_version" "$service_profile" "$service_target" "$vault_root"
 }
 
 # Verify each PATH-visible console script, not just the first shim.  A stale
@@ -1019,7 +1061,7 @@ exomem_verify_visible_clis() {
 # The supervisor revision of the venv that interpreter $1 runs: a digest of its installed supervisor
 # and operator modules, read as files and never imported. Fails when the venv cannot be read.
 exomem_supervisor_revision() {
-    "$1" "$EXOMEM_SERVICE_COMMON_DIR/supervisor-revision.py" digest 2>/dev/null
+    "$1" -I "$EXOMEM_SERVICE_COMMON_DIR/supervisor-revision.py" digest 2>/dev/null
 }
 
 # Whether release $2 is newer than release $3, read by interpreter $1: 0 when it is, 1 when it is not,
@@ -1037,29 +1079,6 @@ exomem_profile_extras() {
     "$python" -c 'import sys; from exomem.service_upgrade import PROFILES; print(PROFILES[sys.argv[1]])' "$profile" 2>/dev/null
 }
 
-# Stop a managed unit that has `Restart=always`, so that no automatic restart begins. `systemctl stop`
-# alone signals the supervisor and its worker at once, and the worker has seconds to answer what the
-# supervisor still forwards. So signal the main process alone, wait for it to exit, then stop the unit at
-# once, inside the unit's RestartSec. Args: service id, the captured main pid, seconds to wait for the pid.
-# A main process that outlives the wait is stopped by the unit's own stop.
-# Returns 2 when no signal reached the main process: then nothing was stopped, and the unit still serves.
-# Returns 1 when the unit's stop failed after the signal.
-exomem_stop_managed_unit() {
-    local service_id="$1" main_pid="$2" wait_seconds="$3" polls
-    polls=$(( wait_seconds * 5 ))
-    if ! systemctl --user kill --kill-whom=main --signal=SIGTERM "$service_id"; then
-        echo "systemctl could not signal the main process of $service_id; signalling pid $main_pid directly." >&2
-        # Only a process id: `kill` reads 0 and negative numbers as process groups.
-        [[ "$main_pid" =~ ^[1-9][0-9]*$ ]] || return 2
-        kill -TERM "$main_pid" || return 2
-    fi
-    while (( polls > 0 )) && exomem_pid_alive "$main_pid"; do
-        sleep 0.2
-        polls=$(( polls - 1 ))
-    done
-    exomem_stop_service "$service_id" || return 1
-}
-
 # Whether $1 names one unit's cgroup: an absolute path below the root, with no parent step. A caller
 # checks this before a stop, because an empty or malformed value cannot prove anything after it.
 exomem_cgroup_is_usable() {
@@ -1069,19 +1088,12 @@ exomem_cgroup_is_usable() {
 # Prove that no process remains in the stopped unit's cgroup. The service id's ControlGroup is read
 # before the stop, as it is gone after. An absent cgroup directory is a proof of its own.
 exomem_assert_cgroup_empty() {
-    local group="$1" root procs
+    local group="$1"
     if ! exomem_cgroup_is_usable "$group"; then
         echo "invalid service cgroup '$group'; maintenance refused." >&2
         return 1
     fi
-    root="/sys/fs/cgroup$group"
-    [[ -d "$root" ]] || return 0
-    while IFS= read -r procs; do
-        if grep -q . "$procs" 2>/dev/null; then
-            echo "service cgroup $group still has processes; maintenance refused." >&2
-            return 1
-        fi
-    done < <(find "$root" -name cgroup.procs 2>/dev/null)
+    "$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" assert-cgroup-empty "/sys/fs/cgroup$group"
 }
 
 # The report of the latest unattended install, in the managed runtime directory. `exomem doctor`
@@ -1125,6 +1137,11 @@ try:
         os.fsync(handle.fileno())
     os.chmod(temporary, 0o600)
     os.replace(temporary, os.path.join(runtime, name))
+    directory = os.open(runtime, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
 except BaseException:
     try:
         os.unlink(temporary)

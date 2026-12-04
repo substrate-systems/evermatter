@@ -615,6 +615,7 @@ def _receipt_bytes(vault_root: Path, rel_path: str) -> bytes | None:
 
 def emit_boundary_receipt(
     collector: DisclosureCollector, *, admit: Callable[[], AbstractContextManager[None]] | None = None,
+    admit_connection: Callable[[sqlite3.Connection], None] | None = None,
     on_disclosure_commit: Callable[[], None] | None = None,
     bounded_evidence: bool = False,
 ) -> bool:
@@ -635,8 +636,11 @@ def emit_boundary_receipt(
         with ExitStack() as commit:
             # Credential audits keep the receipt deadline. Only page disclosure
             # runs the page's source proof and chooses its cutoff.
-            if admit is not None and event["event_type"] == "disclosure":
-                event["admit"] = lambda: commit.enter_context(admit())
+            if event["event_type"] == "disclosure":
+                if admit is not None:
+                    event["admit"] = lambda: commit.enter_context(admit())
+                if admit_connection is not None:
+                    event["admit_connection"] = admit_connection
             if bounded_evidence:
                 event["bounded_evidence"] = True
             receipts.append_event(collector.vault_root, **event)
@@ -2080,6 +2084,7 @@ def _active_grants_for_snapshot(
     content_hash: str | None,
     scope_ids: Iterable[str],
     authorization_context: authorization_session_lifecycle.AuthorizationSessionContext | None,
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None,
 ) -> tuple[list[policy_module.StandingGrant], str]:
     """Resolve request-local grants against one exact content/membership snapshot."""
 
@@ -2090,10 +2095,17 @@ def _active_grants_for_snapshot(
     if authorization_context is None or content_hash is None:
         return active_grants, session_identity
 
-    connection: sqlite3.Connection | None = None
-    try:
-        connection = store.open_authorization_session_read_connection(vault_root)
-        session_grants, session_identity = authorization_session_authority.active_session_grants(
+    now = int(time.time())
+    if grant_index is not None:
+        session_grants, session_identity = grant_index.exact(
+            rel_path, content_hash, tuple(sorted(scope_ids)), context=authorization_context,
+            audience=audience, purpose=purpose, policy_fingerprint=policy.fingerprint, now=now,
+        )
+    else:
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = store.open_authorization_session_read_connection(vault_root)
+            session_grants, session_identity = authorization_session_authority.active_session_grants(
                 connection=connection,
                 context=authorization_context,
                 audience=audience,
@@ -2102,20 +2114,20 @@ def _active_grants_for_snapshot(
                 fingerprint=content_hash,
                 scope_ids=tuple(sorted(scope_ids)),
                 policy_fingerprint=policy.fingerprint,
-                now=int(__import__("time").time()),
+                now=now,
             )
-    except (
-        authorization_session_lifecycle.AuthorizationSessionUnavailable,
-        FileNotFoundError,
-        OSError,
-        sqlite3.Error,
-        store.UnsupportedGovernanceSchema,
-    ):
-        session_grants = ()
-        session_identity = "session-authority-unavailable"
-    finally:
-        if connection is not None:
-            connection.close()
+        except (
+            authorization_session_lifecycle.AuthorizationSessionUnavailable,
+            FileNotFoundError,
+            OSError,
+            sqlite3.Error,
+            store.UnsupportedGovernanceSchema,
+        ):
+            session_grants = ()
+            session_identity = "session-authority-unavailable"
+        finally:
+            if connection is not None:
+                connection.close()
     active_grants.extend(
         policy_module.StandingGrant(
             id=grant.grant_id,
@@ -2529,9 +2541,13 @@ def _refused_by_its_reader(vault_root: Path, rel_path: str) -> bool:
     from .. import structured_collections as collections
 
     try:
-        raw, digest = _item_page_bytes(vault_root, rel_path)
+        # Not `_item_page_bytes`: its whole-page fallback would read an item that the reader refuses (over
+        # its byte cap, or reached through a link) and so clear it; the guard error is the reader's refusal.
+        raw, digest, _guard = record_item_cache.read_item(
+            vault_root, rel_path, limit=record_formats._MAX_ITEM_BYTES
+        )
         record_item_cache.parsed_frontmatter(digest, record_formats._decode_item_bytes(raw))
-    except (OSError, collections.CollectionError, vault.FrontmatterError):
+    except (vault.PathGuardError, OSError, collections.CollectionError, vault.FrontmatterError):
         return True
     return False
 
@@ -2648,6 +2664,7 @@ def _decide_path(
     principal: RequestPrincipal | None = None,
     page_snapshot: bytes | None = None,
     on_unavailable: Callable[[], None] | None = None,
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None,
 ) -> Decision | None:
     """Decide one path, memoized per request identity AND page identity.
 
@@ -2774,6 +2791,7 @@ def _decide_path(
         content_hash=live_content_hash,
         scope_ids=scope_ids,
         authorization_context=authorization_context,
+        grant_index=grant_index,
     )
 
     key = (
@@ -2923,6 +2941,7 @@ def _visible_candidates(
     *,
     principal: RequestPrincipal | None,
     purpose: str | None,
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None,
 ) -> tuple[str, ...]:
     """The pages holding one id that the caller may see, as if the rest were absent."""
     candidates = tuple(
@@ -2953,11 +2972,83 @@ def _visible_candidates(
                 grants_hash=grants_hash,
                 authorization_session=who.authorization_session_id,
                 authorization_context=who.verified_authorization_session,
+                grant_index=grant_index,
             )
         )
         is not None
         and decision.level > LEVEL_NONE
     )
+
+
+def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> memory_refs.ReferenceIndex:
+    """Create a reference lookup for caller-facing page and recall replies.
+
+    Proven scope facts decide ordinary duplicates. Read the session's named paths once,
+    then run the exact per-path check for those paths and any with unproven membership.
+    """
+
+    if not caller_restricted(vault_root):
+        return memory_refs.ReferenceIndex(vault_root)
+
+    basis: ReleaseBasis | None = None
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None
+    raw_authority: raw_protection.ReferenceAuthority | None = None
+    levels: dict[frozenset[str], int] = {}
+
+    def admit_owners(paths: Iterable[str]) -> Iterable[str]:
+        from .. import runtime_resources
+        from ..vault_store import mode as store_mode
+        from ..vault_store import read as store_read
+        from . import page_admission
+
+        nonlocal basis, grant_index, raw_authority
+        with release_decision_context(vault_root):
+            if basis is None:
+                basis = release_basis(vault_root, purpose=purpose)
+                # The admitted view also gives no extra access when grant authority is unavailable.
+                grant_index = _session_grant_index(vault_root, basis)
+                raw_authority = raw_protection.ReferenceAuthority(Path(vault_root), basis.who)
+            if basis.withheld:
+                return ()
+            assert raw_authority is not None
+            wanted = [
+                path for path in paths
+                if not reserved_paths.classify_logical(path).blocked
+                and not lifecycle.is_tombstoned_in(basis.tombstones, path)
+            ]
+            if not wanted:
+                return ()
+            # Past the catalog bound, one path-restricted read decides this batch; it is complete for these paths.
+            batch_index = grant_index if grant_index is not None else _session_grant_index(
+                vault_root, basis, paths=wanted,
+            )
+            assert batch_index is not None
+            ordinary = [path for path in wanted if path not in batch_index.by_path]
+            scopes = page_admission.scopes_many(vault_root, ordinary, basis.policy)
+            visible = []
+            exceptional = []
+            for path in wanted:
+                memberships = scopes.get(path)
+                if memberships is None:
+                    exceptional.append(path)
+                else:
+                    if memberships not in levels:
+                        levels[memberships] = scope_set_level(basis, memberships)
+                    if levels[memberships] > LEVEL_NONE and _identity_path_accessible(vault_root, path):
+                        visible.append(path)
+            if exceptional:
+                with store_read.request_snapshot(vault_root), ExitStack() as reads, deciding(exceptional), raw_authority.batch():
+                    if store_mode.store_mode_for_reads(vault_root):
+                        snapshot = reads.enter_context(store_read.snapshot(vault_root))
+                        reads.enter_context(snapshot.prefetch(
+                            exceptional, max_bytes=runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES,
+                        ))
+                    visible.extend(_visible_candidates(
+                        vault_root, exceptional, principal=basis.who, purpose=basis.purpose, grant_index=batch_index,
+                    ))
+            return visible
+
+    return memory_refs.ReferenceIndex(vault_root, admit_settled_owners=admit_owners)
 
 
 def pending_identity_candidates(
@@ -9254,26 +9345,26 @@ class ReleaseBasis:
     grants_hash: str
 
 
-def release_basis(vault_root: Path) -> ReleaseBasis:
+def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBasis:
     """The basis for the caller bound to this context: the inputs `release_walk_filter` reads for it."""
     root = Path(vault_root)
     who = effective_principal()
     compiled = policy_module.load(root)
     tombstones = lifecycle.tombstoned_paths(root)
-    filtering = restricted_release_filter(root) is not None
+    filtering = restricted_release_filter(root, purpose=purpose) is not None
     withheld = compiled.blocked or not who.resolved
-    purpose: str | None = None
+    declared_purpose: str | None = None
     denied: frozenset[str] = frozenset()
     if not withheld:
         try:
-            purpose = _declared_purpose(root, who, None)
+            declared_purpose = _declared_purpose(root, who, purpose)
             denied = connector_boundary.admission_identity(root, who, compiled)[0]
         except (AuthorizationSessionDecisionUnavailable, connector_boundary.BoundaryUnavailable):
             withheld = True
     # `_decide_path` under a bound writer refuses another caller's operation, which a class decision would skip.
-    withheld = withheld or not _bound_operation_decides_as(root, compiled, who, purpose)
+    withheld = withheld or not _bound_operation_decides_as(root, compiled, who, declared_purpose)
     return ReleaseBasis(
-        filtering, withheld, compiled, who, purpose, denied, tombstones,
+        filtering, withheld, compiled, who, declared_purpose, denied, tombstones,
         "" if withheld else _grants_hash(compiled),
     )
 
@@ -9285,35 +9376,59 @@ def session_grant_paths(vault_root: Path, basis: ReleaseBasis) -> frozenset[str]
     pages. A caller with no verified session has none. Grants that cannot be read leave any page possibly
     named, as `_visible_candidates` treats them.
     """
+    named: set[str] = set()
+    try:
+        with _read_session_grants(vault_root, basis) as authority:
+            if authority is not None:
+                connection, context, now = authority
+                authorization_session_authority.active_session_grants_for_projection_resolver(
+                    connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
+                    resolve=named.add, policy_fingerprint=basis.policy.fingerprint, now=now,
+                )
+    except _UNREADABLE_SESSION_GRANTS:
+        return None
+    return frozenset(named)
+
+
+@contextmanager
+def _read_session_grants(vault_root: Path, basis: ReleaseBasis):
     context = basis.who.verified_authorization_session
     if context is None or basis.withheld:
-        return frozenset()
-    named: set[str] = set()
-
-    def collect(path: str) -> None:
-        named.add(path)  # a path resolved to nothing activates no grant and reads no bytes
-
-    connection: sqlite3.Connection | None = None
+        yield None
+        return
+    connection = store.open_authorization_session_read_connection(vault_root)
     try:
-        connection = store.open_authorization_session_read_connection(vault_root)
-        authorization_session_authority.active_session_grants_for_projection_resolver(
-            connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
-            resolve=collect, policy_fingerprint=basis.policy.fingerprint, now=int(time.time()),
-        )
-    except (
-        authorization_custody.AuthorizationCustodyUnavailable,
-        authorization_session_lifecycle.AuthorizationSessionUnavailable,
-        OSError,
-        sqlite3.Error,
-        store.UnsupportedGovernanceSchema,
-        ValueError,
-        TypeError,
-    ):
-        return None
+        yield connection, context, int(time.time())
     finally:
-        if connection is not None:
-            connection.close()
-    return frozenset(named)
+        connection.close()
+
+
+_UNREADABLE_SESSION_GRANTS = (
+    authorization_custody.AuthorizationCustodyUnavailable,
+    authorization_session_lifecycle.AuthorizationSessionUnavailable,
+    OSError,
+    sqlite3.Error,
+    store.UnsupportedGovernanceSchema,
+    ValueError,
+    TypeError,
+)
+
+
+def _session_grant_index(
+    vault_root: Path, basis: ReleaseBasis, *, paths: Iterable[str] | None = None,
+) -> authorization_session_authority.SessionGrantIndex | None:
+    """Index the caller's grants; None only when an unrestricted index passes the catalog bound."""
+    try:
+        with _read_session_grants(vault_root, basis) as authority:
+            if authority is not None:
+                connection, context, now = authority
+                return authorization_session_authority.read_session_grant_index(
+                    connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
+                    policy_fingerprint=basis.policy.fingerprint, now=now, paths=paths,
+                )
+    except _UNREADABLE_SESSION_GRANTS:
+        pass
+    return authorization_session_authority.SessionGrantIndex({})
 
 
 def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:

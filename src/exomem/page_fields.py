@@ -228,6 +228,14 @@ def identity_fields(vault_root: Path | None) -> frozenset[str]:
     return fields_with_role(vault_root, IDENTITY_ROLE)
 
 
+# Only the shipped pack can assign an identity role. Include retired fields in this upper bound.
+SHIPPED_IDENTITY_FIELDS = frozenset(
+    entry.attributes["field"]
+    for entry in registry.pack_entries(PACK)
+    if entry.attributes.get("role") == IDENTITY_ROLE
+)
+
+
 def pointer_fields(vault_root: Path | None) -> frozenset[str]:
     """The frontmatter keys a governed pointer write may change."""
     return fields_with_role(vault_root, POINTER_ROLE)

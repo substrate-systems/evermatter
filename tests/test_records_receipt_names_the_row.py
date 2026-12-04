@@ -122,6 +122,41 @@ def test_a_queued_add_record_names_its_row_when_the_applied_save_is_read_back(se
     assert "_summary.md" not in summary
 
 
+def test_a_queued_edit_record_leads_with_its_row_and_collection_when_the_applied_save_is_read_back(
+    served, service, monkeypatch,
+) -> None:
+    """Defect: an applied queued save led with a generic sentence, not its row."""
+    from exomem import write_intake
+
+    async def run() -> dict:
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            rows = (await _tool(client, "query_records", {"collection": CID}))["rows"]
+            seeded = next(row for row in rows if row["record_id"] == ROW)
+            with _store_thread_held_with_intake_on(service, monkeypatch):
+                queued = await _tool(client, "edit_record", {
+                    "collection": CID, "why": "Count it", "record": seeded["id"],
+                    "changes": {"count": 3},
+                })
+            assert queued["state"] == "queued"
+            reply: dict = {}
+            deadline = time.monotonic() + 30
+            while (reply.get("queued_write", {}).get("state") != "applied"
+                   and time.monotonic() < deadline):
+                reply = await _tool(client, "inspect_memory", {
+                    "operation": "review.queued_write",
+                    "arguments": {"ref": queued["queued_write"]["ref"]},
+                })
+                await asyncio.sleep(0.1)
+            return reply
+
+    try:
+        reply = asyncio.run(run())
+    finally:
+        write_intake.stop(service.root)
+    assert reply["queued_write"]["state"] == "applied", reply
+    assert reply["user_summary"].startswith("Updated Canonical in Work ("), reply["user_summary"]
+
+
 LINKED_WORK = sqlite_text(
     manifest_text().replace("    count: {type: integer}\n", "    count: {type: integer}\n    page: {type: link}\n"))
 

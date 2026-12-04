@@ -25,7 +25,7 @@ not a list of allowed entries. Read the entries with
 Use a parent only when `save.fields` supports `parent`, and inspect its inherited meaning. A parent or a fixed
 behaviour cannot be redefined in place. New meaning takes a new canonical key, and the replaced key is
 deprecated as the returned contract says. When no specific meaning fits and the meaning is not durable and
-recurring, write a plain link (not between two entities), or no edge. A question alone does not justify a new relation type. A write that
+recurring, keep the link in prose in the body, or write no edge. A question alone does not justify a new relation type. A write that
 adds the generic relation is refused.
 
 `source-kinds` and `domains` use `auto-register` promotion: the source writer registers a valid new label. Read
@@ -151,7 +151,8 @@ source's subject or an experiment's folder, and it files no topic.
 
 1. Call `inspect_memory(operation="schema.history", arguments={"subject": ...})` to get the kept versions and the current `content_hash`.
 2. Select the intended version. Call `manage_memory(operation="schema.restore", arguments={"subject": ..., "version": ..., "expected_hash": ..., "why": ...})`.
-3. Read the restore result and the removed keys, and report what changed and any usage that is now unregistered.
+3. If the restore previews a heading takeover, show the owner the impact. With their agreement, repeat the call with the `review_token` as `review`.
+4. Read the restore result and removed keys. Report what changed and any usage that became unregistered.
 
 Restore uses the current registry hash, not the historical hash of the chosen version. It adds a history entry
 and never rewrites pages. Pages or edges that use a removed key keep their bytes and can stay unregistered.

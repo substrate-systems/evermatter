@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("platform_upgrade", ROOT / "infra/scripts/platform_upgrade.py")
@@ -106,6 +107,7 @@ class Recorded:
                  deployments=None, statuses=None, detail=None, live_tag=LIVE_TAG,
                  failures=(), cronjobs=None, storage_class=True,
                  status_fails=None, manifest_exists=None, schema_exit=0,
+                 live_manifest=LIVE_MANIFEST, new_manifest=NEW_MANIFEST,
                  csi_rollout="1 1 1") -> None:
         self.checkout = tmp_path / "upgrade" / "checkout"
         self.barriers = list(barriers)
@@ -124,6 +126,8 @@ class Recorded:
         self.storage_class = storage_class
         self.status_fails = (live_tag is None) if status_fails is None else status_fails
         self.manifest_exists = (live_tag is not None) if manifest_exists is None else manifest_exists
+        self.live_manifest = live_manifest
+        self.new_manifest = new_manifest
         self.calls: list[list[str]] = []
         self.stdin_bodies: list[str] = []
 
@@ -151,7 +155,7 @@ class Recorded:
         (self.checkout / "infra/helm/platform/reservation-post-renderer.py").write_text("")
 
     def _render_platform(self) -> str:
-        manifest = NEW_MANIFEST
+        manifest = self.new_manifest
         for kind, component in (("Deployment", "controller"), ("DaemonSet", "node")):
             manifest += "---\n" + json.dumps({
                 "kind": kind,
@@ -198,7 +202,7 @@ class Recorded:
             case "helm" if argv[1] == "get":
                 if not self.manifest_exists:
                     return pu.Completed(1, "", "release: not found")
-                return pu.Completed(0, LIVE_MANIFEST)
+                return pu.Completed(0, self.live_manifest)
             case "helm" if argv[1] == "template":
                 return pu.Completed(0, self._render_platform())
             case "conftest":
@@ -297,6 +301,55 @@ def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:
         result, runner, _ = run_upgrade(tmp_path / f"case{index}", failures=[failure])
         assert result == 1, failure
         assert runner.mutating() == [], (failure, runner.calls)
+
+
+def test_qualification_review_refuses_a_narrowed_scratch_binding() -> None:
+    directory = ROOT / "infra/image-admission"
+    installed = {}
+    for path in directory.glob("*.yaml"):
+        for document in yaml.safe_load_all(path.read_text()):
+            if document["kind"] not in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"):
+                continue
+            document["metadata"]["generation"] = 1
+            document["status"] = {"observedGeneration": 1, "typeChecking": {}}
+            installed[(document["kind"], document["metadata"]["name"])] = document
+
+    def kubectl(argv, cwd, stdin):
+        assert argv[:2] == ["kubectl", "get"]
+        if argv[2] == "cellimagequalification/current":
+            image = "ghcr.io/fixture/cell@sha256:" + "a" * 64
+            result = {"spec": {"floor": "0.223.0", "images": {image: "0.223.0"}}}
+        else:
+            result = installed[tuple(argv[2:4])]
+        return pu.Completed(0, json.dumps(result))
+
+    pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0")
+
+    scratch = installed[("ValidatingAdmissionPolicyBinding", "exomem-qualify-scratch-cell-images")]
+    scratch["spec"]["matchResources"]["namespaceSelector"]["matchExpressions"][0]["key"] = "fixture.io/other"
+    with pytest.raises(pu.Stop, match="differs from the release's qualification policy"):
+        pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0")
+
+
+def test_qualification_mode_fixes_forward_after_a_failed_upgrade(tmp_path: Path, monkeypatch, capsys) -> None:
+    rendered = NEW_MANIFEST.replace("          image: cellctl@sha256:2222", """          image: cellctl@sha256:2222
+          env:
+            - name: CELLCTL_MINIMUM_QUALIFIED_RELEASE
+              value: '0.223.0'""")
+    checked = []
+    monkeypatch.setattr(pu, "review_cell_image_qualification", lambda _runner, _checkout, floor: checked.append(floor))
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=rendered, failures=["--timeout"])
+
+    assert result == 1
+    assert checked == ["0.223.0"]
+    upgrade = next(c for c in runner.calls if c[:2] == ["helm", "upgrade"] and "--dry-run=server" not in c)
+    assert "--atomic" not in upgrade
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+    runner = Recorded(tmp_path, live_manifest=rendered)
+    assert pu.platform_upgrade([TAG], env_for(tmp_path), runner) == 1
+    assert "Keep independent cell image qualification" in capsys.readouterr().err
+    assert runner.mutating() == []
 
 
 def test_the_schema_check_uses_the_local_dsn_when_set(tmp_path: Path) -> None:

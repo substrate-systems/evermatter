@@ -2,7 +2,8 @@
 
 A photo's page holds its file stem as its title and no text of its own. Its album, its folders and
 its capture day sit in frontmatter. Search reads them as derived terms, a picture hit reads as a
-label built from them, and a note hit points at the pictures its prose links, decided per reader.
+label built from them, and a note hit, like a read of the note, points at the pictures its prose
+links, decided per reader.
 
 The photos are built through the real preserve path with invented import and capture fields, so
 these tests need no image codecs.
@@ -20,9 +21,11 @@ from exomem import (
     commands,
     deferred_index,
     embeddings,
+    find_corpus,
     freshness,
     index_sync,
     lexstore,
+    picture_pointers,
     picture_terms,
     preserve,
     read_next_action,
@@ -141,8 +144,6 @@ def test_a_photo_is_found_by_its_album_and_month(vault, warm_managed_cell, route
 
 
 def _frontmatter_and_path(vault: Path, page: str) -> tuple[dict, str]:
-    from exomem import find_corpus
-
     parsed = find_corpus.CACHE.get(vault / page, vault)
     assert parsed is not None
     return parsed.frontmatter, parsed.rel_path
@@ -268,6 +269,31 @@ def test_a_note_released_only_as_an_excerpt_points_at_no_picture(vault, warm_man
     assert "pictures" not in external_hit
 
 
+def _note_linking_two_photos_an_external_reader_may_see(vault: Path, warm_managed_cell) -> tuple[str, str, str]:
+    """A note, and the two photos it links; the page cache holds both photos as they are now."""
+    first = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    second = _photo(vault, "20240715_091500.jpg", album="Summer trip", collection_path="Day 3/20240715_091500.jpg")
+    note = _note(vault, "Harbour walk", "We walked the harbour.\n\n![[20240714_180233.jpg]]\n\n![[20240715_091500.jpg]]")
+    _withhold_from_external(vault, "Evidence/Private/**")  # a policy applies, and it hides neither photo
+    _ready_for_pointers(vault, warm_managed_cell)
+    for page in (first, second):
+        assert find_corpus.CACHE.get(vault / page, vault) is not None
+    return note, first, second
+
+
+def test_a_picture_changed_after_the_page_cache_read_it_is_not_pointed_at_on_a_hit(vault, warm_managed_cell):
+    """The reader may see the photo, so only the pointer's own release check refuses a label that came from bytes the page no longer holds."""
+    note, changed, kept = _note_linking_two_photos_an_external_reader_may_see(vault, warm_managed_cell)
+    before = next(hit for hit in _search(vault, "harbour walk", EXTERNAL) if hit["path"] == note)
+    assert [pointer["path"] for pointer in before["pictures"]] == [changed, kept]
+    with (vault / changed).open("a", encoding="utf-8") as page:
+        page.write("\nA correction written after the cache read this page.\n")
+
+    after = next(hit for hit in _search(vault, "harbour walk", EXTERNAL) if hit["path"] == note)
+
+    assert [pointer["path"] for pointer in after["pictures"]] == [kept]
+
+
 def test_another_readers_hidden_picture_does_not_block_resolution(vault, warm_managed_cell):
     visible = _photo(vault, "IMG_0001.jpg", scope="Shared")
     _photo(vault, "IMG_0001.jpg", scope="Private")
@@ -278,6 +304,265 @@ def test_another_readers_hidden_picture_does_not_block_resolution(vault, warm_ma
     hit = next(hit for hit in _search(vault, "harbour walk", EXTERNAL) if hit["path"] == note)
 
     assert [pointer["path"] for pointer in hit["pictures"]] == [visible]
+
+
+# --- pointers on a read of the note ---------------------------------------------------------------
+
+
+def _read(vault: Path, note: str, who: RequestPrincipal = OWNER, **options) -> dict:
+    with request_scope(who):
+        return commands.op_read_memory(vault, path=note, **options)
+
+
+def test_a_read_note_lists_the_released_photos_it_links_and_never_their_text(vault, warm_managed_cell):
+    shown = _photo(vault, "20240714_180233.jpg", album="Summer trip",
+                   collection_path="Harbour/20240714_180233.jpg", taken="2024-07-14T18:02:33")
+    _photo(vault, "20240715_091500.jpg", scope="Private", album="Summer trip", collection_path="Day 3/20240715_091500.jpg")
+    # The photo's own page carries a description and recognised text, which a pointer never repeats.
+    with (vault / shown).open("a", encoding="utf-8") as page:
+        page.write("\nA red boat at dusk. Recognised text: HARBOUR SPECIAL\n")
+    note = _note(vault, "Harbour walk", "We walked the harbour.\n\n![[20240714_180233.jpg]]\n\n![[20240715_091500.jpg]]")
+    _withhold_from_external(vault, "Evidence/Private/**")
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    read = _read(vault, note, EXTERNAL)
+
+    assert read["pictures"] == [
+        {"path": shown, "media_type": "image", "media_file": shown.removesuffix(".md"),
+         "label": "Summer trip · Harbour · 14 Jul 2024 18:02"},
+    ]
+    assert "pictures_truncated" not in read and "pictures_unchecked" not in read
+    assert "red boat" not in str(read["pictures"]) and "HARBOUR SPECIAL" not in str(read["pictures"])
+
+
+def test_a_picture_changed_after_the_page_cache_read_it_is_not_listed_on_a_read(vault, warm_managed_cell):
+    """The reader may see the photo, so only the pointer's own release check refuses a label that came from bytes the page no longer holds."""
+    note, changed, kept = _note_linking_two_photos_an_external_reader_may_see(vault, warm_managed_cell)
+    assert [pointer["path"] for pointer in _read(vault, note, EXTERNAL)["pictures"]] == [changed, kept]
+    with (vault / changed).open("a", encoding="utf-8") as page:
+        page.write("\nA correction written after the cache read this page.\n")
+
+    read = _read(vault, note, EXTERNAL)
+
+    assert [pointer["path"] for pointer in read["pictures"]] == [kept]
+
+
+def test_a_note_read_only_as_an_excerpt_lists_no_picture(vault, warm_managed_cell):
+    """Pointers come from the whole body, so a reader who gets only an excerpt must not learn its links."""
+    _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    note = _note(vault, "Harbour walk", "We walked the harbour.\n\n![[20240714_180233.jpg]]")
+    _withhold_from_external(vault, "Harbour walk.md", ceiling=5)
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    owner_read = _read(vault, note)
+    external_read = _read(vault, note, EXTERNAL)
+
+    assert owner_read.get("pictures")
+    assert external_read["release_level"] == egress.LEVEL_EXCERPT
+    assert not {"pictures", "pictures_truncated", "pictures_unchecked"} & external_read.keys()
+
+
+def test_a_declared_purpose_that_narrows_the_note_lists_no_picture(vault, warm_managed_cell):
+    """The note is released in full to this reader unless the read declares `marketing`: the pointers follow the
+    purpose the read declared, not the one the reader holds."""
+    _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    note = _note(vault, "Harbour walk", "We walked the harbour.\n\n![[20240714_180233.jpg]]")
+    _withhold_from_external(vault, "Harbour walk.md", ceiling=5)
+    rule = vault / "Knowledge Base/_Governance/rules/hidden.yaml"
+    rule.write_text(rule.read_text(encoding="utf-8") + "purpose: marketing\npurpose_condition: matches\n", encoding="utf-8")
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    undeclared = _read(vault, note, EXTERNAL)
+    declared = _read(vault, note, EXTERNAL, purpose="marketing")
+
+    assert undeclared.get("pictures")
+    assert declared["release_level"] == egress.LEVEL_EXCERPT
+    assert not {"pictures", "pictures_truncated", "pictures_unchecked"} & declared.keys()
+
+
+def test_the_whole_note_decision_of_the_pointers_follows_the_purpose_they_are_given(vault, warm_managed_cell):
+    """A read decides its own release level under the declared purpose before it asks for pointers, so the pointers'
+    decision on the note can differ from it only for a caller that asks them directly, as here."""
+    _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    body = "We walked the harbour.\n\n![[20240714_180233.jpg]]"
+    note = _note(vault, "Harbour walk", body)
+    _withhold_from_external(vault, "Harbour walk.md", ceiling=5)
+    rule = vault / "Knowledge Base/_Governance/rules/hidden.yaml"
+    rule.write_text(rule.read_text(encoding="utf-8") + "purpose: marketing\npurpose_condition: matches\n", encoding="utf-8")
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    with request_scope(EXTERNAL):
+        undeclared = picture_pointers.for_note(vault, note, body)
+        declared = picture_pointers.for_note(vault, note, body, purpose="marketing")
+
+    assert undeclared.pictures
+    assert not declared.pictures and declared.unchecked is None
+
+
+def test_a_read_note_past_the_pointer_budget_lists_twelve_in_link_order_and_says_it_cut(vault, warm_managed_cell):
+    names = [f"20240714_18{minute:02d}00.jpg" for minute in range(13)]
+    pages = [_photo(vault, name, album="Summer trip", collection_path=f"Day 2/{name}") for name in names]
+    note = _note(vault, "Harbour walk", "Harbour walk.\n\n" + "\n\n".join(f"![[{name}]]" for name in names))
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    read = _read(vault, note)
+
+    assert [pointer["path"] for pointer in read["pictures"]] == pages[:12]
+    assert read["pictures_truncated"] is True
+
+
+def test_a_read_resolves_links_far_past_what_a_search_hit_does_and_says_when_it_stops(vault, warm_managed_cell):
+    """Search resolves 20 links of a note. A read resolves 200, and a note that links more says the rest went unchecked."""
+    first = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    middle = _photo(vault, "20240715_091500.jpg", album="Summer trip", collection_path="Day 3/20240715_091500.jpg")
+    _photo(vault, "20240716_101000.jpg", album="Summer trip", collection_path="Day 4/20240716_101000.jpg")
+    forward_links = [f"[[Quay {number}]]" for number in range(210)]
+    note = _note(
+        vault, "Harbour index",
+        "\n".join(["![[20240714_180233.jpg]]", *forward_links[:100], "![[20240715_091500.jpg]]", *forward_links[100:],
+                   "![[20240716_101000.jpg]]"]),
+    )
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    read = _read(vault, note)
+
+    assert [pointer["path"] for pointer in read["pictures"]] == [first, middle]
+    assert read["pictures_unchecked"] == picture_pointers.TOO_MANY_LINKS
+
+
+def test_a_read_that_cannot_resolve_links_says_its_pictures_were_not_checked(vault, warm_managed_cell):
+    """No resident link resolver is unknown, which is not the same as a note with no pictures."""
+    _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    linking = _note(vault, "Harbour walk", "We walked the harbour.\n\n![[20240714_180233.jpg]]")
+    plain = _note(vault, "Quay notes", "Nothing is linked here.")
+    warm_managed_cell(vault)  # the cell is served, but no resolver has been built yet
+
+    read = _read(vault, linking)
+    nothing_to_check = _read(vault, plain)
+
+    assert "pictures" not in read
+    assert read["pictures_unchecked"] == picture_pointers.NOT_READY
+    assert "again shortly" in read["pictures_unchecked"]  # an index that is not ready comes ready, so the agent reads again
+    assert "We walked the harbour." in read["body"]  # the page itself is served whole
+    assert "pictures_unchecked" not in nothing_to_check
+
+
+def test_a_read_that_cannot_resolve_links_and_stops_at_the_link_budget_says_both(vault, warm_managed_cell):
+    _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    note = _note(vault, "Harbour index", "\n".join(["![[20240714_180233.jpg]]", *(f"[[Quay {number}]]" for number in range(210))]))
+    warm_managed_cell(vault)  # the cell is served, but no resolver has been built yet
+
+    read = _read(vault, note)
+
+    assert picture_pointers.NOT_READY in read["pictures_unchecked"]
+    assert picture_pointers.TOO_MANY_LINKS in read["pictures_unchecked"]
+
+
+def test_a_read_with_the_catalogue_switched_off_does_not_advise_reading_again(vault, warm_managed_cell, monkeypatch):
+    """The lexical kill switch retires the catalogue for good, so a linked page that the cache does not hold stays
+    unchecked however long the agent waits."""
+    _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    note = _note(vault, "Harbour walk", "We walked the harbour.\n\n![[20240714_180233.jpg]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+    find_corpus.CACHE.release()  # no page is held in memory, so the photo's kind could only come from the catalogue
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+
+    read = _read(vault, note)
+
+    assert "pictures" not in read
+    assert read["pictures_unchecked"] == picture_pointers.FAILED
+    assert "again" not in read["pictures_unchecked"]
+    assert "We walked the harbour." in read["body"]
+
+
+def test_a_failing_picture_check_leaves_the_read_whole_and_says_so(vault, warm_managed_cell, monkeypatch):
+    _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    note = _note(vault, "Harbour walk", "We walked the harbour.\n\n![[20240714_180233.jpg]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    def catalogue_gone(*_args, **_kwargs):
+        raise RuntimeError("catalogue gone")
+
+    monkeypatch.setattr(lexstore, "page_file_types", catalogue_gone)
+
+    read = _read(vault, note)
+
+    assert "pictures" not in read
+    assert read["pictures_unchecked"] == picture_pointers.FAILED
+    assert "again" not in read["pictures_unchecked"]  # a failed check is no reason to read again at once
+    assert "We walked the harbour." in read["body"]
+
+
+def test_a_catalogue_that_owes_a_linked_photo_a_row_leaves_the_others_listed_and_says_so(vault, warm_managed_cell, monkeypatch):
+    """The catalogue owes every linked photo's page a row. One it lacks leaves that page's kind unknown, so the
+    photos that are known are listed and the read says its list may be short."""
+    shown = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    behind = _photo(vault, "20240715_091500.jpg", album="Summer trip", collection_path="Day 3/20240715_091500.jpg")
+    note = _note(vault, "Harbour walk", "![[20240714_180233.jpg]]\n\n![[20240715_091500.jpg]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+    find_corpus.CACHE.release()  # no page is held in memory, so each linked page's kind comes from the catalogue
+    catalogued = lexstore.page_file_types
+
+    def without_the_lagging_row(root, paths):
+        return {path: kind for path, kind in catalogued(root, paths).items() if path != behind}
+
+    monkeypatch.setattr(lexstore, "page_file_types", without_the_lagging_row)
+
+    read = _read(vault, note)
+
+    assert [pointer["path"] for pointer in read["pictures"]] == [shown]
+    assert read["pictures_unchecked"] == picture_pointers.NOT_READY
+
+
+def test_a_linked_record_the_catalogue_never_holds_is_not_an_unknown_page(vault, warm_managed_cell):
+    """A raw Record has no catalogue row by design, so its missing row says it is no picture, not that it is unknown."""
+    shown = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    record = vault / "Knowledge Base/Records/Health/items/raw.md"
+    record.parent.mkdir(parents=True)
+    record.write_text("private measurement\n", encoding="utf-8")
+    note = _note(vault, "Harbour walk", "![[20240714_180233.jpg]]\n\n[[Knowledge Base/Records/Health/items/raw]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+    find_corpus.CACHE.release()
+
+    read = _read(vault, note)
+
+    assert [pointer["path"] for pointer in read["pictures"]] == [shown]
+    assert "pictures_unchecked" not in read
+
+
+def test_a_link_that_names_two_photos_is_counted_never_named(vault, warm_managed_cell):
+    shown = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    _photo(vault, "IMG_0001.jpg", album="Summer trip", collection_path="Day 1/IMG_0001.jpg")
+    _photo(vault, "IMG_0001.jpg", scope="Private", album="Winter trip", collection_path="Day 1/IMG_0001.jpg")
+    note = _note(vault, "Harbour walk", "![[20240714_180233.jpg]]\n\n![[IMG_0001.jpg]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+
+    read = _read(vault, note)
+
+    assert [pointer["path"] for pointer in read["pictures"]] == [shown]
+    assert read["pictures_ambiguous"] == 1
+    assert "IMG_0001" not in str({key: value for key, value in read.items() if key.startswith("pictures")})
+
+
+def test_a_note_released_with_its_source_stripped_lists_no_picture(vault, warm_managed_cell):
+    """An approved bridge page reaches an external reader whole but for its source, so it is not released unstripped
+    and its links are not the reader's to follow. The same photo is listed from an ordinary note."""
+    from test_governance_bridges import BRIDGE_PATH, _write_bridge_fixture
+
+    shown = _photo(vault, "20240714_180233.jpg", album="Summer trip", collection_path="Day 2/20240714_180233.jpg")
+    _write_bridge_fixture(vault, approval=True, bridge_suffix="\n![[20240714_180233.jpg]]\n")
+    ordinary = _note(vault, "Harbour walk", "![[20240714_180233.jpg]]")
+    _ready_for_pointers(vault, warm_managed_cell)
+    with request_scope(EXTERNAL):
+        assert BRIDGE_PATH in egress.full_release_among(vault, [BRIDGE_PATH])
+        assert BRIDGE_PATH not in egress.full_release_among(vault, [BRIDGE_PATH], require_unstripped=True)
+
+    on_ordinary = _read(vault, ordinary, EXTERNAL)
+    on_bridge = _read(vault, BRIDGE_PATH, EXTERNAL)
+
+    assert [pointer["path"] for pointer in on_ordinary["pictures"]] == [shown]
+    assert "unlimited evening capacity" in on_bridge["body"]
+    assert not {key for key in on_bridge if key.startswith("pictures")}
 
 
 # --- the next action ------------------------------------------------------------------------------

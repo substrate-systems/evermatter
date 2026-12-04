@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 5e01e1447aaef3805b26d0feb7ad836109c632d9cb2ddbbf5c9ad989bc937573
+  skill_contract: d46845242ad6f21b3575c9019a01ac4c2452cf3d405b95e5e344431b7e306813
   version: "0.32.0"
 ---
 
@@ -36,11 +36,16 @@ removal; never invent IDs, sources, relations, or numeric confidence scores.
 A degree of belief is a `## Belief` unit that records what its holder stated, with
 `credence_holder`, `credence` and an `assesses` relation, never a frontmatter
 field: see [page-types](references/page-types.md).
-Name a specific relation on every edge. When none fits, propose a new relation type;
-a plain link is the last resort, and a write that adds the generic relation is refused.
-Between any two entity pages, concepts included, a plain link is refused too: name how they
-relate, or leave the link out. A person who relates to the user takes a typed relation to the
+Name a specific relation on every edge. When none fits, propose a new relation type,
+or keep the link in prose in the body. Between two people or other entities, do not use
+a prose link in place of a relation: when nothing says how they relate, leave the edge out
+and tell the user. Naming a person in prose with a wikilink stays fine. A write that adds
+the generic relation is refused, and so is a plain `links_to` edge between any two pages.
+A person who relates to the user takes a typed relation to the
 owner's own page (`owner_page`): see [writing](references/writing.md#people-and-the-owners-page).
+A weak relation commits from a reviewed preview only: `knows` says only that two people
+know each other, and `mentions` says only that this page mentions that one. A vault
+extension of either names a more specific meaning and needs no review.
 Use product tools so validation, indexes, logs, and provenance stay governed.
 
 ## Loading the tools

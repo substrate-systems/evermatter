@@ -11,6 +11,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 from test_connector_boundary import SCOPE
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_governance_egress import _external, _reset_caches, write_rule, write_scope
@@ -454,6 +455,54 @@ def test_a_vault_extension_edge_reaches_its_parents_dimension_through_the_graph(
     assert sorted({page for page, _kind in current}) == ["New outlook", "Old outlook"]
 
 
+def test_a_dimension_read_finds_a_vault_relation_by_the_behaviour_it_declares_itself(
+    tmp_path: Path,
+) -> None:
+    """Catches a read that selects relation keys from the shipped entries only, so a vault relation
+    that declares a behaviour its parent lacks is missing from a group's marks and counts."""
+    vault = _outlook_vault(tmp_path)
+    relations = relation_registry.merge_extension_delta(
+        {"schema_version": 1, "extensions": {}},
+        {
+            "upsert": {
+                "vault.overrules": {
+                    "parent": "relates_to",
+                    "description": "Overrules a decision",
+                    "behaviours": ["replaces"],
+                },
+                "vault.overtakes": {"parent": "supersedes", "description": "Overtakes a decision"},
+            }
+        },
+    )
+    relation_registry.save_registry(vault, relations)
+    new = vault / NEW
+    new.write_text(
+        new.read_text().replace("- supersedes [[", "- vault.overrules [["), encoding="utf-8"
+    )
+    _write(
+        vault,
+        FORECAST,
+        PAGE.format(
+            title="Forecast",
+            body="## Relations\n\n- vault.overtakes [[Knowledge Base/Notes/Old outlook]]",
+        ),
+    )
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    find_module.clear_cache()
+    lookups = epistemic_dimensions.membership(
+        language_registry.core_registry(), relation_registry.load_registry(vault)
+    )
+
+    whole_vault = epistemic_dimensions.read_edges(vault, lookups, behaviours={"replaces"})
+    candidates = epistemic_dimensions.read_edges(
+        vault, lookups, pages=[OLD], behaviours={"replaces"}
+    )
+
+    for read in (whole_vault, candidates):
+        assert read.status == "available"
+        assert {edge.relation for edge in read.edges} == {"vault.overrules", "vault.overtakes"}
+
+
 def test_a_dimension_that_needs_edges_never_answers_empty_from_a_missing_graph(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -536,6 +585,23 @@ def test_a_vault_may_remove_its_own_dimension_and_a_filter_naming_it_lists_the_r
     assert raised.value.code == "INVALID_FILTER_VALUE"
     assert "statements" in raised.value.expected
     assert "regulation" not in raised.value.expected
+
+
+def test_an_existing_filter_keeps_matching_after_its_dimension_is_deprecated(tmp_path: Path) -> None:
+    vault = _outlook_vault(tmp_path)
+    filters = {"unit.dimension": {"$eq": "regulation"}}
+    before = _recall_units(vault, filters)
+    assert before
+
+    overlay = language_registry.registry_path(vault)
+    data = yaml.safe_load(overlay.read_text(encoding="utf-8"))
+    data["dimensions"]["regulation"]["status"] = "deprecated"
+    overlay.write_text(yaml.safe_dump(data), encoding="utf-8")
+    find_module.clear_cache()
+
+    groups = []
+    assert _recall_units(vault, filters, dimension_groups_out=groups) == before
+    assert [group.key for group in groups[0].groups] == ["regulation"]
 
 
 # ---------------------------------------------------------------------------

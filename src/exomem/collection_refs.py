@@ -52,6 +52,21 @@ def names_a_manifest(selector: str) -> bool:
     )
 
 
+def unspellable_path_refusal(selector: object) -> OpError | None:
+    """The refusal for a collection path that no governed path can spell, as the leaves give it, or None.
+
+    It reads no collection. A busy save is refused with this before it queues. A title, a reference, a UUID
+    and an absolute path pass: the vault decides those.
+    """
+    if not isinstance(selector, str) or not names_a_manifest(selector.strip()):
+        return None
+    refusal = collections.reference_spelling_refusal(selector)
+    if refusal is None:
+        return None
+    return OpError(refusal.code, refusal.reason, collections.collection_remediation(refusal),
+                   details=refusal.details or None)
+
+
 def selected_collection_id(vault_root: Path, selector: str | None) -> str | None:
     """The id of the existing collection `selector` names, or None when it names none this caller can read."""
     if selector is None:
@@ -63,6 +78,19 @@ def selected_collection_id(vault_root: Path, selector: str | None) -> str | None
         return record_governance.resolve_collection(vault_root, selector).collection_id
     except Exception:  # noqa: BLE001 - an unresolved selector gets the leaf's own refusal
         return None
+
+
+class TitleAmbiguity(OpError):
+    """The resolver's candidate reply, optionally released by a snapshot preflight."""
+
+    released = False
+
+    def __init__(self, selector: str, candidates: Sequence[str]) -> None:
+        super().__init__(
+            "AMBIGUOUS_COLLECTION",
+            f"{len(candidates)} collections are titled {selector!r}; name one by its manifest path.",
+            details={"candidates": list(candidates)},
+        )
 
 
 def resolve_collection(
@@ -87,12 +115,7 @@ def resolve_collection(
     matches = sorted(path for title, path in titles if vault.title_key(title) == key)
     if len(matches) > 1:
         # The refusal names these manifests, so each is recorded as released, as the inventory records it.
-        candidates = list(record_governance.released_manifest_paths(vault_root, matches))
-        raise OpError(
-            "AMBIGUOUS_COLLECTION",
-            f"{len(candidates)} collections are titled {selector!r}; name one by its manifest path.",
-            details={"candidates": candidates},
-        )
+        raise TitleAmbiguity(selector, record_governance.released_manifest_paths(vault_root, matches))
     if unread and unserved is not None and (certain or not matches):
         return unserved()
     return matches[0] if matches else selector

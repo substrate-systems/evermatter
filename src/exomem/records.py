@@ -114,9 +114,12 @@ _HELD_CLEANUP_WARNING = (
     "HELD_CLEANUP_FAILED: the item committed but its held file could not be removed; "
     "discard the held reference"
 )
-_ITEM_KEY_REMEDIATION = (
-    "item_key is the internal UUID identity of an item, not its natural key; "
-    "omit item_key on append and identity derives from the declared natural key"
+_ITEM_KEY_IDENTITY = "item_key is the internal UUID identity of an item, not its natural key"
+_APPEND_KEY_REMEDIATION = (
+    f"{_ITEM_KEY_IDENTITY}. To derive it from a declared natural key, omit item_key and supply that key's fields."
+)
+_EDIT_KEY_REMEDIATION = (
+    "Read the row, then use its versioned item_id, or its UUID with both current guards."
 )
 
 
@@ -265,12 +268,14 @@ def validate_new_row(
 
 
 def _registered_classes(
-    root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any]
+    root: Path, manifest: collections.CollectionManifest, values: Mapping[str, Any],
+    stored: Mapping[str, Any] | None = None,
 ) -> Mapping[str, Any]:
     """The row with its own `sensitivity` classes in canonical form, or a refusal naming the registered keys.
 
     Every collection, file or store, takes the same check that a page capture applies, so a row never keeps a
-    class that a policy would read as unclassified.
+    class that a policy would read as unclassified. An update passes the `stored` row, so the row keeps a
+    deprecated class it already carries and cannot add one.
     """
     from . import sensitivity_classes
     from .collection_store import governance
@@ -279,7 +284,8 @@ def _registered_classes(
     if not own:
         return values
     try:
-        canonical = sensitivity_classes.validated(root, own)
+        carried = governance._own_classes(manifest.schema, stored) if stored is not None else ()
+        canonical = sensitivity_classes.validated(root, own, carried)
     except sensitivity_classes.SensitivityError as error:
         issue = {"field": governance.SENSITIVITY, "code": error.code, "reason": error.reason}
         raise collections.CollectionError(
@@ -343,22 +349,8 @@ def append_record(
         else None
     )
     if held_id is None:
-        try:
-            _validate_values(supplied_manifest, overrides)
-        except collections.CollectionError as error:
-            # A holdable refusal is deferred to the guarded pass, which is the
-            # only place a candidate may be preserved. Nothing else changes: the
-            # same refusal is raised a moment later from inside the boundary.
-            if not _holding_enabled(supplied_manifest, hold) or (
-                error.code not in _CANDIDATE_CONTENT_CODES
-            ):
-                raise
-    if body is not None:
-        _validate_body(body)
-        if body and supplied_manifest.storage.strategy == "markdown-log":
-            raise collections.CollectionError(
-                "UNREPRESENTABLE_RECORD_BODY", "markdown-log storage cannot represent item bodies"
-            )
+        _validate_append_values(supplied_manifest, overrides, hold=hold)
+    _validate_append_body(supplied_manifest, body)
     warnings: list[str] = []
     with _write_boundary(root, "record_append"):
         manifest, manifest_text, manifest_guard = _load_guarded_manifest(root, collection)
@@ -1906,13 +1898,16 @@ class _FileUpdateTarget:
     source_guard: vault.PathGuard
     source_hash: str
     values: dict[str, Any]
+    #: The update's own changes, with their `sensitivity` classes in canonical form.
+    changes: Mapping[str, Any]
 
 
 def _file_update_target(
     root, manifest, item_key, changes, delete_fields, expected_container_hash, expected_item_version,
     *, validate_snapshot=None,
 ) -> _FileUpdateTarget:
-    """Read and check the file-backed row and its guards before judging any new value."""
+    """Read and check the file-backed row and its guards before judging any new value; the row's
+    stored classes decide which deprecated `sensitivity` class the changes may keep."""
     adapter = record_formats.load_adapter(root, manifest)
     if not adapter.mutable:
         adapter.refuse_mutation("update")
@@ -1931,6 +1926,7 @@ def _file_update_target(
     if len(matches) != 1 or matches[0].ambiguous:
         raise collections.CollectionError("AMBIGUOUS_RECORD", "record key is ambiguous")
     record = matches[0]
+    changes = _registered_classes(root, manifest, changes, record.values)
     final_values = dict(record.values)
     for name in delete_fields:
         final_values.pop(name, None)
@@ -1949,40 +1945,60 @@ def _file_update_target(
         _expect_hash(expected_container_hash, snapshot.snapshot, "container")
     _expect_hash(expected_item_version, record.source.hash, "item")
     return _FileUpdateTarget(snapshot, record, root / record.source.path, source_bytes,
-                             source_text, source_guard, current_hash, final_values)
+                             source_text, source_guard, current_hash, final_values, changes)
+
+
+def _validate_append_values(manifest, values, *, hold) -> collections.CollectionError | None:
+    try:
+        _validate_values(manifest, values)
+    except collections.CollectionError as error:
+        if not _holding_enabled(manifest, hold) or error.code not in _CANDIDATE_CONTENT_CODES:
+            raise
+        # The guarded pass is the only place that can keep this candidate.
+        return error
+    return None
+
+
+def _validate_append_body(manifest, body) -> None:
+    if body is not None:
+        _validate_body(body)
+        if body and manifest.storage.strategy == "markdown-log":
+            raise collections.CollectionError(
+                "UNREPRESENTABLE_RECORD_BODY", "markdown-log storage cannot represent item bodies"
+            )
 
 
 def file_save_value_refusal(root, manifest, action, arguments):
     """Check a plain file-backed Records write as far as its row-value validation."""
     _validate_why(arguments.get("why"))
-    _validate_hold(True if arguments.get("hold") is None else arguments["hold"])
+    hold = _validate_hold(True if arguments.get("hold") is None else arguments["hold"])
     manifest, _, _ = _load_guarded_manifest(root, manifest)
     body = arguments.get("body")
-    if body is not None:
-        _validate_body(body)
     if action == "append":
-        if manifest.storage.strategy == "dataset" or (body and manifest.storage.strategy == "markdown-log"):
+        if manifest.storage.strategy == "dataset":
             return None
+        # The append reaches the key and value checks before it considers the body.
         values = arguments["item"]
         _refuse_excluded_authored_names(values)
         values = _registered_classes(root, manifest, values)
         if key := arguments.get("item_key"):
             _validate_item_key(key, manifest=manifest, candidate=values)
-        written = None
-    else:
-        changes = arguments["changes"]
-        key = _validate_update_item_key(root, manifest, arguments.get("item_key"), changes)
-        _refuse_excluded_authored_names(changes)
-        if (arguments.get("refresh_presentation") is True
-                and manifest.record_presentation is None and manifest.item_presentation is None):
-            return None
-        record_governance.require_mutation_visibility(root, manifest)
-        written = _registered_classes(root, manifest, changes)
-        target = _file_update_target(root, manifest, key, written, (),
-                                     arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
-        values = target.values
+        deferred = _validate_append_values(manifest, values, hold=hold)
+        _validate_append_body(manifest, body)
+        return deferred
+    if body is not None:
+        _validate_body(body)
+    changes = arguments["changes"]
+    key = _validate_update_item_key(root, manifest, arguments.get("item_key"), changes)
+    _refuse_excluded_authored_names(changes)
+    if (arguments.get("refresh_presentation") is True
+            and manifest.record_presentation is None and manifest.item_presentation is None):
+        return None
+    record_governance.require_mutation_visibility(root, manifest)
+    target = _file_update_target(root, manifest, key, changes, (),
+                                 arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
     try:
-        _validate_values(manifest, values, written=written)
+        _validate_values(manifest, target.values, written=target.changes)
     except collections.CollectionError as error:
         return error
     return None
@@ -2056,11 +2072,11 @@ def update_record(
                 "INVALID_RECORD_PRESENTATION", "collection has no presentation recipe"
             )
         record_governance.require_mutation_visibility(root, manifest)
-        changes = _registered_classes(root, manifest, changes)
         target = _file_update_target(
             root, manifest, item_key, changes, delete_fields, expected_container_hash, expected_item_version,
             validate_snapshot=validate_snapshot,
         )
+        changes = target.changes
         snapshot, record = target.snapshot, target.record
         directory_guards = snapshot.directory_guards
         source_path, source_bytes, source_text = target.source_path, target.source_bytes, target.source_text
@@ -5734,11 +5750,17 @@ def _validate_item_key(
     *,
     manifest: collections.CollectionManifest | None = None,
     candidate: Mapping[str, Any] | None = None,
+    for_edit: bool = False,
 ) -> str:
-    normalized = collections.memory_refs.normalize_id(key)
+    normalized = _normalized_item_key(key)
     if normalized is None:
-        raise _invalid_item_key(key, manifest, candidate)
+        raise _invalid_item_key(key, manifest, candidate, for_edit=for_edit)
     return normalized
+
+
+def _normalized_item_key(key: Any) -> str | None:
+    """The internal UUID that this supplied key names, or None."""
+    return collections.memory_refs.normalize_id(key) if isinstance(key, str) else None
 
 
 def _validate_update_item_key(
@@ -5753,9 +5775,7 @@ def _validate_update_item_key(
     only through the mutation resolver, so an unreadable or withheld collection
     still refuses the key without disclosing that it exists.
     """
-    normalized = (
-        collections.memory_refs.normalize_id(item_key) if isinstance(item_key, str) else None
-    )
+    normalized = _normalized_item_key(item_key)
     if normalized is not None:
         return normalized
     try:
@@ -5764,13 +5784,15 @@ def _validate_update_item_key(
         )
     except (collections.CollectionError, OSError, ValueError):
         manifest = None
-    raise _invalid_item_key(item_key, manifest, changes if isinstance(changes, Mapping) else None)
+    raise _invalid_item_key(item_key, manifest, changes if isinstance(changes, Mapping) else None, for_edit=True)
 
 
 def _invalid_item_key(
     key: Any,
     manifest: collections.CollectionManifest | None,
     candidate: Mapping[str, Any] | None,
+    *,
+    for_edit: bool,
 ) -> collections.CollectionError:
     """Refuse a non-UUID item key, naming the natural key when that is the mistake.
 
@@ -5781,7 +5803,9 @@ def _invalid_item_key(
     details: dict[str, Any] = {"argument": "item_key", "received": _received_item_key(key)}
     if manifest is not None and _reads_as_natural_key(manifest, candidate, key):
         details["natural_key"] = list(manifest.schema.natural_key)
-        details["remediation"] = _ITEM_KEY_REMEDIATION
+        details["remediation"] = _APPEND_KEY_REMEDIATION
+    if for_edit:
+        details["remediation"] = _EDIT_KEY_REMEDIATION
     return collections.CollectionError("INVALID_RECORD_ID", "record ID must be a UUID", details)
 
 

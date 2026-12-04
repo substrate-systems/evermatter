@@ -459,6 +459,35 @@ def test_registry_undo_survives_an_unrelated_save_and_an_exact_self_loop(
     assert saved["saved"]["history"]["version"]
 
 
+def test_a_document_form_promotion_reverts_in_one_call_without_reading_usage(
+    vault: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a registry without a usage check that offers no revert, or one that counts first."""
+    from exomem.vocabulary import usage
+
+    _as(monkeypatch, "creator")
+    inspected = commands.op_schema_memory(vault, subject="document-forms", operation="inspect")
+    commands.op_schema_memory(
+        vault, subject="document-forms", operation="save",
+        proposal={"upsert": {"field-log": {"label": "Field log"}}},
+        expected_hash=inspected["content_hash"], why="Register a synthetic form.",
+    )
+    ref = _entry_ref(vault, "registry")
+    monkeypatch.setattr(
+        usage, "_graph_rows", lambda *_args, **_kw: pytest.fail("a revert without a usage check read usage")
+    )
+
+    context = _context(vault, ref)
+    arguments = dict(context["revert"]["arguments"])
+    arguments["why"] = "Undo the form."
+    result = commands.op_schema_memory(vault, **arguments)
+
+    assert context["dependants"] == [{"key": "field-log", "action": "deprecated", "replaced_by": None}]
+    assert result["removal"]["field-log"] == {"action": "deprecated", "replaced_by": None}
+    entries = commands.op_schema_memory(vault, subject="document-forms", operation="inspect")["entries"]
+    assert {entry["key"]: entry["status"] for entry in entries}["field-log"] == "deprecated"
+
+
 def test_legacy_registry_history_disables_only_the_promotion_undo(
     vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
