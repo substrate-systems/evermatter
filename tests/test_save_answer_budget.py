@@ -429,7 +429,7 @@ def _login(name: str):
 
 
 def test_identical_cloud_saves_share_the_login_wait_limit_and_answer_ceiling(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+    vault: Path, managers, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Copies waiting for one in-process save must leave workers free and preserve its claim."""
     monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
@@ -438,6 +438,8 @@ def test_identical_cloud_saves_share_the_login_wait_limit_and_answer_ceiling(
     monkeypatch.setenv("EXOMEM_SAVE_ANSWER_CEILING_MS", "2500")
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
     caller = _login("a")
+    drainer = write_intake.prepare(vault)
+    idle = threading.Event()
     entered, release, waiting = threading.Event(), threading.Event(), threading.Event()
     replies = {}
     operation_context = vocabulary_gate.operation_context
@@ -469,12 +471,17 @@ def test_identical_cloud_saves_share_the_login_wait_limit_and_answer_ceiling(
             yield context
 
     def note_wait(timeout=None):
-        if threading.current_thread() is copy:
+        thread = threading.current_thread()
+        if thread is drainer._thread:  # noqa: SLF001 - wait for the real drainer to finish its cold startup
+            idle.set()
+        elif thread is copy:
             waiting.set()
         return wait(timeout)
 
     monkeypatch.setattr(vocabulary_gate, "operation_context", hold_first)
     monkeypatch.setattr(condition, "wait", note_wait)
+    assert request.getfixturevalue("drainer") is drainer
+    assert idle.wait(8)
     first.start()
     try:
         assert entered.wait(8)
