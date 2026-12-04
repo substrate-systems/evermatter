@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import access, state_paths
-from . import egress, lifecycle, page_admission, scope_sets
+from . import egress, lifecycle, page_admission, scope_sets, trusted_views
 from .principal import RequestPrincipal, effective_principal
 
 if TYPE_CHECKING:
@@ -101,11 +101,13 @@ class AdmittedView:
                 # Each set's text is its identity's preimage (`scope_sets._set_id`); sets are deduplicated across pages.
                 levels = {
                     set_id: egress.scope_set_level(basis, frozenset(json.loads(text)))
-                    for set_id, text in conn.execute("SELECT scope_set_id, scope_ids FROM scope_set")
+                    for set_id, text in conn.execute(
+                        f"SELECT scope_set_id, scope_ids FROM {trusted_views.source(conn, 'scope_set')}"  # noqa: S608
+                    )
                 }
             if tombstones and fill != egress.DISCLOSURE_MIN:
                 over.update(dict.fromkeys(tombstones, egress.DISCLOSURE_MIN))
-                for path in lifecycle.unnormalized_paths(conn):
+                for path in lifecycle.unnormalized_paths(conn, trusted_views.source(conn, "store_pages")):
                     if lifecycle.is_tombstoned_in(tombstones, path):
                         over[path] = egress.DISCLOSURE_MIN
             self._basis = basis

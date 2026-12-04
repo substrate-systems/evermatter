@@ -35,7 +35,7 @@ from exomem.cli_ops import OpError
 from exomem.collection_store import connection
 from exomem.collection_store import governance as store_governance
 from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import lifecycle, policy
+from exomem.governance import lifecycle, policy, trusted_views
 from exomem.governance.principal import RequestPrincipal, library_scope, request_scope
 from exomem.query_engine import runtime as query_runtime
 from exomem.vault_store import read, write
@@ -216,14 +216,24 @@ def manuals(reply):
 
 
 def page_admission_reads(monkeypatch):
-    """The SQL of each store read statement that reads the stored page facts."""
+    """The SQL of each store read statement that reads the stored page facts, bare or through the connection's
+    trusted view, whose name differs on each connection."""
     statements = []
     reader = connection.store_reader
 
     @contextmanager
     def traced(*args, **kwargs):
         with reader(*args, **kwargs) as conn:
-            conn.set_trace_callback(statements.append)
+
+            def record(sql):
+                try:
+                    facts = trusted_views.source(conn, "page_admission")
+                except trusted_views.TrustedViewMissing:
+                    facts = "page_admission"
+                if f"FROM {facts} " in f"{sql} " or "FROM page_admission " in f"{sql} ":
+                    statements.append(sql)
+
+            conn.set_trace_callback(record)
             try:
                 yield conn
             finally:
@@ -247,7 +257,7 @@ def test_a_restricted_timeline_decides_its_linked_pages_together(linked_lamps, m
         calls.clear()
         statements.clear()
         reply = timeline_read(writer, who=_external(), timeline={"field": "manual"})
-        facts = [sql for sql in statements if "FROM page_admission" in sql]
+        facts = list(statements)
 
         assert manuals(reply) == sorted(["", *open_values]), route
         assert calls == [], route
