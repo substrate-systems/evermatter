@@ -17,7 +17,7 @@ Dependency: tasks 3.6 and 4.3 and the `heard_of` scenario need `name-every-relat
 - [x] 1.9 Align statuses with the note-type admission rule: a caller who cannot admit the status overlay classifies against the shipped pack. Check: the denied-caller indistinguishability tests.
 - [x] 1.11 Unify note-type normalisation: every site case-folds and strips before the lookup. Check: `type: Insight ` resolves as `insight` at every predicate site.
 - [x] 1.12 A promoted type inherits every parent attribute except `folder`, `index_row` and `profile`. Check: a child of `research-note` counts in its own index row, not in `research`; a child of `profile` is not a profile.
-- [x] 1.10 Turn 1.1 green and run the full suite.
+- [ ] 1.10 Turn 1.1 green and run the full suite.
 
 ## 2. Entity-type behaviour as registry data
 
@@ -29,8 +29,8 @@ Dependency: tasks 3.6 and 4.3 and the `heard_of` scenario need `name-every-relat
 - [x] 3.1 Read saved kind and label sections through the shared contract; ship this reader one release before 3.2. Check: a registry with a saved kind section loads without an error.
 - [x] 3.2 Save kinds and labels as deltas through `schema.save`, remove the leg that refuses an added kind, and record promotions. Ships with 3.6. Check: an added kind commits on an existing registry and parses its heading.
 - [x] 3.3 Refuse a heading spelling (a kind's key, an alias or a language label) that matches the relation-section heading the grammar declares; make a kind deprecated with no replacement capture no heading. Check: a kind `relations`, the alias `relations` and a vault label `Relations` are each refused and name the heading; a reverted used kind leaves plain Markdown; a kind deprecated with a replacement still parses.
-- [ ] 3.4 Before 3.2 ships, measure on a generated vault at the load target the re-parse after a kind save and after a label save, with read and save latency while it runs. Record the result in the eval-runs collection. Check: reads and saves keep their budgets, or 3.5 runs first.
-- [ ] 3.5 Only if 3.4 fails: index each page's rich-heading spellings, so a kind save re-parses only the pages whose headings match the changed kind or its aliases. Check: 3.4 passes.
+- [ ] 3.4 Before 3.2 ships, measure on a generated vault at the load target the re-parse after a kind save and after a label save, with read and save latency while it runs. Record the result in the eval-runs collection. Check: reads and saves keep their budgets, or 3.5 runs first. The drill ran on a generated 20,000-page vault, the selective re-parse reached exactly the affected pages, overlapping saves slowed during preparation and the owner accepted that cost on 2026-12-04; the eval-runs record is still owed.
+- [x] 3.5 Index each page's rich-heading spellings, so a kind save re-parses only the pages whose headings match the changed kind or its aliases. Check: the drill's re-parse reaches exactly the pages that match.
 - [x] 3.6 Make every save that adds a heading spelling (a kind, an alias or a language label) return the takeover preview first: the count of pages whose heading it would take over, from `lexstore.heading_unit_counts`, and up to five paths. Commit only with `review` set to the preview's `review_token`. Check: saving `background` with `assertion` without `review` changes nothing and returns the count, paths and token; the same save with the token commits; a label save takes the same preview; a stale lexical store reports the count as unknown.
 
 ## 4. Records and revert
