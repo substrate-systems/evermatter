@@ -65,6 +65,11 @@ _DERIVED = {
         "SELECT u.path, u.parent_ref FROM graph_parent_refs AS u "
         "JOIN released_pages AS p ON p.path = u.path"
     ),
+    # A unit identity belongs to the page that holds it. An orphan unit, whose page is gone, is no caller's.
+    "released_units": (
+        "SELECT u.id, u.parent_path, u.parent_ref, u.anchor FROM store_unit_ids AS u "
+        "JOIN released_pages AS p ON p.path = u.parent_path"
+    ),
     "released_inbound": (
         "SELECT l.source_path, l.seq, l.line, l.context, l.raw_target, l.bucket_key "
         "FROM inbound_links AS l JOIN released_pages AS p ON p.path = l.source_path"
@@ -87,6 +92,9 @@ TRUSTED_SOURCES = {
     "prior_paths": "SELECT * FROM prior_paths WHERE path = path",
     # A keyed reader may need unowned candidates or metadata of already admitted graph nodes.
     "graph_nodes": f"SELECT {', '.join(_NODE_COLUMNS)} FROM graph_nodes WHERE node_key = node_key",
+    # An owner producer (the dreamer) reads whole node rows, the text and metadata of units included, and filters what
+    # it serves after; a restricted reader takes the narrow `graph_nodes` above, which holds no text.
+    "graph_node_rows": "SELECT * FROM graph_nodes WHERE node_key = node_key",
     # Edge metadata can be read by key after both ends and the author have been admitted.
     "graph_edges": "SELECT rowid AS edge_rowid, * FROM graph_edges WHERE edge_key = edge_key",
     "graph_dependencies": "SELECT * FROM graph_dependencies WHERE source_path = source_path",
@@ -101,7 +109,11 @@ TRUSTED_SOURCES = {
 }
 #: What a trusted name reads on a connection with no views, where a FROM clause names the table itself. A subquery
 #: keeps the index hint and still takes an alias, which SQLite refuses after `INDEXED BY`.
-UNGUARDED_SOURCES = {"store_pages_meta": f"(SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX})"}
+UNGUARDED_SOURCES = {
+    "store_pages_meta": f"(SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX})",
+    # A trusted name that is no table: whole node rows are the table's own columns.
+    "graph_node_rows": "graph_nodes",
+}
 
 
 class GovernedViewUnbound(RuntimeError):

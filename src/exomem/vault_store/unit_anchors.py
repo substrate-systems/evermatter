@@ -518,20 +518,24 @@ def land(tx: Connection, landings: tuple[AnchorLanding, ...]) -> None:
     )
 
 
-def lookup_many(tx: Connection, references: Iterable[str]) -> dict[str, relationships.UnitIdentity]:
+def lookup_many(
+    tx: Connection, references: Iterable[str], *, governed: bool = False,
+) -> dict[str, relationships.UnitIdentity]:
     """Resolve this batch's alias keys through the two identity indexes.
 
-    The result is keyed by the caller's references, whichever scheme they use.
+    The result is keyed by the caller's references, whichever scheme they use. A `governed` lookup, for a
+    restricted caller on a connection that holds its bound views, reaches only the units of released pages.
     """
     keys = {reference: context_refs.stored(reference) for reference in references}
     if not keys:
         return {}
+    units = "released_units" if governed else "store_unit_ids"
     try:
-        found = {row[0]: relationships.UnitIdentity(*row[1:]) for row in tx.execute("""
+        found = {row[0]: relationships.UnitIdentity(*row[1:]) for row in tx.execute(f"""
             SELECT alias.old_ref, unit.id, unit.parent_path, unit.anchor, unit.parent_ref
             FROM json_each(?) AS wanted
             CROSS JOIN store_unit_aliases AS alias ON alias.old_ref = wanted.value
-            CROSS JOIN store_unit_ids AS unit ON unit.id = alias.unit_id
+            CROSS JOIN {units} AS unit ON unit.id = alias.unit_id
         """, (json.dumps(tuple(dict.fromkeys(keys.values()))),))}
         return {reference: found[key] for reference, key in keys.items() if key in found}
     except OperationalError:

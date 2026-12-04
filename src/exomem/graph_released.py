@@ -52,6 +52,13 @@ class Released:
             f"WHERE kn.node_key = {key}))"
         )
 
+    def page(self, path: str) -> str:
+        """SQL: the page at `path` is released, or is no store page's (a path outside the store, or a placeholder)."""
+        return (
+            f"(EXISTS (SELECT 1 FROM released_pages AS rp WHERE rp.path = {path}) "
+            f"OR NOT EXISTS (SELECT 1 FROM {self.pages} AS sp WHERE sp.path = {path}))"
+        )
+
     def edge(self, alias: str) -> str:
         """SQL: the row `alias` of the edges is released: its author and both ends are, or are no store page's.
 
@@ -59,11 +66,9 @@ class Released:
         outside the store is decided by each member the store holds, so a withheld author or end cuts
         it before it counts, whatever its other members are.
         """
-        author = f"{alias}.source_path"
         return (
             f"(EXISTS (SELECT 1 FROM released_edges AS re WHERE re.edge_key = {alias}.edge_key) "
-            f"OR ((EXISTS (SELECT 1 FROM released_pages AS ra WHERE ra.path = {author}) "
-            f"OR NOT EXISTS (SELECT 1 FROM {self.pages} AS sp WHERE sp.path = {author})) "
+            f"OR ({self.page(f'{alias}.source_path')} "
             f"AND {self.node(f'{alias}.src_key')} AND {self.node(f'{alias}.dst_key')}))"
         )
 
