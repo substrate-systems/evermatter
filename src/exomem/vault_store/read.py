@@ -30,7 +30,6 @@ from . import governed_views, mode, ownership
 if TYPE_CHECKING:
     from ..governance.admitted_view import AdmittedView
     from ..governance.principal import RequestPrincipal
-    from ..query_engine.runtime import QuerySnapshot
 
 NOT_ACTIVE = "VAULT_STORE_NOT_ACTIVE"
 #: A reader of derived rows that this build adds, on a store that an older build set up and that no
