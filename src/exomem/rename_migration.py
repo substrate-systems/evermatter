@@ -158,6 +158,9 @@ def _migrate_codex_server(*, codex_home: Path, which_fn, print_fn, report) -> No
         f"`{client_config.SERVER_NAME}`; remove one by hand",
         "manual": f"the `{client_config.LEGACY_SERVER_NAME}` server in {path.name} is not a plain "
         "table; rename it by hand",
+        "manual-url": f"the `{client_config.LEGACY_SERVER_NAME}` server's url in {path.name} is not a "
+        f"plain double-quoted string; rename it to `{client_config.SERVER_NAME}` and set its url to "
+        f"{cloud_address.MCP_URL} by hand",
     }
     if outcome["action"] in skipped:
         report("codex", f"[skipped: {skipped[outcome['action']]}]")

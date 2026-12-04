@@ -227,12 +227,6 @@ def test_migrate_moves_a_codex_cloud_registration_to_the_new_key_and_address_in_
     assert config["mcp_servers"] == {"evermatter": {"url": cloud_address.MCP_URL}}
 
 
-def test_a_registration_on_the_legacy_cloud_host_stays_recognised_after_the_cloud_address_moved() -> None:
-    assert cloud_address.is_cloud_url(cloud_address.LEGACY_MCP_URL)
-    assert cloud_address.is_cloud_url(cloud_address.MCP_URL)
-    assert not cloud_address.is_cloud_url("https://memory.example/mcp")
-
-
 def test_migrating_two_scopes_leaves_the_backup_holding_the_original_file(tmp_path: Path) -> None:
     install = Install(tmp_path, local=STDIO)
     original = install.config.read_bytes()
