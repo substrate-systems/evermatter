@@ -1598,7 +1598,7 @@ def routing_targets(
                 if ownership.relevant(path):
                     named.append(path)
     with published_admission.deciding(named):
-        return _routing_targets(root, rows, manifests, keep, evidence=evidence)
+        return _routing_targets(root, rows, manifests, keep, evidence=evidence, exact_file_rows=collection is not None)
 
 
 def _routing_items(row: Mapping[str, Any]) -> Iterable[Mapping]:
@@ -1614,7 +1614,7 @@ def _routing_items(row: Mapping[str, Any]) -> Iterable[Mapping]:
 
 def _routing_targets(
     root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any,
-    *, evidence: dict[str, Any] | None = None,
+    *, evidence: dict[str, Any] | None = None, exact_file_rows: bool = False,
 ) -> list[Any]:
     from . import collection_claims, record_governance, request_budget
 
@@ -1636,15 +1636,28 @@ def _routing_targets(
         stored_items = row.get("items")
         if not isinstance(stored_items, list):
             continue
+        uniform = (evidence is not None and writer is not None
+                   and writer._operation.permits_records_snapshot())
         if writer is not None:
             if evidence is not None and not writer._operation.holds_every_field(manifest):
                 # The maintained claims rows carry full values, so a field projection cannot use them.
                 continue
             items = list(_routing_items(row))
-            allowed = writer._allowed_item_keys(
-                manifest.collection_id, [str(item.get("key") or "") for item in items]
-            )
-            items = [item for item in items if str(item.get("key") or "") in allowed]
+            if evidence is not None and not uniform:
+                items = _current_routing_items(writer, manifest, items)
+            else:
+                allowed = writer._allowed_item_keys(
+                    manifest.collection_id, [str(item.get("key") or "") for item in items]
+                )
+                items = [item for item in items if str(item.get("key") or "") in allowed]
+        elif exact_file_rows:
+            from . import record_formats
+
+            snapshot = record_formats.load_adapter(root, manifest, authorize_path=keep).read()
+            if snapshot.diagnostics:
+                continue
+            row = _claim_projection_row(manifest, snapshot)
+            items = row["items"]
         else:
             items = [item for item in _routing_items(row) if keep(item["path"])]
         visible = [dict(item) for item in items]
@@ -1657,7 +1670,6 @@ def _routing_targets(
         if evidence is not None:
             current = writer._collection_row(manifest) if writer is not None else None
             native = _routing_collection_point(current) if current is not None else None
-            uniform = writer is not None and writer._operation.permits_records_snapshot()
             evidence[manifest_path] = ("point", native) if uniform else (
                 "rows", (manifest.manifest_version.hash, row.get("complete"), native, visible)
             )
@@ -1686,6 +1698,35 @@ def _routing_targets(
             )
         )
     return targets
+
+
+def _current_routing_items(writer, manifest, projected) -> list[dict[str, Any]]:
+    """Use projected keys to select current, released claim values in bounded batches."""
+    from . import request_budget
+    from .collection_store import governance, typed_storage
+    from .collection_store.reader import shared_row_source
+    from .governance import raw_protection
+    from .query_engine.runtime import PROFILES
+
+    cid = manifest.collection_id
+    keys = list(dict.fromkeys(str(row["key"]) for row in projected if row.get("key")))
+    if len(keys) > PROFILES["records"]["max_row_visits"]:
+        raise request_budget.ReadBudgetExhausted()
+    operation = writer._operation
+    shared = shared_row_source(manifest)
+    items = []
+    for offset in range(0, len(keys), 128):
+        request_budget.checkpoint()
+        admitted = {}
+        for subject in governance.iter_subjects(
+            writer.connection, cid, operation.logical_vault_id, item_keys=keys[offset:offset + 128],
+        ):
+            path = shared or subject.basis.subject.path
+            if raw_protection.permits(writer.root, path, operation.who) and operation.decision(subject).level >= 6:
+                admitted[subject.basis.identity.rsplit("/", 1)[-1]] = path
+        for key, values in typed_storage.keyed_values(writer.connection, cid, admitted):
+            items.append({"path": admitted[key], "key": key, "values": _claim_values(manifest, values)})
+    return items
 
 
 def _routing_collection_point(row: Mapping[str, Any]) -> tuple[Any, ...]:

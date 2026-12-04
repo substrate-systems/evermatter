@@ -3164,19 +3164,25 @@ def _routing_proof(evidence: tuple[str, Any]) -> str:
     return f"{kind}:{hashlib.sha256(encoded.encode()).hexdigest()}"
 
 
-def release_records_routing(vault_root: Path, routing: Mapping[str, Any]) -> bool:
+def release_records_routing(vault_root: Path, routing: Mapping[str, Any]) -> bool | None:
     """Prove this advice's chosen collection and supporting rows before rendering any of it."""
     from . import capture_method, due_state
     from .query_engine.runtime import PROFILES
 
     collection = routing.get("collection")
     proof = routing.get("_release_proof")
-    if not isinstance(collection, str) or not isinstance(proof, str):
+    if not isinstance(collection, str):
         return False
     try:
+        if not isinstance(proof, str):
+            return None if due_state.routing_visibility(vault_root)(collection) else False
         if proof.startswith("point:"):
             point = due_state.records_routing_release_point(vault_root, collection)
-            if point is None or _routing_proof(("point", point)) != proof:
+            if point is None:
+                # A rolled-back file store cannot prove a native version. Report the missing
+                # advisory only when the stored destination is independently visible.
+                return None if due_state.routing_visibility(vault_root)(collection) else False
+            if _routing_proof(("point", point)) != proof:
                 return False
         else:
             evidence: dict[str, Any] = {}

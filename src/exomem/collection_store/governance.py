@@ -848,7 +848,9 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     elif row_ids is not None:
         item_filter, item_args = " AND row_id IN (SELECT value FROM json_each(?))", (json.dumps(list(row_ids)),)
     elif item_keys is not None:
-        item_filter, item_args = " AND item_key IN (SELECT value FROM json_each(?))", (json.dumps(list(item_keys)),)
+        # A short list of named item keys drives indexed seeks even in a large collection.
+        item_source = f"json_each(?) wanted CROSS JOIN {item_source}"
+        item_filter, item_args = " AND item_key=wanted.value", (_json(list(dict.fromkeys(item_keys))),)
     if held_ids is not None:
         held_filter, held_args = " AND held_id IN (SELECT value FROM json_each(?))", (json.dumps(held_ids),)
     else:
@@ -857,7 +859,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
         item_order = "" if view_paths is not None else (" ORDER BY item_key" if query_order else " ORDER BY row_id")
         with closing(conn.execute(
             f"SELECT {_ROW_COLUMNS} FROM {item_source} WHERE collection_id=?" + item_filter + item_order,
-            (*item_args, cid) if view_paths is not None else (cid, *item_args),
+            (*item_args, cid) if view_paths is not None or item_keys is not None else (cid, *item_args),
         )) as cursor:
             for batch in _subject_batches(cursor, batch_size, record_visits):
                 for row in batch:

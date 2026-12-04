@@ -1399,18 +1399,24 @@ def _records_routing_projection(leaf: Any) -> dict[str, Any] | None:
     return None
 
 
-def _admitted_records_routing(leaf: Any, release: Callable[[Mapping[str, Any]], bool] | None) -> Any:
+def _admitted_records_routing(
+    leaf: Any, release: Callable[[Mapping[str, Any]], bool | None] | None,
+) -> tuple[Any, bool]:
     """Filter the route before it can also name its collection in a summary or next step."""
     if not isinstance(leaf, Mapping):
-        return leaf
+        return leaf, False
+    unavailable = False
 
     def checked(container: Mapping[str, Any]) -> Mapping[str, Any]:
+        nonlocal unavailable
         route = container.get("records_routing")
         if not isinstance(route, Mapping):
             return container
         value = dict(container)
-        if release is not None and not release(route):
+        admitted = release(route) if release is not None else True
+        if admitted is not True:
             value.pop("records_routing")
+            unavailable = unavailable or admitted is None
         else:
             value["records_routing"] = {key: part for key, part in route.items() if key != "_release_proof"}
         return source_result_attribution.carry(container, value)
@@ -1420,7 +1426,8 @@ def _admitted_records_routing(leaf: Any, release: Callable[[Mapping[str, Any]], 
         key: checked(part) for key in _ROUTING_CONTAINERS
         if isinstance(part := value.get(key), Mapping) and "records_routing" in part
     }
-    return source_result_attribution.carry(value, {**value, **nested}) if nested else value
+    value = source_result_attribution.carry(value, {**value, **nested}) if nested else value
+    return value, unavailable
 
 
 def _routing_method_projection(value: Any) -> dict[str, Any] | None:
@@ -2717,14 +2724,14 @@ def is_canonical_terminal(result: Any) -> bool:
 
 def project_terminal(
     result: Any, detail: ResponseDetail = "compact", *, outcome_verb: OutcomeVerb | None = None,
-    routing_release: Callable[[Mapping[str, Any]], bool] | None = None,
+    routing_release: Callable[[Mapping[str, Any]], bool | None] | None = None,
 ) -> Any:
     """Project a canonical terminal, preserving unversioned legacy results."""
     if not isinstance(detail, str) or detail not in _RESPONSE_DETAILS:
         raise ValueError("response_detail must be one of: compact, full, legacy")
     if not is_canonical_terminal(result):
         return result
-    raw_leaf = _admitted_records_routing(result["leaf_result"], routing_release)
+    raw_leaf, routing_unavailable = _admitted_records_routing(result["leaf_result"], routing_release)
     if "_worker_advice_unavailable" in result:
         from . import write_advice
 
@@ -2746,6 +2753,8 @@ def project_terminal(
         )
     )
     advice_reason = result.get("_worker_advice_unavailable")
+    if advice_reason is None and routing_unavailable:
+        advice_reason = "records_routing_unverified"
     advice_sync = (
         {"state": "unavailable", "reason": advice_reason}
         if isinstance(advice_reason, str)
