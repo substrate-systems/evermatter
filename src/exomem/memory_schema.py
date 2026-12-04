@@ -750,7 +750,6 @@ def indexed_relation_observations(
     aggregate: the counts and example pages span every page, so no filter on
     the result removes what a withheld page contributed.
     """
-    from .governance import egress
     from .epistemic_graph import (
         CANDIDATE_STATUS,
         EpistemicGraphIndex,
@@ -758,6 +757,7 @@ def indexed_relation_observations(
         edge_columns,
         trusted_source,
     )
+    from .governance import egress
 
     relation_vocabulary.validate_candidate_limit(limit)
     if type(offset) is not int or offset < 0:
@@ -790,7 +790,8 @@ def indexed_relation_observations(
                 "WHERE name = 'metadata'"
             ).fetchone()
             has_authored_provenance = bool(metadata_row and metadata_row[0])
-            # The aliases keep the predicates' `graph_edges.source_path` valid over a trusted source.
+            # The aliases keep the predicates' `graph_edges.source_path` valid over a trusted
+            # source.
             edges = f"{trusted_source(snapshot, 'graph_edges')} AS graph_edges"
             nodes = f"{trusted_source(snapshot, 'graph_nodes')} AS source"
             _register_indexed_relation_normalizer(snapshot)

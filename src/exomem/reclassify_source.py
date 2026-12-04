@@ -987,8 +987,10 @@ def _managed_preview_inbound(
     from . import find
 
     try:
-        # `visible` is the approved principal's view (`_preview_referrer_view`), not the request's own:
-        # the governed reader would admit by the wrong caller, so this keeps the full read and its loop.
+        # `visible` is the approved principal's view (`_preview_referrer_view`), not the request's
+        # own:
+        # the governed reader would admit by the wrong caller, so this keeps the full read and its
+        # loop.
         inbound = vault.cached_inbound_wikilinks(
             vault_root, rel, visible=visible, read_hashes=read_hashes,
             candidate_limit=candidate_limit,
