@@ -207,10 +207,11 @@ def hold(vault_root: Any, custody: operation_entries.Custody, leaf: Mapping[str,
         # Another row: a new edit of it, under the version or guards that the merged call states.
         return Held(leaf, False)
     guards = kept.guard or {}
-    # A missing read cannot give a redeem a version, even if the row is absent on this read.
+    # A missing read cannot give a redeem a version, even if the row is absent on this read. With no
+    # guard recorded, nothing shows that the row changed, so the reply says unverified.
     if not guards or _states_another_version(custody, leaf, guards):
         fields = _fields(custody, kept.original)
-        raise changed(vault_root, kept, _current(vault_root, custody, leaf, fields))
+        raise changed(vault_root, kept, _current(vault_root, custody, leaf, fields), unverified=not guards)
     holds = next((guards.get(_name(g)) for g in custody.guard if g.reading == "item_ref"), None)
     if custody.names_row_by_key_alone(kept.original):
         # A key states no version, so none is written: a merged call with no row id meets the

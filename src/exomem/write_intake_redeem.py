@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import sqlite3
 import time
 from collections.abc import Mapping
@@ -26,6 +27,8 @@ from .cli_ops import OpError
 
 if TYPE_CHECKING:
     from .writer_lease import WriteEffect
+
+log = logging.getLogger(__name__)
 
 #: The `triage_memory` action that redeems a kept save; the door renders it as `review.redeem_save`.
 ACTION = "redeem-save"
@@ -50,6 +53,9 @@ class _PendingSettlement:
     restore: str | None
     applied: bool
     committed: bool | None
+    #: The failure a partial redeem leaves on its row. It names the rows or files that landed and the
+    #: ones that did not, and holds no reply, so a retry writes it as the redeem would have.
+    incomplete: Mapping[str, Any] | None = None
 
 
 # A redeem that finished its work but could not update the receipt leaves a content-free retry.
@@ -87,6 +93,13 @@ def merge(stored: Any, overrides: Any) -> Any:
         else:
             merged[name] = merge(merged.get(name), value)
     return merged
+
+
+def _overrides_the_batch(stored: Mapping[str, Any], overrides: Any) -> bool:
+    """Whether `overrides` changed the rows or files of `stored`, the lists that a partial save's positions index."""
+    merged = merge(stored, overrides)
+    # `rows` and `files` are the leaf parameters that carry a batch; a merge patch replaces a list whole.
+    return isinstance(merged, Mapping) and any(merged.get(name) != stored.get(name) for name in ("rows", "files"))
 
 
 def idempotency_key(ref: str, overrides: Mapping[str, Any] | None) -> str:
@@ -228,7 +241,15 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         if not same_row and not running.detached:
             _finish(vault_root, intake_id, running.claim, restore=taken.state,
                     request_claim=running.request_claim)
-    if not same_row or running.effect is writer_lease.WriteEffect.NO_WRITE:
+    wrote_nothing = running.effect is writer_lease.WriteEffect.NO_WRITE
+    if same_row and wrote_nothing and isinstance(result, Mapping) and result.get("capture_outcome") == "reused":
+        # A closed protocol value, read as the queue's drainer reads it. The source already had its copy,
+        # so the save is done and its input has nothing left to send.
+        result = {**result, "redeemed": {"ref": ref, "state": write_intake.APPLIED}}
+        outcome = write_intake._bounded_outcome(result)  # noqa: SLF001
+        _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=False)
+        return result
+    if not same_row or wrote_nothing:
         if same_row:
             _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
         if isinstance(result, Mapping):
@@ -236,6 +257,10 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         return result
     if running.effect is writer_lease.WriteEffect.PARTIAL:
         incomplete = write_intake._incomplete_save(leaf, result)  # noqa: SLF001 - share the intake's partial receipt
+        if incomplete is not None and _overrides_the_batch(taken.arguments, overrides):
+            # `unapplied` and the per-row outcomes index the call that the overrides produced, not the input this row keeps.
+            incomplete = {**incomplete, "remediation": f"{incomplete['remediation']} The positions count the rows or "
+                          "files that the redeem sent, which its overrides changed from the kept input."}
         if incomplete is not None:
             result = {**result, "redeemed": {"ref": ref, "state": write_intake.FAILED},
                       **({"saved_before": taken.saved} if taken.saved else {})}
@@ -542,9 +567,10 @@ def _finish(
         if claim is not None:
             identity = (Path(vault_root).resolve(), intake_id, claim)
             applied = ending is not None and ending[0] == write_intake.APPLIED
+            incomplete = ending[2] if ending is not None and ending[1] == write_intake.INCOMPLETE_SAVE else None
             with _PENDING_SETTLEMENTS_LOCK:
                 _PENDING_SETTLEMENTS[identity] = _PendingSettlement(
-                    claim, request_claim or claim, restore, applied, committed,
+                    claim, request_claim or claim, restore, applied, committed, incomplete,
                 )
         raise _settlement_pending(committed) from error
 
@@ -576,14 +602,28 @@ def _retry_settlement(vault_root: Path, intake_id: str, pending: _PendingSettlem
     if pending.restore is not None:
         _finish(vault_root, intake_id, pending.claim, restore=pending.restore,
                 committed=pending.committed, request_claim=pending.request_claim)
+        summary = "The original save is still kept."
+        if pending.committed is None:
+            # A different target's edit ran under its own key, so sending the same redeem again reads its outcome.
+            summary += " The other change may have been saved; send the same redeem again to read what happened to it."
         return {
-            "user_summary": "The original save is still kept.",
+            "user_summary": summary,
             **({"mutated": False} if pending.committed is False else {"committed": None}),
             "redeemed": {"ref": ref, "state": pending.restore},
         }
+    if pending.incomplete is not None:
+        ending = (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, pending.incomplete, None)
+        _finish(vault_root, intake_id, pending.claim, ending, committed=pending.committed)
+        return {
+            "user_summary": f"Not everything was saved: {pending.incomplete['message']}. "
+                            f"{pending.incomplete['remediation']}",
+            **pending.incomplete,
+            "redeemed": {"ref": ref, "state": write_intake.FAILED},
+        }
     if pending.applied:
         reply = _applied(ref, None, pending.claim)
-        _finish(vault_root, intake_id, pending.claim, (write_intake.APPLIED, None, None, reply), committed=True)
+        _finish(vault_root, intake_id, pending.claim, (write_intake.APPLIED, None, None, reply),
+                committed=pending.committed)
         return reply
     unknown = write_intake._unproved_replay_effect("redeemed save")  # noqa: SLF001 - the same receipt refusal
     _finish(vault_root, intake_id, pending.claim, _unknown(unknown), committed=pending.committed)
@@ -698,10 +738,13 @@ def detach(vault_root: Path) -> Running | None:
 
 def release_detached(running: Running) -> None:
     """Return the original row after the accepted request finishes."""
-    # A retry can restore the row. The worker must still settle its other receipts.
-    with suppress(OpError):
+    try:
         _finish(running.vault_root, running.intake_id, running.claim,
                 restore=_other_target_state(running.phase), request_claim=running.request_claim)
+    except OpError:
+        # `_finish` left the restore pending for a resend or the sweep (`finish_pending_restores`).
+        # The worker must still settle its other receipts, so this never raises.
+        log.warning("a detached redeem could not return its kept row; the sweep will", exc_info=True)
 
 
 def _other_target_state(phase: str | None) -> str | None:
@@ -712,6 +755,25 @@ def _other_target_state(phase: str | None) -> str | None:
     if phase == _OTHER_TARGET_FAILED:
         return write_intake.FAILED
     return None
+
+
+def finish_pending_restores(vault_root: Path) -> int:
+    """Return this process's own `redeeming` rows whose restore failed; the number returned.
+
+    A restore carries no content and needs no caller, so a pass finishes it, where only a resend or
+    a restart would. A pending outcome (`applied`, partial or unknown) stays for its own redeem.
+    """
+    root = Path(vault_root).resolve()
+    with _PENDING_SETTLEMENTS_LOCK:
+        restores = [(identity[1], pending) for identity, pending in _PENDING_SETTLEMENTS.items()
+                    if identity[0] == root and pending.restore is not None]
+    returned = 0
+    for intake_id, pending in restores:
+        # A resend that took the entry first finishes it; a restore that fails again stays pending.
+        with suppress(OpError):
+            _retry_settlement(vault_root, intake_id, pending)
+            returned += 1
+    return returned
 
 
 def sweep_dead(vault_root: Path, manager: Any, limit: int) -> int:

@@ -65,6 +65,8 @@ def _sweep(vault_root: Path, manager: Any, limit: int) -> int:
     # A redeem whose process died ends on its own row, by its phase and its claim.
     claims = _sweep_claims(root, manager, limit)
     ended = write_intake_redeem.sweep_dead(root, manager, limit)
+    # A restore that this process's own redeem could not write goes back on its row, with no caller to ask.
+    ended += write_intake_redeem.finish_pending_restores(root)
     # A kept row's link that was never staged goes at the grace end (design decision 13).
     write_intake_kept.drop_links(root, limit=limit)
     write_intake_pins.sweep_pending(root, limit=limit, deadline=time.monotonic() + write_intake_kept.WRITE_BOUND_SECONDS)
