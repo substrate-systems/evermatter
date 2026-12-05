@@ -9360,6 +9360,33 @@ def request_caller_cut(vault_root: Path, keep: Callable[[str], bool], purpose: s
     return store_read.sidecar_cut(vault_root, "released_pages", purpose=purpose)
 
 
+class CutRelease:
+    """A listing's release filter: the request caller's `released_pages` cut decides each page that the store holds,
+    and the reader's own `keep` decides any other path (D9)."""
+
+    __slots__ = ("cut", "keep")
+
+    def __init__(self, cut: Any, keep: Callable[[str], bool]) -> None:
+        self.cut = cut
+        self.keep = keep
+
+    def __call__(self, path: str) -> bool:
+        return self.cut.admits(path, self.keep)
+
+
+def cut_release_filter(vault_root: Path, keep: Callable[[str], bool] | None) -> Callable[[str], bool] | None:
+    """`keep` for a listing that serves page names, deciding each stored page from the caller's released pages (D9).
+
+    A listing then pays a set lookup, not a release decision, for each page that the store holds. It keeps `keep`
+    where no cut applies (`request_caller_cut`): outside a request snapshot, while admission rows are behind, for a
+    view that withholds every page, and for a `keep` that is not the request caller's own release.
+    """
+    if keep is None:
+        return None
+    cut = request_caller_cut(vault_root, keep, None)
+    return keep if cut is None else CutRelease(cut, keep)
+
+
 def policy_empty_without_writer(vault_root: Path, policy: Policy) -> bool:
     """An empty policy and no bound writer: ordinary files keep the empty-policy answer.
 

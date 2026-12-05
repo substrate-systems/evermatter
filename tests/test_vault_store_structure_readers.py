@@ -259,6 +259,68 @@ def test_scoped_overview_marker_stops_at_the_first_admitted_loose_file(stored, w
     assert len(decided) == 1, decided
 
 
+def test_restricted_listings_decide_stored_pages_from_the_released_view(stored, writer, monkeypatch):  # noqa: F811
+    """Overview and the directory listing serve a restricted caller page names and counts. Filtered page by page,
+    each withheld stored page costs a release decision; read from the caller's released pages, none does. The
+    answer, a folder of withheld pages that reads as missing included, stays the per-path filter's."""
+    from exomem import published_admission
+    from exomem.governance import egress
+
+    seen = "Knowledge Base/Notes/Seen.md"
+    hidden = tuple(f"Knowledge Base/Notes/Hidden {number}.md" for number in range(3))
+    sealed = "Knowledge Base/Sealed/Hidden.md"
+    secret = b"---\ntags: [secret]\n---\n# Hidden\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(write.PagePut(seen, b"# Seen\n"), *(write.PagePut(path, secret) for path in (*hidden, sealed))),
+    ))
+    settle(stored, writer)
+    decided: list[str] = []
+    release_filter = egress.release_walk_filter
+
+    def recording(*arguments, **keywords):
+        keep = release_filter(*arguments, **keywords)
+        if not isinstance(keep, egress.CallerRelease):
+            return keep
+        inner = keep.admission
+
+        def decide(path, publish):
+            decided.append(path)
+            return inner.decide(path, publish)
+
+        admission = published_admission.Admission(
+            inner.identity, decide, lambda paths, publish: {path: decide(path, publish) for path in paths},
+        )
+        return egress.CallerRelease(admission, keep.principal, keep.purpose)
+
+    monkeypatch.setattr(egress, "release_walk_filter", recording)
+    commands_by_name = {command.name: command for command in commands.COMMANDS}
+
+    def answers():
+        def refusal(name, path):
+            with pytest.raises(ValueError) as error:
+                invoke_command(commands_by_name[name], stored, path=path)
+            return str(error.value)
+
+        with request_scope(EXTERNAL):
+            return (
+                invoke_command(commands_by_name["overview"], stored, path="Knowledge Base"),
+                invoke_command(commands_by_name["list_directory"], stored, path="Knowledge Base/Notes"),
+                invoke_command(commands_by_name["list_directory"], stored, path="Knowledge Base"),
+                refusal("overview", "Knowledge Base/Sealed"),
+                refusal("list_directory", "Knowledge Base/Sealed"),
+            )
+
+    released = answers()
+    listed = {entry["path"] for entry in released[1]["entries"]}
+    assert seen in listed and not set(hidden) & listed
+    assert released[3].startswith("NOT_FOUND:") and released[4].startswith("NOT_FOUND:")
+    assert not {*hidden, sealed} & set(decided)
+    monkeypatch.setattr(egress, "request_caller_cut", lambda *_arguments: None)
+    assert answers() == released
+
+
 def test_restricted_overview_respects_a_skipped_managed_root(stored, writer, monkeypatch):  # noqa: F811
     monkeypatch.setenv("EXOMEM_KB_DIRNAME", "_attachments")
     write.commit(writer, put("_attachments/Notes/Visible.md", b"# Visible\n"))
