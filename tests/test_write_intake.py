@@ -52,6 +52,7 @@ from exomem import (
     write_intake_kept,
     writer_lease,
 )
+from exomem import find as find_module
 from exomem import schema as schema_module
 from exomem import server as server_module
 from exomem import vault as vault_module
@@ -1760,8 +1761,9 @@ _LINKED_PAGE = "Knowledge Base/Notes/Insights/rollout-links.md"
 
 
 def _warm_the_corpus(vault: Path) -> None:
-    """Leave the semantic corpus resident, as the serving process keeps it, by previewing one save."""
+    """Leave the semantic corpus and the link resolver resident, as the serving process keeps them."""
     op_remember(vault, validate_only=True, **_NOTE)
+    find_module.shared_resolver(vault)
 
 
 def _write_a_page_that_links_the_hub(vault: Path) -> None:
@@ -1826,6 +1828,23 @@ def test_a_note_is_queued_when_no_corpus_is_resident_to_judge_its_link(
     """The check never builds the corpus on the request thread: without a resident one, the replay judges the link."""
     _writer, holder = managers
     call = {**_NOTE, "content": f"# Rollout\n\n## Relations\n\n- links_to [[{_HUB}]]\n"}
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("remember"), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_note_is_queued_when_no_link_resolver_is_resident_to_judge_its_link(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resident corpus is not enough: a preview over a cold resolver walks the vault on the request thread."""
+    _writer, holder = managers
+    call = {**_NOTE, "content": f"# Rollout\n\n## Relations\n\n- links_to [[{_HUB}]]\n"}
+    _warm_the_corpus(vault)
+    find_module._evict_resolver(vault)
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
     try:
         receipt = _send(_command("remember"), vault, call, scope="principal:session-b")

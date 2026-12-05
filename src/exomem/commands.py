@@ -17038,12 +17038,16 @@ def _added_relation_refusal(
     """The refusal the relation barrier gives a save for the generic relation or plain link it adds, or None.
 
     The save's own preview runs the barrier, so the refusal has the commit's code, reason and options, and an
-    edit is judged only on the edges it adds. The preview runs only over a corpus that is resident: a preview
-    that had to build one would hold the request thread for the whole vault. A link to a page that does not
-    resolve is allowed by the barrier, so the save queues. A preview that fails any other way, or runs out of
-    `budget`, leaves the save to its replay.
+    edit is judged only on the edges it adds. The preview runs only over a corpus and a link resolver that are
+    both resident and current: a preview that had to build either would hold the request thread for the whole
+    vault, and the budget is spent before that build ends. A link to a page that does not resolve is allowed by
+    the barrier, so the save queues. A preview that fails any other way, or runs out of `budget`, leaves the
+    save to its replay.
     """
-    if not semantic_contract_module.corpus_is_resident(vault_root):
+    if not (
+        semantic_contract_module.corpus_is_resident(vault_root)
+        and find_module.writer_resolver_is_resident(vault_root)
+    ):
         return None
     try:
         with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):

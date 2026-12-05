@@ -26,4 +26,4 @@
 ## 4. A busy save's untyped link is refused at call time
 
 - [x] 4.1 Before a `create_note` or `edit_note` save queues, refuse a plain link or generic relation it adds whose target resolves, with the commit's code and options; leave a forward link, a cold corpus or resolver, or a spent budget to the replay.
-- [ ] 4.2 The check runs only from a warm link resolver as well as a resident corpus, so it stays within the declared check's budget.
+- [x] 4.2 The check runs only from a warm link resolver as well as a resident corpus, so it stays within the declared check's budget.
