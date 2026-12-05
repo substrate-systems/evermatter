@@ -64,6 +64,7 @@ from . import (
     scene_frames,
     semantic_segments,
     speech_tracks,
+    transcript_links,
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
 from .backfill import iter_kb_files
@@ -840,6 +841,9 @@ class MediaWorker:
                         outcome = self._process_original(job)
             elif job.do_reembed:
                 self._run_reembed(job)
+            # After the extraction that it compares: a claim that still extracts leaves it to that text's publication.
+            if job.do_match and not job.do_ocr and outcome.state == _COMPLETE:
+                outcome = self._run_match(job)
         if outcome.state == _HANDOFF:
             return outcome
         if offload_error is not None:
@@ -894,6 +898,76 @@ class MediaWorker:
         if job.do_reembed:
             self._run_reembed(job)
         return outcome
+
+    def _run_match(self, job: _Job) -> _ProcessOutcome:
+        """Compare the text just published on this job's page with the pages it may belong to (D3 step 2).
+
+        The links go to the serving process, which adds them (`_complete_links_handoff`). A comparison
+        that fails ends here, as one that finds nothing does; one that the index cannot answer returns
+        the stage to the queue.
+        """
+        rel = self._rel(job.sidecar_path)
+        try:
+            links = transcript_links.compare_published(self._vault_root, rel)
+        except Exception:  # noqa: BLE001 - a failed comparison adds no link and stops nothing else
+            log.warning("transcript comparison after publication failed for %s", rel, exc_info=True)
+            return _ProcessOutcome(_COMPLETE)
+        if links is None:
+            return _ProcessOutcome(_RETURNED, "the full-text index could not answer the transcript comparison")
+        if not links:
+            return _ProcessOutcome(_COMPLETE)
+        payload = {"links": [{"recording": recording, "transcripts": list(found)} for recording, found in links]}
+        if self._store is None:
+            self._commit_links(payload)
+            return _ProcessOutcome(_COMPLETE)
+        identity = self._identity(job)
+        try:
+            before, _guard = read_guarded_text(self._vault_root, job.sidecar_path)
+        except (OSError, UnicodeError, PathGuardError):
+            return _ProcessOutcome(_COMPLETE)
+        if identity is None or not self._store.record_result(
+            job,
+            kind="links",
+            sidecar_before_hash=content_hash(before),
+            binary_identity=_result_binary_identity(identity),
+            payload=payload,
+        ):
+            return _ProcessOutcome(_RETURNED, "the transcript links were not recorded")
+        return _ProcessOutcome(_HANDOFF)
+
+    def _commit_links(self, payload: dict[str, Any]) -> bool | None:
+        """Add the links of a comparison after publication under one hold; None while the boundary stays busy.
+
+        The checks run again under the hold (`transcript_links.link_writes`). A page that changed between the
+        read and the commit gains nothing now; the next comparison of its text decides again.
+        """
+        def commit():
+            writes = tuple(transcript_links.link_writes(
+                self._vault_root, [(entry["recording"], entry["transcripts"]) for entry in payload["links"]]
+            ))
+            if not writes:
+                return False
+            receipts = deferred_index.add_full_receipts(self._vault_root, [self._rel(write.path) for write in writes])
+            try:
+                handoff, epoch_published = self._commit_deferred(writes)
+            except ContentHashMismatchError:
+                deferred_index.clear_full_receipts(self._vault_root, receipts)
+                return False
+            except PathGuardError as error:
+                if error.code != "PATH_GUARD_CONTENT":
+                    raise
+                deferred_index.clear_full_receipts(self._vault_root, receipts)
+                return False
+            return handoff, receipts, epoch_published
+
+        committed = self._holding_boundary("background_media_link_commit", commit)
+        if committed is _BUSY:
+            return None
+        if committed is False:
+            return False
+        handoff, receipts, epoch_published = committed
+        self._complete_deferred_graph_completion(handoff, receipts, epoch_published=epoch_published)
+        return True
 
     def _is_recall_admitted_media_sidecar(self, sidecar: Path) -> bool:
         """Recheck semantic admission and purge stale CLIP rows when it is lost."""
@@ -989,6 +1063,7 @@ class MediaWorker:
         expected_sidecar = guard.expected_content_hash
         expected_evidence_version = _evidence_version_or_none(claimed_content)
         expected_binary = self._identity(job)
+        supplied: transcript_links.Supplied | None = None
         if expected_sidecar is None or expected_binary is None:
             log.warning("extraction skip %s: input identity unavailable", job.binary_path.name)
             return _ProcessOutcome(_STALE, "input identity unavailable")
@@ -1039,7 +1114,14 @@ class MediaWorker:
             if tracks is not None:
                 kwargs["tracks"] = tracks
             with media_store.logical_view(self._vault_root, job.binary_path) as view:
-                result = extract.extract_text(view, **kwargs)
+                supplied = self._compare_before_transcription(
+                    job, view, claimed_content, reprocessing=reprocessing, diarize=diarize, tracks=tracks
+                )
+                if supplied is None:
+                    result = extract.extract_text(view, **kwargs)
+                else:
+                    result = extract.ExtractResult(text=supplied.text, media_type=job.media_type, engine=supplied.engine)
+                    result.capture = capture_metadata.read(view, job.media_type)
         except extract.TimestampRenderingUnavailable as e:
             error = f"{type(e).__name__}: {e}"
             log.warning("timestamp rendering unavailable for %s: %s", job.binary_path.name, e)
@@ -1169,6 +1251,7 @@ class MediaWorker:
                     ocr=result.ocr,
                     capture=result.capture,
                     replaces=replaces,
+                    supplied=supplied,
                 )
             except preserve.PreserveError as exc:
                 if exc.code != "AMBIGUOUS_SIDECAR_BOUNDARY":
@@ -1726,6 +1809,7 @@ class MediaWorker:
         ocr: OcrFacts | None = None,
         capture: CaptureFacts | None = None,
         replaces: str | None = None,
+        supplied: transcript_links.Supplied | None = None,
     ) -> bool:
         if self._store is not None:
             payload: dict[str, object] = {
@@ -1744,6 +1828,8 @@ class MediaWorker:
                 payload.update(media_jobs.extraction_capture_fields(capture))
             if replaces is not None:
                 payload["replaces"] = replaces
+            if supplied is not None:
+                payload["supplied"] = supplied.payload()
             return self._store.record_result(
                 job,
                 kind="extraction",
@@ -1777,6 +1863,10 @@ class MediaWorker:
                 before, media_type=job.media_type
             ):
                 return _STOPPED
+            if supplied is not None and not transcript_links.supply_holds(
+                self._vault_root, self._rel(job.sidecar_path), parse_frontmatter(before)[0], supplied.payload()
+            ):
+                return _STOPPED
             writes, surplus = self._extraction_writes(
                 job,
                 before,
@@ -1789,6 +1879,7 @@ class MediaWorker:
                 ocr=ocr,
                 capture=capture,
                 reprocessing=replaces is not None,
+                supplied=None if supplied is None else supplied.payload(),
             )
             receipts = deferred_index.add_full_receipts(
                 self._vault_root,
@@ -1828,8 +1919,12 @@ class MediaWorker:
         ocr: OcrFacts | None,
         capture: CaptureFacts | None,
         reprocessing: bool,
+        supplied: dict[str, Any] | None = None,
     ) -> tuple[tuple[PlannedWrite, ...], tuple[Path, ...]]:
-        """The writes for a job's finished extraction (`prior_extraction.extraction_writes`)."""
+        """The writes for a job's finished extraction (`prior_extraction.extraction_writes`).
+
+        `supplied` is the record of a transcript whose text this is: the sidecar takes its links in the same write.
+        """
         return prior_extraction.extraction_writes(
             self._vault_root,
             job.sidecar_path,
@@ -1847,7 +1942,49 @@ class MediaWorker:
             ocr=ocr,
             capture=capture,
             reprocessing=reprocessing,
+            links=None if supplied is None else transcript_links.matched_fields(
+                self._vault_root, supplied["transcripts"], text_from=supplied["text_from"]
+            ),
         )
+
+    def _rel(self, path: Path) -> str:
+        return path.relative_to(self._vault_root).as_posix()
+
+    def _compare_before_transcription(
+        self,
+        job: _Job,
+        original: Path,
+        claimed_content: str,
+        *,
+        reprocessing: bool,
+        diarize: bool | None,
+        tracks: object,
+    ) -> transcript_links.Supplied | None:
+        """A transcript whose text this automatic speech job takes instead of transcribing, or None (D3 step 1).
+
+        Only a first transcription compares: never a request to transcribe again, a resumed run, a page that
+        already has `transcripts`, or a recording whose speaker labels or separate microphones were asked for (D5).
+        """
+        if (
+            job.media_type not in media_engines.SPEECH_KINDS
+            or reprocessing
+            or job.reprocess
+            or diarize
+            or tracks is not None
+            or extract._diarize_enabled()
+            or self._speech_progress(job)
+            or transcript_links.TRANSCRIPTS in parse_frontmatter(claimed_content)[0]
+        ):
+            return None
+        try:
+            return transcript_links.compare_before_transcription(
+                self._vault_root, self._rel(job.sidecar_path), original
+            )
+        except (runtime_resources.ModelBusyError, asr_runtime.ASRGpuBusy, MemoryError):
+            raise
+        except Exception:  # noqa: BLE001 - a failed comparison leaves the recording to be transcribed (D7)
+            log.warning("transcript comparison failed for %s; transcribing", job.binary_path.name, exc_info=True)
+            return None
 
     def _reprocesses_completed(self, job: _Job) -> bool:
         """Whether this job re-extracts a transcript that is complete, so it must not touch the sidecar."""
@@ -2916,8 +3053,18 @@ class MediaWorker:
             self._store.discard_result(result)  # a newer claim owns the job; this packet is superseded
         elif result.kind == "offload":
             self._complete_offload_handoff(result)
+        elif result.kind == "links":
+            self._complete_links_handoff(result)
         else:
             self._complete_scene_frames_handoff(result)
+
+    def _complete_links_handoff(self, result: media_jobs.MediaJobResult) -> None:
+        """Add the links that the child's comparison found, then end the stage. A busy boundary leaves the result for the next pass."""
+        assert self._store is not None
+        if self._commit_links(result.payload) is None:
+            return
+        if not self._store.finalize_result(result, requeue_remaining=True):
+            self._store.discard_result(result)  # the claim moved on; a result that nothing settles would repeat
 
     def _complete_offload_handoff(self, result: media_jobs.MediaJobResult) -> None:
         """Offload the original that the child left to this process, then settle the claim as the child would."""
@@ -3223,7 +3370,18 @@ class MediaWorker:
                     error="stale media result: sidecar content changed",
                 )
             return
+        if not self._supply_holds(result, current_content):
+            # The transcript changed, or its readers did, since the comparison: the job runs again and
+            # compares again or transcribes (D4, D6).
+            self._store.return_result_for_retry(result, "the transcript that supplied this text changed")
+            return
         return result
+
+    def _supply_holds(self, result: media_jobs.MediaJobResult, content: str) -> bool:
+        supplied = result.payload.get("supplied") if result.kind == "extraction" else None
+        return supplied is None or transcript_links.supply_holds(
+            self._vault_root, self._rel(result.job.sidecar_path), parse_frontmatter(content)[0], supplied
+        )
 
     def _stage_parent_result(
         self, result: media_jobs.MediaJobResult, taken: set[Path]
@@ -3238,6 +3396,8 @@ class MediaWorker:
             return None
         if not _result_basis_holds_for(result, before):
             return None
+        if not self._supply_holds(result, before):
+            return None  # the next plan returns the job (`_plan_parent_result`)
         writes: tuple[PlannedWrite, ...] = ()
         surplus: tuple[Path, ...] = ()
         try:
@@ -3256,6 +3416,7 @@ class MediaWorker:
                     ocr=OcrFacts.from_payload(ocr) if ocr is not None else None,
                     capture=media_jobs.extraction_capture(result.payload),
                     reprocessing=replaces is not None,
+                    supplied=result.payload.get("supplied"),
                 )
                 target = writes[0].content
             elif result.payload.get("presented_state") == media_jobs.PENDING:
@@ -3368,7 +3529,9 @@ class MediaWorker:
         for item in staged:
             self._retire_surplus_parts(item.surplus)
             self._store.finalize_result(
-                item.result, requeue_remaining=item.result.kind in {"extraction", "pending"}
+                item.result,
+                requeue_remaining=item.result.kind in {"extraction", "pending"},
+                queue_match=_queues_match(item.result),
             )
             if item.result.kind == "extraction":
                 self._discard_speech_progress(item.result.job)
@@ -3393,6 +3556,7 @@ class MediaWorker:
             result,
             requeue_remaining=result.kind in {"extraction", "pending"},
             keep_ocr=pending_target,
+            queue_match=not pending_target and _queues_match(result),
         )
 
     def _retire_surplus_parts(self, surplus: tuple[Path, ...]) -> None:
@@ -3603,6 +3767,20 @@ class MediaWorker:
         return n
 
 
+def _queues_match(result: media_jobs.MediaJobResult) -> bool:
+    """Whether publishing this result queues the comparison of its text (D3 step 2).
+
+    Text that a transcript supplied is compared already, and a request to transcribe again skips both steps.
+    """
+    payload = result.payload
+    return (
+        result.kind == "extraction"
+        and "supplied" not in payload
+        and "replaces" not in payload
+        and transcript_links.can_hold_samples(str(payload.get("text", "")))
+    )
+
+
 def _speech_job(job: _Job) -> bool:
     """Whether the job's extraction stage runs the speech engine, which resumes a stopped run."""
     return job.do_ocr and media_engines.engine_for(job.media_type) == media_engines.SPEECH
@@ -3657,7 +3835,8 @@ def _evict(vault_root: Path) -> None:
 def _claimable_job(vault_root: Path) -> _Job | None:
     """The job that the worker would claim now, or None: the oldest pending job, unless the GPU or the brakes hold it."""
     store = MediaJobStore(vault_root)
-    job = store.next_pending(skip_media_types=media_engines.SPEECH_KINDS if store.gpu_waiting() else ())
+    waits = store.gpu_waiting() or store.speech_waits_for_subtitles()
+    job = store.next_pending(skip_media_types=media_engines.SPEECH_KINDS if waits else ())
     if job is None or not media_brakes.enabled():
         return job
     cell = media_brakes.read_cell()
@@ -3765,7 +3944,9 @@ def run_child(
                 if settled
                 else store.claim_next(
                     admit if brakes else None,
-                    skip_media_types=media_engines.SPEECH_KINDS if gpu_busy else (),
+                    skip_media_types=(
+                        media_engines.SPEECH_KINDS if gpu_busy or store.speech_waits_for_subtitles() else ()
+                    ),
                 )
             )
             if refusal:

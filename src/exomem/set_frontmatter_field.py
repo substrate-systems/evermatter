@@ -482,10 +482,19 @@ def set_pointer_field(
     old_value = front.get(field)
     value = _governed_enum_value(field, value, page_type=front.get("type"), page=(vault_root, rel_path, front))
     project_plan = _plan_project_keys(vault_root, field, value)
+    changes = {field: value}
+    # Imported here: the module brings the media stack, which a server start does not load.
+    from . import transcript_links
+
+    if field == transcript_links.TRANSCRIPTS and transcript_links.MATCHED in front:
+        # A link the person removed leaves the comparison's list too, or it would still count as a link.
+        changes[transcript_links.MATCHED] = transcript_links.unmatched(
+            vault_root, front, transcript_links.links_in(value)
+        )
     try:
-        after = splice_markdown_frontmatter(text, {field: value})
+        after = splice_markdown_frontmatter(text, changes)
         write = pointer_write.plan(
-            vault_root, rel_path, text, after, pointer_write.Declared(fields={field}),
+            vault_root, rel_path, text, after, pointer_write.Declared(fields=set(changes)),
             reason=why.strip(),
         )
     except (FrontmatterSpliceError, pointer_write.PointerWriteError) as error:
@@ -504,6 +513,9 @@ def set_pointer_field(
             path=rel_path, field=field, old_value=old_value, new_value=value,
             validate_only=True, semantic=landed.semantic,
         )
+    if field == transcript_links.TRANSCRIPTS:
+        # Removing the link that supplied a recording's text asks for its own transcription (D4).
+        transcript_links.queue_undo(vault_root, rel_path, after)
     return SetFrontmatterResult(
         path=rel_path, field=field, old_value=old_value, new_value=value,
         warnings=landed.warnings, semantic=landed.semantic, pointer_write=landed.record_id,

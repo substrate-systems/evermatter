@@ -47,6 +47,8 @@ DOC_READERS: dict[str, str] = {kind: reader for _ext, kind, reader in _DOCUMENTS
 TEXT_EXTS = frozenset({".txt", ".text", ".log"})
 # Text whose lines carry the times at which they are spoken: SubRip and WebVTT.
 SUBTITLE_EXTS = frozenset({".srt", ".vtt"})
+#: The kind of a subtitle file. Its timed lines can stand in for a recording's own transcript (`transcript_links`).
+SUBTITLES = "subtitles"
 EMAIL_EXTS = frozenset({".eml"})
 CAL_EXTS = frozenset({".ics"})
 
@@ -58,7 +60,7 @@ _KIND_BY_EXT: dict[str, str] = {
     **dict.fromkeys(PDF_EXTS, "pdf"),
     **DOC_EXTS,
     **dict.fromkeys(TEXT_EXTS, "text"),
-    **dict.fromkeys(SUBTITLE_EXTS, "subtitles"),
+    **dict.fromkeys(SUBTITLE_EXTS, SUBTITLES),
     **dict.fromkeys(EMAIL_EXTS, "email"),
     **dict.fromkeys(CAL_EXTS, "calendar"),
 }
