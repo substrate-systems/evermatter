@@ -36,7 +36,7 @@ None.
 - `openspec/specs/original-fixity/spec.md`: the long repair requirement is split into shorter ones, and the Purpose sentence about missing originals changes at archive.
 - `src/exomem/cell_original_offer.py` and its `exomem` subcommand.
 - `infra/cellctl/src/cellctl/manifests.py`: a job kind for the offer Job and the kept-copy backup exclude.
-- `infra/helm/platform/templates/cellctl.yaml`: the admission policy admits the offer Job beside the cell, as it admits catalogue-build, and cellctl's idle and reaper checks ignore it.
+- Admission: no policy change. cellctl's scope policy binds only cellctl's service account, and the operator's Job passes namespace-wide image qualification.
 - `infra/scripts/cloud_restore_manifests.py`: `original-offer-job`.
 - `infra/cloud-rehearsal`: the `original-fixity` mode runs the new runbook blocks.
 - `docs/runbooks/cloud-operator-restore.md` and `docs/agent-guidance/live-cell.md`.
