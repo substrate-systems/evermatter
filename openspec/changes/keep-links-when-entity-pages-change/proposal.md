@@ -13,15 +13,15 @@ The change ships only if a real-model comparison shows that the trade does not c
 
 ## What Changes
 
-- **Entity creation leaves out a refused edge.** `create_entity` creates the entity and leaves out every edge the barrier would refuse for a writer without review: a bare entity connection, a generic relation and a weak relation. One rule covers all three, so the agent's next likely call does not fail the same way. The response's `user_summary` says that the entity was saved without its link to each named target. Its `next_action` is the exact `edit_note` call that adds the relation to the new page, with the ranked relation options and the owner-page rule that the barrier's refusal carries today. A preview (`validate_only`) and a curation plan's create-entity step show the same left-out edges.
+- **Entity creation leaves out a refused edge.** `create_entity` creates the entity and leaves out every edge the barrier would refuse for a writer without review: a bare entity connection, a generic relation and a weak relation. One rule covers all three, so the agent's next likely call does not fail the same way. The response's `user_summary` says that the entity was saved without its link to each named target. Its `next_action` names the `edit_note` call that adds the relation to the new page, with the ranked relation options and the owner-page rule that the barrier's refusal carries today. For a weak relation it names the preview-then-review route that such an edit needs. A preview (`validate_only`) and a curation plan's create-entity step show the same left-out edges.
 - **A page changes kind in one move.** `files.move` takes `fields`: the frontmatter values that change with the move.
   - The new kind decides the destination. An entity goes to the folder of its `entity_type`, as `create_entity` places it; a compiled note goes to its Notes folder. A `new_path` in another folder is refused.
   - The move runs the new kind's writer checks on the moved page. For an entity these are the registered type, declared facets, and the name checks (`ENTITY_EXISTS`, `ENTITY_AMBIGUOUS` and the identity decision).
-  - `fields` accepts the keys the new kind declares (`type`, `entity_type`, its optional fields and facets). It refuses identity and lineage keys (`exomem_id`, `moved_from`, `created`). A null value removes a key. A key that the old kind had and the new kind does not declare is refused until `fields` removes it with null, and the refusal lists those keys.
+  - `fields` sets frontmatter keys, and a null value removes one. It refuses identity and lineage keys (`exomem_id`, `moved_from`, `created`), which the system owns. A key the new kind does not declare is kept and named in the response: no registry declares every key a page may carry, and dropping one would delete the user's data.
   - The page keeps its identity and its body. The move does not rewrite headings. An entity reads its summary from the first paragraph when it has no `## Summary`.
   - Every stored link to the page is rewritten, as in any move, and rolls back with it.
-  - The page's own relations are judged under the new kind. A relation the new kind's scope refuses stops the move, and the refusal names the relation and the edit that fixes it first. Inbound plain links that now join two entities are not refused; they are old edges. The response counts them and names their pages as relation debt.
-  - The lineage entry records the prior path and the prior fields, so a move back with those fields restores the page. A curation plan's move step and its inverse carry `fields`.
+  - The page's own relations are judged under the new kind. A relation the new kind's scope refuses stops the move, and the refusal names the relation and the edit that fixes it first. An inbound link that the new kind turns into debt (a plain link that now joins two entities, or a relation whose scope excludes the new kind) is not refused, because it belongs to another page. The response names each such page and relation as debt.
+  - The lineage entry records each key the move set or removed, with its prior value, so a move back restores the page. A curation plan's move step and its inverse carry `fields`, and the move preview's digest covers them.
   - It works the same in file mode and store mode.
   - A preview refuses every move its commit refuses.
 - **The remediation** for a page whose kind does not fit its folder names `files.move` with `fields`, instead of create-then-retire.
@@ -34,5 +34,5 @@ The change ships only if a real-model comparison shows that the trade does not c
 
 - Code: `link.py` (entity creation), `move_file.py`, `semantic_writes.py` and `semantic_contract.py` (move preflight with changed fields, remediation text), `curation.py` (create-entity and move steps), the `manage_memory` `files.move` argument schema and its generated docs, the `create_entity` docstring in `commands.py`.
 - Skill scaffold: `references/mutation-results.md` "Relations on a write" describes the left-out edge and the retype move.
-- Specs: `markdown-relations` (bare connections; entity creation's typed relations), `semantic-write-contract` (new requirement).
-- No stored data changes.
+- Specs: `markdown-relations` (bare connections; entity creation's typed relations, split in two), `semantic-write-contract` (new requirements), `command-surface` (new lineage requirement).
+- Stored data: a kind-changing move's lineage entry carries the prior values of the keys it changed. No existing page is rewritten.

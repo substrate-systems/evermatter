@@ -23,9 +23,9 @@ A preview SHALL refuse what its commit refuses. A kind-folder refusal SHALL name
 ### Requirement: A kind-changing move passes the new kind's checks
 
 The move SHALL run the new kind's writer checks on the moved page.
-`fields` SHALL accept the new kind's declared keys, refuse identity and lineage keys, and remove a key set to null.
-An old-kind key the new kind does not declare SHALL be refused, by name, until `fields` removes it.
-The page's relations SHALL be judged under the new kind. Inbound plain links that now join two entities SHALL be reported as debt.
+`fields` SHALL set or, with null, remove frontmatter keys, and SHALL refuse identity and lineage keys.
+A key the new kind does not declare SHALL be kept and named in the response.
+The page's relations SHALL be judged under the new kind. An inbound relation that the new kind makes debt SHALL be reported with its page, not refused.
 
 #### Scenario: An unregistered entity type is refused
 - **WHEN** the move sets an `entity_type` that the registry does not define
@@ -41,17 +41,20 @@ The page's relations SHALL be judged under the new kind. Inbound plain links tha
 
 #### Scenario: A field the new kind does not declare
 - **WHEN** the moved page carries `topics` and the new kind does not declare it
-- **THEN** the move is refused with a list that names `topics`, until `fields` sets it to null
+- **THEN** the page moves with `topics` kept, and the response names `topics`
+
+#### Scenario: An inbound link becomes debt
+- **WHEN** another page links to the moved page with a plain link or a relation whose scope excludes entities
+- **THEN** the move commits, and the response names that page and its relation as debt
 
 ### Requirement: A kind-changing move can be undone
 
-The lineage entry SHALL record the prior path and the prior fields, so a move back with those fields restores the page.
-A curation plan's move step and its inverse SHALL carry `fields`.
+A curation plan's move step and its inverse SHALL carry `fields`, and a move preview's digest SHALL cover them.
 The move SHALL behave the same in file mode and store mode.
 
-#### Scenario: A move back restores the page
-- **WHEN** the moved page is moved back to its prior path with the prior fields from its lineage entry
-- **THEN** the page is again a profile note at its prior path with its identity, and links follow it
+#### Scenario: A commit with other fields is unpreviewed
+- **WHEN** a move commits with `fields` that differ from the ones its preview showed
+- **THEN** the commit is refused as unpreviewed
 
 #### Scenario: Store mode moves the same way
 - **WHEN** a vault in store mode runs the profile-to-person move

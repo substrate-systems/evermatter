@@ -1,21 +1,21 @@
 ## 1. Entity creation leaves out a refused edge
 
 - [ ] 1.1 `create_entity` creates the entity and leaves out every edge the barrier refuses for a writer without review: a bare entity connection, a generic relation and a weak relation.
-- [ ] 1.2 Its `user_summary` names each left-out target; its `next_action` is the exact `edit_note` call with the ranked options and the owner-page rule.
+- [ ] 1.2 Its `user_summary` names each left-out target; its `next_action` names the `edit_note` call with the ranked options and the owner-page rule, and the preview-then-review route for a weak relation.
 - [ ] 1.3 A preview (`validate_only`) and a curation plan's create-entity step show the same left-out edges.
 - [ ] 1.4 Update the `create_entity` docstring and the scaffold's `references/mutation-results.md` "Relations on a write".
-- [ ] 1.5 Tests: a bare person-to-person connection and a `knows` relation each leave the entity saved without the edge, with the summary and next action; a preview writes nothing and names the edge.
+- [ ] 1.5 Tests: a bare person-to-person connection, a generic relation and a `knows` relation each leave the entity saved without the edge, with the summary and next action; a preview writes nothing and names the edge.
 
 ## 2. A page changes kind in one move
 
 - [ ] 2.1 `files.move` takes `fields`; the new kind decides the destination folder and a `new_path` elsewhere is refused.
 - [ ] 2.2 The move runs the new kind's writer checks (for an entity: registered type, facets, name checks) on the moved page.
-- [ ] 2.3 `fields` accepts the new kind's declared keys, refuses identity and lineage keys, removes a key set to null, and refuses by name an old-kind key the new kind does not declare.
-- [ ] 2.4 The page's relations are judged under the new kind; inbound plain links that now join two entities are reported as debt.
+- [ ] 2.3 `fields` sets keys, removes a key set to null, refuses identity and lineage keys, and keeps and names a key the new kind does not declare.
+- [ ] 2.4 The page's relations are judged under the new kind; an inbound link the new kind turns into debt is named with its page, not refused.
 - [ ] 2.5 The page keeps identity and body; stored links are rewritten and roll back as in any move.
-- [ ] 2.6 The lineage entry records the prior path and fields; a curation plan's move step and inverse carry `fields`; file mode and store mode agree.
+- [ ] 2.6 The lineage entry records each key set or removed with its prior value; a move back restores the page; a curation plan's move step and inverse carry `fields`; the preview digest covers `fields`; file mode and store mode agree.
 - [ ] 2.7 The preview refuses what the commit refuses; the kind-folder remediation names `files.move` with `fields`.
-- [ ] 2.8 Tests: one per scenario in the semantic-write-contract delta.
+- [ ] 2.8 Tests: one per scenario in the semantic-write-contract and command-surface deltas.
 
 ## 3. Proof and delivery
 
