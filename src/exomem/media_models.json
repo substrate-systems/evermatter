@@ -606,6 +606,7 @@
     "recipe": {
       "version": 1,
       "script": "scripts/build-media-artifacts.py",
+      "script_sha256": "b38b0b69902a12b88d500d43445fa32f94302e9b6098db4cec7f0b9d3e925cee",
       "pipeline": "the upstream ONNX export is copied unchanged as cyrillic.onnx; its character list is the character_dict of inference.yml, one character per line"
     },
     "artifact": {
@@ -613,7 +614,7 @@
       "source": [],
       "quantization": "fp32",
       "file_format": "onnx",
-      "digest": "866d38f7f38c6dc54c9dfccda49481dde7465d7c36b54042611b80873da2e60c",
+      "digest": "63cd630d14203cdbbcac62ee4e888ca640ae8df210d364e2069fea7d89805cdf",
       "asset_digest": null,
       "files": [
         "cyrillic.onnx",
