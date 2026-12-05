@@ -2355,6 +2355,12 @@ def _finish_failed(
     _note_finished(vault_root, claim.origin, claim.id, finished[0], state=FAILED)
     _note_failed(vault_root)
     log.warning("write intake save %s failed with %s", claim.id, code)
+    if not unknown and not confirmed_cleanup:
+        from . import write_intake_kept
+
+        # A later applied save to the same target clears this failure from the notice; it needs the key, which the
+        # row records just after it publishes the failure. A save that lands in that gap leaves the row to its owner.
+        write_intake_kept.record_failed_target(vault_root, claim.command, claim.arguments, claim.principal, claim.id)
 
 
 # --------------------------------------------------------------------------- acceptance
@@ -4027,8 +4033,12 @@ def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:
 # --------------------------------------------------------------------------- reads and owner operations
 
 
-def _stored_details_admitted(root: Path, who: RequestPrincipal | None) -> bool:
-    """Stored display text carries no disclosure proof for a restricted login."""
+def _stored_details_admitted(root: Path, who: RequestPrincipal | None, *, record: bool = True) -> bool:
+    """Stored display text carries no disclosure proof for a restricted login.
+
+    `record` marks the reply's delivery as carrying stored details, so its final login check follows. A caller
+    that only decides what it may clear passes False: it puts no stored text in the reply.
+    """
     if who is None or who.administrative_ingress or who.origin_session is None:
         return True
     from . import state_paths
@@ -4037,7 +4047,7 @@ def _stored_details_admitted(root: Path, who: RequestPrincipal | None) -> bool:
     with state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot():
         admitted = stored_receipt_details_admitted(root, who)
     delivery = _RECEIPT_DELIVERY.get()
-    if admitted and delivery is not None and write_intake_access.needs_authoritative_release(who):
+    if record and admitted and delivery is not None and write_intake_access.needs_authoritative_release(who):
         delivery.stored_details = True
     return admitted
 

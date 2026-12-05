@@ -1079,15 +1079,74 @@ def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], erro
     mark(error, keeping, unconfirmed=_title(leaf) or "the change", inferred=inferred)
 
 
+#: The index of the resend keys that queued saves with no effect record, so a later save to the same target finds
+#: them. It is created with the first key written, so a store with no such row never carries it.
+_FAILED_TARGET_INDEX = "intake_failed_target"
+#: The rows of one target that a later save may supersede in one pass; the kept caps bound the kept rows already.
+_SUPERSEDE_LIMIT = 64
+
+
+def record_failed_target(vault_root: Path, command_name: str, arguments: Mapping[str, Any],
+                         principal: Mapping[str, Any], intake_id: str) -> None:
+    """Record the resend key of a queued save that ended failed with no effect (OpenSpec name-every-failed-save).
+
+    A later applied save to the same target then clears it from the notice, whatever its arguments. A failure
+    whose effect is unknown records none: only its owner can settle it. A key that cannot be read within its
+    share of the kept write's bound leaves the row open for its owner, as an unkeyed kept row is.
+    """
+    from . import write_intake, write_intake_access
+
+    try:
+        started = time.monotonic()
+        key = _queued_key(vault_root, command_name, arguments, principal, started + WRITE_BOUND_SECONDS * _KEY_SHARE)
+        if key is None or key[1] is None:
+            return
+        with _transaction(vault_root, started + WRITE_BOUND_SECONDS, prepare=True) as conn:
+            conn.execute(
+                f"CREATE INDEX IF NOT EXISTS {_FAILED_TARGET_INDEX} ON intake(target_collection, target_item) "
+                f"WHERE state = '{write_intake.FAILED}' AND kept_custody = 0 AND superseded_at IS NULL "
+                "AND target_collection IS NOT NULL")
+            conn.execute(
+                "UPDATE intake SET target_collection = ?, target_item = ? WHERE id = ? AND state = ? "
+                f"AND kept_custody = 0 AND NOT {write_intake_access.unresolved_effect_sql()}",
+                (key[0], key[1], intake_id, write_intake.FAILED),
+            )
+    except Exception:  # noqa: BLE001 - an unkeyed row stays open for its owner, as it did before
+        log.debug("a failed queued save's target key could not be recorded", exc_info=True)
+
+
+def _queued_key(vault_root: Path, command_name: str, arguments: Mapping[str, Any], principal: Mapping[str, Any],
+                deadline: float) -> tuple[str, str | None] | None:
+    """The resend key of a queued save, read as the row's login and stopped at `deadline`."""
+    from . import request_budget, write_intake, write_intake_target
+    from .commands import save_custody
+    from .governance.principal import request_scope
+
+    command = write_intake.command_named(command_name)
+    custody = None if command is None else save_custody(command, arguments)
+    if custody is None or custody.binding == "relation_review":
+        return None  # a relation review's key is its committed result, which a failed save has none of
+    budget = request_budget.RequestBudget(seconds=max(0.0, deadline - time.monotonic()))
+    check = request_budget.ReadCheckpoint(budget, bound_store_reads=True)
+    try:
+        with request_scope(write_intake.restore_principal(principal)), request_budget.checking(check):
+            return write_intake_target.key(vault_root, custody, arguments, for_resend=True)
+    except request_budget.ReadBudgetExhausted:
+        log.debug("a queued save's target was not read within its share of the kept write's bound")
+        return None
+
+
 def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
                   result: Mapping[str, Any] | None = None) -> None:
     """A covered save committed: settle the open kept rows it answers (decision 15).
 
     The open `kept` row of the same call, scope and command closes as applied, and its arguments go,
-    since the save it would redeem has landed. Other `kept` or `not_landed` rows of the same scope
-    and target are superseded. They keep their arguments and stay redeemable, and leave the agent's
-    open saves. Each lookup is a point read, and only a hit takes the write. A miss leaves the row
-    open for the owner to settle.
+    since the save it would redeem has landed. Every other open `kept` row, `not_landed` row or known
+    failure of the same target is superseded, whatever its arguments: the later save is the person's
+    answer for that target. The registration's other logins count as the caller when the caller may read
+    stored details; otherwise only the caller's own login does (OpenSpec name-every-failed-save).
+    A superseded row keeps its arguments and stays redeemable, and leaves the agent's open saves. Each
+    lookup is an indexed seek, and only a hit takes the write. A miss leaves the row open for the owner.
     """
     try:
         _settle_resend(Path(vault_root), command, leaf, result)
@@ -1095,10 +1154,48 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
         log.debug("a resent save's kept row could not be settled", exc_info=True)
 
 
+def _supersedable(conn: sqlite3.Connection, target: tuple[str, str | None], scope: str,
+                  registration: tuple[str, str] | None) -> list[tuple[str, str]]:
+    """The open rows of `target` that a later save may supersede, as (id, scope).
+
+    A kept row is found across the registration, by its kept index on the `kept` state alone, so the seek reads
+    only rows that it supersedes. A row the owner settled as not landed is found in the caller's own scope, by
+    the one equality seek that keeps unknown failures out of the read. A queued save that failed with a known
+    effect is found by its own index; one with an unknown effect carries no key, because only its owner settles it.
+    """
+    from . import write_intake, write_intake_access
+
+    low, high = registration if registration is not None else (scope, scope + "\0")
+    seek = ("SELECT id, scope FROM intake INDEXED BY intake_kept_target WHERE target_collection = ? "
+            "AND target_item = ? AND state = ? AND superseded_at IS NULL AND kept_custody = 1")
+    found = [(row["id"], row["scope"]) for row in conn.execute(
+        f"{seek} AND scope >= ? AND scope < ? LIMIT ?", (*target, KEPT, low, high, _SUPERSEDE_LIMIT))]
+    found += [(row["id"], row["scope"]) for row in conn.execute(
+        f"{seek} AND scope = ? AND {_resendable_target_sql()} = 1 LIMIT ?",
+        (*target, write_intake.FAILED, scope, _SUPERSEDE_LIMIT))]
+    try:
+        queued = conn.execute(
+            f"SELECT id, principal FROM intake INDEXED BY {_FAILED_TARGET_INDEX} WHERE target_collection = ? "
+            "AND target_item = ? AND state = 'failed' AND kept_custody = 0 AND superseded_at IS NULL "
+            f"AND NOT {write_intake_access.unresolved_effect_sql()} LIMIT ?", (*target, _SUPERSEDE_LIMIT),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        queued = []  # no index: this store never recorded a queued failure's key
+    for row in queued:
+        try:
+            owner = write_intake_access.recorded_scope(json.loads(row["principal"]))
+        except (TypeError, ValueError):
+            continue
+        if low <= owner < high:
+            found.append((row["id"], owner))
+    return found
+
+
 def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                    result: Mapping[str, Any] | None) -> None:
-    from . import write_intake, write_intake_pins, write_intake_target
+    from . import write_intake, write_intake_access, write_intake_pins, write_intake_target
     from .commands import save_custody
+    from .governance import principal as principal_module
 
     if not write_intake.store_path(vault_root).exists():
         return  # a short-lived process with no store: nothing was ever kept here
@@ -1113,23 +1210,24 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     values = (captured.scope, captured.command, argument_digest, KEPT)
     custody = save_custody(command, leaf)
     target = None if custody is None else write_intake_target.key(vault_root, custody, leaf, result, for_resend=True)
-    same_target = ("target_collection = ? AND target_item = ? AND state IN (?, ?) AND scope = ? "
-                   f"AND superseded_at IS NULL AND kept_custody = 1 AND {_resendable_target_sql()} = 1")
-    target_values = (*(target or ("", "")), KEPT, write_intake.FAILED, captured.scope)
+    keyed = target is not None and target[1] is not None
+    # A local owner has no registration: only its own scope.
+    registration = write_intake_access.registration_range(captured.scope)
     deadline = time.monotonic() + WRITE_BOUND_SECONDS
     try:
         with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
             found = conn.execute(f"SELECT id FROM intake INDEXED BY intake_kept_attempt WHERE {where} LIMIT 1",
                                  values).fetchone()
-            keyed = target is not None and target[1] is not None
-            superseding = keyed and conn.execute(
-                f"SELECT 1 FROM intake INDEXED BY intake_kept_target WHERE {same_target} LIMIT 1",
-                target_values,
-            ).fetchone() is not None
+            superseding = _supersedable(conn, target, captured.scope, registration) if keyed else []
     except FileNotFoundError:
         return  # no store yet: nothing was ever kept here
     if found is None and not superseding:
         return
+    if any(scope != captured.scope for _row, scope in superseding) and not write_intake._stored_details_admitted(  # noqa: SLF001
+        vault_root, principal_module.current_principal(), record=False,
+    ):
+        # Another login's save is the caller's to clear only where the caller may read what the notice names.
+        superseding = [(row, scope) for row, scope in superseding if scope == captured.scope]
     pins: tuple[str, ...] = ()
     with _transaction(vault_root, deadline) as conn:
         now = time.time()
@@ -1143,11 +1241,16 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             if changed:
                 pins = write_intake_pins.drop(conn, found["id"])
         if superseding:
-            # A superseded row is `kept`: a `not_landed` row leaves the failed saves with it, and
-            # its redeem and owner review read it as every superseded row.
+            # A superseded row is `kept`: a `not_landed` row or a queued failure leaves the failed saves with it,
+            # and its redeem and owner review read it as every superseded row. A row that another process
+            # redeemed, settled or dismissed since the read is not eligible any more and stays as it is.
+            marks = ", ".join("?" for _row in superseding)
             conn.execute(
-                "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
-                f"updated_at = ? WHERE {same_target}", (now, KEPT, now, *target_values),
+                "UPDATE intake SET superseded_at = ?, state = ?, updated_at = ? "
+                f"WHERE id IN ({marks}) AND superseded_at IS NULL AND ((kept_custody = 1 AND {_resendable_target_sql()} = 1) "
+                f"OR (kept_custody = 0 AND state = '{write_intake.FAILED}' "
+                f"AND NOT {write_intake_access.unresolved_effect_sql()}))",
+                (now, KEPT, now, *(row for row, _scope in superseding)),
             )
     write_intake_pins.release(vault_root, pins)
 

@@ -31,6 +31,7 @@ from exomem.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
     local_owner_principal,
+    request_scope,
 )
 
 drainer = test_write_intake.drainer
@@ -255,8 +256,8 @@ def test_a_failed_save_is_named_with_its_reason_on_every_reply_until_it_is_dismi
 
     assert first == second
     named = first.splitlines()[1]
-    assert named.startswith('Not saved: plan_memory "Planning/Roadmap". INVALID_ARGUMENT:')
-    assert "`item`" in named and named.endswith(f"({ref})")
+    assert named.startswith('Not saved: plan_memory "Planning/Roadmap".') and "`item`" in named
+    assert first.splitlines()[-1] == f"Diagnostics: {ref} INVALID_ARGUMENT"
     write_intake.dismiss(vault, ref)
     assert "save_notice" not in _search(mcp)
 
@@ -271,8 +272,8 @@ def test_a_later_sign_in_of_the_same_client_is_told_which_save_failed(
     notice = _notice_for(vault, _login("login-b"))
 
     assert _counts(notice) == "1 save failed; see review."
-    assert 'Not saved: remember "Field notes". SCHEMA_ENUM: status:' in notice
-    assert notice.splitlines()[1].endswith(f"Use a declared status. ({ref})")
+    assert notice.splitlines()[1].startswith('Not saved: remember "Field notes". status:')
+    assert notice.splitlines()[-1] == f"Diagnostics: {ref} SCHEMA_ENUM"
 
 
 def test_another_client_sees_only_the_count_of_a_failed_save(
@@ -321,7 +322,7 @@ def test_a_save_that_was_not_confirmed_is_named_apart_and_leaves_once_settled_as
     write_intake_settle.settle(vault, ref, "landed")
 
     assert _counts(first) == "1 save not confirmed; see review."
-    assert f'Not confirmed: remember "Field notes". It may have landed; check it before you send it again. ({ref})' in first
+    assert 'Not confirmed: remember "Field notes". It may have landed. Read its target to check' in first
     assert _notice_for(vault, sender) is None
 
 
@@ -393,7 +394,122 @@ def test_a_save_with_neither_title_nor_note_is_named_by_the_tool_the_caller_sees
     assert block is not None and block["saves"][0]["command"] == "create_note"
 
 
-# --------------------------------------------------------------------------- the notice's own login check
+# --------------------------------------------------------------------------- how a named failure clears
+
+
+def _refused_with_target(vault: Path, who, title: str) -> str:
+    """A `remember` of `who` that the service refused, kept with the target key a later save is matched on."""
+    command = test_write_intake._command("remember")
+    with request_scope(who):
+        captured = kept.capture(vault, command, {"title": title, "content": f"# {title}"})
+        row = kept.keep(vault, captured.attempted({
+            "code": "SCHEMA_ENUM", "message": "status: 'done' is not one of the declared values",
+            "remediation": "Use a declared status.",
+        }), bound=2)
+    return write_intake.ref_for(row.intake_id)
+
+
+def _applied_as(vault: Path, who, title: str) -> None:
+    """The vault applied a `remember` of `title` by `who`, with content that differs from the refused one."""
+    with request_scope(who):
+        kept._settle_resend(vault, test_write_intake._command("remember"),
+                            {"title": title, "content": f"# {title}\n\nStatus fixed."}, None)
+
+
+def test_a_later_sign_ins_applied_save_clears_the_failure_of_the_same_target_only(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a failure stayed named until the person dismissed it, because the save that fixed it came from a new
+    sign-in of the same client with different content, and neither matched the failed save's scope and digest."""
+    _refused_with_target(vault, _login("login-a"), "Field notes")
+    _refused_with_target(vault, _login("login-a"), "Other notes")
+    _end_every_grace(vault)
+    assert _counts(_notice_for(vault, _login("login-b"))) == "2 saves failed; see review."
+
+    _applied_as(vault, _login("login-b"), "Field notes")
+
+    notice = _notice_for(vault, _login("login-b"))
+    assert _counts(notice) == "1 save failed; see review."
+    assert 'remember "Other notes"' in notice and "Field notes" not in notice
+
+
+def test_a_save_by_a_login_that_may_not_read_stored_details_clears_only_its_own_failures(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a login with a connector restriction cleared a failure whose details it may not read, so a save the
+    restriction hides from it dropped out of another login's notice."""
+    _refused_with_target(vault, _login("login-a"), "Field notes")
+    restricted = connector_boundary.Snapshot(
+        revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+    )
+    monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: restricted)
+
+    _applied_as(vault, _login("login-b"), "Field notes")
+
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT superseded_at IS NULL FROM intake").fetchall() == [(1,)]
+
+
+def _wait_for_recorded_target(vault: Path) -> None:
+    """The drainer records a failed save's target just after it publishes the failure; a resend that beats it would
+    queue behind the drainer's own count, not apply."""
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            if conn.execute("SELECT 1 FROM intake WHERE state = 'failed' AND target_collection IS NOT NULL").fetchone():
+                return
+        time.sleep(0.05)
+    raise AssertionError("the failed save never recorded its target")
+
+
+def test_a_corrective_resend_clears_a_queued_save_that_failed(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a queued save's failure stayed named after the agent corrected and resent it, so the next reply told
+    the person about a save that had since landed."""
+    sender = _login("login-a")
+    _, holder = managers
+    observe = test_write_intake._command("observe_memory")
+    first, paused = test_write_intake._queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        queued = test_write_intake._send(
+            observe, vault, {**test_write_intake._ADD_TO_THE_FLAG_PAGE, "expected_revision": 9,
+                             "relation_disposition": "maybe"},
+            principal=sender)
+    finally:
+        paused.set()
+    test_write_intake._wait_for_state(vault, first, "applied")
+    failed = test_write_intake._wait_for_state(vault, queued["queued_write"]["ref"], "failed")
+    _wait_for_recorded_target(vault)
+    named = _notice_for(vault, sender)
+
+    test_write_intake._send(observe, vault, test_write_intake._ADD_TO_THE_FLAG_PAGE, principal=sender)
+
+    assert failed["error"]["code"] == "STALE_PAGE_REVISION"
+    assert _counts(named) == "1 save failed; see review."
+    assert _notice_for(vault, sender) is None
+
+
+def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: every named save said to send it again, so the agent resent a save that only the person could dismiss
+    and a save that might already have landed, and repeated error codes and references to the person."""
+    sender = _login("login-a")
+    keyed = _refused_with_target(vault, sender, "Keyed note")
+    unkeyed = _keep_as(vault, sender, "Unkeyed note")
+    unconfirmed = _keep_as(vault, sender, "Unconfirmed note", unknown=True)
+    _end_every_grace(vault)
+
+    notice = _notice_for(vault, sender).splitlines()
+
+    said = {line.split('"')[1]: line for line in notice if line.startswith(("Not saved", "Not confirmed"))}
+    assert "send it again" in said["Keyed note"]
+    assert "send it again" not in said["Unkeyed note"] and "must dismiss it" in said["Unkeyed note"]
+    assert "send it again" not in said["Unconfirmed note"] and "check whether it did" in said["Unconfirmed note"]
+    assert not any(code in line for line in said.values() for code in ("SCHEMA_ENUM", keyed, unkeyed, unconfirmed))
+    for ref in (keyed, unkeyed, unconfirmed):
+        assert ref in notice[-1]
 
 
 def test_the_notices_login_check_has_slots_that_an_exact_receipt_lookup_cannot_hold(
@@ -440,3 +556,28 @@ def test_a_notice_that_goes_without_names_logs_why(
 
     assert reply["save_notice"] == "1 save failed; see review."
     assert "save_notice_names_withheld" in caplog.text
+
+
+def test_names_that_run_past_the_read_bound_go_missing_while_the_counts_stay(
+    vault: Path, managers, drainer, signed_logins, monkeypatch, caplog,
+) -> None:
+    """Defect: a names read that ran past the notice's bound failed the whole read, so the person heard that
+    Evermatter could not check for failed saves although the counts had been read."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    names = write_intake_notice._names  # noqa: SLF001
+
+    def past_the_bound(*_args):
+        raise sqlite3.OperationalError("interrupted")
+
+    monkeypatch.setattr(write_intake_notice, "_names", past_the_bound)
+    with caplog.at_level(logging.WARNING):
+        without_names = _notice_for(vault, sender)
+    monkeypatch.setattr(write_intake_notice, "_names", names)
+    monkeypatch.setattr(write_intake_notice, "_NAMES_RETRY_SECONDS", 0)
+    retried = _notice_for(vault, sender)
+
+    assert without_names == "1 save failed; see review."
+    assert "went without its names" in caplog.text
+    assert 'remember "Field notes"' in retried
