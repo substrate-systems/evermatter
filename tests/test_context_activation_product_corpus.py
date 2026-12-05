@@ -34,7 +34,7 @@ from membench.utility.context_activation import (
     validate_manifest,
 )
 
-from exomem import structured_collections, working_set_index
+from exomem import memory_refs, structured_collections, working_set_index
 from exomem import vault as vault_module
 
 pytestmark = pytest.mark.timeout(180)
@@ -64,7 +64,7 @@ def test_corpus_keys_resolve_to_canonical_product_structures(product_corpus) -> 
     ):
         frontmatter = _frontmatter(root, manifest.key_to_path[key])
         assert (frontmatter["type"], frontmatter["entity_type"]) == ("entity", "person")
-        assert frontmatter["exomem_id"]
+        assert memory_refs.read_identity(frontmatter).id
 
     for key in ("c7_hub_feature", "c7_hub_market", "c7_hub_search_ux"):
         frontmatter = _frontmatter(root, manifest.key_to_path[key])

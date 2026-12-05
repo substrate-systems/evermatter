@@ -19,7 +19,16 @@ from test_recent_promotions import _as, _log_entry
 from test_relation_endpoints import _page_path
 from test_vocabulary_registries import _served
 
-from exomem import capture_sweep, due_state, envelope, episode_workflow, epistemic_graph, graph_sync, prominence
+from exomem import (
+    capture_sweep,
+    due_state,
+    envelope,
+    episode_workflow,
+    epistemic_graph,
+    graph_sync,
+    prominence,
+    review_state,
+)
 from exomem import vault as vault_module
 from exomem.governance import egress, membership, policy
 from exomem.governance import principal as principal_module
@@ -131,7 +140,7 @@ def test_a_write_lists_up_to_three_names_it_newly_links_that_name_no_page_and_no
                 "arguments": {"name": item["name"], "ref": _page_path(written)},
             },
         }
-        assert item["review"].startswith("exomem://review/write-advisory/")
+        assert item["review"].startswith(f"{review_state.REVIEW_PREFIX}write-advisory/")
         assert re.fullmatch(r"[0-9a-f]{24}", item["fingerprint"])
 
 

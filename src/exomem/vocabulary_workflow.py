@@ -207,6 +207,11 @@ def _versions(value: Any) -> tuple[tuple[str, str], ...]:
     return tuple(sorted(value.items()))
 
 
+def stored_versions(versions: Iterable[tuple[str, str]]) -> tuple[tuple[str, str], ...]:
+    """Key each version by its reference's stored spelling; `stored` keeps any other key."""
+    return tuple(sorted((context_refs.stored(ref), version) for ref, version in versions))
+
+
 @dataclass(frozen=True, order=True)
 class Evidence:
     ref: str
@@ -300,7 +305,7 @@ def make_item(
     )
     # The id and fingerprint hash every reference in its stored spelling, so an item keeps one key
     # when the emitted scheme changes. `stored` leaves a value that is no reference unchanged.
-    stored_versions = sorted((context_refs.stored(ref), version) for ref, version in versions)
+    stored_targets = stored_versions(versions)
     stored_evidence = sorted(
         {(context_refs.stored(entry.ref), entry.version, entry.origin) for entry in entries},
         key=lambda row: (row[0], row[1], row[2] or ""),
@@ -310,7 +315,7 @@ def make_item(
         "signal": signal,
         "logical_identity": context_refs.stored(logical_identity.strip())
         if logical_identity is not None
-        else {"targets": [ref for ref, _ in stored_versions]},
+        else {"targets": [ref for ref, _ in stored_targets]},
     }
     if question is not None:
         question = question.strip()
@@ -319,7 +324,7 @@ def make_item(
     fingerprint = _hash(
         {
             **identity,
-            "target_versions": stored_versions,
+            "target_versions": stored_targets,
             "evidence": [Evidence(*row).to_dict() for row in stored_evidence],
             "projection_currency": [(key, context_refs.stored(value)) for key, value in currency],
         }
@@ -541,7 +546,7 @@ def validate_decision(item: WorkItem, payload: Mapping[str, Any]) -> VocabularyD
         context_refs.stored(payload["item_ref"]) != context_refs.stored(item.ref)
         or payload["fingerprint"] != item.fingerprint
         or hashes != item.registry_hashes
-        or versions != item.target_versions
+        or stored_versions(versions) != stored_versions(item.target_versions)
     ):
         raise ValueError("VOCABULARY_DECISION_STALE: refresh the item and review current evidence")
     if item.projection_status != "current" and outcome != "defer":

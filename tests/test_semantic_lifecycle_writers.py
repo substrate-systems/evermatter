@@ -15,6 +15,7 @@ from exomem import (
     activation_manifest,
     commands,
     index_sync,
+    memory_refs,
     memory_schema,
     relation_review,
     semantic_contract,
@@ -2471,7 +2472,7 @@ def test_a_decision_made_through_an_edit_stays_in_force_on_later_edits(tmp_path:
         relation_review_reason="Nothing in the vault fits the second page",
     )
     first_source = (tmp_path / first.path).read_text(encoding="utf-8")
-    identity = first_source.split("exomem_id: ", 1)[1].splitlines()[0]
+    identity = memory_refs.read_identity(vault.parse_frontmatter(first_source)[0]).id
 
     with pytest.raises(edit_module.EditError) as refused:
         edit_module.edit(

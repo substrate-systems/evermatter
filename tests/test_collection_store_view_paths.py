@@ -23,7 +23,7 @@ from test_governance_egress import (
     write_scope,
 )
 
-from exomem import reserved_paths, semantic_contract
+from exomem import context_refs, reserved_paths, semantic_contract
 from exomem import structured_collections as collections
 from exomem.cli_ops import OpError
 from exomem.collection_store import authority, ownership
@@ -490,7 +490,9 @@ def _leave_a_view_older_than_its_row(vault, monkeypatch):
 def _tombstone_a_row(vault, monkeypatch):
     from exomem.governance import lifecycle
 
-    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({collections.record_ref(CID, KEY)}))
+    # The tombstone set holds the stored spelling of each reference, as lifecycle builds it.
+    withdrawn = context_refs.stored(collections.record_ref(CID, KEY))
+    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({withdrawn}))
 
 
 def _copy_the_view_into(folder):

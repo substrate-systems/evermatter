@@ -13,7 +13,7 @@ from test_collection_store_writer import CID, KEY, OTHER, create, manifest_text
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem import mutation_terminal, record_formats, record_history, records
+from exomem import context_refs, mutation_terminal, record_formats, record_history, records
 from exomem import structured_collections as collections
 from exomem.collection_store import chain, edit_back
 from exomem.collection_store.preview import preview_store
@@ -654,7 +654,9 @@ def test_new_current_row_releases_a_missing_imported_history_key(tmp_path, store
         released = records.agent_audit_history(store.root, CID)
         assert f"{1:024x}" in {event["transition_id"] for event in released["events"]}
         with monkeypatch.context() as changed:
-            changed.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({collections.record_ref(CID, OTHER)}))
+            # The tombstone set holds the stored spelling of each reference, as lifecycle builds it.
+            withdrawn = context_refs.stored(collections.record_ref(CID, OTHER))
+            changed.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({withdrawn}))
             denied = records.agent_audit_history(store.root, CID)
             assert f"{1:024x}" not in {event["transition_id"] for event in denied["events"]}
     store.append_record(CID, item={"title": "Recovered"}, item_key=OTHER, why="capture recovered key")
@@ -679,7 +681,8 @@ def test_history_withdraws_rows_when_current_content_access_changes(store, monke
         relative = receipt["affected_paths"][0].removeprefix("Knowledge Base/")
         (store.root / "Knowledge Base/_access.yaml").write_text(f"excluded: [{relative}]\n")
     else:
-        monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({collections.record_ref(CID, KEY)}))
+        withdrawn = context_refs.stored(collections.record_ref(CID, KEY))
+        monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({withdrawn}))
     assert KEY not in history.render_page(store.connection, store.root, manifest, path, cache=store.handle.release_cache)[1]
 
 

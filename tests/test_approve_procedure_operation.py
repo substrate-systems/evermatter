@@ -261,7 +261,7 @@ def test_a_page_that_repeats_its_id_is_refused_with_the_fix_for_that_condition(v
     refused = approve(mcp, REF, facts_of(vault, first).version)
 
     assert refused["error"]["code"] == "APPROVE_PROCEDURE_INELIGIBLE"
-    assert "Give the copy a new exomem_id" in refused["error"]["message"]
+    assert "Give the copy one identity key, exomem_id," in refused["error"]["message"]
     assert not ref_directory(vault).exists()
 
 

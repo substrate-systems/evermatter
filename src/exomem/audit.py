@@ -4279,14 +4279,14 @@ def _check_reference_identity(vault_root: Path) -> list[AuditFinding]:
             detail=(
                 f"the note holds two different identities, so it resolves under neither: {value}"
                 if conflict
-                else f"{kind} exomem_id: {value}"
+                else f"{kind} identity: {value}"
             ),
             proposed_fix=(
                 f"Keep one value: delete {' or '.join(f'`{key}`' for key in memory_refs.IDENTITY_KEYS)} "
                 "from the note, so one identity remains."
                 if conflict
-                else "Assign a unique UUID in `exomem_id` and run `maintain_memory` "
-                "with mode `reconcile`."
+                else f"Give the note one identity key, `{memory_refs.ID_FIELD}`, with a unique "
+                "UUID, then run `maintain_memory` with mode `reconcile`."
             ),
             meta=item,
             )
@@ -4341,7 +4341,7 @@ def _prior_path_findings(vault_root: Path) -> list[AuditFinding]:
             fix = "Repoint the links to the page they mean, then move or correct the other claimant."
         elif item["kind"] == "reserved_path_identified":
             detail = (
-                f"reserved_path_identified: {item['path']} holds its own exomem_id and sits where "
+                f"reserved_path_identified: {item['path']} holds its own identity and sits where "
                 f"{', '.join(paths)} moved from; links written before that move now resolve to it"
             )
             fix = (
@@ -4350,7 +4350,7 @@ def _prior_path_findings(vault_root: Path) -> list[AuditFinding]:
             )
         else:
             detail = (
-                f"reserved_path_occupied: {item['path']} has no exomem_id and sits where "
+                f"reserved_path_occupied: {item['path']} has no identity and sits where "
                 f"{', '.join(paths)} moved from; links to it resolve to the moved page"
             )
             fix = "Move or remove the file at the reserved path, or give it its own name."
@@ -6028,7 +6028,14 @@ def unreflected_observation_component(
 
     signal_version = hashlib.sha256(
         json.dumps(
-            [collection_id, observation_ref, terms, *([predicates] if predicates else [])],
+            # The ref hashes in its stored spelling, so a decision about an observation holds
+            # when the emitted scheme changes.
+            [
+                collection_id,
+                context_refs.stored(observation_ref),
+                terms,
+                *([predicates] if predicates else []),
+            ],
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode("utf-8")
@@ -6302,8 +6309,9 @@ def _link_targets_observation(
     observation_aliases: Iterable[str] = (),
 ) -> bool:
     values = value if isinstance(value, (list, tuple)) else [value]
+    # A record may hold a reference written under the earlier scheme, so references compare stored.
     aliases = {
-        text
+        context_refs.stored(text)
         for raw in (page_path, observation_ref, *observation_aliases)
         if (text := str(raw or "").strip())
     }
@@ -6316,7 +6324,7 @@ def _link_targets_observation(
         text = str(raw or "").strip()
         if not text:
             continue
-        if text in aliases or _relevance_canon(text) in path_keys:
+        if context_refs.stored(text) in aliases or _relevance_canon(text) in path_keys:
             return True
         wikilinks = WIKILINK_PATTERN.findall(text)
         if any(_relevance_canon(target) in path_keys for target in wikilinks):
@@ -6403,7 +6411,10 @@ def _check_unreflected_observations(
         for entry in due_state._unbucket(bucket)
         if isinstance((component := entry.get("component")), Mapping)
     ]
-    tracked = {str(component.get("observation_ref") or "") for component in stored_components}
+    tracked = {
+        context_refs.stored(str(component.get("observation_ref") or ""))
+        for component in stored_components
+    }
     collection_cache: dict[str, tuple[Any, Any]] = {}
 
     def collection_state(collection: str) -> tuple[Any, Any] | None:
@@ -6480,7 +6491,7 @@ def _check_unreflected_observations(
             continue
         historical = (
             age > dt.timedelta(days=due_state.OBSERVATION_LOOKBACK_DAYS)
-            and observation_ref not in tracked
+            and context_refs.stored(observation_ref) not in tracked
         )
         charged: set[str] = set()
         if historical:
@@ -6595,7 +6606,9 @@ def _check_unreflected_observations(
                 if scan["start"] < path and (end is None or path <= end):
                     continue  # re-scanned this time; the fresh answer stands
                 known = historical_pages.get(path)
-                if known is None or known[0] != row.get("ref"):
+                if known is None or context_refs.stored(known[0]) != context_refs.stored(
+                    row.get("ref")
+                ):
                     continue
                 cached = collection_state(collection)
                 if cached is None:

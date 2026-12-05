@@ -1,5 +1,5 @@
 {
-  "continuity_digest": "f5c3ce85e042bdf908c1737530dbb7500fc542256174fa5893e01bbf6e6cb72b",
+  "continuity_digest": "9817b3d44f5620f135a3a1a385dd4205d635d64c21d23fa01f1721292b6679b7",
   "corpus_id": "context-activation-corpus-v5",
   "group_id": "context-activation-continuity-v3",
   "passed": 4,
@@ -153,6 +153,6 @@
       ]
     }
   ],
-  "scorer_source_sha256": "1086854df0318f5138ab0849cac2ef8a839ddb00b5b8b1c55088645589882da8",
+  "scorer_source_sha256": "423fbfbb7a361430dc7fd5206312c7fe1e75808833e56ad103d512ba0d0b1dc0",
   "total": 4
 }

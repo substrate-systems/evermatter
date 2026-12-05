@@ -643,7 +643,7 @@ def test_a_page_a_reader_cannot_see_takes_no_link_value_from_a_file_they_can(vau
     """A hidden page that claims the path of a visible file without an id, counted before the
     visibility filter, takes the link from that file and withholds it from the reader."""
     _write(vault, LINKS_COLLECTION, LINKS_MANIFEST)
-    assert "exomem_id" not in _frontmatter(vault, A)
+    assert not memory_refs.read_identity(_frontmatter(vault, A)).present
     without_hidden = _shown_to_restricted_reader(vault, A)
 
     _write(vault, HIDDEN, _claiming(A, "Hidden"))

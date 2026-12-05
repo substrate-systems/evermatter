@@ -115,7 +115,7 @@ def test_a_write_that_reaches_the_base_step_asks_the_one_question(
     assert suggestion["question"].startswith(note_cohesion.QUESTION)
     # The keep-whole answer is spelled out with this item's id, so an agent can act on it.
     assert suggestion["id"] in suggestion["question"]
-    assert suggestion["ref"].startswith("exomem://review/")
+    assert suggestion["ref"].startswith(review_state.REVIEW_PREFIX)
 
 
 def test_a_write_below_the_base_step_asks_nothing(vault: Path) -> None:
