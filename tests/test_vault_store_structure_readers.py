@@ -474,3 +474,84 @@ def test_undecodable_census_pages_do_not_trigger_a_query_per_later_page(
     page_reads = [sql for sql in statements if "body FROM " in sql and pages in sql]
     record_property("body_reads", len(page_reads))
     assert 0 < len(page_reads) <= 10, page_reads
+
+
+def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(stored, writer):  # noqa: F811
+    """`log.md`, the top index and the Sources index name every page and count every folder. A restricted reader who
+    may read them reads each without the entries that name a withheld page and with counts of its released pages
+    only, under a hash of that text, so it cannot write the owner's text back over the stored listing."""
+    import hashlib
+
+    from exomem.kbdir import managed_join
+
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    listings = {
+        f"{kb}/index.md": (
+            "# Index\n\n## Counts\n\n- Sources: 3 (papers: 2, sealed: 1)\n\n## Recent activity\n\n"
+            f"- 2026-01-02 — Added [[{kb}/Sources/Papers/Withheld study]]\n"
+            f"- 2026-01-01 — Added [[{kb}/Sources/Papers/Open study]]\n"
+        ),
+        f"{kb}/Sources/index.md": (
+            "# Sources\n\n## By type\n\n"
+            f"- [[{kb}/Sources/Papers/|Papers]] — academic papers (2)\n"
+            f"- [[{kb}/Sources/Sealed/|Sealed]] — captured material (1)\n\n"
+            "## Recent captures\n\n"
+            f"- 2026-01-03 — [[{kb}/Sources/Sealed/Only study]]\n"
+            f"- 2026-01-02 — [[{kb}/Sources/Papers/Withheld study]]\n"
+            f"- 2026-01-01 — [[{kb}/Sources/Papers/Open study]]\n"
+        ),
+        f"{kb}/log.md": (
+            "# Log\n\n---\n\n"
+            "## [2026-01-03] edit | Notes/Reading list\n\n> Linked `Sources/Papers/Withheld study`.\n\n"
+            "## [2026-01-02] add | Sources/Papers/Withheld study\n\n> Captured a study.\n\n"
+            "## [2026-01-01] add | Sources/Papers/Open study\n\n> Captured a study.\n"
+        ),
+    }
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut(f"{kb}/Sources/Papers/Withheld study.md", secret),
+            write.PagePut(f"{kb}/Sources/Sealed/Only study.md", secret),
+            write.PagePut(f"{kb}/Notes/Reading list.md", b"# Reading list\n"),
+            *(write.PagePut(path, text.encode()) for path, text in listings.items()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+
+    def read_as(path):
+        return invoke_command(read_memory, stored, path=path, include_raw=True)
+
+    owner = {path: read_as(path) for path in listings}
+    with request_scope(EXTERNAL):
+        external = {path: read_as(path) for path in listings}
+
+    for path in listings:
+        assert "Withheld study" in owner[path]["content"]
+        released = external[path]
+        assert released["content_hash"] == hashlib.sha256(released["content"].encode()).hexdigest()
+        assert released["content_hash"] != owner[path]["content_hash"]
+        for name in ("Withheld study", "Sealed", "Only study"):
+            assert name not in released["content"]
+        assert "Open study" in released["content"]
+    assert "- Sources: 1 (papers: 1)" in external[f"{kb}/index.md"]["content"]
+    assert f"[[{managed_join('Sources/Papers/')}|Papers]] — academic papers (1)" in external[
+        f"{kb}/Sources/index.md"
+    ]["content"]
+    assert "Reading list" not in external[f"{kb}/log.md"]["content"]
+
+    # A restricted writer's audit entry, such as a confined Records writer's, goes onto the stored log, not the
+    # text that writer reads.
+    from exomem import vault as vault_module
+
+    with request_scope(EXTERNAL):
+        plan = vault_module.plan_log_writes(
+            stored, date_iso="2026-01-04", op="record_memory", rel_path_no_ext="Records/Reading",
+            body="Recorded a reading.", operation_token="records:reading:one", machine_generated=True, required=True,
+        )
+    (planned,) = (write for write in plan.writes if write.path == stored / kb / "log.md")
+    assert "Recorded a reading." in planned.content
+    assert owner[f"{kb}/log.md"]["content"].split("---\n", 1)[1] in planned.content

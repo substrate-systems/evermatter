@@ -218,9 +218,13 @@ def _count_markdown_pages(
 
 
 def _stored_index_folders(
-    *directories: Path, on_error: Callable[[OSError], None] | None = None
+    *directories: Path, on_error: Callable[[OSError], None] | None = None,
+    keep: Callable[[str], bool] | None = None,
 ) -> dict[Path, dict[str, int]] | None:
-    """Direct page counts by folder, combining store rows with the loose disk entries."""
+    """Direct page counts by folder, combining store rows with the loose disk entries.
+
+    With ``keep``, only the vault-relative paths it admits count, and a folder that holds none of them is absent.
+    """
     from .vault_store import mode, read
 
     if not is_managed_root_name(directories[0].parent.name):
@@ -235,12 +239,16 @@ def _stored_index_folders(
     loose_pages: set[str] = set()
     for prefix, directory in by_prefix.items():
         folders, pages = _loose_index_entries(directory, prefix, on_error)
+        if keep is not None:
+            pages = {page for page in pages if keep(prefix + page)}
+            # A folder shows only through a page that the caller may read; its ancestors are added below.
+            folders = {page.rpartition("/")[0] for page in pages} - {""}
         counts[directory].update(dict.fromkeys(folders, 0))
         loose_pages.update(prefix + page for page in pages)
 
     area_paths = tuple(prefix[:-1] for prefix in by_prefix)
     with read.snapshot(root) as view:
-        for prefix, parent, count in view.index_folder_counts(area_paths):
+        for prefix, parent, count in view.index_folder_counts(area_paths, keep):
             counts[by_prefix[prefix]][parent[len(prefix):].removesuffix("/")] = count
         for prefix, directory in by_prefix.items():
             direct = counts[directory]
@@ -1288,3 +1296,150 @@ def _replace_section(
     else:
         end = len(text)
     return text[:start] + new_block.rstrip() + "\n\n" + text[end:].lstrip("\n")
+
+
+# ---------------- a restricted reader's view of the generated listings ----------------
+
+
+def released_listing(
+    vault_root: Path,
+    rel_path: str,
+    text: str,
+    *,
+    keep: Callable[[str], bool],
+    withholds: Callable[[str], bool],
+) -> str | None:
+    """A generated listing's text as a restricted reader may read it, or None when ``rel_path`` is not one.
+
+    The generated listings are the top ``index.md``, ``log.md`` and the ``index.md`` of Sources, Notes and Entities.
+    An entry is a ``log.md`` section or a list item of an index. Each entry that ``withholds`` refuses is omitted, and
+    so is each item that links a folder holding no page that ``keep`` admits. Each count is taken again over only the
+    pages that ``keep`` admits, with the rewriters that keep the stored counts. ``keep`` decides vault-relative paths.
+    In file mode the listing stays as stored: file mode has no page cut, and D15 retires it (task 6.2).
+    """
+    from .vault_store import mode
+
+    kb = kb_root(vault_root)
+    kb_rel = kb.relative_to(vault_root).as_posix()
+    kind = {
+        f"{kb_rel}/log.md": "log",
+        f"{kb_rel}/index.md": "top",
+        f"{kb_rel}/Sources/index.md": "sources",
+        f"{kb_rel}/Notes/index.md": "notes",
+        f"{kb_rel}/Entities/index.md": "entities",
+    }.get(rel_path)
+    if kind is None or not mode.store_mode_for_reads(vault_root):
+        return None
+    if kind == "log":
+        return _rewritten_in_place(text, lambda logical: _released_log(logical, withholds=withholds))
+
+    sources_dir, notes_dir, entities_dir = kb / "Sources", kb / "Notes", kb / "Entities"
+    areas = (sources_dir, notes_dir, entities_dir)
+    released = _stored_index_folders(*areas, keep=keep)
+    every = _stored_index_folders(*areas)
+    if released is None or every is None:
+        return None
+    hidden_folders = _folders_holding_pages(vault_root, every) - _folders_holding_pages(vault_root, released)
+
+    def _rewrite(logical: str) -> str:
+        logical = _released_items(logical, vault_root, withholds=withholds, hidden_folders=hidden_folders)
+        sources_counts = _count_sources(sources_dir, stored_folders=released[sources_dir])
+        if kind == "sources":
+            return _replace_by_type_section(
+                logical,
+                folder_title="Articles",
+                folder_description=_LEGACY_FOLDER_DESCRIPTIONS["Articles"],
+                counts=sources_counts,
+                vault_root=vault_root,
+            )
+        home_set = homes.load(vault_root)
+        notes_counts = _count_notes(
+            notes_dir, home_set=home_set, stored_folders=released[notes_dir], vault_root=vault_root
+        )
+        entity_registry = load_entity_types(vault_root)
+        entities_counts = _count_entities(
+            entities_dir, registry=entity_registry, stored_folders=released[entities_dir]
+        )
+        if kind == "top":
+            return _rewrite_top_index_notes_and_entities_counts(
+                _rewrite_sources_count(logical, counts=sources_counts),
+                notes_counts=notes_counts,
+                entities_counts=entities_counts,
+            )
+        if kind == "notes":
+            return _refresh_notes_subindex_text(
+                logical,
+                counts_by_type=notes_counts,
+                counts_by_subfolder=_count_notes_by_subfolder(notes_dir, stored_folders=released[notes_dir]),
+                owners=_notes_owners(home_set, vault_root),
+            )
+        return _refresh_entities_subindex_text(logical, counts_by_type=entities_counts, registry=entity_registry)
+
+    return render_wikilinks_for_vault(_rewritten_in_place(text, _rewrite), vault_root)
+
+
+def _folders_holding_pages(vault_root: Path, folders: Mapping[Path, Mapping[str, int]]) -> set[str]:
+    """The vault-relative folders, without a trailing slash, that hold a counted page at any depth."""
+    holding: set[str] = set()
+    for directory, direct in folders.items():
+        area = directory.relative_to(vault_root).as_posix()
+        for folder, count in direct.items():
+            if not count:
+                continue
+            parts = folder.split("/") if folder else []
+            for depth in range(len(parts) + 1):
+                holding.add("/".join((area, *parts[:depth])))
+    return holding
+
+
+def _released_items(
+    text: str, vault_root: Path, *, withholds: Callable[[str], bool], hidden_folders: set[str],
+) -> str:
+    """``text`` without the list items that ``withholds`` refuses or that link a folder in ``hidden_folders``."""
+    from .vault import find_body_wikilinks
+
+    kb_rel = kb_root(vault_root).relative_to(vault_root).as_posix()
+
+    def _hidden_folder(target: str) -> bool:
+        target = target.strip().rstrip("/")
+        return target in hidden_folders or f"{kb_rel}/{target}" in hidden_folders
+
+    kept = []
+    for line in text.split("\n"):
+        # An index's entries are its generated list items; headings, prose and counts rows stay.
+        if line.lstrip().startswith("- ") and (
+            withholds(line)
+            or any(
+                _hidden_folder(match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0])
+                for match in find_body_wikilinks(line)
+            )
+        ):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
+def _released_log(text: str, *, withholds: Callable[[str], bool]) -> str:
+    """``log.md`` without the entries that name a page the caller may not read.
+
+    An entry is a ``## [<stamp>] <op> | <title>`` section, as ``vault.prepend_log_entry`` writes it. Its title is the
+    page's path, and its body's wikilinks are escaped as inline code (``escape_wikilinks_for_log``), so the entry is
+    decided with each of those spans read as the wikilink it was.
+    """
+    sep = text.find(LOG_SEPARATOR)
+    start = 0 if sep == -1 else sep + len(LOG_SEPARATOR)
+    head, rest = text[:start], text[start:]
+    sections = re.split(r"(?m)^(?=## )", rest)  # The log's own entry heading, which `prepend_log_entry` writes.
+    kept = [sections[0]]
+    for section in sections[1:]:
+        heading, _, body = section.partition("\n")
+        title = heading.partition(" | ")[2].strip()
+        # Odd pieces between backticks are the escaped wikilinks' targets (`escape_wikilinks_for_log`). The log
+        # writes a managed page's path relative to the managed root, so each name is also read from there.
+        names = [title] if title else []
+        names += [piece.strip() for line in body.split("\n") for piece in line.split("`")[1::2] if piece.strip()]
+        links = [f"[[{form}]]" for name in names for form in (name, managed_join(name))]
+        if withholds("\n".join((section, *links))):
+            continue
+        kept.append(section)
+    return head + "".join(kept)

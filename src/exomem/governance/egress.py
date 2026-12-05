@@ -6672,9 +6672,16 @@ def _annotate_page(
         return ref_decision is None or ref_decision.level < RELEASE_FLOOR
 
     withheld = frozenset(rel for rel in referenced if rel != rel_path and _below_floor(rel))
+    listing = _released_listing_page(vault_root, rel_path, page, snapshot_content, who, purpose)
+    if listing is not None:
+        # The caller reads a generated listing as its own text, with a hash of that text (task 6.2).
+        listing_body, snapshot_content, listing_hash = listing
+        page = {**page, "body": listing_body, "content_hash": listing_hash}
     bound = page_text_bound(level)
     if bound is not None:
-        body = parsed.body if snapshot_content is not None else str(page.get("body") or "")
+        body = (
+            parsed.body if snapshot_content is not None and listing is None else str(page.get("body") or "")
+        )
         from .. import provenance
 
         # An excerpt is prose: no origin carrier, released or not, starts it,
@@ -6710,6 +6717,28 @@ def _annotate_page(
             direct_page=True,
         )
     return _attach_raw_content(out, snapshot_content) if include_raw and not origin_redacted else out
+
+
+def _released_listing_page(
+    vault_root: Path,
+    rel_path: str,
+    page: Mapping[str, Any],
+    snapshot_content: str | bytes | None,
+    who: RequestPrincipal,
+    purpose: str | None,
+) -> tuple[str, str | None, str] | None:
+    """A generated listing's body, raw text and the hash of that text as `who` may read them; None for any other page
+    and for a caller who reads every page (`release_generated_listing`)."""
+    raw = bytes(snapshot_content).decode("utf-8") if isinstance(snapshot_content, (bytes, bytearray)) else snapshot_content
+    body = str(page.get("body") or "") if raw is None else vault.parse_frontmatter(raw)[1]
+    released = release_generated_listing(vault_root, rel_path, body, principal=who, purpose=purpose)
+    if released is None:
+        return None
+    if raw is None:
+        return released, None, hashlib.sha256(released.encode("utf-8")).hexdigest()
+    # The frontmatter names no listing entry; the body is the rest of the raw text.
+    released_raw = raw[: len(raw) - len(body)] + released if raw.endswith(body) else released
+    return released, released_raw, hashlib.sha256(released_raw.encode("utf-8")).hexdigest()
 
 
 def _iter_reference_targets(value: Any) -> Iterable[str]:
@@ -8792,8 +8821,11 @@ class _ArtifactReferenceGate:
         principal: RequestPrincipal | None,
         purpose: str | None,
         exempt: frozenset[str] = frozenset(),
+        release: Callable[[str], bool] | None = None,
     ) -> None:
         self.vault_root = Path(vault_root)
+        # The caller's release filter, when one decides each path in `_decide_path`'s place (`cut_release_filter`).
+        self.release = release
         self.policy = policy_module.load(self.vault_root)
         self.who = principal if principal is not None else effective_principal()
         # Canonical keys the caller themselves supplied. Substituting a marker
@@ -8971,6 +9003,8 @@ class _ArtifactReferenceGate:
         if self.fail_closed:
             _record_blocked_outcome(self.who.audience_id)
             allowed = False
+        elif self.release is not None:
+            allowed = self.release(rel_path)
         else:
             decision = _decide_path(
                 self.vault_root,
@@ -9086,6 +9120,32 @@ def redact_withheld_references(
     """Replace any actual vault-artifact reference withheld from the caller."""
     return _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose).gate_text(
         text
+    )
+
+
+def release_generated_listing(
+    vault_root: Path,
+    rel_path: str,
+    text: str,
+    *,
+    principal: RequestPrincipal,
+    purpose: str | None,
+) -> str | None:
+    """A generated listing's body as `principal` may read it (`indexes.released_listing`), or None when `rel_path` is
+    no generated listing or the caller reads every page.
+
+    An entry is withheld when the artifact gate would replace a reference in it. The gate and the folder counts decide
+    each page that the store holds from the caller's `released_pages` cut where one applies (D9).
+    """
+    from .. import indexes
+
+    keep = release_walk_filter(vault_root, principal=principal, purpose=purpose)
+    if keep is None:
+        return None
+    keep = cut_release_filter(vault_root, keep)
+    gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep)
+    return indexes.released_listing(
+        Path(vault_root), rel_path, text, keep=keep, withholds=lambda entry: gate.gate_text(entry) != entry,
     )
 
 

@@ -338,8 +338,13 @@ class StoreSnapshot:
             (prefix, min(upper, before) if before is not None else upper, limit),
         )
 
-    def index_folder_counts(self, directories: tuple[str, ...]) -> Iterator[tuple[str, str, int]]:
-        """Each area's direct Markdown count per parent, including parents with only indexes."""
+    def index_folder_counts(
+        self, directories: tuple[str, ...], keep: Callable[[str], bool] | None = None,
+    ) -> Iterator[tuple[str, str, int]]:
+        """Each area's direct Markdown count per parent, including parents with only indexes.
+
+        With ``keep``, only the paths it admits count, and a parent that holds none of them is absent (D9).
+        """
         for directory in directories:
             # "/" sorts immediately before "0". Bound the scan to the area's children.
             prefix, upper = directory + "/", directory + "0"
@@ -351,6 +356,8 @@ class StoreSnapshot:
                     (lower, upper, KEYS_PER_QUERY),
                 ).fetchall()
                 for (path,) in rows:
+                    if keep is not None and not keep(path):
+                        continue
                     parent, slash, leaf = path.rpartition("/")
                     folder = parent + slash
                     counted = leaf.endswith(".md") and leaf != "index.md"
