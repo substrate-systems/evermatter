@@ -13,7 +13,7 @@ Adopted data files do not import. Adoption files a JSON or CSV file of up to 4 M
 
 ## What Changes
 
-- An import job changes only the fields its mapping names. A stored row keeps every other declared field, and a log entry keeps the note in its heading. A named field that the file row lacks is still cleared. When an instant changes, the stored offset that belonged to the old one is dropped. The row's `sources` links become the union of the stored links and the new file's link. A retracted row gives nothing to its revival.
+- An import job changes only the fields its mapping names. A stored row keeps every other declared field, and a log entry keeps the note in its heading. A named field that the file row lacks is still cleared. When an instant changes, the stored offset that belonged to the old one is dropped. When that changes the row, its `sources` list gains the new file's link. A file that changes nothing in a row writes nothing. A retracted row gives nothing to its revival.
 - A required field that the mapping does not name is checked on the merged row. A file row that matches no stored row must supply it, as any new row must. Preview counts such a row as the job does.
 - A derived collection and `bulk_upsert` keep their wholesale replacement.
 - The importer reads the exact original that a Source page holds as fenced text, in every format. The job binds the original's SHA-256, so a later back-reference on the page does not stop it. Every release check proves the page as it is now. Every other file reads as before.

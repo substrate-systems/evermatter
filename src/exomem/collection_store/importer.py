@@ -270,8 +270,9 @@ def contract() -> dict[str, Any]:
             "job is counted again as restated_existing, within updated or unchanged; duplicates is the sum. "
             "A restated row changes only the fields the mapping names: it keeps every other field, such as "
             "one a person set or another mapping filled, a named field the row lacks is cleared, and a "
-            "sources list gains the file's link. A changed instant drops its stored offset. A required field the mapping does not name comes from the "
-            "stored row, so a row that matches none is rejected. A derived collection replaces the whole row. "
+            "sources list gains the file's link when the row changes. A changed instant drops its stored offset. "
+            "A required field the mapping does not name comes from the stored row, so a row that matches none is "
+            "rejected. A derived collection replaces the whole row. "
             "A batch that commits rows puts its counts in its receipt as import_batch; uncommitted holds the "
             "counts of batches that committed none, so the totals equal the receipts plus uncommitted. "
             "uncommitted is null on a derived collection, which writes no batch receipts, and for a job "
@@ -1836,11 +1837,15 @@ class Plan:
         return frozenset(spec.target for spec in self.fields) | {name for name in times if name is not None}
 
     def unnamed(self, manifest) -> frozenset[str]:
-        """The declared fields the mapping does not name, which an import keeps from a stored row.
+        """The fields the mapping does not name, which an import keeps from a stored row.
 
-        A derived collection replaces its rows whole, so it keeps none.
+        A log heading's note is one of them, declared or not. A derived collection replaces its rows whole, so it
+        keeps none.
         """
-        return frozenset() if manifest.derived else frozenset(manifest.schema.fields) - self.targets
+        if manifest.derived:
+            return frozenset()
+        note = records._log_note_field(manifest)
+        return frozenset((*manifest.schema.fields, *([note] if note else ()))) - self.targets
 
     @property
     def zoned(self) -> bool:
@@ -4738,8 +4743,12 @@ class _Survey:
             keyed.append((row, key, digest, values, lacking, digest not in self.digests))
             self.digests.add(digest)
         held = self._stored([key for _, key, _, _, _, first in keyed if first])
+        refused = set(self.unmatched)  # by an earlier batch: the job refuses each such key once more in this one
         for row, key, digest, values, lacking, first in keyed:
-            if not first:
+            if digest in refused:
+                self._reject(row, "SCHEMA_REQUIRED_FIELD", lacking)
+                refused.discard(digest)
+            elif not first:
                 self.collapsed += 1
                 if len(self.sample_keys) < _LISTED:
                     self.sample_keys.append({"key": key, "row": row.ordinal, "byte": row.start})

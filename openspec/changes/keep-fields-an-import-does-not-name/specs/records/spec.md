@@ -16,12 +16,12 @@ For a file row whose natural key a current row holds, an import job into a colle
 
 #### Scenario: Restating the same rows writes nothing
 
-- **WHEN** an import restates every stored row with the values they already hold, in a collection that declares no `sources` list
+- **WHEN** an import restates every stored row with the values they already hold, from a new file
 - **THEN** every row is `unchanged`, `restated_existing` counts each of them, and no row transaction is written
 
 ### Requirement: An import keeps a log entry's note and drops a replaced instant's offset
 
-An import into a log collection SHALL keep the note in a stored entry's heading, unless the mapping names the note's field. When an import changes a datetime field, it SHALL NOT keep the stored value of the offset field that the datetime field declares, unless the mapping names that field.
+An import into a log collection SHALL keep the note in a stored entry's heading, unless the mapping names the note's field. When an import changes a datetime field to another moment, it SHALL NOT keep the stored value of the offset field that the datetime field declares, unless the mapping names that field.
 
 #### Scenario: A note in a log entry's heading
 
@@ -47,9 +47,9 @@ An import job SHALL check a required field that its mapping does not name on the
 - **WHEN** `name` is required, mapping A fills `name`, mapping B does not name it, and B's file holds a row for a key that A imported and a row for a key that no row holds
 - **THEN** preview and the job both count the first row as matching a stored row and reject the second with `SCHEMA_REQUIRED_FIELD` at `name`, and the stored row holds A's `name` and B's fields
 
-### Requirement: An import adds its source to a row and revives a row afresh
+### Requirement: An import adds its source to a row it changes and revives a row afresh
 
-Where a collection declares a `sources` list of links, an import SHALL store the union of the row's stored links and its source's link, stored links first. A retracted row SHALL give no stored value to its revival.
+Where a collection declares a `sources` list of links, an import that changes a row SHALL add its source's link after the stored links. An import that changes nothing else in a row SHALL NOT change its `sources`. A retracted row SHALL give no stored value to its revival.
 
 #### Scenario: Two mappings that share a key fill one row
 

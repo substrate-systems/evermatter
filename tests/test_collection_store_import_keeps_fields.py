@@ -17,7 +17,7 @@ from test_collection_store_import_exports import SAMPLES
 from test_collection_store_writer import store as store
 
 from exomem import commands
-from exomem.collection_store import tokens, typed_storage
+from exomem.collection_store import importer, tokens, typed_storage
 from exomem.collection_store.preview import preview_store
 from exomem.governance.principal import owner_principal, request_scope
 from exomem.record_memory import record_memory
@@ -36,6 +36,13 @@ SOURCES = "    sources: {type: array, items: {type: link}}\n"
 
 
 ITEMS = "view_mode: summary\nstorage:\n  strategy: markdown-items\n  source: Items\n  format_version: 1\n"
+LOG = (
+    "storage:\n  strategy: markdown-log\n  source: Log.md\n  format_version: 1\n  section: {level: 2, title: Entries}\n"
+    "  item_heading:\n    level: 3\n    fields: [{name: module_id, type: string}]\n    separator: ' · '\n"
+    "    note: {field: remark, open: ' (', close: ')'}\n"
+    "  child_rows: {prefix: '- ', delimiter: '|', fields: [field, value], container_field: details}\n"
+    "  insertion: newest-first\n")
+LOG_FIELDS = "    details: {type: array, items: {type: object}}\n"
 
 
 def create_modules(store, *, sources=True, fields=FIELDS, storage=ITEMS):
@@ -69,8 +76,6 @@ def ask(store, **request):
 
 def import_with(store, mapping, source_ref, **request):
     """Start an import, through a saved mapping unless ``format`` says otherwise, and run it to its end."""
-    from exomem.collection_store import importer
-
     job = ask(store, mode="start", source_ref=source_ref, mapping=mapping, **request)
     for _ in range(8):
         with preview_store(store.root, store.handle):
@@ -175,12 +180,13 @@ def test_a_new_start_time_does_not_keep_the_offset_of_another_file(store):
     for name, mapping, module in (
         ("abroad", both, {"id": "m1", "name": "Soil basics", "at": "2026-05-04T08:00:00Z", "offset": "+09:00"}),
         ("same", instant, {"id": "m1", "at": "2026-05-04T08:00:00Z"}),
+        ("same-otherwise-written", instant, {"id": "m1", "at": "2026-05-04T08:00:00.000+00:00"}),
         ("moved", instant, {"id": "m1", "at": "2026-06-01T20:00:00Z"}),
     ):
         import_with(store, mapping, save_export(store, name, {"modules": [module]}), format="json-document")
         offsets.append(rows(store)[key_of(store, "m1")].get("utc_offset"))
 
-    assert offsets == ["+09:00", "+09:00", None]
+    assert offsets == ["+09:00", "+09:00", "+09:00", None]
 
 
 @pytest.mark.parametrize("declared, stated, remark", [
@@ -192,15 +198,8 @@ def test_a_log_rows_heading_note_survives_a_refresh_unless_the_file_states_it(
 
     A collection may also declare the note's field, and then a mapping that names it states the note.
     """
-    heading = (
-        "storage:\n  strategy: markdown-log\n  source: Log.md\n  format_version: 1\n  section: {level: 2, title: Entries}\n"
-        "  item_heading:\n    level: 3\n    fields: [{name: module_id, type: string}]\n    separator: ' · '\n"
-        "    note: {field: remark, open: ' (', close: ')'}\n"
-        "  child_rows: {prefix: '- ', delimiter: '|', fields: [field, value], container_field: details}\n"
-        "  insertion: newest-first\n")
-    create_modules(store, storage=heading, sources=False,
-                   fields=FIELDS + "    details: {type: array, items: {type: object}}\n"
-                   + ("    remark: {type: string}\n" if declared else ""))
+    create_modules(store, storage=LOG, sources=False,
+                   fields=FIELDS + LOG_FIELDS + ("    remark: {type: string}\n" if declared else ""))
     import_with(store, "catalogue", save_export(store, "catalogue", {"modules": [
         {"id": "m1", "name": "Soil basics", "credits": 3}]}))
     set_field(store, "m1", {"remark": "bring boots"})
@@ -231,9 +230,37 @@ def test_a_retracted_row_revives_from_the_export_alone(store):
     assert "note" not in revived and revived["name"] == "Soil basics"
 
 
-def test_restating_the_same_rows_writes_nothing_and_counts_each_as_restated(store):
-    """Before this change the restatement cleared the person's note, so every noted row was rewritten."""
-    create_modules(store, sources=False)
+def test_a_new_log_row_still_owes_a_required_note(store):
+    """Preparation fills an unstated note with nothing, so a check for its absence let a required note be empty."""
+    create_modules(store, storage=LOG, sources=False,
+                   fields=FIELDS + LOG_FIELDS + "    remark: {type: string, required: true}\n")
+    source = save_export(store, "catalogue", {"modules": [{"id": "m1", "name": "Soil basics"}]})
+    preview = ask(store, mode="preview", source_ref=source, mapping="catalogue")
+    job = ask(store, mode="start", source_ref=source, format="json-document", mapping={**CATALOGUE, "on_invalid": "skip"})
+    with preview_store(store.root, store.handle):
+        importer.run_jobs(store.root)
+    done = ask(store, mode="status", continuation=job["continuation"])
+
+    assert (preview["would_insert"], list(preview["would_reject"])) == (0, ["SCHEMA_REQUIRED_FIELD"])
+    assert (done["rows"]["inserted"], done["rows"]["rejected"], rows(store)) == (0, 1, {})
+
+
+def test_preview_counts_a_refused_key_in_each_batch_as_the_job_does(store, monkeypatch):
+    """The job refuses a key once in every batch that holds it; a preview that remembers the key promised one."""
+    monkeypatch.setattr(importer, "MAX_BATCH_ROWS", 2)
+    create_modules(store)
+    plan = save_export(store, "plan", {"units": [{"id": "m9", "hours": hours} for hours in (1, 2, 3)]})
+    preview = ask(store, mode="preview", source_ref=plan, mapping="plan")
+    done = import_with(store, "plan", plan)
+
+    assert preview["would_reject"]["SCHEMA_REQUIRED_FIELD"]["rows"] == done["rows"]["rejected"] == 2
+
+
+@pytest.mark.parametrize("sources", [False, True])
+def test_restating_the_same_rows_writes_nothing_and_counts_each_as_restated(store, sources):
+    """Before this change the restatement cleared the person's note, so every noted row was rewritten. With sources, a
+    refresh that changed nothing would still write every row again only to add the newer file's link."""
+    create_modules(store, sources=sources)
     modules = {"modules": [{"id": "m1", "name": "Soil basics", "credits": 3}, {"id": "m2", "name": "Animal care"}]}
     import_with(store, "catalogue", save_export(store, "catalogue", modules))
     set_field(store, "m1", {"note": "bring boots"})
@@ -245,6 +272,23 @@ def test_restating_the_same_rows_writes_nothing_and_counts_each_as_restated(stor
     assert (counts["unchanged"], counts["updated"], counts["inserted"], counts["restated_existing"]) == (2, 0, 0, 2)
     assert row_effects(store) == before
     assert rows(store)[key_of(store, "m1")]["note"] == "bring boots"
+
+
+def test_a_link_that_the_file_states_is_added_though_nothing_else_changed(store):
+    """The file's own link alone rewrites no row, but a check on it alone would drop a link that the file states."""
+    create_modules(store)
+    mapping = {"rows": "modules[]", "fields": {"module_id": "id", "name": "name", "sources": "links"}}
+
+    def refresh(name, links):
+        source = save_export(store, name, {"modules": [{"id": "m1", "name": "Soil basics", "links": links}]})
+        done = import_with(store, mapping, source, format="json-document")
+        return done["rows"]["updated"], [link.rsplit("/", 1)[-1] for link in rows(store)[key_of(store, "m1")]["sources"]]
+
+    first = save_export(store, "syllabus", {}).removesuffix(".json")
+    refresh("a", [])
+
+    assert refresh("b", []) == (0, ["a.json]]"])
+    assert refresh("c", [f"[[{first}]]"]) == (1, ["a.json]]", "syllabus]]", "c.json]]"])
 
 
 def test_a_direct_bulk_upsert_still_replaces_the_row(store):

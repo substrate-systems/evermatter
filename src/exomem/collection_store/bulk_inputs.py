@@ -282,17 +282,19 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
 def _keep_unnamed(root, manifest, candidates, unnamed):
     """An import changes only the fields its mapping names (OpenSpec keep-fields-an-import-does-not-name).
 
-    A current row keeps each declared field in ``unnamed``, and its ``sources`` links gain the file's; a named field
-    the file row lacks stays cleared. Preparation let a required field in ``unnamed`` be absent, so the merged row
-    takes that check, and a row that matches no current row must supply it as any new row does. A retracted row has
-    no ``before``, so its revival takes the file's row alone. The merge follows the import's own preparation, so an
-    export member's log still hashes the file's row. A direct bulk upsert passes no settlement and keeps its
-    wholesale replacement.
+    A current row keeps each field in ``unnamed``, and a named field the file row lacks stays cleared. When that
+    changes the row, its ``sources`` links gain the file's; a file that states what the row holds writes nothing.
+    Preparation let a required field in ``unnamed`` be absent, so the merged row takes that check, and a row that
+    matches no current row must supply it as any new row does. A retracted row has no ``before``, so its revival takes
+    the file's row alone. The merge follows the import's own preparation, so an export member's log still hashes the
+    file's row. A direct bulk upsert passes no settlement and keeps its wholesale replacement.
     """
-    has_sources = records._bulk_sources_field(manifest)
-    required = [name for name in unnamed if manifest.schema.fields[name].required]
+    if not unnamed:
+        return
     fields = manifest.schema.fields
-    note = records._log_note_field(manifest)  # a log heading's note, which the schema need not declare
+    has_sources = records._bulk_sources_field(manifest)
+    # Preparation left these out where the file does not state them, so a new row still owes them.
+    owed = [name for name in unnamed if name not in fields or fields[name].required]
     # An instant and its offset state one time: an offset kept under a new instant would put the row on a wrong day.
     offsets = [(name, spec.offset) for name, spec in fields.items() if name not in unnamed and spec.offset in unnamed]
     for candidate in candidates:
@@ -301,26 +303,38 @@ def _keep_unnamed(root, manifest, candidates, unnamed):
         stored, supplied = candidate.prior, candidate.values
         try:
             if candidate.before is None:
-                if any(name not in supplied for name in required):
-                    records._validate_values(manifest, supplied)  # refuses it as the whole new row it is
+                if any(name not in supplied for name in owed):
+                    candidate.values = records._validate_values(manifest, supplied)
                 continue
             merged = {name: value for name, value in stored.items() if name in unnamed}
             merged.update(supplied)
-            if note in stored and (note in unnamed or note not in fields):  # preparation fills an unstated note with None
-                merged[note] = stored[note]
             for instant, offset in offsets:
-                if merged.get(instant) != stored.get(instant):
+                if not _same_instant(merged.get(instant), stored.get(instant)):
                     merged.pop(offset, None)
             if has_sources and isinstance(stored.get("sources"), list):
-                merged["sources"] = [*stored["sources"], *(
-                    link for link in supplied.get("sources") or () if link not in stored["sources"])]
-            if merged == supplied:
+                own = records._bulk_source_link(candidate.source.path)
+                new = [link for link in supplied.get("sources") or () if link not in stored["sources"]]
+                merged["sources"] = stored["sources"]
+                if merged != stored or any(link != own for link in new):  # a mapping may state links of its own
+                    merged["sources"] = [*stored["sources"], *new]
+            if merged == supplied or merged == stored:
+                candidate.values = merged
                 continue
             # The file's fields take the full check; a kept field is checked as it was stored.
             checked = records._validate_values(manifest, merged, written=frozenset(supplied))
             candidate.values = dict(records._registered_classes(root, manifest, checked, stored))
         except collections.CollectionError as error:
             candidate.error = records._bulk_error_row(candidate.index, error)
+
+
+def _same_instant(new, old) -> bool:
+    """Whether two stored datetime values name one moment, however each is written."""
+    if new == old or not (isinstance(new, str) and isinstance(old, str)):
+        return new == old
+    try:
+        return dt.datetime.fromisoformat(new) == dt.datetime.fromisoformat(old)
+    except ValueError:  # an earlier release may have stored a value that is no datetime
+        return False
 
 
 def _current(writer, cid, candidates):

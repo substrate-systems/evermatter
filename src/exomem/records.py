@@ -4757,7 +4757,8 @@ def _validate_values(
                     received=_value_class(note),
                 )
             )
-        value[representational] = note
+        if representational in item or representational not in kept:
+            value[representational] = note
     _collect_representation_issues(manifest, value, issues)
     # A derived collection's rows never render as Markdown items, so they need no round-trip proof.
     if not issues and manifest.storage.strategy == "markdown-items" and not manifest.derived:

@@ -2,7 +2,7 @@
 
 ## 1. Keep the fields an import does not name, and import adopted files
 
-- [x] 1.1 In `collection_store/bulk_inputs.py`, merge each import row with the stored row after `_current`: keep declared fields the mapping does not name, clear named fields the file row lacks, take the union of `sources`, skip retracted rows, then validate as an update. Leave direct `bulk_upsert` and derived batches unchanged.
+- [x] 1.1 In `collection_store/bulk_inputs.py`, merge each import row with the stored row after `_current`: keep declared fields the mapping does not name, clear named fields the file row lacks, add the file to `sources` when the row changes, skip retracted rows, then validate as an update. Leave direct `bulk_upsert` and derived batches unchanged.
       Verify: one workflow test in a vault with the real store imports a file, sets a person's field, imports a newer file through the saved mapping and reads both values back; a second test does the same for two mappings that share a key.
       Evidence: `tests/test_collection_store_import_keeps_fields.py`, `test_a_persons_own_field_survives_a_refresh_through_the_saved_mapping` and `test_two_mappings_that_share_a_key_fill_one_row_and_a_refresh_of_either_keeps_the_other`; both fail on the code before the merge.
 - [x] 1.2 Check a required field that the mapping does not name on the merged row, in the job and in preview. A file row that matches no current row must supply it.

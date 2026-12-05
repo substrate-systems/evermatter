@@ -31,10 +31,10 @@ The merge runs in `bulk_inputs.prepare`, after `_current` has read each touched 
 For each file row whose key a current row holds:
 
 - The stored values of declared fields that the mapping does not name are kept. The mapping names its `fields` targets and its `time` targets (`instant`, `offset`, `local_date`, `local_datetime`).
-- In a log collection the note in an entry's heading is kept, also when the collection does not declare a field for it. A mapping can name the note only when the field is declared, and then the file states it.
-- When a named instant changes, the offset field that it declares is not kept, unless the mapping names it too. An instant and its offset state one time. The old offset under a new instant would put the row on a wrong day, and nothing would flag it. Without an offset the row is flagged, as a new row from the same file is. An unchanged instant keeps its offset.
+- In a log collection the note in an entry's heading is such a field, also when the collection does not declare it. A mapping can name the note only when the field is declared, and then the file states it.
+- When a named instant changes to another moment, the offset field that it declares is not kept, unless the mapping names it too. An instant and its offset state one time. The old offset under a new instant would put the row on a wrong day, and nothing would flag it. Without an offset the row is flagged, as a new row from the same file is. An unchanged instant keeps its offset.
 - A named field that the file row lacks stays cleared. A `source_type` branch depends on this: a field whose source holds another type in a newer export must not keep a stale value.
-- A declared `sources` link list becomes the union of the stored links and this file's link, stored links first.
+- When the row changes, a declared `sources` link list gains this file's link after the stored links. When the file states what the row already holds, the row keeps its list and nothing is written. Otherwise each refresh would write every row again only to add a link.
 - The merged row is validated as an update is: the fields that the file supplies take the full check, and kept fields are checked as stored.
 
 No row of the file can hold a required field that the mapping does not name. The import's own preparation therefore lets that field be absent, and the merged row takes the required check. A stored row always holds its required fields, so a row that matches a current row passes. A row that matches none is a new row, and it is refused with `SCHEMA_REQUIRED_FIELD` naming the field, as before. Preview reads which of a batch's keys the collection holds and counts such a row the same way. It does not merge, so it cannot see that a kept value has become invalid, for example after its sensitivity class left the registry. The job refuses such a row, and under the default `on_invalid: stop` it stops there.
@@ -43,7 +43,7 @@ A retracted row is not a stored row. Its revival takes the file's row alone, as 
 
 The merge happens after the import's own preparation, so the import log is unchanged. An export member's log still hashes the row that the file supplies.
 
-A merged row equal to the stored row is `unchanged`. So a repeated import of the same rows writes nothing, except in a collection with a `sources` list, where a new file adds its link to each row.
+A merged row equal to the stored row is `unchanged`. So a repeated import of the same rows writes nothing, also from a new file.
 
 A job that was running when the service was upgraded replaced rows in its earlier batches and merges rows in its later ones.
 
@@ -65,7 +65,8 @@ The page must fit in the original's limit plus 1 MiB for its own lines. A larger
 - **A column that the export renamed or dropped.** The mapping still names it, so the next import clears that field in every row. Preview lists the path as absent. The start does not refuse, because exports also leave out a column that is empty.
 - **TSV files.** The importer has no TSV format, so an adopted TSV file still does not import.
 - **Older values from another file.** After only one of two files is refreshed, the fields that the other file fills keep their older values. Nothing marks them as older.
-- **`sources` is a history.** It lists every file that has stated the row, not only the files that state it now. A row refreshed weekly gains about 52 links a year.
+- **`sources` is a history of changes.** It lists every file that changed the row, not only the files that state it now, and not a file that only repeated it. A row that every weekly export changes gains about 52 links a year, and each version of the row holds the whole list.
+- **Days and offsets that depend on an instant.** A mapping that names only an instant leaves a stored local date as it was. When two datetime fields declare one offset field, a change of either drops it.
 - **Rows missing from a newer export.** A row that a newer export drops still looks live in the collection.
 - **Joins across files.** A table whose rows need a value from another file still needs the agent's own join.
 - **Cloud cells.** They have no collection store yet (`collection_store/admission.py`), and import refuses without one (`record_memory.py`). Until a cell has a store, its people get none of this.
