@@ -7,8 +7,8 @@ When the compact line of an observation parses with tags or a context that its c
 #### Scenario: Trailing tags in content are read as tags
 
 - **WHEN** an agent adds an observation whose content is "Fixed in #3671 and #3673" with no tags
-- **THEN** the observation saves as written
-- **AND** the reply names tags `3671` and `3673` as read from the text
+- **THEN** the observation saves as written, with the content "Fixed in #3671 and" and the tag `3673`
+- **AND** the reply names the tag `3673` as read from the text
 
 #### Scenario: A line that saved before is unchanged
 

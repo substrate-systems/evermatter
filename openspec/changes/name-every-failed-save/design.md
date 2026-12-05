@@ -8,7 +8,7 @@ See proposal.md for the five defects. The owner's goal is that a write lands, or
 
 ## Goals / Non-Goals
 
-**Goals:** Label a definite refusal as failed. Finish a receipt lookup in the same call. Save documented observation syntax. Name each failed save, with its reason, to the client that sent it, until the person acknowledges it. Stop a stale lifecycle slot from refusing every edit.
+**Goals:** Label a definite refusal as failed. Finish a receipt lookup in the same call. Save documented observation syntax. Name each failed save, with its reason, to the client that sent it, until the person dismisses it or a later save to the same target clears it. Stop a stale lifecycle slot from refusing every edit.
 
 **Non-Goals:** A new intake state, table or index. A new disclosure basis. A change to the count rows or their triggers. Early refusal of episode limits. A retry of an unproven commit.
 
@@ -28,7 +28,9 @@ A late allowance for a lookup that had read its row let the foreign and the miss
 
 An error that is not a typed refusal is not verified. Reading it as missing told a sender that its own receipt did not exist. The log names only the error's class, because the message can carry a reference or a path.
 
-`AuthorizationContextUnavailable` raised from a SQLite or OS error inside the login check still answers missing. It is typed, so this change leaves it as old debt.
+A login check that cannot read its custody, its session record or its store (a SQLite or OS error) raises `AuthorizationContextUnverified`, a subtype of `AuthorizationContextUnavailable`. The round loop repeats it like any other unverified round. Only a refusal of the login itself and the receipt's own ownership refusal (`QUEUED_WRITE_NOT_FOUND`) answer missing. Any other `OpError` from the lookup is unverified too, so it answers `QUEUED_WRITE_STATUS_UNAVAILABLE` at the repeat total, not missing.
+
+One part of the goal stays open. A store or custody that stays unreadable for the whole repeat total still answers `QUEUED_WRITE_STATUS_UNAVAILABLE` for a receipt less than 24 h old. That answer is retryable and true. The goal that such a receipt never answers missing holds.
 
 ### Accept the parser's reading only when it re-renders to the written line
 
@@ -38,13 +40,33 @@ The call never moves text that the caller did not write, which an alternative of
 
 ### Name from the registration's scopes, gated by the stored-details basis
 
-A client registration is the audience, the issuer family, the client's issuer and its client id. A later sign-in has a scope of its own under it. The read takes the caller's scopes and the registration's other scopes that hold a failed or kept row, from the receipt count rows, then seeks each scope's newest rows through the existing indexes.
+A client registration is the audience, the issuer family, the client's issuer and its client id. A later sign-in has a scope of its own under it. The counts are range aggregates over the registration, however many scopes it holds. The names come from the scopes that the receipt count rows show holding a failed or kept row, the caller's own first, then each scope's newest rows through the existing indexes.
 
 A named line is stored display text. `write_intake._stored_details_admitted` decides whether the caller may read it, and it includes `connector_boundary.unrestricted`. A caller that fails it, and any other client registration, gets the count line alone. That keeps the earlier count-only rule where it protects something.
 
-The notice stays on every reply until the save is dismissed, superseded or settled as committed. It records no delivery, because a reply that never arrives would otherwise lose the name.
+A named line is what the agent repeats to the person, so it holds the tool, the note, the reason and the next step, and no code or reference. The codes and references go in one `Diagnostics:` line after the names (`AGENTS.md`, make correct agent behaviour the default).
 
-The cost is bounded: one range query over the registration's scopes, then at most two seeks of five rows for each of up to eight scopes. The cached counts and the 50 ms bound stay.
+The notice records no delivery, because a reply that never arrives would otherwise lose the name.
+
+### A failure clears by a later applied save to its target, or by the person
+
+A later applied save to the same target clears a named failure, whatever its arguments and from any scope of the same registration, provided the caller of that save passes the stored-details check. The save is the person's answer for that target. A caller that fails the check clears only its own scope's rows, so a restricted login cannot hide a failure that it may not read.
+
+The notice names a row as clearable only when the row has a recorded target and a known effect.
+
+- A `kept` row has its target from the keep. A queued save that ended `failed` with a known refusal records its target when it ends, through a partial index that is created with the first key written. A later applied save supersedes both kinds in one pass, bounded to 64 rows of the target.
+- A not-confirmed row (outcome unknown) is never cleared this way: a later save to the target does not prove that the earlier one landed or did not. Its line tells the agent to read the target to check whether the save landed before it sends anything, then to tell the person, who settles it in review (`keep-every-write-attempt`, decision 12).
+- A row with no recorded target, and any row the notice does not name as clearable, is dismissed by the person in review. Its line says so.
+
+Gap: a save that a replay applies does not clear its target's failures, because the intake keeps no capture inside a replay. A corrective save that queued behind a busy boundary leaves the earlier failure named until its own row applies and a later save, or the person, clears it. The count stays honest in the meantime.
+
+### The notice read stays under its bound
+
+One range aggregate for each count table covers the registration, in at most one range for the caller's own scopes outside it and one for the registration. A read that cannot finish its names inside the 50 ms bound keeps its counts and goes without names. It logs a warning and tries the names again after 5 s, not at the next commit, so one slow read does not hide the names for as long as the store stays quiet. A read whose counts cannot finish is unreadable, as before.
+
+A named reply for a signed login also takes the final login check. That check draws on a pool of its own, two checks and one for each client, so an exact receipt lookup that holds its slot through a 6.2 s round cannot starve it. A check that does not confirm the login drops the names, keeps the count line and logs `save_notice_names_withheld`, so the fallback is never silent.
+
+The cost is bounded: the aggregates, one read of the caller's open kept rows, then at most two seeks of five rows for each of up to eight scopes. The cached counts stay.
 
 An untitled save is labelled by its first custody target, read through the operation's own declaration, never by matching its arguments.
 
@@ -62,9 +84,12 @@ A file create or append (`manage_memory_file`) took a path with no intake admiss
 
 A named failure takes the same final login check as the `unsettled_writes` block: when the check cannot confirm the login, the transport swaps the notice for the count line, so a reference never reaches a login the issuer has not confirmed.
 
+This change widens the final login check in two places and hands a receipt reference to a login that the issuer could not confirm at that moment. The reason is the goal. The save was accepted and its outcome is unknown, so the sender must hold a reference to read it again, and it reads it only with its own login. The requirement that a receipt names itself on the final-login-check refusal, and the edited scenario of `unify-durable-write-receipts` that allows it, accept that exposure for the sender's own receipt. A foreign login gets nothing: the reference is useless without the sending login, and `QUEUED_WRITE_NOT_FOUND` stays alike for a foreign and a missing reference.
+
 ## Risks / Trade-offs
 
 - A name shows a note's title to a login of the sender's own registration. The stored-details basis, which every stored-save disclosure already uses, gates it.
+- A later save to the same target clears a failure for the whole registration. A login of the same client that is not the sender can hide a failure from the sender's other logins. The stored-details check bounds that, and the person's review still lists the row until it is dismissed.
 - A lookup that is slower than one round never completes. The rounds are equal on purpose; a longer round would widen the window in which a foreign reference can be told from a missing one. A round now lasts 6.2 s, so a refused or missing reference waits that long, and a lookup that cannot verify repeats up to three rounds inside the 20 s total.
 - A wire call that never translated names its tool, and the collection only when its custody parses.
 - The notice shows the listed tool name, not the wire tool.

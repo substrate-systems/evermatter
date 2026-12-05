@@ -18,7 +18,7 @@ A replayed save that reached the store's commit point and then ended in a refusa
 
 ### Requirement: A receipt lookup repeats until it can verify
 
-When the login or the store cannot be verified within one round, the service SHALL repeat the whole bounded lookup in the same call, in equal rounds for every kind of reference, until it verifies or `min(20 s, request budget - delivery reserve)` has passed from entry. An error that is no typed refusal SHALL count as not verified and be logged at warning with its class, never as a missing reference. A foreign and a missing reference SHALL take the same rounds and answer alike.
+When the login or the store cannot be verified within one round, the service SHALL repeat the lookup in the same call, in equal rounds, until it verifies or `min(20 s, request budget - delivery reserve)` has passed. A check that cannot read its store, and any error that is no typed refusal, SHALL count as not verified and be logged at warning with its class. Only a refused login and the receipt's own ownership refusal SHALL answer missing, alike for a foreign and a missing reference.
 
 #### Scenario: The first round cannot verify and the second can
 
@@ -30,6 +30,12 @@ When the login or the store cannot be verified within one round, the service SHA
 - **WHEN** a round of the lookup raises an error that is no typed refusal
 - **THEN** the call answers `QUEUED_WRITE_STATUS_UNAVAILABLE` after the repeat total, not `QUEUED_WRITE_NOT_FOUND`
 - **AND** the log holds one warning that names the error's class and no reference
+
+#### Scenario: A login check that cannot read its store is not a missing receipt
+
+- **WHEN** the login check of a lookup of the sender's own receipt fails with a store or operating-system error in its first round and reads in the second
+- **THEN** the second round returns the receipt
+- **AND** a store that fails in every round answers `QUEUED_WRITE_STATUS_UNAVAILABLE` after the repeat total, never `QUEUED_WRITE_NOT_FOUND`
 
 #### Scenario: A foreign and a missing reference answer alike
 
@@ -43,13 +49,14 @@ When the login or the store cannot be verified within one round, the service SHA
 
 ### Requirement: A failed save is named on its sender's next owner reply
 
-After its count line, the `save_notice` SHALL name up to five failed saves of the caller's client registration, newest first: what each was, which note, why (the public code and message) and what to do. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration SHALL see only counts. A save stays named until it is dismissed, superseded by a later applied save of the same target and digest, or settled as committed.
+After its count line, the `save_notice` SHALL name up to five failed saves of the caller's client registration, newest first: what each was, which note, why (the public message and remediation) and what to do, in plain words. It SHALL put the codes and references in one diagnostics line, not in the named lines. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration SHALL see only counts.
 
-#### Scenario: A failed save is named until it is dismissed
+#### Scenario: A failed save is named until it is cleared
 
 - **WHEN** a login's save fails with a public refusal
-- **THEN** every owner reply to that login carries a line that names the tool, the note, the code, the message and the reference
-- **AND** the line goes when the owner dismisses the save
+- **THEN** every owner reply to that login carries a line that names the tool, the note and the message
+- **AND** a diagnostics line carries the code and the reference, and no named line does
+- **AND** the lines go when the owner dismisses the save
 
 #### Scenario: A later sign-in of the same client is told
 
@@ -67,11 +74,6 @@ After its count line, the `save_notice` SHALL name up to five failed saves of th
 - **THEN** its `unsettled_writes` counts the save as another login's and names no title or reference
 - **AND** its notice names nothing
 
-#### Scenario: A save that commits leaves the notice
-
-- **WHEN** a save is named as not confirmed and later settles as committed
-- **THEN** no later notice names it
-
 #### Scenario: A queued save is never named
 
 - **WHEN** a save is queued and then applies
@@ -82,14 +84,65 @@ After its count line, the `save_notice` SHALL name up to five failed saves of th
 - **WHEN** the registration holds seven failed saves
 - **THEN** the notice names the newest five and says "And 2 more; see review."
 
+### Requirement: A later applied save to the same target clears a named failure
+
+A failed save SHALL leave the notice when a later save to the same target is applied, whatever the arguments, from any scope of the same client registration, if the caller of the later save may read stored details. A caller that may not SHALL clear only the failures of its own scope. A saved-as-committed or dismissed save SHALL leave the notice. A not-confirmed save SHALL NOT clear by a later save, which proves nothing about it.
+
+#### Scenario: A later sign-in's corrected save clears the earlier login's failure
+
+- **WHEN** one login's save of a note fails and a later sign-in of the same client saves that note with other content and it applies
+- **THEN** the notice names that failure no longer
+- **AND** a failed save of another note stays named
+
+#### Scenario: A corrective resend clears a queued failure
+
+- **WHEN** a queued save ends failed with a public refusal and the sender then saves the same target and it applies
+- **THEN** the sender's next notice names no failure
+
+#### Scenario: A caller that may not read stored details clears only its own
+
+- **WHEN** a login with a connector restriction applies a save to the target of another login's failure
+- **THEN** that failure stays named to the registration's other logins
+
+#### Scenario: A not-confirmed save stays until it is settled
+
+- **WHEN** a later save to the target of a not-confirmed save applies
+- **THEN** the notice still names the not-confirmed save
+
+### Requirement: A named line says only what the agent can do with that save
+
+A named line SHALL say to fix the cause and send the save again only for a save that a later applied save to its target clears. For a save with no recorded target and for any other failed save that does not clear that way, the line SHALL say that the person must dismiss it in review. For a not-confirmed save, the line SHALL tell the agent to read the target and check whether the save landed before it sends anything, and SHALL NOT tell it to send the save again.
+
+#### Scenario: A save that clears says to send it again
+
+- **WHEN** a failed save has a recorded target
+- **THEN** its line says to fix the cause and send it again
+
+#### Scenario: A save that does not clear says who dismisses it
+
+- **WHEN** a failed save has no recorded target
+- **THEN** its line says that the person must dismiss it in review and does not say to send it again
+
+#### Scenario: A not-confirmed save says to check first
+
+- **WHEN** a save is not confirmed
+- **THEN** its line says to read the target and check whether it landed
+- **AND** it does not say to send the save again
+
 ### Requirement: Naming failed saves reads a bounded number of rows
 
-The notice SHALL read the registration's names with one counts query over its scopes and at most two indexed seeks of five rows for each of up to eight scopes. The read SHALL NOT query once per save. The notice SHALL keep its 50 ms read bound and its cached counts, and SHALL drop the names when the read cannot finish.
+The notice SHALL read the registration's counts as one range aggregate for each count table, however many scopes the registration holds, and its names with at most two indexed seeks of five rows for each of up to eight scopes. The read SHALL NOT query once per save. The notice SHALL keep its 50 ms read bound and its cached counts. A read whose names cannot finish inside the bound SHALL keep its counts, go without names, log a warning and try the names again after 5 s.
 
 #### Scenario: Names add no per-save query
 
 - **WHEN** the registration holds fifty failed saves instead of seven
 - **THEN** one notice read runs the same number of statements
+
+#### Scenario: Names that run past the bound are dropped, not the counts
+
+- **WHEN** a read finishes its counts and its names pass the read bound
+- **THEN** the notice holds the count line alone and the log holds a warning
+- **AND** a later read after 5 s tries the names again
 
 ### Requirement: An answer about an accepted save names that save's receipt
 
@@ -114,9 +167,15 @@ When a save has been accepted, a refusal that the service raises about that save
 
 ### Requirement: A named failure is withheld when the final login check cannot confirm the login
 
-A reply that would name a failed save SHALL carry the count line alone when the final login check of a signed login cannot confirm the login, as it does for the `unsettled_writes` block.
+A reply that would name a failed save SHALL carry the count line alone when the final login check of a signed login cannot confirm the login, as it does for the `unsettled_writes` block, and SHALL log that the names were withheld. That check SHALL draw on slots that no exact receipt lookup holds.
 
 #### Scenario: An unverifiable login is told the count alone
 
 - **WHEN** the final login check of a reply that holds a named failure cannot confirm the login
 - **THEN** the reply carries no title, code or reference of that save and its notice holds the count line
+- **AND** the log holds a warning that the names were withheld
+
+#### Scenario: A running exact lookup does not starve the check
+
+- **WHEN** exact receipt lookups of the same client hold every slot that they may
+- **THEN** the final login check of a reply that names a failure still runs
