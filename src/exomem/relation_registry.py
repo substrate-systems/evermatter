@@ -1883,9 +1883,10 @@ def inherited_direction_findings(
             "severity": "warning",
             "detail": (
                 f"{key} is {direction}, inherited from {entry.parent}; if one side acts on the "
-                "other, restore the registry to the version before this save and save it again with "
-                f"`{field}: directed` (a saved relation keeps its direction). The restore also undoes "
-                "every other entry this save added, so send those again in the same save"
+                "other, restore the registry to the version before this save and save it again "
+                f"with `{field}: directed` (a saved relation keeps its direction). The restore "
+                "also undoes every other entry this save added, so send those again in the same "
+                "save"
             ),
         })
     return out

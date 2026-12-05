@@ -1273,13 +1273,8 @@ def restore(
         "findings": [*(dict(item) for item in after.findings), *notices],
         "vocabulary_receipt": [
             f"{spec.name}: restored version {version}"
-            # Registries that share this overlay lose keys too, so the line names every one.
-            + (
-                "; removed " + "; ".join(
-                    f"{name} {', '.join(keys)}" for name, keys in sorted(removed_by_registry.items())
-                )
-                if removed_by_registry else (f"; removed {', '.join(removed)}" if removed else "")
-            )
+            # Registries that share this overlay lose keys too: name each one only when several do.
+            + _removed_clause(removed_by_registry, removed)
             + ". Pages keep their bytes; a page using a removed key is now unregistered debt. "
             f"Undo: {_restore_route(spec, history['version'])}"
         ],
@@ -1291,6 +1286,16 @@ def restore(
             "history": history,
         },
     }
+
+
+def _removed_clause(removed_by_registry: dict[str, list[str]], removed: list[str]) -> str:
+    """The receipt's "removed" clause: bare keys; each registry is named when several lost keys."""
+    if len(removed_by_registry) > 1:
+        return "; removed " + "; ".join(
+            f"{name} {', '.join(keys)}" for name, keys in sorted(removed_by_registry.items())
+        )
+    keys = next(iter(removed_by_registry.values()), removed)
+    return f"; removed {', '.join(keys)}" if keys else ""
 
 
 def _mark_committed() -> None:

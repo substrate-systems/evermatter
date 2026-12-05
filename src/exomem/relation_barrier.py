@@ -24,8 +24,8 @@ absent one, and the menu is built from the writer's own page and the pages the w
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass, field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from . import (
@@ -372,6 +372,8 @@ class LeftOutEdge:
     options: list[dict[str, Any]] = field(default_factory=list)
     #: The weak relations that fit this pair, which an edit adds only from a reviewed preview.
     weak: tuple[str, ...] = ()
+    #: Whether the page keeps another edge to this target, so it is not left without a link to it.
+    target_kept: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -379,6 +381,7 @@ class LeftOutEdge:
             "target": self.target,
             "title": self.title,
             "options": [option.get("write") or option["key"] for option in self.options],
+            **({"target_kept": True} if self.target_kept else {}),
         }
 
 
@@ -386,17 +389,35 @@ class LeftOutEdge:
 _NAMED_LEFT_OUT = 5
 
 
-def left_out_outcome(titles: Sequence[str], *, preview: bool) -> str:
-    """The sentence the person hears: the page was, or a save would be, without its link to each target."""
-    unique = list(dict.fromkeys(titles))
-    named = ", ".join(unique[:_NAMED_LEFT_OUT])
-    if len(unique) > _NAMED_LEFT_OUT:
-        named += f" and {len(unique) - _NAMED_LEFT_OUT} more"
-    elif len(unique) > 1:
-        named = ", ".join(unique[:-1]) + f" and {unique[-1]}"
-    links = "link" if len(unique) == 1 else "links"
+def left_out_outcome(edges: Sequence[Mapping[str, Any]], *, preview: bool) -> str:
+    """The sentence the person hears: the page was, or a save would be, without its links.
+
+    `edges` are the rows of `LeftOutEdge.as_dict`. A target that the page keeps another edge to is
+    not left without a link, so the sentence names the relations left out to it instead.
+    """
+    kept: dict[str, list[str]] = {}
+    unlinked: list[str] = []
+    for edge in edges:
+        if edge.get("target_kept"):
+            kept.setdefault(edge["title"], []).append(edge["relation"])
+        else:
+            unlinked.append(edge["title"])
+    parts: list[str] = []
+    titles = list(dict.fromkeys(unlinked))
+    if titles:
+        named = ", ".join(titles[:_NAMED_LEFT_OUT])
+        if len(titles) > _NAMED_LEFT_OUT:
+            named += f" and {len(titles) - _NAMED_LEFT_OUT} more"
+        elif len(titles) > 1:
+            named = ", ".join(titles[:-1]) + f" and {titles[-1]}"
+        parts.append(f"{'link' if len(titles) == 1 else 'links'} to {named}")
+    for title, relations in kept.items():
+        keys = list(dict.fromkeys(relations))
+        listed = ", ".join(keys[:-1]) + f" and {keys[-1]}" if len(keys) > 1 else keys[0]
+        parts.append(f"{listed} {'relation' if len(keys) == 1 else 'relations'} to {title}")
     verb = "A save would leave out its" if preview else "It was saved without its"
-    return f"{verb} {links} to {named}"
+    joined = parts[0] if len(parts) == 1 else ", its ".join(parts[:-1]) + f" and its {parts[-1]}"
+    return f"{verb} {joined}"
 
 
 def left_out_next_action(page: str, edges: Sequence[LeftOutEdge]) -> str:
@@ -406,14 +427,38 @@ def left_out_next_action(page: str, edges: Sequence[LeftOutEdge]) -> str:
     entities, the prose link for any other edge, and the reviewed preview that a weak relation needs.
     """
     edit = capabilities.active_tools_text("edit_memory")
-    listed = edges[:MAX_LISTED_EDGES]
+    targets = _one_per_target(edges)
     lead = (
         f"To add a left-out relation, call {edit} on {page} and add `- <key> [[<target>]]` under "
         "`## Relations`, where <key> is the listed relation that the evidence states, spelled as "
         "listed."
     )
-    labelled = [(f"For [[{edge.target}]]", edge) for edge in listed]
-    return " ".join([lead, *_edge_steps(labelled, edges, "left-out edges")])
+    labelled = [(f"For [[{edge.target}]]", edge) for edge in targets[:MAX_LISTED_EDGES]]
+    return " ".join([lead, *_edge_steps(labelled, targets, "left-out edges")])
+
+
+def _one_per_target(edges: Sequence[LeftOutEdge]) -> list[LeftOutEdge]:
+    """The edges with one entry per target, each target's replacement relations listed once."""
+    merged: dict[str, LeftOutEdge] = {}
+    for edge in edges:
+        first = merged.setdefault(edge.target, edge)
+        if first is edge:
+            continue
+        seen = {option.get("write") or option["key"] for option in first.options}
+        merged[edge.target] = replace(
+            first,
+            options=[
+                *first.options,
+                *(
+                    option
+                    for option in edge.options
+                    if (option.get("write") or option["key"]) not in seen
+                ),
+            ],
+            weak=tuple(dict.fromkeys((*first.weak, *edge.weak))),
+            entities=first.entities or edge.entities,
+        )
+    return list(merged.values())
 
 
 def debt_edges(
@@ -567,9 +612,22 @@ def evaluate(
             )
             for fact in group.values()
         ]
+        # A target that another authored edge still reaches keeps its link: the page is not left
+        # without one, so the outcome names the relation left out instead.
+        dropped = {(fact.raw_relation, fact.raw_target) for fact, _code in found}
+        kept = frozenset(
+            fact.resolved_target_path
+            for fact in current
+            if fact.origin in relation_registry.AUTHORED_ORIGINS
+            and fact.resolved_target_path is not None
+            and (fact.raw_relation, fact.raw_target) not in dropped
+        )
         return Verdict(
             left_out=tuple(
-                _left_out(page, corpus, prior_corpus, registry, fact, code, ties, listed=index < MAX_LISTED_EDGES)
+                _left_out(
+                    page, corpus, prior_corpus, registry, fact, code, ties,
+                    listed=index < MAX_LISTED_EDGES, kept=kept,
+                )
                 for index, (fact, code) in enumerate(found)
             )
         )
@@ -618,8 +676,12 @@ def _left_out(
     ties: vocabulary_topics.PageTieSelection,
     *,
     listed: bool,
+    kept: frozenset[str] = frozenset(),
 ) -> LeftOutEdge:
-    """One left-out edge; a listed one carries its ranked menu and the weak relations that fit its pair."""
+    """One left-out edge; a listed one carries its ranked menu and the weak relations that fit.
+
+    `kept` holds the targets that the page still reaches by another authored edge.
+    """
     _subject_state, target_state = semantic_contract.fact_endpoints(page, corpus, fact)
     # Only a resolved target is the writer's to see, so only its title is named.
     title = target_state.title if fact.target_status == "resolved" and target_state is not None else ""
@@ -639,6 +701,7 @@ def _left_out(
         _between_entities(page, corpus, fact),
         options,
         weak,
+        fact.resolved_target_path in kept,
     )
 
 

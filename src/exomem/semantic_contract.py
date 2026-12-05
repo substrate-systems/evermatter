@@ -1090,11 +1090,22 @@ def compiled_intent(page: SemanticPageState) -> bool:
 
 # Turning a compiled note into a non-compiled kind fails both ways: the new type
 # is refused in the old folder, and the old type is refused in the new folder.
-_RETYPE_ACROSS_FOLDERS = (
-    "To change the page's kind, change its folder and its fields in one move: "
-    "`manage_memory` operation `files.move` with `fields` that set the new kind, "
-    "such as `type: entity` and `entity_type` for an entity."
-)
+def _retype_across_folders() -> str:
+    """The move that changes a page's kind, spelled for the surface serving this call."""
+    move = capabilities.active_call_text(
+        "manage_memory_file",
+        {
+            "operation": "move",
+            "old_path": "<from>",
+            "new_path": "<folder of the new kind>/<name>.md",
+            "fields": {"type": "entity", "entity_type": "<type>"},
+        },
+    )
+    return (
+        "To change the page's kind, change its folder and its fields in one move: "
+        f"{move}, where `fields` sets the new kind, as `type: entity` and `entity_type` do for an "
+        "entity."
+    )
 
 
 def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | None:
@@ -1123,7 +1134,7 @@ def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | Non
                 "Set a compiled `type:` (shipped: "
                 + ", ".join(item.key for item in note_types.shipped(note_types.compiled))
                 + ") or move the document outside that canonical compiled destination. "
-                + _RETYPE_ACROSS_FOLDERS
+                + _retype_across_folders()
             ),
             governed_element_identity=("compiled_intent", "type"),
             resolved_rule=("semantic_authoring", "compiled_intent", "structure"),
@@ -1141,7 +1152,7 @@ def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | Non
             remediation=(
                 f"Move the document under `{note_types.NOTES_FOLDER}/<Folder>` or use "
                 "a non-compiled type appropriate to this destination. "
-                + _RETYPE_ACROSS_FOLDERS
+                + _retype_across_folders()
             ),
             governed_element_identity=("compiled_intent", "destination"),
             resolved_rule=("semantic_authoring", "compiled_intent", "structure"),

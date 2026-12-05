@@ -5250,18 +5250,15 @@ def op_edit(
                 # and scalar types; a fragment can belong to nested metadata.
                 before, _, _ = vault.parse_frontmatter(before_source)
                 after, _, _ = vault.parse_frontmatter(after_source, strict=True)
-                for name_field in ("aliases", working_set_index_module.LEARNED_ALIASES_FIELD):
+                for name_field in entity_candidates_module.alias_fields():
                     if name_field not in after:
                         continue
                     if name_field != field and before.get(name_field) == after[name_field]:
                         continue
                     patch_fields[name_field] = after[name_field]
-                    claimed_value = after[name_field]
-                    if name_field == working_set_index_module.LEARNED_ALIASES_FIELD:
-                        verdicts = _learned_alias_verdicts(vault_root, claimed_value)
-                        if verdicts is not None:
-                            claimed_value = list(verdicts[0])
-                    _refuse_claimed_aliases(vault_root, path, claimed_value, identity_decision)
+                    entity_candidates_module.refuse_claimed_aliases(
+                        vault_root, path, name_field, after[name_field], identity_decision
+                    )
 
             result = set_frontmatter_field_module.set_frontmatter_field(
                 vault_root,
@@ -6680,8 +6677,9 @@ def op_move_file(
             PROMOTION_REASON_REQUIRED; COLLECTION_VIEW_PATH (either end is a
             store collection's view path); SHARED_ORIGINAL_NEEDS_EXTENSION
             (a shared original renamed to a name without an extension);
-            with `fields`: FIELD_PROTECTED; KIND_FOLDER_MISMATCH; KIND_UNKNOWN;
-            ENTITY_TYPE_UNKNOWN; ENTITY_EXISTS; ENTITY_NAME_SHARED.
+            with `fields`: FIELD_PROTECTED; INVALID_SET; EXCLUDED_FIELD; INVALID_OUTCOME;
+            KIND_FOLDER_MISMATCH; KIND_UNKNOWN; ENTITY_TYPE_UNKNOWN; ENTITY_EXISTS;
+            ENTITY_NAME_SHARED.
     """
     old_path = _resolve_memory_identifier(vault_root, old_path)
     try:
@@ -9601,49 +9599,6 @@ def op_remember(
 
 
 
-def _refuse_claimed_aliases(
-    vault_root: Path, path: str, value: object, identity_decision: dict | None = None
-) -> None:
-    """Refuse an owner or learned alias naming what another page already answers to.
-
-    The same guard `create-entity` runs (`entity_candidates.claimed_names`):
-    an alias another page holds would make a turn naming it resolve both. The
-    page's own title and current aliases are never a collision. A genuinely
-    shared name is admitted by an explicit `distinct` `identity_decision`
-    bound to that alias's candidate fingerprint; a page the caller may not see
-    never claims an alias, so a restricted caller is neither refused nor asked.
-    """
-    names = [value] if isinstance(value, str) else value if isinstance(value, list) else []
-    aliases = [str(item).strip() for item in names if isinstance(item, str) and str(item).strip()]
-    if not aliases:
-        return
-    rel = path if path.endswith(".md") else f"{path}.md"
-    claimed = entity_candidates_module.claimed_names(vault_root, aliases, exclude_path=rel)
-    if not claimed:
-        return
-    fingerprint = entity_candidates_module.claim_set_fingerprint(
-        vault_root, list(claimed), exclude_path=rel
-    )
-    if identity_decision is None:
-        alias, paths = next(iter(claimed.items()))
-        raise ValueError(
-            f"ENTITY_EXISTS: another page already answers to the alias {alias!r} "
-            f"({', '.join(paths)}); pick a name only this page answers to, or pass "
-            "identity_decision {outcome: distinct} with this candidate_fingerprint if it "
-            f"is a different identity (candidate_fingerprint: {fingerprint})"
-        )
-    try:
-        decision = link_module._identity_decision(identity_decision)  # noqa: SLF001
-    except link_module.LinkError as error:
-        raise ValueError(f"{error.code}: {error.reason}") from error
-    if decision["candidate_fingerprint"] != fingerprint:
-        raise ValueError(
-            "STALE_IDENTITY_DECISION: what these aliases resolve to changed since the "
-            "decision, or the decision was made for other names; decide again "
-            f"(candidate_fingerprint: {fingerprint})"
-        )
-
-
 def op_edit_memory(
     vault_root: Path,
     path: str,
@@ -9691,27 +9646,11 @@ def op_edit_memory(
     return op_edit(vault_root, **normalized)
 
 
-def _learned_alias_verdicts(
-    vault_root: Path, value: Any
-) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]] | None:
-    """Use the index's admission rules for both claim checks and write advice."""
-    try:
-        conventions = activation_conventions_module.load_conventions(vault_root).conventions
-        return working_set_index_module.learned_alias_verdicts(
-            value,
-            stopwords=conventions.stopwords,
-            filler=activation_conventions_module.shipped_conventions().conventions.referential_filler,
-        )
-    except Exception:  # noqa: BLE001 - unavailable advice cannot disable the claim guard
-        log.debug("learned_aliases verdict unavailable", exc_info=True)
-        return None
-
-
 def _warn_on_skipped_learned_aliases(vault_root: Path, value: Any, result: Any) -> None:
     """Tell the agent about entries the activation index skips without blocking."""
     if not isinstance(result, dict):
         return
-    verdicts = _learned_alias_verdicts(vault_root, value)
+    verdicts = entity_candidates_module.learned_alias_verdicts(vault_root, value)
     if verdicts is None:
         return
     _accepted, rejected = verdicts

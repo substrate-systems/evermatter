@@ -3,9 +3,11 @@
 `files.move` takes `fields`: the frontmatter values that change with the move, a null value
 removing its key. This module plans that change and checks the page it leaves against the new
 kind: the folder the kind decides and, for an entity, the entity writer's own checks (`link`).
-The move applies the change before its lineage entry, records each prior value in that entry,
-and judges the moved page's contract as any move does. A move back that sets the recorded prior
-values and removes the added keys restores the page.
+Each key of `fields` first passes the checks that `edit_note` applies to the same key, and the
+change stores the registry's key for the kind, as `create_entity` does. The move applies the
+change before its lineage entry, records each prior value in that entry, and judges the moved
+page's contract as any move does. A move back that sets the recorded prior values and removes
+the added keys restores the page.
 """
 
 from __future__ import annotations
@@ -15,12 +17,10 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from . import memory_refs, note_types, page_lineage, vault
+from . import note_types, page_lineage, vault
 
-#: The keys `fields` never sets. The page's identity names it in every link and receipt, and its
-#: lineage is written only by the relocation that records it; a forged value claims another page.
-PROTECTED_FIELDS = frozenset({*memory_refs.IDENTITY_KEYS, *page_lineage.FIELDS})
-
+#: The frontmatter key that names an entity's type: the entity schema fixes it, not a vocabulary.
+_ENTITY_TYPE_FIELD = "entity_type"
 
 class KindMoveError(ValueError):
     """A `fields` value, or a page the new kind's checks refuse."""
@@ -74,13 +74,16 @@ def normalize(fields: object) -> dict[str, Any] | None:
             "INVALID_FIELDS",
             "`fields` is an object of frontmatter keys and their new values; null removes a key",
         )
-    protected = sorted(set(fields) & PROTECTED_FIELDS)
-    if protected:
-        raise KindMoveError(
-            "FIELD_PROTECTED",
-            f"`fields` cannot set {', '.join(f'`{key}`' for key in protected)}: the page keeps its "
-            "identity, and the move writes its lineage. Remove those keys from `fields`",
-        )
+    from . import set_frontmatter_field
+
+    # The page's identity names it in every link and receipt, and its lineage is written only by
+    # the relocation that records it: a forged value claims another page. `edit_note` refuses the
+    # same keys, so the preview and the commit refuse with its code.
+    for key in fields:
+        try:
+            set_frontmatter_field.require_writable_field(key)
+        except set_frontmatter_field.SetFrontmatterError as error:
+            raise KindMoveError(error.code, error.reason) from error
     return dict(fields) or None
 
 
@@ -96,12 +99,73 @@ def plan(
             f"{old_rel} has no frontmatter block, so it has no kind to change; move it without "
             "`fields`",
         )
+    _refuse_claimed_aliases(vault_root, old_rel, fields)
+    after, _ = page_lineage.read_front(_change(front, fields).transform(source))
+    kind = _check_kind(vault_root, old_rel=old_rel, new_rel=new_rel, front=after)
+    stored = _stored_fields(
+        vault_root, old_rel=old_rel, front=front, after=after, kind=kind, fields=fields
+    )
+    change = _change(front, stored)
+    return dataclasses.replace(change, undeclared=kind.undeclared)
+
+
+def _change(front: Mapping[str, Any], fields: Mapping[str, Any]) -> KindChange:
+    """What `fields` sets and removes on a page that holds `front`."""
     prior = {key: front[key] for key, value in fields.items() if key in front and front[key] != value}
     absent = tuple(key for key, value in fields.items() if key not in front and value is not None)
-    change = KindChange(fields=dict(fields), prior=prior, absent=absent)
-    after, _ = page_lineage.read_front(change.transform(source))
-    undeclared = _check_kind(vault_root, old_rel=old_rel, new_rel=new_rel, front=after)
-    return dataclasses.replace(change, undeclared=undeclared)
+    return KindChange(fields=dict(fields), prior=prior, absent=absent)
+
+
+def _stored_fields(
+    vault_root: Path,
+    *,
+    old_rel: str,
+    front: Mapping[str, Any],
+    after: Mapping[str, Any],
+    kind: _Kind,
+    fields: Mapping[str, Any],
+) -> dict[str, Any]:
+    """`fields` as the page stores them: the registry's key for each kind, a governed value checked.
+
+    `create_entity` stores the registry id of the type, so a caller's spelling of it never reaches
+    the page. `edit_note` checks a governed value against the page's registry and stores its
+    canonical form; the page's type is the one it leaves with the move.
+    """
+    from . import set_frontmatter_field
+
+    stored = dict(fields)
+    if stored.get(vault.TYPE_FIELD) is not None:
+        stored[vault.TYPE_FIELD] = kind.note_type
+    if stored.get(_ENTITY_TYPE_FIELD) is not None and kind.entity_type is not None:
+        stored[_ENTITY_TYPE_FIELD] = kind.entity_type
+    for key, value in fields.items():
+        if value is None:
+            continue
+        try:
+            stored[key] = set_frontmatter_field.governed_value(
+                key,
+                stored[key],
+                page_type=after.get(vault.TYPE_FIELD),
+                page=(vault_root, old_rel, dict(front)),
+            )
+        except set_frontmatter_field.SetFrontmatterError as error:
+            raise KindMoveError(error.code, error.reason) from error
+    return stored
+
+
+def _refuse_claimed_aliases(vault_root: Path, old_rel: str, fields: Mapping[str, Any]) -> None:
+    """Refuse an alias in `fields` that another page already answers to, as `edit_note` does."""
+    from . import entity_candidates
+
+    for name_field in entity_candidates.alias_fields():
+        if fields.get(name_field) is None:
+            continue
+        try:
+            entity_candidates.refuse_claimed_aliases(
+                vault_root, old_rel, name_field, fields[name_field], decidable=False
+            )
+        except entity_candidates.AliasClaimError as error:
+            raise KindMoveError(error.code, error.reason) from error
 
 
 def _refuse_governed(vault_root: Path, fields: Mapping[str, Any]) -> None:
@@ -128,10 +192,20 @@ def _refuse_governed(vault_root: Path, fields: Mapping[str, Any]) -> None:
         )
 
 
+@dataclasses.dataclass(frozen=True)
+class _Kind:
+    """The kind a moved page takes: the registry's key for it and the keys it does not declare."""
+
+    note_type: str
+    #: The registry id of the entity type, for an entity.
+    entity_type: str | None = None
+    undeclared: tuple[str, ...] = ()
+
+
 def _check_kind(
     vault_root: Path, *, old_rel: str, new_rel: str, front: Mapping[str, Any]
-) -> tuple[str, ...]:
-    """Refuse a page its new kind does not take at `new_rel`; the keys the kind does not declare."""
+) -> _Kind:
+    """Refuse a page its new kind does not take at `new_rel`; the kind it takes."""
     value = front.get(vault.TYPE_FIELD)
     try:
         note_type = note_types.Basis(vault_root).resolve(value).require()
@@ -144,10 +218,12 @@ def _check_kind(
             "in `fields` to the page's new kind",
         )
     if note_types.entity_role(note_type):
-        return _check_entity(vault_root, old_rel=old_rel, new_rel=new_rel, front=front)
+        return _check_entity(
+            vault_root, old_rel=old_rel, new_rel=new_rel, front=front, note_type=note_type.key
+        )
     if note_types.writable(note_type) and note_type.folder:
         _require_inside(vault_root, new_rel, vault.kb_root(vault_root) / note_type.folder, note_type.key)
-        return ()
+        return _Kind(note_type.key)
     raise KindMoveError(
         "KIND_MOVE_UNSUPPORTED",
         f"a move with `fields` makes an entity or a compiled note, and `{vault.TYPE_FIELD}` "
@@ -167,9 +243,9 @@ def _require_inside(vault_root: Path, new_rel: str, folder: Path, kind: str) -> 
 
 
 def _check_entity(
-    vault_root: Path, *, old_rel: str, new_rel: str, front: Mapping[str, Any]
-) -> tuple[str, ...]:
-    """The entity writer's checks on the moved page; the keys the entity type does not declare."""
+    vault_root: Path, *, old_rel: str, new_rel: str, front: Mapping[str, Any], note_type: str
+) -> _Kind:
+    """The entity writer's checks on the moved page; the entity kind it takes."""
     from . import link, page_fields
 
     title = front.get("title")
@@ -192,7 +268,11 @@ def _check_entity(
         | page_lineage.FIELDS
         | frozenset().union(*(page_fields.fields_with_role(vault_root, role) for role in page_fields.ROLES))
     )
-    return tuple(key for key in front if key not in declared)
+    return _Kind(
+        note_type,
+        entity_type=definition.id,
+        undeclared=tuple(key for key in front if key not in declared),
+    )
 
 
 @dataclasses.dataclass(frozen=True)

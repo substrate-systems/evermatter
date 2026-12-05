@@ -21,6 +21,7 @@ from typing import Any
 
 from . import (
     capabilities,
+    memory_refs,
     page_fields,
     page_ids,
     page_lineage,
@@ -34,6 +35,7 @@ from . import (
 )
 from .vault import _FM_PATTERN as _VAULT_FM_PATTERN
 from .vault import (
+    CREATED_FIELD,
     EXCLUDED_FIELD_CODE,
     UPDATED_FIELD,
     PlannedWrite,
@@ -210,7 +212,7 @@ def set_frontmatter_field(
     except semantic_writes.SemanticWriteError as error:
         raise SetFrontmatterError(error.code, error.reason) from error
 
-    value = _governed_enum_value(
+    value = governed_value(
         field,
         value,
         page_type=_read_yaml_field(fm_text, "type"),
@@ -341,7 +343,7 @@ def set_frontmatter_field(
 
 
 def _require_settable(field: str, why: str) -> None:
-    """Refuse a field that no frontmatter write may set: the write stamp, lineage or an excluded key."""
+    """Refuse a write that names no field or gives no reason, then a field no write may set."""
     if not field or not field.strip():
         raise SetFrontmatterError(
             code="INVALID_SET", reason="field is required"
@@ -351,6 +353,15 @@ def _require_settable(field: str, why: str) -> None:
             code="INVALID_SET",
             reason="why is required — frontmatter edits without rationale aren't auditable",
         )
+    require_writable_field(field)
+
+
+def require_writable_field(field: str) -> None:
+    """Refuse a field no frontmatter write may set: a system-owned key or an excluded one.
+
+    `edit_note` applies this to its field, and a move with `fields` applies it to each of its
+    keys, so one rule decides what a caller may never write.
+    """
     if field == UPDATED_FIELD:
         raise SetFrontmatterError(
             code="INVALID_SET",
@@ -366,6 +377,19 @@ def _require_settable(field: str, why: str) -> None:
                 f"cannot set `{field}:` directly — a page's lineage is written only by the move, "
                 "undo or reclassification that relocates it"
             ),
+        )
+    if field == CREATED_FIELD:
+        raise SetFrontmatterError(
+            code="INVALID_SET",
+            reason=(
+                f"cannot set `{field}:` directly — it records when the page was first written "
+                "and never changes"
+            ),
+        )
+    if field in memory_refs.IDENTITY_KEYS:
+        raise SetFrontmatterError(
+            code="INVALID_SET",
+            reason=f"cannot set `{field}:` directly — it is the page's identity and never changes",
         )
     excluded_reason = excluded_frontmatter_reason(field)
     if excluded_reason is not None:
@@ -480,7 +504,9 @@ def set_pointer_field(
             reason=f"{rel_path} has no frontmatter block; a pointer correction never synthesizes one.",
         )
     old_value = front.get(field)
-    value = _governed_enum_value(field, value, page_type=front.get("type"), page=(vault_root, rel_path, front))
+    value = governed_value(
+        field, value, page_type=front.get("type"), page=(vault_root, rel_path, front)
+    )
     project_plan = _plan_project_keys(vault_root, field, value)
     try:
         after = splice_markdown_frontmatter(text, {field: value})
@@ -680,7 +706,7 @@ def apply_pointer_patch(
             reason=f"{rel_path} has no frontmatter block to hold the patched fields",
         )
     values = {
-        field: _governed_enum_value(
+        field: governed_value(
             field, value, page_type=front.get("type"), page=(vault_root, rel_path, front)
         )
         for field, value in fields.items()
@@ -754,7 +780,7 @@ def _plan_project_keys(
     return (PlannedWrite(registry_path, current, guard=guard),)
 
 
-def _governed_enum_value(
+def governed_value(
     field: str, value: Any, *, page_type: Any, page: tuple[Path, str, dict[str, Any]]
 ) -> Any:
     """Return the canonical value, or refuse a governed field written wrongly.

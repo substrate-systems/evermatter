@@ -214,6 +214,21 @@ def test_a_bare_connection_between_two_entities_of_any_type_is_left_out(
     assert "works_at" in edge["options"]
     assert "links_to" not in edge["options"]
 
+    # A page that keeps a typed edge to the target is not left without a link to it: the
+    # outcome names the relations left out, and the next action names the target once.
+    typed = _entity(
+        call,
+        "person",
+        "Dee Dock",
+        relations=[{"kind": "works_at", "target": works}, {"kind": "relates_to", "target": works}],
+        connections=[f"[[{works}]]"],
+    )
+
+    assert f"- works_at [[{works}]]" in _page(vault, _page_path(typed))
+    assert "relates_to and links_to relations to Quay Works" in typed["user_summary"]
+    assert "link to Quay Works" not in typed["user_summary"]
+    assert typed["next_action"].count(f"For [[{works}]]") == 1
+
 
 def test_entity_creation_leaves_a_plain_link_item_between_two_people_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

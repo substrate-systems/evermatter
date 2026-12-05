@@ -3146,9 +3146,7 @@ def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
     )
     for item in items:
         if left_out := item["prepared"].get("relations_left_out"):
-            outcome = relation_barrier.left_out_outcome(
-                [edge["title"] for edge in left_out], preview=True
-            )
+            outcome = relation_barrier.left_out_outcome(left_out, preview=True)
             warnings.append(f"Step {item['step_id']}: {outcome}.")
     return warnings
 

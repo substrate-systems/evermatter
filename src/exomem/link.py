@@ -114,7 +114,7 @@ class LinkResult:
         if self.relations_left_out:
             value["relations_left_out"] = [edge.as_dict() for edge in self.relations_left_out]
             value["outcome"] = relation_barrier.left_out_outcome(
-                [edge.title for edge in self.relations_left_out], preview=self.preview
+                value["relations_left_out"], preview=self.preview
             )
             value["next_action"] = relation_barrier.left_out_next_action(
                 self.name or self.path, self.relations_left_out

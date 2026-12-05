@@ -101,7 +101,8 @@ def test_a_profile_note_becomes_a_person_entity_and_a_stored_link_follows_it(
     identity = _profile(root)
     _page(root, TEA_HABITS, TEA_HABITS_TEXT)
 
-    reply = _move(call, PERSON, fields=AS_PERSON)
+    # The caller's spellings of the kind; the page stores the registry's keys, as `create_entity` does.
+    reply = _move(call, PERSON, fields={"type": "Entity", "entity_type": "People"})
 
     assert "error" not in reply, reply
     assert not (root / PROFILE).exists()
@@ -176,6 +177,90 @@ def test_a_duplicate_person_is_refused_by_the_name_check_entity_creation_applies
     assert moved["error"]["code"] == created_again["error"]["code"] == "ENTITY_EXISTS"
     assert (root / PROFILE).read_bytes() == before
     assert not (root / elsewhere).exists()
+
+
+def _edit_note_refusal(call, key: str, value) -> str:
+    """The code `edit_note` previews for setting `key` on the profile."""
+    reply = call(
+        "edit_note",
+        {"note": PROFILE, "why": "check", "action": "set_fields", "fields": {key: value}, "preview": True},
+    )
+    return reply["error"]["code"]
+
+
+def _refused_alike(call, root: Path, new_path: str, fields: dict, code: str) -> dict:
+    """Preview and commit a move; both refuse with `code`, and nothing moves."""
+    before = (root / PROFILE).read_bytes()
+    preview = _preview(call, new_path, fields=fields)
+    commit = _move(call, new_path, fields=fields)
+    assert preview["error"]["code"] == commit["error"]["code"] == code, (preview, commit)
+    assert (root / PROFILE).read_bytes() == before
+    assert not (root / new_path).exists()
+    return commit
+
+
+def test_a_key_the_system_owns_is_refused_with_the_code_edit_note_gives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+
+    for key, value in (
+        ("created", "2020-01-01"),
+        ("updated", "2020-01-01"),
+        ("exomem_id", "another-page"),
+        (page_lineage.LINEAGE_FIELD, []),
+    ):
+        assert _edit_note_refusal(call, key, value) == "INVALID_SET", key
+        _refused_alike(call, root, PERSON, {**AS_PERSON, key: value}, "INVALID_SET")
+
+
+def test_a_schema_excluded_key_is_refused_with_the_code_edit_note_gives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+
+    assert _edit_note_refusal(call, "confidence", 3) == "EXCLUDED_FIELD"
+    refusal = _refused_alike(call, root, PERSON, {**AS_PERSON, "confidence": 3}, "EXCLUDED_FIELD")
+
+    assert "`confidence`" in refusal["error"]["message"]
+
+
+def test_a_governed_value_is_validated_as_edit_note_validates_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    experiment = "Knowledge Base/Notes/Experiments/Cy Dock.md"
+
+    refusal = _refused_alike(
+        call, root, experiment, {"type": "experiment", "outcome": "it felt right"}, "INVALID_OUTCOME"
+    )
+
+    assert "must be exactly one of" in refusal["error"]["message"]
+
+
+def test_an_alias_another_page_claims_is_refused_on_both_kinds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    _page(
+        root,
+        "Knowledge Base/Entities/People/Zed Marsh.md",
+        "---\ntype: entity\nentity_type: person\ntitle: Zed Marsh\naliases: [Zeddy]\n---\n\n# Zed Marsh\n",
+    )
+    insight = "Knowledge Base/Notes/Insights/Cy Dock.md"
+
+    assert _edit_note_refusal(call, "aliases", ["Zeddy"]) == "ENTITY_EXISTS"
+    for new_path, fields in (
+        (PERSON, {**AS_PERSON, "aliases": ["Zeddy"]}),
+        (insight, {"type": "insight", "aliases": ["Zeddy"]}),
+    ):
+        refusal = _refused_alike(call, root, new_path, fields, "ENTITY_EXISTS")
+        assert "Zed Marsh" in refusal["error"]["message"]
+        assert "identity_decision" not in refusal["error"]["message"]
 
 
 def test_a_relation_the_new_kinds_scope_refuses_stops_the_move_and_is_named(
