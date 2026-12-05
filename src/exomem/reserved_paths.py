@@ -31,9 +31,24 @@ from typing import IO, TYPE_CHECKING
 
 from rpds import HashTrieMap, HashTrieSet
 
-from . import build_record, call_spans, foreground_priority, held_fs, request_budget
+from . import (
+    build_record,
+    call_spans,
+    foreground_priority,
+    held_fs,
+    identity_change_log,
+    request_budget,
+)
 from .cli_ops import OpError
-from .kbdir import managed_join, managed_root_rel, managed_split_parts
+from .kbdir import (
+    Layout,
+    managed_join,
+    managed_root_parts,
+    managed_root_rel,
+    managed_split_parts,
+    managed_state,
+    outside_managed_root,
+)
 
 if TYPE_CHECKING:
     from .vault_store import read
@@ -64,6 +79,15 @@ FACE_INDEX_PATH = f"{FACES_DIRNAME}/index.sqlite"
 FACE_PEOPLE_PATH = f"{FACES_DIRNAME}/people.sqlite"
 # The receipt of the last face store delete: its time and counts, no face data. It outlives the face store.
 FACE_DELETION_DIRNAME = "face-deletion"
+# The vault's layout record decides which folder holds every page, so only `layout.write_record` and the relayout
+# write it. `layout.RECORD_NAME` reads the file name from here. The schema folder's name is the casefolded
+# `vault.SCHEMA_OVERLAY_DIRNAME`, which this module cannot import; a test keeps the two in step.
+LAYOUT_RECORD_DESCRIPTOR_ID = "layout-record"
+LAYOUT_RECORD_NAME = "vault-layout.yaml"
+LAYOUT_RECORD_PATH = f"_schema/{LAYOUT_RECORD_NAME}"
+# The wrapper's record, as a `root` vault's managed root (the vault root) spells it: with no vault-root record it
+# decides the layout, so a generic write must not create it either. Read once, at import, like the registry below.
+LAYOUT_WRAPPER_RECORD_PATH = managed_join(LAYOUT_RECORD_PATH, layout=Layout.NESTED).casefold()
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: A recall sidecar named for the vector space it holds (`index_paths.space_sidecar_name`).
@@ -556,18 +580,31 @@ def _note_identity_changes(
         changes.names.clear()
 
 
-def _log_identity_changes(vault_root: Path, changes: _IdentityChanges) -> None:
-    from .writer_lease import _append_reserved_identity_log, active_manager
+def _identity_token_path(vault_root: Path) -> Path:
+    from .writer_lease import _reserved_identity_generation_path, active_manager
 
+    return _reserved_identity_generation_path(active_manager().config.state_dir, vault_root)
+
+
+def _log_identity_changes(vault_root: Path, changes: _IdentityChanges) -> None:
     if changes.unexplained:
         return  # The gap in the chain makes a promotion walk again.
-    record: dict[str, object] = {"done": changes.token}
-    if changes.overflow:
-        record["overflow"] = True
-    else:
-        record["names"] = sorted([descriptor_id, name] for descriptor_id, name in changes.names)
-        record["families"] = sorted(changes.families)
-    _append_reserved_identity_log(active_manager().config.state_dir, vault_root, record)
+    identity_change_log.append_done(
+        _identity_token_path(vault_root), changes.token,
+        names=changes.names, families=changes.families, overflow=changes.overflow,
+    )
+
+
+def forget_identity_changes(vault_root: Path) -> bool:
+    """Empty the change log, which can name a retired note's own files; False when it cannot be emptied.
+
+    The gate keeps a trim from writing back what this drops. Raises MUTATION_BUSY while owners hold it.
+    """
+    if not _identity_coordination_domains(None)[1]:
+        # Under an owner's authority the scope would skip the gate, so a trim could restore the records.
+        raise RuntimeError("the identity change log empties only outside an owner's authority")
+    with _identity_coordination_scope(vault_root, identity_may_change=False):
+        return identity_change_log.forget(_identity_token_path(vault_root))
 
 
 @contextmanager
@@ -732,6 +769,12 @@ _REGISTRY = (
     InternalStateDescriptor(
         RELATIONS_FILE_DESCRIPTOR_ID, "vault_store.relationships", StatePlacement.VAULT_CANONICAL,
         leaf_patterns=(re.compile(r".+\.md" + re.escape(RELATIONS_FILE_SUFFIX)),),
+    ),
+    InternalStateDescriptor(
+        LAYOUT_RECORD_DESCRIPTOR_ID, "layout", StatePlacement.VAULT_CANONICAL,
+        # Store mode holds the record as a page, so the store keeps owning it.
+        vault_store=True,
+        exact=(LAYOUT_RECORD_PATH, LAYOUT_WRAPPER_RECORD_PATH),
     ),
     InternalStateDescriptor(
         CONNECTOR_BOUNDARY_DESCRIPTOR_ID,
@@ -1106,7 +1149,7 @@ _REGISTRY = (
         "held_fs",
         StatePlacement.TARGET_ADJACENT,
         # A capability probe's scratch in the root it tests, which can lie inside the
-        # Knowledge Base; it exists only while the probe runs. Every vault scan skips these
+        # managed root; it exists only while the probe runs. Every vault scan skips these
         # names, so they are reserved at any depth and no write can place content there.
         component_tree_patterns=(held_fs.PROBE_ENTRY_RE,),
     ),
@@ -2460,6 +2503,13 @@ def _note_census(
     artifact_census.note_touched(vault_root, removed)
 
 
+def _note_machinery(vault_root: Path, rels: Iterable[str]) -> None:
+    """Tell the link writers' machinery listing about files this writer placed or removed, before it returns."""
+    from . import vault
+
+    vault.machinery_changed(vault_root, rels)
+
+
 def _refuse_stored_pages(
     vault_root: Path, operation: str, *values: object, folder: bool = False
 ) -> None:
@@ -2585,7 +2635,9 @@ def publish_generic_bytes(
                 identity = published.require()
                 _refuse_private_identity(identity, current)
                 _require_current_generic_directory(filesystem, parent)
-                _note_census(vault_root, [leaf if parent_path == "." else f"{parent_path}/{leaf}"])
+                published_rel = leaf if parent_path == "." else f"{parent_path}/{leaf}"
+                _note_census(vault_root, [published_rel])
+                _note_machinery(vault_root, [published_rel])
                 return identity
 
 
@@ -2754,6 +2806,7 @@ def move_generic_path(
             rollback=rollback,
         )
     _note_census(vault_root, arrived, removed=[os.fspath(source)])
+    _note_machinery(vault_root, [*arrived, os.fspath(source)])
 
 
 def _move_generic_path_held(
@@ -3685,14 +3738,16 @@ def classify_logical(value: object) -> PathClassification:
     """Classify one KB-relative or vault-prefixed spelling without touching disk."""
 
     if type(value) is str:
-        return _classify_logical_text(value, managed_root_rel(), id(_REGISTRY))
+        return _classify_logical_text(value, managed_state(), id(_REGISTRY))
     return _classify_logical(value)
 
 
 # A whole-vault walk classifies every entry, and the answer depends only on the
-# spelling, the KB folder name and the registry, which the key carries.
+# spelling, the managed root's name and unmanaged entries and the registry, which the key carries.
 @functools.lru_cache(maxsize=65_536)
-def _classify_logical_text(value: str, _kb: str, _registry_id: int) -> PathClassification:
+def _classify_logical_text(
+    value: str, _managed: tuple[str, tuple[str, ...]], _registry_id: int
+) -> PathClassification:
     return _classify_logical(value)
 
 
@@ -3880,6 +3935,15 @@ class IdentityCatalogue:
                             managed_join(relative),
                         )
                     if record.identity.kind != "directory":
+                        continue
+                    if (
+                        not prefix
+                        and outside_managed_root(record.relative_path)
+                        and logical.disposition is not PathDisposition.RESERVED
+                    ):
+                        # An entry outside a root vault's managed root holds no private state unless the
+                        # registry reserves it, and an unreadable folder in it (a repository's, an
+                        # editor's) must not fail the whole catalogue.
                         continue
                     key = _identity_key(record.identity)
                     if key in seen_directories:
@@ -4333,40 +4397,12 @@ def _replay_identity_changes(
     that failed or crashed, breaks the chain. The caller holds the gate and every owner domain, so
     no name changes while this rereads the logged names.
     """
-    from .writer_lease import _read_reserved_identity_log, active_manager
-
     if cached.published_paths is None or cached.generation is None:
         return None
-    records = _read_reserved_identity_log(active_manager().config.state_dir, vault_root)
-    if records is None:
+    changed = identity_change_log.changes_since(_identity_token_path(vault_root), cached.generation, current)
+    if changed is None:
         return None
-    links: dict[object, object] = {}
-    done: dict[object, Mapping[str, object]] = {}
-    for record in records:
-        if "done" in record:
-            done[record["done"]] = record
-        elif "to" in record:
-            source = record.get("from")
-            # A source token seen twice, as after a lost token file, makes the chain ambiguous.
-            links[source] = None if source in links else record["to"]
-    names: set[tuple[str, str]] = set()
-    families: set[str] = set()
-    step: object = cached.generation
-    try:
-        for _ in range(len(links)):
-            if step == current:
-                break
-            following = links.get(step)
-            change = done.get(following) if following is not None else None
-            if change is None or change.get("overflow"):
-                return None
-            names.update((str(descriptor_id), str(name)) for descriptor_id, name in change["names"])
-            families.update(str(descriptor_id) for descriptor_id in change["families"])
-            step = following
-    except (KeyError, TypeError, ValueError):
-        return None  # A record of another shape proves nothing.
-    if step != current:
-        return None
+    names, families = changed
 
     identities = dict(cached.identities)
     paths = {key: list(entries) for key, entries in cached.published_paths.items()}
@@ -4614,7 +4650,9 @@ def _install_baseline_identity_catalogue(
 ) -> IdentityCatalogue:
     """Publish one built inventory, keeping whatever a racing build installed.
 
-    Only the promoted worker's proof replaces a carried inventory.
+    Only the promoted worker's proof replaces a carried inventory. A proof stamped with the token
+    trims the change log to what follows that token. Every caller holds the gate and has drained
+    the owner domains, so no record is appended meanwhile.
     """
 
     with _PUBLISHED_IDENTITY_LOCK:
@@ -4628,7 +4666,11 @@ def _install_baseline_identity_catalogue(
         _BASELINE_IDENTITY_CATALOGUES[vault_key] = candidate
         if required is not None:
             del _PROMOTION_IDENTITY_PROOFS[vault_key]
-        return candidate
+    if candidate.generation is not None and candidate.vault_root is not None:
+        # Older records serve only carries stamped before this proof; dropping them bounds how long the
+        # log keeps private names that no longer exist.
+        identity_change_log.trim(_identity_token_path(candidate.vault_root), candidate.generation)
+    return candidate
 
 
 def _stamp_identity_generation(
@@ -5574,13 +5616,16 @@ def _stage_owner_chunks(
     with ExitStack() as stack:
         identity = None
         try:
-            with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)):
+            with _identity_coordination_scope(
+                root, descriptor_ids=(descriptor_id,),
+            ), _effect_registered_or_dropped(root, applies=not route.external) as effect:
                 filesystem = stack.enter_context(held_fs.acquire(route.trust_root).require())
                 parent = stack.enter_context(filesystem.parent(
                     route.held_relative.parent.as_posix(), create=True, access="flush").require())
                 _require_owner_parent(filesystem, route, parent)
                 writable = stack.enter_context(filesystem.file(
                     parent, temporary, access="write", create=True, exclusive=True).require())
+                effect.done = True
                 identity = writable.identity
                 # Published in the scope that created it, so the change log names it even when this
                 # process dies before the next step.
@@ -5713,6 +5758,7 @@ def _sqlite_owner_target_scope(
 
     if not _identity_coordination_active(vault_root, descriptor_id):
         raise RuntimeError("private SQLite target lacks coordination")
+    # No effect guard: every SQLite owner family is external state, whose names never enter the inventory.
     route = _owner_relative_path(
         vault_root,
         database,
@@ -6123,7 +6169,7 @@ def classify_physical(
     physical_text = unicodedata.normalize("NFKC", os.fspath(value)).replace("\\", "/")
     physical_parts = tuple(physical_text.split("/"))
     below = managed_split_parts(physical_parts, key=_fold)
-    physical_parts = (managed_root_rel(), *(physical_parts if below is None else below))
+    physical_parts = (*managed_root_parts(), *(physical_parts if below is None else below))
     candidate = root.joinpath(*physical_parts)
 
     try:

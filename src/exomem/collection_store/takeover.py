@@ -33,7 +33,7 @@ RECHECK_SECONDS = 10.0
 # shipped Records deadline. A new borrow or pin waits for it within its own read's deadline.
 SETTLE_DRAIN_SECONDS = 1.0
 ATTENTION_SECONDS = 15 * 60.0
-REMEDY = ("wait for vault sync to deliver Knowledge Base/_Collections/collections.sqlite, or "
+REMEDY = ("wait for vault sync to deliver _Collections/collections.sqlite in the managed root, or "
           "continue from this host's copy with adopt-local: maintain_memory(mode=\"collections-store-adopt-local\") "
           "while the service runs, `evermatter collections adopt-local` once it is stopped")
 SYNC_PENDING = "COLLECTION_STORE_SYNC_PENDING"
@@ -50,7 +50,8 @@ SCHEMA_PENDING = "COLLECTION_STORE_SCHEMA_PENDING"
 EXPORTING = "COLLECTION_STORE_EXPORT_PENDING"
 SUPERSEDED = ".superseded-"
 _DROPPED = (schema.META_PUBLISHED_REPLICA_HEAD, schema.META_PUBLISHED_REPLICA_EPOCH,
-            schema.META_PENDING_REPLICA_PUBLICATION, authority.PENDING_CREATE)
+            schema.META_PENDING_REPLICA_PUBLICATION, schema.META_REPLICA_PUBLICATION_HELD,
+            authority.PENDING_CREATE)
 
 
 def _signature(found):
@@ -179,7 +180,9 @@ class Pending:
                   CUSTODY_LOST: "reads continue; collection writes and publication resume once "
                                 "single-host custody verifies again",
                   SCHEMA_PENDING: "the store keeps its earlier schema, and the migration is retried on the next "
-                                  f"use at least {RECHECK_SECONDS:g} s later"}
+                                  f"use at least {RECHECK_SECONDS:g} s later",
+                  replica.HELD_CODE: "reads continue; collection writes resume once the owner deletes the "
+                                     "leftover staging entries that it names"}
         message = (f"{self.reason}; recorded commit_seq {self.recorded}, local commit_seq {self.local}; "
                    + remedy.get(self.code, "reads continue; reconcile before collection writes resume"))
         if self.attention:

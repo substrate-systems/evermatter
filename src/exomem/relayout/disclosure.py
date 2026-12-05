@@ -513,7 +513,7 @@ def _bound(
     owner: str, value: str, registry: layout.Registry, today: _Tree, after: _Tree
 ) -> BoundValue:
     translated = layout.translate_path(value, layout.Layout.ROOT, registry)
-    files_today = today.holds(kbdir.managed_form(value))
+    files_today = today.holds(kbdir.managed_form(value, layout=kbdir.Layout.NESTED))
     files_after = after.holds(translated)
     if files_today == 0:
         state = HOLDS_NO_FILES
@@ -574,7 +574,8 @@ def _bindings(
     if home_set.findings:
         group.detail = "the homes overlay is invalid"
     group.values = [
-        _bound("homes", home.folder, registry, today, after)
+        # The plan refuses a vault that is already `root`, so the homes it reads sit in `nested`.
+        _bound("homes", layout.home_folder(home, layout.Layout.NESTED), registry, today, after)
         for home in home_set.homes
         if home.active
     ]

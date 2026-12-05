@@ -28,6 +28,7 @@ from . import (
     chain,
     connection,
     custody,
+    legacy_originals,
     owner,
     reader_gate,
     replica,
@@ -46,7 +47,7 @@ def _isolated_session(parent):
     if not state_paths.state_store_root().resolve().is_relative_to(parent):
         raise CollectionStoreError("COLLECTION_STORE_CUSTODY_REQUIRED", "state must be inside the isolated parent")
     root = Path(tempfile.mkdtemp(prefix="collection-create-", dir=parent))
-    managed_root(root).mkdir()
+    managed_root(root).mkdir(exist_ok=True)  # the temporary directory is the managed root of a `root` vault
     with _ProducerSession.open(root, production=False) as session:
         yield session
 
@@ -1313,12 +1314,23 @@ def _settle(session, runtime, token, facts, staged, action, reason, check, *, un
             # Atomic publication can finish before durability reports an error; the same canonical marker retries next use.
             return takeover.BUSY, "marker ownership publication is pending"
         published = _publish_current_epoch(session, writer, token, unchanged=unchanged)
-    if published.status == "published":
+        # Kept entries hold only the vault copy. This tenure's saves continue into its live store, which runs
+        # ahead of the replica as in a serving process, and the publisher retries. A new tenure's lineage, or an
+        # import original that only the live store holds, must reach the replica first, so those stay refused.
+        held = (published.status == "held" and action == "admit"
+                and not legacy_originals.replica_lacks_originals(session.root, writer.connection))
+        if held:
+            with manager._report_lock:
+                session.require(token)
+                manager._collection_store.record_admission(token)
+    if published.status == "published" or held:
         # Record this instance's head now, so the next holder adopts this replica.
         manager._renew_collection_store(token)
+        if held:
+            manager._collection_store.publication_held(published.reason)
         return "admitted", None
-    code = {"diverged": takeover.DIVERGED, "custody_unverified": takeover.CUSTODY_LOST}.get(
-        published.status, "COLLECTION_STORE_FLUSH_PENDING")
+    code = {"diverged": takeover.DIVERGED, "custody_unverified": takeover.CUSTODY_LOST,
+            "held": replica.HELD_CODE}.get(published.status, "COLLECTION_STORE_FLUSH_PENDING")
     return code, f"replica publication: {published.reason or published.status}"
 
 

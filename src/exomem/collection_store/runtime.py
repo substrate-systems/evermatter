@@ -46,6 +46,12 @@ DRAIN_SHARE = 0.5
 #: The `_Collections/` watch (A4): stat the replica every tick; hash it only when that changes.
 WATCH_SECONDS = 1.0
 _BUSY_RETRY_SECONDS = 0.05
+#: While kept staging entries hold publication, the log repeats its warning this often, so the owner still finds it.
+HELD_REMINDER_SECONDS = 60 * 60.0
+#: Windows refuses to open the replica while a rename replaces it. The swap ends within milliseconds,
+#: so the watch opens it again this many times, pausing a little longer each time, before it fails.
+_SWAP_OPEN_ATTEMPTS = 4
+_SWAP_OPEN_PAUSE_SECONDS = 0.025
 #: What a read pauses before it reads again after a commit moved a collection that it reads
 #: (design D6), or before its next empty admission unit after one ran (D5). The pause doubles
 #: per try up to the cap, and the read's own deadline ends the tries.
@@ -146,6 +152,8 @@ class _Publisher:
         # The pause after a failed tick and the failure it last logged; both clear once nothing is pending.
         self.pause = None
         self.failure = None
+        # The hold reason last warned about and when, until publication succeeds again.
+        self.held = None
         threading.Thread(target=self.run, name="exomem-collection-replica", daemon=True).start()
 
     def note_commit(self):
@@ -153,6 +161,15 @@ class _Publisher:
             now = time.monotonic()
             self.dirty = (now if self.dirty is None else self.dirty[0], now)
             self.condition.notify()
+
+    def report_held(self, reason):
+        """Warn when a hold starts or names other entries, and again each reminder interval while it lasts."""
+        with self.condition:
+            now = time.monotonic()
+            if self.held is not None and self.held[0] == reason and now - self.held[1] < HELD_REMINDER_SECONDS:
+                return
+            self.held = (reason, now)
+        logger.warning("collection store replica %s; saves continue in the live store meanwhile", reason)
 
     def due(self, now):
         due = None
@@ -189,7 +206,10 @@ class _Publisher:
                     self.pause = WATCH_SECONDS if self.pause is None else min(
                         PUBLISH_INTERVAL_SECONDS, self.pause * 2)
                     pause, repeated, self.failure = self.pause, self.failure == failure, failure
-                if repeated:
+                if failure[1] == replica.HELD_CODE:
+                    # Saves continue into the live store; only the vault copy waits for the owner.
+                    self.report_held(error.reason)
+                elif repeated:
                     logger.debug("collection store replica publication remains pending", exc_info=True)
                 else:
                     logger.warning("collection store replica publication remains pending", exc_info=True)
@@ -201,7 +221,7 @@ class _Publisher:
                 if self.dirty is None and not self.foreign:
                     if self.failure is not None:
                         logger.info("collection store replica publication is no longer pending")
-                    self.pause = self.failure = None
+                    self.pause = self.failure = self.held = None
 
     def tick(self):
         runtime, manager = self.runtime, self.runtime.manager
@@ -528,6 +548,11 @@ class CollectionStoreRuntime:
         if self._publisher is None:
             self._publisher = _Publisher(self)
 
+    def publication_held(self, reason):
+        """An admission whose publication kept entries hold: the replica stays pending and the publisher retries."""
+        self._publisher.report_held(reason)
+        self._publisher.note_commit()
+
     def reader_pool(self, path=None):
         """The cached writer's reader pool when it is open on ``path`` (this runtime's store by default), else None."""
         handle = self._handle
@@ -570,7 +595,14 @@ class CollectionStoreRuntime:
                                               schema.META_ADOPTED_FOREIGN_REPLICA)
         try:
             allowed = replica.installed_digests(digest, json.loads(pending) if pending is not None else None)
-            descriptor, _ = _open_regular_source_native(replica.replica_path(self.root))
+            for attempt in range(1, _SWAP_OPEN_ATTEMPTS + 1):
+                try:
+                    descriptor, _ = _open_regular_source_native(replica.replica_path(self.root))
+                    break
+                except PermissionError:
+                    if attempt == _SWAP_OPEN_ATTEMPTS:
+                        raise  # A lasting refusal leaves the work pending, as any failed tick does.
+                    time.sleep(_SWAP_OPEN_PAUSE_SECONDS * attempt)
             with os.fdopen(descriptor, "rb") as file:
                 found = hashlib.file_digest(file, "sha256").hexdigest()
         except FileNotFoundError:
@@ -1002,6 +1034,8 @@ class CollectionStoreRuntime:
             raise
         if not stage_new and result.status == "retry_pending":
             return None
+        if result.status == "held":
+            raise connection.CollectionStoreError(replica.HELD_CODE, result.reason)
         if result.status != "published":
             raise connection.CollectionStoreError(
                 "COLLECTION_STORE_FLUSH_PENDING", result.reason or result.status
@@ -1390,16 +1424,18 @@ def writer_admitted(vault_root):
     return token is not None and handle is not None and not handle._closed and server.runtime._writer_token == token
 
 
-def read_served(vault_root, work):
+def read_served(vault_root, work, *, queue=False):
     """Run read-only ``work`` over the store this process serves for the vault, from a thread no request binds.
 
     A background pass, such as the service's activation index build, otherwise reads every store
     collection as unserved and leaves it out. The work reads one snapshot of the store's last commit
-    beside the store thread (``StoreServer.read_beside``), so keep it short. It never queues on the
-    store thread: where no admitted writer is open, as while the store opens or after it released its
-    lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). A call that a request already
-    binds, a vault whose store owns nothing, a process that serves no store for it and a rolled-back
-    store run ``work`` as it is.
+    beside the store thread (``StoreServer.read_beside``), so keep it short. By default it never
+    queues on the store thread: where no admitted writer is open, as while the store opens or after
+    it released its lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). Work that this
+    process owes to its own commits, such as a round of the due-state projection queue, passes
+    ``queue`` True: there it runs on the store thread, whose checkout opens a writer. A call that a
+    request already binds, a vault whose store owns nothing, a process that serves no store for it
+    and a rolled-back store run ``work`` as it is.
     """
     from . import capability
 
@@ -1408,7 +1444,7 @@ def read_served(vault_root, work):
     if served is None or capability.records_summary_disabled(root):
         return work()
     server, proof = served
-    return server.read_beside(work, initial=proof, progress=False, queue=False)
+    return server.read_beside(work, initial=proof, progress=False, queue=queue)
 
 
 def _store_mode_server(root):
@@ -1665,9 +1701,10 @@ _WORKER_WRITES: bool | None = None
 
 
 def worker_writes_enabled() -> bool:
-    """Whether this process runs the S1 path of ``keep-saves-off-the-store-thread``; off by default.
+    """Whether this process runs the S1 path of ``keep-saves-off-the-store-thread``; on by default.
 
     The first call reads ``EXOMEM_STORE_WRITE_WORKER`` and pins the answer for the process's life.
+    Setting it to ``0`` or ``false`` is the rollback.
     In a service that call is the store's start, which starts the background builder on the S1 arm.
     One process holds one resident corpus, one builder and one queue, so it cannot serve both arms.
     On, a store-mode save runs only its leaf on the store thread and filters its reply on the
@@ -1677,8 +1714,9 @@ def worker_writes_enabled() -> bool:
     global _WORKER_WRITES
     pinned = _WORKER_WRITES
     if pinned is None:
-        value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "")
-        pinned = _WORKER_WRITES = value.strip().lower() in ("1", "true", "yes", "on")
+        value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "1")
+        # The switch's closed off spellings, as the other default-on switches read them.
+        pinned = _WORKER_WRITES = value.strip().lower() not in ("0", "false", "no", "off")
     return pinned
 
 
@@ -3766,9 +3804,17 @@ class StoreServer:
         # A start retries the intents that the last run left, before it takes any request.
         derivation.owe(self.root)
         if worker_writes_enabled():
+            from .. import due_state_queue
             from ..find import schedule_store_corpus_warm
+            from ..vault_store import mode as vault_store_mode
 
             schedule_store_corpus_warm(self.root, stop=self.manager._stop)
+            try:
+                if vault_store_mode.store_mode_active(self.root):
+                    # Due-state deltas apply off the store thread, in commit order (design D8).
+                    due_state_queue.start(self.root)
+            except Exception:  # noqa: BLE001 - without the queue, deltas apply inline as before the change
+                logger.warning("the due-state projection queue could not start", exc_info=True)
 
     def unserved(self):
         """The refusal for a request that arrives while this vault's store is not open."""
@@ -4526,8 +4572,11 @@ class StoreServer:
         return found
 
     def _close(self):
+        from .. import due_state_queue
         from ..vault_store.unit_anchors import record_dropped
 
+        # Drain and save the projection while the store still serves its snapshots.
+        due_state_queue.stop(self.root)
         record_dropped(self.root, self._anchor_inbox.close())
         with self._condition:
             self._closed = True

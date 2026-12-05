@@ -1,6 +1,8 @@
 # Page types
 
 Each page type has a location, a naming rule, the fields it carries and a body shape.
+A location is relative to the managed root: a compiled area is `<Area>/` there, which sits below
+`Notes/` in a `nested` vault and at the top level in a `root` vault.
 This file also defines what each frontmatter field means. You never write YAML: the typed
 tool for the write (`create_note`, `save_source`, `edit_note`) builds the frontmatter, and
 the server fills the generated fields.
@@ -109,7 +111,7 @@ carries those classes and may add more through its own `sensitivity` field, neve
   holder stated is a `## Belief` unit: see Recording a degree of belief below.
 - `decay_at` and `expires_at`. Knowledge does not expire on a schedule. Supersession or archival is
   explicit.
-- Any `auto_*` field. Nothing reflects a background process; operations on the Knowledge Base are
+- Any `auto_*` field. Nothing reflects a background process; operations on the managed root are
   explicit.
 
 ## source
@@ -147,7 +149,7 @@ new capture. Both stay readable and filterable, and `files.reclassify` classifie
 
 ## Why captured
 
-<one or two sentences on why this is in the Knowledge Base>
+<one or two sentences on why this is in the managed root>
 ```
 
 Save originals whole through `save_source`. A source takes one of two forms with the same fields: a
@@ -156,7 +158,7 @@ lists what it produced). A session record goes under `## Capture`.
 
 ## research-note
 
-**Location:** `Notes/Research/<scope>/` where scope is a registered project key (see Research scope keys in [writing](writing.md) and `_Schema/project-keys.yaml`). The set is open, not a closed enum: a new `project:` slug registers on first use.
+**Location:** `Research/<scope>/` where scope is a registered project key (see Research scope keys in [writing](writing.md) and `_Schema/project-keys.yaml`). The set is open, not a closed enum: a new `project:` slug registers on first use.
 **Naming:** `<Title>.md`, the title as written. No date prefix, because research notes evolve.
 **Mutability:** Editable. Replace through supersession when a major rewrite is needed.
 
@@ -185,7 +187,7 @@ The substance. Multiple subsections are fine.
 
 ## Relations
 
-- about_entity [[Knowledge Base/Entities/Concepts/Agentic RAG]]
+- about_entity [[Entities/Concepts/Agentic RAG]]
 
 ## Open threads
 
@@ -200,7 +202,7 @@ ships); and snapshot (point in time, drift is fine, say "snapshot" in the body).
 
 ## insight
 
-**Location:** `Notes/Insights/`
+**Location:** `Insights/`
 **Naming:** `<Title>.md`, phrased as a claim or a noun phrase, not a question.
 **Mutability:** Editable. Prefer supersession for a substantial rewrite.
 
@@ -238,7 +240,7 @@ What could weaken or invalidate this insight.
 
 ## failure
 
-**Location:** `Notes/Failures/`
+**Location:** `Failures/`
 **Naming:** `<Title>.md`
 
 Fields: `sources` (required), `projects` (optional) and `severity` (optional): a qualitative word
@@ -276,7 +278,7 @@ What changed, or should change, to prevent recurrence.
 
 ## pattern
 
-**Location:** `Notes/Patterns/`
+**Location:** `Patterns/`
 **Naming:** `<pattern-name>.md`
 
 Fields: `sources` (required), `projects` (optional; a pattern that spans projects lists them all) and
@@ -314,7 +316,7 @@ Conditions where it is a regression.
 
 ## procedure
 
-**Location:** `Notes/Procedures/`
+**Location:** `Procedures/`
 **Naming:** `<procedure-name>.md`
 
 A procedure is a reusable way of working that you write once and follow again. Fields: `summary`
@@ -347,7 +349,7 @@ Situations where this procedure does not apply, such as a hotfix.
 
 ## profile
 
-**Location:** `Notes/Profiles/`
+**Location:** `Profiles/`
 **Naming:** `<domain>.md` for a domain profile, `global.md` for the global profile.
 
 A profile holds the owner's standing preferences, one short confirmed line each, and links the long
@@ -367,12 +369,12 @@ page that supplies nothing. [Profiles](profiles.md) covers seeding and changing 
 
 ## Relations
 
-- derived_from [[Notes/Insights/how-i-play]]
+- derived_from [[Insights/how-i-play]]
 ```
 
 ## experiment
 
-**Location:** `Notes/Experiments/<Domain>/`, where the folder is the domain's path label (`workflow` lives in `Workflow/`). Add a new sub-domain only when the first experiment in that domain is written.
+**Location:** `Experiments/<Domain>/`, where the folder is the domain's path label (`workflow` lives in `Workflow/`). Add a new sub-domain only when the first experiment in that domain is written.
 **Naming:** `YYYY-MM-<Title>.md`, date-prefixed by the start month, because an experiment is a time-bounded event and not an evolving note.
 **Mutability:** Editable while ongoing. Once concluded, the body is read-only except for supersession or follow-up notes that link back.
 
@@ -443,7 +445,7 @@ checkable:
 Batching review into one daily slot will cut context switches by half.
 
 ## Evidence
-- relations: contradicts: [[Knowledge Base/Notes/Experiments/Workflow/2026-05-batching]]
+- relations: contradicts: [[Experiments/Workflow/2026-05-batching]]
 
 Switch count fell 12%, well short of the predicted halving.
 ```
@@ -491,7 +493,7 @@ the accepted levels under `belief_levels`.
 - credence_holder: Dana
 - credence: 0.7
 - credence_basis: Three of the last four batching trials cut switches by a third.
-- relations: assesses: [[Knowledge Base/Notes/Experiments/Workflow/2026-05-batching]]
+- relations: assesses: [[Experiments/Workflow/2026-05-batching]]
 
 Dana puts the chance that the daily review slot halves context switches at 0.7.
 ```
@@ -507,7 +509,7 @@ about something and synthesize? The first is an experiment. The second is a rese
 
 ## production-log
 
-**Location:** `Notes/Productions/<medium>/`, where medium is `Posts`, `Articles`, `PDFs`, `Episodes` or another medium that emerges. Add a new medium folder only when the first production in that medium is written.
+**Location:** `Productions/<medium>/`, where medium is `Posts`, `Articles`, `PDFs`, `Episodes` or another medium that emerges. Add a new medium folder only when the first production in that medium is written.
 **Naming:** `YYYY-MM-<Title>.md`, date-prefixed by the start month.
 **Mutability:** Editable across the production lifecycle. Once complete and reflected on, treat it as read-only except for supersession.
 

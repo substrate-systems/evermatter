@@ -1510,7 +1510,6 @@
     "too-long spec/records :: Coverage distinguishes complete, partial and blocked ledgers",
     "too-long spec/records :: Describe teaches bulk upsert",
     "too-long spec/records :: Every bulk row carries verified provenance",
-    "too-long spec/records :: Filtered and sorted Records queries are bounded by the page",
     "too-long spec/records :: Import counts distinguish collapse from restatement",
     "too-long spec/records :: Import preview counts the source within its hold budget",
     "too-long spec/records :: Import work holds the write boundary briefly and status stays available",

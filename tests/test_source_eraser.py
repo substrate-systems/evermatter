@@ -23,6 +23,7 @@ from exomem import (
     held_fs,
     memory_refs,
     privacy_log,
+    reserved_paths,
     source_custody,
     writer_lease,
 )
@@ -225,9 +226,17 @@ def test_complete_leaves_no_row_or_file_that_names_or_holds_the_source(vault, at
     """The birth claim: after complete, no live store under the vault or its state names the page or holds its text."""
     from exomem import state_paths
 
-    _manager, call = attempts
+    manager, call = attempts
     path, reference, source_hash = capture(vault, call)
     call("ask_memory", query="café dawn")
+    # Registering a relations file beside the page puts the page's name in the private-identity change log.
+    relations = reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+    with (
+        manager.mutation_guard(vault),
+        reserved_paths._subsystem_authority_scope("vault_store.relationships"),
+        reserved_paths._identity_coordination_scope(vault, descriptor_ids=(relations,)),
+    ):
+        reserved_paths._note_identity_changes(vault, relations, [path + reserved_paths.RELATIONS_FILE_SUFFIX])
     roots = [vault, state_paths.state_store_root(), tmp_path / "attempt-state"]
     needles = [path, path.rsplit("/", 1)[-1].removesuffix(".md"), "opens at dawn"]
     assert _holders(roots, needles)  # The sweep sees the Source while it exists.
@@ -237,6 +246,35 @@ def test_complete_leaves_no_row_or_file_that_names_or_holds_the_source(vault, at
     assert result["status"] == "complete", json.dumps(result)
     holders = _holders(roots, needles)
     assert holders == [], "\n".join(holders)
+
+
+def test_forget_also_removes_the_copy_that_a_cut_short_trim_left(tmp_path, monkeypatch):
+    """A trim writes the records that it keeps to a copy before it swaps them in. A process that dies
+    between the two leaves that copy, and an erased note's name in it would outlive the erasure."""
+    from exomem import identity_change_log
+
+    token = tmp_path / "generation.txt"
+    identity_change_log.append_link(token, None, "first")
+    identity_change_log.append_done(token, "first", names=[("relations", "Old note.md")], families=[], overflow=False)
+    identity_change_log.append_link(token, "first", "second")
+    identity_change_log.append_done(
+        token, "second", names=[("relations", "Erased note.md")], families=[], overflow=False)
+
+    class Died(BaseException):
+        pass
+
+    def die(*_args):
+        raise Died
+
+    monkeypatch.setattr(identity_change_log.os, "replace", die)
+    with pytest.raises(Died):
+        identity_change_log.trim(token, "first")
+    monkeypatch.undo()
+    assert len(_holders([tmp_path], ["Erased note"])) == 2  # The log and the copy that the trim left.
+
+    assert identity_change_log.forget(token)
+
+    assert _holders([tmp_path], ["Erased note"]) == []
 
 
 def test_repeat_returns_the_same_target_and_a_conflicting_rebind_is_refused(vault, attempts, erasable):

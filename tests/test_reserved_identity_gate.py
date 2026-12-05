@@ -267,6 +267,43 @@ def test_an_identity_changing_owner_is_admitted_while_readers_keep_taking_its_do
     assert seconds < 1.5
 
 
+
+def test_the_exclusive_scanner_is_admitted_while_readers_keep_its_domains_busy(
+    tmp_path: Path, vault: Path
+) -> None:
+    """A scanner that released every lock at each busy domain needed an instant with all of them
+    free, so a stream of short readers made it miss its deadline and the inventory never warmed."""
+    manager = _manager(tmp_path, timeout=3.0)
+    domains = ["claims-store", "deferred-index-store", "embeddings-store", "governance-tree",
+               "graph-store", "write-intake-store"]
+    stop = threading.Event()
+
+    def read_loop(offset: int) -> None:
+        turn = offset
+        while not stop.is_set():
+            with manager.reserved_identity_guard(
+                vault, domains={domains[turn % len(domains)]}, exclusive=False, advance_generation=False
+            ):
+                time.sleep(0.005)
+            turn += 1
+            time.sleep(0.0005)
+
+    readers = [threading.Thread(target=read_loop, args=(offset,), daemon=True) for offset in range(8)]
+    for reader in readers:
+        reader.start()
+    try:
+        time.sleep(0.1)
+        for _ in range(3):
+            with manager.reserved_identity_guard(
+                vault, domains=set(domains), exclusive=True, advance_generation=False,
+                deadline=time.monotonic() + 2.0,
+            ):
+                pass
+    finally:
+        stop.set()
+        for reader in readers:
+            reader.join(TIMEOUT_SECONDS)
+
 def test_an_owner_that_waits_past_its_deadline_is_refused_naming_its_domain(
     tmp_path: Path, vault: Path
 ) -> None:
@@ -285,7 +322,7 @@ def test_an_owner_that_waits_past_its_deadline_is_refused_naming_its_domain(
     assert "boundary" not in refused.value.message
 
 
-def test_exclusive_scan_does_not_retry_a_lock_after_its_deadline(tmp_path, vault, monkeypatch):
+def test_an_owner_does_not_retry_a_lock_after_its_deadline(tmp_path, vault, monkeypatch):
     manager = _manager(tmp_path)
     try_hold = writer_lease.VaultMutationCoordinator.try_hold
 
@@ -300,7 +337,7 @@ def test_exclusive_scan_does_not_retry_a_lock_after_its_deadline(tmp_path, vault
     monkeypatch.setattr(writer_lease.VaultMutationCoordinator, "try_hold", brief_contention)
     with pytest.raises(OpError) as refused:
         with manager.reserved_identity_guard(
-            vault, domains={"claims-store"}, exclusive=True, deadline=time.monotonic(),
+            vault, domains={"claims-store"}, exclusive=False, deadline=time.monotonic(),
         ):
             pytest.fail("a previous miss cannot retry without budget")
     assert refused.value.details["coordinator_name"] == "claims-store"

@@ -175,11 +175,30 @@ def test_a_legacy_view_moved_before_first_stamp_keeps_its_path_and_accepts_an_ow
         assert edited != original_text
         destination.write_text(edited)
         service = start_service(root)
-        _until(lambda: call(root, "record_memory", action="query", collection=WORK)["rows"][0]["count"] == 5)
+        _until_read(lambda: call(root, "record_memory", action="query", collection=WORK),
+                    lambda answer: answer["rows"][0]["count"] == 5)
         assert call(root, "record_memory", action="inspect", collection=WORK)["projection"]["held_view_corrections"] == 0
         assert not source.exists()
     finally:
         service.stop()
+
+
+def _until_read(read, accept):
+    """Poll a store read until ``accept`` holds its answer.
+
+    A commit between the read's pin and its recheck makes the read refuse as retryable; the
+    documented caller sends it again, so the poll counts that refusal as not yet.
+    """
+
+    def ready():
+        try:
+            return accept(read())
+        except OpError as error:
+            if error.details.get("status") != "retryable":
+                raise
+            return False
+
+    _until(ready)
 
 
 def _crash_before_original_replica(environment, database, released):
@@ -217,7 +236,8 @@ def test_an_edited_unstamped_copy_keeps_a_legacy_rename_ambiguous(env, capsys, m
         capability.COLLECTION_VIEWS_V1, capability.RECORDS_SUMMARY_V1})
     service = start_service(root)
     try:
-        _until(lambda: call(root, "record_memory", action="inspect", collection=WORK)["projection"]["held_view_corrections"])
+        _until_read(lambda: call(root, "record_memory", action="inspect", collection=WORK),
+                    lambda answer: answer["projection"]["held_view_corrections"])
         with closing(connection.open_reader(connection.store_path(root))) as reader:
             assert reader.execute("SELECT view_path FROM items WHERE collection_id=? AND item_key=?", (CID, KEY)).fetchone()[0] == original
             assert reader.execute("SELECT COUNT(*) FROM txns WHERE collection_id=? AND operation='view_move'", (CID,)).fetchone()[0] == 0

@@ -340,6 +340,26 @@ def test_an_adopted_replica_waits_out_the_inventory_gate_and_then_settles(runtim
         writer.append_record(CID, item={"title": "Kept"}, item_key=KEY, why="capture")
 
 
+def test_a_replica_open_refused_during_a_swap_is_tried_again(runtime, monkeypatch):
+    """Catches a watch that fails its tick and backs off while Windows refuses the open of a replica being replaced."""
+    from exomem import vault_portability
+
+    opened = vault_portability._open_regular_source_native
+    calls = []
+
+    def refused_once(path, **kwargs):
+        calls.append(path)
+        if len(calls) == 1:
+            raise PermissionError(13, "Access is denied", str(path))
+        return opened(path, **kwargs)
+
+    monkeypatch.setattr(vault_portability, "_open_regular_source_native", refused_once)
+    monkeypatch.setattr(store_runtime, "_SWAP_OPEN_PAUSE_SECONDS", 0)
+
+    assert runtime.replica_state(takeover.replica_watch_signature(runtime.root)) == "published"
+    assert len(calls) == 2
+
+
 def test_replica_verification_hashes_restored_published_bytes_once_while_the_inventory_holds_the_gate(
     runtime, monkeypatch,
 ):

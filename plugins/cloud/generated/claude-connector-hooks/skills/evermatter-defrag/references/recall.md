@@ -11,7 +11,7 @@ fused into one ranking. A natural-language query reaches pages that do not conta
 - **Exact lookups.** For a name, a code identifier or an exact phrase, use
   `search_memory(query="<term>", options={"mode": "keyword"})`. It returns no hit rather than a fuzzy one.
   The `vector` mode is a diagnostic aid.
-- **Scope.** Search covers the Knowledge Base. `options={"scope": "vault"}` covers the whole vault,
+- **Scope.** Search covers the managed root. `options={"scope": "vault"}` covers the whole vault,
   and `options={"widen_outside_kb": true}` keeps some places for pages outside it. Neither overrides
   governance.
 - **Records and Planning rows are not in search.** Search finds a collection, not its items. For an

@@ -1,7 +1,7 @@
 # Vault care
 
 Care covers three jobs: learn an unfamiliar vault, review it with the audit, and restructure it through curation
-or a maintenance operation. Only `Knowledge Base/` is governed and writable. Every folder beside it is read-only
+or a maintenance operation. Only the managed root is governed and writable. Every folder beside it is read-only
 input ([write scope](write-scope.md)). Each call below lists its fields in `read_instructions(topic="<operation>")`.
 
 ## Assessing or adopting a vault you did not build
@@ -10,7 +10,7 @@ Make this your first move in any unfamiliar vault.
 
 - **Import or adoption question.** Start with `inspect_memory(operation="imports.scan")`. It runs a bounded,
   read-only scan, suggests likely knowledge packs, reports a semantic census and lists safe next actions. A scan
-  never rewrites an original. The write operations stay under `Knowledge Base/`:
+  never rewrites an original. The write operations stay under the managed root:
   `manage_memory(operation="imports.save_manifest")` saves the manifest, and `imports.copy_as_sources` copies
   chosen legacy text files as Sources with their original path and hash.
   `imports.compile_selected` returns a proposal, not a compiled note. Review the proposal, then call
@@ -20,11 +20,11 @@ Make this your first move in any unfamiliar vault.
   layout before you write. Call `inspect_memory(operation="files.overview", arguments={"path": "<folder>"})`. It
   returns one bounded report of folder structure, counts, frontmatter coverage, naming patterns and junk
   candidates, such as zero-byte files and sync-conflict duplicates. It works on any folder under the vault root,
-  also outside `Knowledge Base/`, and on a vault with no Knowledge Base.
+  also outside the managed root, and on a vault with no managed root.
 
 Drill down from the report with `files.overview` on the folders of interest, `search_memory(query=...,
 options={"scope": "vault"})` for content, and `read_page` for single files. Link to a folder outside
-`Knowledge Base/`, and never write it. Use the adoption output to decide whether to save a manifest, copy
+the managed root, and never write it. Use the adoption output to decide whether to save a manifest, copy
 selected originals into Sources, or compile selected material into governed notes. Do not rewrite the old vault
 by default. Never read a vault file by file to answer a structural question: the report answers in one call what
 hundreds of reads would cost.

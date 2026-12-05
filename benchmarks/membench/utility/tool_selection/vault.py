@@ -49,7 +49,7 @@ def seed_vault(vault: Path, steps: Sequence[SeedStep]) -> None:
     from exomem.init import init_vault
 
     vault.mkdir(parents=True, exist_ok=True)
-    init_vault(vault)
+    init_vault(vault, vault_layout="nested")
     apply_steps(vault, steps)
 
 

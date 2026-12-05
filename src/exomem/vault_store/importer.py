@@ -52,6 +52,7 @@ from .. import (
     media_capacity,
     memory_refs,
     private_state,
+    recall_policy,
     state_paths,
     unit_references,
     vault,
@@ -1176,7 +1177,7 @@ class Importer:
 
         The store does not hold such a file's bytes, so nothing is imported: ``_refresh_noted``
         rederives the page's rows from the file. A file with no row is noted only when a walk that
-        gives it rows reaches it: the Knowledge Base or vault corpus walk, as the sweep's corpus is
+        gives it rows reaches it: the managed root or vault corpus walk, as the sweep's corpus is
         both, or the reference scan, which gives a raw Records item its identity row.
         """
         if not ownership.is_markdown(rel):
@@ -1217,7 +1218,10 @@ class Importer:
                 continue
             self._check_unowned(rel, disk, content_hash, report)
         started = time.monotonic()
-        corpus = lexstore.corpus_paths(self._root)
+        # One read of the pages that the store holds decides the whole walk; without it, each stored
+        # page that the walk reaches opens a store reader of its own.
+        with recall_policy.held_pass(self._root):
+            corpus = lexstore.corpus_paths(self._root)
         report.corpus_seconds = time.monotonic() - started
         report.corpus_files = len(corpus)
         walked = [vault.relative_posix(path, self._root) for path in corpus]

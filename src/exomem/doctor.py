@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Literal
 from . import __version__, cuda_containment, install_info, media_types, process_memory
 from .cli_ops import OpError
 from .collection_store.ownership import reader as ownership_reader
-from .kbdir import managed_join, managed_root, managed_root_rel
+from .kbdir import managed_join, managed_root, managed_root_label
 
 if TYPE_CHECKING:
     from .writer_lease import LeaseConfig
@@ -481,7 +481,7 @@ def _resolve_vault(vault: str | None) -> tuple[Path | None, DoctorCheck]:
             "fail",
             f"{path} contains no Evermatter schema contract "
             f"(looked in .exomem/schema/ and {managed_join('_Schema/')}).",
-            f"Pass the vault root, not the {managed_root_rel()} folder. For a new vault, run "
+            f"Pass the vault root, not the {managed_root_label()} folder. For a new vault, run "
             "`uv run python -m exomem init --vault <path>`.",
         )
     return path, _check("vault.path", "pass", f"Vault found at {path}.")
@@ -626,15 +626,28 @@ def _check_schema_files(vault_root: Path | None) -> list[DoctorCheck]:
     return checks
 
 
-def _check_vault_layout(vault_root: Path | None) -> list[DoctorCheck]:
+def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> list[DoctorCheck]:
     """Report the vault's layout, and warn on whatever leaves it unsettled; it never refuses.
 
-    A vault-root schema folder with no layout record is a warning that names the record to
-    write: no other code reads the layout yet, so nothing here may fail on it. A remedy means a
-    person should act, so it is the single test between a pass and a warning.
+    The layout is read from a vault, so a failed `vault.path` check leaves nothing to read: the
+    check then warns that no layout was read, and never reports `nested` for a folder that is
+    no vault. Otherwise the warning follows the layout's state (`layout_report.settled`): an
+    unresolved or unknown layout, a second schema folder (beside the record, or beside the
+    wrapper's when there is no record), or an `unmanaged` entry that holds a product name (or a
+    check of it that could not run) is not settled, whether or not the report found a remedy to name.
     """
     if vault_root is None:
         return []
+    if vault_check.status != "pass":
+        return [
+            _check(
+                "vault.layout",
+                "warn",
+                f"The layout was not read: the {vault_check.id} check did not pass, so there is no vault to read.",
+                f"Fix {vault_check.id} first; the layout is checked once it passes.",
+                details={"layout": None, "depends_on": vault_check.id},
+            )
+        ]
     from . import layout_report
 
     found = layout_report.report(vault_root)
@@ -644,7 +657,7 @@ def _check_vault_layout(vault_root: Path | None) -> list[DoctorCheck]:
     return [
         _check(
             "vault.layout",
-            "warn" if remedy else "pass",
+            "pass" if layout_report.settled(found) else "warn",
             outcome,
             remedy,
             details=facts,
@@ -661,6 +674,7 @@ def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
     """
     if vault_root is None:
         return []
+    from .layout import LayoutError
     from .vault import (
         FILENAME_STYLES,
         InvalidSlugError,
@@ -670,6 +684,17 @@ def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
 
     try:
         style, source = filename_style_source(vault_root)
+    except LayoutError:
+        # The registry that holds the style sits in the schema folder, which an unsettled layout cannot locate.
+        return [
+            _check(
+                "vault.filename_style",
+                "warn",
+                "The filename style was not read: the vault layout is not resolved, so the registry that holds it cannot be found.",
+                "Fix vault.layout first; the style is checked once the layout resolves.",
+                details={"style": None, "depends_on": "vault.layout"},
+            )
+        ]
     except UnparseableFilenameStyleError as error:
         return [
             _check(
@@ -1165,25 +1190,49 @@ def _workspace_age_and_size(path: Path) -> tuple[float | None, int | None]:
 
 
 def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | None:
-    """Collection replica workspaces that interrupted publications left, which no process removes.
+    """Collection replica workspaces that interrupted publications left, and the hold they put on publication.
 
-    A new process cannot prove that such a workspace is its own scratch, so the owner deletes it by
-    hand. One touched within ``replica.KEPT_WORKSPACE_AGE_SECONDS`` may belong to a running copy, so
-    the details count it apart.
+    Publication records which leftover entries held its last staging attempt; doctor reports that verdict
+    and checks only whether those entries still stay. A new process cannot prove that a workspace is its own
+    scratch, so the owner deletes it by hand. Doctor lists the workspaces that nothing touched within
+    ``replica.KEPT_WORKSPACE_AGE_SECONDS``; a younger one may belong to a running copy, so the details count
+    it apart.
     """
     if vault_root is None or not vault_root.is_dir():
         return None
     from .collection_store import replica
+    from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
 
     parent = replica.replica_path(vault_root).parent
     try:
-        with os.scandir(parent) as entries:
+        hold, unknown = replica.recorded_hold(vault_root), None
+    except (OSError, sqlite3.Error, CollectionStoreError, CollectionStoreUnavailable) as error:
+        hold, unknown = None, type(error).__name__
+    if hold is not None:
+        held = [parent / name for name in hold["names"]]
+        if all(path.exists() or path.is_symlink() for path in held):
+            entries = [{"path": path.relative_to(vault_root).as_posix(), "bytes": _entry_bytes(path)}
+                       for path in held]
+            return _check(
+                "collection_replica_workspaces", "warn",
+                f"Collection replica publication is held: since {hold['since']}, its attempts find "
+                f"{len(entries)} leftover staging entries that hold {_bytes_text(entries)} "
+                f"({', '.join(item['path'] for item in entries)}). Saves continue, but the vault copy of "
+                "the collection store stops updating until you delete them.",
+                "Each entry holds a copy of the collection store, or files another program put there. Keep "
+                "what you need from them, then delete each one that the details list; publication resumes "
+                "at its next attempt.",
+                details={"held": {"since": hold["since"], "entries": entries,
+                                  "source": "the last publication attempt"}},
+            )
+    try:
+        with os.scandir(parent) as found:
             workspaces = sorted(
-                Path(entry.path) for entry in entries
+                Path(entry.path) for entry in found
                 if entry.name.startswith(replica.WORKSPACE_PREFIX) and entry.is_dir(follow_symlinks=False)
             )
     except FileNotFoundError:
-        return None
+        workspaces = []
     except OSError as error:
         return _check(
             "collection_replica_workspaces", "warn",
@@ -1199,23 +1248,52 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
             continue
         kept.append({"path": workspace.relative_to(vault_root).as_posix(), "bytes": size})
     details: dict[str, object] = {"kept": kept, "possibly_running": running}
-    if not kept:
+    notes = []
+    if hold is not None:
+        details["hold_lifting"] = {"since": hold["since"], "names": hold["names"]}
+        notes.append("Publication was held by leftover staging entries, and some are gone now, so it "
+                     "resumes at its next attempt.")
+    if unknown is not None:
+        details["hold"] = "unknown"
+        notes.append(f"Whether publication is held is unknown: the collection store cannot be read ({unknown}).")
+    if not kept and unknown is None:
         return _check(
             "collection_replica_workspaces", "pass",
-            "No interrupted collection replica publication left a staging folder.", details=details,
+            " ".join(["No interrupted collection replica publication left a staging folder.", *notes]),
+            details=details,
         )
-    sizes = [item["bytes"] for item in kept]
-    known = sum(size for size in sizes if size is not None)
-    held = (f"{known / 1_000_000:.1f} MB" if None not in sizes
-            else f"at least {known / 1_000_000:.1f} MB (some contents cannot be read)")
+    if not kept:
+        return _check(
+            "collection_replica_workspaces", "warn", " ".join(notes),
+            "Fix the store failure that the collection store checks in this report name, then re-run doctor.",
+            details=details,
+        )
     return _check(
         "collection_replica_workspaces", "warn",
-        f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
-        f"{held}. No process removes them.",
+        " ".join([f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
+                  f"{_bytes_text(kept)}. No process removes them, and publication holds while "
+                  f"{replica.KEPT_WORKSPACE_CAP} leftover staging entries stay.", *notes]),
         "Each folder holds a copy of the collection store, or files another program put there. "
         "Check each folder that the details list and delete it when you no longer need it.",
         details=details,
     )
+
+
+def _entry_bytes(path: Path) -> int | None:
+    """The file bytes that a leftover staging entry holds, a folder's or a file's; None when unreadable."""
+    try:
+        if path.is_dir() and not path.is_symlink():
+            return _workspace_age_and_size(path)[1]
+        return os.lstat(path).st_size
+    except OSError:
+        return None
+
+
+def _bytes_text(entries: list[dict]) -> str:
+    sizes = [item["bytes"] for item in entries]
+    known = sum(size for size in sizes if size is not None)
+    return (f"{known / 1_000_000:.1f} MB" if None not in sizes
+            else f"at least {known / 1_000_000:.1f} MB (some contents cannot be read)")
 
 
 def _check_vault_store_records(vault_root: Path | None) -> DoctorCheck | None:
@@ -4725,7 +4803,7 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
         _check_package_import(),
         vault_check,
         *_check_schema_files(vault_root),
-        *_check_vault_layout(vault_root),
+        *_check_vault_layout(vault_root, vault_check),
         *_check_filename_style(vault_root),
         _check_repo_env(),
         _check_registry(),
