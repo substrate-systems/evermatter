@@ -119,6 +119,61 @@ def save_reply(
     return {"text": text, **found}
 
 
+def _text_table(content: str) -> tuple[str, int] | None:
+    """`(format, rows)` of text that is one JSON or CSV table as a whole, else None.
+
+    A text save keeps no file, so nothing names the format: the text counts as a table only when it parses whole as
+    JSON that holds a table, or as CSV whose header and every row have the same two or more fields. Prose with commas
+    fails the second test on its first uneven line. This checks the text's shape with the two parsers, not its meaning.
+    """
+    import csv
+    import json
+
+    from .source_inspection import DATASET_PREVIEW_BYTES, json_tables
+
+    if len(content.encode("utf-8")) > DATASET_PREVIEW_BYTES:
+        return None
+    try:
+        document = json.loads(content)
+    except ValueError:
+        document = None
+    if document is not None:
+        tables = json_tables(document)
+        return ("json", max(table.rows for table in tables)) if tables else None
+    lines = [line for line in content.splitlines() if line.strip()]
+    if len(lines) < 2:
+        return None
+    rows = list(csv.reader(lines))
+    width = len(rows[0])
+    if width < 2 or any(len(row) != width for row in rows):
+        return None
+    return "csv", len(rows) - 1
+
+
+def text_reply(vault_root: Path, content: str) -> dict[str, Any] | None:
+    """The `tables` section of a text save whose content is one JSON or CSV table, or None for any other text.
+
+    An import reads only a kept file, and a text save keeps none, so the reply names the door that keeps the same text
+    as a file: that save's reply then lists the tables with their previews.
+    """
+    try:
+        found = _text_table(content)
+        if found is None:
+            return None
+        fmt, rows = found
+        text = f"This text holds a table of {rows} row{'s' if rows != 1 else ''}, but a text save keeps no file to import."
+        if may_preview(vault_root):
+            from . import capabilities
+
+            door = capabilities.active_tools_text("preserve_evidence")
+            text = (f"{keep_rule()} {text} To keep it as Records, save the same text with {door}, with a file name "
+                    f"ending in .{fmt}; its reply lists the table with its preview.")
+    except Exception:  # noqa: BLE001 -- a hint about the rows never fails the save that kept the text
+        log.warning("checking a saved text for a table failed", exc_info=True)
+        return None
+    return {"text": text, "listed": None}
+
+
 #: Most bytes that a finished filing reply reads to name the tables of the files it filed, and most files it lists.
 FILING_READ_BYTES = 8 << 20
 FILING_FILES = 20
