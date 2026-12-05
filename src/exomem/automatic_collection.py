@@ -54,8 +54,9 @@ AUTOMATIC_COLLECTION_IDS = (
 #: only its own prefix, so an older release skips the line.
 CREATE_LINE_PREFIX = "Records automatic-create-v1 "
 _STAMP = "%Y-%m-%dT%H:%M:%SZ"
-#: Most rotated log archives (about 2 MB each) that one inventory reads: its cost stays flat as history grows,
-#: and a file collection it cannot place reports unknown rather than "not automatic".
+#: Most rotated log archives (each up to about `vault.LOG_ROTATE_BYTES_DEFAULT`) that one inventory reads:
+#: its cost stays flat as history grows, and a file collection it cannot place reports unknown rather than
+#: "not automatic".
 INVENTORY_ARCHIVES = 4
 
 _CREATE_ACT = "create it without `automatic`"

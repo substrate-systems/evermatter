@@ -11950,7 +11950,9 @@ def prepend_log_entry(
 
 # ---- log.md rotation (scale-proper activity log) ---------------------------
 
-LOG_ROTATE_BYTES_DEFAULT = 2_000_000  # rotate when the live log exceeds ~2MB
+# Rotate when the live log exceeds 128 KiB. Every write rewrites the whole live log, and a save that arrives
+# meanwhile waits for that rewrite, so the live log stays small.
+LOG_ROTATE_BYTES_DEFAULT = 128 * 1024
 LOG_ROTATE_KEEP_ENTRIES = 200  # newest entries kept live (>= index.md's cap-50)
 
 _LOG_ENTRY_START_RE = re.compile(r"^## \[", re.MULTILINE)
@@ -12324,7 +12326,7 @@ def rotate_log_if_needed(vault_root: Path) -> str | None:
 
     Every write op reads + rewrites log.md WHOLE (append-only feed, newest
     first), so an unbounded log makes every write O(log size). Past
-    `EXOMEM_LOG_ROTATE_BYTES` (default 2MB) the tail beyond the newest
+    `EXOMEM_LOG_ROTATE_BYTES` (default `LOG_ROTATE_BYTES_DEFAULT`) the tail beyond the newest
     `LOG_ROTATE_KEEP_ENTRIES` entries moves — byte-exact — to
     `Knowledge Base/_archive/logs/log-<utc-stamp>.md`. `_archive/` is excluded
     from find/index walks AND from every incremental index path (the
