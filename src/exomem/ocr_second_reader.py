@@ -24,7 +24,7 @@ import sys
 import threading
 import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -64,11 +64,16 @@ class Setting:
     unshipped: tuple[str, ...] = ()
 
 
+def _requested(raw: str | None) -> bool:
+    """False for an unset or `off` setting. It needs no entry, so a picture on an install with the reader off never loads one."""
+    return (raw or "").strip().lower() not in ("", "off")
+
+
 def parse_setting(raw: str | None, shipped: Iterable[str]) -> Setting:
     """`off` or unset is off, `on` enables every recogniser the entry ships, a list enables those it names."""
     shipped = tuple(shipped)
     value = (raw or "").strip().lower()
-    if value in ("", "off"):
+    if not _requested(raw):
         return Setting(False, ())
     if value == "on":
         return Setting(bool(shipped), shipped)
@@ -116,9 +121,12 @@ def engine_label(token: str, outcome: Outcome) -> str:
 
 @dataclass(frozen=True)
 class Problem:
-    """Why the second reader, or one recogniser, cannot run, in words that name what to change."""
+    """Why the second reader, or one recogniser, cannot run, in words that name what to change.
 
-    cause: Literal["extra", "version", "model-file", "artifact", "always-read", "cloud"]
+    `start` is the media child's own verdict after a failed process start; the doctor's check starts nothing.
+    """
+
+    cause: Literal["extra", "version", "model-file", "artifact", "start", "always-read", "cloud"]
     detail: str
 
 
@@ -129,6 +137,15 @@ class Readiness:
     problems: tuple[Problem, ...] = ()
     #: The reader process's configuration; None when nothing can run.
     init: dict[str, Any] | None = None
+
+
+#: The modules the reader process imports besides RapidOCR; the extra installs both.
+_RUNTIME_MODULES = ("onnxruntime", "cv2")
+
+
+def _missing_runtime_modules() -> list[str]:
+    """The runtime modules that are not installed, found without importing them."""
+    return [name for name in _RUNTIME_MODULES if importlib.util.find_spec(name) is None]
 
 
 def _installed_package() -> tuple[Path, str] | None:
@@ -161,8 +178,10 @@ def _file_problem(label: str, path: Path, expected: str) -> Problem | None:
     return Problem("model-file", f"{label} {path.name} is missing" if actual is None else f"{label} {path.name} differs from the entry's SHA-256")
 
 
-def _artifact_root(acquire: bool) -> Path:
+def _artifact_root(entry: Mapping[str, Any], acquire: bool) -> Path:
     """Where the served artifact is installed; acquires it first when `acquire`, else only reports it."""
+    if "artifact" not in entry:
+        raise embedding_backend.ModelFilesUnavailable("the entry ships no served artifact")
     model = media_models.ensure_media_model(KIND) if acquire else media_models.cached_media_model(KIND)
     if model is None:
         raise embedding_backend.ModelFilesUnavailable("no copy is in the artifact directory")
@@ -187,6 +206,9 @@ def check_runtime(entry: Mapping[str, Any], names: Iterable[str], *, acquire: bo
         return Readiness(
             (), (Problem("version", f"RapidOCR {version} is installed and the entry pins {pinned}; install the `{EXTRA}` extra"),)
         )
+    missing = _missing_runtime_modules()
+    if missing:
+        return Readiness((), (Problem("extra", f"RapidOCR's runtime modules are missing ({', '.join(missing)}); install the `{EXTRA}` extra"),))
     bundled = package / "models"
     detector = entry["rapidocr"]["detector"]
     recognisers = entry["recognisers"]
@@ -213,7 +235,7 @@ def check_runtime(entry: Mapping[str, Any], names: Iterable[str], *, acquire: bo
         if rec["model"]["origin"] == "artifact":
             if artifact is None:
                 try:
-                    artifact = _artifact_root(acquire)
+                    artifact = _artifact_root(entry, acquire)
                 except (embedding_backend.ModelFilesUnavailable, OSError, ValueError) as error:
                     artifact = Problem("artifact", f"the served artifact is not installed ({error}); the {name} recogniser does not run")
                     problems.append(artifact)
@@ -441,15 +463,18 @@ class _Session:
     readiness: Readiness | None = None
     checked_at: float = 0.0
     process: _Process | None = None
-    #: The reader process's peak resident memory (KiB) by stage, as it last reported it.
-    memory: dict[str, int] = field(default_factory=dict)
 
 
-#: A failed check is asked again after this long, so installing the extra or the artifact needs no restart.
+#: A verdict that holds a problem is asked again after this long, so installing the extra or the artifact,
+#: or a failed start, needs no restart of the media child.
 _RECHECK_SECONDS = 60.0
 _lock = threading.Lock()
 _session = _Session()
 _atexit_registered = False
+
+
+class ReaderUnavailable(Exception):
+    """The reader process could not start: it did not spawn, load its models in time, or say it was ready."""
 
 
 def shutdown() -> None:
@@ -465,48 +490,51 @@ def _shutdown_locked() -> None:
     _session = _Session()
 
 
-def peak_memory() -> dict[str, int]:
-    """The reader process's peak resident memory in KiB by stage, as it last reported it; empty when unknown."""
-    return dict(_session.memory)
-
-
-def _remember_memory(reply: Mapping[str, Any]) -> None:
-    peaks = reply.get("peak_rss_kib")
-    if isinstance(peaks, dict):
-        _session.memory = {
-            stage: peak for stage, peak in peaks.items() if isinstance(stage, str) and isinstance(peak, int) and not isinstance(peak, bool)
-        }
-
-
 def _readiness_locked(entry: Mapping[str, Any], names: tuple[str, ...]) -> Readiness:
     now = time.monotonic()
     current = _session.readiness
-    if current is not None and (current.runnable or now - _session.checked_at < _RECHECK_SECONDS):
+    if current is not None and (not current.problems or now - _session.checked_at < _RECHECK_SECONDS):
         return current
-    _session.readiness, _session.checked_at = check_runtime(entry, names), now
-    return _session.readiness
+    fresh = check_runtime(entry, names)
+    if current is not None and fresh.runnable != current.runnable and _session.process is not None:
+        _session.process.close()  # the warm process holds the models of the old set
+        _session.process = None
+    _session.readiness, _session.checked_at = fresh, now
+    return fresh
+
+
+def _start_locked(entry: Mapping[str, Any], readiness: Readiness) -> None:
+    """Start the reader process within its own deadline, separate from a picture's read timeout."""
+    global _atexit_registered
+    assert readiness.init is not None
+    process: _Process | None = None
+    try:
+        process = _Process(_reader_command())
+        ready = process.ask(readiness.init, time.monotonic() + entry["start_timeout_seconds"])
+        if ready.get("ready") is not True:
+            raise ReaderStopped("malformed", "the start reply does not say the reader is ready")
+    except (ReaderStopped, OSError) as error:
+        if process is not None:
+            process.kill()
+        raise ReaderUnavailable(str(error)) from error
+    _session.process = process
+    if not _atexit_registered:
+        atexit.register(shutdown)
+        _atexit_registered = True
 
 
 def _read_locked(entry: Mapping[str, Any], readiness: Readiness, image: Path, names: tuple[str, ...]) -> dict[str, list[Region]]:
-    global _atexit_registered
-    deadline = time.monotonic() + entry["timeout_seconds"]
+    if _session.process is None:
+        _start_locked(entry, readiness)
+    process = _session.process
+    assert process is not None
     try:
-        if _session.process is None:
-            assert readiness.init is not None
-            _session.process = _Process(_reader_command())
-            if not _atexit_registered:
-                atexit.register(shutdown)
-                _atexit_registered = True
-            _remember_memory(_session.process.ask(readiness.init, deadline))
-        reply = _session.process.ask({"image": str(image), "recognisers": list(names)}, deadline)
-        regions = _checked_regions(reply, names)
+        reply = process.ask({"image": str(image), "recognisers": list(names)}, time.monotonic() + entry["timeout_seconds"])
+        return _checked_regions(reply, names)
     except ReaderStopped:
-        if _session.process is not None:
-            _session.process.kill()
+        process.kill()
         _session.process = None  # the next gated picture starts a new reader process
         raise
-    _remember_memory(reply)
-    return regions
 
 
 # --- What image OCR calls -----------------------------------------------------------------------
@@ -526,13 +554,23 @@ def read_again(
     """Read `image` with the second reader when the gate passes, or None when the picture is not gated.
 
     `reading` is the always-read pass's reading of `image`. None means the picture keeps Tesseract's text and
-    the label `tesseract`: the reader is off, on a Cloud cell, cannot run, or the picture is a scene frame,
-    one the always-read pass did not read, or one Tesseract read well enough.
+    the label `tesseract`: the reader is off, on a Cloud cell, cannot run, failed, or the picture is a scene
+    frame, one the always-read pass did not read, or one Tesseract read well enough. The second reader only
+    adds text, so nothing it raises fails the picture.
     """
+    if scene_frame or not _requested(os.environ.get(SETTING_ENV)) or cloud_mode_enabled():
+        return None
+    try:
+        return _read_again(reading, image, tesseract_cmd)
+    except Exception as error:  # noqa: BLE001 - the picture already holds Tesseract's text; no fault here may fail its job
+        log.warning("the second OCR reader failed (%s: %s); the picture keeps Tesseract's text", type(error).__name__, error)
+        log.debug("the second OCR reader's failure", exc_info=True)
+        return None
+
+
+def _read_again(reading: ocr_models.OcrReading, image: Path, tesseract_cmd: str | None) -> SecondRead | None:
     entry = load_entry()
     setting = configured_setting(entry)
-    if not setting.on or scene_frame or cloud_mode_enabled():
-        return None
     word_floor = ocr_models.word_floor()
     selected = gate(reading, word_floor, entry, setting.names)
     if not selected:
@@ -548,6 +586,12 @@ def read_again(
         token = version_token(entry, readiness.runnable, word_floor)
         try:
             regions = _read_locked(entry, readiness, image, selected)
+        except ReaderUnavailable as unavailable:
+            # The reader cannot run here, so the label does not name it, and the next check waits for the recheck time.
+            log.warning("the second OCR reader did not start (%s); pictures keep Tesseract's text", unavailable)
+            _session.readiness = Readiness((), (Problem("start", f"the reader process did not start ({unavailable})"),))
+            _session.checked_at = time.monotonic()
+            return None
         except ReaderStopped as stop:
             log.warning("the second OCR reader stopped (%s); the picture keeps Tesseract's text", stop)
             return SecondRead(engine_label(token, "stopped"), None)

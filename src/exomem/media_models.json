@@ -550,7 +550,8 @@
         "recognisers.cyrillic.guard",
         "recognisers.cyrillic.replaceable_scripts",
         "decision.kana_share",
-        "timeout_seconds"
+        "timeout_seconds",
+        "start_timeout_seconds"
       ]
     },
     "rapidocr": {
@@ -592,6 +593,7 @@
     },
     "decision": {"region_floor": 0.5, "kana_share": 0.1, "side_limit": 2000},
     "timeout_seconds": 60,
+    "start_timeout_seconds": 120,
     "threads": 2,
     "source": {
       "license": "Apache-2.0",

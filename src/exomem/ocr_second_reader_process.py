@@ -10,7 +10,11 @@ speaks one JSON object per line on its standard streams and exits when the media
    `{"regions": {NAME: [{"text": ..., "score": ...}, ...]}}`, each recogniser's regions in the
    detector's order.
 
-A reply may add `peak_rss_kib`: the process's peak resident memory so far, by the stage that just ended.
+A reply may add `peak_rss_kib`: the process's peak resident memory so far in KiB, by the stage that last
+ended, in the order the stages first ended. The stages are `load:<model>` for each model's load and
+`read:<model>` for the detector's and each recogniser's read of a picture, where `<model>` is `detector` or
+a recogniser's name. The load proof (task 4 of `add-ocr-second-reader`) drives this process directly and
+reads that field from each reply; the media child does not keep it.
 RapidOCR gets every path explicitly, so it never downloads a model, and the text-direction classifier is
 never loaded. The detector pass calls RapidOCR methods that are not public API, which is why
 `ocr_second_reader` refuses any RapidOCR version other than the entry's.
@@ -68,10 +72,10 @@ class Reader:
             engine = RapidOCR(params=params)
             engine._load_rec_model()
             self.engines[name] = engine
-            self.memory[name] = _peak_rss_kib()
+            self.memory[f"load:{name}"] = _peak_rss_kib()
         self.detector = next(iter(self.engines.values()))
         self.detector._load_det_model()  # one detector, shared by every recogniser
-        self.memory["detector"] = _peak_rss_kib()
+        self.memory["load:detector"] = _peak_rss_kib()
 
     def read(self, image: str, names: list[str]) -> dict[str, list[dict[str, Any]]]:
         from rapidocr.ch_ppocr_cls import TextClsOutput
@@ -83,24 +87,22 @@ class Reader:
             crops, detected = self.detector.detect_and_crop(prepared, operations)
         except RapidOCRError:  # no text region is a result, not a failure
             crops, detected = [], None
-        self.memory["detector"] = _peak_rss_kib()
+        self.memory["read:detector"] = _peak_rss_kib()
         regions: dict[str, list[dict[str, Any]]] = {}
         for name in names:
             regions[name] = []
             if not crops:
                 continue
             engine = self.engines[name]
-            try:
-                recognised = engine.recognize_txt(crops)
-                result = engine.build_final_output(
-                    original, copy.deepcopy(detected), TextClsOutput(), recognised, list(crops), copy.deepcopy(operations)
-                )
-            except RapidOCRError:
-                continue
+            # A RapidOCRError here is a recogniser failing, not a picture without text: it stops the read.
+            recognised = engine.recognize_txt(crops)
+            result = engine.build_final_output(
+                original, copy.deepcopy(detected), TextClsOutput(), recognised, list(crops), copy.deepcopy(operations)
+            )
             texts = list(getattr(result, "txts", None) or [])
             scores = [float(score) for score in (getattr(result, "scores", None) or [])]
             regions[name] = [{"text": text, "score": score} for text, score in zip(texts, scores, strict=True)]
-            self.memory[name] = _peak_rss_kib()
+            self.memory[f"read:{name}"] = _peak_rss_kib()
         return regions
 
 

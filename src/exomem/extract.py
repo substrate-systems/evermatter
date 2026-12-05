@@ -282,7 +282,7 @@ def extract_text(
             result.capture = capture_metadata.read(p, mt)
         return result
     if mt == "image":
-        result = _ocr_image(p, scene_frame=True) if scene_frame else _ocr_image(p)
+        result = _ocr_image(p, scene_frame=scene_frame)
         result.capture = capture_metadata.read(p, mt)
         return result
     if mt == "pdf":

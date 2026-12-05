@@ -3082,6 +3082,7 @@ def _check_ocr_second_reader() -> list[DoctorCheck]:
         "version": f"Install the `{ocr_second_reader.EXTRA}` extra, which pins the RapidOCR version the entry was measured on, then restart.",
         "model-file": f"Reinstall the `{ocr_second_reader.EXTRA}` extra so the RapidOCR wheel's model files are the pinned ones.",
         "artifact": "The reader fetches the served Cyrillic artifact itself when it is published and reachable; until then name only the scripts that run.",
+        "start": "Look in the media child's log for why the reader process did not start, then restart the service.",
         "always-read": f"Set {always} to installed Tesseract models, because the second reader reads after that pass.",
         "cloud": f"Remove {variable} from the cell's environment.",
     }

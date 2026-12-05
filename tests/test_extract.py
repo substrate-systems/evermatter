@@ -124,7 +124,7 @@ def test_extract_text_routes_by_media_type(monkeypatch: pytest.MonkeyPatch) -> N
         extract, "_transcribe",
         lambda p, mt, vault_root=None: extract.ExtractResult("T", mt, "whisper"),
     )
-    monkeypatch.setattr(extract, "_ocr_image", lambda p: extract.ExtractResult("O", "image", "tesseract"))
+    monkeypatch.setattr(extract, "_ocr_image", lambda p, scene_frame=False: extract.ExtractResult("O", "image", "tesseract"))
     monkeypatch.setattr(extract, "_extract_pdf", lambda p: extract.ExtractResult("P", "pdf", "pdfium"))
     monkeypatch.setattr(extract, "_extract_document", lambda p, mt: extract.ExtractResult("D", mt, "markitdown"))
     monkeypatch.setattr(extract, "_extract_textfile", lambda p: extract.ExtractResult("X", "text", "text"))

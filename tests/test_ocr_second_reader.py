@@ -39,7 +39,11 @@ def log(entry):
 log("start")
 requests = sys.stdin.buffer
 requests.readline()
-print(json.dumps({"ready": True, "peak_rss_kib": {"detector": 100}}), flush=True)
+start = json.loads(pathlib.Path(behaviour_file).read_text()).get("start", {})
+time.sleep(start.get("delay", 0))
+if start.get("fails"):
+    sys.exit(4)
+print(json.dumps({"ready": True, "peak_rss_kib": {"load:detector": 100}}), flush=True)
 for line in iter(requests.readline, b""):
     request = json.loads(line)
     log("read " + ",".join(request["recognisers"]))
@@ -52,6 +56,9 @@ for line in iter(requests.readline, b""):
         time.sleep(60)
     elif mode == "exit":
         sys.exit(3)
+    elif mode == "error":
+        print(json.dumps({"error": "the recogniser failed"}), flush=True)
+        sys.exit(1)
     elif mode == "not-json":
         print("this is not json", flush=True)
     elif mode == "not-regions":
@@ -71,7 +78,14 @@ class Harness:
     log_file: Path
 
     def behave(self, mode: str, **fields: object) -> None:
-        self.behaviour_file.write_text(json.dumps({"mode": mode, **fields}))
+        # What the next start does stays as it was; `start_behaves` sets it.
+        start = json.loads(self.behaviour_file.read_text()).get("start", {}) if self.behaviour_file.exists() else {}
+        self.behaviour_file.write_text(json.dumps({"mode": mode, "start": start, **fields}))
+
+    def start_behaves(self, **fields: object) -> None:
+        """Set what the next reader process start does: `delay` seconds before it is ready, or `fails`."""
+        current = json.loads(self.behaviour_file.read_text())
+        self.behaviour_file.write_text(json.dumps({**current, "start": fields}))
 
     def regions(self, **by_recogniser: list[tuple[str, float]]) -> None:
         self.behave(
@@ -97,9 +111,9 @@ def _sha(data: bytes) -> str:
 def reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A personal install with the second reader on: a stand-in process, fake model files and a fake artifact."""
     entry = copy.deepcopy(media_models.model_spec(ocr_second_reader.KIND))
-    entry.pop("revision")
     entry["decision"]["kana_share"] = 0.2
     entry["timeout_seconds"] = 20.0
+    entry["start_timeout_seconds"] = 20.0
     entry["recognisers"]["japanese"].update(threshold=0.4, guard={"min_letters": 4, "min_score": 0.6}, replaceable_scripts=["Latn"])
     entry["recognisers"]["cyrillic"].update(threshold=0.6, guard={"min_letters": 4, "min_score": 0.6}, replaceable_scripts=[])
 
@@ -110,6 +124,7 @@ def reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     entry["rapidocr"]["detector"] = {"file": "det.onnx", "sha256": _sha(b"detector")}
     entry["recognisers"]["japanese"]["model"].update(file="rec.onnx", sha256=_sha(b"japanese recogniser"))
     monkeypatch.setattr(ocr_second_reader, "_installed_package", lambda: (models.parent, entry["rapidocr"]["version"]))
+    monkeypatch.setattr(ocr_second_reader, "_missing_runtime_modules", lambda: [])  # the core CI tier installs no extra
 
     cyrillic = entry["recognisers"]["cyrillic"]
     cyrillic["model"]["sha256"], cyrillic["characters"]["sha256"] = _sha(b"cyrillic recogniser"), _sha(b"characters")
@@ -126,7 +141,7 @@ def reader(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         "model": entry["model"], "revision": served.revision, "quantization": served.quantization,
         "file_format": served.file_format, "digest": digest[:16],
     }))
-    monkeypatch.setattr(media_models, "model_spec", lambda kind: {**entry, "revision": entry["artifact"]["revision"]})
+    monkeypatch.setattr(media_models, "model_spec", lambda kind: dict(entry))
 
     stand_in = tmp_path / "stand_in.py"
     stand_in.write_text(_STAND_IN)
@@ -348,6 +363,55 @@ def test_the_worker_tells_image_ocr_which_pictures_are_scene_frames(vault: Path,
     assert [bool(kwargs.get("scene_frame")) for kwargs in seen] == [False, True]
 
 
+def _stored_picture(vault: Path, name: str, *, scene_frame: bool) -> tuple[Path, Path]:
+    """A picture in the Evidence folder with its sidecar, as a video's scene frame when `scene_frame`."""
+    from exomem import preserve
+
+    Image = pytest.importorskip("PIL.Image")
+    picture = vault / "Knowledge Base" / "Evidence" / "Old" / "photos" / name
+    picture.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (60, 20), "white").save(picture)
+    sidecar, _created = preserve.ensure_media_sidecar(vault, picture)
+    if scene_frame:
+        sidecar.write_text(
+            sidecar.read_text(encoding="utf-8").replace("\n---\n", "\nparent_media: Knowledge Base/Evidence/Old/clips/demo.mp4\n---\n", 1),
+            encoding="utf-8",
+        )
+    return picture, sidecar
+
+
+def _backfill_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(extract, "_ocr_png", lambda source, *, combined=True: POOR)
+    monkeypatch.setenv("EXOMEM_TESSERACT_CMD", "tesseract")
+
+
+def test_a_backfilled_picture_is_read_again_and_a_backfilled_scene_frame_is_not(reader: Harness, vault: Path, monkeypatch) -> None:
+    from exomem import backfill
+
+    _backfill_ready(monkeypatch)
+    photo, photo_sidecar = _stored_picture(vault, "photo.png", scene_frame=False)
+    frame, frame_sidecar = _stored_picture(vault, "frame.png", scene_frame=True)
+
+    backfill.backfill_media(vault, do_clip=False, log_fn=lambda *a, **k: None)
+
+    assert reader.reads() == ["read japanese,cyrillic"]  # the photo's, and no second read for the frame
+    assert "tesseract+rapidocr-" in photo_sidecar.read_text(encoding="utf-8")
+    assert "extracted_by: ocr-v1:" in frame_sidecar.read_text(encoding="utf-8")  # Tesseract read it; no second reader label
+    assert "rapidocr" not in frame_sidecar.read_text(encoding="utf-8")
+
+
+def test_a_scene_frame_that_backfill_has_just_written_is_not_read_again(reader: Harness, vault: Path, monkeypatch) -> None:
+    from exomem import backfill
+
+    _backfill_ready(monkeypatch)
+    frame, frame_sidecar = _stored_picture(vault, "frame.png", scene_frame=True)
+
+    backfill._ocr_new_scene_frames(vault, [(frame, frame_sidecar)], backfill.BackfillStats(), lambda *a, **k: None)
+
+    assert reader.starts() == 0
+    assert "extracted_by: ocr-v1:" in frame_sidecar.read_text(encoding="utf-8") and "rapidocr" not in frame_sidecar.read_text(encoding="utf-8")
+
+
 # --- The limits ---------------------------------------------------------------------------------------
 
 
@@ -365,6 +429,7 @@ def test_two_gated_pictures_share_one_reader_process(reader: Harness) -> None:
     [
         pytest.param({"mode": "hang"}, id="a read that runs past the timeout"),
         pytest.param({"mode": "exit"}, id="a reader process that exits with an error"),
+        pytest.param({"mode": "error"}, id="a reader process that replies with an error, as a recogniser's failure does"),
         pytest.param({"mode": "not-json"}, id="a reply that is not JSON"),
         pytest.param({"mode": "not-regions"}, id="a reply that is not a list of regions"),
         pytest.param({"mode": "oversize", "bytes": 2000}, id="a reply over the size bound"),
@@ -385,6 +450,59 @@ def test_a_stopped_read_keeps_tesseracts_text_and_the_next_picture_starts_a_new_
     after = _read()
     assert after is not None and after.text == JAPANESE
     assert reader.starts() == 2
+
+
+def test_a_reader_process_that_fails_to_start_leaves_the_label_tesseract_and_is_not_respawned_for_each_picture(
+    reader: Harness, tmp_path, monkeypatch
+) -> None:
+    reader.start_behaves(fails=True)
+
+    first = _picture_ocr(reader, tmp_path, monkeypatch)
+    second = _read()
+
+    assert first.engine == "tesseract" and first.text == "harbour"
+    assert second is None
+    assert reader.starts() == 1
+
+    reader.start_behaves()
+    reader.regions(japanese=[(JAPANESE, 0.95)])
+    monkeypatch.setattr(ocr_second_reader, "_RECHECK_SECONDS", 0.0)  # the time after which the start is tried again
+    again = _read()
+    assert again is not None and again.text == JAPANESE
+    assert reader.starts() == 2
+
+
+def test_the_reader_process_gets_its_own_time_to_load_its_models(reader: Harness) -> None:
+    reader.entry["timeout_seconds"] = 1.0
+    reader.start_behaves(delay=2.5)  # longer than a read may take, shorter than a start may
+    reader.regions(japanese=[(JAPANESE, 0.95)])
+
+    result = _read()
+
+    assert result is not None and result.text == JAPANESE
+
+
+def test_a_reader_process_that_does_not_finish_its_start_in_time_leaves_the_label_tesseract(reader: Harness) -> None:
+    reader.entry["start_timeout_seconds"] = 1.0
+    reader.start_behaves(delay=30)
+
+    assert _read() is None
+    assert reader.starts() == 1 and reader.reads() == []
+
+
+def test_a_recogniser_that_becomes_runnable_joins_a_new_reader_process_after_the_recheck_time(reader: Harness, monkeypatch) -> None:
+    served = media_models.artifact_spec(reader.entry)
+    model_file = embedding_backend.artifact_dir(reader.entry["model"], served) / "cyrillic.onnx"
+    kept = model_file.read_bytes()
+    model_file.unlink()
+    _read()
+    assert reader.reads() == ["read japanese"]
+
+    model_file.write_bytes(kept)
+    monkeypatch.setattr(ocr_second_reader, "_RECHECK_SECONDS", 0.0)
+    _read()
+
+    assert reader.reads() == ["read japanese", "read japanese,cyrillic"] and reader.starts() == 2
 
 
 def _process_picture(vault: Path, monkeypatch: pytest.MonkeyPatch, reading: OcrReading = POOR):
@@ -450,6 +568,29 @@ def test_the_shipped_entry_names_its_licence_sources() -> None:
     assert all(source.startswith("https://") for source in entry["source"]["license_sources"])
 
 
+@pytest.mark.parametrize(
+    ("break_entry", "message"),
+    [
+        pytest.param(lambda e: e["recognisers"]["cyrillic"].update(script="Cyrk"), "Cyrk", id="a script code with a typo"),
+        pytest.param(lambda e: e["recognisers"]["japanese"].update(replaceable_scripts=["Latn", "Latm"]), "Latm", id="a replaceable code with a typo"),
+        pytest.param(lambda e: e["recognisers"]["japanese"].update(replaceable_scripts=["Latn", "Cyrl"]), "Cyrl", id="a script another recogniser reads"),
+        pytest.param(lambda e: e["recognisers"]["japanese"].update(replaceable_scripts=["Hani"]), "Hani", id="Han"),
+        pytest.param(lambda e: e["recognisers"]["cyrillic"].pop("guard"), "guard", id="a recogniser without its guard"),
+        pytest.param(lambda e: e["recognisers"]["cyrillic"].pop("characters"), "characters", id="an artifact recogniser without its character list"),
+        pytest.param(lambda e: e["decision"].pop("kana_share"), "kana_share", id="a decision without its kana share"),
+        pytest.param(lambda e: e.pop("start_timeout_seconds"), "start_timeout_seconds", id="an entry without its start timeout"),
+    ],
+)
+def test_an_entry_that_breaks_a_design_rule_is_refused_where_it_is_read(reader: Harness, break_entry, message: str) -> None:
+    entry = copy.deepcopy(reader.entry)
+    media_models.check_entry(ocr_second_reader.KIND, entry)  # the entry as the fixture holds it is whole
+
+    break_entry(entry)
+
+    with pytest.raises(ValueError, match=message):
+        media_models.check_entry(ocr_second_reader.KIND, entry)
+
+
 def _token(reader: Harness, scripts: tuple[str, ...] = ("japanese", "cyrillic"), floor: float = 70.0) -> str:
     return ocr_second_reader.version_token(reader.entry, scripts, floor)
 
@@ -506,6 +647,57 @@ def test_a_cloud_cell_ignores_the_setting(reader: Harness, monkeypatch) -> None:
 
     assert _read() is None
     assert reader.starts() == 0
+
+
+def test_a_picture_with_the_reader_off_loads_no_entry(reader: Harness, monkeypatch) -> None:
+    loaded: list[str] = []
+    monkeypatch.setattr(ocr_second_reader, "load_entry", lambda: loaded.append("entry") or reader.entry)
+    monkeypatch.delenv(ocr_second_reader.SETTING_ENV)
+
+    assert _read() is None
+    assert loaded == []
+
+
+def test_a_picture_on_a_cloud_cell_loads_no_entry(reader: Harness, monkeypatch) -> None:
+    loaded: list[str] = []
+    monkeypatch.setattr(ocr_second_reader, "load_entry", lambda: loaded.append("entry") or reader.entry)
+    monkeypatch.setenv(CLOUD_MODE_ENV, "1")
+
+    assert _read() is None
+    assert loaded == []
+
+
+def test_a_fault_in_the_second_reader_keeps_tesseracts_text_and_the_label_tesseract(reader: Harness, tmp_path, monkeypatch) -> None:
+    def refuse() -> dict:
+        raise ValueError("the entry is broken")
+
+    monkeypatch.setattr(ocr_second_reader, "load_entry", refuse)
+
+    result = _picture_ocr(reader, tmp_path, monkeypatch)
+
+    assert result.engine == "tesseract" and result.text == "harbour"
+
+
+def test_an_entry_that_ships_no_served_artifact_still_loads(monkeypatch) -> None:
+    entry = copy.deepcopy(media_models.model_spec(ocr_second_reader.KIND))
+    entry.pop("artifact")
+    entry.pop("revision")  # `model_spec` adds the revision of the artifact it reads; the manifest holds none
+    manifest = SimpleNamespace(joinpath=lambda _name: SimpleNamespace(read_text=lambda encoding: json.dumps({ocr_second_reader.KIND: entry})))
+    monkeypatch.setattr(media_models, "files", lambda _package: manifest)
+
+    loaded = ocr_second_reader.load_entry()
+
+    assert "revision" not in loaded and loaded["recognisers"] == entry["recognisers"]
+
+
+def test_without_a_served_artifact_the_recogniser_that_reads_from_it_does_not_run(reader: Harness) -> None:
+    reader.entry.pop("artifact")
+    reader.regions(japanese=[(JAPANESE, 0.95)])
+
+    result = _read()
+
+    assert reader.reads() == ["read japanese"]
+    assert result is not None and result.text == JAPANESE
 
 
 def test_a_list_naming_only_cyrillic_runs_no_japanese_recogniser(reader: Harness, monkeypatch) -> None:
@@ -613,6 +805,29 @@ def test_the_doctor_warns_about_a_missing_artifact_without_downloading_it(doctor
     [check] = doctor_check()
 
     assert check.status == "warn" and "artifact" in check.message and "cyrillic" in check.message
+
+
+def test_the_doctor_says_when_the_entry_ships_no_artifact_for_a_recogniser_that_needs_one(doctor_check, reader: Harness) -> None:
+    reader.entry.pop("artifact")
+
+    [check] = doctor_check()
+
+    assert check.status == "warn" and "cyrillic" in check.message and "no served artifact" in check.message
+
+
+def test_the_doctor_names_the_runtime_modules_the_extra_installs_when_one_is_missing(doctor_check, monkeypatch) -> None:
+    monkeypatch.setattr(ocr_second_reader, "_missing_runtime_modules", lambda: ["onnxruntime"])
+
+    [check] = doctor_check()
+
+    assert check.status == "warn" and "onnxruntime" in check.message and ocr_second_reader.EXTRA in check.remediation
+
+
+def test_a_picture_keeps_the_label_tesseract_when_a_runtime_module_is_missing(reader: Harness, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ocr_second_reader, "_missing_runtime_modules", lambda: ["cv2"])
+
+    assert _picture_ocr(reader, tmp_path, monkeypatch).engine == "tesseract"
+    assert reader.starts() == 0
 
 
 def test_the_doctor_warns_for_each_script_name_the_entry_does_not_ship(doctor_check, monkeypatch) -> None:
