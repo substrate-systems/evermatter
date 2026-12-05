@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -424,6 +426,66 @@ def test_the_node_role_labels_only_what_its_checks_prove(
         "label", "node", "server-1" if role == "server" else "localhost",
         labelled(defaults["k3s_custody_swap_label"], swap), labelled(defaults["k3s_custody_core_label"], core),
         "--overwrite"]]
+
+
+@pytest.mark.parametrize(("architecture", "installed"), [("x86_64", True), ("aarch64", False)])
+def test_the_node_role_labels_a_node_only_after_it_holds_the_profile_the_chart_selects(
+    tmp_path: Path, architecture: str, installed: bool
+) -> None:
+    """Defect: the label names another digest than the chart's (a lookup that strips the file's last newline),
+    comes before the file, or lands on an architecture the profile does not cover; a Localhost cellctl then
+    stays Pending, or starts where the file is missing."""
+    import getpass
+
+    import yaml
+
+    if ANSIBLE_PLAYBOOK is None:
+        pytest.skip("set ANSIBLE_PLAYBOOK_BIN to run pinned Ansible")
+    root = tmp_path / "seccomp"
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text("#!/usr/bin/python3\nimport glob, json, sys\n"
+                       f"files = glob.glob({str(root / 'exomem' / '*')!r})\n"
+                       f"open({str(tmp_path / 'calls.jsonl')!r}, 'a').write(json.dumps([sys.argv[1:], files]) + '\\n')\n"
+                       "print('node/x labeled')\n", encoding="utf-8")
+    kubectl.chmod(0o755)
+    play = tmp_path / "seccomp.yml"
+    play.write_text(yaml.safe_dump([{"hosts": "localhost", "gather_facts": False, "vars": {
+        "ansible_facts": {"architecture": architecture, "nodename": "Server-1"}, "k3s_node_role": "server",
+        "k3s_server_host": "localhost", "k3s_custody_kubectl": [str(kubectl)],
+        "k3s_cellctl_seccomp_root": str(root), "k3s_cellctl_seccomp_owner": getpass.getuser(),
+        "k3s_cellctl_seccomp_group": getpass.getuser(),
+    }, "tasks": [{"ansible.builtin.include_role": {"name": "k3s", "tasks_from": "cellctl_seccomp.yml"}}]}]))
+
+    result = subprocess.run(
+        [str(ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local", str(play)],
+        env={**os.environ, "ANSIBLE_ROLES_PATH": str(ANSIBLE / "roles")}, capture_output=True, text=True,
+        stdin=subprocess.DEVNULL, check=False)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    profile = ROOT / "infra/helm/platform/files/seccomp/cellctl.json"
+    digest = hashlib.sha256(profile.read_bytes()).hexdigest()[:12]
+    if not installed:
+        assert not root.exists() and not (tmp_path / "calls.jsonl").exists()
+        return
+    placed = root / "exomem" / f"cellctl-{digest}.json"
+    assert placed.read_bytes() == profile.read_bytes()
+    assert [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()] == [[
+        ["label", "node", "server-1", f"node-restriction.kubernetes.io/exomem-seccomp-cellctl-{digest}=installed",
+         "--overwrite"], [str(placed)]]]
+
+
+def test_the_cellctl_seccomp_profile_is_generated_from_the_pinned_k3s_release() -> None:
+    """Defect: K3S_VERSION moves while the committed profile still comes from the old release's containerd,
+    so cellctl's Pod runs under a syscall list that the new node runtime never shipped."""
+    pinned = re.search(r'^K3S_VERSION=(\S+)$', (ROOT / "infra/tool-versions.env").read_text(encoding="utf-8"), re.M)
+    # One constant line in a Go file the generator owns: a shape check, not a read of Go code.
+    generator = re.search(r'^const k3sRelease = "([^"]+)"$',
+                          (ROOT / "infra/seccomp/cellctl/main.go").read_text(encoding="utf-8"), re.M)
+    assert pinned and generator, "K3S_VERSION or the generator's k3sRelease constant is missing"
+    assert pinned.group(1) == generator.group(1), (
+        f"K3S_VERSION is {pinned.group(1)} but the cellctl seccomp profile comes from {generator.group(1)}. "
+        "Regenerate the profile from the new release's containerd version: set that containerd in "
+        "infra/seccomp/cellctl/go.mod, run `GOARCH=amd64 go run .` there, then update k3sRelease in main.go.")
 
 
 def test_ansible_syntax_with_pinned_binary() -> None:

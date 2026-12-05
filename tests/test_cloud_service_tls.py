@@ -18,8 +18,9 @@ HOST = "service.example.test"
 def _write_certificate(directory: Path, subject: str) -> bytes:
     """A new self-signed certificate and key at `tls.crt` and `tls.key`. Returns the certificate's DER bytes.
 
-    Each certificate needs its own subject: OpenSSL 3.0 looks a self-signed issuer up by subject in the trust store and
-    stops at the first match, so two with one subject fail to verify."""
+    Each certificate needs its own subject. Before Python 3.13 the default client context does not allow partial-chain
+    verification, so OpenSSL looks a self-signed issuer up by subject in the trust store and takes the first match;
+    two certificates with one subject then fail to verify."""
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, subject)])
     now = datetime.datetime.now(datetime.UTC)

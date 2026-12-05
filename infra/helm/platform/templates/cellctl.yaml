@@ -30,6 +30,13 @@
 {{- end }}
 {{- $shared := .Values.cellctl.sharedWorker }}
 {{- /*
+cellctl's own Pod can run under a static seccomp profile instead of RuntimeDefault. The profile's name carries
+the first 12 hex digits of the committed file's SHA-256, and the Pod can land only on a node that the k3s role
+labelled for that exact file (the role's cellctl_seccomp tag). Without such a node the Pod stays Pending.
+*/ -}}
+{{- $localhostSeccomp := eq .Values.cellctl.seccompProfile "Localhost" }}
+{{- $seccompDigest := .Files.Get "files/seccomp/cellctl.json" | sha256sum | trunc 12 }}
+{{- /*
 The cell alerts' thresholds come from the observability contract the chart already
 ships (observability.yaml checks its SHA-256), so cellctl holds no second copy.
 int64 keeps Helm from printing a large JSON number as 1.073741824e+09.
@@ -422,7 +429,12 @@ spec:
       serviceAccountName: cellctl
       automountServiceAccountToken: true
       terminationGracePeriodSeconds: 30
-      {{- with .Values.cellctl.nodeSelector }}
+      {{- $nodeSelector := .Values.cellctl.nodeSelector }}
+      {{- if $localhostSeccomp }}
+      {{- /* The profile's own selectors come first, so cellctl.nodeSelector cannot override them. */}}
+      {{- $nodeSelector = merge (dict "kubernetes.io/arch" "amd64" (printf "node-restriction.kubernetes.io/exomem-seccomp-cellctl-%s" $seccompDigest) "installed") $nodeSelector }}
+      {{- end }}
+      {{- with $nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -434,7 +446,12 @@ spec:
         # signing key is readable by cellctl only through this group.
         fsGroup: 1000
         seccompProfile:
+          {{- if $localhostSeccomp }}
+          type: Localhost
+          localhostProfile: {{ printf "exomem/cellctl-%s.json" $seccompDigest | quote }}
+          {{- else }}
           type: RuntimeDefault
+          {{- end }}
       containers:
         - name: cellctl
           image: {{ .Values.cellctl.image | quote }}

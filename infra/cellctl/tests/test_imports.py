@@ -697,3 +697,47 @@ def test_a_discard_that_failed_for_a_reason_a_retry_may_fix_stops_the_cell_again
     assert _next_attempt(row, pending, failed_at, timedelta(minutes=59)) is None
     retry = _next_attempt(row, pending, failed_at, timedelta(hours=1))
     assert retry.hold_kind == "import" and retry.import_updates["observed_state"] == "cleanup_running"
+
+
+async def test_an_import_write_waits_out_a_briefly_held_cell_row(cell_db):
+    """Defect: Substrate's import authority trigger locks the cell row NOWAIT, so a write that meets a
+    transaction holding that row fails the whole pass and orphans a multipart upload created before it."""
+    import asyncio
+
+    import asyncpg
+
+    from cellctl import db
+    from tests.test_reconcile import _seed_cell
+
+    await _seed_cell(cell_db, CELL, "import-tenant")
+    owner = await asyncpg.connect(cell_db.dsn())
+    app = await asyncpg.connect(cell_db.dsn(role="substrate_app"))
+    controller = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    try:
+        await app.execute("INSERT INTO exomem_cloud_imports(cell_id,kind,declared_bytes,declared_files) VALUES($1,'adopt',4,1)", CELL)
+        import_id = (await db.read_import(controller, CELL)).import_id
+
+        async def hold_cell_row(seconds: float, locked: asyncio.Event) -> None:
+            async with owner.transaction():
+                await owner.execute("SELECT 1 FROM exomem_cloud_cells WHERE cell_id=$1 FOR UPDATE", CELL)
+                locked.set()
+                await asyncio.sleep(seconds)
+
+        locked = asyncio.Event()
+        held = asyncio.create_task(hold_cell_row(0.06, locked))
+        await locked.wait()
+        await db.write_import(controller, import_id, {"upload_id": "upload-1"})
+        await held
+        assert (await db.read_import(controller, CELL)).upload_id == "upload-1"
+
+        # A row held past the retries still fails, so the next pass retries it instead of this one hanging.
+        locked = asyncio.Event()
+        held = asyncio.create_task(hold_cell_row(1.0, locked))
+        await locked.wait()
+        with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
+            await db.write_import(controller, import_id, {"upload_id": "upload-2"})
+        await held
+    finally:
+        await owner.close()
+        await app.close()
+        await controller.close()
