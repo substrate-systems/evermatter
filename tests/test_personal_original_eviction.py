@@ -55,6 +55,17 @@ def local_store(vault, selected_store, monkeypatch):
     return values["store"], local
 
 
+@pytest.fixture
+def worker_here(vault):
+    """A supervisor in this process takes the eviction requests that a refusal makes, as the service's does."""
+    from exomem import media_worker
+
+    media_worker._EVICTION_REQUESTS.clear()
+    with media_worker._supervising(vault):
+        yield media_worker
+    media_worker._EVICTION_REQUESTS.clear()
+
+
 def test_personal_store_configuration_uses_state_and_honors_the_environment(vault, tmp_path, monkeypatch):
     monkeypatch.delenv(originals.CONFIG_ENV, raising=False)
     monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
@@ -392,7 +403,9 @@ def test_an_upload_that_eviction_cannot_make_room_for_is_refused_with_what_was_e
     assert refused.value.details["evicted_bytes"] == 600 and refused.value.details["waiting_can_help"] is False
 
 
-def test_a_personal_install_refuses_at_once_and_leaves_the_eviction_to_the_worker(vault, selected_store, monkeypatch):
+def test_a_personal_install_refuses_at_once_and_leaves_the_eviction_to_the_worker(
+    vault, selected_store, monkeypatch, worker_here,
+):
     """Catches a request that waits out the two-second budget for a verification that hashes the whole stored copy.
 
     The personal store checks a copy by reading all of its ciphertext, so the request frees nothing in its budget,
@@ -411,7 +424,7 @@ def test_a_personal_install_refuses_at_once_and_leaves_the_eviction_to_the_worke
     monkeypatch.setattr(media_store.FilesystemStore, "hold_verified", slow_hold)
     woken = []
     monkeypatch.setattr("exomem.media_worker.request_eviction",
-                        lambda woken_vault, shortfall: woken.append((woken_vault, shortfall)))
+                        lambda woken_vault, free_target: woken.append((woken_vault, free_target)))
 
     started = time.monotonic()
     with pytest.raises(OpError) as refused:
@@ -424,13 +437,13 @@ def test_a_personal_install_refuses_at_once_and_leaves_the_eviction_to_the_worke
     assert not verified and originals.original_state(vault, cached).state == "cached"
     assert not media_store._REQUEST_EVICTION.locked()
     assert not [thread for thread in threading.enumerate() if thread.name == "media-request-eviction"]
-    assert [(Path(woken_vault).resolve(), shortfall > 0) for woken_vault, shortfall in woken] == [(vault.resolve(), True)]
-    assert woken[0][1] == details["shortfall_bytes"]
+    assert [(Path(woken_vault).resolve(), target > 0) for woken_vault, target in woken] == [(vault.resolve(), True)]
+    assert woken[0][1] == details["free_bytes"] + details["shortfall_bytes"]
     assert details["waiting_can_help"] is True and "retry shortly" in refused.value.message
 
 
 def test_the_woken_pass_frees_a_refused_uploads_shortfall_on_an_install_that_is_below_its_target(
-    vault, selected_store, monkeypatch,
+    vault, selected_store, monkeypatch, worker_here,
 ):
     """Catches a refusal that promises a wait the worker never serves: its target is met, so the pass freed nothing.
 
@@ -438,14 +451,12 @@ def test_the_woken_pass_frees_a_refused_uploads_shortfall_on_an_install_that_is_
     eviction. The upload floor still refuses a ten-byte upload. The pass that the refusal wakes must free the
     refusal's shortfall and stop there, not at the target and not after draining every idle copy.
     """
-    from exomem import media_worker
-
+    media_worker = worker_here
     _configure(selected_store, vault, upload_floor_bytes=45_000, minimum_idle_seconds=0, eviction_settle_seconds=0)
     large = _cached(vault, "large", 20_000)
     small = _cached(vault, "small", 6_000)
     volume = _volume(100_000, 39_000, large, small)
     monkeypatch.setattr(shutil, "disk_usage", volume)
-    media_worker._EVICTION_REQUESTS.clear()
     assert media_store.evict_to_target(vault) == 0  # The target alone asks for nothing.
 
     with pytest.raises(OpError) as refused:
@@ -459,7 +470,8 @@ def test_the_woken_pass_frees_a_refused_uploads_shortfall_on_an_install_that_is_
     assert originals.original_state(vault, large).state == "evicted"
     assert originals.original_state(vault, small).state == "cached"
     assert volume(vault).free - free_before >= shortfall
-    # The request is spent: the next timer pass is back to the target alone.
+    # The request is spent: its target is reached, and the next timer pass is back to the target alone.
+    assert media_worker._eviction_request(vault) is None
     assert media_store.evict_to_target(vault) == 0
 
 
@@ -469,10 +481,11 @@ def test_a_served_cells_woken_pass_frees_the_requested_shortfall_below_its_targe
     _configure(selected_store, vault, minimum_idle_seconds=0, eviction_settle_seconds=0)
     large = _cached(vault, "large", 20_000)
     small = _cached(vault, "small", 6_000)
-    monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 39_000, large, small))
+    volume = _volume(100_000, 39_000, large, small)
+    monkeypatch.setattr(shutil, "disk_usage", volume)
 
     assert media_store.evict_to_target(vault) == 0
-    assert media_store.evict_to_target(vault, shortfall=14_000) == 1
+    assert media_store.evict_to_target(vault, free_target=volume(vault).free + 14_000) == 1
 
     assert originals.original_state(vault, large).state == "evicted"
     assert originals.original_state(vault, small).state == "cached"
@@ -500,7 +513,9 @@ def test_a_refusal_does_not_count_copies_that_an_unmounted_store_could_not_verif
     assert "retry shortly" not in message and headers == {}
 
 
-def test_a_store_that_an_earlier_read_still_holds_is_busy_not_unmounted(vault, selected_store, monkeypatch):
+def test_a_store_that_an_earlier_read_still_holds_is_busy_not_unmounted(
+    vault, selected_store, monkeypatch, worker_here,
+):
     """Catches a refusal that tells the owner to mount a drive that is mounted: its probe met a busy store, not a missing one."""
     cached = _short_of_room(vault, selected_store, monkeypatch, cached_bytes=6_000)
     # An earlier read of the same store holds its slot, as a slow replica operation does.
@@ -519,15 +534,13 @@ def test_a_store_that_an_earlier_read_still_holds_is_busy_not_unmounted(vault, s
 
 
 def test_a_store_that_misses_the_probe_is_slow_not_unmounted_and_the_worker_asks_it_again(
-    vault, selected_store, monkeypatch,
+    vault, selected_store, monkeypatch, worker_here,
 ):
     """Catches "reconnect it" for a drive that is mounted but slow, and a worker that forgets the room it was asked for."""
-    from exomem import media_worker
-
+    media_worker = worker_here
     cached = _short_of_room(vault, selected_store, monkeypatch, cached_bytes=6_000)
     monkeypatch.setattr(media_store, "wait_store_read",
                         lambda *args, **kwargs: (_ for _ in ()).throw(media_store.StoreReadTimedOut()))
-    media_worker._EVICTION_REQUESTS.clear()
     now = [1_000.0]
     monkeypatch.setattr(media_worker, "_clock", lambda: now[0])
 
@@ -553,15 +566,13 @@ def test_a_store_that_misses_the_probe_is_slow_not_unmounted_and_the_worker_asks
 
 
 def test_a_refusal_for_room_that_no_eviction_can_cover_wakes_nothing_and_evicts_nothing(
-    vault, selected_store, monkeypatch,
+    vault, selected_store, monkeypatch, worker_here,
 ):
     """Catches a refusal that makes the next pass evict every idle copy, below the owner's target, for room it cannot make."""
-    from exomem import media_worker
-
+    media_worker = worker_here
     _configure(selected_store, vault, upload_floor_bytes=90_000, minimum_idle_seconds=0, eviction_settle_seconds=0)
     large, small = _cached(vault, "large", 20_000), _cached(vault, "small", 6_000)
     monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 39_000, large, small))
-    media_worker._EVICTION_REQUESTS.clear()
 
     with pytest.raises(OpError) as refused:
         media_capacity.require_room(vault, 10)
@@ -573,29 +584,38 @@ def test_a_refusal_for_room_that_no_eviction_can_cover_wakes_nothing_and_evicts_
     assert [originals.original_state(vault, path).state for path in (large, small)] == ["cached", "cached"]
 
 
-def test_the_pass_drops_a_shortfall_that_the_copies_no_longer_cover(vault, selected_store, monkeypatch):
-    """Catches a pass that evicts below the target for a request that went stale: its copies left or fell in use."""
+def test_the_worker_drops_a_request_that_the_copies_cannot_cover_and_evicts_nothing_for_it(
+    vault, selected_store, monkeypatch, worker_here,
+):
+    """Catches a pass that evicts below the target for a request whose copies left or fell in use since the refusal."""
+    media_worker = worker_here
     _configure(selected_store, vault, upload_floor_bytes=45_000, minimum_idle_seconds=0, eviction_settle_seconds=0)
     large, small = _cached(vault, "large", 20_000), _cached(vault, "small", 6_000)
-    monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 39_000, large, small))
+    volume = _volume(100_000, 39_000, large, small)
+    monkeypatch.setattr(shutil, "disk_usage", volume)
 
-    assert media_store.evict_for_request(vault, 27_000) == media_store.Evicted(0)
+    assert media_store.room_covers(vault, volume(vault).free + 26_000) is True
+    assert media_store.room_covers(vault, volume(vault).free + 27_000) is False
+    media_worker.request_eviction(vault, volume(vault).free + 27_000)
+    media_worker._evict(vault)
 
+    assert media_worker._eviction_request(vault) is None
     assert [originals.original_state(vault, path).state for path in (large, small)] == ["cached", "cached"]
 
 
 def test_a_shortfall_that_needs_more_than_one_page_is_freed_by_the_worker_without_a_second_refusal(
-    vault, selected_store, monkeypatch,
+    vault, selected_store, monkeypatch, worker_here,
 ):
     """Catches a pass that frees one page of copies, drops the rest of the request, and leaves the agent to retry."""
-    from exomem import media_worker
-
+    media_worker = worker_here
     _configure(selected_store, vault, upload_floor_bytes=45_000, minimum_idle_seconds=0, eviction_settle_seconds=0)
     copies = [_cached(vault, name, 10_000) for name in ("a", "b", "c")]
     volume = _volume(100_000, 39_000, *copies)
     monkeypatch.setattr(shutil, "disk_usage", volume)
     monkeypatch.setattr(media_store, "_EVICTION_BATCH", 1)
-    media_worker._EVICTION_REQUESTS.clear()
+    checked = []
+    covers = media_store.room_covers
+    monkeypatch.setattr(media_store, "room_covers", lambda *args: checked.append(args) or covers(*args))
 
     with pytest.raises(OpError) as refused:
         media_capacity.require_room(vault, 10)
@@ -606,16 +626,19 @@ def test_a_shortfall_that_needs_more_than_one_page_is_freed_by_the_worker_withou
 
     media_worker._evict(vault)
     assert volume(vault).free - free_before < shortfall
-    assert media_worker._eviction_pending(vault) is True  # The unspent room is asked for again, not dropped.
+    assert media_worker._eviction_pending(vault) is True  # The room still asked for is not dropped, nor waited on.
     assert media_worker._EVICTION_REQUESTS[str(vault.resolve())].asked_at == asked  # And it keeps its one expiry.
     media_worker._evict(vault)
 
     assert volume(vault).free - free_before >= shortfall
-    assert media_worker._eviction_pending(vault) is False
+    assert media_worker._eviction_request(vault) is None
     assert sorted(originals.original_state(vault, path).state for path in copies) == ["cached", "evicted", "evicted"]
+    assert len(checked) == 1  # The copies were checked once for the request, not on each of its passes.
 
 
-def test_a_window_with_no_evictable_copy_does_not_say_that_none_can_be_evicted(vault, selected_store, monkeypatch):
+def test_a_window_with_no_evictable_copy_does_not_say_that_none_can_be_evicted(
+    vault, selected_store, monkeypatch, worker_here,
+):
     """Catches "no stored original can be evicted" for a vault whose first copies are in use and whose others were not read."""
     _configure(selected_store, vault, upload_floor_bytes=10_000, minimum_idle_seconds=0, eviction_settle_seconds=0)
     played, idle = _cached(vault, "played", 600), _cached(vault, "idle", 300)
@@ -634,6 +657,7 @@ def test_a_window_with_no_evictable_copy_does_not_say_that_none_can_be_evicted(v
     assert "first cached copies checked cannot be evicted now" in message and "others were not checked" in message
     assert "No stored original can be evicted" not in message and "Retry shortly" not in message
     assert disk_report.retry_headers(refused.value) == {}
+    assert worker_here._eviction_pending(vault) is True  # The copies beyond the window are the worker's to check.
 
 
 def test_a_refusal_does_not_count_copies_that_the_protection_policy_has_not_let_eviction_remove(
@@ -658,7 +682,7 @@ def test_a_refusal_does_not_count_copies_that_the_protection_policy_has_not_let_
 
 
 def test_a_refusal_reads_a_bounded_window_of_cached_copies_and_says_when_it_is_a_lower_bound(
-    vault, selected_store, monkeypatch,
+    vault, selected_store, monkeypatch, worker_here,
 ):
     """Catches a refusal whose cost grows with the number of cached copies, or one that presents a window as a total."""
     _configure(selected_store, vault, upload_floor_bytes=10_000, minimum_idle_seconds=0, eviction_settle_seconds=0)
@@ -676,6 +700,70 @@ def test_a_refusal_reads_a_bounded_window_of_cached_copies_and_says_when_it_is_a
         media_capacity.require_room(vault, 10)
     assert refused.value.details["evictable_is_lower_bound"] is True
     assert "at least 600" in refused.value.message
+
+
+def test_a_window_that_found_some_room_wakes_the_worker_and_the_worker_checks_the_rest(
+    vault, selected_store, monkeypatch, worker_here,
+):
+    """Catches a refusal that says "no" and wakes nothing for copies beyond its window that could cover the room."""
+    _configure(selected_store, vault, upload_floor_bytes=52_000, minimum_idle_seconds=0, eviction_settle_seconds=0)
+    copies = [_cached(vault, name, 2_000) for name in ("a", "b", "c", "d")]
+    volume = _volume(100_000, 39_000, *copies)  # 53,000 free and below the install's own target: 3,096 short
+    monkeypatch.setattr(shutil, "disk_usage", volume)
+    monkeypatch.setattr(media_store, "_REQUEST_WINDOW", 1)
+
+    with pytest.raises(OpError) as refused:
+        media_capacity.require_room(vault, 10)
+
+    details = refused.value.details
+    assert details["evictable_bytes"] == 2_000 < details["shortfall_bytes"] and details["evictable_is_lower_bound"] is True
+    assert details["waiting_can_help"] is None and disk_report.retry_headers(refused.value) == {}
+    assert worker_here._eviction_pending(vault) is True
+    worker_here._evict(vault)
+
+    assert volume(vault).free >= 53_000 + details["shortfall_bytes"]
+    assert sorted(originals.original_state(vault, path).state for path in copies) == [
+        "cached", "cached", "evicted", "evicted"]
+
+
+def test_a_refusal_that_cannot_count_the_evictable_copies_does_not_say_no_and_wakes_the_worker(
+    vault, selected_store, monkeypatch, worker_here,
+):
+    """Catches a refusal that reports an unreadable count as "waiting cannot help" and wakes nothing."""
+    cached = _short_of_room(vault, selected_store, monkeypatch, cached_bytes=6_000)
+    monkeypatch.setattr(media_store, "evictable_room", lambda _vault: None)
+
+    with pytest.raises(OpError) as refused:
+        media_capacity.require_room(vault, 10)
+
+    details = refused.value.details
+    assert details["evictable_bytes"] is None and details["waiting_can_help"] is None
+    assert disk_report.retry_headers(refused.value) == {}
+    assert worker_here._eviction_pending(vault) is True
+    worker_here._evict(vault)
+
+    assert originals.original_state(vault, cached).state == "evicted"
+
+
+def test_a_refusal_with_no_worker_in_this_process_does_not_say_that_eviction_is_under_way(
+    vault, selected_store, monkeypatch,
+):
+    """Catches "freeing space now" from a process whose request no worker takes: a media child or a runtime that is off."""
+    from exomem import media_worker
+
+    cached = _short_of_room(vault, selected_store, monkeypatch, cached_bytes=6_000)
+    media_worker._EVICTION_REQUESTS.clear()
+
+    with pytest.raises(OpError) as refused:
+        media_capacity.require_room(vault, 10)
+
+    details, message = refused.value.details, refused.value.message
+    assert details["evictable_bytes"] == 6_000 and details["waiting_can_help"] is None
+    assert "freeing space now" not in message and "etry shortly" not in message
+    assert f"about every {media_worker.EVICTION_INTERVAL_SECONDS:.0f} seconds" in message
+    assert disk_report.retry_headers(refused.value) == {}
+    assert media_worker._eviction_pending(vault) is False
+    assert originals.original_state(vault, cached).state == "cached"
 
 
 def test_single_request_upload_reports_vault_pressure(vault, selected_store, monkeypatch):

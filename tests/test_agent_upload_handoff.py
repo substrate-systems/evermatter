@@ -2103,10 +2103,21 @@ def test_a_send_refused_for_room_leaves_the_ticket_usable_after_room_returns(upl
     assert _post(upload_env, descriptor, data).status_code == 201
 
 
+@pytest.fixture
+def worker_here(upload_env):
+    """A supervisor in this process takes the eviction requests that a refusal makes, as the service's does."""
+    from exomem import media_worker
+
+    media_worker._EVICTION_REQUESTS.clear()
+    with media_worker._supervising(upload_env[0]):
+        yield
+    media_worker._EVICTION_REQUESTS.clear()
+
+
 @pytest.mark.parametrize(("evictable", "waiting_can_help"), [(10 * _GiB, True), (1, False), (0, False)],
                          ids=["covers-the-shortfall", "falls-short-of-it", "nothing-to-evict"])
 def test_a_refusal_for_room_asks_for_a_retry_only_when_waiting_can_help(
-    upload_env, monkeypatch, evictable, waiting_can_help,
+    upload_env, monkeypatch, worker_here, evictable, waiting_can_help,
 ):
     # Catches a Retry-After that promises room no eviction will free, including when some copy can be evicted
     # but not enough, or its absence where eviction is under way.
@@ -2126,7 +2137,7 @@ def test_a_refusal_for_room_asks_for_a_retry_only_when_waiting_can_help(
     assert refused.json()["code"] == "MEDIA_SPACE_BUSY"
 
 
-def test_a_hold_refused_for_room_answers_with_the_retry_hint_and_the_figures(upload_env, monkeypatch):
+def test_a_hold_refused_for_room_answers_with_the_retry_hint_and_the_figures(upload_env, monkeypatch, worker_here):
     # Catches a hold that turns the refusal for room into a bare quota-style error with no Retry-After and no figures.
     from exomem import media_store
 
@@ -2144,7 +2155,9 @@ def test_a_hold_refused_for_room_answers_with_the_retry_hint_and_the_figures(upl
     assert f"{_HARD_FLOOR - _GiB:,} bytes free" in refused.value.reason
 
 
-def test_a_resumable_create_refused_for_room_carries_the_retry_hint_when_waiting_can_help(upload_env, monkeypatch):
+def test_a_resumable_create_refused_for_room_carries_the_retry_hint_when_waiting_can_help(
+    upload_env, monkeypatch, worker_here,
+):
     # Catches an owner's resumable create that turns the refusal for room into a bare 503 with no Retry-After,
     # where a hold and a ticket's create already carry it.
     from exomem import media_store, upload_sessions

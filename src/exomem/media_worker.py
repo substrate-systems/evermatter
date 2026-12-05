@@ -24,6 +24,7 @@ import logging
 import os
 import queue
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -211,62 +212,112 @@ _LOCK_UNAVAILABLE_RECHECK_SECONDS = 30.0
 #: this is what would actually delay a job.
 _SUPERVISE_POLL_SECONDS = 0.5
 #: How often the supervisor checks the eviction target between jobs (D3, M3).
-_EVICTION_INTERVAL_SECONDS = 60.0
+EVICTION_INTERVAL_SECONDS = 60.0
 class _EvictionRequest(NamedTuple):
-    """A refused request's room: the bytes, when it was first asked (its one expiry), and the earliest next pass."""
+    """A refused request's room: the free bytes it asks the volume to reach, when it was first asked (its one
+    expiry), the earliest next pass, and whether the evictable copies were found to reach the target (None: unchecked)."""
 
-    shortfall: int
+    free_target: int
     asked_at: float
     ready_at: float
+    covered: bool | None = None
 
 
-#: Vaults whose refused write asked for an eviction pass now, each with the largest shortfall in bytes that a refused
-#: request still needs. A refusal answers at once and frees nothing itself; the supervisor takes the request on its
-#: next poll, so the pass runs off the request.
+#: Vaults whose refused write asked for an eviction pass, each with the largest free target that a refused request
+#: still needs. A refusal answers at once and frees nothing itself; the supervisor takes the request on its next
+#: poll, so the pass runs off the request. A request stays until the volume reaches its target, it expires, or the
+#: copies cannot cover it.
 _EVICTION_REQUESTS: dict[str, _EvictionRequest] = {}
 _EVICTION_REQUESTS_LOCK = threading.Lock()
-#: A request outlives its refusal only this long. The caller retries within it or the shortfall has changed, and a
-#: stale figure would make a later pass evict room that nobody asked for.
+#: The supervisors of this process, by vault: only one of them can take a request made in this process.
+_SUPERVISED: dict[str, int] = {}
+#: A request outlives its refusal only this long. The caller retries within it or the need has changed, and a
+#: stale target would make a later pass evict room that nobody asked for.
 _EVICTION_REQUEST_TTL_SECONDS = 600.0
-#: How long a pass that found the store silent waits before it asks the store again.
+#: How long a request that a pass could not advance waits before the next pass: the store may answer, or a copy
+#: may fall idle, by then.
 _EVICTION_HELD_RETRY_SECONDS = 5.0
 
 
-def request_eviction(vault_root: Path, shortfall: int, *, asked_at: float | None = None, wait: float = 0.0) -> None:
-    """Ask this process's supervisor for an eviction pass, after ``wait`` seconds, for the ``shortfall`` bytes a
-    refusal needs.
+@contextlib.contextmanager
+def _supervising(vault_root: Path):
+    """Mark this process as running a supervisor for the vault, the only kind that takes an eviction request."""
+    key = str(Path(vault_root).resolve())
+    with _EVICTION_REQUESTS_LOCK:
+        _SUPERVISED[key] = _SUPERVISED.get(key, 0) + 1
+    try:
+        yield
+    finally:
+        with _EVICTION_REQUESTS_LOCK:
+            _SUPERVISED[key] -= 1
+            if not _SUPERVISED[key]:
+                del _SUPERVISED[key]
 
-    Requests for one vault coalesce into one, which keeps the largest outstanding shortfall; each vault holds one
-    entry, so the registry is bounded by the vaults this process serves. A pass that stops before it has freed the
-    room posts the remainder again with the time of the first ask, so the request keeps its one expiry.
+
+def eviction_worker_present(vault_root: Path) -> bool:
+    """Whether a supervisor in this process takes eviction requests for the vault.
+
+    A request lives in this process only. A refusal raised elsewhere (a media child, a command, or a process
+    whose media runtime is off) cannot wake the worker, and must not say that it did.
+    """
+    with _EVICTION_REQUESTS_LOCK:
+        return str(Path(vault_root).resolve()) in _SUPERVISED
+
+
+def request_eviction(vault_root: Path, free_target: int) -> None:
+    """Ask this process's supervisor for eviction passes until the volume has ``free_target`` bytes free.
+
+    The target is absolute: the refusal's free space plus its shortfall. Requests for one vault coalesce into one,
+    which keeps the largest target and the first ask's expiry; each vault holds one entry, so the registry is
+    bounded by the vaults this process serves. A target that grew needs its coverage checked again.
     """
     key = str(Path(vault_root).resolve())
-    now = _clock()
-    asked = now if asked_at is None else asked_at
-    if now - asked >= _EVICTION_REQUEST_TTL_SECONDS or shortfall <= 0:
+    if free_target <= 0:
         return
+    now = _clock()
     with _EVICTION_REQUESTS_LOCK:
         held = _EVICTION_REQUESTS.get(key)
         if held is None or now - held.asked_at >= _EVICTION_REQUEST_TTL_SECONDS:
-            _EVICTION_REQUESTS[key] = _EvictionRequest(int(shortfall), asked, now + wait)
+            _EVICTION_REQUESTS[key] = _EvictionRequest(int(free_target), now, now)
         else:
-            _EVICTION_REQUESTS[key] = _EvictionRequest(
-                max(held.shortfall, int(shortfall)), max(held.asked_at, asked), min(held.ready_at, now + wait))
+            grew = free_target > held.free_target
+            _EVICTION_REQUESTS[key] = held._replace(
+                free_target=max(held.free_target, int(free_target)), ready_at=min(held.ready_at, now),
+                covered=None if grew else held.covered)
+
+
+def _eviction_request(vault_root: Path) -> _EvictionRequest | None:
+    """The request that the pass about to run must serve; None when nothing is waiting or it expired."""
+    key = str(Path(vault_root).resolve())
+    with _EVICTION_REQUESTS_LOCK:
+        held = _EVICTION_REQUESTS.get(key)
+        if held is not None and _clock() - held.asked_at >= _EVICTION_REQUEST_TTL_SECONDS:
+            del _EVICTION_REQUESTS[key]
+            return None
+        return held
 
 
 def _eviction_pending(vault_root: Path) -> bool:
-    """Whether an unexpired request is due for a pass. It stays until a pass takes it."""
-    with _EVICTION_REQUESTS_LOCK:
-        held = _EVICTION_REQUESTS.get(str(Path(vault_root).resolve()))
-        now = _clock()
-        return held is not None and held.ready_at <= now and now - held.asked_at < _EVICTION_REQUEST_TTL_SECONDS
+    """Whether an unexpired request is due for a pass."""
+    held = _eviction_request(vault_root)
+    return held is not None and held.ready_at <= _clock()
 
 
-def _take_eviction(vault_root: Path) -> _EvictionRequest | None:
-    """The request that the pass about to run must serve; None when nothing is waiting or it expired."""
+def _settle_eviction(vault_root: Path, request: _EvictionRequest, *, reached: bool = False,
+                     covered: bool | None = None, progressed: bool = False) -> None:
+    """Record what a pass did for ``request``: drop it when its target is reached or its copies cannot cover it, wait
+    a few seconds when the pass advanced nothing, or go on at once. A request that grew meanwhile is left as merged."""
+    key = str(Path(vault_root).resolve())
     with _EVICTION_REQUESTS_LOCK:
-        held = _EVICTION_REQUESTS.pop(str(Path(vault_root).resolve()), None)
-    return None if held is None or _clock() - held.asked_at >= _EVICTION_REQUEST_TTL_SECONDS else held
+        held = _EVICTION_REQUESTS.get(key)
+        if held is None or held.free_target != request.free_target:
+            return
+        if reached or covered is False:
+            del _EVICTION_REQUESTS[key]
+        elif covered:
+            _EVICTION_REQUESTS[key] = held._replace(covered=True)
+        elif not progressed:
+            _EVICTION_REQUESTS[key] = held._replace(ready_at=_clock() + _EVICTION_HELD_RETRY_SECONDS)
 
 
 #: The handed-off offloads and scene frames one pass of the hand-off thread takes; the next pass takes the rest.
@@ -2549,9 +2600,13 @@ class MediaWorker:
             return None
 
     def _supervise(self) -> None:
+        with _supervising(self._vault_root):
+            self._supervise_loop()
+
+    def _supervise_loop(self) -> None:
         assert self._store is not None
         relaunch_after = 0.0
-        eviction_at = _clock() + _EVICTION_INTERVAL_SECONDS
+        eviction_at = _clock() + EVICTION_INTERVAL_SECONDS
         eviction: threading.Thread | None = None
         #: The last child exited because the GPU is busy, and the supervisor waits to ask again.
         gpu_hold = False
@@ -2589,7 +2644,7 @@ class MediaWorker:
                             eviction = threading.Thread(target=_evict, args=(self._vault_root,),
                                                         name="exomem-media-eviction", daemon=True)
                             eviction.start()
-                        eviction_at = _clock() + _EVICTION_INTERVAL_SECONDS
+                        eviction_at = _clock() + EVICTION_INTERVAL_SECONDS
                     child = self._child
                     running = child is not None and child.poll() is None
                     if brakes and (running or self._pressure_high):
@@ -3703,19 +3758,26 @@ def idle_seconds_setting() -> float:
 def _evict(vault_root: Path) -> None:
     """Check the eviction target after a job or on the timer; a failure never stops the worker (D3, M3).
 
-    A pass takes the shortfall that a refusal asked for, so it frees that room even when the target asks for none.
-    One that stops before the room is free asks again for the rest, so the agent never has to retry.
+    A pass serves the request that a refusal made, so it frees that room even when the target asks for none. The
+    request stays until its room is free, so the agent never has to retry. Its copies are checked once.
     """
     from . import media_store
 
-    request = _take_eviction(vault_root)
+    request = _eviction_request(vault_root)
     try:
-        evicted = media_store.evict_for_request(vault_root, 0 if request is None else request.shortfall)
-        if request is not None and evicted.owed:
-            request_eviction(vault_root, evicted.owed, asked_at=request.asked_at,
-                             wait=_EVICTION_HELD_RETRY_SECONDS if evicted.held else 0.0)
+        if request is not None and request.covered is None:
+            covered = media_store.room_covers(vault_root, request.free_target)
+            _settle_eviction(vault_root, request, covered=covered)
+            request = request._replace(covered=covered) if covered else None
+        count = media_store.evict_to_target(vault_root, free_target=None if request is None else request.free_target)
+        if request is not None:
+            usage = shutil.disk_usage(vault_root)
+            _settle_eviction(vault_root, request, reached=usage.free >= min(request.free_target, usage.total),
+                             progressed=count > 0)
     except Exception:  # noqa: BLE001 - the next job or tick checks again
         log.warning("media worker: eviction deferred", exc_info=True)
+        if request is not None:
+            _settle_eviction(vault_root, request)
     _drain(vault_root)
 
 

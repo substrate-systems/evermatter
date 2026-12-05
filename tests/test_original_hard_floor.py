@@ -86,25 +86,23 @@ def test_a_refusal_with_nothing_to_evict_does_not_ask_the_eviction_worker(vault,
     assert media_worker._eviction_pending(vault) is False
 
 
-def test_requests_for_one_vault_keep_the_largest_shortfall_until_they_expire(vault, monkeypatch):  # noqa: F811
-    """Catches a later small refusal that lowers the room an earlier large one needs, and a stale figure that lingers."""
+def test_requests_for_one_vault_keep_the_largest_target_and_the_first_expiry(vault, monkeypatch):  # noqa: F811
+    """Catches a later small refusal that lowers the room an earlier large one needs, and a stale target that lingers."""
     from exomem import media_worker
 
     media_worker._EVICTION_REQUESTS.clear()
     now = [1_000.0]
     monkeypatch.setattr(media_worker, "_clock", lambda: now[0])
     media_worker.request_eviction(vault, 9 * MiB)
+    now[0] += 100
     media_worker.request_eviction(vault, 2 * MiB)
-    assert media_worker._take_eviction(vault).shortfall == 9 * MiB
+    held = media_worker._eviction_request(vault)
+    assert (held.free_target, held.asked_at) == (9 * MiB, 1_000.0)
 
-    media_worker.request_eviction(vault, 5 * MiB)
-    now[0] += media_worker._EVICTION_REQUEST_TTL_SECONDS
-    assert media_worker._eviction_pending(vault) is False
-    media_worker.request_eviction(vault, MiB)  # The expired 5 MiB does not outlive its refusal into this one.
-    assert media_worker._take_eviction(vault).shortfall == MiB
-    media_worker.request_eviction(vault, 4 * MiB)
-    now[0] += media_worker._EVICTION_REQUEST_TTL_SECONDS
-    assert media_worker._take_eviction(vault) is None
+    now[0] += media_worker._EVICTION_REQUEST_TTL_SECONDS - 100  # The first ask's expiry, however late the last one.
+    assert media_worker._eviction_request(vault) is None
+    media_worker.request_eviction(vault, MiB)  # The expired 9 MiB does not outlive its refusal into this one.
+    assert media_worker._eviction_request(vault).free_target == MiB
 
 
 @pytest.mark.parametrize(("total", "policy", "expected"), [

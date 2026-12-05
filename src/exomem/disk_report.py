@@ -40,7 +40,8 @@ class RefusalFacts:
     they were counted, and what eviction could free. ``evictable_bytes`` is None when unknown, and a lower
     bound when ``evictable_at_least``; ``eviction_blocked`` names why no eviction can run (a `media_store`
     `EVICTION_*` reason); ``store_busy`` says the store has not answered because an earlier read holds it, and
-    ``store_slow`` that it has not answered in time."""
+    ``store_slow`` that it has not answered in time. ``worker_present`` says that an eviction worker in this
+    process takes a request for room; one that is not here cannot be woken."""
 
     originals_bytes: int | None
     originals_as_of: str | None
@@ -49,6 +50,7 @@ class RefusalFacts:
     eviction_blocked: str | None = None
     store_busy: bool = False
     store_slow: bool = False
+    worker_present: bool = False
 
 
 #: What a person can do when eviction cannot run, by the reason `media_store` gives; each ends the advice sentence.
@@ -81,9 +83,11 @@ class SpaceRefusal(OpError):
 
     It is raised inside the allocation lock from the room's own figures alone. `make_room` evicts idle cached
     copies for the shortfall, with no lock held. The message, details and remediation read the recorded figures on
-    first use, which is after the caller has released its locks: they say whether waiting can help, which is only
-    when the evictable copies cover the shortfall, and then wake the eviction worker with that shortfall. A
-    shortfall that eviction cannot cover wakes nothing.
+    first use, which is after the caller has released its locks: they say whether waiting can help. That holds when
+    the evictable copies cover the shortfall, or may cover it (the count failed, or stopped at its window); the
+    refusal then wakes this process's eviction worker for the free space the allocation needs, and the worker
+    checks the coverage itself. Where no worker in this process can take the request, the refusal wakes nothing and
+    says when the worker next runs. A shortfall that eviction cannot cover wakes nothing either.
     """
 
     message = _explained("message")
@@ -128,7 +132,7 @@ class SpaceRefusal(OpError):
             if self.vault is not None and self.wakes_worker:
                 from . import media_worker
 
-                media_worker.request_eviction(self.vault, self.shortfall)
+                media_worker.request_eviction(self.vault, self._figures["free"] + self.shortfall)
         return self
 
     def _say(self, facts: RefusalFacts | None) -> None:
@@ -151,20 +155,30 @@ class SpaceRefusal(OpError):
         busy = facts is not None and facts.store_busy
         slow = facts is not None and facts.store_slow
         covered = blocked is None and evictable is not None and evictable >= self.shortfall
-        #: The eviction worker is woken only for room that its copies cover; a slow store is waited for.
-        self.wakes_worker = covered
+        # Unknown, never "no": the count failed, or it stopped at its window short of the shortfall with more beyond
+        # it. The worker's own coverage check decides, so the refusal wakes it as for a covered shortfall.
+        unknown = blocked is None and not covered and (evictable is None or at_least)
+        present = facts is not None and facts.worker_present
+        helpable = covered or unknown
+        #: The worker is woken only where room may come, and only where a worker in this process can take the request.
+        self.wakes_worker = helpable and present
+        # A slow store is waited for, and a worker elsewhere runs on its own schedule: neither promises a retry.
         waiting: bool | None = covered
-        # The read stopped at its window with no eligible copy in it: the copies beyond were not checked, so whether
-        # waiting helps is unknown, never "no". So is a store that did not answer the probe in time.
-        unchecked = blocked is None and evictable == 0 and at_least
-        if unchecked or (slow and covered):
+        if unknown or (slow and covered) or (helpable and not present):
             waiting = None
+        unchecked = unknown and evictable == 0
         # With no media store there is no upload floor: the hard floor is the only one to lower, by this key.
         lower = "set `small_save_floor_bytes` lower in the media store policy" if blocked == "no_store" \
             else "lower the floor"
         free_space = f"free disk space on the vault's volume, or {lower}."
         if blocked is not None:
             advice = f"{_EVICTION_BLOCKED[blocked]} {free_space}"
+        elif helpable and not present and facts is not None:
+            from .media_worker import EVICTION_INTERVAL_SECONDS
+
+            advice = (f"No media worker in this process can take this request. Eviction runs on the worker's own "
+                      f"schedule, about every {EVICTION_INTERVAL_SECONDS:.0f} seconds, and only down to its own "
+                      f"target, so it may not free this much, or any. {free_space}")
         elif evictable is None:
             advice = "Free disk space on the vault's volume, or lower the floor."
         elif slow and covered:
@@ -304,7 +318,7 @@ def refusal_facts(vault: Path | None) -> RefusalFacts:
     """
     if vault is None:
         return RefusalFacts(None, None, None)
-    from . import media_store
+    from . import media_store, media_worker
 
     recorded = media_store.recorded_local_originals(vault)
     room = media_store.evictable_room(vault)
@@ -312,7 +326,7 @@ def refusal_facts(vault: Path | None) -> RefusalFacts:
                         None if recorded is None else recorded["observed_at"],
                         None if room is None else room.bytes, room is not None and room.at_least,
                         None if room is None else room.blocked, room is not None and room.store_busy,
-                        room is not None and room.store_slow)
+                        room is not None and room.store_slow, media_worker.eviction_worker_present(vault))
 
 
 def report(vault: Path) -> dict[str, object]:
