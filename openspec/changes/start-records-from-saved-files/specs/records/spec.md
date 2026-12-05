@@ -101,7 +101,7 @@ A preview of a table without a `collection` SHALL return a `records.create` call
 
 ### Requirement: A preview drafts no create where the rows may be kept
 
-While the list of matching collections is partial, a preview without a `collection` SHALL draft no create and SHALL give the same preview call to send again. When matched rows of a listed collection agree on a field whose values all differ in the file, it SHALL draft no create, SHALL lead with that collection's call, and SHALL give the preview with `draft: "create"` that drafts one.
+While the list of matching collections is partial, a preview without a `collection` SHALL draft no create and SHALL give the same preview call to send again. When matched rows of a listed collection whose lifecycle is `active` agree on a field whose values all differ in the file, it SHALL draft no create, SHALL lead with that collection's call, and SHALL give the preview with `draft: "create"` that drafts one. A listed collection SHALL carry its lifecycle, and one whose lifecycle is not `active` SHALL offer no call.
 
 #### Scenario: The search does not finish
 
@@ -112,6 +112,11 @@ While the list of matching collections is partial, a preview without a `collecti
 
 - **WHEN** an agent previews a file whose ids a collection holds, whose rows hold the stored `label` of each matched row, and the collection's extension preview is listed
 - **THEN** the reply drafts no create, leads with that extension preview, and gives the preview that drafts a create
+
+#### Scenario: A retired collection holds the rows
+
+- **WHEN** an agent retires the collection that holds an export's rows and then previews the same export
+- **THEN** the reply lists the collection as retired, offers no call for it and drafts the create
 
 #### Scenario: Only the ids are shared
 

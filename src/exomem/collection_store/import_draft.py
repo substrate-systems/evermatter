@@ -711,8 +711,10 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         "collections": found.get("collections", {"listed": [], "more": 0, "partial": False}),
     })
     asked = request.draft == "create"
-    # A collection leads only when its matched rows agree on a field that identifies a row: the ids alone may be chance.
-    lead = next((entry for entry in reply["collections"]["listed"] if entry["agreement"]["agreeing"]), None)
+    # A collection leads only when its matched rows agree on a field that identifies a row, since the ids alone may be
+    # chance, and it offers a call to send.
+    lead = next((entry for entry in reply["collections"]["listed"]
+                 if entry["agreement"]["agreeing"] and (entry["refresh"] or entry.get("extension"))), None)
     if lead is not None and not asked:
         # The collection holds these rows, and a create would split them in two; an agent with a reason asks for it.
         reply["draft"] = _found(lead, raw)
@@ -807,13 +809,17 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
     paths = set(table.columns)
     [key_name] = stored.manifest.schema.natural_key
     agreement = _agreement(stored, table, column, matched)
+    lifecycle = stored.manifest.lifecycle
     text = f"{stored.title} holds {count} of {looked} ids"
+    bare = {"collection_id": stored.collection_id, "title": stored.title, "lifecycle": lifecycle, "matching": count,
+            "looked_up": looked, "agreement": agreement, "refresh": []}
+    # `active` is the lifecycle that a create writes; a collection retired or otherwise set aside takes no new rows.
+    if lifecycle != "active":
+        return {**bare, "text": f"{text}, but it is {lifecycle}, so no call is offered"}
     if agreement["compared"] and not agreement["agreeing"]:
         # No matched row holds a stored value in a shared field: other rows that share the ids, so no call is offered.
-        return {"collection_id": stored.collection_id, "title": stored.title, "matching": count, "looked_up": looked,
-                "agreement": agreement, "refresh": [],
-                "text": f"{text}, but no matched row agrees on {', '.join(agreement['compared_on'])}: these look like "
-                        "other rows with the same ids, so no call is offered"}
+        return {**bare, "text": f"{text}, but no matched row agrees on {', '.join(agreement['compared_on'])}: these "
+                                "look like other rows with the same ids, so no call is offered"}
     if agreement["agreeing"]:
         text += (f"; {agreement['agreeing']} of {agreement['compared']} matched rows agree on "
                  f"{', '.join(agreement['agreeing_on'])}")
@@ -842,10 +848,7 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
             "preview": _route({"action": "import", "collection": stored.collection_id, "import_request": request})})
     refreshes.sort(key=lambda entry: len(entry["absent"]))
     new = sorted(path for path in paths if path not in covered and table.columns[path].kinds)
-    entry: dict[str, Any] = {
-        "collection_id": stored.collection_id, "title": stored.title, "matching": count, "looked_up": looked,
-        "agreement": agreement, "text": text, "refresh": refreshes,
-    }
+    entry: dict[str, Any] = {**bare, "text": text, "refresh": refreshes}
     if new or not refreshes:
         mapping = {"rows": rows.text} if rows is not None else {}
         mapping["fields"] = {key_name: _source(table, column, stored.manifest.schema.fields[key_name].type)}

@@ -52,7 +52,11 @@ def send(root: Path, route: dict) -> dict:
 
 def keep(root: Path, name: str, content: str, **request) -> str:
     """A saved export kept as Records by its drafted calls, as an agent keeps it; returns the collection id."""
-    draft = preview(root, saved(root, name, content), **request)["draft"]
+    return kept_from(root, preview(root, saved(root, name, content), **request)["draft"])
+
+
+def kept_from(root: Path, draft: dict) -> str:
+    """Send a preview's drafted create and start calls, and drive the import to its end; returns the collection id."""
     send(root, draft["create"])
     job = send(root, draft["start"])
     cid = draft["start"]["args"].get("collection") or draft["start"]["args"]["arguments"]["collection"]
@@ -223,3 +227,21 @@ def test_an_extension_draft_from_a_read_the_limit_cut_short_counts_at_least(serv
     assert (rows["match_stored"], rows["would_insert"]) == (None, None)
     assert rows["match_stored_at_least"] == rows["read"] and rows["would_insert_at_least"] == 0
     assert "insert" in draft["next"]  # the agent is told that the import inserts rows this preview did not count
+
+
+def test_a_retired_collection_is_listed_with_its_lifecycle_and_never_leads(service):
+    """Defect: after the agent retired a collection, the next preview of the same export led with its refresh and
+    drafted no create, so the rows could only go back into the retired collection."""
+    draft = preview(service.root, saved(service.root, "members-2026-11.csv", EXPORT))["draft"]
+    members = kept_from(service.root, draft)
+    created = draft["create"]["args"].get("manifest_text") or draft["create"]["args"]["arguments"]["manifest_text"]
+    guards = served_call(service.root, "record_memory", action="inspect", collection=members)["lifecycle_guards"]
+    served_call(service.root, "record_memory", action="revise", collection=members, why="retire", **guards,
+                manifest_text=created.replace("lifecycle: active", "lifecycle: retired"))
+
+    reply = preview(service.root, saved(service.root, "members-2026-12.csv", EXPORT))
+
+    assert "create" in reply["draft"]
+    [entry] = reply["collections"]["listed"]
+    assert (entry["collection_id"], entry["lifecycle"]) == (members, "retired")
+    assert entry["refresh"] == [] and "extension" not in entry
