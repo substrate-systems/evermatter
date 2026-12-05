@@ -907,7 +907,7 @@ class EditBack:
         return owned
 
     def run(self, writer, *, now: float, mutate: Callable | None = None,
-            limit: int | None = None, full_pass: bool = True) -> float:
+            limit: int | None = None, full_pass: bool = True, defer_physical=False) -> float:
         """Advance one bounded view window; periodic scans and direct notifications share turns."""
         from .runtime import VIEW_BATCH_PATHS
 
@@ -916,24 +916,31 @@ class EditBack:
         state = self._state(writer)
         due = [row[0] for row in state.due(now, limit)]
         sweep = state.phase != "idle" or now >= state.next_full
+        candidates_paused = defer_physical and state.phase == "candidates"
+        if candidates_paused:
+            sweep = state.after is not None or now >= state.next_full
         # Alternate the two view workloads so continuous direct edits cannot starve the census.
         census_turn = sweep and (not due or self._census_turn)
         self._census_turn = not census_turn
         if census_turn:
-            if state.phase == "observe":
-                paths = state.observation_paths(limit)
-                self._observations(writer, state, paths, now, mutate, limit)
+            if state.phase == "observe" or candidates_paused:
+                paths = state.observation_paths(limit, restart_at=now + FULL_PASS_SECONDS if candidates_paused else None)
+                self._observations(writer, state, paths, now, mutate, limit, defer_physical=defer_physical)
             else:
                 state.step(writer, now=now, limit=limit,
                            candidate=lambda row, at: self._detached(writer, state, row, at, mutate))
         elif due:
-            self._observations(writer, state, due, now, mutate, limit)
+            self._observations(writer, state, due, now, mutate, limit, defer_physical=defer_physical)
         self._next_full = state.next_full
-        self._next_work = now + state.wait(now)
+        candidates_paused = defer_physical and state.phase == "candidates"
+        delay = state.wait(now, defer_candidates=candidates_paused)
+        if candidates_paused:
+            delay = min(delay, SETTLE_SECONDS)  # Recheck the pause before the next detached write is due.
+        self._next_work = now + delay
         self.last_status = state.status()
         return self.wait(now)
 
-    def _observations(self, writer, state, paths, now, mutate, limit):
+    def _observations(self, writer, state, paths, now, mutate, limit, *, defer_physical=False):
         if not paths:
             return
         force = {path for path in paths if state.seen(path) is not None or state.db.execute(
@@ -945,11 +952,15 @@ class EditBack:
                 state.forget(path)
         own = []
         for observation in observations:
-            if observation.projection["kind"] == "history" and not observation.own:
+            if observation.projection["kind"] == "history" and not observation.own and not defer_physical:
                 # Only the store writes a history page: reconcile re-renders an edit, an overwrite or a deletion.
                 mutate(writer.reconcile_views, paths={observation.path: observation})
                 continue
             if observation.own:
+                if defer_physical and observation.projection["state"] == "held":
+                    # Resolving the hold may retire its physical correction.
+                    state.remember(observation.path, _Seen(observation.digest, now))
+                    continue
                 state.forget(observation.path)
                 own.append(observation)
                 continue
@@ -964,7 +975,7 @@ class EditBack:
             if now < seen.due():
                 continue
             try:
-                acted = self._act(writer, observation, seen, now, mutate)
+                acted = self._act(writer, observation, seen, now, mutate, defer_physical=defer_physical)
             except (collections.CollectionError, connection.CollectionStoreError, OpError) as error:
                 if isinstance(error, OpError) and error.code != connection.BASIS_MOVED:
                     raise  # only a moved basis is this pass's to retry; any other OpError keeps its route
@@ -997,9 +1008,12 @@ class EditBack:
         """Seconds until the next bounded view turn; all clocks are monotonic."""
         return max(0.0, min(self._next_work, self._next_full) - now)
 
-    def _act(self, writer, observation, seen, now, mutate) -> bool:
+    def _act(self, writer, observation, seen, now, mutate, *, defer_physical=False) -> bool:
         """Act on one settled view; False keeps it settling, as an invalid view not yet held."""
         projection = observation.projection
+        if defer_physical and (observation.digest is None or projection["kind"] == "history"):
+            seen.retry = now + SETTLE_SECONDS
+            return False
         if observation.digest is None:
             if projection["published_sha256"] is not None:  # else it was never installed
                 mutate(writer.reconcile_views, paths={observation.path: observation})
@@ -1013,6 +1027,11 @@ class EditBack:
                 found = None
             else:
                 found = classify(writer, projection, observation.raw)
+        if defer_physical:
+            seen.retry = now + SETTLE_SECONDS
+            if not preserved and found.code == FOREIGN:
+                mutate(writer.reconcile_views, paths={observation.path: observation}, defer_physical=True)
+            return False  # The observed path still needs its install pass after the hold is recorded.
         if preserved:
             mutate(writer.reconcile_views, paths={observation.path: observation})
             return True
