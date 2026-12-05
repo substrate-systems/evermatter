@@ -37,6 +37,7 @@ PHRASES = {
     "sample.ods": "barley harvest tally",
     "sample.odp": "tidal observatory briefing",
     "sample.rtf": "amber lighthouse keeper journal",
+    "sample.srt": "ferry timetable for spring",
     "sample.txt": "pine resin storage notes",
     "sample.eml": "orchard ladder repair schedule",
     "sample.ics": "beekeeping guild assembly",
@@ -229,6 +230,9 @@ def main(out: Path) -> None:
         + PHRASES["sample.rtf"]
         + r"\b0  begins here.\par}",
         encoding="ascii",
+    )
+    (out / "sample.srt").write_text(
+        f"1\n00:00:01,000 --> 00:00:04,000\nThe {PHRASES['sample.srt']}\nis on the pier.\n", encoding="utf-8"
     )
     (out / "sample.txt").write_text(f"Reminder: {PHRASES['sample.txt']}.\n", encoding="utf-8")
     (out / "sample.eml").write_text(
