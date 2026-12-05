@@ -604,6 +604,32 @@ def _owner_name_change(
             raise
 
 
+class _FileEffect:
+    """Whether a held file effect has happened inside an owner scope."""
+
+    __slots__ = ("done",)
+
+    def __init__(self) -> None:
+        self.done = False
+
+
+@contextmanager
+def _effect_registered_or_dropped(vault_root: Path, *, applies: bool) -> Iterator[_FileEffect]:
+    """Drop the warm inventory when a scope raises after its file effect and before registration.
+
+    A check after the effect, or the registration itself, can still raise. The new name then holds
+    a private file that the inventory lacks, so the inventory and the scope's logged names cannot
+    be trusted. External-state names never enter the inventory.
+    """
+    effect = _FileEffect()
+    try:
+        yield effect
+    except BaseException:
+        if applies and effect.done:
+            invalidate_identity_catalogue(vault_root)
+        raise
+
+
 def _name_holds(
     filesystem: held_fs.HeldFilesystem, parent: held_fs.HeldDirectory, leaf: str,
     identity: held_fs.StableIdentity | None,
@@ -5279,7 +5305,7 @@ def _publish_owner_bytes(
         root,
         descriptor_ids=(descriptor_id,),
         identity_may_change=not route.external,
-    ):
+    ), _effect_registered_or_dropped(root, applies=not route.external) as effect:
         acquired = held_fs.acquire(route.trust_root)
         if not acquired.ok:
             raise RuntimeError("private byte publication cannot acquire the vault")
@@ -5316,6 +5342,7 @@ def _publish_owner_bytes(
                 )
                 if not result.ok:
                     raise RuntimeError("private byte publication was refused")
+                effect.done = True
                 identity = result.require()
                 if not _owner_directory_is_current(filesystem, parent):
                     raise RuntimeError("private byte publication parent changed")
@@ -5836,7 +5863,7 @@ def _move_owner_file(
         root,
         descriptor_ids=(source_descriptor_id, destination_descriptor_id),
         identity_may_change=not source_route.external,
-    ):
+    ), _effect_registered_or_dropped(root, applies=not source_route.external) as effect:
         acquired = held_fs.acquire(source_route.trust_root)
         if not acquired.ok:
             raise OSError("private move cannot acquire the vault")
@@ -5911,6 +5938,7 @@ def _move_owner_file(
                         )
                         if not moved.ok:
                             raise OSError("private move was refused")
+                        effect.done = True
                         expected = source_file.identity
 
                     if not _owner_directory_is_current(

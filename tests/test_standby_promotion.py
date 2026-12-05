@@ -1486,11 +1486,11 @@ def test_the_outgoing_workers_replica_publication_keeps_the_carried_inventory(
 def test_an_owner_that_fails_after_its_advance_keeps_the_carry_only_when_its_names_hold(
     monkeypatch, tmp_path: Path, left_a_name: bool
 ) -> None:
-    """A publication that retries ends its advancing scope with an error, which used to break the chain.
+    """An owner's step that fails after its scope advanced the generation still logs its names.
 
-    The replica's publication does that when a commit lands while it hashes. An owner that shows its
-    names still hold what it registered changed none, so promotion carries the inventory. One that
-    cannot drops its own process's inventory, and promotion walks again.
+    An owner name change can fail that way. An owner that shows its names still hold what it
+    registered changed none, so promotion carries the inventory. One that cannot drops its own
+    process's inventory, and promotion walks again.
     """
     from exomem import reserved_paths
 
@@ -1527,6 +1527,41 @@ def test_an_owner_that_fails_after_its_advance_keeps_the_carry_only_when_its_nam
         assert record["identity_catalogue_cause"] == "generation-moved"
     else:
         assert record["identity_catalogue"] == "carried-until-proved"
+
+
+def test_a_publication_that_fails_after_writing_its_file_makes_promotion_walk_again(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The outgoing worker writes a private file, then a later check raises before it registers it.
+
+    The new name holds a file that no inventory knows, so the standby's inventory must not be carried.
+    """
+    from exomem import reserved_paths
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    inventory = reserved_paths._baseline_identity_catalogue(vault_root)
+    relations = vault_root / "Knowledge Base" / "Notes" / f"note.md{reserved_paths.RELATIONS_FILE_SUFFIX}"
+    checks = iter([True, False])
+    monkeypatch.setattr(reserved_paths, "_owner_directory_is_current", lambda *_args: next(checks))
+
+    with pytest.raises(RuntimeError, match="parent changed"):
+        with reserved_paths._subsystem_authority_scope("vault_store.relationships"):
+            reserved_paths._publish_owner_bytes(
+                vault_root, relations, reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID, b"{}\n",
+            )
+    assert relations.exists()
+    # The standby is another process: it still holds the inventory from before the write.
+    with reserved_paths._PUBLISHED_IDENTITY_LOCK:
+        reserved_paths._BASELINE_IDENTITY_CATALOGUES[reserved_paths._vault_identity_key(vault_root)] = inventory
+    monkeypatch.setattr(reserved_paths, "prove_carried_identity_catalogue", lambda _root: None)
+    monkeypatch.setattr(
+        reserved_paths, "schedule_identity_catalogue_warm", lambda root, *, defer_projections: None,
+    )
+
+    record = service_standby.promote(vault_root, migrated=False)
+
+    assert record["identity_catalogue"] == "rebuild-after-promotion"
+    assert record["identity_catalogue_cause"] == "generation-moved"
 
 
 def test_an_originals_stage_left_by_a_dead_worker_stays_in_the_carried_inventory(
