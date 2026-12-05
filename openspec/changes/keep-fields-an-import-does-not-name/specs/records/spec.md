@@ -19,9 +19,28 @@ For a file row whose natural key a current row holds, an import job into a colle
 - **WHEN** an import restates every stored row with the values they already hold, in a collection that declares no `sources` list
 - **THEN** every row is `unchanged`, `restated_existing` counts each of them, and no row transaction is written
 
+### Requirement: An import keeps a log entry's note and drops a replaced instant's offset
+
+An import into a log collection SHALL keep the note in a stored entry's heading, unless the mapping names the note's field. When an import changes a datetime field, it SHALL NOT keep the stored value of the offset field that the datetime field declares, unless the mapping names that field.
+
+#### Scenario: A note in a log entry's heading
+
+- **WHEN** a person wrote a note in the heading of an imported log entry and a newer file restates the entry
+- **THEN** the entry holds the newer values and the note
+
+#### Scenario: The same start time again
+
+- **WHEN** the same mapping restates the start time that the row holds
+- **THEN** the row keeps its offset
+
+#### Scenario: A new start time without an offset
+
+- **WHEN** a row holds a start time with the offset `+09:00` and a mapping that names only the start time imports a new one
+- **THEN** the row holds the new start time and no offset
+
 ### Requirement: A required field that a mapping does not name comes from the stored row
 
-An import job SHALL check a required field that its mapping does not name on the merged row. A file row that matches no current row SHALL be refused with `SCHEMA_REQUIRED_FIELD` naming a required field that it lacks. Preview SHALL count each row as the job does.
+An import job SHALL check a required field that its mapping does not name on the merged row. A file row that matches no current row SHALL be refused with `SCHEMA_REQUIRED_FIELD` naming a required field that it lacks. Preview SHALL count such a row as the job does.
 
 #### Scenario: A mapping that does not name a required field updates the rows that hold it
 

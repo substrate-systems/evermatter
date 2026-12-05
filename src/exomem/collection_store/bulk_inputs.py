@@ -291,6 +291,10 @@ def _keep_unnamed(root, manifest, candidates, unnamed):
     """
     has_sources = records._bulk_sources_field(manifest)
     required = [name for name in unnamed if manifest.schema.fields[name].required]
+    fields = manifest.schema.fields
+    note = records._log_note_field(manifest)  # a log heading's note, which the schema need not declare
+    # An instant and its offset state one time: an offset kept under a new instant would put the row on a wrong day.
+    offsets = [(name, spec.offset) for name, spec in fields.items() if name not in unnamed and spec.offset in unnamed]
     for candidate in candidates:
         if candidate.error is not None:
             continue
@@ -302,6 +306,11 @@ def _keep_unnamed(root, manifest, candidates, unnamed):
                 continue
             merged = {name: value for name, value in stored.items() if name in unnamed}
             merged.update(supplied)
+            if note in stored and (note in unnamed or note not in fields):  # preparation fills an unstated note with None
+                merged[note] = stored[note]
+            for instant, offset in offsets:
+                if merged.get(instant) != stored.get(instant):
+                    merged.pop(offset, None)
             if has_sources and isinstance(stored.get("sources"), list):
                 merged["sources"] = [*stored["sources"], *(
                     link for link in supplied.get("sources") or () if link not in stored["sources"])]

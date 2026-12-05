@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
 from test_collection_store_derived import DAYS, DERIVED, ROWS, _archive, _preserve, agent, finish
 from test_collection_store_derived import derived as derived
 from test_collection_store_import_exports import SAMPLES
@@ -34,15 +35,17 @@ FIELDS = (
 SOURCES = "    sources: {type: array, items: {type: link}}\n"
 
 
-def create_modules(store, *, sources=True):
+ITEMS = "view_mode: summary\nstorage:\n  strategy: markdown-items\n  source: Items\n  format_version: 1\n"
+
+
+def create_modules(store, *, sources=True, fields=FIELDS, storage=ITEMS):
     imports = {"catalogue": {"format": "json-document", "mapping": CATALOGUE},
                "plan": {"format": "json-document", "mapping": PLAN}}
     store.create_collection(
         "Knowledge Base/Records/Modules/_collection.md",
         f"---\ntype: collection\nexomem_id: {CID}\ntitle: Modules\nsemantic_profile: records\n"
-        "collection_version: 1\nschema_version: 1\nlifecycle: active\nview_mode: summary\nstorage:\n"
-        "  strategy: markdown-items\n  source: Items\n  format_version: 1\n"
-        f"item_schema:\n{FIELDS}{SOURCES if sources else ''}imports: {json.dumps(imports)}\n---\n",
+        "collection_version: 1\nschema_version: 1\nlifecycle: active\n"
+        f"{storage}item_schema:\n{fields}{SOURCES if sources else ''}imports: {json.dumps(imports)}\n---\n",
         why="fixture", scaffold=False,
     )
     for _ in range(16):
@@ -64,11 +67,11 @@ def ask(store, **request):
         return record_memory(store.root, action="import", collection=CID, import_request=request)
 
 
-def import_with(store, mapping, source_ref):
-    """Start an import through a saved mapping, as an agent does, and run it to its end."""
+def import_with(store, mapping, source_ref, **request):
+    """Start an import, through a saved mapping unless ``format`` says otherwise, and run it to its end."""
     from exomem.collection_store import importer
 
-    job = ask(store, mode="start", source_ref=source_ref, mapping=mapping)
+    job = ask(store, mode="start", source_ref=source_ref, mapping=mapping, **request)
     for _ in range(8):
         with preview_store(store.root, store.handle):
             importer.run_jobs(store.root)
@@ -160,6 +163,53 @@ def test_a_named_field_that_the_newer_export_lacks_is_cleared(store):
     m1 = rows(store)[key_of(store, "m1")]
     assert "credits" not in m1
     assert (m1["name"], m1["note"]) == ("Soil basics", "bring boots")
+
+
+def test_a_new_start_time_does_not_keep_the_offset_of_another_file(store):
+    """A kept offset would read the new instant in the old place and put the lesson on the next day, unflagged."""
+    times = "    starts_at: {type: datetime, offset: utc_offset}\n    utc_offset: {type: string}\n"
+    create_modules(store, fields=FIELDS + times)
+    both = {"rows": "modules[]", "fields": {"module_id": "id", "name": "name", "starts_at": "at", "utc_offset": "offset"}}
+    instant = {"rows": "modules[]", "fields": {"module_id": "id", "starts_at": "at"}}
+    offsets = []
+    for name, mapping, module in (
+        ("abroad", both, {"id": "m1", "name": "Soil basics", "at": "2026-05-04T08:00:00Z", "offset": "+09:00"}),
+        ("same", instant, {"id": "m1", "at": "2026-05-04T08:00:00Z"}),
+        ("moved", instant, {"id": "m1", "at": "2026-06-01T20:00:00Z"}),
+    ):
+        import_with(store, mapping, save_export(store, name, {"modules": [module]}), format="json-document")
+        offsets.append(rows(store)[key_of(store, "m1")].get("utc_offset"))
+
+    assert offsets == ["+09:00", "+09:00", None]
+
+
+@pytest.mark.parametrize("declared, stated, remark", [
+    (False, False, "bring boots"), (True, False, "bring boots"), (True, True, "from the school")])
+def test_a_log_rows_heading_note_survives_a_refresh_unless_the_file_states_it(
+    store, declared, stated, remark,
+):
+    """The note sits in the entry's heading, outside the fields, so a merge of declared fields alone erases it.
+
+    A collection may also declare the note's field, and then a mapping that names it states the note.
+    """
+    heading = (
+        "storage:\n  strategy: markdown-log\n  source: Log.md\n  format_version: 1\n  section: {level: 2, title: Entries}\n"
+        "  item_heading:\n    level: 3\n    fields: [{name: module_id, type: string}]\n    separator: ' · '\n"
+        "    note: {field: remark, open: ' (', close: ')'}\n"
+        "  child_rows: {prefix: '- ', delimiter: '|', fields: [field, value], container_field: details}\n"
+        "  insertion: newest-first\n")
+    create_modules(store, storage=heading, sources=False,
+                   fields=FIELDS + "    details: {type: array, items: {type: object}}\n"
+                   + ("    remark: {type: string}\n" if declared else ""))
+    import_with(store, "catalogue", save_export(store, "catalogue", {"modules": [
+        {"id": "m1", "name": "Soil basics", "credits": 3}]}))
+    set_field(store, "m1", {"remark": "bring boots"})
+    mapping = {**CATALOGUE, "fields": {**CATALOGUE["fields"], **({"remark": "remark"} if stated else {})}}
+    import_with(store, mapping, save_export(store, "catalogue-newer", {"modules": [
+        {"id": "m1", "name": "Soil basics", "credits": 4, "remark": "from the school"}]}), format="json-document")
+
+    m1 = rows(store)[key_of(store, "m1")]
+    assert (m1["credits"], m1["remark"]) == (4, remark)
 
 
 def test_a_retracted_row_revives_from_the_export_alone(store):

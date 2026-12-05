@@ -270,7 +270,7 @@ def contract() -> dict[str, Any]:
             "job is counted again as restated_existing, within updated or unchanged; duplicates is the sum. "
             "A restated row changes only the fields the mapping names: it keeps every other field, such as "
             "one a person set or another mapping filled, a named field the row lacks is cleared, and a "
-            "sources list gains the file's link. A required field the mapping does not name comes from the "
+            "sources list gains the file's link. A changed instant drops its stored offset. A required field the mapping does not name comes from the "
             "stored row, so a row that matches none is rejected. A derived collection replaces the whole row. "
             "A batch that commits rows puts its counts in its receipt as import_batch; uncommitted holds the "
             "counts of batches that committed none, so the totals equal the receipts plus uncommitted. "
