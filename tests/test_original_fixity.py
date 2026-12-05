@@ -242,6 +242,27 @@ def test_a_kept_copy_that_cannot_be_staged_for_want_of_space_is_named_in_the_rou
     assert original.read_bytes() == TRANSCRIPT
 
 
+def test_a_kept_copy_that_goes_away_while_it_is_staged_leaves_no_failed_entry(
+        vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stale failed code would send the operator to the volume's free space instead of a new offer."""
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original.unlink()
+    original_fixity.run_pass(vault, budget=0)
+    kept = _offer(vault)
+
+    def copy_gone(*args, **kwargs):
+        kept.unlink()
+        raise FileNotFoundError(kept)
+
+    monkeypatch.setattr(original_fixity, "_copy_parts", copy_gone)
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+
+    [finding] = _findings(vault)
+    assert all(step.get("source") != "kept_copy" for step in finding.meta["route"])
+
+
 def test_two_deleted_originals_of_one_digest_both_come_back_from_one_kept_copy(vault: Path) -> None:
     """The sweep must not drop the copy after the first row: it serves every unresolved row of its digest."""
     first = _stored(vault, "Recordings")

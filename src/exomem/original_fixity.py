@@ -731,9 +731,12 @@ def _restore_from_kept(vault: Path, row: Row, offered: Identity, reading: str, p
             _refuse(vault, row, staged, offered)
         else:
             result.rescheduled += 1  # No fault of the copy: the next pass tries it again.
-            # The code is for the operator's runbook to read; it is no refusal, so the next pass tries again.
-            _record(vault, row, state=MISSING, identity=row.identity, route=[
-                *(step for step in row.route if step.get("source") != KEPT_COPY), {**copy, "failed": staged}])
+            # The code is for the operator's runbook to read; it is no refusal, so the next pass tries again. A copy
+            # that has gone leaves no entry: a stale code would send the operator to the volume, not to a new offer.
+            route = [step for step in row.route if step.get("source") != KEPT_COPY]
+            if os.path.lexists(kept_path(vault, row.sha256)):
+                route.append({**copy, "failed": staged})
+            _record(vault, row, state=MISSING, identity=row.identity, route=route)
         return False
     try:
         if reading == originals.POOL_OBJECT:
@@ -1736,7 +1739,8 @@ def _fix(state: str) -> str:
                 "restore it from a backup. Evermatter restores a missing original only from a kept copy, because the "
                 "deletion may be deliberate. A kept copy, from support's offer or a failed repair, restores it on "
                 "the next check. An entry marked refused names a kept copy that the check will not use again until "
-                "a new offer.")
+                "a new offer; an entry marked failed names one that the check could not read into place, and the "
+                "next check tries it again.")
     return ("Restore the file from a backup, or copy a candidate from the route after checking its SHA-256. "
             "On Evermatter Cloud, ask support to restore it from a backup. "
             "A replica entry names an encrypted object in a store: decrypt it with the identity of its key version. "
