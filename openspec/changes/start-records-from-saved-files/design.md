@@ -111,7 +111,7 @@ The save reply's text carries the rule for the vault's capture setting and leads
 - **A second file that gives a shared name another meaning in every row**, such as a `name` that holds a session where the collection holds a person. Its ids match, but the reply offers no call, and the agent previews against the collection with `draft: "revise"` itself.
 - **A file about the same rows that shares only the ids with its collection**, or only fields whose values repeat, such as a newer export of an id and a count. The reply lists the collection with its calls but drafts the create, and the agent sends the listed call when the file is of the same kind.
 - **TSV files, spreadsheets and objects keyed by id.** The importer reads none of them as rows.
-- **Hiding a retired collection from the collection list.** It is still listed, with its lifecycle.
+- **Hiding a retired collection from the collection list.** It is still listed, with its lifecycle, but a collection that is not active offers no call and never leads, so the create is drafted.
 
 ## Running and maintenance cost
 
