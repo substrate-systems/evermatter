@@ -1194,7 +1194,10 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
             _count_guard(len(passed), len(items))
             return _checked_prefix(result, passed)
         except Exception as error:  # noqa: BLE001 - source races and admission failures release no projection
-            return _withheld(len(items), section, place, f"unreadable:{type(error).__name__}")
+            # A guard error carries a fixed code that tells a changed page from a moved or unreadable one.
+            code = getattr(error, "code", None)
+            kind = f"unreadable:{type(error).__name__}"
+            return _withheld(len(items), section, place, f"{kind}:{code}" if isinstance(code, str) else kind)
         passed.add(id(item))
     _count_guard(len(passed), len(items))
     return result
@@ -1207,7 +1210,7 @@ def _withheld(found: int, section: str, place: int, kind: str) -> dict[str, Any]
     leads were all found and then all dropped must be traceable to the one recheck that failed.
     """
     _count_guard(0, found)
-    log.warning("task context withheld at the final guard: %s item %d of %d, %s", section, place + 1, found, kind)
+    log.warning("task context withheld at the final guard: item %d of %d (%s), %s", place + 1, found, section, kind)
     block = empty("partial", reset=True)
     # One reason for every kind, so a page withheld from the caller reads as a deleted or changed one.
     _add_missing(block, _LANE_FAILED)

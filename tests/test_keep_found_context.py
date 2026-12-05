@@ -110,7 +110,7 @@ def test_a_changed_source_still_withholds_the_whole_block_and_resets(
     assert task["candidates"] == [] and task["methods"]["items"] == []
     assert task["methods"]["reset"] is True
     assert task["state"] == "partial" and {"role": "task_context", "reason": "lane_failed"} in task["missing"]
-    assert "withheld at the final guard: candidates item" in caplog.text
+    assert "withheld at the final guard: item" in caplog.text and "PATH_GUARD" in caplog.text
 
 
 def _held_method(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, dict]:
