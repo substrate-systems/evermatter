@@ -29,7 +29,7 @@ import pytest
 import yaml
 
 from exomem import add as add_module
-from exomem import commands, mutation_terminal
+from exomem import commands, memory_refs, mutation_terminal
 from exomem import init as init_module
 from exomem import schema as schema_module
 from exomem import source_taxonomy as st
@@ -636,7 +636,7 @@ def test_capture_then_compile_preserves_provenance(
         projects=["california-trip-2026"], title="Airfare investigation",
     )
     front = _frontmatter(vault, result.path)
-    assert front["exomem_id"]
+    assert memory_refs.read_identity(front).id
     assert front["ingested_into"] == []
 
     proposal = commands.op_compile_source(vault, sources=[result.path])

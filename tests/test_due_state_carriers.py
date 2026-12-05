@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, review_ids, writer_lease
+from exomem import commands, review_ids, review_state, writer_lease
 from exomem import find as find_module
 from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
 
@@ -375,7 +375,7 @@ def test_an_overdue_check_by_reaches_bootstrap_and_no_write_or_search_reply(vaul
     search = commands.op_ask_memory(vault, query="autovacuum backlog", limit=5)
 
     assert bootstrap_payload["due_state"]["total"] == 1
-    assert _served_ref(vault).startswith("exomem://review/")
+    assert _served_ref(vault).startswith(review_state.REVIEW_PREFIX)
     assert "user_summary" in compact
     assert "due_state" not in json.dumps(compact)
     assert "due_state" not in json.dumps(full)

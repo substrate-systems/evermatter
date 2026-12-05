@@ -34,7 +34,7 @@ import pytest
 
 from exomem import due_state as due_state_module
 from exomem import find as find_module
-from exomem import state_paths
+from exomem import review_state, state_paths
 from exomem.governance import egress as egress_module
 from exomem.governance.principal import RequestPrincipal, request_scope
 
@@ -259,7 +259,7 @@ def test_the_served_block_reports_totals_and_bounded_top_references(vault: Path)
     first = block["top"][0]
     assert set(first) == {"category", "ref", "fingerprint", "due_since"}
     assert first["category"] == "prediction_window"
-    assert first["ref"].startswith("exomem://review/")
+    assert first["ref"].startswith(review_state.REVIEW_PREFIX)
     # Most-overdue first: the older check date leads.
     assert [row["due_since"] for row in block["top"]] == ["2026-07-01", "2026-08-01"]
 

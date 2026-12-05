@@ -435,9 +435,9 @@ def canonical_spellings(root: Path) -> dict[str, str]:
             frontmatter, _body, _marker = vault.parse_frontmatter(page.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, ValueError):
             continue
-        exomem_id = str((frontmatter or {}).get("exomem_id") or "").strip()
-        if exomem_id:
-            out.setdefault(memory_refs.memory_ref(exomem_id), rel)
+        identity = memory_refs.read_identity(frontmatter).id
+        if identity:
+            out.setdefault(memory_refs.memory_ref(identity), rel)
     return out
 
 

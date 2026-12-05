@@ -164,6 +164,8 @@ def source_key(params: dict) -> Key:
 
 def admit_fixture(params: dict, state: dict) -> None:
     """Check source-authored facts before admitting a generated fixture to either arm."""
+    from exomem import memory_refs
+
     from .vault import markdown_facts
 
     if state.get("unknown"):
@@ -174,7 +176,7 @@ def admit_fixture(params: dict, state: dict) -> None:
         file = state["files"].get(fixture["path"], {})
         expected = fixture["frontmatter"]
         # The writer mints identities; all other declared frontmatter facts are independent fixture inputs.
-        fields = tuple(name for name in expected if name != "exomem_id")
+        fields = tuple(name for name in expected if name not in memory_refs.IDENTITY_KEYS)
         if any(file.get("frontmatter", {}).get(name) != expected[name] for name in fields):
             raise ValueError("the product did not materialize the declared page facts")
         if file["frontmatter"].get("status") != "active":

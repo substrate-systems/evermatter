@@ -937,6 +937,8 @@ def _write_kwargs(name: str) -> dict:
             "path": INSIGHT,
             "operation": {"kind": "replace_string", "old_string": "a", "new_string": "b"},
         },
+        # A capture with no kind is refused before it reaches the writer path.
+        "capture_source": {"source_kind": "article"},
         "govern_memory": {"operation": "commit"},
         # A bare show is a read now; only a change or reset takes the writer path.
         "memory_settings": {"change": {"involvement": "light"}},

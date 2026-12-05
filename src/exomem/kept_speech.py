@@ -240,7 +240,7 @@ def find_recording(root: Path, sha256: str, size: int, *, prefer: str | None = N
     for recording in candidates:
         if _binds(root, recording, sha256, size):
             return recording
-    if not lexstore.duplicate_index_configured():
+    if not lexstore.page_catalogue_kept():
         return None  # the configuration retired the index: no stored recording can be found, now or on a retry
     found = lexstore.payload_candidates(root, sha256)
     if found is None:

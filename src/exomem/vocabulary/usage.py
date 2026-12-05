@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 
 #: Graph edge origins an author wrote, as opposed to structure the indexer adds.
 _AUTHORED_EDGE_ORIGINS = ("semantic_relation", "markdown_relation", "frontmatter")
+#: The trusted sources a usage statement names as `{field}`: the names are the stored tables' (a closed, schema-fixed set).
+_GRAPH_FIELDS = ("graph_nodes", "graph_node_rows", "graph_edges")
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,8 +59,12 @@ def restricted(vault_root: Path, *, checkpoint: ReadCheckpoint | None = None) ->
 
 
 def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[tuple[Any, ...]] | str:
-    """Rows from one current graph snapshot, or the reason there is none."""
-    from ..epistemic_graph import EpistemicGraphIndex
+    """Rows from one current graph snapshot, or the reason there is none.
+
+    `sql` names a stored table as a `{graph_nodes}`, `{graph_node_rows}` or `{graph_edges}` field, which each
+    snapshot fills with its trusted source: the usage report reads every stored row, for an owner only.
+    """
+    from ..epistemic_graph import EpistemicGraphIndex, trusted_source
 
     refusal: list[str] = []
     try:
@@ -72,7 +78,8 @@ def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[t
             from ..vault_store import read as store_read
 
             store_read.require_current_parser(connection)
-        return [tuple(row) for row in connection.execute(sql).fetchall()]
+        sources = {name: trusted_source(connection, name) for name in _GRAPH_FIELDS}
+        return [tuple(row) for row in connection.execute(sql.format(**sources)).fetchall()]
     except Exception:  # noqa: BLE001
         return "graph_unavailable"
     finally:
@@ -128,7 +135,7 @@ def entity_types(vault_root: Path, snapshot: Snapshot) -> Usage:
         value = "json_extract(metadata, '$.entity_type_raw')"
         # Registry keys are tokens, so each one is a safe SQL literal.
         hubs = ", ".join(f"'{key}'" for key in note_types.entity_hub_keys())
-        source = f"FROM graph_nodes WHERE kind = 'file' AND page_type IN ({hubs})"
+        source = f"FROM {{graph_node_rows}} WHERE kind = 'file' AND page_type IN ({hubs})"
         rows = _graph_rows(vault_root, f"SELECT {value}, COUNT(*) {source} GROUP BY 1")
         if isinstance(rows, str):
             return _unavailable(rows, "graph entity pages")
@@ -151,7 +158,7 @@ def note_types(vault_root: Path, snapshot: Snapshot) -> Usage:
     """Pages per registered note type, from the graph's file nodes."""
 
     def read() -> Usage:
-        source = "FROM graph_nodes WHERE kind = 'file' AND page_type IS NOT NULL"
+        source = "FROM {graph_nodes} WHERE kind = 'file' AND page_type IS NOT NULL"
         rows = _graph_rows(vault_root, f"SELECT page_type, COUNT(*) {source} GROUP BY 1")
         if isinstance(rows, str):
             return _unavailable(rows, "graph file pages")
@@ -180,7 +187,7 @@ def relations(vault_root: Path, snapshot: Snapshot) -> Usage:
         # key its authored label names in this snapshot, like category labels.
         value = "COALESCE(relation_type, raw_relation)"
         source = (
-            "FROM graph_edges "
+            "FROM {graph_edges} "
             f"WHERE (relation_type IS NOT NULL OR registry_status = '{CANDIDATE_STATUS}') "
             f"AND origin IN ({origins})"
         )
@@ -208,7 +215,7 @@ def homes(vault_root: Path, snapshot: Snapshot) -> Usage:
     source = "graph file pages in home folders"
 
     def read() -> Usage:
-        rows = _graph_rows(vault_root, "SELECT path FROM graph_nodes WHERE kind = 'file'")
+        rows = _graph_rows(vault_root, "SELECT path FROM {graph_nodes} WHERE kind = 'file'")
         if isinstance(rows, str):
             return _unavailable(rows, source)
         pages = sorted(str(path) for (path,) in rows)
@@ -230,7 +237,7 @@ def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
     """Semantic units per category, from the graph's unit nodes."""
 
     def read() -> Usage:
-        source = "FROM graph_nodes WHERE unit_category IS NOT NULL"
+        source = "FROM {graph_node_rows} WHERE unit_category IS NOT NULL"
         rows = _graph_rows(vault_root, f"SELECT unit_category, COUNT(*) {source} GROUP BY 1", semantic=True)
         if isinstance(rows, str):
             return _unavailable(rows, "graph semantic units")
@@ -275,11 +282,11 @@ def catalogue_axis(vault_root: Path, snapshot: Snapshot, *, column: str) -> Usag
 
 
 def domain_references(vault_root: Path, snapshot: Snapshot) -> Usage:
-    """Complete domain references for removal, including topics and home selectors."""
+    """Complete domain references for removal, including topics, home selectors and vocabulary ties."""
     source = "pages and registry documents with domain references"
 
     def read() -> Usage:
-        from .. import homes, semantic_contract, source_taxonomy
+        from .. import homes, semantic_contract, source_taxonomy, vocabulary_topics
         from . import contract, instances, registry
 
         root = Path(vault_root)
@@ -290,6 +297,12 @@ def domain_references(vault_root: Path, snapshot: Snapshot) -> Usage:
             home_snapshot = registry.load(home_spec, root)
             if any(row.get("severity") == "error" for row in home_snapshot.findings):
                 return _unavailable("home_registry_invalid", source)
+            tie_spec = instances.select(root, vocabulary_topics.SPEC, snapshot.instance_id)
+            if contract.admission_refusal(root, tie_spec) is not None:
+                return _unavailable("vocabulary_topics_unavailable", source)
+            tie_snapshot = registry.load(tie_spec, root)
+            if any(row.get("severity") == "error" for row in tie_snapshot.findings):
+                return _unavailable("vocabulary_topics_invalid", source)
             corpus = semantic_contract.build_corpus_context(root)
             paths: dict[str, set[str]] = {}
 
@@ -314,6 +327,11 @@ def domain_references(vault_root: Path, snapshot: Snapshot) -> Usage:
             for entry in home_snapshot.entries.values():
                 for value in entry.attributes.get("topics") or ():
                     record(value, home_path)
+            tie_path = tie_spec.overlay(root).relative_to(root).as_posix()
+            for entry in tie_snapshot.entries.values():
+                # Each tie is its own dependant, so the report names every entry a removal unties.
+                for value in entry.attributes.get("topics") or ():
+                    record(value, f"{tie_path}#{entry.key}")
             domain_spec = instances.select(root, source_taxonomy.DOMAIN_SPEC, snapshot.instance_id)
             domain_path = domain_spec.overlay(root).relative_to(root).as_posix()
             for entry in snapshot.entries.values():

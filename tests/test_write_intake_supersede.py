@@ -1,0 +1,328 @@
+"""A later save to the same target supersedes a kept row; it does not apply it.
+
+OpenSpec keep-every-write-attempt, decision 15 (task 7.1).
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from contextlib import contextmanager
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from record_fixtures import LEDGER_COLLECTION_PATH, ledger_item
+from test_collection_store_writer import create, manifest_path
+from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
+from test_write_intake import _pages_titled, _remember_kwargs, _send, _send_after_deadline
+from test_write_intake import (
+    _short_intake_wait as _short_intake_wait,  # noqa: F401 - the autouse fixture
+)
+from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
+from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
+from test_write_intake_redeem import _kept_record, _prepare_record_intake
+from test_write_intake_settle import _unknown_remember
+from test_write_no_loss import _command, _mcp_call
+
+from exomem import commands, write_intake, write_intake_access, write_intake_settle, writer_lease
+from exomem import structured_collections as collections
+from exomem import write_intake_kept as kept
+from exomem.cli_ops import OpError
+from exomem.collection_store.preview import preview_store
+from exomem.governance.principal import local_owner_principal, request_scope
+
+
+def _kept_rows(vault: Path) -> list[tuple]:
+    """Every kept row: its state, whether a later save superseded it, and whether it holds input."""
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        return conn.execute(
+            "SELECT state, superseded_at IS NOT NULL, arguments IS NOT NULL FROM intake "
+            "WHERE kept_custody = 1 ORDER BY seq"
+        ).fetchall()
+
+
+@pytest.mark.parametrize(("slug", "superseded"), [("quarterly-note", 1), ("another-note", 0)])
+def test_a_later_record_with_the_same_natural_key_supersedes_the_kept_one(
+    vault: Path, monkeypatch, slug: str, superseded: int
+) -> None:
+    """Defect: a kept add stayed open after a later save wrote the same row, so its redeem
+    could write that row twice; a save to another row must leave it open."""
+    mcp, _ref = _kept_record(vault, monkeypatch)
+
+    saved = _mcp_call(mcp, "add_record", {
+        "collection": LEDGER_COLLECTION_PATH, "why": "record the entry without the option",
+        "item": ledger_item(slug=slug, word_count=43),
+    })
+
+    assert saved["outcome"] == "committed"
+    assert _kept_rows(vault) == [("kept", superseded, 1)]
+
+
+def test_an_exact_resend_also_supersedes_other_kept_input_for_its_target(vault: Path) -> None:
+    """An exact resend applied its own row and left a different input for that record open."""
+    _prepare_record_intake(vault)
+    command = _command("record_memory")
+    sent = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "why": "Log the entry",
+            "item": ledger_item(word_count=43)}
+    other = {**sent, "item": ledger_item(word_count=44)}
+
+    def refuse(*_args, **_kwargs):
+        raise OpError("SCHEMA_FIELD_TYPE", "the count is unavailable", details={"committed": False})
+
+    refs = []
+    for arguments in (sent, other):
+        with pytest.raises(OpError) as refused:
+            _send(replace(command, leaf=refuse), vault, arguments, scope=None)
+        refs.append(refused.value.kept["ref"])
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET told_at = NULL")
+
+    reply = {"user_summary": "Recalled."}
+    with request_scope(local_owner_principal(surface="mcp")):
+        before = write_intake.with_unsettled_writes(vault, reply)
+    assert before["unsettled_writes"]["kept"] == 2
+    assert _send(command, vault, sent, scope=None)["outcome"] == "committed"
+    with request_scope(local_owner_principal(surface="mcp")):
+        after = write_intake.with_unsettled_writes(vault, reply)
+
+    assert "unsettled_writes" not in after
+    assert _kept_rows(vault) == [("applied", 0, 0), ("kept", 1, 1)]
+    superseded = write_intake.read(vault, refs[1])["queued_write"]
+    assert superseded["redeem"]["arguments"]["arguments"]["ref"] == refs[1]
+
+
+def test_a_distinct_abandoned_attempt_shares_the_ref_without_inheriting_grace(vault: Path) -> None:
+    """An unannounced retry stayed hidden because the same input's earlier refusal gave its ref."""
+    command = _command("remember")
+    sent = {"title": "A kept note", "content": "# A kept note\n\nThe saved input."}
+    error = OpError("UNKNOWN_NOTE_TYPE", "the note type is unavailable", details={"committed": False})
+    reply = {"user_summary": "Recalled."}
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        original = kept.capture(vault, command, sent)
+        named = kept.keep(vault, original.attempted({"code": error.code, "message": str(error)}), bound=2)
+        assert named.intake_id is not None
+        kept.keep_abandoned(vault, original, error)
+        assert "unsettled_writes" not in write_intake.with_unsettled_writes(vault, reply)
+
+        newer = kept.capture(vault, command, sent)
+        kept.keep_abandoned(vault, newer, error)
+        kept.keep_abandoned(vault, newer, error)
+        visible = write_intake.with_unsettled_writes(vault, reply)
+
+    (save,) = visible["unsettled_writes"]["saves"]
+    assert save["ref"] == write_intake.ref_for(named.intake_id)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT attempt_count FROM intake").fetchall() == [(2,)]
+
+
+def test_upgraded_resend_reads_no_more_with_superseded_history(vault: Path, monkeypatch) -> None:
+    """A resend miss scanned superseded inputs and metadata-only unknown failures for its target."""
+    command = _command("remember")
+    sent = {"title": "A kept note", "content": "# A kept note\n\nThe saved input."}
+    with request_scope(local_owner_principal(surface="mcp")):
+        captured = kept.capture(vault, command, sent)
+        stored = kept.keep(vault, captured.attempted({"code": "UNKNOWN_NOTE_TYPE"}), bound=2)
+    assert stored.intake_id is not None
+    insert_history = (
+        "INSERT INTO intake (id, command, principal, scope, state, accepted_at, updated_at, "
+        "next_attempt_at, target_collection, target_item, argument_digest, superseded_at, kept_custody, error_code) "
+        "SELECT ?, command, principal, scope, ?, accepted_at, updated_at, next_attempt_at, "
+        "target_collection, target_item, ?, ?, kept_custody, ? FROM intake WHERE id = ?"
+    )
+    unknown = (write_intake.FAILED, None, None, kept.OUTCOME_UNKNOWN, stored.intake_id)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET superseded_at = 1")
+        # Both samples seek into a nonempty target index and miss the eligible range.
+        conn.execute(insert_history, ("unknown-0", *unknown))
+        conn.execute("DROP INDEX intake_kept_attempt")
+        conn.execute("CREATE INDEX intake_kept_attempt ON intake(scope, command, argument_digest) "
+                     "WHERE argument_digest IS NOT NULL")
+        conn.execute("DROP INDEX intake_kept_target")
+        conn.execute("CREATE INDEX intake_kept_target ON intake(target_collection, target_item, state, scope) "
+                     "WHERE target_collection IS NOT NULL")
+        conn.execute("UPDATE intake_kept_totals SET version = 3")
+    kept.upgrade_at_start(vault)
+
+    steps = 0
+    real_store = write_intake._store
+
+    def count():
+        nonlocal steps
+        steps += 1
+        return 0
+
+    @contextmanager
+    def counted_store(vault_root, **options):
+        with real_store(vault_root, **options) as conn:
+            if options.get("mode") == "read":
+                conn.set_progress_handler(count, 1)
+            yield conn
+
+    monkeypatch.setattr(write_intake, "_store", counted_store)
+    with request_scope(local_owner_principal(surface="mcp")):
+        kept._settle_resend(vault, command, sent, None)
+        short_steps = steps
+        with sqlite3.connect(write_intake.store_path(vault)) as conn:
+            digest = conn.execute("SELECT argument_digest FROM intake WHERE id = ?", (stored.intake_id,)).fetchone()[0]
+            conn.executemany(
+                insert_history,
+                [(f"superseded-{n}", kept.KEPT, digest, 1, None, stored.intake_id) for n in range(1000)]
+                + [(f"unknown-{n}", *unknown) for n in range(1, 1000)],
+            )
+        steps = 0
+        kept._settle_resend(vault, command, sent, None)
+
+    assert short_steps > 0
+    assert steps == short_steps
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM intake WHERE state = ? AND error_code = ? "
+                            "AND superseded_at IS NULL", (write_intake.FAILED, kept.OUTCOME_UNKNOWN)).fetchone()[0] == 1000
+
+
+def test_a_later_row_in_a_store_collection_supersedes_the_kept_one(store) -> None:
+    """Defect: a store collection's kept add stayed open after a later save wrote its row, when
+    the keep-time key and the committed key were read from different places."""
+    create(store)
+    command = next(each for each in commands.PRODUCT_COMMANDS if each.name == "record_memory")
+
+    def append(count: object, **extra: object) -> object:
+        return writer_lease.invoke_command(command, store.root, action="append",
+                                           collection=manifest_path(), why="observe",
+                                           item={"title": "Quarterly", "count": count}, **extra)
+
+    owner = local_owner_principal(surface="mcp")
+    with request_scope(owner), preview_store(store.root, store.handle):
+        # Not held: a held candidate is the store's own custody, and the intake keeps no row for it.
+        with pytest.raises((collections.CollectionError, OpError)) as refused:
+            append("many", hold=False)
+        saved = append(3)
+
+    assert refused.value.code == "SCHEMA_FIELD_TYPE"
+    assert saved["outcome"] == "committed"
+    assert _kept_rows(store.root) == [("kept", 1, 1)]
+
+
+def test_an_edit_by_collection_id_supersedes_a_kept_retraction_by_path(store) -> None:
+    """A later edit to the same Records row leaves the outdated retract available as superseded."""
+    collection = create(store)["collection_id"]
+    command = _command("record_memory")
+    path = manifest_path()
+    with write_intake._write(store.root, create=True) as conn:  # noqa: SLF001 - prepare the same store as the keeper
+        write_intake_access.ensure_index(conn)
+
+    with preview_store(store.root, store.handle):
+        _send(command, store.root, {
+            "action": "append", "collection": path, "item": {"title": "Quarterly", "count": 1}, "why": "log",
+        }, scope=None)
+        first = _send(command, store.root, {"action": "query", "collection": path}, scope=None)["rows"][0]["id"]
+        _send(command, store.root, {
+            "action": "update", "collection": collection, "item_id": first, "changes": {"count": 2}, "why": "correct",
+        }, scope=None)
+
+        with pytest.raises(OpError) as refused:
+            _send(command, store.root, {
+                "action": "retract", "collection": path, "item_id": first, "why": "entry in error",
+            }, scope=None)
+        assert refused.value.code == "STALE_ITEM"
+        assert refused.value.kept["ref"]
+        assert _kept_rows(store.root) == [("kept", 0, 1)]
+
+        current = _send(command, store.root, {"action": "query", "collection": path}, scope=None)["rows"][0]["id"]
+        saved = _send(command, store.root, {
+            "action": "update", "collection": collection, "item_id": current, "changes": {"count": 3}, "why": "correct",
+        }, scope=None)
+        assert saved["outcome"] == "committed"
+
+    assert _kept_rows(store.root) == [("kept", 1, 1)]
+
+
+def test_a_resend_that_lands_closes_a_not_landed_row_without_its_input(vault: Path) -> None:
+    """Defect: a row whose input was not kept asked for one resend, and the resend that landed
+    left it among the agent's failed saves for good."""
+    ref = _unknown_remember(vault, 82, target=None)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        # As a full cap writes it: the outcome is recorded, the input is not.
+        conn.execute("UPDATE intake SET arguments = NULL, argument_digest = NULL")
+    write_intake_settle.settle(vault, ref, "not_landed")
+
+    _send(_command("remember"), vault, _remember_kwargs(vault, 82))
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        block = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})
+    assert "unsettled_writes" not in block
+    assert _kept_rows(vault) == [("kept", 1, 0)]
+    reviewed = write_intake.read(vault, ref)  # the owner's review, on the vault's host
+    assert reviewed["user_summary"] == ("Not saved: a later save wrote the same target. "
+                                        "This save's input was not kept.")
+    assert "redeem" not in reviewed["queued_write"]
+
+
+def test_a_failed_queued_resend_leaves_the_kept_save_and_its_arguments(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """A failed queue receipt used to clear the identical kept save's only redeemable input."""
+    command = _command("remember")
+    sent = _remember_kwargs(vault, 82)
+
+    def refuse(*_args, **_kwargs):
+        raise OpError("UNKNOWN_NOTE_TYPE", "the note type is unavailable",
+                      details={"committed": False})
+
+    with pytest.raises(OpError) as refused:
+        _send(replace(command, leaf=refuse), vault, sent, scope=None)
+    kept_ref = refused.value.kept["ref"]
+
+    claim_head = write_intake._claim_head
+    monkeypatch.setattr(write_intake, "_claim_head", lambda _root: 0.05)
+    queued = _send_after_deadline(command, vault, sent)
+    claim = claim_head(vault)
+    write_intake._finish_failed(vault, claim, "STALE_ANCHOR", {"code": "STALE_ANCHOR", "committed": False})
+
+    resend = _send(command, vault, sent)
+
+    assert resend["queued_write"]["ref"] == queued["queued_write"]["ref"]
+    assert resend["queued_write"]["status"] == "failed"
+    assert resend["committed"] is False
+    kept_input = write_intake.read(vault, kept_ref)["queued_write"]
+    assert kept_input["state"] == "kept"
+    assert kept_input["arguments"]["content"] == sent["content"]
+    assert kept_input["redeem"]["arguments"]["arguments"]["ref"] == kept_ref
+
+    saved = _send(command, vault, sent, scope=None)
+    (saved_page,) = _pages_titled(vault, sent["title"])
+    assert vault / saved["path"] == saved_page
+    applied = write_intake.read(vault, kept_ref)["queued_write"]
+    assert applied["state"] == "applied"
+    assert applied["status"] == "committed"
+    assert "arguments" not in applied
+
+
+def _as_previous_release(vault: Path) -> None:
+    """Strip the kept schema, as a store that no save of this release has opened yet holds it."""
+    columns = [name for name, _declaration in kept._COLUMNS]  # noqa: SLF001
+    names = re.compile(r"\b(" + "|".join(columns) + r")\b")
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        for kind, name, sql in conn.execute(
+            "SELECT type, name, sql FROM sqlite_master "
+            "WHERE type IN ('index', 'trigger') AND sql IS NOT NULL"
+        ).fetchall():
+            if names.search(sql):
+                conn.execute(f"DROP {kind.upper()} {name}")
+        conn.execute("DROP TABLE intake_kept_totals")
+        for column in columns:
+            conn.execute(f"ALTER TABLE intake DROP COLUMN {column}")
+
+
+def test_a_store_from_the_previous_release_still_names_its_failed_saves(vault: Path) -> None:
+    """Defect: the unsettled block read the kept columns of every failed row, so a store that
+    no save of this release had opened yet gave no block at all."""
+    _unknown_remember(vault, 83)
+    _as_previous_release(vault)
+
+    with request_scope(local_owner_principal(surface="mcp")):
+        block = write_intake.with_unsettled_writes(vault, {"user_summary": "Recalled."})
+
+    (save,) = block["unsettled_writes"]["saves"]
+    assert save["state"] == "failed"

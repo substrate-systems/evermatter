@@ -46,6 +46,12 @@ DRAIN_SHARE = 0.5
 #: The `_Collections/` watch (A4): stat the replica every tick; hash it only when that changes.
 WATCH_SECONDS = 1.0
 _BUSY_RETRY_SECONDS = 0.05
+#: While kept staging entries hold publication, the log repeats its warning this often, so the owner still finds it.
+HELD_REMINDER_SECONDS = 60 * 60.0
+#: Windows refuses to open the replica while a rename replaces it. The swap ends within milliseconds,
+#: so the watch opens it again this many times, pausing a little longer each time, before it fails.
+_SWAP_OPEN_ATTEMPTS = 4
+_SWAP_OPEN_PAUSE_SECONDS = 0.025
 #: What a read pauses before it reads again after a commit moved a collection that it reads
 #: (design D6), or before its next empty admission unit after one ran (D5). The pause doubles
 #: per try up to the cap, and the read's own deadline ends the tries.
@@ -139,8 +145,15 @@ class _Publisher:
         self.dirty = None  # (first, latest) unpublished commit, monotonic
         self.published = None  # last coalesced publication, monotonic
         self.foreign = False
+        # The foreign bytes are the ones owner adopt-local recorded; settlement replaces them once the gate frees.
+        self.adopted = False
         self.retry = None
         self.signature = None
+        # The pause after a failed tick and the failure it last logged; both clear once nothing is pending.
+        self.pause = None
+        self.failure = None
+        # The hold reason last warned about and when, until publication succeeds again.
+        self.held = None
         threading.Thread(target=self.run, name="exomem-collection-replica", daemon=True).start()
 
     def note_commit(self):
@@ -148,6 +161,15 @@ class _Publisher:
             now = time.monotonic()
             self.dirty = (now if self.dirty is None else self.dirty[0], now)
             self.condition.notify()
+
+    def report_held(self, reason):
+        """Warn when a hold starts or names other entries, and again each reminder interval while it lasts."""
+        with self.condition:
+            now = time.monotonic()
+            if self.held is not None and self.held[0] == reason and now - self.held[1] < HELD_REMINDER_SECONDS:
+                return
+            self.held = (reason, now)
+        logger.warning("collection store replica %s; saves continue in the live store meanwhile", reason)
 
     def due(self, now):
         due = None
@@ -175,10 +197,31 @@ class _Publisher:
                 return
             try:
                 self.tick()
-            except Exception:  # noqa: BLE001 - a failed publication retries after one interval
-                logger.warning("collection store replica publication remains pending", exc_info=True)
+            except Exception as error:  # noqa: BLE001 - transient errors leave the replica work pending
+                failure = (type(error), getattr(error, "code", None))
                 with self.condition:
-                    self.published, self.foreign = time.monotonic(), False
+                    if not self.foreign:
+                        self.retry = time.monotonic() + PUBLISH_INTERVAL_SECONDS
+                    # A lasting failure, a foreign replica's included, backs off to the publish interval.
+                    self.pause = WATCH_SECONDS if self.pause is None else min(
+                        PUBLISH_INTERVAL_SECONDS, self.pause * 2)
+                    pause, repeated, self.failure = self.pause, self.failure == failure, failure
+                if failure[1] == replica.HELD_CODE:
+                    # Saves continue into the live store; only the vault copy waits for the owner.
+                    self.report_held(error.reason)
+                elif repeated:
+                    logger.debug("collection store replica publication remains pending", exc_info=True)
+                else:
+                    logger.warning("collection store replica publication remains pending", exc_info=True)
+                # Commit notifications must not bypass the delay after a failed observation.
+                if manager._stop.wait(pause):
+                    return
+                continue
+            with self.condition:
+                if self.dirty is None and not self.foreign:
+                    if self.failure is not None:
+                        logger.info("collection store replica publication is no longer pending")
+                    self.pause = self.failure = self.held = None
 
     def tick(self):
         runtime, manager = self.runtime, self.runtime.manager
@@ -187,7 +230,7 @@ class _Publisher:
         # neither has anything to publish.
         if token is None or not runtime.reporting_ready(token):
             with self.condition:
-                self.dirty, self.foreign = None, False
+                self.dirty, self.foreign, self.retry = None, False, None
             return
         self.watch()
         now = time.monotonic()
@@ -195,21 +238,28 @@ class _Publisher:
             due = self.due(now)
             if due is None or due > now:
                 return
-            dirty, foreign = self.dirty, self.foreign
+            dirty, foreign, adopted = self.dirty, self.foreign, self.adopted
         # A diverged store waits for the owner; the store is read only when something is due.
         if runtime._meta(schema.META_REPLICA_DIVERGENCE) != [None]:
             with self.condition:
-                self.dirty, self.foreign = None, False
+                self.dirty, self.foreign, self.retry = None, False, None
             return
         if not foreign and runtime.replica_current():
             with self.condition:
                 if self.dirty == dirty:
                     self.dirty = None
             return
-        from .. import metrics
+        from .. import metrics, reserved_paths
+
+        wait = reserved_paths.identity_projection_wait(runtime.root)
+        # Gated verification only finds adopted bytes again, by hashing the whole replica.
+        if wait and (not foreign or adopted):
+            with self.condition:
+                self.retry = now + min(wait, WATCH_SECONDS)
+            return
 
         try:
-            head = manager._publish_collection_store(token, deadline=now + 30)
+            head = manager._publish_collection_store(token, deadline=now + 30, stage_new=not wait)
         except connection.CollectionStoreError:
             metrics.inc_counter("exomem_store_publication_refused_total")
             raise
@@ -217,21 +267,28 @@ class _Publisher:
             metrics.inc_counter("exomem_store_publication_refused_total")
         with self.condition:
             if head is None:
-                self.retry = time.monotonic() + _BUSY_RETRY_SECONDS
+                self.retry = time.monotonic() + (min(wait, WATCH_SECONDS) if wait else _BUSY_RETRY_SECONDS)
+                return
+            if wait:
+                # The watch was rechecked without staging the pending local commits.
+                self.foreign, self.retry = False, None
                 return
             self.published, self.foreign, self.retry = now, False, None
             self.dirty = None if self.dirty == dirty else (now, self.dirty[1])
 
     def watch(self):
-        from .takeover import replica_signature
+        from .takeover import replica_watch_signature
 
-        signature = replica_signature(self.runtime.root)
+        signature = replica_watch_signature(self.runtime.root)
         if signature == self.signature:
             return
+        state = self.runtime.replica_state(signature)
         self.signature = signature
-        if not self.runtime.replica_matches():
-            with self.condition:
+        with self.condition:
+            self.adopted = state == "adopted"
+            if state != "published":
                 self.foreign = True
+                self.retry = None
 
 
 def reader_pool(root, path):
@@ -491,6 +548,11 @@ class CollectionStoreRuntime:
         if self._publisher is None:
             self._publisher = _Publisher(self)
 
+    def publication_held(self, reason):
+        """An admission whose publication kept entries hold: the replica stays pending and the publisher retries."""
+        self._publisher.report_held(reason)
+        self._publisher.note_commit()
+
     def reader_pool(self, path=None):
         """The cached writer's reader pool when it is open on ``path`` (this runtime's store by default), else None."""
         handle = self._handle
@@ -517,20 +579,39 @@ class CollectionStoreRuntime:
             json.loads(published)["commit_seq"], json.loads(published)["head_hash"]
         ) == (head.commit_seq, head.head_hash)
 
-    def replica_matches(self):
-        """Whether the vault replica holds exactly the bytes this instance last published.
+    def replica_state(self, signature):
+        """``published`` for this instance's bytes, ``adopted`` for the bytes owner adopt-local recorded, else ``foreign``.
 
-        An unresolved publication intent owns its target, so it never reads as foreign.
+        A ready publication intent may also account for the installed bytes.
         """
-        digest, pending = self._meta(schema.META_LAST_PUBLISHED_REPLICA_SHA256,
-                                     schema.META_PENDING_REPLICA_PUBLICATION)
-        if pending is not None:
-            return True
+        from ..vault_portability import PortabilityError, _open_regular_source_native
+
+        if signature is not None:
+            _, regular, links = signature
+            if not regular or links != 1:
+                return "foreign"
+        digest, pending, adopted = self._meta(schema.META_LAST_PUBLISHED_REPLICA_SHA256,
+                                              schema.META_PENDING_REPLICA_PUBLICATION,
+                                              schema.META_ADOPTED_FOREIGN_REPLICA)
         try:
-            with open(replica.replica_path(self.root), "rb") as file:
-                return hashlib.file_digest(file, "sha256").hexdigest() == digest
+            allowed = replica.installed_digests(digest, json.loads(pending) if pending is not None else None)
+            for attempt in range(1, _SWAP_OPEN_ATTEMPTS + 1):
+                try:
+                    descriptor, _ = _open_regular_source_native(replica.replica_path(self.root))
+                    break
+                except PermissionError:
+                    if attempt == _SWAP_OPEN_ATTEMPTS:
+                        raise  # A lasting refusal leaves the work pending, as any failed tick does.
+                    time.sleep(_SWAP_OPEN_PAUSE_SECONDS * attempt)
+            with os.fdopen(descriptor, "rb") as file:
+                found = hashlib.file_digest(file, "sha256").hexdigest()
         except FileNotFoundError:
-            return digest is None
+            return "published" if digest is None else "foreign"
+        except (KeyError, TypeError, ValueError, PortabilityError):
+            return "foreign"
+        if found in allowed:
+            return "published"
+        return "adopted" if adopted is not None and found == adopted else "foreign"
 
     def releases_without_head(self, token):
         """Whether an unadmitted producer token can hand the lease back without a head.
@@ -913,13 +994,13 @@ class CollectionStoreRuntime:
                                     schema_guard=lambda version: self._record_schema(token, version, progress=True)) as writer:
             yield writer
 
-    def publish(self, token, *, deadline):
+    def publish(self, token, *, deadline, stage_new=True):
         """Coalesced publication (A9): verify outside exclusion and revalidate before effects.
 
         Each boundary step is brief and taken at an idle instant. Each resumed step first
         renews the lease with the coordinator, so a host that lost it while copying
-        abandons the swap. Returns the published head (possibly older than the live
-        one), or None when the store was busy before anything was recorded.
+        abandons the swap. Returns the published head (possibly older than the live one),
+        or None when the store is busy or a verification-only attempt needs a retry.
         """
         from ..cli_ops import OpError
         from ..writer_lease import CollectionStoreHead
@@ -943,11 +1024,18 @@ class CollectionStoreRuntime:
             result = replica.publish_replica_concurrently(
                 self.root, step=step, deadline=deadline, patience=manager._mutation_timeout_seconds,
                 cancelled=lambda: manager._fencing_token != token or manager._store_closed,
+                # Asks the coordinator, so this copy never removes its stage after the lease is lost.
+                lease=lambda: manager.validate_fencing_token(token),
+                stage_new=stage_new,
             )
         except connection.CollectionStoreError as error:
             if error.code == "COLLECTION_STORE_BUSY":
                 return None
             raise
+        if not stage_new and result.status == "retry_pending":
+            return None
+        if result.status == "held":
+            raise connection.CollectionStoreError(replica.HELD_CODE, result.reason)
         if result.status != "published":
             raise connection.CollectionStoreError(
                 "COLLECTION_STORE_FLUSH_PENDING", result.reason or result.status
@@ -1336,16 +1424,18 @@ def writer_admitted(vault_root):
     return token is not None and handle is not None and not handle._closed and server.runtime._writer_token == token
 
 
-def read_served(vault_root, work):
+def read_served(vault_root, work, *, queue=False):
     """Run read-only ``work`` over the store this process serves for the vault, from a thread no request binds.
 
     A background pass, such as the service's activation index build, otherwise reads every store
     collection as unserved and leaves it out. The work reads one snapshot of the store's last commit
-    beside the store thread (``StoreServer.read_beside``), so keep it short. It never queues on the
-    store thread: where no admitted writer is open, as while the store opens or after it released its
-    lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). A call that a request already
-    binds, a vault whose store owns nothing, a process that serves no store for it and a rolled-back
-    store run ``work`` as it is.
+    beside the store thread (``StoreServer.read_beside``), so keep it short. By default it never
+    queues on the store thread: where no admitted writer is open, as while the store opens or after
+    it released its lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). Work that this
+    process owes to its own commits, such as a round of the due-state projection queue, passes
+    ``queue`` True: there it runs on the store thread, whose checkout opens a writer. A call that a
+    request already binds, a vault whose store owns nothing, a process that serves no store for it
+    and a rolled-back store run ``work`` as it is.
     """
     from . import capability
 
@@ -1354,7 +1444,7 @@ def read_served(vault_root, work):
     if served is None or capability.records_summary_disabled(root):
         return work()
     server, proof = served
-    return server.read_beside(work, initial=proof, progress=False, queue=False)
+    return server.read_beside(work, initial=proof, progress=False, queue=queue)
 
 
 def _store_mode_server(root):
@@ -1611,9 +1701,10 @@ _WORKER_WRITES: bool | None = None
 
 
 def worker_writes_enabled() -> bool:
-    """Whether this process runs the S1 path of ``keep-saves-off-the-store-thread``; off by default.
+    """Whether this process runs the S1 path of ``keep-saves-off-the-store-thread``; on by default.
 
     The first call reads ``EXOMEM_STORE_WRITE_WORKER`` and pins the answer for the process's life.
+    Setting it to ``0`` or ``false`` is the rollback.
     In a service that call is the store's start, which starts the background builder on the S1 arm.
     One process holds one resident corpus, one builder and one queue, so it cannot serve both arms.
     On, a store-mode save runs only its leaf on the store thread and filters its reply on the
@@ -1623,8 +1714,9 @@ def worker_writes_enabled() -> bool:
     global _WORKER_WRITES
     pinned = _WORKER_WRITES
     if pinned is None:
-        value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "")
-        pinned = _WORKER_WRITES = value.strip().lower() in ("1", "true", "yes", "on")
+        value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "1")
+        # The switch's closed off spellings, as the other default-on switches read them.
+        pinned = _WORKER_WRITES = value.strip().lower() not in ("0", "false", "no", "off")
     return pinned
 
 
@@ -1791,7 +1883,12 @@ class _Call:
                  take_before=None, site=None):
         import contextvars
 
+        from ..writer_lease import active_store_attempt
+
         self.context = contextvars.copy_context()
+        #: The caller's store attempt, which a caller that leaves on `MUTATION_ACKNOWLEDGEMENT_PENDING` marks
+        #: abandoned, so a later refusal of this request keeps its input.
+        self.attempt = active_store_attempt()
         self.work = work
         self.wake_maintenance = wake_maintenance
         self.read_only = read_only
@@ -1808,6 +1905,10 @@ class _Call:
         self.taken = False
         self.done = threading.Event()
         self.result = self.error = None
+        #: The open receipt that settles this request after its caller left (`write_intake.OpenReceipt`).
+        self.receipt = None
+        #: The kept row that this request releases after a different-target redeem's caller leaves.
+        self.redeem_owner = None
 
 
 class StoreServer:
@@ -2045,7 +2146,7 @@ class StoreServer:
         execution="store", site=None, accept_until=None, withdraw_when=None, client_write=False,
         collection=None,
     ):
-        from .. import write_intake
+        from .. import save_answer, write_intake
         from ..cli_ops import OpError
 
         # nosemgrep: ep-word-membership -- These execution modes form the internal request protocol, not caller values.
@@ -2071,6 +2172,9 @@ class StoreServer:
                        else write_intake.busy_wait_cap(initial_attempt=True))
         if take_before is not None:
             deadline = min(deadline, take_before)
+            if (ceiling := save_answer.ceiling_deadline()) is not None:
+                # A save under the answer budget waits for the request it handed over until the ceiling, no longer.
+                completion_deadline = min(completion_deadline, ceiling)
         # The wait ends at the acceptance deadline, which the queue wait below shares.
         self._await_admission(deadline, waiting_check)
         def refuse(error):
@@ -2193,6 +2297,28 @@ class StoreServer:
             if checkpoint is not None:
                 checkpoint.result_ready()
             raise self.missed_read()
+        if not completed:
+            # Receipt first: the open receipt is written before the request is marked abandoned. Then, under the
+            # store's condition, `done` and this mark cannot both be missed: a request that ended after the wait but
+            # before this check is this caller's own outcome, and one that ends after the mark reaches the completion
+            # hook, which settles the receipt, or keeps the input if there is none and the request is refused.
+            from .. import write_intake_redeem
+
+            receipt = write_intake.receipt_before_abandon()
+            with self._condition:
+                completed = request.done.is_set()
+                if not completed:
+                    request.redeem_owner = write_intake_redeem.detach(self.root)
+                    if receipt is not None:
+                        request.receipt = receipt
+                    elif request.attempt is not None:
+                        request.attempt.abandoned = True
+            if completed and receipt is not None:
+                # The request ended while the receipt was written: this caller settles it with that outcome.
+                try:
+                    receipt.settle(request.result, request.error, answered=True)
+                finally:
+                    receipt.release()
         if not completed:
             # Accepted work survives the wait deadline so its outcome and replay remain owned.
             raise refuse(OpError(
@@ -3478,6 +3604,25 @@ class StoreServer:
             logger.info("the vault store's WAL is back under its frame limit")
         self._wal_recorded = now if over else None
 
+    @staticmethod
+    def _after_request(request):
+        """Settle a request's receipt or custody after its caller left."""
+        from ..writer_lease import keep_abandoned_request
+
+        if request.redeem_owner is not None:
+            from .. import write_intake_redeem
+
+            write_intake_redeem.release_detached(request.redeem_owner)
+        if request.receipt is not None:
+            # A late commit settles the receipt as applied. A late refusal that proves nothing committed keeps
+            # nothing: the drainer's replay under the original identity runs the save again.
+            try:
+                request.receipt.settle(request.result, request.error, answered=False)
+            finally:
+                request.receipt.release()
+        elif request.attempt is not None and request.attempt.abandoned:
+            keep_abandoned_request(request.attempt, request.error)
+
     def _start_record_request(self, request):
         """Accepted execution owns its slot and inputs after a caller's acknowledgement deadline."""
         from .source_dependencies import request_execution
@@ -3488,6 +3633,7 @@ class StoreServer:
                 request.error = self.unserved()
                 request.done.set()
                 self._condition.notify_all()
+            self._after_request(request)
             return
 
         def unbound():
@@ -3509,6 +3655,7 @@ class StoreServer:
                         self._views_after, self._views_passes, self._views_owed = None, 0, True
                     request.done.set()
                     self._condition.notify_all()
+                self._after_request(request)
 
         worker = threading.Thread(target=execute, name="exomem-record-acquisition", daemon=True)
         with self._condition:
@@ -3522,6 +3669,7 @@ class StoreServer:
                 request.error = error
                 request.done.set()
                 self._condition.notify_all()
+            self._after_request(request)
 
     @contextmanager
     def _competing_maintenance(self, site, *, deriving=False):
@@ -3653,6 +3801,12 @@ class StoreServer:
                     self._condition.notify_all()
                     continue
                 request.taken = True
+                if not request.read_only:
+                    # A save under the answer budget has started once the store took it: it runs to its end, and
+                    # the budget caps no later wait of its own (`save_answer.note_started`).
+                    from .. import save_answer
+
+                    request.context.run(save_answer.note_started)
                 if request.checkpoint is not None:
                     request.checkpoint.take()
                 self._running = None if request.execution == "record" else request
@@ -3722,9 +3876,17 @@ class StoreServer:
         # A start retries the intents that the last run left, before it takes any request.
         derivation.owe(self.root)
         if worker_writes_enabled():
+            from .. import due_state_queue
             from ..find import schedule_store_corpus_warm
+            from ..vault_store import mode as vault_store_mode
 
             schedule_store_corpus_warm(self.root, stop=self.manager._stop)
+            try:
+                if vault_store_mode.store_mode_active(self.root):
+                    # Due-state deltas apply off the store thread, in commit order (design D8).
+                    due_state_queue.start(self.root)
+            except Exception:  # noqa: BLE001 - without the queue, deltas apply inline as before the change
+                logger.warning("the due-state projection queue could not start", exc_info=True)
 
     def unserved(self):
         """The refusal for a request that arrives while this vault's store is not open."""
@@ -3787,6 +3949,7 @@ class StoreServer:
             with self._condition:
                 self._running = None
                 request.done.set()
+            self._after_request(request)
 
     @contextmanager
     def lent(self):
@@ -4268,6 +4431,7 @@ class StoreServer:
             raise
 
     def _views_work(self):
+        from .. import reserved_paths
         from ..governance import principal
         from . import capability, chain, edit_back
         from .preview import preview_store
@@ -4303,6 +4467,7 @@ class StoreServer:
         if views and wait <= 0:
             try:
                 with principal.library_scope(), preview_store(self.root, self.runtime) as writer:
+                    defer_physical = bool(reserved_paths.identity_projection_wait(self.root))
                     owned = self._edit_back.notify(writer, paths)
                     self._edit_back.hints(writer, [change for change in changes
                                                   if change[0] not in owned or change[1] is not None or change[2]], dirty)
@@ -4316,7 +4481,8 @@ class StoreServer:
                         return result
 
                     started = time.monotonic()
-                    wait = self._edit_back.run(writer, now=started, mutate=mutate, limit=VIEW_BATCH_PATHS)
+                    wait = self._edit_back.run(writer, now=started, mutate=mutate, limit=VIEW_BATCH_PATHS,
+                                               defer_physical=defer_physical)
                     self._edit_handle = self.runtime._handle
                     self._sweep_seen.update(self._sweep_pending)  # a leased pass has now run on what woke it
                     self._sweep_pending = {}
@@ -4331,7 +4497,7 @@ class StoreServer:
                     while (wait <= 0 and not starved and not self._aside() and not self._stopping()
                            and time.monotonic() - started < VIEW_SLICE_SECONDS):
                         wait = self._edit_back.run(writer, now=time.monotonic(), mutate=mutate,
-                                                   limit=VIEW_BATCH_PATHS)
+                                                   limit=VIEW_BATCH_PATHS, defer_physical=defer_physical)
             # An edit that cannot be classified now is read again later. A wait that ended for a
             # request (`_maintaining`) is no failure: the hints go back with no retry delay.
             except (Exception, mutation_lock.WaitEnded) as error:  # noqa: BLE001
@@ -4352,6 +4518,9 @@ class StoreServer:
             if views and self._view_retry_at <= time.monotonic() \
                     and any(not checked for checked in self._view_changes.values()):
                 wait = 0.0
+        if projection_wait := reserved_paths.identity_projection_wait(self.root):
+            self._views_owed |= owed
+            return min(wait, projection_wait, IMPORT_IDLE_SECONDS)
         try:
             from . import history
 
@@ -4475,8 +4644,11 @@ class StoreServer:
         return found
 
     def _close(self):
+        from .. import due_state_queue
         from ..vault_store.unit_anchors import record_dropped
 
+        # Drain and save the projection while the store still serves its snapshots.
+        due_state_queue.stop(self.root)
         record_dropped(self.root, self._anchor_inbox.close())
         with self._condition:
             self._closed = True

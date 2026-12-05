@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import codecs
 import functools
+import html
+import io
 import itertools
 import json
 import logging
@@ -37,7 +39,7 @@ import tempfile
 import threading
 from collections.abc import Iterable
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
@@ -113,7 +115,7 @@ NO_TEXT_DETECTED = "(no text detected)"
 @dataclass
 class ExtractResult:
     text: str
-    media_type: str           # audio|video|image|pdf|docx|xlsx|pptx|html|text|email|calendar
+    media_type: str           # audio|video|image|pdf|docx|xlsx|pptx|html|text|subtitles|email|calendar
     engine: str               # provenance, e.g. "faster-whisper:large-v3", "tesseract", "pdfium"
     warnings: list[str] = field(default_factory=list)
     # Optional speaker-diarized turns from ASR (EXOMEM_DIARIZE). Each entry is
@@ -294,6 +296,8 @@ def extract_text(
             return _extract_rtf(p, mt)
     if mt == "text":
         return _extract_textfile(p)
+    if mt == "subtitles":
+        return _extract_subtitles(p)
     if mt == "email":
         return _extract_eml(p)
     if mt == "calendar":
@@ -1472,15 +1476,15 @@ def _save_png_for_ocr(image, target: Path, dpi: int | None = None) -> None:
     image.save(target, format="PNG", **({"dpi": (dpi, dpi)} if dpi else {}))
 
 
-def _ocr_png(source: Path) -> OcrReading:
-    """OCR a PNG through the script-first router (`ocr_models`)."""
+def _ocr_png(source: Path, *, combined: bool = True) -> OcrReading:
+    """OCR a PNG through the script-first router (`ocr_models`); `combined` allows the always-read pass."""
     from . import ocr_models
 
     cmd = resolve_tesseract_cmd()
     if cmd is None:
         raise ExtractionUnavailable("Tesseract binary not found")
     try:
-        return ocr_models.read_image(cmd, source)
+        return ocr_models.read_image(cmd, source, combined=combined)
     except ocr_models.OcrUnavailable as e:
         raise ExtractionUnavailable(str(e)) from e
 
@@ -1841,11 +1845,59 @@ def _detection_window(data: bytes) -> bytes:
     return window
 
 
+#: SubRip's own formatting tags, a closed set. Anything else in angle brackets is what a person wrote.
+# nosemgrep: ep-regex-over-markup -- SubRip is plain text with five flat tags and no markup grammar; a parser would drop the rest.
+_SUBRIP_STYLE = re.compile(r"</?(?:b|i|u|s|font)(?:\s[^<>]*)?>", re.IGNORECASE)
+
+
+def _subtitle_lines(text: str, suffix: str) -> str | None:
+    """The cues of a SubRip or WebVTT file as timed lines, or None when the reader skipped any of its text."""
+    import webvtt
+
+    subrip = suffix == ".srt"
+    try:
+        # The reader turns a SubRip colour into a WebVTT tag, so the formatting goes before it reads.
+        track = webvtt.from_buffer(
+            io.StringIO(_SUBRIP_STYLE.sub("", text) if subrip else text), format="srt" if subrip else "vtt"
+        )
+    except webvtt.errors.MalformedFileError:
+        return None
+    if track.parse_issues:
+        return None
+    segments: list[tuple[float, float, str, str | None]] = []
+    for cue in track.captions:
+        times = cue.start_in_milliseconds / 1000, cue.end_in_milliseconds / 1000
+        if subrip:
+            segments.append((*times, " ".join(cue.raw_text.split()), None))
+            continue
+        # One cue can hold several voices. WebVTT escapes `<` in text, so `<v` always starts one.
+        for spoken in cue.raw_text.replace("<v", "\0<v").replace("</v>", "\0").split("\0"):
+            span = webvtt.Caption(cue.start, cue.end, spoken)
+            segments.append((
+                *times, " ".join(html.unescape(span.text).split()), html.unescape(span.voice or "") or None,
+            ))
+    semantic_segments = _semantic_segments_module()
+    return semantic_segments.render_timed_lines(semantic_segments.without_held_lines(segments)) or None
+
+
 def _extract_textfile(path: Path) -> ExtractResult:
     """Plain-text files, in the encoding their bytes show. The engine names a non-UTF-8 one."""
     decoded = decode_plain_text(path.read_bytes())
     engine = "text" if decoded.encoding == "utf-8" else f"text:{decoded.encoding}"
     return ExtractResult(text=decoded.text.strip(), media_type="text", engine=engine)
+
+
+def _extract_subtitles(path: Path) -> ExtractResult:
+    """A subtitle file as the timed lines that transcribed speech has.
+
+    One that its reader cannot read whole keeps its full text as written, so no words are lost,
+    and its engine is the plain-text one.
+    """
+    as_text = _extract_textfile(path)
+    timed = _subtitle_lines(as_text.text, path.suffix.lower())
+    if timed is None:
+        return replace(as_text, media_type="subtitles")
+    return ExtractResult(text=timed, media_type="subtitles", engine="subtitles")
 
 
 def _extract_eml(path: Path) -> ExtractResult:
@@ -1927,4 +1979,6 @@ def _ocr_pdf_page(page) -> str:
         # each process has its own VmData limit, so holding them would let one job take two
         # budgets of the cell.
         page.close()
-        return _ocr_png(source).text
+        # PDF page text keeps no confidence floor, so the always-read pass, measured with the floor
+        # on pictures, stays off here: a scanned page keeps routing by its detected script.
+        return _ocr_png(source, combined=False).text

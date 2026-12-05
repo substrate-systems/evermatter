@@ -36,7 +36,14 @@ import numpy as np
 import pytest
 from conftest import FIXTURE_VAULT, initialize_vault_state_offline
 
-from exomem import derived_drain, derived_receipts, lexstore, pending_recall, writer_lease
+from exomem import (
+    corpus_aware,
+    derived_drain,
+    derived_receipts,
+    lexstore,
+    pending_recall,
+    writer_lease,
+)
 from exomem import edit as edit_module
 from exomem import find as find_module
 from exomem import note as note_module
@@ -56,7 +63,8 @@ _BASE = " ".join(_W[:12])
 _TWIN = " ".join(_W[12:22])
 _FAIL = " ".join(_W[22:32])
 _OUTSIDE = " ".join(_W[32:])
-_REF = re.compile(r"exomem://review/write-advisory/[0-9A-Za-z_-]+")
+_PREFIX = corpus_aware._WRITE_ADVISORY_REF_PREFIX
+_REF = re.compile(re.escape(_PREFIX) + r"[0-9A-Za-z_-]+")
 _FINGERPRINT = re.compile(r"fingerprint: [0-9a-f]+")
 
 
@@ -143,7 +151,7 @@ def _advisory_only(warnings: list[str]) -> list[str]:
     return [
         _FINGERPRINT.sub("fingerprint: <fp>", _REF.sub("<review-ref>", warning))
         for warning in warnings
-        if "exomem://review/write-advisory/" in warning
+        if _PREFIX in warning
     ]
 
 

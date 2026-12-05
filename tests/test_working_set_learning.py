@@ -247,7 +247,7 @@ def test_a_naming_miss_offers_one_bounded_advisory(learning_vault: Path) -> None
     assert working_set_learning.advisory_size(advisory) <= working_set_learning.MAX_ADVISORY_CHARS
     assert len(json.dumps(advisory, ensure_ascii=False, separators=(",", ":"))) <= 1000
     assert advisory["kind"] == "activation-naming"
-    assert advisory["review"].startswith("exomem://review/activation-naming/")
+    assert advisory["review"].startswith(f"{review_state.REVIEW_PREFIX}activation-naming/")
     assert advisory["target"] == {"ref": SLED, "title": "Cargo Sled", "kind": "resource"}
     assert advisory["observed"]["misses"] == 1
     assert advisory["observed"]["turn_reached"] == "nothing"

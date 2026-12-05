@@ -676,7 +676,7 @@ def iter_inbound_rewrites(
                 if error.code == "APPEND_ONLY" and not identified:
                     reason = (
                         f"updating inbound wikilinks would rewrite {rel} in append-only "
-                        f"{append_tree}/, and {old_rel} has no `exomem_id` to prove that a "
+                        f"{append_tree}/, and {old_rel} has no identity to prove that a "
                         "repointed link still names it. Retry with `update_wikilinks=false` to "
                         "preserve exact bytes and run final-corpus semantic evaluation."
                     )
@@ -1724,9 +1724,9 @@ def _move_file_local(
                     ) from error
 
             if validate_only:
-                if not (preview or _caller_judges_contract):
-                    # A curation plan seals this validation, so a step that validates is one
-                    # whose contract its commit accepts.
+                if not _caller_judges_contract:
+                    # A preview, and a validation that a curation plan seals, refuse what the
+                    # commit refuses, so a move that validates is one whose contract accepts it.
                     semantic_writes.refuse_blocked_move(preflight)
                 if store_writer is not None:
                     # Prepared as the commit prepares it, so a move that validates is one whose

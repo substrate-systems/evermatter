@@ -17,7 +17,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from . import capture_attempts, source_custody
+from . import capture_attempts, context_refs, source_custody
 from . import generated_fragment_store as generated
 from . import source_result_attribution as attribution
 from .source_capture import validate_sha256
@@ -361,7 +361,8 @@ class ResultCustody:
             return outcome if outcome in ("retired", "no_effect") else "unknown"
         if (binding.copy_id != copy.copy_id or binding.image_id != copy.image_id or selected != binding
                 or payload is None or hashlib.sha256(_bytes(payload)).hexdigest() != binding.payload_sha256
-                or binding.recipe is None or reference not in binding.recipe.sources):
+                or binding.recipe is None
+                or context_refs.stored(reference) not in binding.recipe.sources):
             return "unknown"
         if binding.encoding == "pickle":
             value, encode = pickle.loads(payload), pickle.dumps  # noqa: S301 - protected private runtime state
@@ -460,6 +461,8 @@ def carry_result(before, after):
 
 def redact(value, recipe: attribution.Recipe, retired: frozenset[str], *, encoding: str = "pickle"):
     """Apply producer selectors; leave list ordinals stable and preserve historical control facts."""
+    # A recipe names each Source in its stored spelling; a caller may name one in either scheme.
+    retired = frozenset(map(context_refs.stored, retired))
     affected = [item for item in recipe.contributions if retired.intersection(item.source_refs)]
     if not affected:
         return value, recipe

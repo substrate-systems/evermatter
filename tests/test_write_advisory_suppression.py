@@ -15,7 +15,7 @@ from exomem import note as note_module
 from exomem import replace as replace_module
 
 _IDENTITY_RE = re.compile(
-    r"\[review: (?P<ref>exomem://review/write-advisory/[0-9a-f]{24}); "
+    rf"\[review: (?P<ref>{re.escape(review_state.REVIEW_PREFIX)}write-advisory/[0-9a-f]{{24}}); "
     r"fingerprint: (?P<fingerprint>[0-9a-f]{24})\]$"
 )
 

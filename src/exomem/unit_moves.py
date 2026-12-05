@@ -12,6 +12,7 @@ from itertools import groupby
 from pathlib import Path
 
 from . import (
+    context_refs,
     edit,
     epistemic_graph,
     markdown_regions,
@@ -24,6 +25,7 @@ from . import (
     vault,
 )
 from .cli_ops import OpError
+from .graph_released import governed_reads
 from .move_file import mover_view
 from .unit_edges import StoredPlan
 from .vault_store import derivation, mode, read, rederive, relationships, unit_anchors
@@ -40,16 +42,19 @@ def _referrers(
     try:
         if rederive.owner_schema_behind(conn, required_version=rederive.UNIT_LINKS_OWNER_VERSION):
             raise epistemic_graph.GraphSnapshotUnavailable("the unit link owner upgrade is pending")
-        view = epistemic_graph.GraphView(root, conn, keep=scope, check=request_budget.checkpoint)
-        links = view.visible_unit_links(
-            home, incoming=True, bindings={epistemic_graph._unit_candidate_key(home, unit): None},
-        )
         referrers = {}
         total = 0
-        for source, group in groupby(links, key=lambda item: item[0]):
-            total += 1
-            if total <= limit:
-                referrers[source] = {link.raw_target for _, link in group}
+        # The move holds the request's snapshot, which this joins: a restricted caller's referrers are read
+        # from the pages it is released, so a withheld referrer spends none of the move limit.
+        with governed_reads(root) as governed:
+            view = epistemic_graph.GraphView(root, conn, keep=scope, check=request_budget.checkpoint, governed=governed)
+            links = view.visible_unit_links(
+                home, incoming=True, bindings={epistemic_graph._unit_candidate_key(home, unit): None},
+            )
+            for source, group in groupby(links, key=lambda item: item[0]):
+                total += 1
+                if total <= limit:
+                    referrers[source] = {link.raw_target for _, link in group}
         if total > limit:
             raise OpError(
                 "UNIT_MOVE_TOO_WIDE", f"{total} referring pages are in scope. The move limit is {limit}.",
@@ -108,8 +113,11 @@ def _render_moved_unit(
         markers = markdown_regions.obsidian_blocks(text[body_at:]).names
         blocks.update({marker.name: marker.name for marker in markers})
         renamed = [marker for marker in markers if marker.name in taken]
+        # Hashed in the stored spelling, so a block gets the same name before and after the emitted
+        # scheme changed.
+        stored = context_refs.stored(str(unit.unit_ref))
         allocated = historical.allocate((
-            "block-" + hashlib.sha256(f"{unit.unit_ref}#{marker.name}".encode()).hexdigest()[:12]
+            "block-" + hashlib.sha256(f"{stored}#{marker.name}".encode()).hexdigest()[:12]
             for marker in renamed
         ), used)
         for marker, name in zip(renamed, allocated, strict=True):
@@ -208,6 +216,9 @@ def move(
         except edit.EditError as error:
             raise OpError(error.code, error.reason) from error
         destination = target.rel_path
+        from .write_intake_bound_target import remember_hash
+
+        remember_hash(root, destination, target.raw_hash)
         if home == destination:
             raise OpError("UNIT_ALREADY_HOME", "the unit already lives on the destination page")
         destination_expect = _revision(snapshot, destination, target.raw_hash, expected_revision)

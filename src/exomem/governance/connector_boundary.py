@@ -645,9 +645,20 @@ def _target_admitted(root: Path, path: str, ceiling: WriteCeiling, *, existing: 
     return _in_inbox(root, path, ceiling, directory=directory) or (existing and _is_writable_page(root, path, ceiling))
 
 
-def _require_target(root: Path, path: str, *, existing: bool, directory: bool = False) -> None:
+def _require_target(
+    root: Path, path: str, *, existing: bool, directory: bool = False, moving_tree: bool = False,
+) -> None:
+    """Refuse a registry path, then a target outside the caller's ceiling.
+
+    `moving_tree` runs the registry check as for a folder that a move or trash carries along,
+    when the caller cannot tell a folder from a file without a stat.
+    """
+    from ..vocabulary import instances
     from .principal import effective_principal
 
+    tree = moving_tree or (existing and directory)
+    if instances.cross_registry_storage(Path(root), path, moving_tree=tree) is not None:
+        raise ValueError("WRITE_REFUSED: use the vocabulary registry to change this path")
     try:
         ceiling = write_ceiling(root, effective_principal())
         if ceiling is None or _target_admitted(root, path, ceiling, existing=existing, directory=directory):
@@ -744,7 +755,9 @@ def inbox_destination(root: Path, folder: str, leaf: str) -> str | None:
 
 def require_target(root: Path, path: str) -> None:
     """Decide an existing target before a write door resolves or reads it."""
-    _require_target(root, path, existing=True)
+    # A folder can hold registry storage, so the check treats every path as one a move carries
+    # along. It is lexical, with no stat of the target, so it also matches the table and its history files.
+    _require_target(root, path, existing=True, moving_tree=True)
 
 
 def capture_namespace(root: Path, path: str) -> bool:
@@ -817,7 +830,7 @@ def _proposed_companion(root: Path, artifact: str, proposed: dict) -> companions
 
 def require_write(
     root: Path, path: str, *, content: bytes | None, proposed: dict | None = None,
-    granted: bool = False,
+    granted: bool = False, registry_authoring: bool = False,
 ) -> None:
     """Preserve both current and proposed membership at the publication owner.
 
@@ -830,8 +843,11 @@ def require_write(
     (`granted`) skips the writable-scope rule only; the caller passes it for that one path,
     never for a whole write.
     """
+    from ..vocabulary import instances
     from .principal import effective_principal
 
+    if not registry_authoring and instances.cross_registry_storage(Path(root), path) is not None:
+        raise ValueError("WRITE_REFUSED: use the vocabulary registry to change this path")
     who = effective_principal()
     ceiling = write_ceiling(root, who)
     current = ceiling.current if ceiling is not None else snapshot(root)

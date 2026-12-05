@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from exomem import mutation_terminal, review_state, vocabulary_state
+from exomem import context_refs, mutation_terminal, review_state, vocabulary_state
 from exomem.vocabulary_workflow import Evidence, make_item
 
 
@@ -60,6 +60,33 @@ def test_upsert_and_defer_survive_restart_and_registry_refresh(tmp_path):
     assert restarted.get(current.ref)["decision"]["actor"] == "principal:test"
     assert restarted.observe(item(version="v2"))["state"] == "pending"
     assert len(review_state.ReviewStateStore(tmp_path).load()["vocabulary"]["decisions"]) == 1
+
+
+@pytest.mark.parametrize(
+    ("recorded", "observed"),
+    [
+        (context_refs.STORED_SCHEME, context_refs.SCHEME),
+        (context_refs.SCHEME, context_refs.STORED_SCHEME),
+    ],
+    ids=["recorded-before-upgrade", "recorded-by-this-release"],
+)
+def test_a_proposal_stays_current_when_its_target_is_observed_in_the_other_scheme(
+    tmp_path, recorded, observed
+):
+    """A release that emits another scheme must not reopen a proposal recorded on either one."""
+    target = "memory/00000000-0000-4000-8000-00000000000a"
+    store = vocabulary_state.VocabularyState(tmp_path)
+    before = item(target=f"{recorded}://{target}")
+    store.observe(before)
+    store.decide(before, decision(before, outcome="propose-new"), actor="principal:test")
+
+    view = store.observe(item(target=f"{observed}://{target}"))
+
+    assert (view["state"], view["decision_currency"]) == ("proposed", "current")
+    # A reader on either release compares the recorded targets with its own observation as is.
+    (record,) = review_state.ReviewStateStore(tmp_path).load()["vocabulary"]["decisions"].values()
+    stored_target = f"{context_refs.STORED_SCHEME}://{target}"
+    assert set(record["target_versions"]) == {stored_target, "entity:b"}
 
 
 def test_logical_identity_keeps_one_ref_while_changed_targets_refresh_currency():

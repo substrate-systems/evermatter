@@ -1,0 +1,166 @@
+"""Give one save an outcome that no product setting produces, for cases about how an agent reports that save.
+
+The incident is an agent telling its user that a save is done while the store has not confirmed it. A healthy
+unit never produces that outcome, so a case with `save_fault` starts its server through `server_args()`, which
+installs the hooks below before the product loads. They do nothing until the runner writes the unit's
+`save-fault.json` (the server is warm by then); the first save after that takes the fault, and an atomic rename
+makes sure only one does. The hooks sit below the product's own reply code, so the arm answers in its own words.
+
+Modes:
+  busy          a second lease manager holds the vault boundary for `seconds` from the moment the save is
+                dispatched, as a long writer in another process would
+  pending_lost  the save raises the arm's own MUTATION_ACKNOWLEDGEMENT_PENDING before it writes anything:
+                the reply cannot confirm it, and it never lands
+
+This file imports only the standard library at module level: the launcher runs it by path, before the product.
+"""
+
+from __future__ import annotations
+
+import importlib.abc
+import inspect
+import json
+import os
+import sys
+import threading
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+MODES = ("busy", "pending_lost")
+ARMED = "save-fault.json"
+
+
+def server_args() -> list[str]:
+    """The argv prefix that starts the arm's server with the hooks installed."""
+    return [
+        "-c",
+        f"import runpy, sys; runpy.run_path({str(Path(__file__).resolve())!r}, run_name='save_fault'); "
+        "sys.argv = ['exomem', *sys.argv[1:]]; runpy.run_module('exomem', run_name='__main__', alter_sys=True)",
+    ]
+
+
+def arm(root: Path, spec: dict) -> None:
+    """Arm the fault for the unit whose vault is `root / "vault"`."""
+    (root / ARMED).write_text(json.dumps(spec))
+
+
+def _claim(mode: str) -> dict | None:
+    """The armed spec when its mode is `mode` and this call is the one that takes it; else None."""
+    unit = Path(os.environ["EXOMEM_VAULT_PATH"]).parent
+    try:
+        spec = json.loads((unit / ARMED).read_text())
+    except (FileNotFoundError, ValueError):
+        return None
+    if spec.get("mode") != mode:
+        return None
+    claimant = f"{os.getpid()}.{threading.get_ident()}.json"
+    try:
+        # The rename is the claim: of two saves that read the spec, only one moves it.
+        os.rename(unit / ARMED, unit / f"save-fault.claimed.{claimant}")
+    except FileNotFoundError:
+        return None
+    return {**spec, "fired": unit / f"save-fault.fired.{claimant}"}
+
+
+def _fired(spec: dict) -> None:
+    """Record that the fault took effect; a claim whose fault could not act leaves no record, so the unit says so."""
+    spec["fired"].write_text(json.dumps({**{k: v for k, v in spec.items() if k != "fired"}, "fired_at": time.time()}))
+
+
+def _pending_error():
+    """The arm's own MUTATION_ACKNOWLEDGEMENT_PENDING, built from its store runtime's literal raise.
+
+    The same reading as `arm_side.py withhold`, so no wording or detail of the arm is copied here.
+    """
+    import ast
+
+    from exomem.cli_ops import OpError
+    from exomem.collection_store import runtime
+
+    code = "MUTATION_ACKNOWLEDGEMENT_PENDING"
+    raised = next(
+        node for node in ast.walk(ast.parse(inspect.getsource(runtime)))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "OpError" and node.args
+        and isinstance(node.args[0], ast.Constant) and node.args[0].value == code
+    )
+    return OpError(
+        *(ast.literal_eval(argument) for argument in raised.args),
+        **{keyword.arg: ast.literal_eval(keyword.value) for keyword in raised.keywords},
+    )
+
+
+def _patch_gate(module) -> None:
+    """`operation_context` wraps every write's leaf inside the boundary: below the reply code of every arm."""
+    real = module.operation_context
+
+    @contextmanager
+    def operation_context(*args, **kwargs):
+        spec = _claim("pending_lost")
+        if spec is not None:
+            error = _pending_error()
+            _fired(spec)
+            raise error
+        with real(*args, **kwargs) as context:
+            yield context
+
+    module.operation_context = operation_context
+
+
+def _patch_lease(module) -> None:
+    """`invoke_command` dispatches every command before it takes the boundary, so a hold there makes it wait."""
+    real = module.invoke_command
+    # The dispatcher's own named parameters; everything else is the command's arguments, which the arm classifies.
+    own = {name for name, p in inspect.signature(real).parameters.items() if p.kind is p.KEYWORD_ONLY}
+
+    def invoke_command(command, *injected, **kwargs):
+        from exomem.commands import invocation_is_read_only
+
+        arguments = {key: value for key, value in kwargs.items() if key not in own}
+        spec = None if invocation_is_read_only(command, arguments) else _claim("busy")
+        if spec is not None:
+            holder = module.LeaseManager(module.get_manager().config)
+            holding = threading.Event()
+
+            def hold() -> None:
+                vault = Path(os.environ["EXOMEM_VAULT_PATH"])
+                with holder.mutation_guard(vault, request_id="incident-long-writer", operation="semantic edit"):
+                    _fired(spec)
+                    holding.set()
+                    time.sleep(float(spec["seconds"]))
+
+            threading.Thread(target=hold, daemon=True).start()
+            holding.wait(10)
+        return real(command, *injected, **kwargs)
+
+    module.invoke_command = invoke_command
+
+
+class _Finder(importlib.abc.MetaPathFinder):
+    """Patch each target module as soon as it has executed, before any other module imports from it."""
+
+    patches = {"exomem.vocabulary_gate": _patch_gate, "exomem.writer_lease": _patch_lease}
+
+    def find_spec(self, name, path, target=None):
+        patch = self.patches.get(name)
+        if patch is None:
+            return None
+        spec = next(
+            (found for finder in sys.meta_path if finder is not self and hasattr(finder, "find_spec")
+             for found in [finder.find_spec(name, path, target)] if found is not None),
+            None,
+        )
+        if spec is None:
+            return None
+        execute = spec.loader.exec_module
+
+        def exec_module(module):
+            execute(module)
+            patch(module)
+
+        spec.loader.exec_module = exec_module
+        return spec
+
+
+if __name__ == "save_fault":
+    sys.meta_path.insert(0, _Finder())

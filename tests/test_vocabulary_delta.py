@@ -255,13 +255,15 @@ def test_bootstrap_new_and_the_delta_list_the_same_keys(
     for key in ("vault.hosts", "vault.runs", "vault.audits"):
         _promote(call, key)
 
-    new = set(call("bootstrap", {"section": "vocabulary"})["vocabulary"]["relations"]["new"])
+    bootstrap = call("bootstrap", {"section": "vocabulary"})["vocabulary"]["relations"]
+    new = set(bootstrap["new"])
     _as(monkeypatch, "session-b")
     packet = {"budget": {"limit_chars": 4000, "used_chars": 0}}
     with library_scope():
         vocabulary_delta.for_packet(vault, packet)
 
     assert new == {"vault.hosts", "vault.runs", "vault.audits"}
+    assert bootstrap["new_descriptions"]["vault.hosts"] == "Synthetic relation vault.hosts."
     assert set(_keys(packet["vocabulary_delta"])) == new
 
 

@@ -134,7 +134,10 @@ log = logging.getLogger(__name__)
 #: v14 (`resolve-kinship-in-recall`) stores an entity page's own `relationship`
 #: value, folded, in `anchor_relationships`: recall maps it to a role per
 #: request, so an older sidecar holds no value and must rebuild once.
-SCHEMA_VERSION = 14
+#: v15 (`fix/recall-plan-anchor-row-release`) stores the canonical row ref of a plan anchor whose row lives in the
+#: collection store in `anchor_rows`: recall releases that anchor through the store's row decision, so an older
+#: sidecar holds no identity and must rebuild once.
+SCHEMA_VERSION = 15
 SIDECAR_NAME = ".working-set.sqlite"
 DISABLE_ENV = "EXOMEM_DISABLE_WORKING_SET"
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -798,6 +801,10 @@ class AnchorRow:
     #: An entity page's own `relationship` value, folded; empty otherwise. Relative to the vault's owner; the
     #: index never maps it to a role, because the registry that does is read per request.
     relationship: str = ""
+    #: The canonical row ref (`structured_collections.plan_ref`) of a plan anchor whose row lives in the collection
+    #: store and has no page of its own; empty otherwise. `ref` and `anchor_id` keep their shape: this only names
+    #: the row whose release decides the anchor.
+    row_ref: str = ""
 
     @property
     def neighbourhood(self) -> frozenset[str]:
@@ -845,6 +852,7 @@ class _Candidate:
     learned_rejected: int = 0
     entity_type: str = ""
     relationship: str = ""
+    row_ref: str = ""
 
 
 # --------------------------------------------------------------------------- #
@@ -1812,6 +1820,7 @@ def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Can
                 anchor_id=f"plan:{rel}#{normalize(title)}",
                 path=item_path or rel,
                 ref=item_page,
+                row_ref=_store_row_ref(manifest, values) if writer is not None and item_page in (None, rel) else "",
                 title=title,
                 kind="plan",
                 lifecycle=normalize(values.get("lifecycle") or "active") or "active",
@@ -1824,6 +1833,16 @@ def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Can
             )
         )
     return out
+
+
+def _store_row_ref(manifest: Any, values: Mapping[str, Any]) -> str:
+    """The canonical ref of a collection-store Planning row, or empty when the row names no valid key."""
+    from .structured_collections import plan_ref
+
+    try:
+        return plan_ref(manifest.collection_id, str(values.get("plan_id") or ""))
+    except ValueError:
+        return ""
 
 
 def _planning_item_pages(vault_root: Path, manifest: Any) -> dict[str, str]:
@@ -2352,6 +2371,7 @@ _CATALOGUE_TABLES: tuple[tuple[str, tuple[str, ...], int], ...] = (
     ("anchor_categories", ("anchor_id", "category"), 2),
     ("anchor_entity_types", ("anchor_id", "entity_type"), 1),
     ("anchor_relationships", ("anchor_id", "relationship"), 1),
+    ("anchor_rows", ("anchor_id", "row_ref"), 1),
     ("anchor_links", ("anchor_id", "other_path", "relation_type", "direction"), 4),
     ("anchor_term_rows", ("anchor_id", "term"), 2),
     ("page_names", ("name", "path"), 2),
@@ -2384,6 +2404,7 @@ def _catalogue_rows(
         "anchor_categories": {(c.anchor_id, category) for c in candidates for category in c.categories},
         "anchor_entity_types": {(c.anchor_id, c.entity_type) for c in candidates if c.entity_type},
         "anchor_relationships": {(c.anchor_id, c.relationship) for c in candidates if c.relationship},
+        "anchor_rows": {(c.anchor_id, c.row_ref) for c in candidates if c.row_ref},
         "anchor_links": {
             (anchor_id, *row) for anchor_id, rows in edges.items() if anchor_id in held for row in rows
         },
@@ -2514,6 +2535,10 @@ class WorkingSetIndex:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS anchor_relationships "
             "(anchor_id TEXT PRIMARY KEY, relationship TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS anchor_rows "
+            "(anchor_id TEXT PRIMARY KEY, row_ref TEXT NOT NULL)"
         )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS anchor_links ("
@@ -2828,6 +2853,7 @@ class WorkingSetIndex:
         relationships = dict(
             conn.execute("SELECT anchor_id, relationship FROM anchor_relationships").fetchall()
         )
+        row_refs = dict(conn.execute("SELECT anchor_id, row_ref FROM anchor_rows").fetchall())
         terms: dict[str, list[str]] = {}
         for anchor_id, term in conn.execute(
             "SELECT anchor_id, term FROM anchor_term_rows ORDER BY anchor_id, term"
@@ -2868,6 +2894,7 @@ class WorkingSetIndex:
                     & anchor_paths,
                     entity_type=str(entity_types.get(anchor_id) or ""),
                     relationship=str(relationships.get(anchor_id) or ""),
+                    row_ref=str(row_refs.get(anchor_id) or ""),
                 )
             )
         return tuple(out)
@@ -3188,11 +3215,13 @@ class WorkingSetIndex:
         aliases = grouped("anchor_aliases", "alias")
         categories = grouped("anchor_categories", "category")
         terms = grouped("anchor_term_rows", "term")
+        row_refs = grouped("anchor_rows", "row_ref")
         return [
             _Candidate(
                 anchor_id=anchor_id, path=path, ref=ref, title=title, kind=kind, lifecycle=lifecycle,
                 signature=signature, aliases=aliases.get(anchor_id, ()), terms=terms.get(anchor_id, ()),
                 categories=categories.get(anchor_id, ()), source_signature=source_signature,
+                row_ref=next(iter(row_refs.get(anchor_id, ())), ""),
             )
             for anchor_id, path, ref, title, kind, lifecycle, signature, source_signature in rows
         ]

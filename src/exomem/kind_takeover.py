@@ -169,7 +169,7 @@ def prospective_change(
         candidate = spec.adapter.parse(rendered, registry.content_hash(rendered))
         review_inputs = [version, rendered]
     else:
-        document, _touched, candidate, blocking, _removal = contract._candidate(
+        document, _touched, candidate, blocking, _removal, _notices = contract._candidate(
             vault_root, spec, before, arguments.get("proposal"),
         )
         if blocking:
@@ -239,7 +239,15 @@ def _sentence(rows: list[dict[str, Any]]) -> str:
         elif row["headings"] == 0:
             parts.append(f"{name}: no stored heading uses this spelling, so nothing changes")
         else:
-            parts.append(f"{name}: up to {row['headings']} stored headings on up to {row['pages']} pages")
-    if all(row["headings"] == 0 for row in rows):
-        return "Not saved yet. " + "; ".join(parts) + "."
-    return "Not saved yet; this change takes over existing `##` headings. " + "; ".join(parts) + "."
+            parts.append(
+                f"{name}: up to {_count(row['headings'], 'stored heading')} on up to {_count(row['pages'], 'page')}"
+            )
+    if any(row["headings"] not in (0, "unknown") for row in rows):
+        return "Not saved yet; this change takes over existing `##` headings. " + "; ".join(parts) + "."
+    if any(row["headings"] == "unknown" for row in rows):
+        return "Not saved yet; this change may take over existing `##` headings. " + "; ".join(parts) + "."
+    return "Not saved yet. " + "; ".join(parts) + "."
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"

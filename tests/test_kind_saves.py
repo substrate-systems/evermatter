@@ -430,7 +430,9 @@ def test_a_stale_lexical_store_reports_the_count_as_unknown_never_zero(vault: Pa
     """Catches a preview that reads an unreadable count as zero pages and so looks safe to approve."""
     _pages_under_a_heading(vault, "Background", 3, indexed=False)
 
-    row = _kinds_save(vault, BACKGROUND_AS_ASSERTION)["takeover"][0]
+    preview = _kinds_save(vault, BACKGROUND_AS_ASSERTION)
+    row = preview["takeover"][0]
 
     assert (row["headings"], row["pages"], row["example_paths"]) == ("unknown", "unknown", [])
     assert row["unknown_because"] == "the lexical store is not current"
+    assert "may take over existing" in preview["outcome"]

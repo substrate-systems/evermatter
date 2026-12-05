@@ -1,0 +1,141 @@
+"""contain-cloud-controller-compromise D4: the platform chart's protected executor, and the address that
+cellctl's import registration reads from the same place."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+import prometheus_client
+import pytest
+from exomem import cloud_executor_service, cloud_import_registration
+
+from cellctl import manifests
+
+from .test_key_custodian_chart import _namespace_pattern, _scope_rule
+from .test_platform_chart_headers import (
+    ARTIFACT_BROKER_ARGS,
+    HELM,
+    _container_env,
+    _find,
+    _helm_template,
+    _helm_template_result,
+    _public_key_pem,
+)
+
+pytestmark = pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+
+EXECUTOR_NAMESPACE = "exomem-protected-executor"
+EXECUTOR_IMAGE = "ghcr.io/substrate-systems/evermatter-protected-executor@sha256:" + "d" * 64
+GRANT_KEY = _public_key_pem()
+EXECUTOR = (
+    "--set", "protectedExecutor.enabled=true",
+    "--set-string", f"protectedExecutor.image={EXECUTOR_IMAGE}",
+    "--set-string", "protectedExecutor.substrateOrigin=https://substrate.example",
+    "--set-json", f"cellOperations.grantPublicKeys={json.dumps([GRANT_KEY])}",
+)
+CLOSED_TEMPLATES = (
+    *ARTIFACT_BROKER_ARGS,
+    "--set", "cloudGateway.artifactTransportEnabled=true",
+    "--set", "cellOperations.enforcePodTemplates=true",
+    "--set", "cellOperations.allowProtectedImportRegistration=true",
+    # The schema refuses registration until the executor serves its route; these renders prove the wiring for then.
+    "--skip-schema-validation",
+    "--set", "operatorDeploy.enabled=true",
+    "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+    "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+    "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+    "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+)
+
+
+def _resolved_env(container: dict[str, Any]) -> dict[str, str]:
+    """The environment a process would see, with each Secret reference standing in as a 40-character value."""
+    return {entry["name"]: entry.get("value", "s" * 40) for entry in container["env"] if "fieldRef" not in entry.get("valueFrom", {})}
+
+
+def test_the_executor_renders_nothing_until_it_is_switched_on() -> None:
+    documents = _helm_template()
+    assert not [d for d in documents if {d["metadata"]["name"], d["metadata"].get("namespace")} & {EXECUTOR_NAMESPACE}]
+    assert "CELLCTL_PROTECTED_EXECUTOR_NAMESPACE" not in _container_env(documents, "cellctl")
+
+
+def test_the_executor_namespace_is_not_one_that_cellctl_may_write_and_the_chart_refuses_one_that_it_could() -> None:
+    """Defect: cellctl's write scope reaches the executor's namespace, where its CA and its journal credential live."""
+    documents = _helm_template(*EXECUTOR)
+    writable = _namespace_pattern(_scope_rule(documents, "may write only inside a cell namespace"))
+    prefix = _resolved_env(_find(documents, "Deployment", "exomem-protected-executor")["spec"]["template"]["spec"]["containers"][0])[
+        cloud_executor_service.NAMESPACE_PREFIX_ENV]
+
+    assert not re.fullmatch(writable, EXECUTOR_NAMESPACE)
+    assert re.fullmatch(writable, f"{prefix}aaaaaaaaaaaaaaaa")  # the executor names cell namespaces by the pattern's prefix
+    for override in ("exo-cell-aaaaaaaaaaaaaaaa", "exomem-cloud"):
+        result = _helm_template_result(*EXECUTOR, "--set-string", f"protectedExecutor.namespace={override}")
+        assert result.returncode != 0 and "neither a cell namespace nor cellctl.namespace" in result.stderr, override
+
+
+def test_the_executor_is_restricted_and_reads_the_pod_to_disk_chain_with_get_only_access() -> None:
+    """Defect: the executor holds a write verb or a node-level privilege, so a flaw in it reaches the evidence it reads,
+    or a render keeps the retired node observer."""
+    documents = _helm_template(*EXECUTOR)
+    executor = _find(documents, "Deployment", "exomem-protected-executor")["spec"]["template"]["spec"]
+    container = executor["containers"][0]
+
+    assert executor["securityContext"]["runAsNonRoot"] is True
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    assert not any("hostPath" in v for v in executor["volumes"]) and not executor.get("hostPID")
+    labels = {n["metadata"]["name"]: n["metadata"]["labels"] for n in documents if n["kind"] == "Namespace"}
+    assert labels[EXECUTOR_NAMESPACE]["pod-security.kubernetes.io/enforce"] == "restricted"
+    assert not [d for d in documents if "observer" in d["metadata"]["name"]]
+    secrets = {e["name"] for e in container["env"] if "secretKeyRef" in e.get("valueFrom", {})}
+    assert secrets == {cloud_executor_service.DATABASE_DSN_ENV, cloud_executor_service.SECRET_ENV}
+
+    role = _find(documents, "ClusterRole", "exomem-protected-executor")
+    assert role["rules"] == [
+        {"apiGroups": ["authentication.k8s.io"], "resources": ["tokenreviews"], "verbs": ["create"]},
+        {"apiGroups": [""], "resources": ["namespaces", "pods", "persistentvolumeclaims", "persistentvolumes"],
+         "verbs": ["get"]},
+        {"apiGroups": ["topolvm.io"], "resources": ["logicalvolumes"], "verbs": ["get"]},
+    ]
+
+    # The process refuses what it cannot start on; the chart's own values must pass that check, and the
+    # chart's ports and names must be the ones the code listens on and looks for.
+    config = cloud_executor_service.ExecutorConfig.from_env({
+        **_resolved_env(container), "KUBERNETES_SERVICE_HOST": "10.43.0.1", "KUBERNETES_SERVICE_PORT": "443",
+    })
+    assert config.url.endswith(f":{cloud_executor_service.LISTEN_PORT}")
+    assert {p["containerPort"] for p in container["ports"]} == {
+        cloud_executor_service.LISTEN_PORT, cloud_executor_service.METRICS_PORT}
+    assert config.grant_public_key == GRANT_KEY.strip()
+
+
+def test_import_registration_is_refused_while_the_executor_does_not_serve_its_route() -> None:
+    """Defect: an operator enables registration, and every serving Pod registers against an executor route that
+    answers nothing, so protected imports wait forever with no error that names the cause."""
+    schema_checked = [arg for arg in (*EXECUTOR, *CLOSED_TEMPLATES) if arg != "--skip-schema-validation"]
+    result = _helm_template_result(*schema_checked)
+    assert result.returncode != 0
+    assert "/cellOperations/allowProtectedImportRegistration': value must be false" in result.stderr
+    # Lift the schema refusal in the release whose executor serves the route; this fails when the two disagree.
+    served = {route.path for route in cloud_executor_service.restore_app(None, prometheus_client.CollectorRegistry()).routes}
+    assert cloud_import_registration.REGISTRATION_PATH not in served
+
+
+def test_import_registration_needs_the_executor_and_names_its_address_and_namespace() -> None:
+    """Defect: registration is allowed while no executor exists, or cellctl's policy for a cell pins the executor's
+    address to a namespace the executor is not in, so every registration is refused by the cell's own policy."""
+    without = _helm_template_result(*CLOSED_TEMPLATES)
+    assert without.returncode != 0 and "requires protectedExecutor.enabled" in without.stderr
+
+    documents = _helm_template(*EXECUTOR, *CLOSED_TEMPLATES, "--set-string", "protectedExecutor.namespace=exomem-executor-two")
+    env = _container_env(documents, "cellctl")
+    url = env["CELLCTL_IMPORT_REGISTRATION_URL"]["value"]
+    assert url == (f"https://{manifests.IMPORT_EXECUTOR_NAME}.exomem-executor-two.svc:{manifests.IMPORT_EXECUTOR_PORT}"
+                   "/internal/v1/import-recipient/register")
+    assert env["CELLCTL_PROTECTED_EXECUTOR_NAMESPACE"]["value"] == "exomem-executor-two"
+    assert _container_env(documents, "exomem-protected-executor")["EXOMEM_EXECUTOR_URL"]["value"] == url.removesuffix(
+        "/internal/v1/import-recipient/register")
+    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
+    pin = " ".join(" ".join(v["expression"].split()) for v in policy["spec"]["validations"] if "import registration policy" in v["message"])
+    assert "{'kubernetes.io/metadata.name': \"exomem-executor-two\"}" in pin

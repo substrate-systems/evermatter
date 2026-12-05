@@ -217,11 +217,12 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             retired.set()
         if cut == "new-hold" and not retired.is_set():
             # The owner's append that the schema refuses keeps its item as a hold, which changes
-            # what the release decides without moving the audit head.
+            # what the release decides without moving the audit head. A boolean has no exact
+            # conversion to text, so the append stays refused.
             finish.set()
             with ThreadPoolExecutor(max_workers=1) as writer:
                 held = writer.submit(call, root, "record_memory", action="append", collection=CID,
-                                     item={"title": "Held row", "remark": 7},
+                                     item={"title": "Held row", "remark": True},
                                      why="retain the candidate").exception(timeout=5)
             assert held.code == "SCHEMA_FIELD_TYPE" and held.details["held"]["held_id"], held
             retired.set()

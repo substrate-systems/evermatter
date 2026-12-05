@@ -1087,6 +1087,10 @@ def _logical_corpus_hash(
     corpora with the same seed remain comparable.
     """
 
+    from exomem import memory_refs
+
+    # Either identity key holds a page's id, so the digest drops whichever line the page carries.
+    identity_keys = "|".join(map(re.escape, memory_refs.IDENTITY_KEYS))
     pages: list[tuple[str, str]] = []
     for path in sorted(root.rglob("*.md")):
         relative = path.relative_to(root).as_posix()
@@ -1104,7 +1108,7 @@ def _logical_corpus_hash(
         if match:
             governed_type = match.group(1).strip()
         if governed_type in {"entity", "failure", "insight", "pattern"}:
-            text = re.sub(r"(?m)^exomem_id:\s*[^\n]+\n", "", text, count=1)
+            text = re.sub(rf"(?m)^(?:{identity_keys}):\s*[^\n]+\n", "", text, count=1)
         if governed_type == "note" and re.search(r"(?m)^tags:.*\bresource\b", frontmatter):
             text = re.sub(r"(?m)^(?:created|updated):\s*[^\n]+\n", "", text)
         text = re.sub(r"(?m)^(?:plan|record)_audit:\s*[^\n]+\n", "", text)

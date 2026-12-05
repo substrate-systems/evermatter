@@ -433,3 +433,37 @@ def test_receipt_held_back_by_the_occupied_bulk_slot_idles_and_the_bulk_finishin
     owner._bulk(receipt, "signature", "policy")
     assert owner._bulk_path is None
     assert owner._wake.is_set()
+
+
+@pytest.mark.parametrize("name", ["log.md", "index.md"])
+def test_a_page_that_is_never_embedded_owes_no_semantic_work(vault: Path, monkeypatch, name) -> None:
+    """Nothing publishes vectors for such a page, so a queued row would be retried without end."""
+    from exomem import semantic_drain
+    from exomem.derived_receipts import DerivedComponent
+
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EXOMEM_DISABLE_EMBEDDINGS", raising=False)
+    target = vault / "Knowledge Base" / name
+    target.write_text("# Navigation\n", encoding="utf-8")
+    rel = target.relative_to(vault).as_posix()
+    receipt = SimpleNamespace(batch_id="batch", canonical_generation="generation", paths=[
+        SimpleNamespace(rel_path=rel, before_hash="before", after_hash="after")])
+
+    assert semantic_drain.request(vault, [target], edited=True) == 0
+    assert index_sync.converge_derived_component(vault, receipt, DerivedComponent.EMBEDDINGS) is True
+    assert deferred_index.snapshot(vault) == []
+
+
+def test_a_stuck_row_for_a_page_that_is_never_embedded_is_retired(vault: Path, monkeypatch) -> None:
+    """An earlier release could leave such a row, so the next read of the queue drops it."""
+    log = vault / "Knowledge Base/log.md"
+    log.write_text("# Log\n", encoding="utf-8")
+    rel = log.relative_to(vault).as_posix()
+    with monkeypatch.context() as earlier_release:
+        earlier_release.setattr(deferred_index, "_semantic_admission", lambda *_: True)
+        [stuck] = deferred_index.add_receipts(vault, [rel])
+        deferred_index.retry_semantic(vault, stuck, failure_code="embedding_failed")
+        assert [row.rel_path for row in deferred_index.snapshot(vault)] == [rel]
+
+    assert deferred_index.snapshot(vault) == []

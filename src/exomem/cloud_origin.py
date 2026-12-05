@@ -37,6 +37,7 @@ PUBLIC_KEY_ENV = "EXOMEM_CLOUD_UPLOAD_PUBLIC_KEY"
 PROOF_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_PROOF_PUBLIC_KEY"
 PROOF_NEXT_PUBLIC_KEY_ENV = "EXOMEM_CLOUD_PROOF_NEXT_PUBLIC_KEY"
 PROOF_KEY_INVALID = "CLOUD_PROOF_KEY_INVALID"
+SERVING_POD_UID_ENV = "EXOMEM_CLOUD_SERVING_POD_UID"
 ORIGIN_HEADER = "x-exomem-cloud-origin"
 ROUTE_HEADER = "x-exomem-cloud-upload-route"
 TICKET_HEADER = "x-exomem-cloud-upload-ticket"
@@ -98,6 +99,16 @@ class Route:
 class RequestOrigin:
     origin: Origin
     route: Route | None
+
+
+@dataclass(frozen=True, slots=True)
+class ImportRecipientProof:
+    cell_id: str
+    import_id: str
+    pod_uid: str
+    storage_binding_id: str
+    registration_id: str
+    challenge: str
 
 
 _current: ContextVar[RequestOrigin | None] = ContextVar("exomem_cloud_origin", default=None)
@@ -200,7 +211,7 @@ def signed_claims(
             break
         else:
             return None
-    except (jwt.PyJWTError, ValueError, TypeError):
+    except (jwt.PyJWTError, ValueError, TypeError, OverflowError, RecursionError):
         return None
     if (set(claims) != fields or claims["aud"] != audience
             or type(claims["iat"]) is not int or type(claims["exp"]) is not int
@@ -232,7 +243,7 @@ def _origin(claims: Mapping[str, Any]) -> Origin:
 
 
 def verify_request(
-    headers: Mapping[str, str], *, ticket: str | None = None, download_path: str | None = None
+    headers: Mapping[str, str], *, ticket: str | None = None, download_path: str | None = None,
 ) -> RequestOrigin | None:
     """Verify the gateway's proof for this request, or None.
 
@@ -271,6 +282,28 @@ def verify_request(
     if route is None or _origin(route) != _origin(proof) or not isinstance(route["upload_url"], str):
         return None
     return RequestOrigin(_origin(proof), Route(capsule, route["upload_url"], route["exp"]))
+
+
+def verify_import_recipient(
+    headers: Mapping[str, str], import_id: str,
+) -> ImportRecipientProof | None:
+    """Return only the signed lookup identity and challenge for this serving Pod."""
+    pod_uid = cloud_cell.canonical_app_id(os.environ.get(SERVING_POD_UID_ENV))
+    if pod_uid is None or cloud_cell.canonical_app_id(import_id) is None:
+        return None
+    proof = _claims(
+        headers.get(ORIGIN_HEADER), audience=_ORIGIN_AUDIENCE, lifetime=_PROOF_LIFETIME,
+        # nosemgrep: ep-word-set -- The protected recipient request's exact JWT claim set.
+        fields=_PROOF_FIELDS | {"target_sha256", "serving_pod_uid", "storage_binding_id", "registration_id"},
+    )
+    if (proof is None or proof["purpose"] != "import-recipient" or proof["serving_pod_uid"] != pod_uid
+            or proof["target_sha256"] != hashlib.sha256(import_id.encode("ascii")).hexdigest()
+            or not all(cloud_cell.canonical_app_id(proof[name]) for name in (
+                "storage_binding_id", "registration_id", "jti"))):
+        return None
+    return ImportRecipientProof(
+        proof["cell_id"], import_id, pod_uid, proof["storage_binding_id"], proof["registration_id"], proof["jti"],
+    )
 
 
 @contextmanager

@@ -137,7 +137,8 @@ def test_quieting_a_family_reports_the_decision(vault: Path) -> None:
     assert result["reason"] == "too_frequent"
     assert result["why"] == WHY
     assert result["origin"] == "manual"
-    assert result["ref"] == FAMILY_REF
+    # The ref was given in the stored spelling; the reply names the family in the emitted one.
+    assert result["ref"] == review_state.family_ref(FAMILY)
 
 
 def test_normal_clears_the_record(vault: Path) -> None:
@@ -638,7 +639,7 @@ def test_the_cli_quiets_a_family_by_bare_name(vault: Path, capsys) -> None:
     assert data["disposition"] == "quiet"
     assert data["reason"] == "too_frequent"
     assert data["why"] == "too_frequent: fires more than it helps"
-    assert data["ref"] == FAMILY_REF
+    assert data["ref"] == review_state.family_ref(FAMILY)
     assert _disposition(vault)["disposition"] == "quiet"
 
 

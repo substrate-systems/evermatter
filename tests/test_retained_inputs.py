@@ -5,10 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from exomem import retained_inputs
+from exomem import memory_refs, retained_inputs
 from exomem.episode_recovery import EpisodeInputOwner
 from exomem.governance import egress
 from exomem.governance.principal import RequestPrincipal, request_scope
+
+IDENTITY = "12345678-1234-5678-1234-567812345678"
 
 
 def test_retained_read_preserves_logical_path_and_physical_snapshot_guard(vault: Path) -> None:
@@ -35,7 +37,8 @@ def test_retained_read_preserves_logical_path_and_physical_snapshot_guard(vault:
     assert result.guard.expected_content_hash == hashlib.sha256(source).hexdigest()
     assert result.guard.expected_content_size == len(source)
     result.guard.recheck(vault)
-    assert result.unit.unit_ref == reference + "#exact"
+    # The retained ref keeps its stored spelling; the unit the read builds carries the emitted one.
+    assert result.unit.unit_ref == memory_refs.memory_ref(IDENTITY) + "#exact"
     assert result.unit.span.text == "- [finding] Exact α text ^exact"
     assert result.authorization is None
     assert collector.outcomes == []
@@ -141,7 +144,7 @@ def test_private_status_blocks_new_binding_but_not_retained_unit_disclosure(vaul
     page.write_text(original)
     with library_scope():
         prior = retained_inputs.resolve_retained_input(vault, reference, committed_path=path)
-        assert prior.unit.unit_ref == reference
+        assert prior.unit.unit_ref == memory_refs.memory_ref(IDENTITY) + "#exact"
         inspected = commands.op_schema_memory(vault, subject="statuses", operation="inspect")
         commands.op_schema_memory(
             vault,
@@ -162,7 +165,7 @@ def test_private_status_blocks_new_binding_but_not_retained_unit_disclosure(vaul
         disclosed = retained_inputs.resolve_retained_input(
             vault, reference, committed_path=path, disclosure=True
         )
-        assert disclosed.unit.unit_ref == reference
+        assert disclosed.unit.unit_ref == memory_refs.memory_ref(IDENTITY) + "#exact"
         assert disclosed.unit.span.text == "- [finding] The harbour closes at dusk. ^exact"
         retained_inputs.recheck_retained_inputs(
             vault, ((disclosed, "The harbour closes at dusk."),), disclosure=True

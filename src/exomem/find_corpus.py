@@ -119,9 +119,9 @@ class FrontmatterCache:
     def resident(self, vault_root: Path, rel: str, snapshot_hash: str | None = None) -> ParsedPage | None:
         """The page this cache holds for `rel`, from memory only, or None when it holds none.
 
-        Custody drops a row as soon as a governed write or a reconcile changes its page, so a held row
-        is current to the same standard as `get` without its read. `snapshot_hash`, when given, pins
-        the row to those exact bytes.
+        Custody drops a row as soon as a governed write or a reconcile changes its page. An edit made
+        outside Evermatter is not seen until the next reconcile, so a caller that must match the file's
+        current bytes uses `get`. `snapshot_hash`, when given, pins the row to those exact bytes.
         """
         with self._lock:
             cached = self.entries.get(Path(vault_root) / rel)

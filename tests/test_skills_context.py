@@ -26,6 +26,7 @@ from exomem import (
     context_catalogue,
     context_views,
     lexstore,
+    memory_refs,
     query_log,
     served_context,
     skills_context,
@@ -217,7 +218,7 @@ def test_a_store_enrolled_vault_serves_a_skill_page_that_has_an_identity(skills_
 
     assert block["state"] == "ready"
     zeta = next(item for item in block["items"] if item["name"] == "zeta")
-    assert zeta["ref"].startswith("exomem://memory/")
+    assert zeta["ref"] == memory_refs.memory_ref("0b5f3a52-4c1e-4d8e-9a8f-2f7c1d9e6a10")
 
 
 def test_a_catalogue_from_before_skills_rebuilds_and_lists_them(skills_vault):

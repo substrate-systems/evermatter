@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
 
-from . import source_capture
+from . import context_refs, source_capture
 from .cli_ops import OpError
 from .governance.principal import OWNER_AUDIENCE, effective_principal, owner_principal
 
@@ -219,6 +219,8 @@ class CaptureAttemptLedger:
         return len(tickets)
 
     def record_allocation(self, ticket: str, allocation: dict) -> None:
+        # Allocations are stored and matched under the stored scheme, so either release finds them.
+        allocation = {**allocation, "source_ref": context_refs.stored(allocation["source_ref"])}
         with self.store._connect() as conn:
             row = conn.execute("SELECT allocation FROM capture_attempt_custody WHERE ticket=?", (ticket,)).fetchone()
             if row is not None and row[0] is not None and row[0] != _json(allocation):
@@ -230,12 +232,13 @@ class CaptureAttemptLedger:
     def record_observed(self, ticket: str, reference: str) -> None:
         with self.store._connect() as conn:
             conn.execute("INSERT INTO capture_attempt_custody(ticket,observed_ref,publication_state) VALUES (?,?,'observed') ON CONFLICT(ticket) DO UPDATE SET observed_ref=excluded.observed_ref",
-                         (ticket, reference))
+                         (ticket, context_refs.stored(reference)))
 
     def record_published(self, ticket: str, reference: str) -> None:
         with self.store._connect() as conn:
             row = conn.execute("SELECT allocation FROM capture_attempt_custody WHERE ticket=?", (ticket,)).fetchone()
-            if row is not None and row[0] is not None and json.loads(row[0])["source_ref"] == reference:
+            if row is not None and row[0] is not None and context_refs.stored(
+                    json.loads(row[0])["source_ref"]) == context_refs.stored(reference):
                 conn.execute("UPDATE capture_attempt_custody SET publication_state='published' WHERE ticket=?", (ticket,))
                 self._refresh_custody_pending(conn, ticket)
 
@@ -246,7 +249,7 @@ class CaptureAttemptLedger:
                                 "WHERE json_extract(allocation,'$.source_ref')=? AND allocation IS NOT NULL "
                                 "AND (json_extract(allocation,'$.canonical_path') IS NOT NULL "
                                 "OR publication_state NOT IN ('published','retired')) LIMIT ?",
-                                (reference, limit + 1)).fetchall()
+                                (context_refs.stored(reference), limit + 1)).fetchall()
             for ticket, raw in rows[:limit]:
                 allocation = {key: value for key, value in json.loads(raw).items() if key != "canonical_path"}
                 conn.execute("UPDATE capture_attempt_custody SET allocation=?,publication_state=CASE "
@@ -260,7 +263,7 @@ class CaptureAttemptLedger:
         with self.store._connect() as conn:
             row = conn.execute("SELECT a.reservation FROM capture_attempt_custody c JOIN capture_attempts a "
                                "ON a.ticket=c.ticket WHERE json_extract(c.allocation,'$.source_ref')=? "
-                               "AND c.allocation IS NOT NULL LIMIT 1", (reference,)).fetchone()
+                               "AND c.allocation IS NOT NULL LIMIT 1", (context_refs.stored(reference),)).fetchone()
         return None if row is None else CaptureReservation.model_validate_json(row[0]).source_identity
 
     def reserve_residue(self, ticket: str, owner) -> None:

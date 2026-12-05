@@ -9,6 +9,7 @@ from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path,
 from test_collection_store_writer import store as store
 from test_governance_egress import SCOPE_ID, _external, write_rule, write_scope
 
+from exomem import context_refs
 from exomem import structured_collections as collections
 from exomem.cli_ops import OpError
 from exomem.collection_store import governance
@@ -274,7 +275,9 @@ def test_warm_complete_release_rechecks_lifecycle_even_without_a_row_change(stor
     with request_scope(writer):
         assert store.inspect_collection(CID)["coverage"]["committed"] == 1
         store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
-    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({collections.record_ref(CID, KEY)}))
+    # The tombstone set holds the stored spelling of each reference, as lifecycle builds it.
+    withdrawn = context_refs.stored(collections.record_ref(CID, KEY))
+    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({withdrawn}))
     before = tuple(store.connection.iterdump())
     with request_scope(writer):
         assert store.inspect_collection(CID)["coverage"]["committed"] == 0
@@ -299,7 +302,8 @@ def test_warm_inspection_keeps_l0_and_policy_denial_receipts_distinct(store, mon
     who = _external()
     with preview_store(store.root, store.handle), request_scope(who):
         store.inspect_collection(CID)
-        monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({collections.record_ref(CID, KEY)}))
+        withdrawn = context_refs.stored(collections.record_ref(CID, KEY))
+        monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({withdrawn}))
         with egress.disclosure_boundary(store.root, "inspect") as collector:
             result = store.inspect_collection(CID)
             actual = egress._bounded_outcomes(collector.outcomes)

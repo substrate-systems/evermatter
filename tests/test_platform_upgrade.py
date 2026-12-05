@@ -28,6 +28,10 @@ spec.loader.exec_module(pu)
 LIVE_TAG = "v0.171.0"
 TAG = "v0.175.0"
 REPOSITORY = "example-owner/example-repo"
+CSI_DRIVER = {
+    "name": "registry.example/csi",
+    "tag": "v2@sha256:" + "2" * 64,
+}
 
 LIVE_MANIFEST = """\
 apiVersion: apps/v1
@@ -75,6 +79,38 @@ metadata:
   namespace: exo-cell-aaaaaaaaaaaaaaaa
 """
 
+LOCALHOST_MANIFEST = """\
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cellctl
+  namespace: exomem-cloud
+spec:
+  template:
+    spec:
+      securityContext:
+        seccompProfile:
+          type: Localhost
+          localhostProfile: exomem/cellctl-0123456789ab.json
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
+        kubernetes.io/arch: amd64
+        node-restriction.kubernetes.io/exomem-seccomp-cellctl-0123456789ab: installed
+      containers:
+        - name: cellctl
+          image: cellctl@sha256:2222
+"""
+# The rendered Deployment's whole nodeSelector, which the check passes to `kubectl get nodes -l`.
+LOCALHOST_SELECTOR = ("kubernetes.io/arch=amd64,"
+                      "node-restriction.kubernetes.io/exomem-seccomp-cellctl-0123456789ab=installed,"
+                      "node-role.kubernetes.io/control-plane=true")
+
+
+def seccomp_node(ready: str, *, unschedulable: bool = False) -> dict:
+    return {"metadata": {"name": "node-1"}, "spec": {"unschedulable": unschedulable},
+            "status": {"conditions": [{"type": "Ready", "status": ready}]}}
+
+
 OPERATOR_STEP = {"id": "secret-matrix-0.172.0", "version": "0.172.0", "scope": "platform",
                  "kind": "operator-step", "summary": "apply the re-signed active secrets first."}
 ONE_WAY = {"id": "key-conversion-0.173.0", "version": "0.173.0", "scope": "platform",
@@ -103,11 +139,15 @@ class Recorded:
                  deployments=None, statuses=None, detail=None, live_tag=LIVE_TAG,
                  failures=(), cronjobs=None, storage_class=True,
                  status_fails=None, manifest_exists=None, schema_exit=0,
-                 live_manifest=LIVE_MANIFEST, new_manifest=NEW_MANIFEST) -> None:
+                 live_manifest=LIVE_MANIFEST, new_manifest=NEW_MANIFEST,
+                 csi_rollout=None, seccomp_nodes=()) -> None:
+        self.seccomp_nodes = list(seccomp_nodes)
         self.checkout = tmp_path / "upgrade" / "checkout"
         self.barriers = list(barriers)
         self.schema_check = schema_check
         self.schema_exit = schema_exit
+        self.csi_rollout = csi_rollout or {
+            "desiredNumberScheduled": 1, "updatedNumberScheduled": 1, "numberReady": 1}
         self.cluster_schema_result = None
         self.secret_changed = secret_changed
         self.deployments = deployments if deployments is not None else [{"id": 9001, "ref": LIVE_TAG}]
@@ -148,6 +188,22 @@ class Recorded:
         (self.checkout / "infra/helm/platform").mkdir(parents=True, exist_ok=True)
         (self.checkout / "infra/helm/platform/reservation-post-renderer.py").write_text("")
 
+    def _render_platform(self) -> str:
+        manifest = self.new_manifest
+        for kind, component in (("Deployment", "controller"), ("DaemonSet", "node")):
+            manifest += "---\n" + json.dumps({
+                "kind": kind,
+                "metadata": {
+                    "namespace": "exomem-platform",
+                    "name": f"exomem-platform-hcloud-csi-{component}",
+                },
+                "spec": {"template": {"spec": {"containers": [{
+                    "name": "hcloud-csi-driver",
+                    "image": f"{CSI_DRIVER['name']}:{CSI_DRIVER['tag']}",
+                }]}}},
+            }) + "\n"
+        return manifest
+
     def __call__(self, argv, cwd, stdin):
         argv = [str(a) for a in argv]
         self.calls.append(argv)
@@ -182,9 +238,11 @@ class Recorded:
                     return pu.Completed(1, "", "release: not found")
                 return pu.Completed(0, self.live_manifest)
             case "helm" if argv[1] == "template":
-                return pu.Completed(0, self.new_manifest)
+                return pu.Completed(0, self._render_platform())
+            case "conftest":
+                return pu.Completed(0)
             case "helm" if argv[1] == "upgrade" and "--dry-run=server" in argv:
-                return pu.Completed(0, self.new_manifest)
+                return pu.Completed(0, self._render_platform())
             case "helm" if argv[1] == "upgrade":
                 return pu.Completed(0, "Release has been upgraded.")
             case "kubectl" if "exec" in argv:
@@ -197,6 +255,10 @@ class Recorded:
                 return pu.Completed(result.returncode, result.stdout, result.stderr)
             case "kubectl" if "cronjob" in argv:
                 return pu.Completed(0, self.cronjobs)
+            case "kubectl" if "get" in argv and "daemonset/exomem-platform-hcloud-csi-node" in argv:
+                return pu.Completed(0, json.dumps({"status": self.csi_rollout}))
+            case "kubectl" if "nodes" in argv:
+                return pu.Completed(0, json.dumps({"items": self.seccomp_nodes}))
             case "kubectl" if "storageclass" in argv:
                 return pu.Completed(
                     0 if self.storage_class else 1, "",
@@ -271,10 +333,35 @@ def test_an_upgrade_without_the_rendered_retention_sources_goes_ahead_and_says_o
 
 
 def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:
-    for index, failure in enumerate(("infra/scripts/helm_dependencies.py", "--dry-run=server", "schema_check")):
+    for index, failure in enumerate(("infra/scripts/helm_dependencies.py", "conftest", "--dry-run=server", "schema_check")):
         result, runner, _ = run_upgrade(tmp_path / f"case{index}", failures=[failure])
         assert result == 1, failure
         assert runner.mutating() == [], (failure, runner.calls)
+
+
+def test_a_localhost_cellctl_profile_with_no_ready_labelled_node_stops_before_any_change(
+    tmp_path: Path, capsys
+) -> None:
+    """Defect: the upgrade deploys cellctl under a profile no Ready, schedulable node holds, so Recreate removes the
+    running controller and its replacement stays Pending."""
+    result, runner, calls = run_upgrade(tmp_path, new_manifest=LOCALHOST_MANIFEST, seccomp_nodes=[
+        seccomp_node("False"), seccomp_node("True", unschedulable=True)])
+
+    refusal = capsys.readouterr().err.splitlines()[-1]
+    assert result == 1
+    assert runner.mutating() == []
+    assert ["kubectl", "get", "nodes", "-l", LOCALHOST_SELECTOR, "-o", "json", "--request-timeout=5s"] in calls
+    assert refusal.startswith("cellctl-seccomp: ")
+    assert "no Ready, schedulable node matches" in refusal and "--tags cellctl_seccomp" in refusal
+
+
+def test_a_localhost_cellctl_profile_goes_ahead_when_a_ready_node_carries_the_label(tmp_path: Path) -> None:
+    """Defect: the check refuses an upgrade whose node holds the profile, or reads the Ready condition wrongly."""
+    result, runner, _ = run_upgrade(
+        tmp_path, new_manifest=LOCALHOST_MANIFEST, seccomp_nodes=[seccomp_node("False"), seccomp_node("True")])
+
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
 
 
 def test_qualification_review_refuses_a_narrowed_scratch_binding() -> None:
@@ -498,6 +585,23 @@ def test_a_suspended_scheduler_cronjob_fails_the_verify(tmp_path: Path) -> None:
 def test_a_missing_storage_class_fails_the_verify(tmp_path: Path) -> None:
     result, runner, _ = run_upgrade(tmp_path, storage_class=False)
     assert result == 1
+    assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_an_incomplete_csi_rollout_never_records_a_success(tmp_path: Path) -> None:
+    result, runner, _ = run_upgrade(tmp_path, failures=["daemonset/exomem-platform-hcloud-csi-node"])
+    assert result == 1
+    assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_a_csi_rollout_to_zero_nodes_never_records_a_success(tmp_path: Path, capsys) -> None:
+    # The API omits updatedNumberScheduled and numberReady when they are zero.
+    result, runner, _ = run_upgrade(tmp_path, csi_rollout={"desiredNumberScheduled": 0})
+    assert result == 1
+    captured = capsys.readouterr()
+    assert "no scheduled pods" in captured.out + captured.err
     assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
     assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
 

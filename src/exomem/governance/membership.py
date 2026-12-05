@@ -303,7 +303,11 @@ def markdown_subject(page: ParsedPage) -> MarkdownSubject:
     identity = held.id
     return MarkdownSubject(
         path=page.rel_path,
-        refs=(memory_refs.memory_ref(identity),) if identity is not None else (),
+        # A store keeps these facts under `page_admission.FACTS_VERSION`, so the ref keeps
+        # its stored spelling.
+        refs=(
+            (context_refs.stored(memory_refs.memory_ref(identity)),) if identity is not None else ()
+        ),
         projects=tuple(sorted(p.lower() for p in find_corpus.all_projects(page.frontmatter))),
         tags=tuple(page.tags),
         types=(page.page_type.lower(),) if page.page_type is not None else (),

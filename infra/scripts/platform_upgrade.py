@@ -71,6 +71,7 @@ SECRET_CONTRACT_RE = re.compile(
     r"|active-secret-registries/.+\.json)$")
 # kubectl wait's bound for cellctl and the gateway after a successful upgrade.
 VERIFY_TIMEOUT = "180s"
+CSI_NODE = f"daemonset/{RELEASE}-hcloud-csi-node"
 SCHEMA_DSN_ENV = "EXOMEM_CELLCTL_DSN"
 # The scheduler CronJobs the verify step proves unsuspended, and the
 # StorageClass the platform's volumes need.
@@ -191,6 +192,45 @@ def pod_template(document: dict) -> dict | None:
     return template if isinstance(template, dict) else None
 
 
+def check_csi_manifest(runner: Runner, manifest: str, checkout: Path) -> None:
+    """Run the release's policy on the CSI workloads in the effective render."""
+    objects = manifest_objects(manifest)
+    workloads = []
+    for kind, component in (("Deployment", "controller"), ("DaemonSet", "node")):
+        name = f"{RELEASE}-hcloud-csi-{component}"
+        document = objects.get((kind, PLATFORM_NAMESPACE, name))
+        if document is None:
+            raise Stop("render", f"{kind}/{name} is missing; restore the CSI workload in the Helm values")
+        workloads.append(document)
+    chart = helm_chart(checkout)
+    try:
+        run(runner, "render", [
+            "conftest", "test", "--parser", "yaml", "--no-color", "--show-builtin-errors",
+            "--policy", str(checkout / "infra/policy"),
+            "--data", str(chart / "Chart.yaml"),
+            "--data", str(chart / "values.yaml"), "-",
+        ], stdin=yaml.safe_dump_all(workloads))
+    except FileNotFoundError as error:
+        raise Stop("render", "install the Conftest version in infra/tool-versions.env "
+                   "on the upgrade machine") from error
+
+
+def verify_csi_node_rollout(runner: Runner) -> None:
+    kubectl = ["kubectl", "--namespace", PLATFORM_NAMESPACE]
+    run(runner, "verify", [*kubectl, "rollout", "status", CSI_NODE, "--timeout", VERIFY_TIMEOUT])
+    try:
+        status = json.loads(run(runner, "verify", [*kubectl, "get", CSI_NODE, "-o", "json"]).stdout)["status"]
+        # The API omits a count that is zero, so a missing count reads as zero.
+        desired, updated, ready = (int(status.get(field, 0)) for field in
+                                   ("desiredNumberScheduled", "updatedNumberScheduled", "numberReady"))
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop("verify", "CSI node rollout status is incomplete; read the DaemonSet status again") from error
+    if desired == 0:
+        raise Stop("verify", "CSI node driver has no scheduled pods; check its node selector and affinity")
+    if updated != desired or ready != desired:
+        raise Stop("verify", "CSI node driver is not ready on all scheduled nodes")
+
+
 def diff_manifests(live: str, new: str) -> list[str]:
     """The added, removed and changed objects, and every workload whose pod
     template changed, for the operator's eyes."""
@@ -261,6 +301,33 @@ def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str
     if required is None or floor is None or floor < required or not record["spec"].get("images"):
         raise Stop(step, "The installed cell image qualification record does not satisfy the requested floor.")
     print(f"review: independent cell image qualification is installed at floor {record['spec']['floor']}")
+
+
+def review_cellctl_seccomp_node(runner: Runner, manifest: str, checkout: Path) -> None:
+    """With cellctl on the Localhost profile, a Ready, schedulable node must match the Pod's whole nodeSelector.
+
+    The chart adds the profile's digest label and amd64 to that selector, and the k3s role labels a node once it
+    has installed the file. Without a match the Recreate rollout removes the running cellctl and leaves its
+    replacement Pending. The check reads the selector from the render, so it holds no copy of the chart's rule."""
+    step = "cellctl-seccomp"
+    deployment = manifest_objects(manifest).get(("Deployment", CLOUD_NAMESPACE, "cellctl"), {})
+    template = pod_template(deployment) or {}
+    profile = (template.get("securityContext") or {}).get("seccompProfile") or {}
+    if profile.get("type") != "Localhost":
+        return
+    selector = ",".join(f"{key}={value}" for key, value in sorted((template.get("nodeSelector") or {}).items()))
+    listed = run(runner, step, ["kubectl", "get", "nodes", "-l", selector, "-o", "json", "--request-timeout=5s"]).stdout
+    try:
+        nodes = json.loads(listed)["items"]
+        ready = [node for node in nodes if not (node.get("spec") or {}).get("unschedulable") and any(
+            condition.get("type") == "Ready" and condition.get("status") == "True"
+            for condition in node["status"]["conditions"])]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop(step, "the node list is incomplete; run `kubectl get nodes` again") from error
+    if not ready:
+        raise Stop(step, f"cellctl.seccompProfile is Localhost but no Ready, schedulable node matches {selector}; "
+                         "run the k3s role with --tags cellctl_seccomp, then rerun the upgrade")
+    print(f"review: {len(ready)} Ready node(s) match cellctl's nodeSelector, its seccomp profile included")
 
 
 def live_release_tag(runner: Runner) -> str | None | bool:
@@ -434,6 +501,7 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
 
     print("review: rendering the release")
     new_manifest = render(runner, "render", settings, checkout, ["--no-hooks"])
+    check_csi_manifest(runner, new_manifest, checkout)
     (settings.upgrade_dir / "new.yaml").write_text(new_manifest, encoding="utf-8")
 
     print("review: diffing against the live release")
@@ -463,6 +531,7 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
         review_cell_image_qualification(runner, checkout, minimum)
     elif live_exists and configured_cell_image_floor(manifest.stdout):
         raise Stop("cell-image-qualification", "Keep independent cell image qualification in the rendered release.")
+    review_cellctl_seccomp_node(runner, new_manifest, checkout)
     print("review: server-side dry run")
     dry_run = run(runner, "dry-run",
                   ["helm", "upgrade", "--install", *helm_args(settings, checkout),
@@ -550,6 +619,8 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
     print(f"upgrade: {' '.join(upgrade_argv[:3])} ... ({rollback_mode})")
     try:
         run(runner, "upgrade", upgrade_argv)
+        print("verify: waiting for the CSI node driver rollout")
+        verify_csi_node_rollout(runner)
         print("verify: waiting for cellctl and the gateway")
         run(runner, "verify",
             ["kubectl", "--namespace", CLOUD_NAMESPACE, "wait", "--for=condition=Available",

@@ -601,7 +601,6 @@ class ReferenceIndex:
             with reserved_paths._identity_coordination_scope(
                 self.vault_root,
                 descriptor_ids=("refs-store",),
-                identity_may_change=False,
             ):
                 with reserved_paths._sqlite_owner_target_scope(
                     self.vault_root,
@@ -1680,13 +1679,13 @@ def _refuse_duplicates(identity_issues: list[dict[str, str]]) -> None:
     duplicates = [item for item in identity_issues if item["kind"] == "duplicate"]
     if duplicates:
         duplicate_ids = sorted({item["value"] for item in duplicates})
-        # A count, not the identities: an `exomem_id` is a reference to a
+        # A count, not the identities: a page identity is a reference to a
         # stored page, and the caller did not supply these. The per-identity
         # detail is in this same function's `dry_run` result, which leaves
         # through the dispatcher where a disclosure decision applies.
         raise ReferenceError(
             "AMBIGUOUS_REFERENCE",
-            f"cannot backfill while {len(duplicate_ids)} duplicate exomem_id "
+            f"cannot backfill while {len(duplicate_ids)} duplicate identity "
             "values exist",
         )
 
@@ -1761,7 +1760,7 @@ def _backfill_planned(vault_root: Path, plan_id: str) -> dict:
     ]
     fresh = _backfill_plan_id((rel, digest) for rel, _, digest in pending)
     maintenance_jobs.require_current_plan(
-        "backfill-ids", plan_id, fresh, "the pages that lack an exomem_id"
+        "backfill-ids", plan_id, fresh, "the pages that lack an identity"
     )
     identity_issues = scan_issues(root)
     _refuse_duplicates(identity_issues)

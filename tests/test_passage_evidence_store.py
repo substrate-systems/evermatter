@@ -122,7 +122,7 @@ def test_bound_store_passages_read_only_the_selected_sources(
     path = saved["source"]["path"]
     with read.snapshot(served) as snapshot:
         template = snapshot.page(path).body
-    identity = vault_module.parse_frontmatter(template.decode())[0]["exomem_id"]
+    identity = memory_refs.read_identity(vault_module.parse_frontmatter(template.decode())[0]).id
     parent = str(PurePosixPath(path).parent) + "/"
     puts = tuple(
         write.PagePut(

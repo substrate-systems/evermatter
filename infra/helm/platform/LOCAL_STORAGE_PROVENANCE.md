@@ -35,7 +35,8 @@ To bump any of them:
 3. Update the snapshot controller image digest from the registry.
 4. For a TopoLVM bump, update the chart version in `Chart.yaml`, `topolvm.image.reference` in
    `values.yaml`, and `approved_topolvm_chart` and `approved_topolvm_image` in
-   `infra/policy/kubernetes.rego` together. Expect `conftest test` of the rendered chart to pass.
+   `infra/policy/kubernetes.rego` together. Expect `conftest test --data infra/helm/platform/Chart.yaml
+   --data infra/helm/platform/values.yaml` of the rendered chart to pass.
 5. Run the node-loss drill (task 4.1). Expect the snapshot and clone round trip to pass.
 6. For a node-exporter bump, update `cellStorage.arrayExporter.image`. Run the new image with
    `--collector.disable-defaults --collector.mdadm --path.procfs=<dir>`, with `mdstat` files from its own

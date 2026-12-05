@@ -11,7 +11,9 @@ from starlette.testclient import TestClient
 
 from exomem import (
     commands,
+    context_refs,
     epistemic_graph,
+    memory_refs,
     mutation_terminal,
     relation_registry,
     semantic_contract,
@@ -133,7 +135,7 @@ def test_unique_current_graph_anchor_uses_stable_memory_ref(tmp_path: Path) -> N
     )
 
     assert set(result["item"]["target_versions"]) == {
-        "exomem://memory/00000000-0000-4000-8000-000000000001"
+        memory_refs.memory_ref("00000000-0000-4000-8000-000000000001")
     }
 
 
@@ -234,8 +236,8 @@ def test_relation_question_binds_the_exact_current_queue_pair(
 
     item = result["item"]
     assert set(item["target_versions"]) == {
-        "exomem://memory/00000000-0000-4000-8000-000000000001",
-        "exomem://memory/00000000-0000-4000-8000-000000000002",
+        memory_refs.memory_ref("00000000-0000-4000-8000-000000000001"),
+        memory_refs.memory_ref("00000000-0000-4000-8000-000000000002"),
     }
     assert {entry["origin"] for entry in item["evidence"]} == {"agent-meaning-question"}
     assert result["application_route"] == {
@@ -393,7 +395,10 @@ def test_relation_question_refuses_wrong_or_withheld_endpoint_without_state_writ
             family="relation-type/v1",
             relation_ref=candidate["ref"],
         )
-    assert b"exomem://review/vocabulary/" not in state_path.read_bytes()
+    assert not any(
+        f"{scheme}://review/vocabulary/".encode() in state_path.read_bytes()
+        for scheme in context_refs.SCHEMES
+    )
 
 
 def test_relation_question_refuses_an_endpoint_changed_after_its_decision(
@@ -545,7 +550,10 @@ def test_relation_question_rechecks_dismissal_while_observing(
             ref=candidate["ref"],
         )
     state_path = VocabularyState(tmp_path).store.path
-    assert b"exomem://review/vocabulary/" not in state_path.read_bytes()
+    assert not any(
+        f"{scheme}://review/vocabulary/".encode() in state_path.read_bytes()
+        for scheme in context_refs.SCHEMES
+    )
 
 
 def test_directed_relation_questions_keep_an_applying_forward_binding(
