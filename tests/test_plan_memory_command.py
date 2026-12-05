@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from test_planning_mutation import _manifest
 
+from exomem import context_refs
 from exomem.cli_ops import OpError
 
 
@@ -398,7 +399,8 @@ def test_planning_discovery_supplies_exact_selectors_and_relationship_refs(tmp_p
         expected_container_hash=queried["snapshot"], why="capture related intent",
     )
     rows = public_plan_memory(tmp_path, action="query", collection=selector)["rows"]
-    assert next(row for row in rows if row["title"] == "Planned change")["area"] == reference
+    # A row shows the ref in the current scheme, whichever scheme the caller wrote it in.
+    assert next(row for row in rows if row["title"] == "Planned change")["area"] == context_refs.emitted(reference)
 
 
 @pytest.mark.parametrize("action", ["query", "add", "update", "triage"])

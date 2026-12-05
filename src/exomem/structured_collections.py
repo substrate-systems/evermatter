@@ -2031,13 +2031,14 @@ def plan_ref_target(collection_id: str, value: Any) -> str | None:
 def plan_ref_spellings(collection_id: str, item_key: str) -> tuple[tuple[str | None, str | None], ...]:
     """Half-open text ranges, None unbounded, that hold every stored reference to one Planning item.
 
-    The canonical reference, also with trailing space, starts with ``plan_ref``. Every other spelling
-    that ``parse_plan_ref`` reads (another case, a leading space, another UUID form) differs from the
-    canonical collection prefix before its end, so it sorts below or above that prefix's range.
-    Not held: a spelling inside the canonical prefix that percent-encodes the key differently from
-    ``plan_ref``, which writes every reference that Evermatter returns.
+    The canonical reference is ``plan_ref`` in the stored scheme, which every write stores
+    (`context_refs.stored`); it also starts the canonical reference with trailing space. Every other
+    spelling that ``parse_plan_ref`` reads (the other scheme, another case, a leading space, another
+    UUID form) differs from the canonical collection prefix before its end, so it sorts below or above
+    that prefix's range. Not held: a spelling inside the canonical prefix that percent-encodes the key
+    differently from ``plan_ref``, which writes every reference that Evermatter returns.
     """
-    canonical = plan_ref(collection_id, item_key)
+    canonical = context_refs.stored(plan_ref(collection_id, item_key))
     prefix = canonical.rpartition("/")[0] + "/"
     return ((canonical, _successor(canonical)), (None, prefix), (_successor(prefix), None))
 
@@ -4262,6 +4263,7 @@ def _natural_key_value(value: Any, field_type: str | None) -> Any:
         return _normalize_datetime(value)
     if field_type == "link" and type(value) is str:
         # A link names one row whichever scheme its ref is spelled in, so the key hashes the stored spelling.
+        # Left over: a key that a build hashed from a new-scheme ref now derives another; no released build wrote one.
         return context_refs.stored(unicodedata.normalize("NFC", value))
     if type(value) is str:
         return unicodedata.normalize("NFC", value)

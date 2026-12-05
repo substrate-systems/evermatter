@@ -47,6 +47,7 @@ from .collection_store.preview import (
     require_file_collection,
     selected_writer,
 )
+from .collection_store.types import reference_fields
 from .governance import egress, scrubber
 from .governance.principal import OWNER_AUDIENCE, effective_principal, invocation_served
 from .kbdir import managed_join, managed_split
@@ -1308,6 +1309,9 @@ class _LinkProjector:
     authorize_paths: Callable[[Iterable[str]], Mapping[str, bool]] | None = None
     # The link values `prime_links` has primed, so that projecting each row primes only what is new.
     primed: set[str] = dataclass_field(default_factory=set)
+    # The fields that hold a reference to another item (`types.reference_fields`), which a row shows in the current
+    # scheme as it shows a link's refs; `create` sets them from the manifest.
+    references: frozenset[str] = frozenset()
 
     @classmethod
     def create(
@@ -1342,7 +1346,8 @@ class _LinkProjector:
         return cls(root, manifest, empty, {}, {}, None, {}, {}, policy, authorize_path,
                    visible_path, cold_index, row_label=row_label,
                    link_text=LinkText(root) if link_text is None else link_text,
-                   authorize_paths=authorize_paths if visible_path is None else None)
+                   authorize_paths=authorize_paths if visible_path is None else None,
+                   references=frozenset() if manifest is None else reference_fields(manifest))
 
     def _borrow_index(self) -> None:
         """Borrow the published generation, once. Without one, settle the index unless this projector walks for it."""
@@ -1571,6 +1576,8 @@ class _LinkProjector:
             if name not in projected:
                 continue
             value = self._project_value(projected[name], spec, name)
+            if name in self.references:
+                value = context_refs.emitted_values(value)
             if value is None or (spec.type == "array" and not value):
                 projected.pop(name)
             else:

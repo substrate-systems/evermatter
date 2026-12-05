@@ -24,6 +24,7 @@ from typing import Any
 from .. import context_refs, memory_refs, vault
 from .. import structured_collections as collections
 from ..record_governance import _LinkProjector
+from .types import reference_fields
 
 #: The warning codes: a value that names no readable page with a stable ref, one that names several, and one
 #: that names a heading or a block of a page.
@@ -49,7 +50,7 @@ class LinkValues:
         self._manifest = manifest
         self._operation = writer._operation
         self._fields = fields
-        # The natural key's link fields: their refs take the stored spelling only, as the key hashes it.
+        # The natural key's link fields and the reference fields: their refs take the stored spelling only.
         self._spelled = spelled
         self._projector: _LinkProjector | None = None
         # value -> (what is stored, the warning's code or None, the candidate pages a warning names, why it is unresolved)
@@ -155,11 +156,14 @@ def for_write(writer, manifest) -> LinkValues | None:
     """The canonicaliser for a write into ``manifest``, or None when it has no link field to canonicalise.
 
     A link field of the natural key resolves no title, because the key derives the row's identity from it; a ref in
-    it takes only the stored spelling, which the key hashes whichever scheme the caller wrote.
+    it takes only the stored spelling, which the key hashes whichever scheme the caller wrote. So does a field that
+    holds a reference to another item (`types.reference_fields`), such as a Planning item's parent, whose value
+    is a ref and never a title.
     """
     declared = tuple(declaration.path[0] for declaration in collections.declared_links(manifest.schema))
     fields = tuple(name for name in declared if name not in manifest.schema.natural_key)
-    spelled = tuple(name for name in declared if name in manifest.schema.natural_key)
+    spelled = (*(name for name in declared if name in manifest.schema.natural_key),
+               *sorted(reference_fields(manifest) - set(declared)))
     return LinkValues(writer, manifest, fields, spelled) if (fields or spelled) and not manifest.derived else None
 
 

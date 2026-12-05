@@ -574,7 +574,8 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
     position = next((index + 1 for index, revision in enumerate(candidates) if revision["version"] == after), len(candidates))
     older = candidates if after is None else candidates[position:]
     page, line = [], None
-    links = {declaration.path[0] for declaration in collections.declared_links(manifest.schema)}
+    links = ({declaration.path[0] for declaration in collections.declared_links(manifest.schema)}
+             | types.reference_fields(manifest))
     for candidate in older[:page_size]:
         version = candidate["version"]
         if "name" in candidate:
@@ -593,7 +594,8 @@ def row_history(writer, manifest, *, item_key=None, natural_key=None, limit=None
         else:
             txn, effect = candidate["txn"], candidate["effect"]
             values, body = typed_storage.version_values(conn, item["row_id"], effect[0])
-            # A link field holds its refs in the stored scheme; a read shows them in the current one, as a query does.
+            # A link or reference field holds its refs in the stored scheme; a read shows them in the current one, as a
+            # query does.
             values = {name: context_refs.emitted_values(value) if name in links else value
                       for name, value in values.items()} if isinstance(values, dict) else values
             receipt = json.loads(txn["receipt_json"])
