@@ -388,16 +388,60 @@ def left_out_next_action(page: str, edges: Sequence[LeftOutEdge]) -> str:
     """
     edit = capabilities.active_tools_text("edit_memory")
     listed = edges[:MAX_LISTED_EDGES]
-    steps = [
+    lead = (
         f"To add a left-out relation, call {edit} on {page} and add `- <key> [[<target>]]` under "
         "`## Relations`, where <key> is the listed relation that the evidence states, spelled as "
         "listed."
+    )
+    labelled = [(f"For [[{edge.target}]]", edge) for edge in listed]
+    return " ".join([lead, *_edge_steps(labelled, edges, "left-out edges")])
+
+
+def debt_edges(
+    corpus: semantic_contract.SemanticCorpusContext,
+    prior_corpus: semantic_contract.SemanticCorpusContext,
+    held: Sequence[tuple[semantic_contract.SemanticPageState, semantic_contract.RelationFact, str]],
+) -> list[LeftOutEdge]:
+    """Each edge a page already holds that a change to its target made debt, with its refusal code.
+
+    The edge stays: it belongs to the page that holds it. Each listed one carries the ranked menu
+    that a write adding it would have met, so the agent's edit of that page can replace it.
+    """
+    ties = vocabulary_topics.PageTieSelection(corpus.vault_root, relation_registry.SPEC.name)
+    return [
+        _left_out(
+            page, corpus, prior_corpus, corpus.registry_for(page.path), fact, code, ties,
+            listed=index < MAX_LISTED_EDGES,
+        )
+        for index, (page, fact, code) in enumerate(held)
     ]
-    for edge in listed:
+
+
+def debt_next_action(pages: Sequence[str], edges: Sequence[LeftOutEdge]) -> str:
+    """The agent's next step for edges in debt: on each page that holds one, the edit that replaces it.
+
+    `pages` names the page that holds each edge, in the order of `edges`.
+    """
+    edit = capabilities.active_tools_text("edit_memory")
+    lead = (
+        f"To settle a link in `inbound_debt`, call {edit} on the page that holds it and replace "
+        "its entry under `## Relations` with `- <key> [[<target>]]`, where <key> is the listed "
+        "relation that the evidence states, spelled as listed."
+    )
+    labelled = [(f"On {page}", edge) for page, edge in list(zip(pages, edges, strict=True))[:MAX_LISTED_EDGES]]
+    return " ".join([lead, *_edge_steps(labelled, edges, "links in debt")])
+
+
+def _edge_steps(
+    labelled: Sequence[tuple[str, LeftOutEdge]], edges: Sequence[LeftOutEdge], unlisted: str
+) -> list[str]:
+    """The steps every edge list shares: each listed edge's options, then the rules that apply."""
+    steps: list[str] = []
+    for label, edge in labelled:
         keys = ", ".join(option.get("write") or option["key"] for option in edge.options)
-        steps.append(f"For [[{edge.target}]]: {keys or 'no listed relation fits'}.")
-    if len(edges) > len(listed):
-        steps.append(f"{len(edges) - len(listed)} more left-out edges are not listed here.")
+        steps.append(f"{label}: {keys or 'no listed relation fits'}.")
+    if len(edges) > len(labelled):
+        steps.append(f"{len(edges) - len(labelled)} more {unlisted} are not listed here.")
     steps.append(
         "When no listed relation fits, propose a new relation type; when the evidence does not say "
         "how the pages relate, leave the edge out."
@@ -406,14 +450,14 @@ def left_out_next_action(page: str, edges: Sequence[LeftOutEdge]) -> str:
         steps.append(_OWNER_PAGE_RULE)
     if any(not edge.entities for edge in edges):
         steps.append(FALLBACK_PROSE_CLAUSE.strip())
-    weak = sorted({key for edge in listed for key in edge.weak})
+    weak = sorted({key for _label, edge in labelled for key in edge.weak})
     if weak:
         steps.append(
             f"A weak relation ({', '.join(weak)}) takes a reviewed edit: preview the edit, read the "
             "listed relations in the preview, and send the same edit with `review` set to the "
             "preview's `review_token`."
         )
-    return " ".join(steps)
+    return steps
 
 
 @dataclass(frozen=True)
@@ -487,10 +531,8 @@ def evaluate(
         key = (fact.raw_relation, fact.raw_target)
         if _generic(registry, fact):
             generic.setdefault(key, fact)
-        elif _plain_relation(registry, fact) and not relation_options.plain_link_allowed(
-            *semantic_contract.fact_endpoints(page, corpus, fact)
-        ):
-            group = entity_links if _between_entities(page, corpus, fact) else plain_links
+        elif (plain := _plain_link_code(page, corpus, registry, fact)) is not None:
+            group = entity_links if plain == ENTITY_CODE else plain_links
             group.setdefault(key, fact)
         elif weak != "skip" and _weak(registry, fact) and not _accepted(fact, accepted):
             weak_edges.setdefault(key, fact)
@@ -614,6 +656,38 @@ def _plain_relation(
 ) -> bool:
     """A plain link the writer authored, to a page the writer resolves; never a body wikilink."""
     return fact.target_status == "resolved" and _plain_link_origin(registry, fact)
+
+
+def _plain_link_code(
+    page: semantic_contract.SemanticPageState,
+    corpus: semantic_contract.SemanticCorpusContext,
+    registry: relation_registry.RelationRegistry,
+    fact: semantic_contract.RelationFact,
+) -> str | None:
+    """The refusal a new plain link gets between these two pages; None for any other edge."""
+    if not _plain_relation(registry, fact) or relation_options.plain_link_allowed(
+        *semantic_contract.fact_endpoints(page, corpus, fact)
+    ):
+        return None
+    return ENTITY_CODE if _between_entities(page, corpus, fact) else PLAIN_LINK_CODE
+
+
+def edge_debt(
+    page: semantic_contract.SemanticPageState,
+    corpus: semantic_contract.SemanticCorpusContext,
+    fact: semantic_contract.RelationFact,
+) -> str | None:
+    """Why an edge `page` already holds would not pass as a new one between the same pages.
+
+    A plain link answers with the barrier's refusal code, and a relation outside its declared
+    endpoints with the contract's finding code. None when the edge would pass. A kind-changing
+    move asks it of each link to the moved page, before and after (`kind_move.inbound_debt`).
+    """
+    plain = _plain_link_code(page, corpus, corpus.registry_for(page.path), fact)
+    if plain is not None:
+        return plain
+    outside = semantic_contract.sides_outside_endpoints(page, corpus, fact)
+    return semantic_contract.ENDPOINT_MISMATCH_CODE if outside else None
 
 
 def _accepted(fact: semantic_contract.RelationFact, accepted: tuple[str, str] | None) -> bool:

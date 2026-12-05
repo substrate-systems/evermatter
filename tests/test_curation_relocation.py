@@ -158,12 +158,35 @@ def test_a_rehome_through_the_dispatcher_moves_each_note_once_and_repoints_its_s
     )
 
 
-def test_a_move_fields_patch_sets_only_pointer_fields(vault: Path) -> None:
-    """A rehome that slips a title or body change past the page's review as a pointer patch."""
-    with pytest.raises(curation.CurationError, match="CURATION_STEP_INVALID"):
-        _propose(vault, _move_step(NOTES[0], title="Another title"))
+def test_a_move_step_that_changes_a_pages_kind_commits_and_its_undo_restores_the_page(
+    vault: Path,
+) -> None:
+    """A plan's move step that drops the kind fields it carries, or whose undo leaves the page as the
+    new kind or at its new path."""
+    profile = "Knowledge Base/Notes/Profiles/Cy Dock.md"
+    person = "Knowledge Base/Entities/People/Cy Dock.md"
+    (vault / profile).parent.mkdir(parents=True, exist_ok=True)
+    (vault / profile).write_text(
+        f"---\nexomem_id: {uuid.uuid4()}\ntype: profile\ntitle: Cy Dock\nstatus: active\n"
+        "created: 2026-12-01\nupdated: 2026-12-01\n---\n\n# Cy Dock\n\n- [rule] Cy Dock takes tea black.\n\n"
+        f"Cy Dock tunes {_link(NOTES[0])}.\n",
+        encoding="utf-8",
+    )
+    before = _hash(vault, profile)
+    step = {
+        "step_id": "file-as-person",
+        "kind": "move",
+        "args": {"old_path": profile, "new_path": person, "fields": {"type": "entity", "entity_type": "person"}},
+    }
+    proposed = _propose(vault, step, REPOINT)
+    assert _run(vault, proposed)["phase"] == "completed"
+    fields, _body, _raw = parse_frontmatter((vault / person).read_text(encoding="utf-8"))
+    assert (fields["type"], fields["entity_type"]) == ("entity", "person")
 
-    assert (vault / NOTES[0]).is_file()
+    assert _compensate(vault, proposed["run_id"])["phase"] == "compensated"
+
+    assert not (vault / person).exists()
+    assert _hash(vault, profile) == before
 
 
 def test_a_move_fields_patch_cannot_set_the_class_of_a_page(vault: Path) -> None:
@@ -246,7 +269,7 @@ def test_a_source_repoint_the_approved_preview_did_not_list_refuses_and_changes_
     listed = pointer_write.preview_digest
     with monkeypatch.context() as preview:
         # The approved preview lists no repoint, as a preview taken before the link existed did.
-        preview.setattr(pointer_write, "preview_digest", lambda moves, _writes: listed(moves, []))
+        preview.setattr(pointer_write, "preview_digest", lambda moves, _writes, **_: listed(moves, []))
         proposed = _propose(vault, _move_step(NOTES[0]), REPOINT)
 
     stopped = _run(vault, proposed)

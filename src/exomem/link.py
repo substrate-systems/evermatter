@@ -43,6 +43,7 @@ from .entity_types import (
     ENTITY_WRITER_OPTIONAL_FRONTMATTER,
     MAX_FACET_TEXT_CHARS,
     MAX_FACET_VALUES,
+    RESERVED_ENTITY_FRONTMATTER,
     EntityTypeDefinition,
     EntityTypeRegistry,
     load_entity_types,
@@ -793,6 +794,191 @@ def entity_instance(
     )
 
 
+def entity_definition(registry: EntityTypeRegistry, entity_type: object) -> EntityTypeDefinition:
+    """The active definition of `entity_type`; refuses a type the registry does not define."""
+    definition = registry.resolve(entity_type) if isinstance(entity_type, str) else None
+    if definition is None:
+        raise LinkError(
+            "ENTITY_TYPE_UNKNOWN",
+            ["entity_type"],
+            f"entity_type {entity_type!r} is not active. Active ids: {list(registry.active_ids)}",
+        )
+    return definition
+
+
+def entity_folder(vault_root: Path, definition: EntityTypeDefinition) -> Path:
+    """The folder that holds the entities of one type."""
+    return kb_root(vault_root) / "Entities" / definition.folder
+
+
+def _without_path(resolution: dict[str, Any], path: str | None) -> dict[str, Any]:
+    """`resolution` without the candidate at `path`: a page never shares a name with itself."""
+    if path is None or not any(item.get("path") == path for item in resolution["candidates"]):
+        return resolution
+    candidates = [item for item in resolution["candidates"] if item.get("path") != path]
+    count = len(candidates) + int(resolution.get("omitted_candidate_count") or 0)
+    status = "no_match" if count == 0 else "match" if count == 1 else resolution["status"]
+    return {**resolution, "candidates": candidates, "status": status}
+
+
+def check_entity_names(
+    vault_root: Path,
+    *,
+    name: str,
+    entity_type: str,
+    aliases: list[str],
+    decision: dict | None,
+    exclude_path: str | None = None,
+) -> dict | None | IdentityPreparation:
+    """The entity writer's name checks: the accepted `distinct` decision, or None when none applies.
+
+    Refuses a name or alias another entity already answers to (ENTITY_EXISTS, ENTITY_AMBIGUOUS) and
+    a decision whose candidates changed (STALE_IDENTITY_DECISION). A namesake of another type
+    returns the `IdentityPreparation` that asks for a decision. `exclude_path` is a page that
+    becomes the entity, so its own title and aliases claim nothing.
+    """
+    identity_resolution = _without_path(
+        entity_candidates.resolve_entity_candidate(vault_root, name=name), exclude_path
+    )
+    candidates = list(identity_resolution["candidates"])
+    fingerprint = entity_candidates.candidate_fingerprint(
+        name=name, entity_type=entity_type, resolution=identity_resolution
+    )
+    # An alias is a name the page answers to: one any other page already
+    # answers to would make a turn naming it resolve both. One lookup for all
+    # of them, read as the resolver reads names (`claimed_names`).
+    claimed = (
+        entity_candidates.claimed_names(vault_root, aliases, exclude_path=exclude_path)
+        if aliases
+        else {}
+    )
+    # One decision covers the title and every claimed alias in this write: its
+    # fingerprint binds the union of their claimants.
+    if claimed:
+        fingerprint = entity_candidates.claim_set_fingerprint(
+            vault_root, list(claimed), exclude_path=exclude_path, title_resolution=identity_resolution
+        )
+    decision_covers = (
+        decision is not None
+        and decision["candidate_fingerprint"] == fingerprint
+        and (identity_resolution["status"] != "no_match" or bool(claimed))
+    )
+    accepted_decision: dict | None = None
+    if decision is not None and not decision_covers:
+        raise LinkError(
+            "STALE_IDENTITY_DECISION",
+            ["identity_decision"],
+            "what this name and its aliases resolve to changed since the decision; "
+            "decide again against the returned candidates",
+            candidates,
+            None if identity_resolution["status"] == "no_match" and not claimed else fingerprint,
+        )
+    if decision_covers:
+        distinct_from = [str(item.get("ref") or item["path"]) for item in candidates]
+        for found in claimed.values():
+            distinct_from.extend(path for path in found if path not in distinct_from)
+        accepted_decision = {**decision, "distinct_from": distinct_from}
+    elif identity_resolution["status"] != "no_match":
+        same_type = identity_resolution["omitted_candidate_count"] or any(
+            item["entity_type"] == entity_type for item in candidates
+        )
+        if not same_type:
+            return IdentityPreparation(
+                {
+                    "name": name,
+                    "entity_type": entity_type,
+                    "candidates": candidates,
+                    "omitted_candidate_count": identity_resolution["omitted_candidate_count"],
+                    "candidate_fingerprint": fingerprint,
+                    "outcomes": list(IDENTITY_DECISION_OUTCOMES),
+                }
+            )
+        if identity_resolution["status"] == "match":
+            raise LinkError(
+                "ENTITY_EXISTS",
+                ["name"],
+                "an active entity already has this exact title or alias; update or link "
+                "it instead, or pass identity_decision {outcome: distinct} with this "
+                "candidate_fingerprint if it is a different identity",
+                candidates,
+                fingerprint,
+            )
+        raise LinkError(
+            "ENTITY_AMBIGUOUS",
+            ["name"],
+            "the exact title or alias matches multiple active entities; reconcile the "
+            "identity first, or pass identity_decision {outcome: distinct} with this "
+            "candidate_fingerprint if it is a different identity",
+            candidates,
+            fingerprint,
+        )
+    if claimed and not decision_covers:
+        alias = next(iter(claimed))
+        raise LinkError(
+            "ENTITY_EXISTS",
+            ["aliases"],
+            f"another page already answers to the alias {alias!r}; pass "
+            "identity_decision {outcome: distinct} with this candidate_fingerprint if "
+            "it is a different identity",
+            [{"alias": name, "path": path} for name, found in claimed.items() for path in found],
+            fingerprint,
+        )
+    return accepted_decision
+
+
+@dataclass(frozen=True)
+class EntityPageCheck:
+    """What the entity writer's checks found on a page that becomes an entity."""
+
+    definition: EntityTypeDefinition
+    #: The frontmatter keys an entity of this type declares: the writer's own, its optional
+    #: fields and its facets.
+    declared: frozenset[str]
+
+
+def check_entity_page(
+    vault_root: Path, frontmatter: Mapping[str, Any], *, name: str, exclude_path: str | None
+) -> EntityPageCheck | IdentityPreparation:
+    """The entity writer's checks on an existing page whose frontmatter makes it an entity.
+
+    The type must be registered, the type's field values and declared facets must be valid, and
+    the name and aliases must pass `check_entity_names`, the page at `exclude_path` aside. A
+    namesake of another type returns the `IdentityPreparation`; the caller decides whether it can
+    record that decision.
+    """
+    project, tags = frontmatter.get("project"), frontmatter.get("tags")
+    instance = entity_instance(
+        vault_root,
+        project=project if isinstance(project, str) else None,
+        tags=[tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else None,
+        registry_scope=None,
+    )
+    registry = load_entity_types(vault_root, registry_scope=instance)
+    definition = entity_definition(registry, frontmatter.get("entity_type"))
+    invalid = _validate_field_values(
+        registry, definition, {key: frontmatter.get(key) for key in definition.optional_frontmatter}
+    )
+    if invalid is not None:
+        raise LinkError(invalid.code, invalid.missing, invalid.reason)
+    facets = {facet.name for facet in registry.facets_for(definition.id)}
+    _validated_facets(registry, definition, {key: frontmatter[key] for key in facets if key in frontmatter})
+    aliases = frontmatter.get("aliases")
+    checked = check_entity_names(
+        vault_root,
+        name=name,
+        entity_type=definition.id,
+        aliases=_clean_aliases(name, [alias for alias in aliases if isinstance(alias, str)] if isinstance(aliases, list) else None),
+        decision=None,
+        exclude_path=exclude_path,
+    )
+    if isinstance(checked, IdentityPreparation):
+        return checked
+    return EntityPageCheck(
+        definition,
+        RESERVED_ENTITY_FRONTMATTER | frozenset(definition.optional_frontmatter) | frozenset(facets),
+    )
+
+
 def link(
     vault_root: Path,
     *,
@@ -840,13 +1026,7 @@ def link(
         vault_root, project=project, tags=tags, registry_scope=registry_scope
     )
     registry = load_entity_types(vault_root, registry_scope=selected_scope)
-    definition = registry.resolve(entity_type)
-    if definition is None:
-        raise LinkError(
-            "ENTITY_TYPE_UNKNOWN",
-            ["entity_type"],
-            f"entity_type {entity_type!r} is not active. Active ids: {list(registry.active_ids)}",
-        )
+    definition = entity_definition(registry, entity_type)
     requested_type = entity_type
     entity_type = definition.id
     try:
@@ -854,7 +1034,7 @@ def link(
         filename_slug, slug_warnings = resolve_filename_slug(name, slug, vault_root=vault_root)
     except InvalidSlugError as error:
         raise LinkError("INVALID_SLUG", ["slug"], str(error)) from error
-    folder = kb_root(vault_root) / "Entities" / definition.folder
+    folder = entity_folder(vault_root, definition)
     from .governance import connector_boundary
 
     def place(path: Path) -> str:
@@ -912,89 +1092,13 @@ def link(
     identity = memory_refs.new_id()
     display_name = name.strip()
     decision = _identity_decision(identity_decision)
-    identity_resolution = entity_candidates.resolve_entity_candidate(
-        vault_root, name=display_name
-    )
-    candidates = list(identity_resolution["candidates"])
-    fingerprint = entity_candidates.candidate_fingerprint(
-        name=display_name, entity_type=entity_type, resolution=identity_resolution
-    )
     aliases_clean = _clean_aliases(display_name, aliases)
-    # An alias is a name the page answers to: one any other page already
-    # answers to would make a turn naming it resolve both. One lookup for all
-    # of them, read as the resolver reads names (`claimed_names`).
-    claimed = entity_candidates.claimed_names(vault_root, aliases_clean) if aliases_clean else {}
-    # One decision covers the title and every claimed alias in this write: its
-    # fingerprint binds the union of their claimants.
-    if claimed:
-        fingerprint = entity_candidates.claim_set_fingerprint(
-            vault_root, list(claimed), title_resolution=identity_resolution
-        )
-    decision_covers = (
-        decision is not None
-        and decision["candidate_fingerprint"] == fingerprint
-        and (identity_resolution["status"] != "no_match" or bool(claimed))
+    checked = check_entity_names(
+        vault_root, name=display_name, entity_type=entity_type, aliases=aliases_clean, decision=decision
     )
-    accepted_decision: dict | None = None
-    if decision is not None and not decision_covers:
-        raise LinkError(
-            "STALE_IDENTITY_DECISION",
-            ["identity_decision"],
-            "what this name and its aliases resolve to changed since the decision; "
-            "decide again against the returned candidates",
-            candidates,
-            None if identity_resolution["status"] == "no_match" and not claimed else fingerprint,
-        )
-    if decision_covers:
-        distinct_from = [str(item.get("ref") or item["path"]) for item in candidates]
-        for found in claimed.values():
-            distinct_from.extend(path for path in found if path not in distinct_from)
-        accepted_decision = {**decision, "distinct_from": distinct_from}
-    elif identity_resolution["status"] != "no_match":
-        same_type = identity_resolution["omitted_candidate_count"] or any(
-            item["entity_type"] == entity_type for item in candidates
-        )
-        if not same_type:
-            return IdentityPreparation(
-                {
-                    "name": display_name,
-                    "entity_type": entity_type,
-                    "candidates": candidates,
-                    "omitted_candidate_count": identity_resolution["omitted_candidate_count"],
-                    "candidate_fingerprint": fingerprint,
-                    "outcomes": list(IDENTITY_DECISION_OUTCOMES),
-                }
-            )
-        if identity_resolution["status"] == "match":
-            raise LinkError(
-                "ENTITY_EXISTS",
-                ["name"],
-                "an active entity already has this exact title or alias; update or link "
-                "it instead, or pass identity_decision {outcome: distinct} with this "
-                "candidate_fingerprint if it is a different identity",
-                candidates,
-                fingerprint,
-            )
-        raise LinkError(
-            "ENTITY_AMBIGUOUS",
-            ["name"],
-            "the exact title or alias matches multiple active entities; reconcile the "
-            "identity first, or pass identity_decision {outcome: distinct} with this "
-            "candidate_fingerprint if it is a different identity",
-            candidates,
-            fingerprint,
-        )
-    if claimed and not decision_covers:
-        alias = next(iter(claimed))
-        raise LinkError(
-            "ENTITY_EXISTS",
-            ["aliases"],
-            f"another page already answers to the alias {alias!r}; pass "
-            "identity_decision {outcome: distinct} with this candidate_fingerprint if "
-            "it is a different identity",
-            [{"alias": name, "path": path} for name, found in claimed.items() for path in found],
-            fingerprint,
-        )
+    if isinstance(checked, IdentityPreparation):
+        return checked
+    accepted_decision = checked
     # Windows and default macOS hold `Ada Lovelace.md` and `ada lovelace.md` as one file, so a
     # name that differs only by case or Unicode form is taken, not free.
     occupant = (

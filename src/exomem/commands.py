@@ -6606,6 +6606,7 @@ def op_move_file(
     promotion_reason: str | None = None,
     validate_only: bool = False,
     preview_digest: str | None = None,
+    fields: dict[str, Any] | None = None,
 ) -> dict:
     """Tier 2: relocate a file, optionally rewriting inbound wikilinks.
 
@@ -6631,6 +6632,16 @@ def op_move_file(
     see and a `preview_digest`. A move that repoints a Source or Evidence page
     commits only with that digest.
 
+    `fields` changes the page's kind with the move: the frontmatter values to
+    set, a null value removing its key. For example, a profile note becomes a
+    person entity with `fields` `{type: entity, entity_type: person}` and a
+    `new_path` in the people folder. The new kind decides the folder, and the
+    move runs its writer checks: for an entity, the registered type, its
+    fields and facets, and the name checks of `create_entity`. Identity and
+    lineage keys are refused. The page keeps its identity, body and links.
+    Its lineage entry records each prior value, so a move back with those
+    values restores the page.
+
     Args:
         old_path: Vault-relative source.
         new_path: Vault-relative destination (must not exist).
@@ -6640,17 +6651,24 @@ def op_move_file(
             recorded in the activity log as the audit trail for the
             reclassification.
         validate_only: Preview the move without writing.
-        preview_digest: The preview's digest, which approves its repoints.
+        preview_digest: The preview's digest, which approves its repoints and
+            binds its `fields`.
+        fields: Frontmatter values that change with the move; null removes a key.
 
     Returns: {old_path, new_path, wikilinks_updated, path_mentions_updated,
     files_touched, warnings[, pointer_writes]}; a preview adds referrers and
     preview_digest, and store_rows, the one outcome of the rows the collection
     store keeps without a page, when the vault keeps collections in the store.
+    A move with `fields` adds undeclared_fields, the keys the page keeps that
+    its new kind does not declare, and inbound_debt, each link to the page
+    that now needs a specific relation, with an outcome and a next_action.
     Errors: INVALID_PATH; NOT_FOUND; DEST_EXISTS; APPEND_ONLY;
             POINTER_PREVIEW_REQUIRED; CURATED_PROTECTED;
             PROMOTION_REASON_REQUIRED; COLLECTION_VIEW_PATH (either end is a
             store collection's view path); SHARED_ORIGINAL_NEEDS_EXTENSION
-            (a shared original renamed to a name without an extension).
+            (a shared original renamed to a name without an extension);
+            with `fields`: FIELD_PROTECTED; KIND_FOLDER_MISMATCH; KIND_UNKNOWN;
+            ENTITY_TYPE_UNKNOWN; ENTITY_EXISTS; ENTITY_NAME_SHARED.
     """
     old_path = _resolve_memory_identifier(vault_root, old_path)
     try:
@@ -6663,6 +6681,7 @@ def op_move_file(
             promotion_reason=promotion_reason,
             preview=validate_only,
             preview_digest=preview_digest,
+            fields=fields,
         )
     except move_file_module.MoveFileError as e:
         raise ValueError(f"{e.code}: {e.reason}") from e
@@ -15849,6 +15868,7 @@ def op_manage_memory_file(
     sensitivity: list[str] | None = None,
     revert_record: str | None = None,
     expected_hash: str | None = None,
+    fields: dict[str, Any] | None = None,
 ) -> dict:
     """Manage files when typed tools do not fit.
 
@@ -15882,6 +15902,9 @@ def op_manage_memory_file(
         promotion_reason: Required for a move promoting Sources/ to Evidence/.
         preview_digest: A move or reclassify that repoints Source or Evidence pages passes
             its preview's `preview_digest`.
+        fields: move only: the frontmatter values that change with the move, null removing
+            a key, so the page changes kind in one move; for example `type: entity` and
+            `entity_type: person` with a `new_path` in the people folder.
         preview_run_id: Follow a background reclassification preview for the same Source.
         cursor: Read the next page of that preview's completed reference report.
     """
@@ -15963,6 +15986,7 @@ def op_manage_memory_file(
             promotion_reason=promotion_reason,
             validate_only=validate_only,
             preview_digest=preview_digest,
+            fields=fields,
         )
     if operation == "delete":
         return op_delete(

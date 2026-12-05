@@ -2045,7 +2045,9 @@ def _move_call(vault_root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
 
     The step moves bytes and lineage. Its `fields` patch rides the move's content transform, so the
     page changes where it belongs in the same commit; the plan's `repoint-links` step rewrites the
-    links, so the leaf's `update_wikilinks` stays off.
+    links, so the leaf's `update_wikilinks` stays off. A pointer field goes through the pointer
+    patch; every other field is the move's own `fields`, which change the page's kind with the
+    move's checks (`kind_move`). The inverse restores the sealed bytes, so it restores both.
     """
     from . import move_file as move_module
     from . import page_fields
@@ -2057,16 +2059,14 @@ def _move_call(vault_root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         if key in args
     }
     call["update_wikilinks"] = False
-    fields = dict(args.get("fields") or {})
+    requested = dict(args.get("fields") or {})
+    pointers = page_fields.pointer_fields(vault_root)
+    kind = {name: value for name, value in requested.items() if name not in pointers}
+    if kind:
+        call["fields"] = kind
+    fields = {name: value for name, value in requested.items() if name in pointers}
     if not fields:
         return call
-    pointers = page_fields.pointer_fields(vault_root)
-    refused = sorted(name for name in fields if name not in pointers)
-    if refused:
-        raise _error(
-            "CURATION_STEP_INVALID",
-            f"a move's fields patch sets only pointer fields, and {refused[0]!r} is not one",
-        )
     # The classify operation alone changes a page's class: it checks the classes against the registry and
     # leaves one reason record to revert. A rehome that carried the field would skip both.
     # (Fields owned by the reclassify, custody and closure writers pass here today: old debt, reported.)

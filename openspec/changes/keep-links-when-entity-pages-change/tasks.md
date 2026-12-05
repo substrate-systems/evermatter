@@ -8,14 +8,14 @@
 
 ## 2. A page changes kind in one move
 
-- [ ] 2.1 `files.move` takes `fields`; the new kind decides the destination folder and a `new_path` elsewhere is refused.
-- [ ] 2.2 The move runs the new kind's writer checks (for an entity: registered type, facets, name checks) on the moved page.
-- [ ] 2.3 `fields` sets keys, removes a key set to null, refuses identity and lineage keys, and keeps and names a key the new kind does not declare.
-- [ ] 2.4 The page's relations are judged under the new kind; an inbound link the new kind turns into debt is named with its page, not refused.
-- [ ] 2.5 The page keeps identity and body; stored links are rewritten and roll back as in any move.
-- [ ] 2.6 The lineage entry records each key set or removed with its prior value; a move back restores the page; a curation plan's move step and inverse carry `fields`; the preview digest covers `fields`; file mode and store mode agree.
-- [ ] 2.7 The preview refuses what the commit refuses; the kind-folder remediation names `files.move` with `fields`.
-- [ ] 2.8 Tests: one per scenario in the semantic-write-contract and command-surface deltas.
+- [x] 2.1 `files.move` takes `fields`; the new kind decides the destination folder and a `new_path` elsewhere is refused.
+- [x] 2.2 The move runs the new kind's writer checks (for an entity: registered type, facets, name checks) on the moved page.
+- [x] 2.3 `fields` sets keys, removes a key set to null, refuses identity and lineage keys, and keeps and names a key the new kind does not declare.
+- [x] 2.4 The page's relations are judged under the new kind; an inbound link the new kind turns into debt is named with its page, not refused.
+- [x] 2.5 The page keeps identity and body; stored links are rewritten and roll back as in any move.
+- [x] 2.6 The lineage entry records each key set or removed with its prior value; a move back restores the page; a curation plan's move step and inverse carry `fields`; the preview digest covers `fields`; file mode and store mode agree.
+- [x] 2.7 The preview refuses what the commit refuses; the kind-folder remediation names `files.move` with `fields`.
+- [x] 2.8 Tests: one per scenario in the semantic-write-contract and command-surface deltas.
 
 ## 3. Proof and delivery
 

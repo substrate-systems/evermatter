@@ -1,0 +1,332 @@
+"""A page changes kind in one `files.move` with `fields`.
+
+OpenSpec keep-links-when-entity-pages-change, tasks 2.1-2.8: one test per scenario of the
+semantic-write-contract and command-surface deltas. Each test drives the public tool an agent
+calls, over an in-process server, except the store-mode test, which drives the move as the store
+thread does.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import test_vault_store_read_write as read_write
+import test_vault_store_write_path as write_path
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_relation_endpoints import _entity, _save_extension, _served
+from test_vault_store_migration import vault  # noqa: F401  (the store-mode vault)
+
+from exomem import memory_refs, move_file, page_lineage, pointer_write
+from exomem import vault as vault_module
+from exomem.init import init_vault
+from exomem.vault_store import read
+
+# The store-mode fixtures, re-exported by assignment as the store suites do.
+stored, writer, served = read_write.stored, read_write.writer, write_path.served
+
+PROFILE = "Knowledge Base/Notes/Profiles/Cy Dock.md"
+PERSON = "Knowledge Base/Entities/People/Cy Dock.md"
+AS_PERSON = {"type": "entity", "entity_type": "person"}
+BODY = "# Cy Dock\n\n- [rule] Cy Dock takes tea black.\n"
+TEA_HABITS = "Knowledge Base/Notes/Insights/Tea habits.md"
+#: A page that links to the profile by its path, so a move rewrites the link.
+TEA_HABITS_TEXT = (
+    "---\ntype: insight\ntitle: Tea habits\nstatus: active\n---\n\n"
+    "# Tea habits\n\nSee [[Knowledge Base/Notes/Profiles/Cy Dock]] for how tea is taken.\n"
+)
+
+
+def _profile_text(identity: str, relations: str = "") -> str:
+    """A profile note as an earlier writer left it: an identity, `topics` and a body."""
+    return (
+        "---\n"
+        f"exomem_id: {identity}\n"
+        "type: profile\n"
+        "title: Cy Dock\n"
+        "status: active\n"
+        "topics: [tea]\n"
+        "created: 2026-12-01\n"
+        "updated: 2026-12-01\n"
+        "---\n\n" + BODY + relations
+    )
+
+
+def _profile(root: Path, *, relations: str = "") -> str:
+    """The profile note written in `root`; its id."""
+    identity = memory_refs.new_id()
+    _page(root, PROFILE, _profile_text(identity, relations))
+    return identity
+
+
+def _page(root: Path, rel: str, text: str) -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _front(root: Path, rel: str) -> dict:
+    front, _body, _block = vault_module.parse_frontmatter((root / rel).read_text(encoding="utf-8"))
+    return front
+
+
+def _preview(call, new_path: str, **arguments) -> dict:
+    return call(
+        "manage_memory_file",
+        {"operation": "move", "old_path": PROFILE, "new_path": new_path, "validate_only": True, **arguments},
+    )
+
+
+def _move(call, new_path: str, old_path: str = PROFILE, **arguments) -> dict:
+    return call(
+        "manage_memory",
+        {
+            "operation": "files.move",
+            "arguments": {"old_path": old_path, "new_path": new_path, **arguments},
+            "detail": "full",
+        },
+    )
+
+
+def _refusal(reply: dict) -> str:
+    """The refusal text an agent reads: the error's code and message, or an empty string."""
+    error = reply.get("error") or {}
+    return f"{error.get('code', '')}: {error.get('message', '')} {error.get('remediation', '')}"
+
+
+def test_a_profile_note_becomes_a_person_entity_and_a_stored_link_follows_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    identity = _profile(root)
+    _page(root, TEA_HABITS, TEA_HABITS_TEXT)
+
+    reply = _move(call, PERSON, fields=AS_PERSON)
+
+    assert "error" not in reply, reply
+    assert not (root / PROFILE).exists()
+    front = _front(root, PERSON)
+    assert (front["type"], front["entity_type"], front["exomem_id"]) == ("entity", "person", identity)
+    assert (root / PERSON).read_text(encoding="utf-8").endswith(BODY)
+    linking = (root / TEA_HABITS).read_text(encoding="utf-8")
+    assert "[[Knowledge Base/Entities/People/Cy Dock]]" in linking
+    assert "Notes/Profiles/Cy Dock" not in linking
+
+
+def test_the_kind_picks_the_folder_and_the_preview_refuses_what_the_commit_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    before = (root / PROFILE).read_bytes()
+    organisation = "Knowledge Base/Entities/Organizations/Cy Dock.md"
+
+    preview = _preview(call, organisation, fields=AS_PERSON)
+    commit = _move(call, organisation, fields=AS_PERSON)
+
+    assert preview["error"]["code"] == commit["error"]["code"] == "KIND_FOLDER_MISMATCH"
+    assert "Entities/People/" in commit["error"]["message"]
+    assert (root / PROFILE).read_bytes() == before
+    assert not (root / organisation).exists()
+
+
+def test_a_move_without_the_new_kind_is_refused_and_names_files_move_with_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    before = (root / PROFILE).read_bytes()
+
+    preview = _preview(call, PERSON)
+    commit = _move(call, PERSON)
+
+    assert preview["error"]["code"] == commit["error"]["code"]
+    for reply in (preview, commit):
+        assert "files.move" in _refusal(reply) and "fields" in _refusal(reply), reply["error"]
+    assert (root / PROFILE).read_bytes() == before
+    assert not (root / PERSON).exists()
+
+
+def test_an_unregistered_entity_type_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    before = (root / PROFILE).read_bytes()
+    fields = {"type": "entity", "entity_type": "starship"}
+
+    preview = _preview(call, PERSON, fields=fields)
+    commit = _move(call, PERSON, fields=fields)
+
+    assert preview["error"]["code"] == commit["error"]["code"] == "ENTITY_TYPE_UNKNOWN"
+    assert (root / PROFILE).read_bytes() == before
+    assert not (root / PERSON).exists()
+
+
+def test_a_duplicate_person_is_refused_by_the_name_check_entity_creation_applies(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    assert "error" not in _entity(call, "person", "Cy Dock")
+    created_again = _entity(call, "person", "Cy Dock")
+    before = (root / PROFILE).read_bytes()
+    elsewhere = "Knowledge Base/Entities/People/Cy Dock profile.md"
+
+    moved = _move(call, elsewhere, fields=AS_PERSON)
+
+    assert moved["error"]["code"] == created_again["error"]["code"] == "ENTITY_EXISTS"
+    assert (root / PROFILE).read_bytes() == before
+    assert not (root / elsewhere).exists()
+
+
+def test_a_relation_the_new_kinds_scope_refuses_stops_the_move_and_is_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    saved = _save_extension(
+        call,
+        "root.profile_basis",
+        {"parent": "supports", "description": "Is the basis of, from a profile.", "attributes": {"scope": {"page_types": ["profile"]}}},
+    )
+    assert "error" not in saved, saved
+    _page(
+        root,
+        "Knowledge Base/Notes/Insights/Tea rule.md",
+        "---\ntype: insight\ntitle: Tea rule\nstatus: active\n---\n\n# Tea rule\n\n- [fact] Tea is taken black.\n",
+    )
+    _profile(root, relations="\n## Relations\n\n- root.profile_basis [[Knowledge Base/Notes/Insights/Tea rule]]\n")
+    before = (root / PROFILE).read_bytes()
+
+    preview = _preview(call, PERSON, fields=AS_PERSON)
+    commit = _move(call, PERSON, fields=AS_PERSON)
+
+    for reply in (preview, commit):
+        assert "root.profile_basis" in _refusal(reply), reply
+    assert (root / PROFILE).read_bytes() == before
+    assert not (root / PERSON).exists()
+
+
+def test_a_field_the_new_kind_does_not_declare_is_kept_and_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+
+    reply = _move(call, PERSON, fields=AS_PERSON)
+
+    assert _front(root, PERSON)["topics"] == ["tea"]
+    assert reply["diagnostics"]["undeclared_fields"] == ["topics"]
+    assert "`topics`" in reply["user_summary"]
+
+
+def test_an_inbound_link_the_new_kind_turns_into_debt_is_named_and_the_move_commits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    saved = _save_extension(
+        call,
+        "root.refines_note",
+        {
+            "parent": "refines",
+            "description": "Makes a note more precise.",
+            "attributes": {"endpoints": {"subject": ["role:compiled"], "object": ["role:compiled"]}},
+        },
+    )
+    assert "error" not in saved, saved
+    _profile(root)
+    plain = "Knowledge Base/Entities/People/Ana Reef.md"
+    _page(
+        root,
+        plain,
+        "---\ntype: entity\nentity_type: person\ntitle: Ana Reef\n---\n\n# Ana Reef\n\n"
+        "## Relations\n\n- links_to [[Knowledge Base/Notes/Profiles/Cy Dock]]\n",
+    )
+    typed = "Knowledge Base/Notes/Insights/Tea detail.md"
+    _page(
+        root,
+        typed,
+        "---\ntype: insight\ntitle: Tea detail\nstatus: active\n---\n\n# Tea detail\n\n"
+        "- [fact] Cy Dock warms the cup first.\n\n"
+        "## Relations\n\n- root.refines_note [[Knowledge Base/Notes/Profiles/Cy Dock]]\n",
+    )
+
+    reply = _move(call, PERSON, fields=AS_PERSON)
+
+    assert "error" not in reply, reply
+    assert (root / PERSON).exists()
+    debt = {(row["path"], row["relation"]) for row in reply["diagnostics"]["inbound_debt"]}
+    assert (typed, "root.refines_note") in debt
+    assert (plain, "links_to") in debt
+    assert "Ana Reef" in reply["user_summary"] and "Tea detail" in reply["user_summary"]
+    assert "edit_note" in reply["next_action"] and "`owner_page`" in reply["next_action"]
+
+
+def test_a_commit_with_the_digest_of_a_preview_with_other_fields_is_unpreviewed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    before = (root / PROFILE).read_bytes()
+    digest = _preview(call, PERSON, fields=AS_PERSON)["preview_digest"]
+
+    other = _move(call, PERSON, fields={**AS_PERSON, "status": "archived"}, preview_digest=digest)
+    previewed = _move(call, PERSON, fields=AS_PERSON, preview_digest=digest)
+
+    assert other["error"]["code"] == pointer_write.PREVIEW_REQUIRED
+    assert "error" not in previewed, previewed
+    assert _front(root, PERSON)["status"] == "active"
+    assert before != (root / PERSON).read_bytes()
+
+
+def test_a_move_back_with_the_recorded_prior_values_restores_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _page(
+        root,
+        "Knowledge Base/Notes/Insights/Tea rule.md",
+        "---\ntype: insight\ntitle: Tea rule\nstatus: active\n---\n\n# Tea rule\n\n- [fact] Tea is taken black.\n",
+    )
+    identity = _profile(root, relations="\n## Relations\n\n- supports [[Knowledge Base/Notes/Insights/Tea rule]]\n")
+    original = _front(root, PROFILE)
+    _page(root, TEA_HABITS, TEA_HABITS_TEXT)
+    assert "error" not in _move(call, PERSON, fields=AS_PERSON)
+    entry = _front(root, PERSON)[page_lineage.LINEAGE_FIELD][-1]
+
+    back = _move(
+        call,
+        PROFILE,
+        old_path=PERSON,
+        fields={**entry[page_lineage.PRIOR_FIELDS_KEY], **dict.fromkeys(entry[page_lineage.ABSENT_FIELDS_KEY])},
+    )
+
+    assert "error" not in back, back
+    assert not (root / PERSON).exists()
+    restored = _front(root, PROFILE)
+    assert {key: value for key, value in restored.items() if key != page_lineage.LINEAGE_FIELD} == original
+    assert restored["exomem_id"] == identity
+    assert "[[Knowledge Base/Notes/Profiles/Cy Dock]]" in (root / TEA_HABITS).read_text(encoding="utf-8")
+
+
+def test_store_mode_moves_the_page_as_file_mode_does(served, tmp_path: Path) -> None:  # noqa: F811
+    identity = memory_refs.new_id()
+    vault_module.batch_atomic_write(
+        [
+            vault_module.PlannedWrite(served / PROFILE, _profile_text(identity), create_only=True),
+            vault_module.PlannedWrite(served / TEA_HABITS, TEA_HABITS_TEXT, create_only=True),
+        ],
+        vault_root=served,
+        post_commit_fanout=False,
+    )
+    files = tmp_path / "file-mode"
+    init_vault(files)
+    _page(files, PROFILE, _profile_text(identity))
+    _page(files, TEA_HABITS, TEA_HABITS_TEXT)
+
+    in_store = move_file.move_file(served, old_path=PROFILE, new_path=PERSON, fields=AS_PERSON)
+    in_files = move_file.move_file(files, old_path=PROFILE, new_path=PERSON, fields=AS_PERSON)
+
+    assert not read.page_exists(served, PROFILE)
+    assert read.owned_bytes(served, PERSON) == (files / PERSON).read_bytes()
+    assert read.owned_bytes(served, TEA_HABITS) == (files / TEA_HABITS).read_bytes()
+    assert b"[[Knowledge Base/Entities/People/Cy Dock]]" in read.owned_bytes(served, TEA_HABITS)
+    assert (in_store.undeclared_fields, in_store.inbound_debt) == (in_files.undeclared_fields, in_files.inbound_debt)
