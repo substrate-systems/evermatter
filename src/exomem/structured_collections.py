@@ -210,6 +210,39 @@ def enum_listing(options: Iterable[Any]) -> str:
     return listed_within(json.dumps(option, ensure_ascii=False) for option in options)
 
 
+def _own_operation_text(attempted: str, own: str, action: str | None) -> str:
+    """What the profile `own` offers in place of `action` on profile `attempted`, spelled for the serving surface.
+
+    An item add stands for the other profile's item add, and any other action for its namesake where
+    `own`'s tool has one. Where none matches, the text names the tool alone: no action is invented.
+    """
+    from . import capabilities, operation_entries
+
+    attempted_profile, own_profile = profile_for(attempted), profile_for(own)
+    matching = own_profile.add_action if action == attempted_profile.add_action else action
+    if matching is not None and matching in operation_entries.OPERATIONS[own_profile.tool].actions():
+        return f"use {capabilities.active_call_text(own_profile.tool, {'action': matching})}"
+    return f"its operations belong to {capabilities.active_tools_text(own_profile.tool)}"
+
+
+def profile_route_reason(
+    manifest: CollectionManifest, wanted: str, action: str | None, *, authoring: bool = False
+) -> str:
+    """The reason the `action` of profile `wanted` refuses `manifest`: the matching operation of its own profile.
+
+    `action` is the attempted action's name on `wanted`'s tool, or None where the caller has no such action.
+    `authoring` is for a refusal of a draft, which may instead declare `wanted`.
+    """
+    own = manifest.semantic_profile
+    route = _own_operation_text(wanted, own, action)
+    if authoring:
+        return (
+            f"this manifest declares `semantic_profile: {own}`; {route}, or declare "
+            f"`semantic_profile: {wanted}` for a {profile_for(wanted).placement_layer} collection"
+        )
+    return f"this collection has `semantic_profile: {own}`, not `{wanted}`; {route}"
+
+
 def sqlite_store_required() -> CollectionError:
     """The refusal for a sqlite manifest that no collection store holds: no file reader stands in for it."""
     return CollectionError(
@@ -564,6 +597,13 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
     }
 
 
+def _planning_call(action: str) -> str:
+    """One Planning operation, spelled for the surface serving this call."""
+    from . import capabilities
+
+    return capabilities.active_call_text(profile_for("planning").tool, {"action": action})
+
+
 def _manifest_authoring_examples(*, store: bool = False) -> dict[str, dict[str, Any]]:
     """The worked manifests; ``store`` gives the sqlite form that a vault with a collection store creates."""
     strategy = SQLITE_STORAGE if store else "markdown-items"
@@ -723,6 +763,47 @@ item_schema:
 
 One item records the state observed for one identity on one effective date.
 """
+    planning_text = f"""---
+type: collection
+title: Intended work
+semantic_profile: planning
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: {strategy}
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [title]
+  fields:
+    title:
+      type: string
+      required: true
+    kind:
+      type: string
+    status:
+      type: string
+    lifecycle:
+      type: string
+    priority:
+      type: string
+    commitment:
+      type: string
+    horizon:
+      type: string
+    health:
+      type: string
+    context:
+      type: string
+    area:
+      type: string
+    parent:
+      type: string
+---
+
+{"The store holds one row per intended item and publishes a bounded summary page." if store else "One ordinary Markdown file per intended outcome, initiative or work item."}
+"""
     examples = {
         "minimal": {
             "manifest_path": managed_join("Records/Examples/Events/_collection.md"),
@@ -811,6 +892,16 @@ One item records the state observed for one identity on one effective date.
                 "Approximate or inferred values are never recorded as exact; backfilled "
                 "items cite the unit or artifact they were taken from in sources."
             ),
+        },
+        "planning_work": {
+            "manifest_path": managed_join("Planning/Examples/Work/_collection.md"),
+            "manifest_text": planning_text,
+            "semantic_profile": "planning",
+            "route": (
+                f"a Planning manifest validates with {_planning_call('validate')} "
+                f"and creates with {_planning_call('create')}"
+            ),
+            "append_item": {"title": "Example outcome", "kind": "outcome"},
         },
     }
     if store:
@@ -4296,8 +4387,28 @@ def reference_spelling_refusal(raw: str) -> CollectionError | None:
 
 def _spelling_reference_error(raw: str) -> CollectionError:
     """Judge a reference that never named a vault path, from its spelling alone."""
-    return _non_path_reference_error(raw) or CollectionError(
-        "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
+    return (
+        _non_path_reference_error(raw)
+        or _product_reference_error(raw)
+        or CollectionError(
+            "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
+        )
+    )
+
+
+def _product_reference_error(raw: str) -> CollectionError | None:
+    """A product reference that selects no collection, such as an item reference, never named a path either.
+
+    `resolve_collection` takes a collection's memory reference before it judges a spelling, so a
+    reference that reaches here is not one: it is malformed or names another kind of thing.
+    """
+    if not memory_refs.names_reference(raw):
+        return None
+    accepted = f"`{memory_refs.REF_PREFIX}<collection-uuid>`, the bare collection UUID or the collection's `_collection.md` manifest path"
+    return CollectionError(
+        "INVALID_COLLECTION_PATH",
+        f"a collection is selected by {accepted}; this reference names something else",
+        {"remediation": f"pass {accepted}"},
     )
 
 

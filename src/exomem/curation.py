@@ -2466,7 +2466,9 @@ def _prepare_step(
                 if error.code == "COLLECTION_STORE_UNAVAILABLE":
                     raise _records_store_unsupported(kind) from error
                 raise
-            manifest = record_governance.require_records_profile(resolved)
+            manifest = record_governance.require_records_profile(
+                resolved, "append" if kind == RECORDS_STEP_KIND else "update"
+            )
             if kind == RECORDS_STEP_KIND:
                 appended = records_module.prepare_append(
                     vault_root,
@@ -4346,7 +4348,8 @@ def _dispatch_step(
             )
             return {**result, "path": prepared["destination"]}
         manifest = record_governance.require_records_profile(
-            record_governance.resolve_collection_for_mutation(vault_root, args["collection"])
+            record_governance.resolve_collection_for_mutation(vault_root, args["collection"]),
+            "append" if kind == RECORDS_STEP_KIND else "update",
         )
         if (manifest.collection_id, manifest.path) != (
             prepared["collection_id"],

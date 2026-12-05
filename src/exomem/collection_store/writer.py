@@ -22,6 +22,7 @@ from typing import Any
 from .. import (
     automatic_collection,
     call_spans,
+    collection_profiles,
     context_refs,
     held_fs,
     item_keys,
@@ -352,8 +353,10 @@ class CollectionWriter:
         return row
 
     def _collection(
-        self, selector: str | Path | collections.CollectionManifest, *, facade_profile: str | None = None
+        self, selector: str | Path | collections.CollectionManifest, *, facade_profile: str | None = None,
+        action: str | None = None,
     ):
+        """The collection row, manifest and declared type; `action` is the writer action that asked, for a refusal's advice."""
         row = self._collection_row(selector, facade_profile=facade_profile)
         with self._authorization() as operation:
             operation.require_collection(row["collection_id"], complete=operation.mutation)
@@ -362,7 +365,10 @@ class CollectionWriter:
         if profile is not None and not (profile == "records" and not operation.mutation) and manifest.semantic_profile != profile:
             raise collections.CollectionError(
                 "PLANNING_PROFILE_REQUIRED" if profile == "planning" else "RECORDS_PROFILE_REQUIRED",
-                f"{profile.title()} collection is required",
+                collections.profile_route_reason(
+                    # The writer calls the item add "append"; the tool of `profile` has its own name for it.
+                    manifest, profile, collection_profiles.profile_for(profile).add_action if action == "append" else action
+                ),
             )
         return row, manifest, declared
 
@@ -455,12 +461,12 @@ class CollectionWriter:
             self.connection.execute("ROLLBACK")
 
     @contextmanager
-    def read_collection(self, selector, *, facade_profile: str | None = None, mutation=False):
-        """Resolve and read one collection under one SQLite and policy snapshot."""
+    def read_collection(self, selector, *, facade_profile: str | None = None, mutation=False, action: str | None = None):
+        """Resolve and read one collection under one SQLite and policy snapshot; `action` is the facade action asking."""
         if facade_profile is None and isinstance(selector, collections.CollectionManifest):
             facade_profile = selector.semantic_profile
         with self.read_snapshot(mutation=mutation):
-            manifest = self._collection(selector, facade_profile=facade_profile)[1]
+            manifest = self._collection(selector, facade_profile=facade_profile, action=action)[1]
             yield self._operation.field_plan(manifest).manifest
 
     def discover_collections(self, *, authorize_path=None, max_candidates=512, max_raw_candidates=512,
@@ -643,7 +649,9 @@ class CollectionWriter:
             operation = self._operation
             from .field_admission import public_basis
 
-            _, manifest, _ = self._collection(collection, facade_profile=facade_profile or self._facade_profile)
+            _, manifest, _ = self._collection(
+                collection, facade_profile=facade_profile or self._facade_profile, action="inspect"
+            )
             field_basis = public_basis(operation, manifest)
             if field_basis is not None:
                 result["field_release_basis"] = field_basis
@@ -665,7 +673,9 @@ class CollectionWriter:
     def _inspect_collection(self, collection, *, facade_profile: str | None = None) -> tuple[dict[str, Any], governance._ReleaseSelection]:
         from .. import due_state, record_governance
 
-        row, manifest, declared = self._collection(collection, facade_profile=facade_profile or self._facade_profile)
+        row, manifest, declared = self._collection(
+            collection, facade_profile=facade_profile or self._facade_profile, action="inspect"
+        )
         from . import history
 
         history.verify(self.connection, manifest.collection_id, proofs=self.handle.release_cache.history)
@@ -930,17 +940,17 @@ class CollectionWriter:
         self, action: str, selector: Any, args: Mapping[str, Any], request_id: str | None
     ):
         if action != "create":
-            self._collection(selector)
+            self._collection(selector, action=action)
         else:
             existing = self.connection.execute("SELECT collection_id FROM collections WHERE manifest_path=?",
                                                (collections._reference_key(self.root, str(selector)),)).fetchone()
             if existing is not None:
-                self._collection(existing[0])
+                self._collection(existing[0], action=action)
         return self._request_identity(action, selector, args, request_id)
 
     def _identified_collection(self, action, selector, args, request_id, *, facade_profile=None):
         """Authorize the current collection once before selecting an exact request replay."""
-        selected = self._collection(selector, facade_profile=facade_profile)
+        selected = self._collection(selector, facade_profile=facade_profile, action=action)
         return (*self._request_identity(action, selector, args, request_id), *selected)
 
     def _request_identity(self, action, selector, args, request_id):
@@ -2402,7 +2412,9 @@ class CollectionWriter:
             if automatic:
                 # Under the mutation lock, so two concurrent creates cannot both pass the count.
                 automatic_collection.require_daily_room(self.root, self.connection)
-            manifest, manifest_text, declared = self._prepare_create(manifest_path, manifest_text, scaffold)
+            manifest, manifest_text, declared, supplied = self._prepare_create(
+                manifest_path, manifest_text, scaffold, "create"
+            )
             try:
                 connector_boundary.require_create(self.root, manifest.path)
                 connector_boundary.require_create(self.root, manifest.storage.source)
@@ -2481,30 +2493,35 @@ class CollectionWriter:
                 receipt = {**receipt, "automatic": True}
             # Stored with the receipt, so a replay and the served create report it too.
             receipt = records._with_warnings(receipt, [
-                f"{warning['code']}: {warning['message']}" for warning in records.ignored_recipe_warnings(manifest)])
+                f"{warning['code']}: {warning['message']}"
+                for warning in (*records.ignored_recipe_warnings(manifest), *planning.core_fields_warnings(supplied))])
             self._precommit(manifest)
             self._insert_txn(txn, receipt)
         writer_lease.mark_active_mutation_committed()
         records._refresh_manifest_due_state(self.root, manifest)
         return receipt
 
-    def _prepare_create(self, manifest_path, manifest_text, scaffold):
+    def _prepare_create(self, manifest_path, manifest_text, scaffold, action):
         """Every check on a new collection's manifest that reads no store state a create would write.
 
-        Returns the parsed manifest, its text (a Planning scaffold may add to it) and its type.
+        Returns the parsed manifest, its text (a Planning scaffold may add to it), its type and the Planning
+        core fields that scaffold supplied.
         """
+        planning_scaffold = self._facade_profile == "planning" and scaffold
+        # The core fields come first: a view or presentation that names an omitted one then parses.
+        manifest_text, supplied = planning._with_core_fields(manifest_text) if planning_scaffold else (manifest_text, ())
         manifest = collections.parse_manifest_bytes(self.root, manifest_path, manifest_text.encode())
         declared = types.type_for_manifest(manifest)
         if self._facade_profile is not None and manifest.semantic_profile != self._facade_profile:
             raise collections.CollectionError(
                 "PLANNING_PROFILE_REQUIRED" if self._facade_profile == "planning" else "RECORDS_PROFILE_REQUIRED",
-                f"{self._facade_profile.title()} collection is required",
+                collections.profile_route_reason(manifest, self._facade_profile, action, authoring=True),
             )
-        if self._facade_profile == "planning" and scaffold:
+        if planning_scaffold:
             manifest_text = planning._with_default_scaffold(manifest_text, manifest, vault_root=self.root)
             manifest = collections.parse_manifest_bytes(self.root, manifest_path, manifest_text.encode())
         if declared.kind == "intended":
-            planning.require_planning_profile(manifest)
+            planning.require_planning_profile(manifest, action)
         records._refuse_excluded_manifest_fields(manifest)
         collections.require_valid_subject(manifest)
         record_formats.validate_storage_contract(manifest)
@@ -2515,7 +2532,7 @@ class CollectionWriter:
             raise collections.CollectionError(diagnostic.code, diagnostic.reason)
         reference_declarations.require_targets(self._operation, manifest)
         link_declarations.require_relations(self.root, manifest)
-        return manifest, manifest_text, declared
+        return manifest, manifest_text, declared, supplied
 
     def validate_create(self, manifest_path, manifest_text, *, scaffold=True):
         """Refuse a new manifest that create would refuse for its own content, with create's error.
@@ -2523,7 +2540,7 @@ class CollectionWriter:
         Reads under the policy a create is held to and writes nothing.
         """
         with self.read_snapshot(mutation=True):
-            self._prepare_create(manifest_path, manifest_text, scaffold)
+            self._prepare_create(manifest_path, manifest_text, scaffold, "validate")
 
     def automatic_collection_ids(self) -> frozenset[str]:
         """The collections whose create transaction recorded the automatic flag (a legacy import has none), in one read."""
