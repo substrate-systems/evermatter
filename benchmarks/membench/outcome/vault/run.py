@@ -464,6 +464,10 @@ def run_arm(
         )
         return records
     if not prepared.exists():
+        # ``prepare.json`` is written only once preparation finished, so a copy without it is what a killed
+        # preparation left: no case ran on it, and preparing again replaces it.
+        for name in ("work", "golden"):
+            shutil.rmtree(arm_dir / name, ignore_errors=True)
         print(f"arm {arm['code']}: preparing the working copy", flush=True)
         made = state.prepare(arm_dir, inputs, arm["env"])
         made["work_bytes"] = state.disk_bytes(arm_dir / "work")
@@ -613,6 +617,7 @@ def run(
         _write(path, now)
     budget = Budget(total_budget_usd, committed_total(session_files.read(run_dir), budget_usd))
     started = time.monotonic()
+    sessions = 0
     for arm in arms:
         records = run_arm(
             run_dir,
@@ -625,6 +630,7 @@ def run(
             budget_usd=budget_usd,
             timeout=timeout,
         )
+        sessions += len(records)  # sessions on disk, earlier calls' included
         played = {r["case"] for r in records}
         if (
             not keep_work
@@ -638,7 +644,7 @@ def run(
             if (arm_dir / "prepare.json").exists():
                 (arm_dir / "prepare.json").rename(arm_dir / "prepare.done.json")
     print(
-        f"played {len(chosen)} cases on {len(arms)} arms in {round(time.monotonic() - started)} s; "
+        f"{sessions} sessions recorded for {len(chosen)} cases on {len(arms)} arms, this call took {round(time.monotonic() - started)} s; "
         f"${round(budget.spent_usd, 4)} of the run's ${total_budget_usd:g} committed",
         flush=True,
     )

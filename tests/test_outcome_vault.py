@@ -157,6 +157,36 @@ def test_one_cases_reads_do_not_reach_the_next_cases_recent_context(tmp_path: Pa
         assert db.execute("SELECT max(seq) FROM events").fetchone() == (2,)
 
 
+def test_one_cases_review_listing_does_not_reach_the_next_case(tmp_path: Path):
+    """Fails when the review ledger a case's queue listing stamped, or created, stays for the next case."""
+    work = tmp_path / "work"
+    kept = work / "exomem-state" / "state" / "vault-1" / state.TURN_FILES[0]
+    kept.parent.mkdir(parents=True)
+    kept.write_text('{"surfaced": {"a:1": {"first_surfaced_at": "2026-01-01T00:00:00Z"}}}')
+    created = work / "exomem-state" / "state" / "vault-2" / state.TURN_FILES[0]
+    created.parent.mkdir(parents=True)
+    settled = state.turn_rows(work)
+    kept.write_text(
+        '{"surfaced": {"a:1": {}, "b:2": {"first_surfaced_at": "2026-02-02T00:00:00Z"}}}'
+    )
+    created.write_text('{"surfaced": {"c:3": {"first_surfaced_at": "2026-02-02T00:00:00Z"}}}')
+
+    reset, differing = state.reset_turn_state(work, settled)
+
+    assert (
+        sorted(reset)
+        == [
+            "exomem-state/state/vault-1/.review-state.json",
+            "exomem-state/state/vault-2/.review-state.json",
+        ]
+        and differing == []
+    )
+    assert (
+        kept.read_text() == '{"surfaced": {"a:1": {"first_surfaced_at": "2026-01-01T00:00:00Z"}}}'
+    )
+    assert not created.exists()
+
+
 def test_a_records_store_of_another_schema_is_refused(tmp_path: Path):
     """Fails when the suite would serve a Records store whose schema this checkout cannot read."""
     from exomem.collection_store import connection, schema
@@ -592,3 +622,102 @@ def test_a_reference_named_past_the_display_excerpt_still_marks_its_step(tmp_pat
     shown = trace.show(run_dir, _case("c1", ["Notes/Shed key.md"]), "S")
 
     assert "first named in a result: step 1" in shown
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "[[Where the shed key hangs|the key note]]",
+        "[[shed-key]]",
+        "[[where the shed key hangs#Spare]]",
+    ],
+)
+def test_a_page_the_agent_read_that_links_to_a_reference_marks_that_step(tmp_path: Path, link: str):
+    """Fails when a decisive page that a read page links to, in a form the product resolves, counts as never
+    found."""
+    vault = tmp_path / "vault"
+    _write(
+        vault / "Knowledge Base/Notes/shed-key.md",
+        "---\ntitle: Where the shed key hangs\n---\n# Where the shed key hangs\n",
+    )
+    steps = [
+        {
+            "kind": "tool",
+            "tool": "read_page",
+            "input": {"page": "Notes/garden.md"},
+            "result": json.dumps({"body": f"See {link} before locking up."}),
+        },
+    ]
+
+    found = trace.marks(steps, _case("c1", ["Knowledge Base/Notes/shed-key.md"]), vault)
+
+    assert found == {"Knowledge Base/Notes/shed-key.md": {"seen": 1, "opened": None}}
+
+
+def test_a_link_inside_a_code_span_does_not_mark_the_page_found(tmp_path: Path):
+    """Fails when link text quoted in code, which the product never follows, counts as finding the page."""
+    vault = tmp_path / "vault"
+    _write(
+        vault / "Knowledge Base/Notes/shed-key.md",
+        "---\ntitle: Where the shed key hangs\n---\n# Where the shed key hangs\n",
+    )
+    steps = [
+        {
+            "kind": "tool",
+            "tool": "read_page",
+            "input": {"page": "Notes/garden.md"},
+            "result": json.dumps(
+                {"body": "Write links as `[[Where the shed key hangs]]` in notes."}
+            ),
+        },
+    ]
+
+    found = trace.marks(steps, _case("c1", ["Knowledge Base/Notes/shed-key.md"]), vault)
+
+    assert found == {"Knowledge Base/Notes/shed-key.md": {"seen": None, "opened": None}}
+
+
+def test_a_rerun_after_a_killed_preparation_prepares_again(tmp_path: Path, monkeypatch):
+    """Fails when a copy that a killed preparation left half built makes the rerun of the same run id refuse."""
+    run_dir = tmp_path / "run"
+    arm_dir = run_dir / "arms" / "S"
+    _write(arm_dir / "work" / "vault" / "half-copied.md", "partial")
+    _write(arm_dir / "golden" / "vault" / "half-copied.md", "partial")
+    seen = {}
+
+    def prepare(root: Path, inputs, arm_env):
+        seen["left over"] = (root / "work").exists() or (root / "golden").exists()
+        raise state.RestoreError("stop after the check")
+
+    monkeypatch.setattr(state, "prepare", prepare)
+    the_suite = type("FakeSuite", (), {"inputs": {"snapshot": {}}})()
+
+    with pytest.raises(state.RestoreError, match="stop after the check"):
+        run.run_arm(
+            run_dir,
+            {"code": "S", "inputs": "snapshot", "env": {}},
+            [_case("c1", ["Notes/Shed key.md"])],
+            the_suite,
+            run.Budget(total_usd=5, spent_usd=0),
+            budget_usd=1,
+        )
+
+    assert seen == {"left over": False}
+
+
+def test_a_file_removed_while_the_copy_is_listed_is_left_out(tmp_path: Path, monkeypatch):
+    """Fails when a lock holder's note that the server removes mid-listing stops the snapshot of the copy."""
+    _write(tmp_path / "state" / "kept.sqlite", "rows")
+    gone = _write(tmp_path / "state" / "leases" / "holder.json", "{}")
+    real_lstat = Path.lstat
+
+    def lstat(path: Path):
+        if path == gone:
+            path.unlink()
+        return real_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+    assert state.tree(tmp_path) == {
+        "state/kept.sqlite": (4, real_lstat(tmp_path / "state" / "kept.sqlite").st_mtime_ns)
+    }
