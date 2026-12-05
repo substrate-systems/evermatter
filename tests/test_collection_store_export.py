@@ -269,7 +269,8 @@ def test_a_backfill_interrupted_before_replication_retries_before_stamping_origi
 
 def canonical_rows(root):
     """Every canonical and history table; lease and replica bookkeeping live in store_meta."""
-    with closing(connection.open_reader(connection.store_path(root))) as reader:
+    # The census reads every table, so it opens an unguarded reader.
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
         tables = [name for name, in reader.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name!='store_meta' ORDER BY name")]
         return {name: sorted(reader.execute('SELECT * FROM "' + name.replace('"', '""') + '"'), key=repr)
