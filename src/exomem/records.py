@@ -5599,7 +5599,9 @@ def _validate_held_reference(held: object) -> str | None:
 
 def _held_not_found() -> collections.CollectionError:
     return collections.CollectionError(
-        "HELD_NOT_FOUND", "held candidate does not exist", {"argument": "held"}
+        "HELD_NOT_FOUND", "held candidate does not exist",
+        {"argument": "held",
+         "remediation": "Pass the full held id, as inspect_memory lists it in records.inspect under coverage.held_refs[].held_id."},
     )
 
 

@@ -10176,7 +10176,13 @@ def op_capture_source(
         if not files and not metadata_only:
             source_capture.verify_sha256(expected_sha256, hashlib.sha256(content.encode("utf-8")).hexdigest())
     if files and content:
-        raise ValueError("INVALID_SOURCE: supply content or files, not both")
+        # One Source holds one original: the text sent, or the file sent. Text that goes with a file is that
+        # file's transcription, which `transcriptions` binds to the file by its `file_id`.
+        raise ValueError(
+            "INVALID_SOURCE: send content or files, not both. To keep only the text, remove files. To keep the "
+            "original file, remove content; text you hold for a file goes in transcriptions as [{file_id, text}] "
+            "(inside options for save_source)"
+        )
     # After the caller's digest is checked against what it sent, and before anything is stored: a kept
     # Source text never holds a card number or a labelled credential. Passages are redacted one by one so
     # their keys still name whole passages.
@@ -10318,6 +10324,15 @@ def op_capture_source(
     if link_warnings:
         out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)
+    # The pages a note cites for this save, by path: a path names its file before any search row exists, and
+    # a title does not. Every saved page the caller may read is listed; one call stores at most
+    # `client_artifacts.MAX_FILES` pages, so the list stays short without the guidance routes' cap.
+    cite_as = source_coverage_module.released_source_paths(vault_root, source_paths)
+    if cite_as:
+        out["cite_as"] = cite_as
+        if source_result_attribution.active():
+            for index, path in enumerate(cite_as):
+                source_result_attribution.bind(out, source_refs.get(path, ()), paths=(("cite_as", index),))
     if compile_guidance:
         if stores_original:
             # Originals remain usable while extraction is pending; preparation is optional.
