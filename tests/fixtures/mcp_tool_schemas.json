@@ -12,7 +12,7 @@
           "type": "string"
         },
         "text": {
-          "description": "The observation, on one line. Wikilink each person, organisation, place, product or piece of equipment the text names, even with no page yet; when the text is about one that has no page, resolve it and create its Entity in the same turn.",
+          "description": "The observation, on one line. Wikilink each person, organisation, place, product or equipment the text names, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
           "type": "string"
         },
         "tags": {
@@ -235,7 +235,7 @@
           "type": "string"
         },
         "content": {
-          "description": "Markdown body with a `## Observations` section of `- [category] text` lines. Link a page with [[Title]]. Wikilink each person, organisation, place, product or piece of equipment the text names, even with no page yet; when the text is about one that has no page, resolve it and create its Entity in the same turn.",
+          "description": "Markdown body with a `## Observations` section of `- [category] text` lines. Link a page with [[Title]]. Wikilink each person, organisation, place, product or equipment the text names, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
           "type": "string"
         },
         "type": {

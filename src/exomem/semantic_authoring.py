@@ -663,9 +663,9 @@ CLI_REST_POINTER = (
 #: parameters and by the listed `create_note.content` and `add_observation.text` descriptions.
 #: The leaf `observe_memory` `content` and `edit_memory` `operation` do not read it.
 LINK_NAMED_IDENTITIES_GUIDANCE = (
-    "Wikilink each person, organisation, place, product or piece of equipment the text names, "
-    "even with no page yet; when the text is about one that has no page, resolve it and "
-    "create its Entity in the same turn."
+    "Wikilink each person, organisation, place, product or equipment the text names, "
+    "even with no page yet; if the text is about one with no page, resolve it and "
+    "create its Entity, as capture allows."
 )
 
 

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The public write tools teach linking and creation
-The listed `add_observation.text` and `create_note.content` descriptions, and the `remember` and `replace_memory` `body` descriptions, SHALL carry one sentence read from one shared constant. The sentence SHALL tell the agent to wikilink each identity the text names even with no page yet, and, when the text is about an identity that has no page, to resolve it and create its Entity in the same turn.
+The listed `add_observation.text` and `create_note.content` descriptions, and the `remember` and `replace_memory` `body` descriptions, SHALL carry one sentence read from one shared constant. The sentence SHALL tell the agent to wikilink each identity the text names even with no page yet, and, when the text is about an identity that has no page, to resolve it and create its Entity as the capture setting allows.
 
 #### Scenario: A public-surface client is told on both write tools
 - **WHEN** a client reads only the listed `add_observation` and `create_note` schemas
