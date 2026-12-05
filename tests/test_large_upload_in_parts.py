@@ -12,11 +12,13 @@ import base64
 import hashlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tarfile
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -275,6 +277,32 @@ def test_a_file_saved_on_arrival_keeps_one_copy_outside_the_vault(upload_env, tm
         upload_env, monkeypatch, original, {"lane": "evidence", "scope": "Case", "category": "Recordings"})
 
     assert receipt["state"] == "stored" and copies == [1]
+
+
+@needs_shell
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="reads this process's open files from /proc")
+def test_a_held_commit_links_its_part_with_no_handle_open(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a hold that keeps the session's part open while it links and renames it, which Windows refuses."""
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    link, links = os.link, []
+
+    def target(descriptor: Path) -> str:
+        try:
+            return os.readlink(descriptor)
+        except OSError:
+            return ""
+
+    def checked(source, destination, *args, **kwargs):
+        resolved = str(Path(source).resolve())
+        links.append((Path(source).suffix, [fd.name for fd in Path("/proc/self/fd").iterdir() if target(fd) == resolved]))
+        return link(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(os, "link", checked)
+    _, _, receipt = _send_in_parts(upload_env, monkeypatch, original, {"lane": "evidence"})
+
+    assert receipt["state"] == "held" and (".part", []) in links
+    assert all(open_handles == [] for _, open_handles in links)
 
 
 def test_a_destination_status_lasts_while_its_parts_arrive(upload_env, monkeypatch):  # noqa: F811
