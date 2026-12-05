@@ -7042,6 +7042,8 @@ class _WikilinkResolverView:
     candidates_by_key: Mapping[str, tuple[vault.WikilinkCandidate, ...]]
     #: The corpus's own prior-path claims, when it binds any (`SemanticCorpusContext.prior_claims`).
     bound_claims: Any = None
+    #: The folder check kept for these maps (`vault.resolver_path_check`); they never change.
+    folder_memo: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
 
 def _qualifying_body_wikilink_targets(

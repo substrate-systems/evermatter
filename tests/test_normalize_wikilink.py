@@ -225,12 +225,54 @@ def test_unresolved_slashed_title_keeps_its_spelling(vault: Path) -> None:
 
 
 def test_unresolved_slashed_name_under_a_real_folder_still_promotes(vault: Path) -> None:
-    """`Projects/` exists under Knowledge Base, so `Projects/new-plan` is a forward
+    """`Projects/` holds a page under Knowledge Base, so `Projects/new-plan` is a forward
     reference to a path under it, not to a title."""
-    (vault / "Knowledge Base" / "Projects").mkdir()
+    _write_page(vault, "Knowledge Base/Projects/plan.md", "Plan")
     canonical, warning = normalize_wikilink("Projects/new-plan", vault)
     assert warning is not None
     assert canonical == "Knowledge Base/Projects/new-plan"
+
+
+def test_a_batch_of_unresolved_slashed_links_decides_each_folder_once(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Telling a path from a title costs one visibility decision per first folder, not one per link,
+    and never a directory probe: a graph rebuild resolves thousands of links over a few folders."""
+    from exomem.vault_store import directory
+
+    _write_page(vault, "Knowledge Base/Projects/plan.md", "Plan")
+    _write_page(vault, "Knowledge Base/Archive/old.md", "Old")
+    probes: list[str] = []
+    real_is_dir = directory.is_dir
+
+    def counting_is_dir(root, rel, *args, **kwargs):
+        probes.append(rel)
+        return real_is_dir(root, rel, *args, **kwargs)
+
+    monkeypatch.setattr(directory, "is_dir", counting_is_dir)
+    decided: list[str] = []
+
+    def visible(rel: str) -> bool:
+        decided.append(rel)
+        return not rel.startswith("Knowledge Base/Archive/")
+
+    resolver = WikilinkResolver(vault)
+    resolved = {
+        target: normalize_wikilink(
+            target, vault, resolver=resolver, visible=visible, retired=lambda _target: None
+        )[0]
+        for target in (
+            *(f"Projects/new-{i}" for i in range(20)),
+            *(f"Archive/new-{i}" for i in range(20)),
+            *(f"Tidal / Ledger {i}" for i in range(20)),
+        )
+    }
+
+    assert resolved["Projects/new-19"] == "Knowledge Base/Projects/new-19"
+    assert resolved["Archive/new-19"] == "Archive/new-19", "a folder of withheld pages reads as absent"
+    assert resolved["Tidal / Ledger 19"] == "Tidal / Ledger 19"
+    assert len(decided) == 2
+    assert probes == []
 
 
 def test_strict_mode_raises_on_unresolved(vault: Path) -> None:
@@ -276,12 +318,20 @@ def test_targeted_paths_keep_parser_and_precedence_without_building_a_resolver(t
 
     for raw in (
         "[[Notes/root.md#section|label]]", "Notes/only", "Knowledge Base/Notes/only",
-        "Knowledge Base/doubled", "Notes/missing", "Notes/./root", "Notes//root",
+        "Knowledge Base/doubled",
     ):
         assert normalize_wikilink(
             raw, tmp_path, targeted_namespace_contains=resolver.full_paths.__contains__,
             resolver_factory=unnecessary_resolver,
         ) == normalize_wikilink(raw, tmp_path, resolver=resolver)
+
+    # With no maps, a forward reference stays as written: only a resolver says which folders hold a page.
+    for raw in ("Notes/missing", "Notes/./root", "Notes//root"):
+        canonical, _warning = normalize_wikilink(
+            raw, tmp_path, targeted_namespace_contains=resolver.full_paths.__contains__,
+            resolver_factory=unnecessary_resolver,
+        )
+        assert canonical == raw
 
 
 def test_targeted_normalization_keeps_bare_name_ambiguity_and_title_lookup(tmp_path):

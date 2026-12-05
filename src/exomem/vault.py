@@ -62,6 +62,7 @@ from .kbdir import (
     managed_root_rel,
     managed_split,
     managed_split_parts,
+    managed_splitter,
 )
 from .log_events import log_event
 
@@ -8614,49 +8615,95 @@ def _is_curated_top_level(vault_root: Path, head: str) -> bool:
         return False
 
 
-def slashed_target_is_path(vault_root: Path, cleaned: str) -> bool:
-    """Whether a slashed wikilink page part reads as a path under a folder the vault holds.
+def kb_folder_pages(rel_paths: Iterable[str]) -> dict[str, tuple[str, ...]]:
+    """The pages under each first folder of the managed root, by that folder's name.
 
-    `cleaned` is the link's page part (`wikilink_page_key`). A target written under the
-    managed root (``Knowledge Base/People/x``) is a path. Otherwise its first segment decides:
-    one that names a folder under ``Knowledge Base/`` or a curated sibling tree makes
-    ``Projects/new-plan`` a path; anything else is a title that happens to hold a slash, like
-    ``Tidal / Ledger Works``. The check is one directory probe or one stored folder listing — never a vault
-    walk — so it is the same datum `_normalize_wikilink`'s fallback and `parse_link`'s name
-    can both read.
+    `rel_paths` are vault-relative page paths. A page that sits directly in the managed root, or
+    outside it, belongs to no folder.
     """
-    below = managed_split(cleaned)
-    if below is not None:
-        # Written under the managed root, the link is a path whether or not its folder exists yet.
-        return True
-    head = cleaned.split("/", 1)[0]
-    if not head:
-        return False
-    if _is_curated_top_level(vault_root, head):
-        return True
-    from .vault_store import directory
-
-    return directory.is_dir(vault_root, managed_join(head))
+    below = managed_splitter()
+    found: dict[str, list[str]] = {}
+    for rel in rel_paths:
+        rest = below(rel)
+        if rest is not None and "/" in rest:
+            found.setdefault(rest.split("/", 1)[0], []).append(rel)
+    return {head: tuple(pages) for head, pages in found.items()}
 
 
-def slashed_path_check(vault_root: Path) -> Callable[[str], bool]:
-    """`slashed_target_is_path` for one sweep or request, probing each first segment once.
+def candidate_folder_pages(
+    candidates_by_key: Mapping[str, Iterable[WikilinkCandidate]],
+) -> dict[str, tuple[str, ...]]:
+    """`kb_folder_pages` over the pages that resolver maps hold."""
+    return kb_folder_pages(
+        candidate.path for candidates in candidates_by_key.values() for candidate in candidates
+    )
 
-    A vault holds a handful of top-level folders, so a page's or a sweep's links share them:
-    one probe per segment keeps the check off the per-link path. Build one per sweep or
-    request; a folder created later is seen by the next one.
+
+def slashed_path_check(
+    vault_root: Path,
+    folders: Callable[[], Mapping[str, Iterable[str]]],
+    visible: Callable[[str], bool] | None = None,
+) -> Callable[[str], bool]:
+    """Whether a slashed wikilink page part (`wikilink_page_key`) reads as a path, not a title.
+
+    A target written under the managed root (``Knowledge Base/People/x``) is a path. Otherwise its
+    first segment decides: one that names a curated sibling tree, or a folder of the managed root
+    that holds a page the caller may see, makes ``Projects/new-plan`` a path; anything else is a title
+    that happens to hold a slash, like ``Tidal / Ledger Works``.
+
+    The folders come from page paths, never from probing the directory, so a folder whose pages are
+    all withheld (`visible`) reads as absent and a link to it behaves as if those pages did not
+    exist. A curated tree is configuration (`_access.yaml`), not page data, so it names no page.
+    `folders` (`kb_folder_pages`) is read once, on the first target that it decides, and each first
+    segment is decided once: build one check per sweep or request, and a folder created later is
+    seen by the next one.
     """
-    heads: dict[str, bool] = {}
+    held: dict[str, bool] = {}
+    pages: Mapping[str, Iterable[str]] | None = None
 
     def is_path(cleaned: str) -> bool:
+        nonlocal pages
         if managed_split(cleaned) is not None:
             return True
         head = cleaned.split("/", 1)[0]
-        if head not in heads:
-            heads[head] = slashed_target_is_path(vault_root, f"{head}/")
-        return heads[head]
+        if head not in held:
+            if not head:
+                held[head] = False
+            elif _is_curated_top_level(vault_root, head):
+                held[head] = True
+            else:
+                if pages is None:
+                    pages = folders()
+                held[head] = any(visible is None or visible(rel) for rel in pages.get(head, ()))
+        return held[head]
 
     return is_path
+
+
+def resolver_path_check(
+    resolver: Any, vault_root: Path, visible: Callable[[str], bool] | None
+) -> Callable[[str], bool]:
+    """`slashed_path_check` over the pages that `resolver`'s maps hold, kept on the resolver.
+
+    The resolver's `folder_memo` holds the folders and the last check, so a batch of links costs
+    one pass over the maps and one visibility decision per first segment, whoever `visible` is.
+    A patch to the maps drops the memo; a resolver without one pays that pass for each call.
+    """
+    memo = getattr(resolver, "folder_memo", None)
+    if memo is None:
+        memo = {}
+    held = memo.get("check")
+    if held is not None and held[0] is visible:
+        return held[1]
+
+    def folders() -> Mapping[str, Iterable[str]]:
+        if "folders" not in memo:
+            memo["folders"] = candidate_folder_pages(resolver.candidates_by_key)
+        return memo["folders"]
+
+    check = slashed_path_check(vault_root, folders, visible)
+    memo["check"] = (visible, check)
+    return check
 
 
 def in_append_only_tree(rel_path: str) -> str | None:
@@ -10707,6 +10754,7 @@ class WikilinkResolver:
         self.stems: dict[str, tuple[str, ...]] = {}
         self.titles: dict[str, tuple[str, ...]] = {}
         self.candidates_by_key: dict[str, tuple[WikilinkCandidate, ...]] = {}
+        self.folder_memo: dict[str, Any] = {}
         self._build()
 
     @classmethod
@@ -10782,6 +10830,7 @@ class WikilinkResolver:
         resolver.stems = dict(stems)
         resolver.titles = dict(titles)
         resolver.candidates_by_key = dict(candidates_by_key)
+        resolver.folder_memo = {}
         return resolver
 
     def fork(self) -> WikilinkResolver:
@@ -10801,6 +10850,9 @@ class WikilinkResolver:
         copy.publication = self.publication
         copy._prior_claims = self._prior_claims
         copy.bound_claims = self.bound_claims
+        # The folders are never edited once built, so a fork shares them; its own patches drop them.
+        if "folders" in self.folder_memo:
+            copy.folder_memo["folders"] = self.folder_memo["folders"]
         return copy
 
     def prior_claims(self) -> Any:
@@ -10850,6 +10902,7 @@ class WikilinkResolver:
         self._remove_entry(rel_path)
         self.publication = None
         self._prior_claims = None
+        self.folder_memo = {}
         self.candidates_by_key[no_ext] = tuple(
             sorted(
                 (
@@ -10873,6 +10926,7 @@ class WikilinkResolver:
             return
         self.publication = None
         self._prior_claims = None
+        self.folder_memo = {}
         remaining = tuple(candidate for candidate in previous if candidate.path != rel_path)
         if remaining:
             self.candidates_by_key[no_ext] = remaining
@@ -11471,7 +11525,7 @@ def _normalize_wikilink(
     # directly without prefix manipulation:
     # - already starts with `Knowledge Base/` → keep
     # - already starts with a read-only sibling tree (per _access.yaml) → keep
-    # - a path under a folder the vault holds → promote to `Knowledge Base/<rest>`
+    # - a path under a folder that holds a page the caller may see → promote to `Knowledge Base/<rest>`
     # - otherwise (a bare name, or a title that holds a slash) → leave as-is: it is a
     #   forward reference to a title, which the title lookup tries later
     if strict:
@@ -11482,10 +11536,13 @@ def _normalize_wikilink(
         fallback = cleaned
     elif "/" in cleaned and _is_curated_top_level(vault_root, cleaned.split("/", 1)[0]):
         fallback = cleaned
-    elif "/" in cleaned and slashed_target_is_path(vault_root, cleaned):
-        fallback = managed_join(cleaned)
     else:
         fallback = cleaned
+        # A targeted caller with no resolver holds no maps to say which folders hold a page it may see,
+        # and building them is the index cost the targeted path avoids: its forward reference stays as written.
+        if "/" in cleaned and resolver is not None:
+            if resolver_path_check(resolver, vault_root, visible)(cleaned):
+                fallback = managed_join(cleaned)
     return fallback + anchor, (f"wikilink {target!r} does not resolve to any file in the vault"), None
 
 

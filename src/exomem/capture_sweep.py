@@ -411,7 +411,7 @@ def entity_candidate(
         self_path = str(getattr(page_state, "path", "") or "")
         # A name already linked before this write is no new transition, however
         # the graph's own dependency row for this page reads right now.
-        is_path = _path_check(Path(vault_root))
+        is_path = _path_check(corpus, visible)
         candidates = list(
             _unpaged_links(
                 links, corpus, visible, registry,
@@ -497,8 +497,7 @@ def _unpaged_links(
     from . import entity_recurrence, semantic_contract
 
     if is_path is None:
-        root = getattr(corpus, "vault_root", None)
-        is_path = _path_check(Path(root)) if root is not None else None
+        is_path = _path_check(corpus, visible)
     seen: set[str] = set()
     for raw_target, _line in links:
         link = entity_recurrence.parse_link(raw_target, is_path)
@@ -594,7 +593,7 @@ def undeclared_referents(
         root = Path(vault_root)
         visible = writer_link_visibility(root)
         registry = _registry_index(corpus, visible)
-        is_path = _path_check(root)
+        is_path = _path_check(corpus, visible)
         covered = {
             entity_recurrence.identity_key(str(item.get("name") or ""))
             for item in (candidate or {}).get("identities") or ()
@@ -693,11 +692,19 @@ def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any]
     return {"names": entries[:MAX_UNDECLARED_REFERENTS], "guidance": REFERENTS_GUIDANCE}
 
 
-def _path_check(vault_root: Path) -> Callable[[str], bool]:
-    """One request's folder check for slashed links (`vault.slashed_path_check`)."""
-    from .vault import slashed_path_check
+def _path_check(corpus: Any, visible: Callable[[str], bool] | None) -> Callable[[str], bool] | None:
+    """One request's folder check for slashed links, over the pages the writer may see.
 
-    return slashed_path_check(vault_root)
+    A folder that holds only pages `visible` withholds reads as absent (`vault.slashed_path_check`);
+    `None` for a corpus without a vault root or resolver maps, which reads a slashed link as a path.
+    """
+    from . import vault
+
+    root = getattr(corpus, "vault_root", None)
+    by_key = getattr(corpus, "resolver_candidates_by_key", None)
+    if root is None or by_key is None:
+        return None
+    return vault.slashed_path_check(Path(root), lambda: vault.candidate_folder_pages(by_key), visible)
 
 
 def _linked_identities(

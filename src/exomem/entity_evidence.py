@@ -481,7 +481,10 @@ def _extract(
     vault_root: Path,
 ) -> None:
     """Take each visible page's evidence from its verified row or the page, and queue the writes."""
-    is_path = vault.slashed_path_check(vault_root)
+    # The pages this audience may see, as the sweep aggregates them: a folder that holds only withheld pages is absent.
+    is_path = vault.slashed_path_check(
+        vault_root, lambda: vault.kb_folder_pages(entry.rel for entry in visible)
+    )
     for entry in visible:
         row, identity = entry.row, _identity(entry.info)
         cue_key = _cue_key(entry.rel, cues)

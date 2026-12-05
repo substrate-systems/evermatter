@@ -62,6 +62,7 @@ from .vault import (
     WikilinkResolver,
     _mask_code_spans,
     find_body_wikilinks,
+    kb_folder_pages,
     normalize_wikilink,
     slashed_path_check,
 )
@@ -521,9 +522,9 @@ def parse_link(raw_target: str, is_path: Callable[[str], bool] | None = None) ->
 
     `is_path` tells a path from a title that holds `/` (`vault.slashed_path_check`,
     the folder check `_normalize_wikilink`'s fallback applies, built once per sweep or
-    request): with it, `[[Tidal / Ledger Works]]` names the whole spelling, not a last
-    segment that no folder vouches for. Without it a slashed target reads as a path,
-    the historical default.
+    request over the pages the caller may see): with it, `[[Tidal / Ledger Works]]` names
+    the whole spelling, not a last segment that no visible folder vouches for. Without it a
+    slashed target reads as a path, the historical default.
     """
     cleaned = str(raw_target or "").strip()
     if not cleaned or cleaned.endswith("/"):
@@ -1653,7 +1654,8 @@ def collect_pages(
     cues = cue_grammar(entity_types)
     by_path = {str(page.rel_path): page for page in pages}
 
-    is_path = slashed_path_check(vault_root)
+    # The pages the sweep holds are the caller's visible ones: a folder that holds none of them is absent.
+    is_path = slashed_path_check(vault_root, lambda: kb_folder_pages(by_path))
 
     def complete(head: PageEvidence) -> PageEvidence:
         # One unit per eligible page. The sweep holds only pages it already read, so a review pass may wait here.
