@@ -20,6 +20,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
@@ -2452,6 +2453,27 @@ def anchor_ref(row: Any) -> str:
     """
     return str(
         getattr(row, "ref", None) or getattr(row, "path", "") or getattr(row, "anchor_id", "")
+    )
+
+
+def without_pages(
+    rows: Sequence[AnchorFacts], withheld: AbstractSet[str]
+) -> tuple[AnchorFacts, ...]:
+    """`rows` with the pages of `withheld` taken out of each neighbourhood.
+
+    A page withheld from the caller then links no two anchors, corroborates
+    none and counts toward no neighbourhood's size, as in a vault without it.
+    A row whose neighbourhoods name none of them is returned as it is.
+    """
+    return tuple(
+        row
+        if row.neighbourhood.isdisjoint(withheld) and row.anchor_neighbourhood.isdisjoint(withheld)
+        else replace(
+            row,
+            neighbourhood=row.neighbourhood - withheld,
+            anchor_neighbourhood=row.anchor_neighbourhood - withheld,
+        )
+        for row in rows
     )
 
 
