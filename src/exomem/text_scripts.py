@@ -325,6 +325,7 @@ def uniform_letter_script(token: str) -> str | None:
 
 #: ISO 15924 `Jpan`: Han plus Hiragana plus Katakana, the script a Japanese text is written in.
 JAPANESE_SCRIPT = "Jpan"
+# The ISO 15924 codes of the kana scripts: a closed standard set, not a vocabulary a vault defines.
 _KANA_SCRIPTS = ("Hira", "Kana", "Hrkt")
 _HAN_SCRIPT = "Hani"
 

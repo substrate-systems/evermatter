@@ -42,6 +42,7 @@ MAX_REPLY_BYTES = 4 * 1024 * 1024
 _HASH_BLOCK = 8 << 20
 
 Outcome = Literal["replaced", "kept", "stopped"]
+# The three label forms are fixed by the extraction engine label contract, not data a customer configures.
 _OUTCOME_SUFFIX: dict[str, str] = {"replaced": "", "kept": "-kept", "stopped": "-stopped"}
 
 
