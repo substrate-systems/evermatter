@@ -53,7 +53,7 @@ A curation plan's move step and its inverse SHALL carry `fields`, and a move pre
 The move SHALL behave the same in file mode and store mode.
 
 #### Scenario: A commit with other fields is unpreviewed
-- **WHEN** a move commits with `fields` that differ from the ones its preview showed
+- **WHEN** a move commits with the digest of a preview whose `fields` differ from the commit's
 - **THEN** the commit is refused as unpreviewed
 
 #### Scenario: Store mode moves the same way

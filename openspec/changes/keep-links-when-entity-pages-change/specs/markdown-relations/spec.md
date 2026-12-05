@@ -14,10 +14,10 @@
 
 ### Requirement: Entity creation writes typed relations
 
-Entity creation SHALL accept typed relations as `{kind, target}` pairs and SHALL write each as one `- kind [[target]]` bullet under `## Relations`.
-Typed targets SHALL resolve as `connections` do. Identical pairs SHALL collapse; different kinds for one target SHALL stay distinct.
-The creation preflight SHALL decide a kind's registration and scope. Other connection operations SHALL refuse typed relations.
-A curation plan's entity-creation step SHALL apply typed relations through the same writer.
+Entity creation SHALL write each `{kind, target}` pair as one `- kind [[target]]` bullet under `## Relations`.
+Typed targets SHALL resolve as `connections` do, and bare `connections` SHALL keep their input forms. Identical pairs SHALL collapse.
+The creation preflight SHALL decide a kind's registration and scope, with no stricter label policy. Other connection operations SHALL refuse typed relations.
+A curation plan's entity-creation step SHALL use the same writer.
 
 #### Scenario: Two predicates for one target survive creation
 - **WHEN** an entity is created with typed relations `supports` and `part_of` to the same note, a repeated `supports` pair, and that note in `connections`

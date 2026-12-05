@@ -4,7 +4,7 @@
 - [ ] 1.2 Its `user_summary` names each left-out target; its `next_action` names the `edit_note` call with the ranked options and the owner-page rule, and the preview-then-review route for a weak relation.
 - [ ] 1.3 A preview (`validate_only`) and a curation plan's create-entity step show the same left-out edges.
 - [ ] 1.4 Update the `create_entity` docstring and the scaffold's `references/mutation-results.md` "Relations on a write".
-- [ ] 1.5 Tests: a bare person-to-person connection, a generic relation and a `knows` relation each leave the entity saved without the edge, with the summary and next action; a preview writes nothing and names the edge.
+- [ ] 1.5 Tests: a bare person-to-person connection, a generic relation and a `knows` relation each leave the entity saved without the edge, with the summary and next action; a preview writes nothing and names the edge. Update the existing tests that assert the whole-creation refusal for a weak or plain entity edge.
 
 ## 2. A page changes kind in one move
 
