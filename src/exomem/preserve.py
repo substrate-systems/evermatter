@@ -2138,8 +2138,9 @@ def speech_tracks_pin(content: str) -> object | None:
 def is_scene_frame(content: str) -> bool:
     """True for the sidecar of a video's scene frame: `parent_media` names the video it was cut from.
 
-    The one answer to "is this picture a scene frame": the media worker and both backfill paths read
-    it, so no caller reads the field its own way. The second OCR reader never reads a scene frame.
+    The media worker's OCR call and both backfill OCR paths read this, so the second OCR reader never
+    reads a scene frame. The worker's CLIP-skip and parent lookups still test the marker themselves
+    (`_PARENT_MEDIA_MARKER`): old debt, not yet routed here.
     """
     return bool(parse_frontmatter(content)[0].get("parent_media"))
 

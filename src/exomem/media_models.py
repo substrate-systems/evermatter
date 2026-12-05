@@ -46,8 +46,6 @@ _RECOGNISER_KEYS = {
     "rapidocr": ("lang_type", "ocr_version", "model_type"),
     "guard": ("min_letters", "min_score"),
 }
-#: Han alone never replaces text: it counts as Japanese only with enough kana (the design's decision 2).
-_HAN = "Hani"
 
 
 def _require(kind: str, root: Any, where: str, keys: dict[str, tuple[str, ...]]) -> None:
@@ -78,9 +76,12 @@ def _check_recognisers(kind: str, spec: dict[str, Any]) -> None:
         for code in (rec["script"], *replaceable):
             if not text_scripts.is_script_code(code):
                 raise ValueError(f"{kind}: {where} names {code!r}, which is not an ISO 15924 code of the script table")
+        # Latin is the script Tesseract reads, and Han counts as Japanese only with enough kana, so no recogniser owns either.
+        if rec["script"] in (text_scripts.LATIN_SCRIPT, text_scripts.HAN_SCRIPT):
+            raise ValueError(f"{kind}: {where} reads {rec['script']}, which no recogniser may own: Latin is Tesseract's and Han is read only as Japanese")
         others = {other["script"] for other_name, other in recognisers.items() if other_name != name}
         for code in replaceable:
-            if code == _HAN or code in others:
+            if code == text_scripts.HAN_SCRIPT or code in others:
                 raise ValueError(f"{kind}: {where} may not replace {code}: Han never replaces, and another recogniser reads it")
 
 

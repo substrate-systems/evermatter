@@ -325,9 +325,11 @@ def uniform_letter_script(token: str) -> str | None:
 
 #: ISO 15924 `Jpan`: Han plus Hiragana plus Katakana, the script a Japanese text is written in.
 JAPANESE_SCRIPT = "Jpan"
+#: ISO 15924 `Latn`, the script every ASCII letter is in.
+LATIN_SCRIPT = "Latn"
 # The ISO 15924 codes of the kana scripts: a closed standard set, not a vocabulary a vault defines.
 _KANA_SCRIPTS = ("Hira", "Kana", "Hrkt")
-_HAN_SCRIPT = "Hani"
+HAN_SCRIPT = "Hani"
 
 
 # ASCII letters are all Latin, so one pass counts them in bulk and an English page never walks its characters.
@@ -346,7 +348,7 @@ def letter_counts(text: str) -> dict[str, int]:
     counts: dict[str, int] = {}
     ascii_letters = len(_ASCII_LETTER.findall(normalized))
     if ascii_letters:
-        counts["Latn"] = ascii_letters
+        counts[LATIN_SCRIPT] = ascii_letters
     for run in _NON_ASCII.findall(normalized):
         for character in run:
             if unicodedata.category(character).startswith("L"):
@@ -379,10 +381,10 @@ def with_japanese(counts: dict[str, int], kana_share: float) -> dict[str, int]:
     that share the letters stay in their own scripts, so Han text with one stray kana stays Han.
     """
     kana = sum(counts.get(script, 0) for script in _KANA_SCRIPTS)
-    han = counts.get(_HAN_SCRIPT, 0)
+    han = counts.get(HAN_SCRIPT, 0)
     if not kana or kana / (kana + han) < kana_share:
         return counts
-    grouped = {script: n for script, n in counts.items() if script not in (*_KANA_SCRIPTS, _HAN_SCRIPT)}
+    grouped = {script: n for script, n in counts.items() if script not in (*_KANA_SCRIPTS, HAN_SCRIPT)}
     grouped[JAPANESE_SCRIPT] = kana + han
     return grouped
 

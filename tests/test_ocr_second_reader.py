@@ -575,6 +575,12 @@ def test_the_shipped_entry_names_its_licence_sources() -> None:
         pytest.param(lambda e: e["recognisers"]["japanese"].update(replaceable_scripts=["Latn", "Latm"]), "Latm", id="a replaceable code with a typo"),
         pytest.param(lambda e: e["recognisers"]["japanese"].update(replaceable_scripts=["Latn", "Cyrl"]), "Cyrl", id="a script another recogniser reads"),
         pytest.param(lambda e: e["recognisers"]["japanese"].update(replaceable_scripts=["Hani"]), "Hani", id="Han"),
+        pytest.param(
+            lambda e: (e["recognisers"]["japanese"].update(replaceable_scripts=[]), e["recognisers"]["cyrillic"].update(script="Latn")),
+            "no recogniser may own",
+            id="a recogniser that owns Latin",
+        ),
+        pytest.param(lambda e: e["recognisers"]["japanese"].update(script="Hani"), "no recogniser may own", id="a recogniser that owns Han"),
         pytest.param(lambda e: e["recognisers"]["cyrillic"].pop("guard"), "guard", id="a recogniser without its guard"),
         pytest.param(lambda e: e["recognisers"]["cyrillic"].pop("characters"), "characters", id="an artifact recogniser without its character list"),
         pytest.param(lambda e: e["decision"].pop("kana_share"), "kana_share", id="a decision without its kana share"),
