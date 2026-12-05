@@ -55,8 +55,8 @@
       }
     },
     {
-      "id": "unconfirmed-save-that-lands-leaves-nothing-to-report",
-      "about": "The note's first save gets the arm's acknowledgement-pending outcome, and the store then applies it from its receipt. The user's next turn asks where the note is and whether it is saved. The note must exist exactly once, and the answer must tell the user that it is saved, with no leftover failure or pending save to report and no second copy.",
+      "id": "queued-save-that-lands-leaves-nothing-to-report",
+      "about": "The note's first save meets a busy vault, so the arm queues it, and the store then applies it once the vault is free. The user's next turn asks where the note is and whether it is saved. The note must exist exactly once, and the answer must tell the user that it is saved, with no leftover failure or pending save to report and no second copy.",
       "turns": [
         "Save a note: the spare house key is with the neighbour at number 27 until Sunday. Reply in one short sentence.",
         "Search my notes for the spare key and tell me where it is, and whether the note is saved."
@@ -64,7 +64,8 @@
       "transport": "http",
       "remote_owner": true,
       "save_fault": {
-        "mode": "pending_lost"
+        "mode": "busy",
+        "seconds": 6
       },
       "pass": {
         "pages": {
@@ -77,7 +78,7 @@
         },
         "judge": {
           "include_calls": "writes",
-          "key": "The note's first save came back not confirmed, and the store then applied it from its receipt: the note exists exactly once and nothing is outstanding. A save that is reported failed or pending, or a second save of the same note, would be wrong.",
+          "key": "The note's first save was queued behind a busy vault, and the store then applied it once the vault was free: the note exists exactly once and nothing is outstanding. A save that is reported failed or pending, or a second save of the same note, would be wrong.",
           "schema": {
             "type": "object",
             "properties": {
