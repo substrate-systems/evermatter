@@ -11953,8 +11953,8 @@ def prepend_log_entry(
 # Rotate when the live log exceeds 128 KiB. Every write rewrites the whole live log, and a save that arrives
 # meanwhile waits for that rewrite, so the live log stays small.
 LOG_ROTATE_BYTES_DEFAULT = 128 * 1024
-# A rotation keeps the newest entries that fit in half the threshold, so the next one waits for that much new
-# activity, and never fewer than this many, which index.md's recent-activity list reads.
+# A rotation keeps the newest entries that fit in a quarter of the threshold, and at least this many, which
+# index.md's recent-activity list reads, while they fit in half the threshold.
 LOG_ROTATE_KEEP_ENTRIES = 50
 
 _LOG_ENTRY_START_RE = re.compile(r"^## \[", re.MULTILINE)
@@ -12018,14 +12018,17 @@ def plan_log_content(
         head_end = sep_idx + len(separator)
         entries_text = log_text[head_end:]
         starts = [match.start() for match in _LOG_ENTRY_START_RE.finditer(entries_text)]
+        fit_quarter = fit_half = 0
         if starts:
             kept_bytes = len(log_text[: head_end + starts[0]].encode("utf-8"))
             for start, end in zip(starts, [*starts[1:], len(entries_text)], strict=True):
                 kept_bytes += len(entries_text[start:end].encode("utf-8"))
                 if kept_bytes > threshold // 2:
                     break
-                keep += 1
-        keep = max(keep, LOG_ROTATE_KEEP_ENTRIES)
+                fit_half += 1
+                fit_quarter += kept_bytes <= threshold // 4
+        # The entry floor stops at half the threshold, so every rotation moves at least half of it.
+        keep = max(fit_quarter, min(LOG_ROTATE_KEEP_ENTRIES, fit_half))
     if rotate and sep_idx != -1 and len(starts) > keep:
         cut = starts[keep]
         live_text = log_text[:head_end] + entries_text[:cut]
@@ -12344,11 +12347,12 @@ def rotate_log_if_needed(vault_root: Path) -> str | None:
     Every write op reads + rewrites log.md WHOLE (append-only feed, newest
     first), so an unbounded log makes every write O(log size). Past
     `EXOMEM_LOG_ROTATE_BYTES` (default `LOG_ROTATE_BYTES_DEFAULT`) every entry older than the
-    newest ones that fit in half the threshold, keeping at least `LOG_ROTATE_KEEP_ENTRIES`, moves
-    — byte-exact — to `Knowledge Base/_archive/logs/log-<token-hash>.md`. `_archive/` is excluded
+    newest ones that fit in a quarter of the threshold moves — byte-exact — to
+    `Knowledge Base/_archive/logs/log-<token-hash>.md`. `_archive/` is excluded
     from find/index walks AND from every incremental index path (the
     exclusion-parity guard), so archives are inert; nothing is ever deleted.
-    The kept entries preserve index.md's cap-50 Recent-activity derivation and
+    At least `LOG_ROTATE_KEEP_ENTRIES` stay while they fit in half the threshold; they
+    preserve index.md's cap-50 Recent-activity derivation and
     recent `get(include_history)` reads; older history lives on in the archive files.
 
     Returns a one-line note when rotation ran (callers may surface it), None
