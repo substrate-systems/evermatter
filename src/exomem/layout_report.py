@@ -5,7 +5,9 @@ leads with a short sentence: a resolved layout, a layout that the record and fol
 decide, or a layout that could not be read at all. It never raises and never refuses. The
 refusal that vault resolution and service start raise for a vault-root schema folder without a
 record is a finding here, and its remedy names the record to write. A vault-root schema folder
-beside the wrapper's, with no record, is reported as a leftover beside a `nested` vault.
+beside the wrapper's, with no record, is reported as a leftover beside a `nested` vault. A
+`root` record entry under `unmanaged` that holds a name Evermatter keeps is reported with its fix,
+and an unreadable registry leaves that check unknown, never empty.
 
 The report reads the disk through `layout.inspect` each time and keeps no cache: it must show
 what the vault holds now, which `layout.of` (the cached answer that service start uses) may not.
@@ -61,11 +63,15 @@ def _stray_remedy(folders: tuple[str, ...]) -> str:
 
 
 def settled(found: dict[str, Any]) -> bool:
-    """Whether a `report` result shows a layout that nothing leaves in doubt: resolved, with no second schema folder."""
+    """Whether a `report` result shows a layout that nothing leaves in doubt.
+
+    It is resolved, with no second schema folder and no `unmanaged` entry that holds a product name,
+    and that last check ran.
+    """
     return (
         found["layout"] not in (UNRESOLVED, UNKNOWN)
         and not found["leftover_schema_folders"]
-        and not found["owned_unmanaged"]
+        and found["owned_unmanaged"] == []
     )
 
 
@@ -104,7 +110,7 @@ def report(vault_root: Path) -> dict[str, Any]:
     Keys: `outcome` (a sentence to repeat as it is), `layout` (`nested`, `root`, `unresolved`
     or `unknown`), `record` (its `path`, `layout` and `unmanaged`, or None when the vault has
     none), `leftover_schema_folders` (a second schema folder beside a record), `owned_unmanaged`
-    (record entries that hold a name the product writes into), `remedy` (what
+    (record entries that hold a name the product writes into; None when that was not checked), `remedy` (what
     to change, or None when nothing needs a person) and `diagnostics` (the error's code, with
     its message when the layout is unresolved, else None).
     """
@@ -139,14 +145,23 @@ def report(vault_root: Path) -> dict[str, Any]:
     if leftover:
         outcome += f" A second schema folder remains at {', '.join(f'{folder}/' for folder in leftover)}."
         remedy = _leftover_remedy(leftover, record) if record is not None else _stray_remedy(leftover)
-    owned = _owned_unmanaged(vault_root, record)
+    owned, unchecked = _owned_unmanaged(vault_root, record)
+    if unchecked is not None:
+        outcome += (
+            f" Whether an `unmanaged` entry holds a name Evermatter keeps was not checked: its registries could not "
+            f"be read ({unchecked})."
+        )
+        unread_remedy = "Fix the registry read that doctor reports, then run status again."
+        remedy = unread_remedy if remedy is None else f"{remedy} {unread_remedy}"
     if owned:
         # Resolution accepts such a record (a later release can add the name), so the report is where it shows:
         # the trash and the collection writers would write into the entry or refuse their own feature there.
         names = ", ".join(repr(entry) for entry in owned)
-        outcome += f" The record lists {names} under `unmanaged`, and Evermatter keeps its own files under that name."
+        outcome += (
+            f" The record lists {names} under `unmanaged`, and Evermatter keeps its own files under each of those names."
+        )
         owned_remedy = (
-            f"Remove {names} from `unmanaged` in {record.path} and move your own files out of it, "
+            f"For each of {names}: move your own files out of it, then remove it from `unmanaged` in {record.path}, "
             "so that Evermatter manages it."
         )
         remedy = owned_remedy if remedy is None else f"{remedy} {owned_remedy}"
@@ -165,9 +180,16 @@ def report(vault_root: Path) -> dict[str, Any]:
     }
 
 
-def _owned_unmanaged(vault_root: Path, record: layout.LayoutRecord | None) -> list[str]:
-    """The record's `unmanaged` entries that hold a name the product owns at the managed root."""
+def _owned_unmanaged(vault_root: Path, record: layout.LayoutRecord | None) -> tuple[list[str] | None, str | None]:
+    """The record's `unmanaged` entries that hold a name the product owns, and the error code when that was not checked.
+
+    The product names include the vault's own registries; a report never fails on what it reads, so an
+    unreadable registry leaves the answer unknown (None) with its code, never an empty list.
+    """
     if record is None or record.layout is not layout.Layout.ROOT or not record.unmanaged:
-        return []
-    owned = layout.product_names(vault_root)
-    return [entry for entry in record.unmanaged if vault_name_key(entry) in owned]
+        return [], None
+    try:
+        owned = layout.product_names(vault_root)
+    except Exception as error:  # noqa: BLE001 - status and doctor report a failed read; they never raise on it
+        return None, str(getattr(error, "code", None) or type(error).__name__)
+    return [entry for entry in record.unmanaged if vault_name_key(entry) in owned], None

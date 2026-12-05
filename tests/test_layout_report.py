@@ -110,6 +110,26 @@ def test_an_unmanaged_entry_that_holds_a_product_name_is_reported_with_its_fix(v
     assert check.status == "warn"
 
 
+def test_an_unreadable_registry_leaves_the_unmanaged_check_unknown_and_the_report_still_runs(
+    vault: Path, capsys, monkeypatch
+) -> None:
+    """The product names read the vault's registries; a failed read crashed status and doctor."""
+    _lay_out_schema_at_the_vault_root(vault)
+    _write(vault, RECORD, "layout: root\nunmanaged: [Reference]\n")
+
+    def unreadable(_vault_root):
+        raise OSError("registry unreadable")
+
+    monkeypatch.setattr(layout, "product_names", unreadable)
+    status = _status(vault, capsys)
+    check = _doctor_layout_check(vault)
+
+    assert status["layout"] == "root"
+    assert status["owned_unmanaged"] is None
+    assert "not checked" in status["outcome"] and "OSError" in status["outcome"]
+    assert check.status == "warn"
+
+
 def test_a_vault_root_schema_folder_beside_the_wrapper_with_no_record_is_a_leftover_beside_a_nested_vault(
     vault: Path, capsys
 ) -> None:
