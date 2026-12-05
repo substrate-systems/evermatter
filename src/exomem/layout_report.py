@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import layout
+from .cli_ops import OpError
 from .held_fs import vault_name_key
 
 #: The report's `layout` value when the record and folders cannot decide a layout, or when
@@ -75,8 +76,11 @@ def settled(found: dict[str, Any]) -> bool:
     )
 
 
-def _unknown_remedy(error: Exception, reason: str) -> str:
-    """What to do about a read that failed: name the store only when the store failed."""
+def unknown_remedy(error: Exception, reason: str, *, retry: str = "Repeat the check") -> str:
+    """What to do about a layout read that failed: name the store only when the store failed.
+
+    ``retry`` names the step to repeat; a command that refused its vault for this failure names itself.
+    """
     from .collection_store import connection
 
     # What a failed store read raises: the collection store's own errors, the database's and the filesystem's.
@@ -87,8 +91,8 @@ def _unknown_remedy(error: Exception, reason: str) -> str:
         OSError,
     )
     if isinstance(error, store_failures):
-        return f"Repeat the check once the vault's store answers ({reason})."
-    return f"Repeat the check. If {reason} comes back, report it: the layout code does not handle it."
+        return f"{retry} once the vault's store answers ({reason})."
+    return f"{retry}. If {reason} comes back, report it: the layout code does not handle it."
 
 
 def _unknown(outcome: str, remedy: str | None, diagnostics: dict[str, Any]) -> dict[str, Any]:
@@ -130,7 +134,7 @@ def report(vault_root: Path) -> dict[str, Any]:
         reason = getattr(error, "code", None) or type(error).__name__
         return _unknown(
             f"The layout of this vault could not be read ({reason}).",
-            _unknown_remedy(error, str(reason)),
+            unknown_remedy(error, str(reason)),
             {"code": str(reason)},
         )
     record = resolved.record
@@ -154,8 +158,8 @@ def report(vault_root: Path) -> dict[str, Any]:
             f" Whether an `unmanaged` entry holds a name Evermatter keeps was not checked: its registries could not "
             f"be read ({code})."
         )
-        # A registry read that failed names its own files; any other failed read names its own fix.
-        named = unchecked if isinstance(unchecked, layout.LayoutError) else layout.registry_read_error(vault_root)
+        # A failure that names its own fix keeps it, so a busy store says retry; any other failed read names the registry files.
+        named = unchecked if isinstance(unchecked, OpError) else layout.registry_read_error(vault_root)
         unread_remedy = f"{named.remediation} Then run status again."
         remedy = unread_remedy if remedy is None else f"{remedy} {unread_remedy}"
     if owned:

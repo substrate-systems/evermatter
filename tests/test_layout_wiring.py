@@ -215,8 +215,23 @@ def _a_busy_store(vault: Path, monkeypatch: pytest.MonkeyPatch) -> str:
     return "Retry shortly"
 
 
-# The record names a fix; a busy store is a normal, passing state, so its refusal names a retry and no repair.
-_FAILED_BINDS = {"an invalid record": _an_invalid_record, "a busy store": _a_busy_store}
+def _a_damaged_manifest(vault: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    from exomem import state_migration
+
+    def damaged(vault_root: Path):
+        raise state_migration.StateMigrationManifestError(vault_root / state_migration.MANIFEST_NAME, "not JSON")
+
+    monkeypatch.setattr(layout, "bind", damaged)
+    return "the state migration manifest is unreadable or invalid"
+
+
+# The record names a fix; a busy store is a normal, passing state, so its refusal names a retry and no repair; a
+# damaged manifest keeps its own reason, which no retry fixes.
+_FAILED_BINDS = {
+    "an invalid record": _an_invalid_record,
+    "a busy store": _a_busy_store,
+    "a damaged manifest": _a_damaged_manifest,
+}
 
 
 @pytest.mark.parametrize("fail", _FAILED_BINDS.values(), ids=_FAILED_BINDS.keys())
@@ -237,3 +252,20 @@ def test_a_page_command_refuses_a_root_vault_whose_layout_it_cannot_read(
     heard = capsys.readouterr()
     assert named in heard.err
     assert "nothing to back-fill" not in heard.out + heard.err
+
+
+def test_a_subcommand_that_reads_pages_without_the_fence_refuses_a_root_vault_whose_layout_it_cannot_read(
+    tmp_path: Path, capsys
+) -> None:
+    """`backup run` calls no `require`, so after the binding of `--vault` failed it read a root vault as `nested`,
+    and its sampled restore checked none of the vault's notes."""
+    from exomem import init, kbdir
+
+    vault = tmp_path / "flat"
+    init.init_vault(vault, initialize_state=False, vault_layout="root")
+    kbdir.unbind()
+    _write(vault, RECORD, "layout: root\nunmanaged: Reference\n")
+
+    assert main(["backup", "run", "--vault", str(vault)]) == 1
+
+    assert RECORD in capsys.readouterr().err

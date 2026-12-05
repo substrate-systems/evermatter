@@ -358,6 +358,35 @@ def test_every_dispatched_subcommand_declares_what_it_touches_in_the_vault():
     assert all(isinstance(entry.access, cli_fence.VaultAccess) for entry in cli_fence.ACCESS.values())
     refusing = (cli_fence.VaultAccess.PAGES, cli_fence.VaultAccess.RETIRED)
     assert all(entry.remedy for entry in cli_fence.ACCESS.values() if entry.access in refusing)
+    # A handler that calls `require` refuses an unreadable layout in its own format, which a refusal at dispatch would replace.
+    unfenced = (cli_fence.VaultAccess.NONE, cli_fence.VaultAccess.SELF_FENCED)
+    assert all(entry.access in unfenced for entry in cli_fence.ACCESS.values() if entry.reads_pages)
+    # A family that declares each subcommand declares every one that its parser registers.
+    for family in {name.split(" ")[0] for name in cli_fence.ACCESS if " " in name}:
+        declared_there = {name.split(" ")[1] for name in cli_fence.ACCESS if name.split(" ")[0] == family}
+        assert _registered_subcommands(family) == declared_there, family
+
+
+def _registered_subcommands(command):
+    """The subcommand names that the parser of `command` registers, read from the parser that its handler builds."""
+    import argparse
+
+    built = []
+
+    def captured(parser, *_args, **_kwargs):
+        built.append(parser)
+        raise SystemExit(0)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(argparse.ArgumentParser, "parse_args", captured)
+        with pytest.raises(SystemExit):
+            cli._COMMANDS[command]([])
+    return {
+        name
+        for action in built[0]._actions
+        if isinstance(action, argparse._SubParsersAction)
+        for name in action.choices
+    }
 
 
 def _entry_arguments(name, vault, scratch):
