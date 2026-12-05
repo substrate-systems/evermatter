@@ -2011,10 +2011,14 @@ lane, the file's `expected_sha256`, its exact `size_bytes` and its `filename`.
 This works on every lane: `source`, `evidence` with or without a destination,
 and `import`. Above the single-request limit, the reply describes a resumable
 upload. Its `next` steps `open`, `send` and `check` give the curl lines that
-send the file in parts from a shell, such as a chat client's sandbox. Run the
-`send` line again after an interruption: it reads the server's offset and goes
-on from there. Alternatively, save that reply privately as a handoff file and run
+send the file in parts from a POSIX shell, such as a chat client's sandbox. Run
+the `send` line again after an interruption: it reads the server's offset and
+goes on from there. For a `source` or `evidence` upload, you can instead save
+that reply privately as a handoff file and run
 `evermatter attach --handoff-file handoff.json original.bin`, which does the same.
+A client that has only a native Windows shell uses `evermatter attach`.
+`evermatter attach` refuses an `import` upload; on the server's own machine,
+`evermatter import <folder>` copies a folder into the vault instead.
 An Evidence or import session, a held Source session and a Source session with
 an import identity end as a held file. Its lane's save, or `imports.file`,
 redeems it as for a small file. An Evidence session with a destination saves
@@ -2098,8 +2102,9 @@ evermatter attach export.zip --scope Device --category Exports --resumable
 
 The client reads its local token and port from the configuration above. It
 keeps its session secret in a private file. Run the same command after an
-interruption to resume accepted bytes or retry a pending commit. Held file
-handles and `--handoff-file` keep their separate one-request contract.
+interruption to resume accepted bytes or retry a pending commit. A held file
+handle keeps its one-request contract. `--handoff-file` follows its handoff: one
+request, or the session steps when the handoff is resumable.
 
 For a remote or Source upload, use a tus client that retains the additional
 session-secret header. Follow this sequence:

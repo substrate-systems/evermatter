@@ -346,7 +346,9 @@ def _file_steps(endpoint: str, lane: str, *, filename: str | None = None) -> lis
     ]
 
 
-def _session_steps(endpoint: str, *, size: int, digest: str, filename: str | None, last: str) -> list[dict]:
+def _session_steps(
+    endpoint: str, *, lane: str, size: int, digest: str, filename: str | None, last: str,
+) -> list[dict]:
     """The curl steps that send a file in parts through an upload session, for a client with only a shell.
 
     As in `_send_step`, the token, the session's location and its secret stay out of the lines: the agent
@@ -364,12 +366,20 @@ def _session_steps(endpoint: str, *, size: int, digest: str, filename: str | Non
 
     name = encoded(shlex.quote(filename) if filename is not None else "\"$(basename '<file>')\"")
     offset = "awk -F': *' 'tolower($1)==\"upload-offset\"{print $2+0}'"
+    fill = "Replace <token> with this reply's `token`" + (" and <file> with the file's path" if filename is None else "")
+    if lane in upload_tokens.UPLOAD_LANES:
+        # The lanes that `evermatter attach` sends; it refuses an import ticket.
+        instead = (" With the evermatter command on this machine, "
+                   "`evermatter attach <file> --handoff-file <this reply as JSON>` runs every step instead.")
+    elif lane == held_uploads.IMPORT_LANE:
+        instead = " On the server's own machine, `evermatter import <folder>` copies a folder in instead."
+    else:
+        instead = ""
     return [
         {"step": "open",
-         "text": ("From a shell, open the upload once. Replace <token> with this reply's `token`. Keep the `Location` "
-                  f"path and the `{upload_sessions.SECRET_HEADER}` value that it prints: the next steps need them. "
-                  "A refused open also uses up this upload. With the evermatter command on this machine, "
-                  "`evermatter attach <file> --handoff-file <this reply as JSON>` runs every step instead."),
+         "text": (f"From a POSIX shell, open the upload once. {fill}. Keep the `Location` path and the "
+                  f"`{upload_sessions.SECRET_HEADER}` value that it prints: the next steps need them. "
+                  f"A refused open also uses up this upload.{instead}"),
          "shell": (f'curl -sS -D - -X POST -H "Authorization: Bearer <token>" {tus} -H \'Upload-Length: {size}\' '
                    f'-H "Upload-Metadata: filename {name},sha256 {encoded(digest)}" '
                    f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}")},
@@ -568,7 +578,7 @@ def prepare_upload(
                 last = "holds the `file` handle for the save step"
             else:
                 last = "names the kept Source"
-            steps = _session_steps(endpoint, size=size_bytes, digest=expected, filename=filename, last=last)
+            steps = _session_steps(endpoint, lane=lane, size=size_bytes, digest=expected, filename=filename, last=last)
             if lane == held_uploads.IMPORT_LANE:
                 steps.append(_import_steps(token, endpoint)[1])
             elif resumable_hold and saved_to is None:

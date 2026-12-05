@@ -116,6 +116,26 @@ def test_a_file_past_the_old_100_mib_limit_is_ticketed_in_parts_not_refused(uplo
     assert [step["step"] for step in reply["next"]] == steps
 
 
+@pytest.mark.parametrize(("lane", "names"), [
+    ("evidence", "evermatter attach"),
+    ("import", "evermatter import"),
+], ids=["attach-lane", "import"])
+def test_a_session_open_step_names_a_command_that_takes_its_lane(upload_env, lane, names):  # noqa: F811
+    """Catches an open step that offers `evermatter attach` for an import, which attach refuses, or hides a placeholder."""
+    vault, who, *_ = upload_env
+    wire = public_tools.UploadFiles(lane=lane, expected_sha256="ab" * 32, size_bytes=100 * 1024 * 1024 + 1)
+    _, request = public_tools._upload_files(wire.model_dump(exclude_none=True), None)
+
+    with principal.request_scope(who):
+        reply = commands.op_transfer_artifact(vault, **request)
+
+    [opening] = [step for step in reply["next"] if step["step"] == "open"]
+    assert names in opening["text"] and ("evermatter attach" in opening["text"]) == (lane != "import")
+    # Every placeholder that the line holds is one that the text tells the reader to replace.
+    for placeholder in ("<token>", "<file>"):
+        assert placeholder not in opening["shell"] or placeholder in opening["text"]
+
+
 @needs_shell
 def test_held_evidence_sent_in_parts_from_a_shell_is_saved_with_its_hash(upload_env, tmp_path, monkeypatch):  # noqa: F811
     """Catches a held Evidence session that a shell cannot finish, or whose hold `save_evidence` cannot redeem."""
