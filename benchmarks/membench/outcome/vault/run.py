@@ -613,6 +613,7 @@ def run(
         _write(path, now)
     budget = Budget(total_budget_usd, committed_total(session_files.read(run_dir), budget_usd))
     started = time.monotonic()
+    sessions = 0
     for arm in arms:
         records = run_arm(
             run_dir,
@@ -625,6 +626,7 @@ def run(
             budget_usd=budget_usd,
             timeout=timeout,
         )
+        sessions += len(records)
         played = {r["case"] for r in records}
         if (
             not keep_work
@@ -638,7 +640,7 @@ def run(
             if (arm_dir / "prepare.json").exists():
                 (arm_dir / "prepare.json").rename(arm_dir / "prepare.done.json")
     print(
-        f"played {len(chosen)} cases on {len(arms)} arms in {round(time.monotonic() - started)} s; "
+        f"played {sessions} sessions of {len(chosen)} cases on {len(arms)} arms in {round(time.monotonic() - started)} s; "
         f"${round(budget.spent_usd, 4)} of the run's ${total_budget_usd:g} committed",
         flush=True,
     )

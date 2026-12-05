@@ -30,6 +30,7 @@ from pathlib import Path
 from exomem import (
     brief_watermarks,
     context_catalogue,
+    entity_evidence,
     original_fixity,
     served_context,
     working_set_heat,
@@ -181,6 +182,11 @@ SERVER_OWN: tuple[tuple[str, Callable[[str], bool]], ...] = (
                 context_catalogue.SIDECAR_NAME,
             )(path)
         ),
+    ),
+    (
+        "read-through cache of per-page entity evidence that a read refills; dropping it changes cost only, "
+        "never an answer",
+        _family(entity_evidence.STORE_NAME),
     ),
     (
         "background workers' own records: the media job queue and the verification times of stored "
