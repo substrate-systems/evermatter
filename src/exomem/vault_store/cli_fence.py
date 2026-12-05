@@ -143,7 +143,9 @@ ACCESS: dict[str, Declaration] = {
     "collections rollback": _pages(),
     "collections migrate": _pages(),
     "collections export": _SELF_FENCED,
-    "collections cutover": _pages(),
+    # It converts collections inside the live store; a plan that needs the migration step blocks itself in store mode
+    # (`collection_store.cutover`), before it changes anything.
+    "collections cutover": _STORE_WITH_LEASE,
     # Copies a folder into the vault's import folder, which lies outside the Knowledge Base and so outside the store.
     "import": _STORE,
     # The backup copies the vault's files and staged state to a repository, and restore writes a separate
