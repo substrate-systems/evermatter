@@ -585,6 +585,25 @@ def test_a_reader_who_may_not_see_a_linked_transcript_sees_the_recording_without
     assert speech["talk"][30] in reader["body"]  # text already copied stays, as copied text does
 
 
+def test_a_document_inside_a_signed_container_is_not_linked_to_a_recording_outside_it(vault, speech):
+    """The container's rules also decide who reads a document inside it, and no recording is ever inside one."""
+    import io
+
+    from test_document_containers import container_bytes
+
+    stored = preserve.preserve_stream(
+        vault, scope="Talks", category="Documents", filename="bundle.asice",
+        stream=io.BytesIO(container_bytes([("talk-notes.docx", b"document bytes")])),
+    )
+    child = stored.document_container["payloads"][0]
+    media_processing.reconcile_media(vault, child)
+    preserve.update_sidecar_extraction(vault, vault / (child + ".md"), text="\n".join(speech["talk"]), engine="upload")
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+
+    assert speech["transcribed"] == ["talk.wav"]
+    assert "transcripts" not in page(vault, recording)[0]
+
 
 # --- Before transcription (D3 step 1, D5) ---------------------------------------------
 

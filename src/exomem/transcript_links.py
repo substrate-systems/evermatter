@@ -281,23 +281,29 @@ def queue_undo(vault_root: Path, sidecar_rel: str, content: str) -> bool:
 # --- Disclosure ----------------------------------------------------------------------
 
 
-def disclosure_of(vault_root: Path, rel_path: str) -> tuple[frozenset[str], str, bool] | None:
-    """The page's governance scopes, access tier and raw-protection mark, or None when they cannot be read (D6).
+def disclosure_of(
+    vault_root: Path, rel_path: str
+) -> tuple[frozenset[str], str, bool, tuple[str, str] | None] | None:
+    """The page's governance scopes, access tier, raw-protection mark and the container that holds it, or None
+    when they cannot be read (D6).
 
-    Two pages that agree on all three are read by the same readers. Equality is exact because the policy's
-    selectors and exclusions cannot say that every reader of one may read the other.
+    Two pages that agree on all four are read by the same readers. Equality is exact because the policy's
+    selectors and exclusions cannot say that every reader of one may read the other. A container's own rules
+    also decide who reads a page inside it, through the dependency that egress checks first
+    (`document_containers.parent_for_path`), so a page inside a container never matches a page outside it.
     """
-    from . import access
+    from . import access, document_containers
     from .governance import egress, raw_protection
     from .governance import policy as policy_module
 
     try:
         scopes = egress.file_scopes(vault_root, rel_path, policy_module.load(vault_root))[0]
         tier = access.access_tier(vault_root, rel_path)
+        container = document_containers.parent_for_path(vault_root, rel_path)
     except Exception:  # noqa: BLE001 - a page whose readers cannot be named is never used or linked
         log.debug("transcript link: disclosure of %s unreadable", rel_path, exc_info=True)
         return None
-    return frozenset(scopes), tier, raw_protection.marked(rel_path)
+    return frozenset(scopes), tier, raw_protection.marked(rel_path), container
 
 
 def same_disclosure(vault_root: Path, first: str, second: str) -> bool:

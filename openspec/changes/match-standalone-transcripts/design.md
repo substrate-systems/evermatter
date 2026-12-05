@@ -80,7 +80,7 @@ Reading the transcript as a reference on each access was the alternative. Every 
 
 ### D6. Disclosure
 
-The worker uses or links a transcript only when both pages have the same set of governance scopes, the same access tier and the same raw-protection mark. The parent checks this again at commit. Equality is exact, while "every reader of one may read the other" cannot be computed from the policy's selectors and exclusions. When one differs, the recording is transcribed and no link is added.
+The worker uses or links a transcript only when both pages have the same set of governance scopes, the same access tier, the same raw-protection mark and the same container. The rules of a signed container also decide who reads a document inside it, and a recording is never inside one, so such a document is never linked. The parent checks this again at commit. Equality is exact, while "every reader of one may read the other" cannot be computed from the policy's selectors and exclusions. When one differs, the recording is transcribed and no link is added.
 
 The link fields `transcripts`, `transcripts_matched` and `text_from` join the reference fields that disclosure removes for a reader who may not see the target. So a transcript that is restricted later is no longer named. Text that the recording already holds stays, as with any text that was copied between pages.
 
