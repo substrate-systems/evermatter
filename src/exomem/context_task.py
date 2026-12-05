@@ -1185,8 +1185,7 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
                 )
             source = sources[path]
             if source is None:
-                # A page gone or withheld is omitted as absent material is, so the block names no reason for it.
-                return _withheld(len(items), section, place, "absent", named=False)
+                return _withheld(len(items), section, place, "absent")
             if source.version != item["source_version"] or (section == "methods" and not _holds_method(source, item["ref"])):
                 return _withheld(len(items), section, place, "changed")
         except TaskDeadline:
@@ -1201,7 +1200,7 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
     return result
 
 
-def _withheld(found: int, section: str, place: int, kind: str, *, named: bool = True) -> dict[str, Any]:
+def _withheld(found: int, section: str, place: int, kind: str) -> dict[str, Any]:
     """The whole block withheld because one item failed its recheck, with the reason a reader can see.
 
     The service log gets the section, the item's place and the kind of failure, never a page path: a call whose
@@ -1210,8 +1209,8 @@ def _withheld(found: int, section: str, place: int, kind: str, *, named: bool = 
     _count_guard(0, found)
     log.warning("task context withheld at the final guard: %s item %d of %d, %s", section, place + 1, found, kind)
     block = empty("partial", reset=True)
-    if named:
-        _add_missing(block, _LANE_FAILED)
+    # One reason for every kind, so a page withheld from the caller reads as a deleted or changed one.
+    _add_missing(block, _LANE_FAILED)
     return block
 
 
