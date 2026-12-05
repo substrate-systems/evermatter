@@ -4163,7 +4163,7 @@ def dispatch(vault_root: Path, writer, collection: str | None, raw: Any) -> dict
             _invalid("collection", f"{request.mode} names the collection that the import writes to", expected="collection")
         from . import import_draft
 
-        return import_draft.preview(root, writer, request)
+        return import_draft.preview(root, writer, request, raw)
     if request.mode == "preview":
         return _preview(root, writer, collection, request)
     if request.mode == "status":

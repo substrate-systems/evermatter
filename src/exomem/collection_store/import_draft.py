@@ -38,6 +38,9 @@ from .importer import (
 SEARCH_ROWS = 500
 #: Key candidates whose values the search looks up.
 SEARCH_CANDIDATES = 5
+#: The lookup's own share of a preview's time: reading the rows it looks up, then searching the stored keys. It counts
+#: from the start of that read, so a slow source resolution cannot use it up; the call's limit still bounds the rest.
+LOOKUP_SECONDS = 0.5
 #: Largest JSON file whose tables a preview lists without a row path: it parses the file whole.
 TABLE_WALK_BYTES = 8 << 20
 #: Formats whose rows a preview drafts from, by the saved file's extension.
@@ -221,12 +224,15 @@ def _whole(source: importer.Source) -> bytes:
 
 
 def _rows_read(root: Path, source, size: int, fmt: str, rows: _Rows | None, deadline: float,
-               sample: importer._Sample, on_search) -> tuple[_Table, bool, int]:
+               sample: importer._Sample, on_search, *, lookup_seconds: float = 0.0) -> tuple[_Table, bool, int]:
     """Read the table until it ends or the deadline passes; the first rows also feed today's sample.
 
-    `on_search` runs once, after `SEARCH_ROWS` rows or at the end, so a long file cannot use the time it needs.
-    Returns the table, whether every row was read, and how many rows the reader rejected.
+    `on_search(table, until)` runs once, after `SEARCH_ROWS` rows or at the end, so a long file cannot use the time it
+    needs. Until it has run, the read and then the search have until `until`: the deadline, or `lookup_seconds` from the
+    start of the read when that is later. Returns the table, whether every row was read, and how many rows the reader
+    rejected.
     """
+    until = max(deadline, time.monotonic() + lookup_seconds)
     table = _Table(fmt)
     complete, searched, rejected = False, False, 0
     with importer._row_reader(root, source, (), size, fmt, rows) as reader:
@@ -244,12 +250,12 @@ def _rows_read(root: Path, source, size: int, fmt: str, rows: _Rows | None, dead
             else:
                 table.add(parsed.value.row if type(parsed.value) is _Context else parsed.value)
             if not searched and table.rows >= SEARCH_ROWS:
-                on_search(table)
+                on_search(table, until)
                 searched = True
-            if time.monotonic() >= deadline:
+            if time.monotonic() >= (deadline if searched else until):
                 break
     if not searched:
-        on_search(table)
+        on_search(table, until)
     return table, complete, rejected
 
 
@@ -532,8 +538,11 @@ def _saved_name(source_ref: str, taken: Mapping[str, Any]) -> str:
 # --- the replies ---------------------------------------------------------------------------------------------------
 
 
-def preview(root: Path, writer, request) -> dict[str, Any]:
-    """A preview without a collection: the file's tables, one table's rows and collections, and the create draft."""
+def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, Any]:
+    """A preview without a collection: the file's tables, one table's rows and collections, and the create draft.
+
+    `raw` is the import request as sent, which a preview whose search did not finish gives back to send again.
+    """
     from ..governance import raw_protection
 
     deadline = time.monotonic() + PREVIEW_HOLD_SECONDS
@@ -591,10 +600,11 @@ def preview(root: Path, writer, request) -> dict[str, Any]:
     sample = importer._Sample(None, None)
     found: dict[str, Any] = {}
 
-    def search(table: _Table) -> None:
-        found.update(_search(writer, table, source.ref, fmt, rows, deadline))
+    def search(table: _Table, until: float) -> None:
+        found.update(_search(writer, table, source.ref, fmt, rows, until))
 
-    table, complete, rejected = _rows_read(root, source, size, fmt, rows, deadline, sample, search)
+    table, complete, rejected = _rows_read(root, source, size, fmt, rows, deadline, sample, search,
+                                           lookup_seconds=LOOKUP_SECONDS)
     reply["rows"] = {"read": table.rows, "rejected": rejected, "complete": complete,
                      "total": table.rows if complete else None}
     reply.update({
@@ -604,6 +614,14 @@ def preview(root: Path, writer, request) -> dict[str, Any]:
         "errors": sample.errors,
         "collections": found.get("collections", {"listed": [], "partial": False}),
     })
+    if reply["collections"]["partial"]:
+        # A collection that the search did not reach may hold these rows, and a create would split them in two.
+        reply["draft"] = {
+            "none": "the search for collections that already hold these ids did not finish, so no collection is "
+                    "drafted: send the same preview again",
+            "retry": _route({"action": "import", "import_request": dict(raw)}),
+        }
+        return reply
     reply["draft"] = _create_draft(root, writer, request, table, complete, rows, tables, fmt, source.ref, mapping,
                                    found.get("inventory"))
     return reply
@@ -752,7 +770,8 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
     if request.format == "json-document" and rows is None:
         return {"none": "name the table's row path in mapping.rows"}
     sample = importer._Sample(None, None)
-    table, complete, _rejected = _rows_read(root, source, size, request.format, rows, deadline, sample, lambda table: None)
+    table, complete, _rejected = _rows_read(root, source, size, request.format, rows, deadline, sample,
+                                            lambda table, until: None)
     [key_name] = manifest.schema.natural_key
     named = dict(mapping.get("fields") or {}) if isinstance(mapping.get("fields"), Mapping) else {}
     stored = _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(manifest_text_, strict=True)[0])
