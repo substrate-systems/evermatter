@@ -930,13 +930,14 @@ def _quarantine(vault: Path, row: Row, replica: originals.StoredObject, failure:
         log.warning("original fixity: a damaged replica was not recorded", exc_info=True)
 
 
-def _kept_path(vault: Path, sha256: str) -> Path:
+def kept_path(vault: Path, sha256: str) -> Path:
+    """The one kept copy of a digest: written by a failed repair or by an operator's offer Job, read as untrusted."""
     return private_state.store(vault, STORE_DIRNAME) / f"{sha256}{_KEPT_SUFFIX}"
 
 
 def _rehash_kept(vault: Path, row: Row, pace: _Pace) -> Path | str:
     """The copy that an earlier attempt kept, when it still hashes to the binding; else the token, and it is dropped."""
-    kept = _kept_path(vault, row.sha256)
+    kept = kept_path(vault, row.sha256)
     digest, size = hashlib.sha256(), 0
     try:
         for chunk in pace.chunks(_file_parts(kept)):
@@ -953,7 +954,7 @@ def _rehash_kept(vault: Path, row: Row, pace: _Pace) -> Path | str:
 
 def _keep(vault: Path, row: Row, staged: Path) -> None:
     """Keep a verified copy that could not be put in place, so the next attempt downloads nothing."""
-    kept = _kept_path(vault, row.sha256)
+    kept = kept_path(vault, row.sha256)
     if staged != kept:
         try:
             os.replace(staged, kept)
@@ -1002,7 +1003,7 @@ def _repair(vault: Path, row: Row, hashed: _Hashed, cause: str, pace: _Pace, res
         copies = [copy for copy in copies if copy["source"] != STORED_ORIGINAL or originals.pooled(vault, copy["path"]) is None]
         install = _install_pooled
     kept = _kept_trash(vault, row, hashed)
-    if row.kind == FILE and _kept_path(vault, row.sha256).is_file():
+    if row.kind == FILE and kept_path(vault, row.sha256).is_file():
         copies = [{"source": KEPT_COPY}, *copies]  # verified by an earlier attempt: it costs no download
     # The replicas this pass named and did not restore from, with why: the route records them (D8).
     tried: list[dict[str, str]] = []
