@@ -42,6 +42,9 @@ ROUND_ITEMS = 64
 ROUND_SECONDS = 0.05
 #: The longest wait before a refused round, or a refused rebuild, tries again.
 RETRY_SECONDS = 1.0
+#: The least time between the start of one rebuild that failed applies asked for and the next.
+#: Until it passes, readers are told that the projection may be stale. An allowance.
+FAILED_APPLY_REBUILD_SECONDS = 60.0
 #: The least time between the end of one save and the start of the next. An allowance.
 SAVE_INTERVAL_SECONDS = 10.0
 #: How long a request worker waits for its own items before it marks its due block. An allowance.
@@ -424,6 +427,10 @@ class _Projection:
         self.keep = False
         self.handed: tuple[dict[str, Any], Points | None, int] | None = None
         self.rebuilding = False
+        #: Set when an item failed to apply, until a build starts that reads its commit.
+        self.failed_apply = False
+        #: When the last build that answered a failed apply started (``_hold_off``).
+        self.failed_rebuild_at: float | None = None
         #: Builds that run and have not been handed to the drainer: items are kept while any runs.
         self.building = 0
         #: Kept items up to this sequence number committed before a build's snapshot opened.
@@ -641,6 +648,8 @@ class _Projection:
             item.apply()
         except Exception:  # noqa: BLE001 -- a failed apply is a lost update, which a rebuild repairs
             log.warning("due-state delta failed to apply for %s", self.root, exc_info=True)
+            with self.lock:
+                self.failed_apply = True
             return payload, False
         finally:
             _DRAINING.reset(token)
@@ -716,6 +725,7 @@ class _Projection:
 
             delay = 1.0
             try:
+                self._hold_off()
                 while not self.stopping:
                     try:
                         with background_scope(self.root), library_scope():
@@ -734,6 +744,21 @@ class _Projection:
                     due_state._WARMING.discard(str(self.root))
 
         threading.Thread(target=run, name="exomem-due-state-rebuild", daemon=True).start()
+
+    def _hold_off(self) -> None:
+        """Start a rebuild that a failed apply asked for no sooner than ``FAILED_APPLY_REBUILD_SECONDS``
+        after the last one.
+
+        A delta that fails on every apply would otherwise rebuild the whole projection after each
+        save. The lost update stays marked while the rebuild waits, and the rebuild then reads every
+        commit up to its snapshot, so the wait costs staleness that readers are told of, not an update.
+        """
+        with self.lock:
+            while not self.stopping and self.failed_apply and self.failed_rebuild_at is not None:
+                remaining = self.failed_rebuild_at + FAILED_APPLY_REBUILD_SECONDS - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.lock.wait(min(remaining, 1.0))
 
     def _may_wait(self) -> bool:
         """Whether this thread may wait for the drainer: the store thread and the drainer never do."""
@@ -775,6 +800,9 @@ class _Projection:
             self.building += 1
             lost_count = self.lost_count
             publishes = self.publishes
+            if self.failed_apply:
+                # This build reads every commit whose apply failed, so it answers them all.
+                self.failed_apply, self.failed_rebuild_at = False, time.monotonic()
         try:
             points, payload = self._build_served(build)
         except BaseException:
