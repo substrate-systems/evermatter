@@ -59,7 +59,8 @@ The tasks run in this order. No task reads a held-out page before task 1 records
   Evidence: `tests/test_ocr_second_reader.py`, "The off switch and the install" section.
 - [x] 2.9 Add the `ocr.second_reader` doctor check. Verify each result: pass, a missing extra, another RapidOCR version, a missing artifact, a model file whose SHA-256 differs, a script name that the entry does not ship, an always-read list that does not apply, and a Cloud cell.
   Evidence: `tests/test_ocr_second_reader.py`, "The doctor" section, one test for each result.
-- [ ] 2.10 Replay the tuning pages through the product. Verify that its replace decisions and texts match the result of the selection in task 1.3.
+- [x] 2.10 Replay the tuning pages through the product. Verify that its replace decisions and texts match the result of the selection in task 1.3.
+  Evidence: a replay of every tuning page through the product's image OCR with the reader on: each replace decision matches the selection, and each replaced text matches the winning recogniser's confident text apart from image-decoding differences between Pillow and OpenCV.
 - [x] 2.11 Document the extra, the setting and the reread in `docs/deployment.md`, and add a user note.
 
 ## 3. Held-out check
