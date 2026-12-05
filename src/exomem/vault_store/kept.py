@@ -21,8 +21,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Generic, TypeVar
 
-from ..collection_store.views import store_identity
-
 if TYPE_CHECKING:
     from .read import StoreSnapshot
 
@@ -74,6 +72,9 @@ class Kept(Generic[T]):
         A value that is newer than the kept value replaces it, so a reader of an older snapshot never moves
         the kept value back.
         """
+        # Imported here: the views module loads SQLAlchemy, which a CLI start that opens no store must not pay for.
+        from ..collection_store.views import store_identity
+
         root = Path(vault_root)
         identity = store_identity(view.connection)
         store = (identity["store_id"], identity["instance_id"])
