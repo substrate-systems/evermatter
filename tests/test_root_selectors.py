@@ -23,6 +23,7 @@ from exomem.governance import egress, membership, policy
 from exomem.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
 from exomem.query_engine import runtime
 from exomem.vocabulary import instances, registry_specs
+from exomem.vocabulary.registry import RegistryError
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
 KB = "Knowledge Base"
@@ -285,6 +286,26 @@ def test_the_folder_helpers_read_a_wrapper_form_selector_as_the_matcher_does(roo
     assert access.matches_below([f"{KB}/Records/expenses/private"], folder) is None
     assert access.matches_below(["Records/expenses/private"], folder) is None
     assert access.matches_below([f"{KB}/Records/expenses"], folder) is True
+
+
+def test_a_registry_that_cannot_be_read_with_no_earlier_read_refuses_and_releases_no_page(
+    root_vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no areas read, a `Notes/<Area>/` scope selected nothing, so its page went to a caller that it withholds."""
+    _withhold(root_vault, paths='["Notes/Insights/**"]')
+
+    def unreadable(root: Path) -> layout.Registry:
+        raise RegistryError("NOTE_TYPES_UNREADABLE: the overlay is damaged")
+
+    monkeypatch.setattr(layout, "_AREAS", None)
+    monkeypatch.setattr(layout, "load_registry", unreadable)
+
+    with pytest.raises(layout.LayoutError, match="LAYOUT_AREAS_UNREADABLE"):
+        membership.path_selector_matches(('Notes/Insights/**',), RESTRICTED)
+    with request_scope(EXTERNAL):
+        with pytest.raises(Exception) as refused:  # noqa: PT011 - the refusal's type is the caller's, its code is not
+            commands.op_get(root_vault, path=RESTRICTED)
+    assert "LAYOUT_AREAS_UNREADABLE" in str(refused.value)
 
 
 def test_a_wrapper_form_path_scope_withholds_the_row_it_selects_from_a_restricted_reader_in_a_root_vault(

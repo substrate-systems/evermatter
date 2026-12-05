@@ -91,7 +91,7 @@ Area folder names SHALL come from the note-type registry and the collection prof
 - **THEN** `Playbooks/` exists at the vault root
 
 ### Requirement: Path selectors are read through the layout
-Every reader of a path selector SHALL read it through a single layout translation. The selectors are note-type and home `folder` values, governance `paths`, `exclude_paths` and `refs`, `_access.yaml` tiers, vocabulary instance bindings and folder topic carriers. In `root` layout the translation SHALL drop a leading wrapper segment and SHALL read `Notes/<Area>/...` as `<Area>/...` for a registered compiled area or home. The translation SHALL NOT rewrite any governance file, `_access.yaml` or overlay value. A path ref or filename glob that names a page that a relayout renames SHALL NOT be translated.
+Every reader of a path selector SHALL read it through a single layout translation. The selectors are note-type and home `folder` values, governance `paths`, `exclude_paths` and `refs`, `_access.yaml` tiers, vocabulary instance bindings and folder topic carriers. In `root` layout the translation SHALL drop a leading wrapper segment and SHALL read `Notes/<Area>/...` as `<Area>/...` for a registered compiled area or home. The translation SHALL NOT rewrite any governance file, `_access.yaml` or overlay value. A path ref or filename glob that names a page that a relayout renames SHALL NOT be translated. While the registries that name the areas have never been read and cannot be read, the translation SHALL refuse the request with an error that names the unreadable registries, and SHALL NOT read the selectors against no areas, because a `Notes/<Area>/` scope would then select nothing and release its pages. After a successful read, an unreadable registry SHALL keep the areas of that read.
 
 #### Scenario: A wrapper-form path scope still selects in a root vault
 - **WHEN** a governance scope selects `Knowledge Base/Notes/Insights/**` and the vault's layout is `root`
@@ -105,6 +105,11 @@ Every reader of a path selector SHALL read it through a single layout translatio
 #### Scenario: An access tier keeps its meaning
 - **WHEN** an `_access.yaml` tier names the append-only trees by wrapper-relative prefix and the vault's layout is `root`
 - **THEN** the tier covers the same trees without the wrapper
+
+#### Scenario: An unreadable registry refuses instead of releasing
+- **WHEN** a governance scope selects `Notes/Insights/**` in a `root` vault and the note-type registry cannot be read before any read has succeeded
+- **THEN** the request is refused with an error that names the unreadable registry
+- **AND** no page that the scope withholds is released
 
 ### Requirement: Pages sit flat inside areas
 In `root` layout, a page path SHALL hold an area, the group folders that the page's role or collection profile declares, and the name. A page of role `source` SHALL group by kind, of role `entity` by entity type, and of role `evidence` by scope and then category. A collection's pages SHALL sit in its profile's area, grouped by collection. A page of any other role SHALL have no group folder. These group folders SHALL be the only levels below an area. A writer SHALL NOT add a project, domain or medium folder or any other taxonomy level, and the relayout SHALL flatten the partition folders that an existing vault holds below an area.

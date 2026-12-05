@@ -591,15 +591,24 @@ def _read_areas(root: Path, previous: Areas | None) -> Areas:
 
     The areas are shared state that every audience reads through: a caller's own view of the
     registries must not decide which selector a page falls under. A registry that cannot be read in
-    full keeps the areas of the last read, so a selector that named one of them keeps selecting.
+    full keeps the areas of the last read, so a selector that named any of them keeps selecting. With
+    no earlier read the read raises: no areas would leave every `Notes/<Area>/` selector selecting
+    nothing, and a scope written in that form would release its pages.
     """
     from .governance.principal import owner_local_producer
 
     try:
         with owner_local_producer(root, "selector_areas"):
             registry = load_registry(root)
-    except (vocabulary_registry.RegistryError, vault.PathGuardError, OSError):
-        return previous if previous is not None else Areas()
+    except (vocabulary_registry.RegistryError, vault.PathGuardError, OSError) as error:
+        if previous is not None:
+            return previous
+        raise LayoutError(
+            "LAYOUT_AREAS_UNREADABLE",
+            f"The note-type and home registries of {root} cannot be read ({type(error).__name__}), so no "
+            "path selector can be matched and the request is refused.",
+            "Run `evermatter doctor` to see which registry file is damaged, repair it, then retry.",
+        ) from error
     names = registry.areas
     if registry.findings and previous is not None:
         names = names | previous.names
