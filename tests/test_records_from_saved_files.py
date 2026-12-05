@@ -387,3 +387,15 @@ def test_the_start_reply_carries_the_status_call_to_send(store):
         importer.run_jobs(store.root)
     status = send(store, started["status"])
     assert (status["mode"], status["continuation"], status["state"]) == ("status", started["continuation"], "complete")
+
+
+def test_a_draft_from_a_saved_source_takes_the_original_file_name_as_its_title(store):
+    """Defect: a Source keeps its file under a dated slug, and the draft took that slug as the collection's title."""
+    path = "Knowledge Base/Sources/Datasets/2026-12-05-loans-export.csv"
+    (Path(store.root) / path).parent.mkdir(parents=True, exist_ok=True)
+    (Path(store.root) / path).write_text("id,title\n1,Atlas\n2,Herbal\n", encoding="utf-8")
+    # The page beside the file, as a Source save writes it.
+    (Path(store.root) / f"{path}.md").write_text(
+        "---\ntype: source\ntitle: Loans export\nsource_type: dataset-export\n"
+        f"evidence_file: {path}\noriginal_filename: loans-2026.csv\n---\n\n# Loans export\n", encoding="utf-8")
+    assert preview(store, path)["draft"]["title"] == "loans-2026"
