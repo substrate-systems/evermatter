@@ -552,8 +552,10 @@ class _Projection:
             with owner_local_producer(self.root, "due_state_projection"):
                 self._round()
 
-        # These items are this process's own commits. Where no writer is open to read beside, as
-        # while the store opens, the round runs on the store thread rather than wait for a request.
+        # These items are this process's own commits, so a round does not wait for a request to open
+        # a writer. With no writer admitted, as after the store released its lease when idle,
+        # `queue` lets the read send one empty admission unit to the store thread. The round then
+        # reads beside the writer that unit opens, on this thread.
         runtime.read_served(self.root, work, queue=True)
 
     def _round(self) -> None:
