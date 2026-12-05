@@ -37,7 +37,7 @@ from .. import (
     write_intake_access,
     write_intake_notice,
 )
-from ..cli_ops import OpError, error_dict
+from ..cli_ops import error_dict
 from ..command_surface import (
     agent_refusal_result,
     mcp_preview_warming,
@@ -50,6 +50,7 @@ from . import principal as principal_module
 from .authorization_request import (
     INVALID_CREDENTIAL,
     AuthorizationContextUnavailable,
+    AuthorizationContextUnverified,
     AuthorizationRouteUnclassified,
     RecordsRelease,
     WireOrigin,
@@ -731,15 +732,18 @@ async def prepare_exact_receipt(
 
     `verify()` returns the bound principal and its arguments, `boundary(bound, require_details)` reads the
     host view, `invoke(bound, arguments)` runs the lookup and `render(candidate)` builds the reply.
-    Return None to refuse the receipt as missing: a typed refusal says so. Raise
-    `write_intake_access.StatusUnavailable` when the login or the store could not be checked in time.
-    Any other error leaves the lookup unverified, so the caller treats it as that, never as missing.
+    Return None to refuse the receipt as missing: only a login that the store refused, or the receipt's own
+    ownership refusal, says so. Raise `write_intake_access.StatusUnavailable` when the login or the store
+    could not be checked in time. Any other error, a store or custody that could not be read included,
+    leaves the lookup unverified, so the caller repeats it and never answers it as missing.
     """
     try:
         return await _release_exact_receipt(
             command, verify, boundary, invoke, started=started, render=render, reference_renderer=reference_renderer,
         )
-    except (AuthorizationContextUnavailable, OpError):
+    except (AuthorizationContextUnverified, write_intake._StatusUnavailable):
+        raise
+    except (AuthorizationContextUnavailable, write_intake._ReceiptUnavailable):
         return None
 
 

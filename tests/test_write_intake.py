@@ -59,7 +59,12 @@ from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.commands import op_remember
 from exomem.edit_operations import ReplaceStringOperation
-from exomem.governance import egress
+from exomem.governance import (
+    authorization_custody,
+    authorization_request,
+    authorization_transport,
+    egress,
+)
 from exomem.governance import principal as principal_module
 from exomem.governance.principal import (
     ClientBinding,
@@ -5328,6 +5333,49 @@ async def test_an_unexpected_lookup_error_answers_retryable_not_missing_and_name
         assert await write_intake_access.bounded_reference_response(caller, missing) is None
     warned = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
     assert len(warned) == 1 and "StoreReadBroke" in warned[0] and "detail that stays" not in warned[0]
+
+
+@pytest.mark.anyio
+async def test_a_login_store_that_cannot_be_read_answers_retryable_while_a_refused_login_stays_missing(
+    tmp_path, monkeypatch,
+):
+    """Defect: a session store or custody that could not be read ended a signed lookup as a missing receipt."""
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("first", "2", "mcp"))
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.05)
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0.2)
+    reads = {"broken": 0}
+
+    def unreadable_custody(*_args, **_kwargs):
+        reads["broken"] += 1
+        raise OSError("custody file is on a disk that failed")
+
+    def prepare_with(credential):
+        async def verify():
+            admission = authorization_request.verify_authorization_context(
+                tmp_path, principal=caller, credential=credential, now=int(time.time()),
+            )
+            return admission.principal, {}
+
+        async def boundary_view(*_args):
+            raise AssertionError("an unverified login reaches no host view")
+
+        async def lookup(*_args):
+            raise AssertionError("an unverified login reaches no lookup")
+
+        return lambda: authorization_transport.prepare_exact_receipt(
+            "review_memory", verify, boundary_view, lookup, started=time.monotonic(),
+        )
+
+    monkeypatch.setattr(authorization_custody, "load_authorization_custody", unreadable_custody)
+    with pytest.raises(write_intake_access.StatusUnavailable):
+        await write_intake_access.bounded_reference_response(caller, prepare_with("bearer-the-store-cannot-check"))
+    assert reads["broken"] > 1, "the lookup repeats while the store cannot be read"
+    # A login that the session check refused is not a read failure: it stays a missing receipt, after one round.
+    assert await write_intake_access.bounded_reference_response(
+        caller, prepare_with(authorization_request.INVALID_CREDENTIAL),
+    ) is None
 
 
 @pytest.mark.anyio

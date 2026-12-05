@@ -43,6 +43,14 @@ class AuthorizationContextUnavailable(RuntimeError):
     def __init__(self) -> None:
         super().__init__("authorization session is unavailable")
 
+
+class AuthorizationContextUnverified(AuthorizationContextUnavailable):
+    """The session store or custody could not be read, so the bearer was neither accepted nor refused.
+
+    A subclass, so every caller that refuses an unavailable context refuses this one the same way. An exact
+    receipt lookup tells the two apart: it repeats this one and never answers it as a missing receipt.
+    """
+
     def as_public_dict(self) -> dict[str, str | None]:
         return {"code": self.code, "message": str(self), "remediation": None}
 
@@ -372,12 +380,16 @@ def verify_authorization_context(
             True,
         )
     except (
-        authorization_custody.AuthorizationCustodyUnavailable,
-        authorization_session_lifecycle.AuthorizationSessionUnavailable,
-        FileNotFoundError,
+        authorization_custody.AuthorizationCustodyUnreadable,
+        authorization_session_lifecycle.AuthorizationSessionUnreadable,
         OSError,
         sqlite3.Error,
         store.UnsupportedGovernanceSchema,
+    ):
+        raise AuthorizationContextUnverified from None
+    except (
+        authorization_custody.AuthorizationCustodyUnavailable,
+        authorization_session_lifecycle.AuthorizationSessionUnavailable,
         TypeError,
         ValueError,
     ):
