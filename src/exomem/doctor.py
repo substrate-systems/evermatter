@@ -1165,25 +1165,49 @@ def _workspace_age_and_size(path: Path) -> tuple[float | None, int | None]:
 
 
 def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | None:
-    """Collection replica workspaces that interrupted publications left, which no process removes.
+    """Collection replica workspaces that interrupted publications left, and the hold they put on publication.
 
-    A new process cannot prove that such a workspace is its own scratch, so the owner deletes it by
-    hand. One touched within ``replica.KEPT_WORKSPACE_AGE_SECONDS`` may belong to a running copy, so
-    the details count it apart.
+    Publication records which leftover entries held its last staging attempt; doctor reports that verdict
+    and checks only whether those entries still stay. A new process cannot prove that a workspace is its own
+    scratch, so the owner deletes it by hand. Doctor lists the workspaces that nothing touched within
+    ``replica.KEPT_WORKSPACE_AGE_SECONDS``; a younger one may belong to a running copy, so the details count
+    it apart.
     """
     if vault_root is None or not vault_root.is_dir():
         return None
     from .collection_store import replica
+    from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
 
     parent = replica.replica_path(vault_root).parent
     try:
-        with os.scandir(parent) as entries:
+        hold, unknown = replica.recorded_hold(vault_root), None
+    except (OSError, sqlite3.Error, CollectionStoreError, CollectionStoreUnavailable) as error:
+        hold, unknown = None, type(error).__name__
+    if hold is not None:
+        held = [parent / name for name in hold["names"]]
+        if all(path.exists() or path.is_symlink() for path in held):
+            entries = [{"path": path.relative_to(vault_root).as_posix(), "bytes": _entry_bytes(path)}
+                       for path in held]
+            return _check(
+                "collection_replica_workspaces", "warn",
+                f"Collection replica publication is held: since {hold['since']}, its attempts find "
+                f"{len(entries)} leftover staging entries that hold {_bytes_text(entries)} "
+                f"({', '.join(item['path'] for item in entries)}). Saves continue, but the vault copy of "
+                "the collection store stops updating until you delete them.",
+                "Each entry holds a copy of the collection store, or files another program put there. Keep "
+                "what you need from them, then delete each one that the details list; publication resumes "
+                "at its next attempt.",
+                details={"held": {"since": hold["since"], "entries": entries,
+                                  "source": "the last publication attempt"}},
+            )
+    try:
+        with os.scandir(parent) as found:
             workspaces = sorted(
-                Path(entry.path) for entry in entries
+                Path(entry.path) for entry in found
                 if entry.name.startswith(replica.WORKSPACE_PREFIX) and entry.is_dir(follow_symlinks=False)
             )
     except FileNotFoundError:
-        return None
+        workspaces = []
     except OSError as error:
         return _check(
             "collection_replica_workspaces", "warn",
@@ -1199,23 +1223,52 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
             continue
         kept.append({"path": workspace.relative_to(vault_root).as_posix(), "bytes": size})
     details: dict[str, object] = {"kept": kept, "possibly_running": running}
-    if not kept:
+    notes = []
+    if hold is not None:
+        details["hold_lifting"] = {"since": hold["since"], "names": hold["names"]}
+        notes.append("Publication was held by leftover staging entries, and some are gone now, so it "
+                     "resumes at its next attempt.")
+    if unknown is not None:
+        details["hold"] = "unknown"
+        notes.append(f"Whether publication is held is unknown: the collection store cannot be read ({unknown}).")
+    if not kept and unknown is None:
         return _check(
             "collection_replica_workspaces", "pass",
-            "No interrupted collection replica publication left a staging folder.", details=details,
+            " ".join(["No interrupted collection replica publication left a staging folder.", *notes]),
+            details=details,
         )
-    sizes = [item["bytes"] for item in kept]
-    known = sum(size for size in sizes if size is not None)
-    held = (f"{known / 1_000_000:.1f} MB" if None not in sizes
-            else f"at least {known / 1_000_000:.1f} MB (some contents cannot be read)")
+    if not kept:
+        return _check(
+            "collection_replica_workspaces", "warn", " ".join(notes),
+            "Fix the store failure that the collection store checks in this report name, then re-run doctor.",
+            details=details,
+        )
     return _check(
         "collection_replica_workspaces", "warn",
-        f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
-        f"{held}. No process removes them.",
+        " ".join([f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
+                  f"{_bytes_text(kept)}. No process removes them, and publication holds while "
+                  f"{replica.KEPT_WORKSPACE_CAP} leftover staging entries stay.", *notes]),
         "Each folder holds a copy of the collection store, or files another program put there. "
         "Check each folder that the details list and delete it when you no longer need it.",
         details=details,
     )
+
+
+def _entry_bytes(path: Path) -> int | None:
+    """The file bytes that a leftover staging entry holds, a folder's or a file's; None when unreadable."""
+    try:
+        if path.is_dir() and not path.is_symlink():
+            return _workspace_age_and_size(path)[1]
+        return os.lstat(path).st_size
+    except OSError:
+        return None
+
+
+def _bytes_text(entries: list[dict]) -> str:
+    sizes = [item["bytes"] for item in entries]
+    known = sum(size for size in sizes if size is not None)
+    return (f"{known / 1_000_000:.1f} MB" if None not in sizes
+            else f"at least {known / 1_000_000:.1f} MB (some contents cannot be read)")
 
 
 def _check_vault_store_records(vault_root: Path | None) -> DoctorCheck | None:

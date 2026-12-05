@@ -1092,6 +1092,25 @@ def test_the_rows_of_a_folder_trash_equal_a_cold_derivation_from_the_files(serve
     assert differences_from_a_cold_build(served, tmp_path) == []
 
 
+@pytest.mark.parametrize("trashed", ["page", "folder"])
+def test_the_rows_of_a_recovery_equal_a_cold_derivation_from_the_files(served, tmp_path, trashed):
+    """Rows that a store recovery commits and that differ from what file mode derives from the same
+    vault: a linking page's edge left unresolved, or a row still at the trash path."""
+    if trashed == "page":
+        store_gamma(served)
+        store_delta(served)
+        trash = delete_file.delete_file(served, path=GAMMA, confirm=True, force_orphan=True)
+    else:
+        store_folder(served, 5)
+        store_outside_linker(served)
+        trash = delete_directory.delete_directory(
+            served, path=HARBOUR, confirm=True, recursive=True, force_orphan=True
+        )
+    recover_from_trash.recover_from_trash(served, trash_path=trash.trash_path)
+
+    assert differences_from_a_cold_build(served, tmp_path) == []
+
+
 def test_a_folder_trashs_store_reads_do_not_grow_with_its_pages(served, monkeypatch):
     """A folder trash that opens a store snapshot per page: its cost grows with the folder, and its
     reads may mix revisions in one plan."""

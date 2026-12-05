@@ -18,6 +18,16 @@ Minimal capture creates a candidate work item in the authored
 `inbox` horizon. `edit_plan_item` is the explicit path for kind, status, priority,
 commitment, horizon, area, and parent changes; time never moves an item.
 
+A Planning manifest's `item_schema.fields` declares eight core fields: a
+required `title` plus `kind`, `status`, `lifecycle`, `priority`, `commitment`,
+`horizon`, and `health`, each `type: string`. `scaffold: true` — the
+validate/create default — supplies any of the eight a draft omits and names
+them in a `PLANNING_CORE_FIELDS_ADDED` warning; a field the draft declared with
+another type is still refused. Adding fields rebuilds the manifest's
+frontmatter, so comments in it are not kept. Values for all but `title` and
+`lifecycle` come from the vault's planning-values registry; `lifecycle` is the
+fixed `active`/`archived` set, not a registry family.
+
 Kinds are area, outcome, initiative, and work-item. Areas are ongoing
 membership. The goal hierarchy is outcome → initiative → work-item. A vault
 adds kinds, statuses, priorities, commitments, horizons, and health values

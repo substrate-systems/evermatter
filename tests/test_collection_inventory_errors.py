@@ -242,6 +242,27 @@ def test_a_bare_title_is_not_reported_as_a_path_that_escaped_the_vault(
     assert error.remediation == "pass an existing collection's title, or its manifest path or UUID"
 
 
+def test_a_product_reference_that_selects_no_collection_names_the_accepted_forms(
+    tmp_path: Path,
+) -> None:
+    """An item reference given as `collection` is told how a collection is selected, not that it left the vault."""
+    from exomem.plan_memory import plan_memory
+
+    _seed_records_collection(tmp_path)
+
+    with pytest.raises(OpError) as raised:
+        plan_memory(
+            tmp_path, "query", collection="exomem://plan/5c2f4a70-1d63-4c8b-9a9f-2f8b6f0d4e11"
+        )
+
+    error = raised.value
+    assert error.code == "INVALID_COLLECTION_PATH"
+    assert "exomem://memory/<collection-uuid>" in error.message
+    assert "bare collection UUID" in error.message
+    assert "`_collection.md` manifest path" in error.message
+    assert "outside the governed vault" not in error.message
+
+
 # --- the remediation's gates: it may name a manifest only when that manifest is
 # --- authorized for this caller AND safe to open. Each gate gets its own probe,
 # --- because dropping either one alone still passes every other test here.

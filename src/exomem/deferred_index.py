@@ -564,7 +564,6 @@ def _connect_readonly(vault_root: Path, *, deadline: float | None = None) -> sql
         with reserved_paths._identity_coordination_scope(
             vault_root,
             descriptor_ids=("deferred-index-store",),
-            identity_may_change=False,
             deadline=deadline,
         ):
             # A deadline bounds the wait for a lock; it does not refuse one at once.

@@ -267,7 +267,7 @@ def read(
     if writer is not None:
         from .collection_store.history import row_history
 
-        with writer.read_collection(collection, facade_profile=semantic_profile) as manifest:
+        with writer.read_collection(collection, facade_profile=semantic_profile, action="history") as manifest:
             return row_history(
                 writer, manifest, item_key=item_key, natural_key=natural_key, limit=limit, continuation=continuation
             )

@@ -468,6 +468,36 @@ def test_idle_release_reacquires_its_own_head_without_waiting(abc):
     assert abc.meta()[schema.META_INSTANCE_ID] == instance
 
 
+def _restart_while_held(found):
+    status = found.open()
+    outcome = found.write_c(str(uuid.uuid4()), "Saved after the restart")["outcome"]
+    held = replica.recorded_hold(found.root)
+    for workspace in replica.replica_path(found.root).parent.glob(f"{replica.WORKSPACE_PREFIX}*"):
+        workspace.rmdir()
+    found.release()
+    return status, outcome, held, found.meta()
+
+
+def test_a_restart_while_leftover_entries_hold_publication_keeps_collection_writes(abc, tmp_path):
+    """Defect: after a restart, an upgrade or a lease move, leftover staging entries that hold the vault
+    copy refuse every collection write until the owner deletes them."""
+    collections = replica.replica_path(abc.root).parent
+    for letter in "ab":
+        (collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}").mkdir()
+    assert abc.write_c(LATER, "Saved while held")["outcome"] == "committed"
+    abc.manager._stop.set()  # The serving process ends with its lease and a head that the replica lacks.
+
+    status, outcome, held, meta = run_host(tmp_path, tmp_path / "state", "host-a", _restart_while_held)
+
+    assert status == {"status": "admitted"} and outcome == "committed"
+    assert held is not None and len(held["names"]) == 2
+    assert schema.META_REPLICA_PUBLICATION_HELD not in meta
+    with closing(connection.open_reader(replica.replica_path(abc.root))) as reader:
+        copied = dict(reader.execute("SELECT key,value FROM store_meta"))
+    assert [copied[key] for key in (schema.META_COMMIT_SEQ, schema.META_STORE_HEAD_HASH)] == [
+        meta[key] for key in (schema.META_COMMIT_SEQ, schema.META_STORE_HEAD_HASH)]
+
+
 def _idle_release(found):
     token = found.manager._fencing_token
     found.manager._last_activity_monotonic -= found.manager.config.idle_release_seconds + 1
