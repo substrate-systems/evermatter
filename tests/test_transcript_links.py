@@ -714,6 +714,38 @@ def test_a_vault_without_subtitles_takes_no_sample(vault, speech):
     assert speech["sampled"] == [] and speech["transcribed"] == ["talk.wav"]
 
 
+def test_a_vault_without_recordings_says_so_from_an_index(vault, monkeypatch):
+    """Each published text asks whether the vault holds a recording page. A lookup that walks the page catalogue in
+    path order reads every page to answer no, and SQLite counts that as a search, so the plan must name the type."""
+    import contextlib
+
+    from exomem import lexstore, media_types
+
+    store = lexstore.get_store(vault)
+    real = store._query_connection
+    plans: list[str] = []
+
+    @contextlib.contextmanager
+    def traced():
+        with real() as conn:
+            statements: list[str] = []
+            conn.set_trace_callback(statements.append)
+            try:
+                yield conn
+            finally:
+                conn.set_trace_callback(None)
+                plans.extend(
+                    " | ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql))
+                    for sql in statements if " FROM pages " in sql
+                )
+
+    monkeypatch.setattr(store, "_query_connection", traced)
+    talk = "\n".join(invented_talk(1))
+    assert transcript_links.worth_comparing(vault, media_types.SUBTITLES, talk) is False  # the vault holds no recording
+    assert plans, "the lookup must read the page catalogue"
+    assert all("file_type=?" in plan for plan in plans), plans
+
+
 @needs_decoder
 def test_a_vault_whose_subtitles_all_belong_to_recordings_takes_no_sample(vault, speech):
     supplied_recording(vault, speech)
@@ -754,6 +786,22 @@ def test_a_document_that_holds_the_talk_is_linked_to_a_recording_transcribed_bef
     fields, _body = page(vault, recording)
     assert fields["transcripts"] == [link(notes)] and "text_from" not in fields
     assert media_jobs.MediaJobStore(vault).pending_jobs() == []  # the link write queued no comparison
+
+
+@pytest.mark.parametrize("limit", ["time budget", "read cap"])
+def test_a_comparison_after_publication_stops_at_its_limits(vault, speech, monkeypatch, limit):
+    """Step 2 scores no candidate once its time is spent, and reads no page longer than its cap (D7)."""
+    if limit == "time budget":
+        monkeypatch.setattr(transcript_links, "COMPARISON_SECONDS", 0.0)
+    else:
+        monkeypatch.setattr(transcript_links, "READ_CHARACTERS", 1000)
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+    file(vault, "talk-notes.txt", "\n".join(speech["talk"]).encode())
+    run_worker(vault)
+
+    assert "transcripts" not in page(vault, recording)[0]
+    assert media_jobs.MediaJobStore(vault).pending_jobs() == []  # a comparison that stopped is not retried
 
 
 def test_a_talk_whose_every_word_carries_an_accent_is_linked(vault, speech):

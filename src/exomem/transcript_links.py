@@ -39,9 +39,14 @@ CANDIDATE_LIMIT = 8
 #: samples would cost a large share of its transcription (D3). It is still linked after.
 SHORTEST_BEFORE_TRANSCRIPTION = 4 * 60.0
 
-#: Seconds for one comparison before transcription, its two samples included. A comparison that runs
-#: past it ends, and the recording is transcribed as if no transcript existed (D7).
+#: Seconds for one comparison, its two samples included. A comparison before transcription that runs past it
+#: ends, and the recording is transcribed as if no transcript existed; one after publication adds the links it
+#: has found (D7).
 COMPARISON_SECONDS = 10 * 60.0
+
+#: Characters of one page's text that a comparison reads. More than a day of speech in timed lines fits in it,
+#: so a longer page is not one recording's transcript, and it is not compared (D7).
+READ_CHARACTERS = 4 * 1024 * 1024
 
 #: Words of a transcript that stand for one sample when its text, not a recording, starts the search:
 #: about thirty seconds of connected speech. The search only proposes recordings; each is then scored
@@ -344,22 +349,36 @@ class _Page(NamedTuple):
 
 
 def _read(vault_root: Path, rel: str) -> _Page | None:
-    """The page at `rel` with its whole text: an extraction with all its parts, or a page's body."""
-    from . import extraction_parts, preserve
+    """The page at `rel` with its whole text: an extraction with all its parts, or a page's body.
 
+    None when it cannot be read, or when its text is longer than `READ_CHARACTERS`, which is read no further.
+    """
+    from . import extraction_parts
+
+    path = vault_root / rel
     try:
-        content, _guard = read_guarded_text(vault_root, vault_root / rel)
+        # UTF-8 spends at most four bytes on a character, so a larger file holds more text than the cap.
+        if path.stat().st_size > 4 * READ_CHARACTERS:
+            return _too_long(rel)
+        content, _guard = read_guarded_text(vault_root, path)
         frontmatter, body, _block = parse_frontmatter(content)
+        text = body
         if frontmatter.get("media_type"):
-            text = extraction_parts.whole_text(vault_root, vault_root / rel, content)
-            if not text.strip():
-                text = preserve.extracted_text(content)
-        else:
-            text = body
+            text = ""
+            for piece in extraction_parts.iter_texts(vault_root, path, content):
+                text += piece
+                if len(text) > READ_CHARACTERS:
+                    return _too_long(rel)
     except UNREADABLE as error:
         log.warning("transcript comparison: %s cannot be read whole, so it is not compared (%s)", rel, error)
         return None
+    if len(text) > READ_CHARACTERS:
+        return _too_long(rel)
     return _Page(rel, frontmatter, text, content_hash(content))
+
+
+def _too_long(rel: str) -> None:
+    log.warning("transcript comparison: %s is longer than one recording's transcript, so it is not compared", rel)
 
 
 def page_digest(vault_root: Path, rel: str) -> str | None:
@@ -551,8 +570,10 @@ def compare_published(vault_root: Path, rel: str) -> list[tuple[str, tuple[str, 
 
     For a recording's text the candidates are other Sources with text; for any other Source's text they are
     recordings with text (D2). Each recording that has `transcripts` already, or that another policy covers,
-    gains nothing. None when the index could not answer, so the stage is retried (D7).
+    gains nothing. A comparison that runs past `COMPARISON_SECONDS` adds the links it has found. None when the
+    index could not answer, so the stage is retried (D7).
     """
+    started = time.monotonic()
     page = _read(vault_root, rel)
     if page is None:
         return []
@@ -573,6 +594,8 @@ def compare_published(vault_root: Path, rel: str) -> list[tuple[str, tuple[str, 
             return []
         found = []
         for candidate in candidates:
+            if time.monotonic() - started > COMPARISON_SECONDS:
+                break
             if candidate == rel or disclosure_of(vault_root, candidate) != own:
                 continue
             other = _read(vault_root, candidate)
@@ -592,6 +615,8 @@ def compare_published(vault_root: Path, rel: str) -> list[tuple[str, tuple[str, 
         return []
     links = []
     for candidate in candidates:
+        if time.monotonic() - started > COMPARISON_SECONDS:
+            break
         recording = _read(vault_root, candidate)
         if recording is None or TRANSCRIPTS in recording.frontmatter or disclosure_of(vault_root, candidate) != own:
             continue

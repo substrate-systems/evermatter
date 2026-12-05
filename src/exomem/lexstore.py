@@ -8945,6 +8945,9 @@ class LexicalStore:
             "CREATE INDEX IF NOT EXISTS pages_page_type ON pages(page_type, in_kb, in_vault)"
         )
         conn.execute("CREATE INDEX IF NOT EXISTS pages_status ON pages(status, in_kb, in_vault)")
+        # The pages of one file type in path order (`pages_of_types`): a vault with no page of the type
+        # answers from an empty range instead of a walk of every page.
+        conn.execute("CREATE INDEX IF NOT EXISTS pages_file_type ON pages(file_type, path)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS pages_updated_day ON pages(updated_day, in_kb, in_vault)"
         )
@@ -14550,19 +14553,23 @@ class LexicalStore:
             return None
 
     def pages_of_types(self, file_types: Collection[str], *, after: str, limit: int) -> list[str] | None:
-        """See the module's `pages_of_types`; None when this catalogue cannot answer."""
+        """See the module's `pages_of_types`; None when this catalogue cannot answer.
+
+        One read per type walks `pages_file_type` in path order and stops at `limit`, so no read grows with the
+        pages of other types; an `IN` over several types would have the planner walk every page in path order.
+        """
         if self._sidecar_unreadable():
             return None
         try:
             with self._query_connection() as conn:
                 if not self._schema_is_current(conn):
                     return None
-                return [
+                found = [
                     str(path)
+                    for file_type in sorted(file_types)
                     for (path,) in conn.execute(
-                        f"SELECT path FROM pages WHERE path > ? AND file_type IN ({', '.join('?' for _ in file_types)}) "  # noqa: S608
-                        "ORDER BY path LIMIT ?",
-                        (after, *sorted(file_types), int(limit)),
+                        "SELECT path FROM pages WHERE file_type = ? AND path > ? ORDER BY path LIMIT ?",
+                        (file_type, after, int(limit)),
                     )
                 ]
         except sqlite3.Error as error:
@@ -14570,6 +14577,7 @@ class LexicalStore:
                 raise
             self._note_query_failure(error, "lexical file-type listing declined (%s)", level=logging.WARNING)
             return None
+        return sorted(found)[: int(limit)]
 
     def page_eligibility_rows(
         self, rel_paths: list[str]
