@@ -250,10 +250,7 @@ def minimal_manifest(
     store, Markdown items without one (`records.require_create_storage` is the authority). The bounds
     stay `require_bounds` and the daily count's: this only drafts.
     """
-    folder = vault.sanitize_title_filename(title)
-    # The title is kept verbatim in the manifest: a control character or a line or paragraph separator would start a
-    # second line. Other spaces and format characters (a no-break space, a right-to-left mark) are ordinary text.
-    if not folder or any(unicodedata.category(character) in _LINE_BREAKING for character in title):
+    if not usable_title(title):
         raise collections.CollectionError(
             "INVALID_COLLECTION_REFERENCE", "`collection` is not a usable collection title: name it in plain words"
         )
@@ -270,7 +267,20 @@ def minimal_manifest(
     for name in natural_key:
         fields.setdefault(name, "string")
     manifest = _minimal_front(title, memory_refs.new_id(), create_storage(vault_root), natural_key, fields)
-    return MinimalCollection(manifest_path(folder), manifest_text(manifest), tuple(natural_key), fields)
+    return MinimalCollection(
+        manifest_path(vault.sanitize_title_filename(title)), manifest_text(manifest), tuple(natural_key), fields
+    )
+
+
+def usable_title(title: str) -> bool:
+    """Whether `title` can name a minimal collection: it gives a folder name, and it stays on one line.
+
+    The title is kept verbatim in the manifest: a control character or a line or paragraph separator would start a
+    second line. Other spaces and format characters (a no-break space, a right-to-left mark) are ordinary text.
+    """
+    return bool(vault.sanitize_title_filename(title)) and not any(
+        unicodedata.category(character) in _LINE_BREAKING for character in title
+    )
 
 
 def create_storage(vault_root: Path) -> str:
