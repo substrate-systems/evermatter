@@ -2097,6 +2097,37 @@ def test_a_store_read_in_its_slot_waits_for_the_lease_lock_no_longer_than_its_ac
     assert outcome == "COLLECTION_STORE_BUSY"
 
 
+@pytest.mark.parametrize("first_try", ["answers", "meets-a-new-commit"])
+def test_a_read_that_the_governance_store_lock_outlasts_names_the_store_on_any_try(service, monkeypatch, first_try):
+    """A lock on the governance store that outlasts the read answers `QUERY_BUSY`, naming that store, on the read's
+    first try and on a try after a new commit moved it.
+
+    Defect: on the try after a new commit, the read answered that the collection kept changing."""
+    from exomem import request_budget
+    from exomem.collection_store import connection
+    from exomem.governance import store as governance_store
+
+    root, manager, server = service.root, service.manager, runtime._server(service.root)
+    governance_store.open_connection(root).close()
+    tries = []
+
+    def body():
+        tries.append(len(tries))
+        if first_try == "meets-a-new-commit" and len(tries) == 1:
+            raise connection.CommitMoved()
+        with governance_store_locked(root, 3.0):
+            governance_store.clear_legacy_policy_guard(root)
+        return "answered"
+
+    allowance = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=1.5))
+    with monkeypatch.context() as short, request_scope(OWNER), request_budget.checking(allowance):
+        short.setattr(manager, "_mutation_timeout_seconds", 0.5)
+        with pytest.raises(OpError) as refused:
+            server.read_beside(body, initial=None, progress=False, borrow=False)
+    assert refused.value.code == "QUERY_BUSY" and "governance store" in str(refused.value), refused.value
+    assert len(tries) == (2 if first_try == "meets-a-new-commit" else 1)
+
+
 def test_a_store_read_that_outlasts_its_acceptance_still_takes_a_briefly_held_lease_lock(
         service, monkeypatch):
     """Defect: a bound at the acceptance deadline itself refuses every read whose own work outlasts

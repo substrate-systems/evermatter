@@ -2506,7 +2506,11 @@ class StoreServer:
                             refreshing=refreshing, refreshed=refreshed, title_preflight=title_preflight,
                             accept_until=acceptance, lock_waits=lock_waits, unit_ran=unit_ran,
                             reached=reached)
-                    except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted):
+                    except (request_budget.ReadBudgetExhausted, _AuditBudgetExhausted) as spent:
+                        from ..governance import store as governance_store
+
+                        if isinstance(spent, governance_store.GovernanceStoreBusy):
+                            raise  # a lock on the governance store, not the moving commit, stopped this try
                         # The deadline ended inside a try that a commit made necessary: the read did not time out
                         # on its own work, the collection kept changing under it.
                         if moved:
