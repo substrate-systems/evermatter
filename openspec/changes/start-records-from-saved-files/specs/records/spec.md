@@ -119,12 +119,17 @@ Every JSON number SHALL be drafted as `number`, except an integer key, which SHA
 
 ### Requirement: A draft names its fields and its limits
 
-Two paths that would give one field name SHALL each take the parent's name in front. A draft SHALL hold at most 64 fields and SHALL list the paths beyond them. The reply SHALL say whether the draft was made from the whole table.
+Two paths that would give one field name SHALL each take the parent's name in front. A draft SHALL hold at most 64 fields and SHALL list the paths beyond them. The reply SHALL say whether the draft was made from the whole table, and if not, what stopped the read.
 
 #### Scenario: Two names in one row
 
 - **WHEN** the rows hold `name` and `teacher.name`
 - **THEN** the draft has two fields with different names, each mapped to its own path
+
+#### Scenario: A row that does not parse
+
+- **WHEN** the 151st element of a JSON table does not parse
+- **THEN** the reply says that the draft comes from the first 150 rows because the next row does not parse
 
 ### Requirement: A preview drafts the extension of a collection
 
