@@ -14,7 +14,8 @@ Modes:
   refused       the save is refused for its value before it writes anything. A case does not author this mode:
                 `busy` with `"then": "refused"` arms it when the hold begins, so the first save is queued by the
                 busy vault and the drainer's replay of it is the one that is refused, as a store refuses a
-                value after the front door accepted it.
+                value after the front door accepted it. The call that dispatched the save never takes it: its
+                own gate entry (the preflight runs before it waits for the boundary) is not the replay.
 
 This file imports only the standard library at module level: the launcher runs it by path, before the product.
 """
@@ -58,6 +59,8 @@ def _claim(mode: str) -> dict | None:
     except (FileNotFoundError, ValueError):
         return None
     if spec.get("mode") != mode:
+        return None
+    if spec.get("skip_thread") == threading.get_ident():
         return None
     claimant = f"{os.getpid()}.{threading.get_ident()}.json"
     try:
@@ -146,14 +149,16 @@ def _patch_lease(module) -> None:
         if spec is not None:
             holder = module.LeaseManager(module.get_manager().config)
             holding = threading.Event()
+            dispatching = threading.get_ident()
 
             def hold() -> None:
                 vault = Path(os.environ["EXOMEM_VAULT_PATH"])
                 with holder.mutation_guard(vault, request_id="incident-long-writer", operation="semantic edit"):
                     if spec.get("then") == "refused":
-                        # Armed before the hold ends, so the first write that reaches the gate afterwards is the
-                        # replay of the queued save.
-                        (vault.parent / ARMED).write_text(json.dumps({"mode": "refused"}))
+                        # The dispatching call enters the gate before it waits for the boundary and would take the
+                        # refusal there; skipping its thread leaves it to the first gate entry of another thread,
+                        # which is the drainer's replay of the queued save.
+                        (vault.parent / ARMED).write_text(json.dumps({"mode": "refused", "skip_thread": dispatching}))
                     _fired(spec)
                     holding.set()
                     time.sleep(float(spec["seconds"]))
