@@ -46,6 +46,10 @@ DRAIN_SHARE = 0.5
 #: The `_Collections/` watch (A4): stat the replica every tick; hash it only when that changes.
 WATCH_SECONDS = 1.0
 _BUSY_RETRY_SECONDS = 0.05
+#: Windows refuses to open the replica while a rename replaces it. The swap ends within milliseconds,
+#: so the watch opens it again this many times, pausing a little longer each time, before it fails.
+_SWAP_OPEN_ATTEMPTS = 4
+_SWAP_OPEN_PAUSE_SECONDS = 0.025
 #: What a read pauses before it reads again after a commit moved a collection that it reads
 #: (design D6), or before its next empty admission unit after one ran (D5). The pause doubles
 #: per try up to the cap, and the read's own deadline ends the tries.
@@ -573,7 +577,14 @@ class CollectionStoreRuntime:
                                               schema.META_ADOPTED_FOREIGN_REPLICA)
         try:
             allowed = replica.installed_digests(digest, json.loads(pending) if pending is not None else None)
-            descriptor, _ = _open_regular_source_native(replica.replica_path(self.root))
+            for attempt in range(1, _SWAP_OPEN_ATTEMPTS + 1):
+                try:
+                    descriptor, _ = _open_regular_source_native(replica.replica_path(self.root))
+                    break
+                except PermissionError:
+                    if attempt == _SWAP_OPEN_ATTEMPTS:
+                        raise  # A lasting refusal leaves the work pending, as any failed tick does.
+                    time.sleep(_SWAP_OPEN_PAUSE_SECONDS * attempt)
             with os.fdopen(descriptor, "rb") as file:
                 found = hashlib.file_digest(file, "sha256").hexdigest()
         except FileNotFoundError:
