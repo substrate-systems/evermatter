@@ -303,6 +303,33 @@ def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str
     print(f"review: independent cell image qualification is installed at floor {record['spec']['floor']}")
 
 
+def review_cellctl_seccomp_node(runner: Runner, manifest: str, checkout: Path) -> None:
+    """With cellctl on the Localhost profile, a Ready, schedulable node must match the Pod's whole nodeSelector.
+
+    The chart adds the profile's digest label and amd64 to that selector, and the k3s role labels a node once it
+    has installed the file. Without a match the Recreate rollout removes the running cellctl and leaves its
+    replacement Pending. The check reads the selector from the render, so it holds no copy of the chart's rule."""
+    step = "cellctl-seccomp"
+    deployment = manifest_objects(manifest).get(("Deployment", CLOUD_NAMESPACE, "cellctl"), {})
+    template = pod_template(deployment) or {}
+    profile = (template.get("securityContext") or {}).get("seccompProfile") or {}
+    if profile.get("type") != "Localhost":
+        return
+    selector = ",".join(f"{key}={value}" for key, value in sorted((template.get("nodeSelector") or {}).items()))
+    listed = run(runner, step, ["kubectl", "get", "nodes", "-l", selector, "-o", "json", "--request-timeout=5s"]).stdout
+    try:
+        nodes = json.loads(listed)["items"]
+        ready = [node for node in nodes if not (node.get("spec") or {}).get("unschedulable") and any(
+            condition.get("type") == "Ready" and condition.get("status") == "True"
+            for condition in node["status"]["conditions"])]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop(step, "the node list is incomplete; run `kubectl get nodes` again") from error
+    if not ready:
+        raise Stop(step, f"cellctl.seccompProfile is Localhost but no Ready, schedulable node matches {selector}; "
+                         "run the k3s role with --tags cellctl_seccomp, then rerun the upgrade")
+    print(f"review: {len(ready)} Ready node(s) match cellctl's nodeSelector, its seccomp profile included")
+
+
 def live_release_tag(runner: Runner) -> str | None | bool:
     """The tag this command last upgraded to, from the release description.
 
@@ -504,6 +531,7 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
         review_cell_image_qualification(runner, checkout, minimum)
     elif live_exists and configured_cell_image_floor(manifest.stdout):
         raise Stop("cell-image-qualification", "Keep independent cell image qualification in the rendered release.")
+    review_cellctl_seccomp_node(runner, new_manifest, checkout)
     print("review: server-side dry run")
     dry_run = run(runner, "dry-run",
                   ["helm", "upgrade", "--install", *helm_args(settings, checkout),
