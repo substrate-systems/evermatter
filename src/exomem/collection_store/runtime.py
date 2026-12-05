@@ -2427,7 +2427,8 @@ class StoreServer:
                 refreshed = []
                 kept_changing = "the collection kept changing until this read's deadline"
                 answer = self._read_beside(work, initial=initial, collection=collection, progress=progress,
-                                           queue=queue, records_query=records_query, exits=exits, borrow=borrow,
+                                           queue=queue, records_query=records_query, records_read=records_query,
+                                           exits=exits, borrow=borrow,
                                            refreshed=refreshed, title_preflight=title_preflight,
                                            accept_until=acceptance, lock_waits=lock_waits)
                 attempt = sent = 0
@@ -2501,7 +2502,8 @@ class StoreServer:
                                 held.enter_context(self._read_slot(until=acceptance))
                         answer = self._read_beside(
                             work, initial=initial, collection=collection, progress=progress, queue=queue,
-                            records_query=False if moved else answer.records_query, exits=exits,
+                            records_query=False if moved else answer.records_query, records_read=records_query,
+                            exits=exits,
                             borrow=borrowed,
                             refreshing=refreshing, refreshed=refreshed, title_preflight=title_preflight,
                             accept_until=acceptance, lock_waits=lock_waits, unit_ran=unit_ran,
@@ -2645,8 +2647,8 @@ class StoreServer:
         with slot, reader_gate.holding(slot):
             yield
 
-    def _read_beside(self, work, *, initial, collection, progress, queue, records_query, exits, accept_until,
-                     lock_waits, borrow=True, refreshing=False, refreshed, title_preflight=None,
+    def _read_beside(self, work, *, initial, collection, progress, queue, records_query, records_read, exits,
+                     accept_until, lock_waits, borrow=True, refreshing=False, refreshed, title_preflight=None,
                      unit_ran=False, reached=None):
         """One try of ``read_beside``. ``refreshing`` makes it a rerun, which never queues for the store thread.
 
@@ -2654,6 +2656,8 @@ class StoreServer:
         one fresh snapshot (design D4): a second stale release ends the read, whichever route runs it.
         ``unit_ran`` marks the try after the read's empty admission unit ran on the store thread.
         ``reached`` takes a mark once the try has an admitted writer to read beside.
+        ``records_read`` marks every try of a Records query, including a rerun on the ordinary release path
+        (`read_inside`) and a try after a commit moved, which clear ``records_query``.
         """
         from ..cli_ops import OpError
         from ..collection_refs import TitleAmbiguity
@@ -2688,9 +2692,10 @@ class StoreServer:
                 )
             connection.note_read_exit(reason)
             exits.append(reason)
-            if records_query and not bounded_records:
+            if records_read and not bounded_records:
                 # The snapshot cannot serve this Records read at all, or not for this caller's release, so the store
-                # thread runs it as an ordinary query, with that query's own deadline and row visits. The queue bounds
+                # thread runs it as an ordinary query, with that query's own deadline and row visits. An exit of the
+                # read's rerun (`read_inside`) or of a later try queues here too, under this bound. The queue bounds
                 # its wait as it bounds any unchecked read. The allowance ends when the caller stops waiting, at that
                 # bound, and the caller leaves with the queue's answer unless the read has begun to commit its
                 # disclosure. The allowance is queued, so the thread never waits for the governance store's lock, and it
@@ -2719,9 +2724,8 @@ class StoreServer:
                 # fallback's allowance, as it did for every ordinary query, so queue wait never spends query time.
                 store_check = query_runtime.current_deadline().queued_checkpoint()
             else:
-                # Another read, or the rerun of a restricted query (`read_inside`), keeps its allowance on the store
-                # thread in the form that never holds that thread waiting for a slot or a lock
-                # (`request_budget.ReadCheckpoint.queued`). The queued Records allowance is not that form: the
+                # A read that is not a Records query keeps its allowance on the store thread in the form that never
+                # holds that thread waiting for a slot or a lock (`request_budget.ReadCheckpoint.queued`). The queued Records allowance is not that form: the
                 # release under it serves only the owner's whole release and refuses any other caller.
                 store_check = request_budget.checkpoint_for_queue()
             with request_budget.checking(store_check):
@@ -2736,7 +2740,7 @@ class StoreServer:
             scope.close()
             return self._read_beside(
                 work, initial=initial, collection=collection, progress=progress, queue=queue,
-                records_query=False, exits=exits, borrow=False, refreshing=refreshing,
+                records_query=False, records_read=records_read, exits=exits, borrow=False, refreshing=refreshing,
                 refreshed=refreshed, accept_until=accept_until, lock_waits=lock_waits,
                 unit_ran=unit_ran)
 

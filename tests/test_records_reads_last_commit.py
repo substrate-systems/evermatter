@@ -2453,6 +2453,32 @@ def test_a_records_read_queued_to_prove_the_release_policy_leaves_at_the_queue_b
     assert waited < 8.0, waited  # the caller left at the bound, while the store thread still ran the read
 
 
+def test_a_restricted_records_read_whose_rerun_queues_to_prove_the_release_policy_waits_for_the_store_thread(
+        service, monkeypatch, _query_deadline_off_the_runner_clock):
+    """A guest's Records read under a release rule reruns on the ordinary release path, and that rerun queues when the
+    bounded check cannot prove the policy. While a job holds the store thread past the Records wall, the read waits in
+    the queue and answers with the rows that the rule releases, as any queued Records read does.
+
+    Defect: the rerun queued under the Records wall that started before it, so the read answered `QUERY_TIMEOUT`."""
+    from test_collection_field_admission import GUEST
+    from test_records_read_routes_agree import a_rule_that_withholds_one_row
+
+    from exomem.query_engine import runtime as query_runtime
+
+    root, server = service.root, runtime._server(service.root)
+    a_rule_that_withholds_one_row(root)
+    a_release_policy_past_its_bounded_check(root)
+    # The test suite extends every query profile. Exercise the service's own Records deadline here.
+    monkeypatch.setitem(query_runtime.PROFILES, "records", _query_deadline_off_the_runner_clock["records"])
+    with store_thread_held(server) as (_holder, release):
+        threading.Timer(query_runtime.WALL_BACKSTOP_MS / 1000 + 1, release.set).start()
+        reply, spans = with_spans(lambda: read_as(root, GUEST, QUERY))
+
+    names = {span["name"].split("@", 1)[0] for span in spans}
+    assert {"store.read_inside.restricted_release", "store.read_exit.release_policy_unproven"} <= names, names
+    assert [row["title"] for row in reply["rows"]] == ["Canonical"], reply
+
+
 @pytest.mark.parametrize("fits", [True, False], ids=["allowance-fits", "allowance-one-short"])
 def test_a_read_whose_release_differs_by_row_ends_with_its_page_or_the_allowance_on_a_large_collection(
         service, monkeypatch, fits):
