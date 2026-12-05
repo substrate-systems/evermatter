@@ -82,7 +82,7 @@ The reply ends with the `records.import` start call that uses the saved name, to
 
 A revise changes the manifest, and an import job is bound to the manifest that it started with. When an import into the collection is running, or is paused and still bound to the current manifest, the reply says so and gives its status call instead of the revise call. A paused job that an earlier revise left behind can never continue, so it does not hold an extension back.
 
-Extending a collection follows the same setting as creating one. The server checks the setting on a create with `automatic: true`, and it does not check it on a revise, which is today's confirmed path. So the reply itself says what the current setting allows: send the draft, propose it to the person, or send it only if the person asked.
+Extending a collection follows the same setting as creating one. The server checks the setting on a create with `automatic: true`, and it does not check it on a revise, which is today's confirmed path. So a draft's `next` leads with the rule of decision 5 for the current setting, the same text that a save reply leads with.
 
 ### 4. The automatic limits
 
@@ -98,7 +98,7 @@ To undo a creation, the agent retires the collection with `records.revise`, as t
 
 ### 5. Teaching it
 
-The save reply's text carries the rule for the vault's capture setting and leads with it, so an agent without the skill gets it too. Under silent capture: keep each table that the person will likely ask about or refresh, without asking, and say so in one sentence. Leave lookup lists and settings alone. Keep nothing only when the person said not to file or enter anything from the file; a request to keep or save the file is not that. Under advisory capture, propose it. Under off, keep a table only when the person asks. The served contract and the shipped skill point to that text and do not restate the rule, so the three cannot drift apart.
+The save reply's text carries the rule for the vault's capture setting and leads with it, so an agent without the skill gets it too. Under silent capture: keep each table that the person will likely ask about or refresh, without asking, and say so in one sentence. Leave lookup lists and settings alone. Keep nothing only when the person said not to file or enter anything from the file; a request to keep or save the file is not that. Under advisory capture, propose it and send the calls after the person confirms. Under off, keep a table only when the person asks. One table in the code holds the rule. A draft's `next` states it, and the served contract and the shipped skill point to it without restating it, so they cannot drift apart.
 
 ## What is left out, and what it costs a person
 

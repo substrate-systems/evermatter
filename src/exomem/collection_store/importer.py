@@ -302,7 +302,8 @@ def contract() -> dict[str, Any]:
         ),
         "draft": (
             "A preview without a collection lists the file's tables, or reads the one mapping.rows names, and drafts "
-            "draft.create and draft.start: send them unchanged. collections names each collection that already holds "
+            "draft.create and draft.start, ready to send; draft.next leads with the capture rule that a save reply's "
+            "tables section states, and says when to send them. collections names each collection that already holds "
             "some of its ids, with a refresh preview per fitting saved import and an extension preview. A preview of "
             "a collection with a mapping that is not saved drafts draft.revise and draft.start. After a save whose "
             "reply lists tables, the text of its tables section leads with which tables to keep under the vault's "

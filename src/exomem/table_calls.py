@@ -24,14 +24,15 @@ _UNREAD = frozenset({"byte_limit", "row_limit", "shape_limit"})
 #: Inspected formats that the importer reads. TSV has no importer.
 _IMPORTED = frozenset({"json", "csv"})
 #: Which tables an agent keeps as Records under each `envelope.RANGES["proactive_capture"]` value. The one statement of
-#: the rule: a reply that names tables leads with it, and the import contract and the shipped skill point to it. Keyed
-#: on the closed range the spec fixes (a unit test pins key parity), not on vocabulary.
+#: the rule: a reply that names tables leads with it, a drafted create or revise states it as its `next`, and the import
+#: contract and the shipped skill point to it. Keyed on the closed range the spec fixes (a unit test pins key parity),
+#: not on vocabulary.
 KEEP_RULE: dict[str, str] = {
     "silent": "Capture is silent: keep each table the person will likely ask about or refresh now, without asking, and "
               "tell them in one sentence. Leave lookup lists and settings alone. Keep no rows only when the person "
               "said not to file or enter anything from the file; a request to keep or save the file is not that.",
-    "advisory": "Capture is advisory: propose keeping the tables the person will likely ask about or refresh. Leave "
-                "lookup lists and settings alone.",
+    "advisory": "Capture is advisory: propose keeping the tables the person will likely ask about or refresh, and "
+                "send the calls after they confirm. Leave lookup lists and settings alone.",
     "off": "Capture is off: keep a table as Records only when the person asks.",
 }
 
