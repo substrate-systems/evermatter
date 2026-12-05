@@ -1,6 +1,6 @@
 """The `write-time-identity-candidates` doctrine, in the carriers that do not
 share the compact-bootstrap byte ceiling: the shipped skill scaffold, the
-`remember`/`replace_memory` tool-schema guidance, and the capture texts
+`remember`/`replace_memory`/`create_note`/`add_observation` schema guidance, and the capture texts
 that today forbid the exact first-mention case this change asks for.
 
 `tests/test_bootstrap_activation_carrier.py` and `tests/test_prominence*.py`
@@ -13,6 +13,7 @@ from __future__ import annotations
 import pathlib
 
 import pytest
+from test_mcp_schema_fidelity import _build_server, _live_schemas
 
 import exomem
 from exomem import commands, semantic_authoring
@@ -42,8 +43,9 @@ CAPTURE_TEXT_PAIRS = (
     (WRITING_SOURCE, WRITING_PLUGIN),
 )
 
-#: The two phrases the capture texts forbade the first-mention case with.
-OLD_PHRASES = ("stable recurring identity", "stable, recurring, central")
+#: The phrases that forbade the first-mention case, or limited an `undeclared_referents` creation to a
+#: recurring name (`mutation-results.md`, before `teach-linking-on-public-writes`).
+OLD_PHRASES = ("stable recurring identity", "stable, recurring, central", "stable, recurring and useful")
 
 
 def _command(name: str):
@@ -90,18 +92,18 @@ def test_remember_and_replace_memory_content_teaches_linking() -> None:
     for name in ("remember", "replace_memory"):
         content_help = _param(_command(name), "content").help
 
-        assert "Wikilink" in content_help
-        assert "whether or not a page exists yet" in content_help
+        assert semantic_authoring.LINK_NAMED_IDENTITIES_GUIDANCE in content_help
 
 
-def test_observe_memory_and_edit_memory_are_untouched() -> None:
-    """The requirement scopes to `remember`/`replace_memory` only (D2): the two
-    whole-page writers a note's full set of named identities passes through."""
-    observe_help = _param(_command("observe_memory"), "content").help
-    edit_help = _param(_command("edit_memory"), "operation").help
+def test_the_listed_create_note_and_add_observation_schemas_teach_linking(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hookless client reads only the listed schemas: both write tools carry the one sentence."""
+    listed = _live_schemas(_build_server(monkeypatch, tmp_path))
 
-    assert semantic_authoring.LINK_NAMED_IDENTITIES_GUIDANCE not in observe_help
-    assert semantic_authoring.LINK_NAMED_IDENTITIES_GUIDANCE not in edit_help
+    for tool, field in (("create_note", "content"), ("add_observation", "text")):
+        described = listed[tool]["inputSchema"]["properties"][field]["description"]
+        assert semantic_authoring.LINK_NAMED_IDENTITIES_GUIDANCE in described, tool
 
 
 # ------------------------------------------------------------------- 3.4, capture texts
@@ -137,7 +139,7 @@ def test_each_capture_text_now_permits_a_first_mention_entity(path: pathlib.Path
 
 
 def test_no_shipped_source_or_plugin_file_still_says_recurrence_is_required() -> None:
-    """Repository-wide grep for the two forbidden phrases (task 3.4), scoped to
+    """Repository-wide grep for the forbidden phrases (task 3.4), scoped to
     the shipped tree rather than the OpenSpec change that documents the
     rewording historically."""
     offenders: list[str] = []

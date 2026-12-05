@@ -310,6 +310,20 @@ def test_a_resolved_wikilink_is_not_an_unpaged_mention(tmp_path: Path) -> None:
     assert found["unpaged_mentions"] == ["Venue booking system"]
 
 
+def test_a_slashed_title_that_resolves_is_not_an_unpaged_mention(tmp_path: Path) -> None:
+    """`normalize_wikilink` resolves a slashed name by title; the corpus-context copy must too."""
+    page = _page(
+        "Knowledge Base/Notes/Insights/a.md",
+        (("Garden / greenhouse plan", 4), ("Venue booking system", 9)),
+    )
+    corpus = _corpus(
+        tmp_path,
+        entries=(("Knowledge Base/Notes/Ideas/garden-greenhouse-plan.md", "Garden / greenhouse plan"),),
+    )
+
+    assert capture_sweep.hints(page, corpus) == {"unpaged_mentions": ["Venue booking system"]}
+
+
 def test_a_withheld_uppercase_extension_page_cannot_suppress_an_unpaged_mention(
     tmp_path: Path,
 ) -> None:

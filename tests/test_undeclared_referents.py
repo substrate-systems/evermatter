@@ -20,12 +20,15 @@ from test_relation_endpoints import _page_path
 from test_vocabulary_registries import _served
 
 from exomem import (
+    audit,
     capture_sweep,
     due_state,
     envelope,
     episode_workflow,
     epistemic_graph,
     graph_sync,
+    init,
+    kbdir,
     prominence,
     review_state,
 )
@@ -446,3 +449,72 @@ def test_a_withheld_origin_and_a_missing_one_give_a_restricted_caller_the_same_r
 
     assert answers["Alpha Ledger"] == answers["Beta Ledger"]
     assert withheld not in answers["Alpha Ledger"]
+
+
+@pytest.mark.parametrize("layout", [kbdir.Layout.NESTED, kbdir.Layout.ROOT])
+def test_a_slashed_title_connection_is_offered_whole_and_written_as_linked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: kbdir.Layout,
+) -> None:
+    """`Tidal / Ledger Works` names no folder: the referent keeps the whole name — no split
+    at the slash and no leading space — and the page links the title as written, so the
+    organisation's own page resolves it the moment it exists. In `root` every path is under the
+    managed root, so only a folder that holds a page makes a slashed name a path there too."""
+    monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", layout)
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    made = call("connect_memory", {
+        "operation": "create-entity", "entity_type": "person", "name": "Ines Roth",
+        "summary": "A synthetic person.", "connections": ["Tidal / Ledger Works"],
+        "response_detail": "full",
+    })
+    assert "error" not in made, made
+
+    assert _listed(made) == ["Tidal / Ledger Works"]
+    body = (vault / _page_path(made)).read_text(encoding="utf-8")
+    assert "- [[Tidal / Ledger Works]]" in body
+
+    org = call("connect_memory", {
+        "operation": "create-entity", "entity_type": "organization",
+        "name": "Tidal / Ledger Works", "summary": "A synthetic organisation.",
+    })
+    assert "error" not in org, org
+    report = audit.audit(vault, categories=["forward_reference"])
+    assert not [f for f in report.findings if "Ledger Works" in f.detail]
+
+
+@pytest.mark.timeout(300)  # two served vaults in one comparison; the default 60 s covers one
+def test_a_restricted_writer_reads_a_folder_of_withheld_pages_like_a_folder_that_is_absent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`Harbourworks/roadmap` holds a page the writer may not see; `Saltmarsh/` does not exist.
+
+    Both links read as titles for this writer, so the written link and the offered referent
+    give no sign that the withheld folder is there.
+    """
+    seen: dict[str, tuple[str, list[str]]] = {}
+    for folder, holds_withheld_page in (("Harbourworks", True), ("Saltmarsh", False)):
+        vault, call = _served(tmp_path / folder, monkeypatch)
+        _as(monkeypatch, "owner-session")
+        if holds_withheld_page:
+            page = vault / "Knowledge Base" / folder / "plan.md"
+            page.parent.mkdir(parents=True)
+            page.write_text("---\ntitle: Plan\ntype: note\n---\n# Plan\n", encoding="utf-8")
+        _withhold_from_external(vault, f"{folder}/**")  # the same policy either way; only the folder differs
+        with monkeypatch.context() as restricted:
+            _as(restricted, "restricted-session")
+            writer = _restricted_writer(vault, tmp_path / folder, restricted, inbox="Entities/Concepts")
+            restricted.setattr(principal_module, "resolve_mcp_principal", lambda writer=writer: writer)
+            if holds_withheld_page:
+                assert "error" in call("read_memory", {"path": f"Knowledge Base/{folder}/plan.md"})
+            made = call("change_connections", {"operation": {
+                "kind": "create-entity", "name": "Alpha Ledger", "entity_type": "concept",
+                "registry_scope": PUBLIC_INSTANCE, "summary": "A synthetic concept.",
+                "connections": [f"{folder}/roadmap"],
+            }, "response_detail": "full"})
+        assert "error" not in made, made
+        body = (vault / _page_path(made)).read_text(encoding="utf-8")
+        link = re.search(r"^- \[\[([^\]]+)\]\]$", body, re.MULTILINE).group(1)
+        seen[folder] = (link.replace(folder, "<folder>"), [n.replace(folder, "<folder>") for n in _listed(made)])
+
+    assert seen["Saltmarsh"] == ("<folder>/roadmap", ["<folder>/roadmap"])
+    assert seen["Harbourworks"] == seen["Saltmarsh"]

@@ -102,6 +102,15 @@ ENTITY_CANDIDATE_GUIDANCE = (
     "Resolve before you create an Entity, and hydrate an existing Entity "
     "before you make a second one."
 )
+#: The one fixed sentence of guidance the `undeclared_referents` block carries
+#: (`write-time-identity-candidates` spec, "An undeclared referent says when to act").
+#: The block offers the `create-entity` route for a name that has no page; this says when
+#: to take it, for the client that has no skill and no hook to say so. The terminal
+#: re-emits this constant, so a replayed older leaf without it still projects the sentence.
+REFERENTS_GUIDANCE = (
+    "Resolve each name before you create its Entity; create it when the identity is "
+    "stable and central to this text or recurring, and otherwise dismiss the name."
+)
 #: Bounded rather than unbounded: a long-lived server must not accumulate one
 #: entry per caller it has ever seen. Evicting the least recently written costs
 #: at worst one extra advisory for a caller who had gone quiet anyway.
@@ -402,10 +411,12 @@ def entity_candidate(
         self_path = str(getattr(page_state, "path", "") or "")
         # A name already linked before this write is no new transition, however
         # the graph's own dependency row for this page reads right now.
+        is_path = _path_check(corpus, visible)
         candidates = list(
             _unpaged_links(
                 links, corpus, visible, registry,
-                previous=_linked_identities(previous_page_state),
+                previous=_linked_identities(previous_page_state, is_path),
+                is_path=is_path,
             )
         )
         dismissed = _dismissed_referents(Path(vault_root), [name for name, _link in candidates])
@@ -473,6 +484,7 @@ def _unpaged_links(
     registry: Any,
     *,
     previous: frozenset[str] = frozenset(),
+    is_path: Callable[[str], bool] | None = None,
 ) -> Iterator[tuple[str, Any]]:
     """The `(identity, link)` of each bare wikilink that names nothing the writer can see.
 
@@ -484,9 +496,11 @@ def _unpaged_links(
     """
     from . import entity_recurrence, semantic_contract
 
+    if is_path is None:
+        is_path = _path_check(corpus, visible)
     seen: set[str] = set()
     for raw_target, _line in links:
-        link = entity_recurrence.parse_link(raw_target)
+        link = entity_recurrence.parse_link(raw_target, is_path)
         if link is None or not 0 < len(link.name) <= MAX_MENTION_CHARS:
             continue
         identity = entity_recurrence.identity_key(link.name)
@@ -579,6 +593,7 @@ def undeclared_referents(
         root = Path(vault_root)
         visible = writer_link_visibility(root)
         registry = _registry_index(corpus, visible)
+        is_path = _path_check(corpus, visible)
         covered = {
             entity_recurrence.identity_key(str(item.get("name") or ""))
             for item in (candidate or {}).get("identities") or ()
@@ -587,7 +602,8 @@ def undeclared_referents(
             (identity, link)
             for identity, link in _unpaged_links(
                 links, corpus, visible, registry,
-                previous=_linked_identities(previous_page_state),
+                previous=_linked_identities(previous_page_state, is_path),
+                is_path=is_path,
             )
             if identity not in covered
         ]
@@ -673,10 +689,27 @@ def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any]
     review_state.record_surfaced(
         root, stamps, surface="write", known=review_state.ReviewStateStore(root).load()
     )
-    return {"names": entries[:MAX_UNDECLARED_REFERENTS]}
+    return {"names": entries[:MAX_UNDECLARED_REFERENTS], "guidance": REFERENTS_GUIDANCE}
 
 
-def _linked_identities(page_state: Any) -> frozenset[str]:
+def _path_check(corpus: Any, visible: Callable[[str], bool] | None) -> Callable[[str], bool] | None:
+    """One request's folder check for slashed links, over the pages the writer may see.
+
+    A folder that holds only pages `visible` withholds reads as absent (`vault.slashed_path_check`);
+    `None` for a corpus without a vault root or resolver maps, which reads a slashed link as a path.
+    """
+    from . import vault
+
+    root = getattr(corpus, "vault_root", None)
+    by_key = getattr(corpus, "resolver_candidates_by_key", None)
+    if root is None or by_key is None:
+        return None
+    return vault.slashed_path_check(Path(root), lambda: vault.candidate_folder_pages(by_key), visible)
+
+
+def _linked_identities(
+    page_state: Any, is_path: Callable[[str], bool] | None = None
+) -> frozenset[str]:
     """The `identity_key` of every bare wikilink one page state's body carries.
 
     Used to tell "this write's link is new" from "this page already linked
@@ -691,7 +724,7 @@ def _linked_identities(page_state: Any) -> frozenset[str]:
     links = getattr(page_state, "body_wikilinks", ()) or ()
     found: set[str] = set()
     for raw_target, _line in links:
-        link = entity_recurrence.parse_link(raw_target)
+        link = entity_recurrence.parse_link(raw_target, is_path)
         if link is None:
             continue
         identity = entity_recurrence.identity_key(link.name)

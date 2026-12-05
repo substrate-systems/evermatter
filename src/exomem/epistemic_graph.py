@@ -17401,7 +17401,7 @@ class _Homonyms:
     """The pages that share a link name with another page, for one resident resolver publication.
 
     ``groups`` holds each name's candidates where they are more than one, and ``names_by_title``
-    each name without a folder under its title key: a patch reads both to regroup what it reaches.
+    each name under its title key: a patch reads both to regroup what it reaches.
     The first patch builds ``names_by_title``, so a read that only groups never pays for it.
     """
 
@@ -17472,13 +17472,13 @@ def homonyms_across_patch(
     """Carry the homonyms of ``resolver``'s publication across the body, which patches ``rels`` into
     ``resolver`` in place and gives it a new publication token.
 
-    A name's candidates read the path maps at the name and at its managed root spelling, and a
-    name without a folder also reads the stem and title buckets at the name and at its title key.
+    A name's candidates read the path maps at the name and at its managed root spelling, the title
+    bucket at its title key, and, for a name without a folder, the stem bucket at the name.
     The patch changes the path maps only at each touched path's key, the stem buckets only at its
     stem, and the title buckets only at the title keys of the key's candidates before and after it.
     So only these names can gain, lose or change candidates: each key and its managed root
-    relative spelling, each stem, each such title key, and each name without a folder that files
-    under one of those title keys. Every other name keeps its group. Without a kept entry for this
+    relative spelling, each stem, each such title key, and each name that files under one of those
+    title keys. Every other name keeps its group. Without a kept entry for this
     publication the body runs alone, and the next reader groups the whole resolver.
     """
     key, prefix = Path(vault_root), managed_join("")
@@ -17509,8 +17509,7 @@ def homonyms_across_patch(
             memo.groups[name] = frozenset(candidates)
         else:
             memo.groups.pop(name, None)
-        if "/" not in name:
-            _file_name(by_title, vault_module.title_key(name), name, held)
+        _file_name(by_title, vault_module.title_key(name), name, held)
     if resolver.publication is not None:
         _HOMONYM_PATHS[key] = _Homonyms(
             resolver.publication, prefix, frozenset().union(*memo.groups.values()),
@@ -17519,12 +17518,11 @@ def homonyms_across_patch(
 
 
 def _names_by_title(resolver: vault_module.WikilinkResolver) -> dict[str, str | tuple[str, ...]]:
-    """Each name without a folder in ``resolver``'s maps, under its title key."""
+    """Each name in ``resolver``'s maps, under its title key."""
     by_title: dict[str, str | tuple[str, ...]] = {}
     for names in (resolver.full_paths, resolver.stems.keys(), resolver.titles.keys()):
         for name in names:
-            if "/" not in name:
-                _file_name(by_title, vault_module.title_key(name), name, True)
+            _file_name(by_title, vault_module.title_key(name), name, True)
     return by_title
 
 
@@ -17570,14 +17568,14 @@ def _link_candidates_for_key(resolver: vault_module.WikilinkResolver, cleaned: s
     """Read a normalized resolver key without consuming its extension or link syntax again."""
     if not cleaned:
         return set()
-    found = {
-        candidate
-        for candidate in (cleaned, managed_join(cleaned))
-        if candidate in resolver.full_paths
-    }
-    if "/" not in cleaned:
-        found.update(resolver.stems.get(cleaned, ()))
-        found.update(resolver.titles.get(vault_module.title_key(cleaned), ()))
+    found: set[str] = set()
+    # The resolver's own lookup stages, so a name reads the maps that `normalize_wikilink` reads.
+    for axis, key in vault_module.wikilink_key_stages(cleaned):
+        if axis == "path":
+            if key in resolver.full_paths:
+                found.add(key)
+        else:
+            found.update((resolver.stems if axis == "stem" else resolver.titles).get(key, ()))
     return {f"{candidate}.md" for candidate in found}
 
 
