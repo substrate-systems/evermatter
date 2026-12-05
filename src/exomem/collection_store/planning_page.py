@@ -287,12 +287,17 @@ def _project_page(session, lookup, scope, row_ids, more):
     metadata, whole = _page_metadata(session, lookup, row_ids)
     fields = {}
     field_bytes = 0
+    empty = _result_bytes(reply)
     try:
         with closing(typed_storage.selected_page_values(
             session.connection, lookup.layout, row_ids, lookup.plan.fields,
             max_bytes=_WIRE_LIMIT, check=session.check,
         )) as selected:
             for row_id, values in selected:
+                if empty + record_page.copy_cost(values) > _WIRE_LIMIT:
+                    # No page can show this row: `_fill` leaves it out, so it spends none of the rows after it.
+                    fields[row_id] = values
+                    continue
                 field_bytes += runtime.wire_bytes(values)
                 if field_bytes > _WIRE_LIMIT:
                     more = True
