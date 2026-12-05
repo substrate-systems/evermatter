@@ -1859,8 +1859,11 @@ def inherited_direction_findings(
     before: Mapping[str, vocabulary_registry.Entry],
     after: Mapping[str, vocabulary_registry.Entry],
     unstated: Iterable[str],
+    field: str,
 ) -> list[dict[str, str]]:
     """A notice for each new relation in `unstated` that gave no direction and took its parent's.
+
+    `field` is where the calling save takes a direction, so the notice names the field to set.
 
     A saved relation's direction cannot change, so a symmetric relation that one side acts on can
     only be replaced. The notice names the direction as the saved entry carries it. An inherited
@@ -1880,7 +1883,7 @@ def inherited_direction_findings(
             "severity": "warning",
             "detail": (
                 f"{key} is {direction}, inherited from {entry.parent}; if one side acts on the "
-                "other, revert this save and save it again with `attributes.direction: directed` "
+                f"other, revert this save and save it again with `{field}: directed` "
                 "(a saved relation keeps its direction)"
             ),
         })
@@ -2049,6 +2052,7 @@ class _Adapter:
         unstated = [key for key, entry in touched.items() if "direction" not in entry.attributes]
         return inherited_direction_findings(
             vocabulary_registry.load(spec, vault_root).entries, self.entries(candidate), unstated,
+            "attributes.direction",
         )
 
 

@@ -1380,9 +1380,13 @@ def _relation_save(call, operation: str, key: str, row: dict, why: str = "a rela
     })
 
 
-@pytest.mark.parametrize("operation", ["save", "save-relations"])
+@pytest.mark.parametrize(
+    ("operation", "field"),
+    # Each route takes a direction in its own shape, so the warning names that route's field.
+    [("save", "`attributes.direction: directed`"), ("save-relations", "`direction: directed`")],
+)
 def test_a_new_relation_without_a_direction_warns_what_it_inherited_and_still_commits(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, field: str,
 ) -> None:
     """A relation saved under the generic parent silently became symmetric, so its agent never said which side acts."""
     vault, call = _served(tmp_path, monkeypatch)
@@ -1391,7 +1395,7 @@ def test_a_new_relation_without_a_direction_warns_what_it_inherited_and_still_co
 
     [warning] = saved["warnings"]
     assert warning.startswith("RELATION_DIRECTION_INHERITED: x.prescribes is symmetric, inherited from relates_to;")
-    assert "direction: directed" in warning
+    assert field in warning
     assert "x.prescribes" in relation_registry.load_registry(vault).extensions
 
 

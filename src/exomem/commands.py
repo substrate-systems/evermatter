@@ -14920,6 +14920,7 @@ def op_schema_memory(
             notices = relation_registry_module.inherited_direction_findings(
                 before.entries, after.entries,
                 [key for key, row in upserts.items() if not (isinstance(row, dict) and row.get("direction"))],
+                "direction",
             )
             return {
                 "subject": "relations",
