@@ -271,20 +271,24 @@ def lines(
 def export_pages(tx: Connection) -> Iterator[tuple[str, str | None]]:
     """Witness exact exported page bytes at each recovery path, including replacements."""
     yield from tx.execute(
-        RECOVERY_ENDPOINTS
+        recovery_endpoints(tx)
         + "SELECT e.path, p.sha256 FROM endpoints e LEFT JOIN store_pages p ON p.path=e.path "
-        "WHERE p.path IS NOT NULL OR EXISTS (SELECT 1 FROM store_unit_ids u WHERE u.parent_path=e.path) "
+        f"WHERE p.path IS NOT NULL OR EXISTS (SELECT 1 FROM {store.unit_source(tx)} u WHERE u.parent_path=e.path) "
         "ORDER BY e.path",
     )
 
 
-# Rebuild checks old locators at a reused path so leftover projection text cannot become authored.
-# Rollback witnesses the same set of available pages, even if the old relationship is orphaned.
-RECOVERY_ENDPOINTS = (
-    "WITH endpoints AS (SELECT parent_path AS path FROM store_unit_ids UNION "
-    "SELECT target_page_path FROM store_relationships WHERE retired_revision IS NULL "
-    "AND target_page_path IS NOT NULL) "
-)
+def recovery_endpoints(tx: Connection) -> str:
+    """The `WITH endpoints` clause that names every page a relationship or unit identity still points at.
+
+    Rebuild checks old locators at a reused path so leftover projection text cannot become authored.
+    Rollback witnesses the same set of available pages, even if the old relationship is orphaned.
+    """
+    return (
+        f"WITH endpoints AS (SELECT parent_path AS path FROM {store.unit_source(tx)} UNION "
+        f"SELECT target_page_path FROM {store.edge_source(tx)} WHERE retired_revision IS NULL "
+        "AND target_page_path IS NOT NULL) "
+    )
 
 
 def projection_lines(tx: Connection, page: str) -> Iterator[str]:

@@ -179,6 +179,17 @@ def test_import_job_keeps_cell_confinement_and_limits_ciphertext_url_to_import(p
     else:
         assert "--url" not in command and "--request" not in command
     assert ("--keep-adoption" in command) == (phase == "cleanup")
+    assert "--require-recipient-grant" not in command
+
+
+def test_protected_import_job_requires_the_recipient_grant():
+    spec = _spec()
+    item = ImportRow(
+        str(uuid.uuid4()), spec.cell_id, "adopt", 23, 1, "uploaded", datetime(2026, 1, 1, tzinfo=UTC),
+        ciphertext_sha256="a" * 64, ciphertext_bytes=256, import_storage_binding_id=uuid.uuid4(),
+    )
+    job = render_import_job(spec, item, "import", deadline_seconds=120, url="https://storage.example/ciphertext")
+    assert "--require-recipient-grant" in job["spec"]["template"]["spec"]["containers"][0]["command"]
 
 
 def test_import_job_refuses_an_import_id_that_could_name_another_path():

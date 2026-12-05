@@ -31,6 +31,7 @@ from exomem import cloud_containment, cloud_export, cloud_grant, vault_portabili
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the cell export Job runs only on Linux cells")
 
 CELL = "abcdefghijklmnop"
+EXPORT_ID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
 # Shared with cellctl's own test (infra/cellctl/tests/test_exports.py).
 DIGEST_VECTOR = "91124627b9b8d6bffcbbfb35d09b5fb3cea67f87e4e84d341fac87ba0d0586da"
 
@@ -117,7 +118,7 @@ def storage(tmp_path, monkeypatch):
 def _cell_export(vault: Path, tmp_path: Path, storage: dict, *, part_bytes: int, urls: list[str],
                  max_bytes: int = 1024**3) -> tuple[int, dict]:
     staging, log = tmp_path / "staging", tmp_path / "termination-log"
-    args = [sys.executable, "-m", "exomem", "cell-export", "--export-id", str(uuid.uuid4()),
+    args = [sys.executable, "-m", "exomem", "cell-export", "--export-id", EXPORT_ID,
             "--part-bytes", str(part_bytes), "--max-bytes", str(max_bytes), "--vault", str(vault),
             "--staging", str(staging), "--termination-log", str(log)]
     for url in urls:
@@ -167,13 +168,14 @@ def test_completed_export_uses_range_reads_and_rejects_corruption_and_expired_ve
     signed_path = "/completed%2Fprivate?versionId=exact&token=encoded%2Fplus%2B%3D"
     PartStore.objects[signed_path] = archive
     verified = cloud_export.verify_remote_export(f"{storage['base']}{signed_path}",
-        cell_id=CELL, archive_bytes=packed["bytes"], archive_sha256=packed["sha256"], max_bytes=1024**3)
+        cell_id=CELL, export_id=EXPORT_ID, archive_bytes=packed["bytes"], archive_sha256=packed["sha256"],
+        max_bytes=1024**3)
     assert verified == {"bytes": len(archive), "sha256": packed["sha256"], "verified": True}
     assert PartStore.ranges and all(end - start < cloud_export.VERIFY_BLOCK_BYTES for start, end in PartStore.ranges)
     monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
     monkeypatch.setenv("EXOMEM_EXPORT_VERIFY_URL", f"{storage['base']}{signed_path}")
     verification_log = tmp_path / "outcome.json"
-    command = [sys.executable, "-m", "exomem", "cell-export", "--verify", "--export-id", str(uuid.uuid4()),
+    command = [sys.executable, "-m", "exomem", "cell-export", "--verify", "--export-id", EXPORT_ID,
         "--max-bytes", str(1024**3), "--archive-bytes", str(len(archive)), "--archive-sha256", packed["sha256"],
         "--archive-version-id", "exact", "--termination-log", str(verification_log)]
     environment = {**os.environ, "EXOMEM_CLOUD_CELL": "1", "EXOMEM_CLOUD_RESOURCE_POLICY": "service-v1"}
@@ -181,11 +183,17 @@ def test_completed_export_uses_range_reads_and_rejects_corruption_and_expired_ve
     assert result.returncode == 0, result.stderr.decode()
     assert json.loads(verification_log.read_text()) == {**verified, "version": "exact"}
     assert storage["base"] not in verification_log.read_text()
+    # A correct digest and storage version cannot verify a different request for this cell.
+    command[command.index(EXPORT_ID)] = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    result = subprocess.run(command, env=environment, capture_output=True, timeout=60)
+    assert result.returncode == 1, result.stderr.decode()
+    assert json.loads(verification_log.read_text())["error"] == "EXPORT_FAILED"
     PartStore.objects["/completed?versionId=corrupt"] = archive[:-22] + bytes(22)
     for version in ("corrupt", "expired"):
         with pytest.raises(cloud_export.ExportRefused, match="^EXPORT_FAILED$"):
             cloud_export.verify_remote_export(f"{storage['base']}/completed?versionId={version}",
-                cell_id=CELL, archive_bytes=len(archive), archive_sha256=packed["sha256"], max_bytes=1024**3)
+                cell_id=CELL, export_id=EXPORT_ID, archive_bytes=len(archive), archive_sha256=packed["sha256"],
+                max_bytes=1024**3)
 
 
 def test_a_remote_verification_downloads_the_archive_once(vault, tmp_path, storage, monkeypatch):
@@ -204,7 +212,7 @@ def test_a_remote_verification_downloads_the_archive_once(vault, tmp_path, stora
     PartStore.objects["/completed?versionId=once"] = archive
     PartStore.ranges = []
     verified = cloud_export.verify_remote_export(f"{storage['base']}/completed?versionId=once", cell_id=CELL,
-        archive_bytes=len(archive), archive_sha256=packed["sha256"], max_bytes=1024**3)
+        export_id=EXPORT_ID, archive_bytes=len(archive), archive_sha256=packed["sha256"], max_bytes=1024**3)
     assert verified["verified"] is True
     downloaded = sum(end - start + 1 for start, end in PartStore.ranges)
     # The reads before the entries and after them may fetch a few blocks twice; a second pass fetches them all.
@@ -216,7 +224,7 @@ def test_a_refused_verification_names_its_cause_but_never_the_signed_url(vault, 
     monkeypatch.setenv("SSL_CERT_FILE", str(storage["ca"]))
     url = f"{storage['base']}/absent?versionId=none&token=a%2Fsigned%2Bpart"
     with pytest.raises(cloud_export.ExportRefused) as refused:
-        cloud_export.verify_remote_export(url, cell_id=CELL, archive_bytes=10,
+        cloud_export.verify_remote_export(url, cell_id=CELL, export_id=EXPORT_ID, archive_bytes=10,
                                           archive_sha256="0" * 64, max_bytes=1024**3)
     assert refused.value.code == "EXPORT_FAILED"
     detail = refused.value.detail
@@ -236,7 +244,8 @@ def test_a_refused_verification_names_its_cause_but_never_the_signed_url(vault, 
                         lambda *_args, **_kwargs: (_ for _ in ()).throw(RefusedRead()))
     with pytest.raises(cloud_export.ExportRefused) as refused:
         cloud_export.verify_remote_export(f"{storage['base']}/present?versionId=exact", cell_id=CELL,
-                                          archive_bytes=32, archive_sha256="0" * 64, max_bytes=1024**3)
+                                          export_id=EXPORT_ID, archive_bytes=32, archive_sha256="0" * 64,
+                                          max_bytes=1024**3)
     assert refused.value.detail == {"cause": "RefusedRead", "status": 503}
 
 
@@ -248,7 +257,8 @@ def test_a_digest_mismatch_reports_only_the_mismatch_token(vault, tmp_path, stor
     monkeypatch.setattr(vault_portability, "verify_export_stream", lambda *_args, **_kwargs: verified)
     with pytest.raises(cloud_export.ExportRefused) as refused:
         cloud_export.verify_remote_export(f"{storage['base']}/completed?versionId=exact", cell_id=CELL,
-                                          archive_bytes=64, archive_sha256="0" * 64, max_bytes=1024**3)
+                                          export_id=EXPORT_ID, archive_bytes=64, archive_sha256="0" * 64,
+                                          max_bytes=1024**3)
     assert refused.value.detail == {"mismatch": "sha256"}
 
 

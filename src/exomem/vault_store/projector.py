@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Protocol, TypeVar
 
 from .. import held_fs, mutation_lock, reserved_paths, vault
 from ..collection_store import preview, runtime
-from . import mode, ownership, read, relationship_files, write
+from . import mode, ownership, read, relationship_files, relationships, write
 
 if TYPE_CHECKING:
     from ..collection_store.writer import CollectionWriter
@@ -821,8 +821,8 @@ class Projector:
                     self._record_removed(old_relation, intent.revision)
         with read.snapshot(self._root) as view:
             related_page = view.connection.execute(
-                "SELECT 1 FROM store_unit_ids WHERE parent_path=?1"
-                " UNION ALL SELECT 1 FROM store_relationships "
+                f"SELECT 1 FROM {relationships.unit_source(view.connection)} WHERE parent_path=?1"
+                f" UNION ALL SELECT 1 FROM {relationships.edge_source(view.connection)} "
                 "WHERE target_page_path=?1 AND retired_revision IS NULL LIMIT 1", (page.path,),
             ).fetchone()
         if (

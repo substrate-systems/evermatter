@@ -2988,8 +2988,9 @@ def _intake_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter intake",
         description=(
-            "Owner inspection of saves the service queued because the vault was busy, and "
-            "dismissal of a failed one. The service applies queued saves by itself."
+            "Owner inspection of saves the service queued because the vault was busy, dismissal "
+            "of a failed or kept one, and settlement of one whose outcome nobody could confirm. "
+            "The service applies queued saves by itself."
         ),
     )
     parser.add_argument(
@@ -3001,15 +3002,23 @@ def _intake_main(argv: list[str]) -> int:
     list_parser.add_argument("--continuation", help="the continuation from the previous page")
     show_parser = subcommands.add_parser("show", help="show one save, with its arguments")
     show_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
-    dismiss_parser = subcommands.add_parser("dismiss", help="remove one failed save")
+    dismiss_parser = subcommands.add_parser("dismiss", help="remove one failed or kept save")
     dismiss_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
     dismiss_parser.add_argument(
         "--effect-checked", action="store_true",
         help="also remove a save that may have committed, after checking whether its effect landed",
     )
+    settle_parser = subcommands.add_parser(
+        "settle", help="record whether a save that nobody could confirm landed")
+    settle_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
+    found = settle_parser.add_mutually_exclusive_group(required=True)
+    found.add_argument("--landed", dest="outcome", action="store_const", const="landed",
+                       help="the save is there: close its entry")
+    found.add_argument("--not-landed", dest="outcome", action="store_const", const="not_landed",
+                       help="the save is not there: let the agent send it again")
     args = parser.parse_args(argv)
 
-    from . import context_refs, write_intake
+    from . import context_refs, write_intake, write_intake_settle
     from .cli_ops import OpError
     from .vault import resolve_local_vault
 
@@ -3029,6 +3038,10 @@ def _intake_main(argv: list[str]) -> int:
             named = context_refs.parse_ref(args.ref, write_intake.NAMESPACE) is not None
             ref = args.ref if named else write_intake.ref_for(args.ref)
             result = write_intake.read(root, ref=ref)
+        elif args.command == "settle":
+            named = context_refs.parse_ref(args.ref, write_intake.NAMESPACE) is not None
+            ref = args.ref if named else write_intake.ref_for(args.ref)
+            result = write_intake_settle.settle(root, ref, args.outcome)
         else:
             result = write_intake.dismiss(root, args.ref, effect_checked=args.effect_checked)
     except OpError as error:

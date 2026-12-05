@@ -3384,11 +3384,11 @@ class CollectionWriter:
                     self._insert_txn(txn, result)
         if isinstance(result, collections.CollectionError):
             raise result
-        return self._with_sensitivity(
+        return records.with_coerced(self._with_sensitivity(
             self._item_carriers(result, manifest, key=key, values=values, link_notes=candidate.link_notes,
                                 related_notes=candidate.related_notes,
                                 path=result["affected_paths"][0] if manifest.view_mode == "items" else manifest.path),
-            manifest, key, values)
+            manifest, key, values), candidate.coerced)
 
     def _with_sensitivity(self, result, manifest, key, values):
         """``result`` with the `sensitivity` its row carries, the way a page capture reports it.
@@ -3531,8 +3531,10 @@ class CollectionWriter:
                 self._insert_txn(txn, result)
         if isinstance(result, collections.CollectionError):
             raise result
-        return self._item_carriers(result, manifest, path=row_source(manifest, before), key=key, values=final,
-                                   previous=old_values, link_notes=candidate.link_notes)
+        carried = self._item_carriers(
+            result, manifest, path=row_source(manifest, before), key=key, values=final,
+            previous=old_values, link_notes=candidate.link_notes)
+        return records.with_coerced(carried, candidate.coerced)
 
     def retract_record(self, collection, *, item_key, expected_container_hash, expected_item_version, why,
                        request_id=None):

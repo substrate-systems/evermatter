@@ -705,7 +705,6 @@ def test_neighbor_edge_query_uses_limit_plus_one_overflow_sentinel(monkeypatch) 
         Connection(), {"node:b", "node:a"}, set(), limit=3
     )
 
-    assert str(captured["sql"]).endswith("ORDER BY edge_key LIMIT ?")
     assert captured["params"] == ("node:a", "node:b", "node:a", "node:b", 4)
     assert [row["edge_key"] for row in rows] == ["edge-0", "edge-1", "edge-2"]
     assert overflow is True

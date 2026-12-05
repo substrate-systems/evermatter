@@ -1085,7 +1085,11 @@ def bind_vault(
                     write=gateway_write,
                     default_detail=getattr(command, "response_detail", None),
                 )
-            from .commands import invocation_is_read_only, invocation_writes_outside_writer
+            from .commands import (
+                invocation_dispatches_write,
+                invocation_is_read_only,
+                invocation_writes_outside_writer,
+            )
             from .governance.egress import SelectorCoverageError
             from .writer_lease import invoke_command
 
@@ -1260,7 +1264,8 @@ def bind_vault(
                     command.name,
                     set_arguments(kwargs),
                     (p.name for p in visible),
-                    write=not invocation_read_only,
+                    # A redeem's refusal is its dispatched save's, kept reference included.
+                    write=not invocation_read_only or invocation_dispatches_write(command, kwargs),
                     default_detail=getattr(command, "response_detail", None),
                 )
 

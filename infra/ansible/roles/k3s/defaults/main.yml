@@ -161,6 +161,21 @@ k3s_custody_node_name: >-
 # at a stand-in.
 k3s_custody_kubectl: [/usr/local/bin/k3s, kubectl]
 
+# cellctl's own Pod can run under a static seccomp profile (the platform chart's
+# cellctl.seccompProfile=Localhost). The role installs the chart's file on each x86_64 node as
+# cellctl-<digest>.json and labels the node with the same digest, which is the first 12 hex
+# digits of the file's SHA-256 that the chart computes. rstrip=false keeps the file's final
+# newline, so the digest matches the chart's.
+k3s_cellctl_seccomp_source: "{{ role_path }}/../../../helm/platform/files/seccomp/cellctl.json"
+k3s_cellctl_seccomp_digest: >-
+  {{ (lookup('ansible.builtin.file', k3s_cellctl_seccomp_source, rstrip=false) | hash('sha256'))[:12] }}
+k3s_cellctl_seccomp_root: /var/lib/kubelet/seccomp
+# Only the contract test sets these, to run the role without root.
+k3s_cellctl_seccomp_owner: root
+k3s_cellctl_seccomp_group: root
+k3s_cellctl_seccomp_file: "{{ k3s_cellctl_seccomp_root }}/exomem/cellctl-{{ k3s_cellctl_seccomp_digest }}.json"
+k3s_cellctl_seccomp_label: node-restriction.kubernetes.io/exomem-seccomp-cellctl-{{ k3s_cellctl_seccomp_digest }}
+
 # Every K3s node in the inventory; the host firewall admits inter-node
 # traffic only from their declared private addresses.
 k3s_cluster_hosts: "{{ groups['hosted_nodes'] | default([]) }}"

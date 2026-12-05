@@ -170,7 +170,12 @@ A page that the stale route does not cover SHALL be a named exception, decided b
 
 ### Requirement: A request builds one admitted view and binds it to each connection
 
-The request SHALL build the admitted view once and hold it on the request scope. It SHALL hold whether a filter applies, a blocked state, a level for each distinct scope set, the named exceptions with their levels, the tombstone list, the sensitivity flag and the parsed access configuration with its fail-closed state. A blocked policy, an unresolved principal or an unavailable connector boundary SHALL give a filtering caller no rows.
+A request SHALL keep one admitted view per caller and purpose. Each view holds filter and blocked states, scope-set and named-exception levels, tombstones, the sensitivity flag and parsed access configuration with its fail-closed state. A blocked policy, unresolved principal or unavailable connector boundary SHALL give a filtering caller no rows.
+
+#### Scenario: A nested read uses its own caller and purpose
+
+- **WHEN** a request reads for another caller or purpose
+- **THEN** it uses that view and restores the previous binding when done
 
 #### Scenario: A blocked caller gets no rows
 
@@ -221,10 +226,11 @@ Converted store readers SHALL use governed views where no trusted access rule ap
 - **AND** skipped folders do not disclose names
 - **AND** the managed root marker uses admitted pages that the overview walk can count
 
-#### Scenario: A hub's visible inbound count is one statement
+#### Scenario: A hub reads its admitted owned rows in one statement
 
-- **WHEN** a restricted caller counts the visible inbound links of a page that thousands of pages link to
-- **THEN** one statement returns the count through the governed views, with no per-link decision in the request's code
+- **WHEN** a restricted caller counts links from thousands of owned pages to one page
+- **THEN** one statement reads the hub's admitted owned rows through the governed views, with no per-link decision for ordinary owned rows
+- **AND** eligible unowned sources and failed intents contribute through their admission decisions
 - **AND** the count equals that of the vault without the caller's withheld pages
 
 #### Scenario: An inbound line follows its source page's level
@@ -261,15 +267,27 @@ The target gate of `op_list_inbound_links` SHALL stay a reader-side check. A tar
 - **THEN** both return the same empty result
 - **AND** no source line or `raw_target` of any link is shown
 
+#### Scenario: An eligible unowned inbound source and competitor count
+
+- **WHEN** a released unowned source links to a target that the caller can see
+- **THEN** the source contributes its line and count
+- **AND** a released unowned page with that basename prevents a false unique match
+
 ### Requirement: Link candidates resolve for each view
 
-The store SHALL record each link candidate with its rank, keyed by the link's name key. For each view, the released candidates with the lowest rank SHALL win. One winner SHALL mean a resolved link, several SHALL mean an ambiguous link, and none SHALL mean an unresolved link. The result SHALL equal the ordered steps of the wikilink resolver run with the view's visibility.
+Each view SHALL resolve links as the wikilink resolver does with that view's visibility. A reader SHALL keep homonym-group re-resolution unless it proves equivalent resolution from ranked store rows. With that proof, the store SHALL record each candidate with its rank, keyed by the link's name key. One released candidate at the lowest rank resolves the link. Several are ambiguous. A link with zero released candidates is unresolved.
 
 #### Scenario: A withheld homonym changes the winner
 
-- **WHEN** a restricted caller reads a link whose lowest-rank candidate is withheld from that caller
-- **THEN** the link resolves to the released candidate with the lowest rank among the released ones, or is ambiguous or unresolved by the rule above
+- **WHEN** a restricted caller reads a link whose first candidate is withheld from that caller
+- **THEN** the link resolves among the released candidates in the resolver's order, or is ambiguous or unresolved by the rule above
 - **AND** the result equals the resolver run on the vault without the withheld page
+
+#### Scenario: The wikilink resolver can select an unowned root path
+
+- **WHEN** the wikilink resolver's input contains a released unowned exact-path match and a released managed relative-path match
+- **AND** no higher-precedence prior claim applies
+- **THEN** the resolver returns the released root-path page
 
 #### Scenario: An unresolved link follows the reader's placeholder rule
 
@@ -279,7 +297,7 @@ The store SHALL record each link candidate with its rank, keyed by the link's na
 
 #### Scenario: A new homonym adds one row
 
-- **WHEN** a new page shares a name with pages that other pages already link
+- **WHEN** ranked store rows serve link resolution and a new page shares a name with pages that other pages already link
 - **THEN** the store adds one candidate row for that name
 - **AND** it does not rewrite the rows of the pages that link the name
 

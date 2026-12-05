@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 
 from . import find_policy, find_results, find_types, request_budget
 from .find_types import FindTimings, GraphProvenance, ParsedPage, RankingInputs
+from .graph_released import governed_reads
 from .ranking_config import LANE_ORDER, RankingConfig
 
 log = logging.getLogger(__name__)
@@ -1198,13 +1199,14 @@ def collect_candidates(
                             vault_root, freshness=snapshot.projection_key("vault")
                         )
                         graph_resolver_deferred = view_resolver is None
-                    neighbors = (
-                        graph_index.neighbors_for(
-                            typed_seeds, keep=link_view, resolver=view_resolver
-                        )
-                        if typed_seeds and not graph_resolver_deferred
-                        else []
-                    )
+                    neighbors = []
+                    if typed_seeds and not graph_resolver_deferred:
+                        # A restricted store caller's typed edges are the ones it is released, so a withheld
+                        # page's edges spend none of the read's bounds.
+                        with governed_reads(vault_root) as governed:
+                            neighbors = graph_index.neighbors_for(
+                                typed_seeds, keep=link_view, resolver=view_resolver, governed=governed,
+                            )
 
                 # Family precedence MUST be decided BEFORE target dedup: when a
                 # target is reached by both a typed relation and a plain

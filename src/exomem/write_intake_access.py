@@ -615,7 +615,8 @@ def _scope_schema_exists(conn: sqlite3.Connection) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_schema WHERE name = 'intake_scope_progress'").fetchone() is not None
 
 
-def _project(row: str) -> str:
+def receipt_scope_sql(row: str) -> str:
+    """The SQL of `recorded_scope` over `row`'s stored principal: the scope a receipt projects."""
     principal = f"{row}.principal"
     fields = ", ".join(f"json_extract({principal}, '$.{field}')" for field in _BINDING_FIELDS)
     signed = " AND ".join(f"json_type({principal}, '$.{field}') IS 'text' "
@@ -635,6 +636,11 @@ def _project(row: str) -> str:
         THEN json_array({fields}, COALESCE('{_FAMILY_PREFIX}' || json_extract({principal}, '$.receipt_family'),
                                          json_extract({principal}, '$.origin_session.session_id')))
         ELSE '{_INVALID_SCOPE}' END"""
+    return scope
+
+
+def _project(row: str) -> str:
+    scope = receipt_scope_sql(row)
     alias = f"(SELECT family_scope FROM intake_legacy_aliases WHERE access_scope = ({scope}))"
     return (f"{row}.seq, {scope}, {alias}, {row}.origin, {row}.state, {row}.named_at, {row}.accepted_at, {row}.finished_at, "
             f"{retry_deadline_sql(row)}")
