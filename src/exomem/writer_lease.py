@@ -3803,6 +3803,32 @@ class IdempotencyStore:
             return None
         return terminal if isinstance(terminal, Mapping) else None
 
+    def earlier_attempt_committed(self, key: str | None, digest: str) -> bool | None:
+        """Whether an earlier attempt of this exact mutation committed, read before any claim.
+
+        False when none exists or it was refused, so a refusal before the claim lets write intake queue, and
+        run again under its own key, only a save that no earlier attempt saved. None when an attempt is
+        unsettled, unreadable or holds the key for another digest.
+        """
+        if not key:
+            return False
+        with self._connect() as conn:
+            row = conn.execute("SELECT digest, state FROM mutations WHERE key = ?", (key,)).fetchone()
+        if row is None:
+            return False
+        if row[0] != digest:
+            return None
+        # The table's own closed state set: these record a commit, `refused` records none. A legacy
+        # `graph_pending` row can still be outcome-unknown, so it falls through to None.
+        if row[1] in ("committed_failure", "canonically_committed"):
+            return True
+        if row[1] == "refused":
+            return False
+        if row[1] == "completed":
+            terminal = self.completed_terminal(key, digest)
+            return None if terminal is None else terminal.get("state") == "committed"
+        return None
+
     def has_identity(self, key: str) -> bool:
         """Choose an existing replay namespace without reserving or decoding it."""
         with self._connect() as conn:
@@ -5782,7 +5808,7 @@ _REPLAY_STOP_POLL_SECONDS = 0.25
 
 
 def _wait_out_write_warmup(
-    *, refuse_cause: str | None, deadline: float
+    *, refuse_cause: str | None, deadline: float, identity_root: Path | None = None,
 ) -> tuple[str | None, str | None, float]:
     """The component still warming when the wait ends, why it was not waited out, and seconds waited.
 
@@ -5794,19 +5820,28 @@ def _wait_out_write_warmup(
     it would run it twice, and so does an attempt on a collection store's thread,
     which never parks. `refuse_cause` names either case. The cause is None when
     nothing was warming, and the seconds are 0 unless this write actually parked.
+    With `identity_root`, a cold private-identity inventory there also holds the write,
+    because the write's reply reads through it.
     """
-    from . import readiness
+    from . import readiness, reserved_paths
 
     def still_warming() -> str | None:
         # Readiness components, a closed set that readiness.COMPONENTS fixes.
-        return next(
+        component = next(
             (c for c in ("graph_handoff", "semantic_corpus") if readiness.should_defer(c)),
             None,
         )
+        if (component is None and identity_root is not None
+                and reserved_paths.identity_inventory_warming(identity_root)):
+            component = reserved_paths.IDENTITY_WARMING_COMPONENT
+        return component
 
     warming = still_warming()
     if warming is None:
         return None, None, 0.0
+    if warming == reserved_paths.IDENTITY_WARMING_COMPONENT:
+        # The gate starts the build it waits for; a replay asks for none before it gets here.
+        reserved_paths.schedule_identity_catalogue_warm(identity_root)
     if refuse_cause is not None:
         return warming, refuse_cause, 0.0
     if not _writes_absorb_contention():
@@ -5826,7 +5861,10 @@ def _wait_out_write_warmup(
                 break
             # Polled, not one long wait: a warm that finishes without marking
             # this component also ends the gate (should_defer turns false).
-            readiness.wait(warming, min(remaining, _WARMUP_POLL_SECONDS))
+            if warming == reserved_paths.IDENTITY_WARMING_COMPONENT:
+                reserved_paths.await_identity_catalogue_warm(identity_root, min(remaining, _WARMUP_POLL_SECONDS))
+            else:
+                readiness.wait(warming, min(remaining, _WARMUP_POLL_SECONDS))
             warming = still_warming()
     finally:
         if counted:
@@ -6608,6 +6646,7 @@ class LeaseManager:
         domains: Iterable[str],
         exclusive: bool,
         advance_generation: bool = True,
+        allow_domain_reads: bool = False,
         request_id: str | None = None,
         operation: str | None = None,
         holder_kind: str = "reserved-state",
@@ -6616,6 +6655,7 @@ class LeaseManager:
         """Coordinate one owner's identities without serializing other owners.
 
         Yields the identity generation token under the gate, or None on the domain-only path.
+        An exclusive inventory scan can release the domains after it drains earlier name changes.
         """
 
         ordered_domains = tuple(sorted(set(domains)))
@@ -6624,6 +6664,8 @@ class LeaseManager:
             for domain in ordered_domains
         ):
             raise ValueError("reserved identity domains must be registered labels")
+        if allow_domain_reads and not exclusive:
+            raise ValueError("only an exclusive inventory scan can release read domains")
         vault_identity = canonical_mutation_identity(vault_root)
         manager_deadline = time.monotonic() + self._mutation_timeout_seconds
         deadline = manager_deadline if deadline is None else min(deadline, manager_deadline)
@@ -6657,16 +6699,7 @@ class LeaseManager:
                 )
             )
 
-        if exclusive:
-            with ExitStack() as gate_stack:
-                enter(gate_stack, gate, "gate")
-                with ExitStack() as domains_stack:
-                    for domain, mutation in domain_locks:
-                        enter(domains_stack, mutation, domain)
-                    yield _read_reserved_identity_generation(self.config.state_dir, vault_root)
-            return
-
-        if not advance_generation:
+        if not exclusive and not advance_generation:
             # No gate: this owner changes no identity, so no scanner needs ordering against it,
             # and it holds only its own domains. It never asks for the gate while it holds them
             # (reserved_paths forbids widening), so no domain-then-gate wait exists to invert the
@@ -6679,8 +6712,8 @@ class LeaseManager:
                 yield None
             return
 
-        # Admission order matches the exclusive scanner: gate first, then domains. Only a wait for
-        # one lock is ever blocking, and it starts with nothing held; every other lock is tried.
+        # Try the gate and then the owner domains. A wait for a busy lock starts with nothing
+        # held. Both the scanner and the publishers give other owners room while they wait.
         # A try never waits, so holding one lock while trying the next adds no wait-for edge. The
         # lock won by waiting is kept, so a stream of short owners cannot take it back at release.
         admission = [("gate", gate), *domain_locks]
@@ -6694,7 +6727,9 @@ class LeaseManager:
                         # The deadline is checked here, not only inside the wait, so the retry
                         # loop cannot outlive it; a lock still busy then is refused by name.
                         label, mutation = won
-                        remaining = max(0.0, deadline - time.monotonic())
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0.0:
+                            raise _mutation_busy(kind=mutation.kind, name=mutation.name)
                         stack = gate_stack if label == "gate" else domains_stack
                         stack.enter_context(
                             mutation.hold(timeout_seconds=remaining, **hold_args(label))
@@ -6716,6 +6751,14 @@ class LeaseManager:
                         break
                     else:
                         break
+                if exclusive:
+                    generation = _read_reserved_identity_generation(self.config.state_dir, vault_root)
+                    if allow_domain_reads:
+                        # Every name changer enters through the gate and keeps its domain
+                        # until publication. Domain-only readers can proceed after the drain.
+                        domains_stack.close()
+                    yield generation
+                    return
                 generation = _bump_reserved_identity_generation(self.config.state_dir, vault_root)
                 gate_stack.close()
             yield generation
@@ -7154,11 +7197,15 @@ class LeaseManager:
         # The private-identity inventory is a whole-vault walk. Build it here,
         # after the replay check (a durable terminal replays without paying for
         # it) and before any boundary is taken, so a write that meets it cold
-        # does not hold every other writer stopped while it walks.
-        if receipt_vault_root is not None and vocabulary_replay_terminal is None and not capture_attempt_control:
+        # does not hold every other writer stopped while it walks. A replay's
+        # reply reads through the inventory too, so the warm-up gate holds it.
+        identity_root = (
+            receipt_vault_root if receipt_vault_root is not None and not capture_attempt_control else None
+        )
+        if identity_root is not None and vocabulary_replay_terminal is None:
             from . import reserved_paths
 
-            reserved_paths.warm_identity_catalogue_before_boundary(receipt_vault_root)
+            reserved_paths.warm_identity_catalogue_before_boundary(identity_root)
         if kwargs.get("vocabulary_ref") is not None or kwargs.get("vocabulary_fingerprint") is not None:
             # These fields only correlate an explicit canonical writer call
             # with an already reviewed choice.  They never carry a receipt,
@@ -7257,6 +7304,7 @@ class LeaseManager:
                 "unkeyed" if key is None else "store_thread" if store_attempt is not None else None
             ),
             deadline=wait_deadline,
+            identity_root=identity_root,
         )
         warm_waited_ms = round(warm_waited * 1000)
         if warm_waited_ms > 0:
@@ -7269,9 +7317,14 @@ class LeaseManager:
                 outcome="admitted" if warming is None else warm_cause,
             )
         if warming is not None:
+            # An earlier attempt may have saved it; the refusal only withholds that attempt's reply.
+            if isinstance(vocabulary_replay_terminal, Mapping):
+                earlier_committed: bool | None = vocabulary_replay_terminal.get("state") == "committed"
+            else:
+                earlier_committed = self.idempotency.earlier_attempt_committed(key, digest)
             details: dict[str, Any] = {
                 "status": "retryable",
-                "committed": False,
+                "committed": earlier_committed,
                 "retry_after_ms": 750,
                 "request_id": request_id,
                 "receipt_id": receipt,
@@ -7301,14 +7354,22 @@ class LeaseManager:
                 targets=[str(mutation_subject)],
                 boundary_timing=(None, None),
             )
+            from . import reserved_paths
+
             warming_refusal = OpError(
                 "MUTATION_WARMING",
                 (
                     "graph handoff warm-up is still in progress"
                     if warming == "graph_handoff"
+                    else reserved_paths.IDENTITY_WARMING_MESSAGE
+                    if warming == reserved_paths.IDENTITY_WARMING_COMPONENT
                     else "semantic corpus warm-up is still in progress"
                 ),
-                "Retry the same mutation after warm-up completes.",
+                (
+                    "The write already committed. Retry the same mutation after warm-up completes to get its result."
+                    if earlier_committed
+                    else "Retry the same mutation after warm-up completes."
+                ),
                 details=details,
             )
             # Claimed after its row, so a commit that wraps this refusal does not journal it again.
@@ -9280,7 +9341,7 @@ class LeaseManager:
                 self._store_lease_moving = False
                 self._store_condition.notify_all()
 
-    def _publish_collection_store(self, token, *, deadline):
+    def _publish_collection_store(self, token, *, deadline, stage_new=True):
         """A9 coalesced replica publication outside the write path, keeping the lease.
 
         The snapshot copy runs outside the vault-wide boundary while writers proceed;
@@ -9293,7 +9354,7 @@ class LeaseManager:
             if (self._fencing_token != token or self._store_handoff or self._store_closed
                     or self._store_borrowers or self._active_mutations):
                 return None
-        return self._collection_store.publish(token, deadline=deadline)
+        return self._collection_store.publish(token, deadline=deadline, stage_new=stage_new)
 
     @contextmanager
     def _store_publication_window(self, token, *, patience, cancelled=None):
@@ -9646,12 +9707,76 @@ def _read_reserved_identity_generation(
     return value
 
 
+#: The change log restarts past this size, so a standby stamped before then walks again at promotion.
+_RESERVED_IDENTITY_LOG_LIMIT = 1 << 20
+
+
+def _reserved_identity_log_path(state_dir: Path, vault_or_cell: os.PathLike[str] | str) -> Path:
+    # Tenant state beside the token, like the inventory it carries, not a log or journal: a cloud cell
+    # keeps request content out of its log files, and this file holds only private names.
+    return _reserved_identity_generation_path(state_dir, vault_or_cell).with_suffix(".changes")
+
+
+def _append_reserved_identity_log(
+    state_dir: Path, vault_or_cell: os.PathLike[str] | str, record: Mapping[str, object], *, restart: bool = False,
+) -> None:
+    """Append one record to the token's change log; a lost record only costs a promotion its carry.
+
+    ``restart`` empties a full log; only a caller holding the identity gate passes it.
+    """
+
+    path = _reserved_identity_log_path(state_dir, vault_or_cell)
+    line = (json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            if restart and os.fstat(descriptor).st_size > _RESERVED_IDENTITY_LOG_LIMIT:
+                os.ftruncate(descriptor, 0)
+            os.write(descriptor, line)
+        finally:
+            os.close(descriptor)
+    except OSError as error:
+        logger.warning("reserved identity change log could not record: %s", type(error).__name__)
+
+
+def _read_reserved_identity_log(
+    state_dir: Path, vault_or_cell: os.PathLike[str] | str
+) -> list[dict[str, object]] | None:
+    """Every whole record in the change log, or None when it cannot be read."""
+
+    path = _reserved_identity_log_path(state_dir, vault_or_cell)
+    try:
+        with path.open("rb") as log:
+            data = log.read(2 * _RESERVED_IDENTITY_LOG_LIMIT)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+    records = []
+    for line in data.splitlines():
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue  # A record torn by a crash proves nothing.
+        if isinstance(record, dict):
+            records.append(record)
+    return records
+
+
 def _bump_reserved_identity_generation(
     state_dir: Path, vault_or_cell: os.PathLike[str] | str
 ) -> str:
-    """Advance the token before an exact owner may change private identities."""
+    """Advance the token before an exact owner may change private identities.
+
+    The caller holds the identity gate. The change log links the previous token to the new one, so
+    a promotion can follow the advances that recorded their names.
+    """
 
     path = _reserved_identity_generation_path(state_dir, vault_or_cell)
+    try:
+        previous: str | None = _read_reserved_identity_generation(state_dir, vault_or_cell)
+    except RuntimeError:
+        previous = None
     token = secrets.token_hex(16)
     temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
     try:
@@ -9664,6 +9789,7 @@ def _bump_reserved_identity_generation(
         except OSError:
             pass
         raise RuntimeError("reserved identity generation could not advance") from error
+    _append_reserved_identity_log(state_dir, vault_or_cell, {"from": previous, "to": token}, restart=True)
     return token
 
 

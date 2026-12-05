@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import memory_refs, provenance, source_custody, vault
+from . import context_refs, memory_refs, provenance, source_custody, vault
 
 # These bound a persisted evidence format, not a content vocabulary.
 EVENT_VERSION = 3
@@ -57,7 +57,11 @@ class Effect:
 
 
 def facts(*bodies: str | None, explicit: Any = None, prepared: Any = None) -> Facts:
-    """Read declared retained inputs, including carriers unchanged by this write."""
+    """Read declared retained inputs, including carriers unchanged by this write.
+
+    Each reference comes back in the stored scheme. A body written before the scheme flip and one
+    written after it then name one Source once, and every admission and binding keyed by it matches.
+    """
     references, complete = [], True
     for body in bodies:
         document = provenance.parse_origin(body or "", managed=True)
@@ -72,7 +76,7 @@ def facts(*bodies: str | None, explicit: Any = None, prepared: Any = None) -> Fa
             references.append(explicit.canonical_ref)
     if prepared is not None:
         references.extend(prepared.source_references)
-    unique = tuple(dict.fromkeys(references))
+    unique = tuple(dict.fromkeys(map(context_refs.stored, references)))
     return Facts(unique[:MAX_PAYLOAD_REFERENCES], complete and len(unique) <= MAX_PAYLOAD_REFERENCES)
 
 

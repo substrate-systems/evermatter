@@ -58,7 +58,7 @@ def test_backfilled_prior_source_keeps_legacy_hash_and_authenticates_its_actual_
             dep_epoch=None, dep_operation=operation)
         assert writer.connection.execute("SELECT event_hash FROM txns WHERE transition_id=?", (creator,)).fetchone() == (old_hash,)
         assert writer.connection.execute("SELECT row_version,canonical_ref,dep_epoch FROM version_source_bindings").fetchall() == [
-            (1, reference, None)]
+            (1, memory_refs.canonical_memory_ref(reference), None)]
         assert reference not in writer._item(CID, KEY)["body"]
         txn_cursor = writer.connection.execute("SELECT * FROM txns WHERE transition_id=?", (updated["audit_correlation"],))
         txn = dict(zip((column[0] for column in txn_cursor.description), txn_cursor.fetchone(), strict=True))
@@ -92,14 +92,14 @@ def test_explicit_source_incarnation_survives_path_reuse_without_changing_ordere
         assert writer.connection.execute("SELECT ordinal,source_ref FROM item_sources ORDER BY ordinal").fetchall() == [
             (0, path), (1, path)]
         assert writer.connection.execute("SELECT row_version,canonical_ref FROM version_source_bindings").fetchall() == [
-            (1, reference)]
+            (1, memory_refs.canonical_memory_ref(reference))]
         source.write_text(source.read_text().replace(reference.rsplit('/', 1)[1], replacement.rsplit('/', 1)[1]))
         updated = writer.update_record(CID, item_key=KEY, changes={"count": 2}, body="Independent replacement.",
             expected_container_hash=created["after_container_hash"], expected_item_version=created["after_item_hash"],
             why="Retain history after replacing the interpretation.")
         assert updated["outcome"] == "committed"
         assert writer.connection.execute("SELECT row_version,canonical_ref FROM version_source_bindings").fetchall() == [
-            (1, reference)]
+            (1, memory_refs.canonical_memory_ref(reference))]
         assert writer.connection.execute(
             "SELECT dependency_current_complete,dependency_prior_complete FROM audit_effects ORDER BY txn_id"
         ).fetchall() == [(1, 1), (1, 1)]
@@ -124,7 +124,8 @@ def test_refused_candidate_has_exact_source_descriptor_and_fresh_replacement_pub
             descriptor = held_sources.Descriptor.model_validate_json(descriptor)
             assert descriptor.candidate_sha256 == hashlib.sha256(candidate.encode()).hexdigest()
             assert descriptor.held_sha256 == hashlib.sha256(raw).hexdigest()
-            assert [binding.canonical_ref for binding in descriptor.bindings] == [reference]
+            assert [binding.canonical_ref for binding in descriptor.bindings] == [
+                memory_refs.canonical_memory_ref(reference)]
             assert descriptor.complete is False
             publications.append(descriptor.publication_id)
             install = json.loads(store.connection.execute(
@@ -188,6 +189,7 @@ def test_direct_record_writer_observes_retained_dependency_after_current_citatio
         assert manifest.dependency.first_publication.owner == "collection_records"
         assert manifest.dependency_epochs["collection_records"].revision == 4
         assert store.connection.execute("SELECT row_version,canonical_ref,dep_epoch FROM version_source_bindings").fetchall() == [
-            (1, binding["reference"], manifest.dependency_epochs["collection_records"].epoch_id)]
+            (1, memory_refs.canonical_memory_ref(binding["reference"]),
+             manifest.dependency_epochs["collection_records"].epoch_id)]
         assert store._item(CID, KEY)["body"] == "Independent correction."
         assert not store.handle._closed

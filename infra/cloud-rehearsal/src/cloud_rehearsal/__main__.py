@@ -32,6 +32,7 @@ from pathlib import Path
 from . import (
     build,
     catalogue_prewarm,
+    cellctl_seccomp,
     drill,
     drill_cluster,
     home_import,
@@ -454,6 +455,7 @@ async def _run(args: argparse.Namespace) -> int:
             if local_domain:
                 report.stages["platform"]["storage_node"] = platform.label_storage_node(stack, deployed)
             platform.wait_rollout(stack, platform.CLOUD_NAMESPACE, "cellctl")
+            report.stages["platform"]["cellctl_seccomp"] = cellctl_seccomp.probe(stack, platform.CLOUD_NAMESPACE)
             platform.wait_rollout(stack, platform.CLOUD_NAMESPACE, "exomem-cloud-gateway")
             platform.wait_rollout(stack, platform.EDGE_NAMESPACE, "rehearsal-traefik")
             _wait_json(resolver, f"https://{tls.MCP_HOST}/.well-known/oauth-protected-resource{substrate.MCP_PATH}", "the gateway through ingress")

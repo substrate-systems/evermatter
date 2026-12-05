@@ -645,11 +645,19 @@ def _target_admitted(root: Path, path: str, ceiling: WriteCeiling, *, existing: 
     return _in_inbox(root, path, ceiling, directory=directory) or (existing and _is_writable_page(root, path, ceiling))
 
 
-def _require_target(root: Path, path: str, *, existing: bool, directory: bool = False) -> None:
+def _require_target(
+    root: Path, path: str, *, existing: bool, directory: bool = False, moving_tree: bool = False,
+) -> None:
+    """Refuse a registry path, then a target outside the caller's ceiling.
+
+    `moving_tree` runs the registry check as for a folder that a move or trash carries along,
+    when the caller cannot tell a folder from a file without a stat.
+    """
     from ..vocabulary import instances
     from .principal import effective_principal
 
-    if instances.cross_registry_storage(Path(root), path, moving_tree=existing and directory) is not None:
+    tree = moving_tree or (existing and directory)
+    if instances.cross_registry_storage(Path(root), path, moving_tree=tree) is not None:
         raise ValueError("WRITE_REFUSED: use the vocabulary registry to change this path")
     try:
         ceiling = write_ceiling(root, effective_principal())
@@ -747,12 +755,9 @@ def inbox_destination(root: Path, folder: str, leaf: str) -> str | None:
 
 def require_target(root: Path, path: str) -> None:
     """Decide an existing target before a write door resolves or reads it."""
-    from ..vocabulary import instances
-
-    _require_target(root, path, existing=True)
-    # Only a folder can hold registry storage, and the check is lexical: no stat of the target.
-    if instances.cross_registry_storage(Path(root), path, moving_tree=True) is not None:
-        raise ValueError("WRITE_REFUSED: use the vocabulary registry to change this path")
+    # A folder can hold registry storage, so the check treats every path as one a move carries
+    # along. It is lexical, with no stat of the target, so it also matches the table and its history files.
+    _require_target(root, path, existing=True, moving_tree=True)
 
 
 def capture_namespace(root: Path, path: str) -> bool:

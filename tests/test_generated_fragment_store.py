@@ -92,7 +92,8 @@ def test_legacy_horizon_allows_later_birth_but_observed_loss_is_unknown(store):
     assert exact in found.uncertain_images
     assert legacy not in found.uncertain_images
     with store._connect() as conn:
-        assert conn.execute("SELECT 1 FROM members WHERE source_ref=? AND image_id=?", (target, exact)).fetchone()
+        assert conn.execute("SELECT 1 FROM members WHERE source_ref=? AND image_id=?",
+                            (memory_refs.canonical_memory_ref(target), exact)).fetchone()
 
 
 @pytest.mark.parametrize("loss_scope", ("unscoped", "missing-image"))
@@ -519,7 +520,9 @@ def test_whole_binary_original_copy_survives_a_cold_index(store, monkeypatch, tm
     binary = b"\x00\xff\xfe\x80sealed binary original\x00"
     digest = hashlib.sha256(binary).hexdigest()
     header = store.begin_whole_image(whole_source_ref=ref, image_sha256=digest, image_size=len(binary))
-    assert header.whole_source_ref == ref and header.opaque_source_refs is None
+    # Image headers keep the stored spelling of their Source references.
+    assert header.whole_source_ref == memory_refs.canonical_memory_ref(ref)
+    assert header.opaque_source_refs is None
     owner = OwnerLocator(owner="binary-original-owner", locator=uuid.uuid4().hex, version=uuid.uuid4().hex)
     copy = store.reserve_copy(header.image_id, owner=owner,
                               origin_ledger=writer_lease.active_manager().idempotency.capture_attempts.ledger_id,
@@ -535,7 +538,7 @@ def test_whole_binary_original_copy_survives_a_cold_index(store, monkeypatch, tm
     assert found.image_ids == (header.image_id,) and found.copies == (copy,)
     # Canonical reservation stays outstanding until its native owner supplies an acknowledgement.
     assert found.state == "pending" and found.copies[0].outcome == "reserved"
-    assert replica.image_header(header.image_id).value.whole_source_ref == ref
+    assert replica.image_header(header.image_id).value.whole_source_ref == header.whole_source_ref
     replica.close()
 
 
@@ -558,7 +561,7 @@ def test_opaque_multi_source_copy_survives_a_cold_index(store, monkeypatch, tmp_
     header = store.begin_opaque_image(source_refs=(first, second),
         image_sha256=hashlib.sha256(payload).hexdigest(), image_size=len(payload), unknown_through_epoch=0)
     assert header.whole_source_ref is None
-    assert set(header.opaque_source_refs) == {first, second}
+    assert set(header.opaque_source_refs) == set(map(memory_refs.canonical_memory_ref, (first, second)))
     owner = OwnerLocator(owner="capture-result", locator=uuid.uuid4().hex, version=uuid.uuid4().hex)
     copy = store.reserve_copy(header.image_id, owner=owner,
         origin_ledger=writer_lease.active_manager().idempotency.capture_attempts.ledger_id,

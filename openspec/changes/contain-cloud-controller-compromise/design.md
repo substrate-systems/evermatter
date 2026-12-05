@@ -60,6 +60,7 @@ The adversary has code execution inside the `cellctl` pod, with its environment,
 | Protected executor (D4) | Opening a restore writer, a write permission or a storage binding with `cellctl`'s authority; a restore onto a volume other than the confirmed destination | A compromised executor. It can record any volume as a cell's first binding, because `StorageBindings.bind` takes the first binding on trust. It can open fences. It can obtain signatures for confirmed restores with a physical device ID that it chooses. A faulty kubelet, CSI driver or node, or an etcd restore that diverges from the nodes, can mount another volume than the API names |
 | Cell-held backup keys (D5) | Decrypting any backup with what `cellctl` holds | The operator opening the escrow copy with their presence |
 | Key custodian and key watcher (D9) | Creating an object-store key with any capability; changing the backup bucket's lock settings unnoticed | A compromised custodian or node, within the cell-data account |
+| cellctl seccomp profile (D10), once D3 is enforced | Reaching the node kernel from `cellctl`'s process through the removed calls | A kernel bug in a syscall that the profile allows; a cell Job before D3 enforcement; anything inside `cellctl`'s own authority |
 | Independent attack alerts (D7) | A compromise that stays unnoticed | Root on the node suppressing events before they leave it |
 
 ## Decisions
@@ -537,6 +538,31 @@ It cannot shorten or remove an existing compliance lock, and it cannot switch Ob
     - a placement that keeps every cell off the custodian's node, such as a taint that no cell tolerates, or anti-affinity;
     - a sandbox runtime, where every cell sets a `runtimeClassName`.
 - Keys created ahead of time outside the cluster would remove key creation from the cluster. That option stays open (Open Questions).
+
+### D10. cellctl's Pod runs under a narrower seccomp profile than the runtime default
+
+The adversary starts inside `cellctl`'s Pod. One way out is the node kernel: on one node, that reaches every cell volume and the key custodian. Under `RuntimeDefault`, containerd's default profile still allows calls that `cellctl` does not use and that kernel exploits often do. Among them are the pipe-splicing calls, System V message queues, the extended-attribute setters, `memfd_create`, `execveat`, `ptrace` and the cross-process memory calls. It also allows every socket family except `AF_ALG` and `AF_VSOCK`, `modify_ldt`, and the 32-bit x86 and x32 entry points.
+
+**Depends on D3.** This narrows the kernel surface only of `cellctl`'s own process. Until `cellOperations.enforcePodTemplates` is on, `cellctl` can start a cell Job with any command, and that Job runs under the cells' `RuntimeDefault`. The removed calls are then one API write away, so the profile adds no containment before D3 enforcement (task 4.2). After D3, a cell subcommand that `cellctl` feeds still runs under `RuntimeDefault` until cells take the same shape (task 9.3).
+
+**Decision.** `cellctl` gets a Localhost profile built from containerd's own default, minus calls that a Python control loop with no subprocesses has no use for. It does not get an allowlist recorded from traces.
+- A generator builds the profile in five steps:
+  1. It calls the default-profile function of the containerd release that the pinned K3s ships, for a container with no capabilities.
+  2. It removes these calls: the splicing calls, System V message queues, the extended-attribute setters, `memfd_create`, `execveat`, `ptrace` and the cross-process memory calls, and `modify_ldt`.
+  3. It allows `AF_UNIX`, `AF_INET` and `AF_INET6` sockets, and netlink only for the route protocol that glibc's address lookup opens. It allows `socketpair` only for `AF_UNIX`, because `socketpair` also runs a family's create code.
+  4. It keeps only the x86-64 architecture.
+  5. It writes the chart's profile file.
+  The generator names the K3s release it was built for. A test fails when the pinned K3s version changes until someone updates that name, as a reminder to check the containerd version. CI regenerates the file and fails on any difference.
+- Calls that libraries plausibly use stay allowed, such as System V shared memory and semaphores, and POSIX message queues. The removal criterion is "unused by `cellctl` and a known exploit primitive", not "unused".
+- The profile is static. A later containerd may add a syscall to its default; this profile does not gain it.
+- A removed call fails with an error, not a kill; 32-bit and x32 entry points may meet the runtime's bad-architecture action instead. The profile sets no log flag. The node ships only sudo audit records, so logged denials would add no D7 signal, and a caller could flood the audit backlog with them.
+- The chart value `cellctl.seccompProfile` defaults to `RuntimeDefault`. With `Localhost`, the Pod names the file by its digest. It selects only amd64 nodes that carry the label for that digest. The k3s role installs the file and then sets that label.
+- `cellctl` rolls out with Recreate, so a Pod that cannot start leaves no controller. Running cells keep serving. A cell that `cellctl` had stopped for an upgrade, an export pause, a move or a restore stays stopped. Backups, provisioning and deletion wait. The platform upgrade refuses a `Localhost` deploy when no Ready, schedulable node matches `cellctl`'s whole rendered node selector, the digest label included. It does not read the file, so the Pod can still wait on a labelled node whose file is gone. The runbook checks the file before the upgrade.
+- The operator turns it on or off with a Helm upgrade. A release deploy cannot, because the chart's `exomem-image-only-deploy` policy admits only image changes from it.
+
+**Why default-minus.** A recorded allowlist is narrower, but it fails closed on any path that the recording missed, in the process that runs every cell's lifecycle. A wrong removal shows when `cellctl` makes the call. A rehearsal run (P3) runs `cellctl`'s real loop under the profile and probes a sample of the removed calls. P3 runs on pull requests that touch the rehearsal and by hand. The rehearsal workflow asks for a manual run after any change to `cellctl`, the chart or the cell image, but nothing enforces it, and an image-only `cellctl` release gets no rehearsal. Rare paths, such as the backup window and restores, show only when a rehearsal mode or production reaches them.
+
+**Scope.** This covers `cellctl`'s Pod only. Cells take the same shape in a later change. That change must also handle the image builder, which cannot run under a custom profile, and the two specs that now require `RuntimeDefault` for cells.
 
 ## Early check evidence
 

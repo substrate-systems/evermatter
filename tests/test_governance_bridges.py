@@ -1064,6 +1064,7 @@ def test_release_strips_dependency_provenance_from_direct_and_search_outputs(
     hits_wire = json.dumps(hits, sort_keys=True, default=str).casefold()
     for wire in (page_wire, hits_wire):
         assert SOURCE_REF.casefold() not in wire
+        assert SOURCE_REF.replace("exomem://", "evermatter://").casefold() not in wire
         assert SOURCE_PATH.casefold() not in wire
         assert SOURCE_PATH.removesuffix(".md").casefold() not in wire
         assert "private source title" not in wire

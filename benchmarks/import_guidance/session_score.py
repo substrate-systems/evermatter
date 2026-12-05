@@ -249,7 +249,7 @@ def read_pages(case: Case, calls: Sequence[dict]) -> set[str]:
     pages = seed_pages(case)
     ids = {
         id_: path for path, page in pages.items()
-        if (id_ := memory_refs.normalize_id(parse_frontmatter(page["text"])[0].get("exomem_id")))
+        if (id_ := memory_refs.read_identity(parse_frontmatter(page["text"])[0]).id)
     }
     readers = read_tool_names()
     opened = set()

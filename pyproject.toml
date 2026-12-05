@@ -1,6 +1,6 @@
 [project]
 name = "evermatter"
-version = "0.226.0" # x-release-please-version
+version = "0.227.0" # x-release-please-version
 description = "Local knowledge substrate for owned markdown/Obsidian vaults, exposed through MCP, REST, and CLI with multimodal OCR/ASR/CLIP search"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -66,6 +66,7 @@ dependencies = [
     "tzdata>=2026.2",           # import time zones: the same IANA rules on every platform, versioned per job
     "pathspec>=1.1.1,<2",       # gitignore rules of a folder selected for import (exomem import, exomem cloud import)
     "charset-normalizer>=3.4,<4", # encoding of a text artifact that is not UTF-8 (extract.decode_plain_text)
+    "webvtt-py>=0.8,<0.9",        # SubRip and WebVTT subtitle files (MIT)
     "defusedxml>=0.7.1",        # untrusted XML parsed with entity expansion refused: Evernote notebooks, XMP packets of captured PDFs
 ]
 
@@ -88,7 +89,7 @@ Issues = "https://github.com/substrate-systems/evermatter/issues"
 #   uv sync --extra embeddings
 [project.optional-dependencies]
 image-codecs = [
-    "pillow>=11.1.0",
+    "pillow>=11.3.0",  # the first wheels with AVIF
     # HEIF decode only: its wheels bundle LGPL libheif and libde265 and no encoder.
     "pi-heif==1.4.0",
     # Camera raw (DNG) through LibRaw. It publishes no Intel macOS wheel, and building LibRaw

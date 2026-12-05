@@ -573,6 +573,10 @@ def discard_staging(vault_root) -> int:
     beside a pending cutover stays, for that cutover's apply step to judge.
     """
     root = Path(vault_root).resolve()
+    if not _staging_directories(root):
+        # Nothing to remove changes no private name, so it must not advance the identity generation:
+        # a standby's warm ends here, and a moved generation makes its promotion rebuild the inventory.
+        return 0
     with _migration_scope(root):
         if _require_stageable(root) is not None:
             return 0

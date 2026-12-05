@@ -33,6 +33,9 @@ MAX_OWNER_FAMILIES = 32
 MAX_ORIGINAL_BINDINGS = 64
 _Hash = Annotated[str, AfterValidator(source_capture.validate_sha256)]
 _Opaque = Annotated[str, Field(min_length=1, max_length=1024)]
+# A persisted Source reference keeps the stored scheme, so a manifest that either release wrote is
+# read back and compared under the one spelling, whichever scheme the caller emitted.
+_SourceReference = Annotated[str, AfterValidator(memory_refs.canonical_memory_ref)]
 
 
 class OwnerLocator(BaseModel):
@@ -78,11 +81,11 @@ class ProducerBirth(BaseModel):
 class Publication(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     version: Literal[1] = 1
-    source_ref: _Opaque
+    source_ref: _SourceReference
     publication_id: _Opaque
     producer: OwnerLocator
     primary_path: Annotated[str, Field(min_length=1)]
-    primary_ref: _Opaque | None
+    primary_ref: _SourceReference | None
     primary_hash: _Hash
     state: Literal["pending", "published"] = "pending"
 
@@ -118,7 +121,7 @@ class DependencyAdmission(BaseModel):
 class Manifest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     version: Literal[2] = 2
-    source_ref: _Opaque
+    source_ref: _SourceReference
     allocated_hash: _Hash
     originals: Annotated[tuple[OriginalBinding, ...], Field(max_length=MAX_ORIGINAL_BINDINGS)] | None = None
     publication: Literal["allocated", "published"] = "allocated"
@@ -208,7 +211,7 @@ def _read(root: Path, path: Path, model, limit: int):
 
 def read_manifest(root: Path, reference: str) -> tuple[Manifest | None, vault.PathGuard]:
     value, guard = _read(root, manifest_path(root, reference), Manifest, MAX_MANIFEST_BYTES)
-    if value is not None and value.source_ref != reference:
+    if value is not None and value.source_ref != context_refs.stored(reference):
         raise OpError("SOURCE_CUSTODY_UNAVAILABLE", "canonical Source custody has a different reference")
     return value, guard
 
@@ -563,7 +566,8 @@ def reserve_dependencies(root: Path, references: Sequence[str], *, producer: Own
     _boundary(root)
     admissions = []
     writes = []
-    for reference in dict.fromkeys(references):
+    # One admission per Source, held in the stored scheme that every binding and lookup uses.
+    for reference in dict.fromkeys(map(context_refs.stored, references)):
         manifest, guard = read_manifest(root, reference)
         if manifest is None:
             continue
@@ -679,8 +683,9 @@ def producing(root: Path, references: Sequence[str], *, owner: str, locator: str
         yield
         return
     producer = OwnerLocator(owner=owner, locator=locator, version=version)
+    # One reservation per Source, whichever scheme each caller spelled it in.
     reservations = [reserve_publication(root, reference=reference, producer=producer, primary=primary)
-                    for reference in dict.fromkeys(references)]
+                    for reference in dict.fromkeys(map(context_refs.stored, references))]
     try:
         yield
     finally:

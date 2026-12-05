@@ -40,6 +40,8 @@ from typing import Any
 
 import yaml
 
+from exomem import memory_refs
+
 from ..snapshot import (
     CollectionItem,
     CollectionProjection,
@@ -480,6 +482,15 @@ def _as_text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+def _page_identity(frontmatter: Mapping[str, Any]) -> str:
+    """The id text a page's frontmatter holds under either identity key, or an empty string.
+
+    It reads the documented frontmatter through the one identity reader, which opens no store.
+    """
+    identity = memory_refs.read_identity(frontmatter)
+    return identity.raw.strip() if identity.status in ("valid", "malformed") else ""
+
+
 def _date_of(taken_at: str) -> dt.date:
     """The snapshot's own date. A projection never reads a clock of its own."""
 
@@ -819,7 +830,6 @@ class VaultProjector(Projector):
                 key: _as_text(frontmatter.get(key))
                 for key in (
                     "type",
-                    "exomem_id",
                     "entity_type",
                     "status",
                     "project",
@@ -829,6 +839,9 @@ class VaultProjector(Projector):
                 )
                 if frontmatter.get(key) is not None
             }
+            # The projection's identity slot keeps its name, whichever key the page holds.
+            if page_identity := _page_identity(frontmatter):
+                raw["exomem_id"] = page_identity
             kind = _kind_for(page_type, entity_type, relative)
             if graph is not None:
                 typed_relations.extend(_typed_relations(item_id, body, graph[1]))
@@ -1357,7 +1370,7 @@ class VaultProjector(Projector):
         for relative, frontmatter, _ in pages:
             if str(frontmatter.get("type") or "").strip() != "collection":
                 continue
-            collection_id = str(frontmatter.get("exomem_id") or "").strip()
+            collection_id = _page_identity(frontmatter)
             if collection_id:
                 manifests[collection_id] = (relative, frontmatter)
         if not manifests:

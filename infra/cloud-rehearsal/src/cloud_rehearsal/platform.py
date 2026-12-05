@@ -44,7 +44,7 @@ from typing import Any
 import yaml
 from cellctl.storage_config import LocalStorage
 
-from . import images, tls
+from . import cellctl_seccomp, images, tls
 from .infra import (
     BACKUP_BUCKET,
     K3S_POD_CIDR,
@@ -168,6 +168,8 @@ def cell_data_values(stack: Stack) -> dict[str, Any]:
 def _render(stack: Stack, config: PlatformConfig) -> Platform:
     pg_cidr = f"{stack.postgres.ip}/32"
     cellctl = cellctl_values(stack, image=config.cellctl_image, cell_repository=config.cell_repository)
+    # cellctl's whole loop runs under the static profile; `apply` installs the file and the node label.
+    cellctl["seccompProfile"] = "Localhost"
     # The chart's static default range cannot know where this run's backup
     # window lands, so the render carries the complement.
     upgrade_start, upgrade_end = upgrade_default_range(config.backup_window)
@@ -420,6 +422,7 @@ def apply(stack: Stack, config: PlatformConfig, *, cellctl_secrets: dict[str, di
     _kubectl_apply(stack, cellctl_secret_documents(stack, cellctl_secrets))
     _kubectl_apply(stack, custodian_secret_documents(stack))
     _apply_ingress(stack, pki, ingress_source_value, ingress_image)
+    platform.overlays.append(cellctl_seccomp.install(stack, _find(documents, "Deployment", "cellctl")["spec"]["template"]["spec"]))
     _kubectl_apply(stack, workloads)
     if config.renders_local_storage:
         for deployment in LOCAL_STORAGE_CONTROLLERS:

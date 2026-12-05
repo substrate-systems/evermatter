@@ -323,7 +323,8 @@ def test_record_writes_one_recap_and_binds_revision_one(vault: Path) -> None:
     frontmatter = _frontmatter(page)
     assert frontmatter["episode"] == KEY
     assert frontmatter["client"] == "claude-code"
-    assert memory_refs.memory_ref(str(frontmatter["exomem_id"])) == result["source"]["ref"]
+    identity = memory_refs.read_identity(frontmatter).id
+    assert memory_refs.memory_ref(identity) == result["source"]["ref"]
 
 
 def test_record_mints_a_key_when_the_client_holds_none(vault: Path) -> None:

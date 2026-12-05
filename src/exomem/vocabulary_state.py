@@ -22,6 +22,7 @@ from .vocabulary_workflow import (
     _text,
     _versions,
     make_item,
+    stored_versions,
     validate_decision,
 )
 
@@ -30,13 +31,19 @@ def _key(item: WorkItem) -> str:
     return f"{context_refs.stored(item.ref)}:{item.fingerprint}"
 
 
-def _currency(item: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: item[key] for key in ("fingerprint", "registry_hashes", "target_versions")}
+def currency(item: Mapping[str, Any]) -> dict[str, Any]:
+    # Targets keep their stored spelling, so a decision stays current, and a release on either
+    # scheme reads the bound currency, when the emitted scheme changes.
+    return {
+        "fingerprint": item["fingerprint"],
+        "registry_hashes": item["registry_hashes"],
+        "target_versions": dict(stored_versions(item["target_versions"].items())),
+    }
 
 
 def _result_currency(item: WorkItem, versions: Mapping[str, str]) -> dict[str, Any]:
     """Currency of the reader-derived state after a canonical mutation."""
-    return _currency(
+    return currency(
         make_item(
             family=item.family,
             signal=item.signal,
@@ -75,7 +82,7 @@ def _view(section: dict[str, Any], ref: str) -> dict[str, Any]:
             record
             for record in section["decisions"].values()
             if context_refs.stored(record["item_ref"]) == ref
-            and record.get("application", {}).get("result_currency") == _currency(stored)
+            and record.get("application", {}).get("result_currency") == currency(stored)
             and record["state"] in {"applying", "applied"}
         ]
         if len(matches) == 1:
@@ -96,11 +103,11 @@ def _view(section: dict[str, Any], ref: str) -> dict[str, Any]:
                     str(record.get("fingerprint") or ""),
                 ),
             )
-    current = decision is None or _currency(decision) == _currency(stored)
+    current = decision is None or currency(decision) == currency(stored)
     if decision and decision["state"] == "applied":
         current = current or (
             (exact_match or result_match)
-            and decision["application"]["result_currency"] == _currency(stored)
+            and decision["application"]["result_currency"] == currency(stored)
         )
     state = decision["state"] if decision else "pending"
     if not current and state not in {"deferred", "applying"}:
@@ -121,7 +128,7 @@ def _current(section: dict[str, Any], item: WorkItem) -> dict[str, Any]:
     if (
         view["fingerprint"] != item.fingerprint
         or view["registry_hashes"] != dict(item.registry_hashes)
-        or view["target_versions"] != dict(item.target_versions)
+        or stored_versions(view["target_versions"].items()) != stored_versions(item.target_versions)
     ):
         raise ValueError("VOCABULARY_DECISION_STALE: refresh the current work item")
     return view
@@ -220,8 +227,12 @@ class VocabularyState:
                 raise ValueError(
                     "VOCABULARY_APPLICATION_INVALID: reconcile the bound application first"
                 )
+            record = decision.to_dict()
+            # The record keeps each target in its stored spelling, which a release on either
+            # scheme compares equal to its own observation.
+            record["target_versions"] = dict(stored_versions(decision.target_versions))
             section["decisions"][_key(item)] = {
-                **decision.to_dict(),
+                **record,
                 "actor": actor,
                 "state": decision.initial_state,
                 "receipts": [],
@@ -261,7 +272,7 @@ class VocabularyState:
             **({"operation_id": operation_id} if operation_id is not None else {}),
             "expected_results": versions,
             "choice_digest": _hash(choice),
-            "reviewed_currency": _currency(item.to_dict()),
+            "reviewed_currency": currency(item.to_dict()),
             "result_currency": _result_currency(item, versions),
         }
 
@@ -385,7 +396,7 @@ class VocabularyState:
                 else:
                     record["state"] = "applying"
                 return _view(section, item.ref)
-            if binding and _currency(item.to_dict()) not in (
+            if binding and currency(item.to_dict()) not in (
                 binding["reviewed_currency"],
                 binding["result_currency"],
             ):

@@ -761,10 +761,43 @@ def test_real_issue_redeem_consume_without_projected_file(store, monkeypatch):
     try:
         assert conn.execute("SELECT ceiling FROM governance_session_grants").fetchone() == (6,)
         path, fingerprints = conn.execute("SELECT paths,fingerprints FROM governance_session_grants").fetchone()
+        # A session grant keeps the stored spelling, whatever scheme the release emits.
         assert json.loads(path) == [f"exomem://record/{CID}/{KEY}"]
         assert json.loads(fingerprints)[0] != store.connection.execute("SELECT payload_hash FROM items").fetchone()[0]
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize(("reviewed", "redeemed", "flip_before_grant"), [
+    ("exomem", "evermatter", False),  # upgrade: the grant committed before the flip still releases
+    ("evermatter", "exomem", True),  # rollback: a token minted after the flip still redeems
+])
+def test_grant_reviewed_under_one_scheme_redeems_under_the_other(store, monkeypatch, reviewed, redeemed,
+                                                                  flip_before_grant):
+    """A grant's identity and fingerprint do not follow the emitted scheme, so the flip and its rollback keep it."""
+    from exomem import context_refs, reserved_paths
+
+    create(store)
+    store.append_record(CID, item={"title": "One"}, item_key=KEY, why="capture")
+    who = session(store, monkeypatch)
+    for path, in store.connection.execute("SELECT path FROM projection_state"):
+        (store.root / path).unlink(missing_ok=True)
+
+    def run_release(scheme):
+        """Emit ``scheme`` from now on, as a freshly started release would, with no cached subject."""
+        monkeypatch.setattr(context_refs, "SCHEME", scheme)
+        store.handle._release_cache = None
+
+    run_release(reviewed)
+    with preview_store(store.root, store.handle):
+        token = inspection_token(store, who)
+        assert isinstance(token, str)
+        if flip_before_grant:
+            run_release(redeemed)
+        with request_scope(who), reserved_paths._owner_authority_scope("govern_memory"):
+            assert tool.op_govern_memory(store.root, "grant", principal=who, token=token)["status"] == "committed"
+            run_release(redeemed)
+            assert "One" in str(store.inspect_collection(CID))
 
 
 def test_withheld_held_candidate_rolls_back_its_pending_view(store):

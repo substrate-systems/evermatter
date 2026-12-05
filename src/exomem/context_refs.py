@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Mapping
 from typing import overload
 from urllib.parse import quote
 
@@ -87,6 +88,33 @@ def stored(reference: str | None) -> str | None:
     """
     rest = parse_ref(reference)
     return reference if rest is None else f"{STORED_SCHEME}://{rest}"
+
+
+def emitted(reference: str) -> str:
+    """`reference` in the scheme every new reference emits; a value that is not a reference unchanged.
+
+    A tool result passes a reference that it read from a store through this, unless it echoes the
+    caller's own input unchanged. Only the scheme changes: the rest of the reference keeps its bytes.
+    """
+    rest = parse_ref(reference)
+    return reference if rest is None else f"{SCHEME}://{rest}"
+
+
+def stored_values(value: object) -> object:
+    """`value` with every reference in it, at any depth, in the stored scheme; the rest unchanged.
+
+    Compare stored values through this, so a value that an earlier release stored and the same
+    value written now compare equal.
+    """
+    if isinstance(value, str):
+        return stored(value)
+    if isinstance(value, Mapping):
+        return {key: stored_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [stored_values(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(stored_values(item) for item in value)
+    return value
 
 
 def encoded_path(value: object) -> str | None:
