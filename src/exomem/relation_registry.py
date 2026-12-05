@@ -1860,7 +1860,7 @@ def inherited_direction_findings(
     after: Mapping[str, vocabulary_registry.Entry],
     unstated: Iterable[str],
 ) -> list[dict[str, str]]:
-    """A notice for each new relation in `unstated` whose proposal gave no direction and so took its parent's.
+    """A notice for each new relation in `unstated` that gave no direction and took its parent's.
 
     A saved relation's direction cannot change, so a symmetric relation that one side acts on can
     only be replaced. The notice names the direction as the saved entry carries it. An inherited
@@ -1879,9 +1879,9 @@ def inherited_direction_findings(
             "path": f"entries.{key}",
             "severity": "warning",
             "detail": (
-                f"{key} is {direction}, inherited from {entry.parent}; if one side acts on the other, "
-                "set direction: directed and save again (a saved relation keeps its direction, "
-                "so revert this one first)"
+                f"{key} is {direction}, inherited from {entry.parent}; if one side acts on the "
+                "other, revert this save and save it again with `attributes.direction: directed` "
+                "(a saved relation keeps its direction)"
             ),
         })
     return out
@@ -2045,7 +2045,7 @@ class _Adapter:
         touched: Mapping[str, vocabulary_registry.Entry],
     ) -> list[dict[str, str]]:
         """Notices on the relations a save or proposal touches; none refuses it."""
-        # `touched` holds each entry as the proposal sent it, so a missing `direction` is one it did not state.
+        # `touched` holds each entry as the proposal sent it: a missing `direction` went unstated.
         unstated = [key for key, entry in touched.items() if "direction" not in entry.attributes]
         return inherited_direction_findings(
             vocabulary_registry.load(spec, vault_root).entries, self.entries(candidate), unstated,
