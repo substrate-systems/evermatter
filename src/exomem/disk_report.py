@@ -422,6 +422,9 @@ def warning(vault: Path) -> str | None:
 
 
 def _gb(size: int) -> str:
+    """A size in GiB to the figures a person reads; a non-zero size below the first decimal is not shown as zero."""
+    if 0 < size < 0.05 * 1024**3:
+        return "under 0.1 GiB"
     return f"{size / 1024**3:.0f} GiB" if size >= 10 * 1024**3 else f"{size / 1024**3:.1f} GiB"
 
 
@@ -437,5 +440,8 @@ def describe(figures: dict[str, object]) -> str:
     floor = "no floor set" if figures["hard_floor_bytes"] is None else f"saves stop at {size(figures['hard_floor_bytes'])}"
     why = f" Backups unknown: {figures['backups_unknown_reason']}." if categories["backups"] is None and \
         figures.get("backups_unknown_reason") else ""
+    # The originals' figure is the last inventory's, not a reading of now; the line says when it was counted.
+    counted = f" (originals counted {figures['originals_observed_at']})" if categories["originals"] is not None \
+        and figures.get("originals_observed_at") else ""
     return (f"{size(figures['free_bytes'])} free of {size(figures['total_bytes'])}; {floor}. "
-            f"In use: {parts}; {size(figures['cached_originals_bytes'])} of the originals are cached copies.{why}")
+            f"In use{counted}: {parts}; {size(figures['cached_originals_bytes'])} of the originals are cached copies.{why}")

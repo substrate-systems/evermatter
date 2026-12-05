@@ -31,6 +31,20 @@ def recorded(monkeypatch, *, originals_bytes, evicted=0):
                         lambda _vault: {"bytes": originals_bytes, "observed_at": OBSERVED, "evicted": evicted})
 
 
+def test_the_doctor_line_says_when_the_originals_were_counted_and_never_shows_a_small_figure_as_zero(
+    vault, monkeypatch,  # noqa: F811
+):
+    """Catches a line that reads a days-old inventory as a figure of now, and "0.0 GiB" for three mebibytes."""
+    personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
+    recorded(monkeypatch, originals_bytes=3 * 1024**2)
+    monkeypatch.setattr(disk_report, "_state_bytes", lambda _vault: disk_report._State(0, True))
+
+    line = disk_report.describe(disk_report.report(vault))
+
+    assert f"In use (originals counted {OBSERVED}): originals under 0.1 GiB," in line
+    assert "state 0.0 GiB" in line
+
+
 def test_a_figure_that_was_never_counted_is_unknown_not_zero(vault, monkeypatch):  # noqa: F811
     """Catches a report that turns an uncounted originals total into 0 bytes and reports the rest as 'other'."""
     personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
