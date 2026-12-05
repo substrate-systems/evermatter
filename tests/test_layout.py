@@ -171,18 +171,14 @@ def test_an_unmanaged_entry_that_is_not_one_top_level_name_is_refused_by_name(tm
         assert "single top-level name" in refused.value.remediation, entry
 
 
-@pytest.mark.parametrize("entry", ["Records", "_trash", "Insights", "_access.yaml"])
-def test_an_unmanaged_entry_that_the_product_owns_is_refused_by_name(tmp_path, entry):
-    """A collection layer, a machinery folder, an area or the access file cannot sit outside the managed root: the product writes there."""
-    _write(tmp_path, f"_Schema/{layout.RECORD_NAME}", f"layout: root\nunmanaged: [{entry.lower()}, Reference]\n")
+def test_a_record_entry_that_a_later_release_owns_still_resolves(tmp_path):
+    """Refusing at resolution would stop a vault from starting after an upgrade that adds a product name an entry holds."""
+    _write(tmp_path, f"_Schema/{layout.RECORD_NAME}", "layout: root\nunmanaged: [Records, Reference]\n")
 
-    with pytest.raises(layout.LayoutError) as refused:
-        layout.resolve(tmp_path)
+    record = layout.read_record(tmp_path)
 
-    assert refused.value.code == "LAYOUT_RECORD_INVALID"
-    assert repr(entry.lower()) in str(refused.value)
-    assert "Reference" not in str(refused.value)
-    assert "remove" in refused.value.remediation
+    assert layout.resolve(tmp_path) is Layout.ROOT
+    assert record is not None and record.unmanaged == ("Records", "Reference")
 
 
 # --------------------------------------------------------------------------- #

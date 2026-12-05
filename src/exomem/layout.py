@@ -97,18 +97,17 @@ def _record_rels() -> tuple[str, str]:
     return f"{root_folder}/{RECORD_NAME}", f"{wrapper_folder}/{RECORD_NAME}"
 
 
-def product_names(vault_root: Path, *, overlay: bool = True) -> frozenset[str]:
+def product_names(vault_root: Path) -> frozenset[str]:
     """The top-level names that the product owns at the managed root of a `root` vault, as comparison keys (`vault_name_key`).
 
     They are the names `init` creates, the collection layers, the machinery folders, the access file
     and the folders that the reserved-path registry gives vault-canonical families. A folder of the
     vault that holds any of these cannot be listed as unmanaged: the product would write into it, or
-    refuse its own feature there. `overlay` False leaves out the areas that the vault's own
-    registries define, for the record's parse, which runs while the layout is still being resolved.
+    refuse its own feature there.
     """
     from . import access, init
 
-    names = set(init.created_names(vault_root, overlay=overlay))
+    names = set(init.created_names(vault_root))
     names.update(profile.placement_layer for profile in collection_profiles.PROFILES.values())
     names.update(vault.CORPUS_EXCLUDED_DIR_NAMES)
     names.add(access.ACCESS_FILENAME)
@@ -148,16 +147,6 @@ def _parse_record(text: str, where: str, vault_root: Path) -> LayoutRecord:
                 f"{where} lists {entry!r} under `unmanaged`, which is not a single top-level folder or file name.",
                 f"Fix {where}: write {entry!r} as a single top-level name with no `/` and no leading dot, such as `Reference`, or remove it.",
             )
-    if layout == Layout.ROOT and unmanaged:
-        # The product writes into these names (trash, collections, areas), so an entry that holds such a name is not outside its care.
-        owned = product_names(vault_root, overlay=False)
-        for entry in unmanaged:
-            if vault_name_key(entry) in owned:
-                raise LayoutError(
-                    "LAYOUT_RECORD_INVALID",
-                    f"{where} lists {entry!r} under `unmanaged`, and Evermatter keeps a folder or file of that name at the vault root for its own pages and files.",
-                    f"Fix {where}: remove {entry!r} from `unmanaged`, and move your {entry!r} out of the vault root.",
-                )
     return LayoutRecord(Layout(layout), tuple(unmanaged), where)
 
 

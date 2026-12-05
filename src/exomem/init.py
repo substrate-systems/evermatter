@@ -396,18 +396,16 @@ def layout_for(vault_root: Path) -> tuple[Layout, bool]:
     return (existing or NEW_VAULT_LAYOUT, existing is not None)
 
 
-def created_names(vault_root: Path, *, overlay: bool = True) -> frozenset[str]:
+def created_names(vault_root: Path) -> frozenset[str]:
     """The top-level names that `init` creates in a new `root` vault at `vault_root`.
 
-    They are the scaffold's folders and files and the area of each registered type. `overlay` False
-    leaves out the areas that the vault's own registries define, for a caller that runs while the
-    layout is still being resolved and so cannot read them.
+    They are the scaffold's folders and files and the area of each registered type.
     """
     folders, files = _scaffold_plan(vault_root, Layout.ROOT)
     names = {
         path.relative_to(vault_root).parts[0] for path in (*folders, *(dest for _src, dest in files))
     }
-    areas = _area_folders(Layout.ROOT, vault_root if overlay else None)
+    areas = _area_folders(Layout.ROOT, vault_root)
     return frozenset(names | {area.partition("/")[0] for area in areas})
 
 
