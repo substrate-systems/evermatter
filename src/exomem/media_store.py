@@ -4301,12 +4301,35 @@ class _DailyEviction:
     config: dict[str, object]
     high_water: float
     low_water: float
+    #: The free bytes that a refused request's shortfall asks the volume to reach, or None with no request.
+    free_wanted: int | None = None
+    #: Whether the target is enforced down to its low water mark, or only held below its high one.
+    pressure: bool = True
 
-    def has_room(self, vault: Path, *, pressure: bool = True) -> bool:
+    def target_met(self, vault: Path, *, pressure: bool = True) -> bool:
         usage = shutil.disk_usage(vault)
         used_limit = self.low_water if pressure else self.high_water
         # Like upload admission, count only free blocks available to this caller.
         return usage.free >= usage.total - usage.total * used_limit
+
+    def short(self, vault: Path) -> bool:
+        """Whether the volume still has less free than the refused request needs."""
+        return self.free_wanted is not None and shutil.disk_usage(vault).free < self.free_wanted
+
+    def has_room(self, vault: Path) -> bool:
+        """Whether the pass may stop: the target holds and a refused request has the room it asked for."""
+        return self.target_met(vault, pressure=self.pressure) and not self.short(vault)
+
+
+def _free_wanted(vault: Path, shortfall: int) -> int | None:
+    """The free bytes a request for ``shortfall`` more asks the volume to reach; none for no request.
+
+    The shortfall is capped at the volume itself, so a stale or absurd figure cannot ask for more than exists.
+    """
+    if shortfall <= 0:
+        return None
+    usage = shutil.disk_usage(vault)
+    return usage.free + min(shortfall, usage.total)
 
 
 class _EvictionRefused(Exception):
@@ -4947,7 +4970,7 @@ class _PersonalEvictionProgress:
 
 def _personal_eviction_pass(
     vault: Path, ledger: MediaJobStore, config: dict[str, object], parameters: dict[str, object], *,
-    high_water: float, low_water: float,
+    high_water: float, low_water: float, shortfall: int = 0,
 ) -> tuple[int, str | None]:
     from . import media_replicas
     from .cli_ops import OpError
@@ -4961,13 +4984,15 @@ def _personal_eviction_pass(
     except TypeError:
         progress = _PersonalEvictionProgress()
     starting = vars(progress).copy()
-    daily = _DailyEviction(config, high_water, low_water)
-    progress.pressure = not daily.has_room(vault, pressure=progress.pressure)
+    daily = _DailyEviction(config, high_water, low_water, free_wanted=_free_wanted(vault, shortfall))
+    # The saved pressure answers to the target alone: a refused request's room is spent by the pass that takes it.
+    progress.pressure = not daily.target_met(vault, pressure=progress.pressure)
+    daily = replace(daily, pressure=progress.pressure)
     deadline = time.monotonic() + _PERSONAL_EVICTION_SECONDS
     count = 0
     waiting = None
     try:
-        if not progress.pressure:
+        if daily.has_room(vault):
             waiting = BELOW_TARGET
             return 0, waiting
         page = _personal_candidate_page(ledger, parameters, progress.after)
@@ -5012,7 +5037,7 @@ def _personal_eviction_pass(
               closing(ledger._connect()) as conn, conn):
             conn.execute("BEGIN IMMEDIATE")
             if originals.configuration(vault) == config:
-                progress.pressure = progress.pressure and not daily.has_room(vault)
+                progress.pressure = progress.pressure and not daily.target_met(vault)
                 if starting != vars(progress):
                     _save_eviction_status(conn, _PERSONAL_CURSOR, config, **vars(progress))
                 _save_eviction_status(conn, _PERSONAL_WAIT, config, reason=waiting,
@@ -5207,17 +5232,24 @@ def _record_inventory_attempt(
                           evicted=evicted if complete else previous.get("evicted"))
 
 
-def evict_to_target(vault: Path) -> int:
-    """Evict under daily pressure. Cloud cells also serve import series demands."""
+def evict_to_target(vault: Path, *, shortfall: int = 0) -> int:
+    """Evict under daily pressure, and for the ``shortfall`` bytes a refused request needs. Cloud cells also serve
+    import series demands.
+
+    The shortfall is room below the target: the pass frees that much even where the target alone asks for nothing,
+    and stops at it. The copies it evicts pass every gate the target's own pass applies.
+    """
     vault = Path(vault).resolve()
     config = originals.configuration(vault)
     if config is None or not _may_evict(config):
         return 0
-    count, _ = _eviction_pass(vault, config, personal=_personal_install())
+    count, _ = _eviction_pass(vault, config, personal=_personal_install(), shortfall=shortfall)
     return count
 
 
-def _eviction_pass(vault: Path, config: dict[str, object], *, personal: bool) -> tuple[int, str | None]:
+def _eviction_pass(
+    vault: Path, config: dict[str, object], *, personal: bool, shortfall: int = 0,
+) -> tuple[int, str | None]:
     # A retained store stops evicting without the margin, which leaves the drain's band.
     if _retained_store_drained(vault, config):
         return 0, None
@@ -5238,19 +5270,24 @@ def _eviction_pass(vault: Path, config: dict[str, object], *, personal: bool) ->
     if personal:
         return _personal_eviction_pass(
             vault, ledger, config, parameters,
-            high_water=target, low_water=target - margin,
+            high_water=target, low_water=target - margin, shortfall=shortfall,
         )
     demand = _live_demand(ledger)
+    free_wanted = _free_wanted(vault, shortfall)
+
+    def gap(used: int) -> int:
+        """The bytes that the live demand and a refused request still need from the volume."""
+        demanded = 0 if demand is None else demand[0] - (demand[1] - used)
+        requested = 0 if free_wanted is None else free_wanted - shutil.disk_usage(vault).free
+        return max(demanded, requested, 0)
 
     def needed(used: int) -> tuple[bool, bool]:
-        return (everyday is not None and used > everyday,
-                demand is not None and demand[1] - used < demand[0])
+        return everyday is not None and used > everyday, gap(used) > 0
 
     used = shutil.disk_usage(vault).used
     above_target, short = needed(used)
     if not above_target and short:
-        assert demand is not None
-        if not _room_covers(vault, ledger, parameters, demand[0] - (demand[1] - used)):
+        if not _room_covers(vault, ledger, parameters, gap(used)):
             return 0, None  # A demand that the evictable originals cannot cover yet evicts nothing.
     count = kept = 0
     while any(needed(shutil.disk_usage(vault).used)) and (page := _candidates(ledger, parameters, kept)):

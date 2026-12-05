@@ -36,8 +36,12 @@ A ticket is a one-shot or resumable record that `claim_upload` deletes before th
   wakes the worker.
 - **A personal install never evicts inside a request.** A personal store proves a copy by a digest of the whole
   ciphertext, which takes seconds for one large copy. Two seconds of budget would free nothing, and the digest's
-  thread would hold the eviction guard after the request ended. The request only wakes the eviction worker, which
-  evicts between requests, and refuses with what it can say.
+  thread would hold the eviction guard after the request ended. The request wakes the eviction worker and hands it
+  the shortfall. The woken pass frees that shortfall even where the install's own target asks for nothing, and stops
+  there; it evicts only verified cached copies, under every other gate of the target's pass. Requests for one vault
+  coalesce into one that keeps the largest shortfall and expires after ten minutes, and a caller that retries asks
+  again with its own. The pass takes the request when it starts, so an unspent shortfall is not carried over.
+  A served cell's woken pass honours the shortfall the same way. This is what makes "waiting helps" true.
 - **Waiting can help only when eviction can run and its copies cover the shortfall.** The shortfall is the bytes
   needed plus the reserved bytes plus the floor, less the free bytes. The evictable bytes apply the worker's own
   gate: the owner's protection policy authorises eviction, the store is mounted and its identity reads, and the

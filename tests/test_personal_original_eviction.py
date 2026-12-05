@@ -410,7 +410,8 @@ def test_a_personal_install_refuses_at_once_and_leaves_the_eviction_to_the_worke
 
     monkeypatch.setattr(media_store.FilesystemStore, "hold_verified", slow_hold)
     woken = []
-    monkeypatch.setattr("exomem.media_worker.request_eviction", woken.append)
+    monkeypatch.setattr("exomem.media_worker.request_eviction",
+                        lambda woken_vault, shortfall: woken.append((woken_vault, shortfall)))
 
     started = time.monotonic()
     with pytest.raises(OpError) as refused:
@@ -422,8 +423,58 @@ def test_a_personal_install_refuses_at_once_and_leaves_the_eviction_to_the_worke
     assert not verified and originals.original_state(vault, cached).state == "cached"
     assert not media_store._REQUEST_EVICTION.locked()
     assert not [thread for thread in threading.enumerate() if thread.name == "media-request-eviction"]
-    assert [Path(woken_vault).resolve() for woken_vault in woken] == [vault.resolve()]
+    assert [(Path(woken_vault).resolve(), shortfall > 0) for woken_vault, shortfall in woken] == [(vault.resolve(), True)]
+    assert woken[0][1] == refused.value.details["shortfall_bytes"]
     assert refused.value.details["waiting_can_help"] is True and "retry shortly" in refused.value.message
+
+
+def test_the_woken_pass_frees_a_refused_uploads_shortfall_on_an_install_that_is_below_its_target(
+    vault, selected_store, monkeypatch,
+):
+    """Catches a refusal that promises a wait the worker never serves: its target is met, so the pass freed nothing.
+
+    The install uses 65% of its volume, between the low and high water marks, so its own target asks for no
+    eviction. The upload floor still refuses a ten-byte upload. The pass that the refusal wakes must free the
+    refusal's shortfall and stop there, not at the target and not after draining every idle copy.
+    """
+    from exomem import media_worker
+
+    _configure(selected_store, vault, upload_floor_bytes=45_000, minimum_idle_seconds=0, eviction_settle_seconds=0)
+    large = _cached(vault, "large", 20_000)
+    small = _cached(vault, "small", 6_000)
+    volume = _volume(100_000, 39_000, large, small)
+    monkeypatch.setattr(shutil, "disk_usage", volume)
+    media_worker._EVICTION_REQUESTS.clear()
+    assert media_store.evict_to_target(vault) == 0  # The target alone asks for nothing.
+
+    with pytest.raises(OpError) as refused:
+        media_capacity.require_room(vault, 10)
+    shortfall = refused.value.details["shortfall_bytes"]
+    free_before = volume(vault).free
+    assert refused.value.details["waiting_can_help"] is True and 0 < shortfall <= 20_000
+
+    media_worker._evict(vault)
+
+    assert originals.original_state(vault, large).state == "evicted"
+    assert originals.original_state(vault, small).state == "cached"
+    assert volume(vault).free - free_before >= shortfall
+    # The request is spent: the next timer pass is back to the target alone.
+    assert media_store.evict_to_target(vault) == 0
+
+
+def test_a_served_cells_woken_pass_frees_the_requested_shortfall_below_its_target(vault, selected_store, monkeypatch):
+    """Catches the same missed wake on a served cell, whose pass answers to its target and import demands only."""
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    _configure(selected_store, vault, minimum_idle_seconds=0, eviction_settle_seconds=0)
+    large = _cached(vault, "large", 20_000)
+    small = _cached(vault, "small", 6_000)
+    monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 39_000, large, small))
+
+    assert media_store.evict_to_target(vault) == 0
+    assert media_store.evict_to_target(vault, shortfall=14_000) == 1
+
+    assert originals.original_state(vault, large).state == "evicted"
+    assert originals.original_state(vault, small).state == "cached"
 
 
 def test_a_refusal_does_not_count_copies_that_an_unmounted_store_could_not_verify(vault, selected_store, monkeypatch):

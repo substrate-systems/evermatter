@@ -42,3 +42,7 @@
 - [x] 6.4 Apply the hard floor to every personal install; a hydration meets the hard floor where no upload floor is set.
 - [x] 6.5 Measure the backups from the configured local repository on the vault's volume, else null with a reason; read the oldest open save by two index seeks for the owner's warning.
 - [x] 6.6 Carry `Retry-After` on an owner's resumable create; keep a lost binding through the forced rebuild.
+
+## 7. Review round 5
+
+- [x] 7.1 Add a failing test: an install below its eviction target, refused for room that its idle copies cover, frees that shortfall on the woken pass. Carry the shortfall in the wake, coalesced to the largest and expiring, and honour it on a personal and a served pass.

@@ -108,6 +108,7 @@ A check before an upload's body, on a store that proves a copy by HEAD, SHALL ev
 
 - **WHEN** a personal install is refused for room and its store verifies a copy by a full digest
 - **THEN** the request evicts nothing, wakes the eviction worker and answers at once, and no lock outlives the request
+- **AND** the woken pass frees the refusal's shortfall even when the install is below its own eviction target, from verified cached copies only, and stops there
 
 #### Scenario: Eviction cannot run
 

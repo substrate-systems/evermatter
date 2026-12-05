@@ -75,10 +75,10 @@ def _explained(name: str) -> property:
 class SpaceRefusal(OpError):
     """The refusal of an allocation that would leave less than the floor free: `MEDIA_SPACE_BUSY`.
 
-    It is raised inside the allocation lock from the room's own figures alone, and wakes the eviction worker for
-    the rest. `make_room` evicts idle cached copies for the shortfall, with no lock held. The message, details and
-    remediation read the recorded figures on first use, which is after the caller has released its locks: they say
-    whether waiting can help, which is only when the evictable copies cover the shortfall.
+    It is raised inside the allocation lock from the room's own figures alone, and wakes the eviction worker with
+    its shortfall for the rest. `make_room` evicts idle cached copies for the shortfall, with no lock held. The
+    message, details and remediation read the recorded figures on first use, which is after the caller has released
+    its locks: they say whether waiting can help, which is only when the evictable copies cover the shortfall.
     """
 
     message = _explained("message")
@@ -98,7 +98,7 @@ class SpaceRefusal(OpError):
         if vault is not None:
             from . import media_worker
 
-            media_worker.request_eviction(vault)
+            media_worker.request_eviction(vault, self.shortfall)
 
     @property
     def shortfall(self) -> int:
