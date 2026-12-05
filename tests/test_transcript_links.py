@@ -300,36 +300,20 @@ def test_a_transcript_read_again_after_a_person_removed_its_link_does_not_link_a
 
 
 @needs_decoder
-def test_new_bytes_of_another_talk_lose_the_automatic_link_and_are_compared_again(vault, speech):
-    recording, _subtitles, _copy = supplied_recording(vault, speech)
-    sampled = len(speech["sampled"])
-    speech["talk"] = invented_talk(2)  # the file now holds another talk
+def test_new_bytes_for_a_recording_keep_its_links_and_get_the_speech_engine(vault, speech):
+    recording, subtitles, _copy = supplied_recording(vault, speech)
     (vault / recording.path).write_bytes(wav(seconds=290))
 
     media_processing.reconcile_media(vault, vault / recording.path, explicit=False)
     fields, _body = page(vault, recording)
     assert fields["extracted_by"] == "pending"
-    assert not {"transcripts", "transcripts_matched", "transcripts_matched_at", "text_from"} & set(fields)
+    assert fields["transcripts"] == [link(subtitles)] and fields["transcripts_matched"] == [link(subtitles)]
+    assert "text_from" not in fields
 
     run_worker(vault)
-    fields, body = page(vault, recording)
-    assert len(speech["sampled"]) > sampled  # the new bytes were compared before they were transcribed
-    assert speech["transcribed"] == ["talk.wav"]
-    assert "transcripts" not in fields and speech["talk"][30] in body
-
-
-@needs_decoder
-def test_new_bytes_for_a_recording_keep_the_links_a_person_added(vault, speech):
-    recording, subtitles, _copy = supplied_recording(vault, speech)
-    notes = file(vault, "talk-notes.txt", b"a person's notes on the talk")
-    run_worker(vault)
-    unlink(vault, recording, [link(subtitles), link(notes)])  # the person keeps the match and adds the notes
-    (vault / recording.path).write_bytes(wav(seconds=290))
-
-    media_processing.reconcile_media(vault, vault / recording.path, explicit=False)
     fields, _body = page(vault, recording)
-    assert fields["transcripts"] == [link(notes)]
-    assert not {"transcripts_matched", "transcripts_matched_at", "text_from"} & set(fields)
+    assert speech["transcribed"] == ["talk.wav"]
+    assert fields["transcripts"] == [link(subtitles)]
 
 
 @needs_decoder

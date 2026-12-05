@@ -539,7 +539,6 @@ def reconcile_media(
         None
         if completed in {"valid", "repairable"}
         else _render_pending_sidecar(
-            vault=vault,
             binary=binary,
             media_type=media_type,
             provenance=provenance,
@@ -1889,7 +1888,6 @@ def _verify_binary_identity(
 
 def _render_pending_sidecar(
     *,
-    vault: Path,
     binary: Path,
     media_type: str,
     provenance: _BinaryProvenance,
@@ -1956,10 +1954,7 @@ def _render_pending_sidecar(
         rendered = preserve.set_speech_tracks_pin(rendered, preserve.declared_speech_tracks(original))
         from . import transcript_links
 
-        recorded = frontmatter.get("binary_sha256")
-        rendered = transcript_links.with_kept_links(
-            vault, rendered, original, new_bytes=recorded is not None and recorded != provenance.sha256
-        )
+        rendered = transcript_links.with_kept_links(rendered, original)
     rendered = _set_fields(rendered, _pending_fields(provenance))
     if preserved_notes:
         rendered = (
