@@ -54,13 +54,13 @@ def _claim(mode: str) -> dict | None:
         return None
     if spec.get("mode") != mode:
         return None
-    fired = unit / f"save-fault.fired.{os.getpid()}.{threading.get_ident()}.json"
+    claimant = f"{os.getpid()}.{threading.get_ident()}.json"
     try:
         # The rename is the claim: of two saves that read the spec, only one moves it.
-        os.rename(unit / ARMED, fired)
+        os.rename(unit / ARMED, unit / f"save-fault.claimed.{claimant}")
     except FileNotFoundError:
         return None
-    return {**spec, "fired": fired}
+    return {**spec, "fired": unit / f"save-fault.fired.{claimant}"}
 
 
 def _fired(spec: dict) -> None:
