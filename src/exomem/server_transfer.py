@@ -1915,13 +1915,8 @@ def register_transfer_routes(
                         "Evidence is append-only, so pick a new filename",
                         409,
                     )
-                if (twin := preserve_module.stored_case_twin(vault_root, artifact)) is not None:
-                    raise upload_sessions.SessionError(
-                        "ARTIFACT_EXISTS",
-                        f"{artifact.relative_to(vault_root).as_posix()!r} differs only by case from the stored "
-                        f"{twin!r}; Evidence is append-only, so pick a new filename",
-                        409,
-                    )
+                if (collision := preserve_module.case_collision(vault_root, artifact)) is not None:
+                    raise upload_sessions.SessionError("ARTIFACT_EXISTS", collision, 409)
             if diarize is not None:
                 target["diarize"] = diarize
             if (answer := await _allowance_refused(

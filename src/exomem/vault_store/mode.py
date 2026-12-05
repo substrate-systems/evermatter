@@ -366,7 +366,7 @@ def _store_figures(vault_root: Path) -> dict:
             unit_anchors.figures(vault_root, reader)
             if "store_unit_anchor_requests" in present else UNKNOWN
         )
-        # Counted at this call, from the stored paths: a count that a write or a move changes never ages.
+        # Counted at this call, from the stored case keys, as of their last refresh (``case_twin_figure``).
         twins = case_twin_figure(reader) if "store_path_keys" in present else UNKNOWN
     return {
         "revision": revision,
@@ -397,20 +397,27 @@ def _store_figures(vault_root: Path) -> dict:
     }
 
 
-def case_twins_now(vault_root: Path) -> dict:
-    """``case_twin_figure`` for the store of ``vault_root``, read on a read-only connection at the call."""
+def case_twins_now(vault_root: Path) -> dict | str:
+    """``case_twin_figure`` for the store of ``vault_root``, read on a read-only connection at the call.
+
+    ``UNKNOWN`` when the store has no case keys yet: a store that no build with them has opened.
+    """
     reader, _ = connection._open_read_only(
         connection.store_path(vault_root), connection.BUSY_TIMEOUT_MS
     )
     with closing(reader):
-        return case_twin_figure(reader)
+        keyed = reader.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_path_keys'"
+        ).fetchone()
+        return case_twin_figure(reader) if keyed else UNKNOWN
 
 
 def case_twin_figure(reader: sqlite3.Connection) -> dict:
-    """The case twins that the store holds now: their count, the first few as lists of spellings, and the fix.
+    """The case twins that the store's case keys show: their count, the first few as lists of spellings, and the fix.
 
-    It reads the stored paths at the call, so the count follows every write and every path-variants move
-    and never ages. A store that holds none reports a count of zero.
+    The count is taken at the call from the keys, as of their last refresh: a write by a build with keys
+    and the start of one both refresh them, and a build without keys leaves them as they were until the
+    next start. A store that holds none reports a count of zero.
     """
     from ..vault_portability import case_twins
 
@@ -418,9 +425,10 @@ def case_twin_figure(reader: sqlite3.Connection) -> dict:
     return {
         "count": len(twins),
         "shown": [list(twin.spellings) for twin in twins[:CASE_TWINS_SHOWN]],
+        "as_of": "the last key refresh",
         "fix": (
             "Preview and apply the path-variants merge for folders, and rename files by hand; "
-            "a write into either spelling keeps working until then."
+            "a governed write adds no new twin, and a write into either spelling keeps working until then."
             if twins else None
         ),
     }

@@ -19,11 +19,12 @@ from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, stor
 from test_vault_store_read_write import put, rows, stored, writer  # noqa: F401
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import preserve
+from exomem import create_file, doctor, move_file, preserve
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, schema
 from exomem.collection_store.writer import CollectionWriter
+from exomem.create_file import CreateFileError
 from exomem.vault_portability import PortabilityError, case_twins, check_path_collisions
 from exomem.vault_store import case_check, importer, mode, path_keys, projector, read, write
 
@@ -75,7 +76,7 @@ def test_a_governed_create_beside_a_page_that_differs_by_case_is_refused(stored,
 
     message = refused(writer, put(twin, b"# Twin\n"))
 
-    assert twin in message and f"Use `{ALPHA}`" in message
+    assert twin in message and ALPHA in message and "Choose another name" in message
     assert revision(stored) == before
     assert rows(stored, "SELECT path FROM store_pages WHERE path = ?", twin) == []
 
@@ -96,14 +97,18 @@ def test_a_governed_create_in_a_folder_that_differs_by_case_is_refused(stored, w
 
 
 def test_two_new_paths_of_one_commit_that_twin_each_other_are_refused(stored, writer):  # noqa: F811
-    both = write.StoreChange(
+    files = write.StoreChange(
+        write.Origin.GOVERNED, "test", puts=(write.PagePut(PAIR_UPPER, BODY), write.PagePut(PAIR_LOWER, BODY)),
+    )
+    folders = write.StoreChange(
         write.Origin.GOVERNED, "test",
         puts=(write.PagePut(f"{NOTES}/New/n.md", BODY), write.PagePut(f"{NOTES}/new/m.md", BODY)),
     )
 
-    refused(writer, both)
+    for change in (files, folders):
+        refused(writer, change)
 
-    assert rows(stored, "SELECT COUNT(*) FROM store_pages WHERE path GLOB ?", f"{NOTES}/[Nn]ew/*") == [(0,)]
+    assert rows(stored, "SELECT COUNT(*) FROM store_pages WHERE path GLOB ? OR path GLOB ?", f"{NOTES}/[Xx].md", f"{NOTES}/[Nn]ew/*") == [(0,)]
 
 
 def test_a_case_only_rename_of_a_page_and_of_a_folder_succeed_in_one_commit_each(stored, writer):  # noqa: F811
@@ -175,10 +180,24 @@ def test_a_path_variants_move_and_a_delete_resolve_the_pairs_the_count_names(sto
 
         write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "delete", deletes=(write.PageDelete(PAIR_LOWER),)))
 
-    assert mode.case_twins_now(stored) == {"count": 0, "shown": [], "fix": None}
+    assert mode.case_twins_now(stored) == {"count": 0, "shown": [], "as_of": "the last key refresh", "fix": None}
     figures = mode.status(stored)
     assert "unreadable" not in figures, figures["unreadable"]
     assert figures["case_twins"]["count"] == 0
+
+
+def test_a_store_without_case_keys_is_not_counted_yet_and_the_doctor_calls_that_no_failure(stored):  # noqa: F811
+    """A store that no build with the keys has opened: the count is unknown, and the fix is a restart."""
+    with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
+        with handle.transaction() as tx:
+            tx.execute("DROP TABLE store_path_keys")
+
+    check = doctor._check_store_case_twins(stored)
+
+    assert mode.case_twins_now(stored) == mode.UNKNOWN
+    assert mode.status(stored)["case_twins"] == mode.UNKNOWN
+    assert check.status == "warn" and "not counted yet" in check.message
+    assert check.remediation == "Restart the service; this check then counts them."
 
 
 def test_a_build_without_the_key_table_changes_pages_and_the_next_start_catches_up(stored):  # noqa: F811
@@ -240,6 +259,68 @@ def test_a_create_that_is_steered_into_an_existing_spelling_is_accepted(served, 
     assert steered.rsplit("/", 2)[-2] in {"Garden", "garden"}
     write.commit(writer, put(steered, BODY))
     assert rows(served, "SELECT COUNT(*) FROM store_pages WHERE lower(path) LIKE ?", f"{NOTES.lower()}/garden/%") == [(3,)]
+
+
+def test_an_explicit_path_create_in_a_folder_that_differs_by_case_is_refused_at_validation(served, writer):  # noqa: F811
+    """A folder that only a binary holds, whose file the projection has not written: no sibling listing shows it."""
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test", binaries=(write.BinaryRecord(f"{NOTES}/Media/x.png", sha(b"x"), 1),)
+    ))
+    before = revision(served)
+    path = f"{NOTES}/media/n.md"
+
+    for validate_only in (True, False):
+        with pytest.raises(CreateFileError) as error:
+            create_file.create_file(served, path=path, content=BODY.decode(), validate_only=validate_only)
+        assert error.value.code == case_check.COLLISION
+        assert f"Use `{NOTES}/Media/`" in error.value.reason
+
+    assert revision(served) == before
+    assert not (served / path).exists()
+
+
+def test_an_explicit_path_create_beside_a_page_of_the_other_spelling_of_a_split_folder_is_refused_at_validation(
+    served, writer,  # noqa: F811
+):
+    """The write lands in the folder spelling that holds most pages, where a page of the other spelling is its twin."""
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "split",
+        puts=(
+            write.PagePut(f"{NOTES}/Garden/Foo.md", BODY),
+            write.PagePut(f"{NOTES}/garden/b.md", BODY),
+            write.PagePut(f"{NOTES}/garden/c.md", BODY),
+        ),
+    ))
+    before = revision(served)
+    path = f"{NOTES}/Garden/foo.md"
+
+    for validate_only in (True, False):
+        with pytest.raises(CreateFileError) as error:
+            create_file.create_file(served, path=path, content=BODY.decode(), validate_only=validate_only)
+        assert error.value.code == case_check.COLLISION
+        assert f"`{NOTES}/Garden/Foo.md`" in error.value.reason and "Choose another name" in error.value.reason
+
+    assert revision(served) == before
+    assert rows(served, "SELECT COUNT(*) FROM store_pages WHERE path GLOB ?", f"{NOTES}/[Gg]arden/[Ff]oo.md") == [(1,)]
+
+
+def test_an_explicit_path_move_onto_a_twin_is_refused_and_a_case_only_move_is_not(served, writer):  # noqa: F811
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "split",
+        puts=(
+            write.PagePut(f"{NOTES}/Garden/Foo.md", BODY),
+            write.PagePut(f"{NOTES}/garden/b.md", BODY),
+            write.PagePut(f"{NOTES}/garden/c.md", BODY),
+        ),
+    ))
+    before = revision(served)
+
+    with pytest.raises(move_file.MoveFileError) as error:
+        move_file.move_file(served, old_path=BETA, new_path=f"{NOTES}/Garden/foo.md", validate_only=True)
+    assert error.value.code == case_check.COLLISION and "Choose another name" in error.value.reason
+
+    moved = move_file.move_file(served, old_path=ALPHA, new_path=ALPHA.replace("Alpha", "alpha"), validate_only=True)
+    assert moved is not None and revision(served) == before
 
 
 def test_an_upload_refuses_a_name_that_differs_by_case_from_a_stored_one_before_any_bytes_land(served):  # noqa: F811
@@ -318,6 +399,31 @@ def _volume_folds_case(directory: Path) -> bool:
         probe.unlink()
 
 
+def test_a_twin_page_is_held_and_never_written_over_the_file_that_the_other_spelling_projected(stored, writer):  # noqa: F811
+    """Where the volume folds case, two stored spellings open one file, which a hard link stands for here.
+
+    The importer leaves the twin's path to the projector while its write is queued. The projector finds the
+    other spelling's bytes at that path: it holds them as an outside edit and leaves the file and both stored
+    pages as they are.
+    """
+    twin = f"{NOTES}/alpha.md"
+    twin_body = BODY.replace(b"Seed", b"Twin")
+    write.commit(writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "twin", puts=(write.PagePut(twin, twin_body),)))
+    os.link(stored / ALPHA, stored / twin)
+    projected = (stored / ALPHA).read_bytes()
+    alpha_sha = rows(stored, "SELECT sha256 FROM store_pages WHERE path = ?", ALPHA)
+
+    swept = importer.Importer(stored, run=lambda work: work(writer)).sweep()
+    report = projector.Projector(stored, run=lambda work: work(writer)).run_pass()
+
+    assert swept.imported == [] and swept.held == [] and swept.moved == {}
+    assert rows(stored, "SELECT sha256 FROM store_pages WHERE path = ?", ALPHA) == alpha_sha
+    assert report.held == 1 and not report.deferred
+    assert (stored / ALPHA).read_bytes() == projected and (stored / twin).read_bytes() == projected
+    assert rows(stored, "SELECT path FROM store_held") == [(twin,)]
+    assert rows(stored, "SELECT sha256 FROM store_pages WHERE path = ?", twin) == [(sha(twin_body),)]
+
+
 def test_a_projected_case_only_move_leaves_one_file_and_no_hold(stored, writer):  # noqa: F811
     """Runs only where the filesystem folds case (a macOS or Windows runner): Linux keeps two files."""
     if not _volume_folds_case(stored):
@@ -343,6 +449,23 @@ def test_an_outside_case_only_rename_imports_as_a_move_on_a_volume_that_folds_ca
 
     assert report.moved == {renamed: ALPHA} and report.held == []
     assert rows(stored, "SELECT path FROM store_pages WHERE lower(path) = lower(?)", ALPHA) == [(renamed,)]
+
+
+def test_an_outside_case_only_folder_rename_imports_every_page_as_a_move_on_a_volume_that_folds_case(stored, writer):  # noqa: F811
+    """The person renames `Notes` to `notes`: the sweep settles each page of it as a move, and none as a delete."""
+    if not _volume_folds_case(stored):
+        pytest.skip("this volume keeps case, so a case-only rename is two names here")
+    lowered = NOTES.replace("Notes", "notes")
+    pages = [path for (path,) in rows(stored, "SELECT path FROM store_pages WHERE path GLOB ? ORDER BY path", f"{NOTES}/*")]
+    (stored / NOTES).rename(stored / lowered)
+
+    report = importer.Importer(stored, run=lambda work: work(writer)).sweep()
+
+    assert pages and report.held == [] and report.unjudged == {}
+    assert set(pages) <= set(report.moved.values())
+    assert rows(stored, "SELECT COUNT(*) FROM store_pages WHERE path GLOB ?", f"{NOTES}/*") == [(0,)]
+    assert rows(stored, "SELECT COUNT(*) FROM store_pages WHERE path GLOB ?", f"{lowered}/*") == [(len(pages),)]
+    assert rows(stored, "SELECT COUNT(*) FROM store_held") == [(0,)]
 
 
 # -- the check's work -------------------------------------------------------------------------------

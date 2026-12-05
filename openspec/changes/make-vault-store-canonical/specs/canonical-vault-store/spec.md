@@ -627,7 +627,12 @@ The case-collision check SHALL ignore paths a move or deletion in the same commi
 - **AND** the first page keeps its name
 
 ### Requirement: Store paths fold case
-The store SHALL key each stored page path and binary path with one fold: Unicode NFC, then full case folding, of the whole path (`held_fs.vault_name_key`). Two stored paths are case twins when their keys are equal and their spellings differ, pages and binaries together. Two spellings of one folder, such as `Garden/a.md` beside `garden/b.md`, are twins too. Export, the migration preflight and the live count SHALL decide twins with one function. The fold SHALL apply on every platform.
+The store SHALL key each stored page path and binary path with one fold: Unicode NFC, then full case folding, of the whole path (`held_fs.vault_name_key`). Two stored paths are case twins when their keys are equal and their spellings differ, pages and binaries together. Two spellings of one folder, such as `Garden/a.md` beside `garden/b.md`, are twins too. Export, the migration preflight and the count SHALL decide twins with one function. The fold SHALL apply on every platform.
+
+#### Scenario: A governed write adds no twin
+- **WHEN** a governed write passes validation and its commit runs on a store that holds no twin
+- **THEN** the store still holds no twin
+- **AND** a twin that an outside edit on a volume that keeps case, or an older build, wrote stays stored and editable
 
 #### Scenario: A folder split across a page and a binary is a twin
 - **WHEN** a governed commit records the binary `files/chart.png` while the store holds the page `Files/a.md` (commit level)
@@ -664,7 +669,7 @@ The case check SHALL read rows by key. For each new path it SHALL read the rows 
 - **AND** each query of the check searches the key index
 
 ### Requirement: Validation reads the same keys before any bytes land
-The names function, folder steering and the preservation of uploads SHALL read the keys of every spelling of a folder before any bytes land. A new folder whose key an existing folder holds SHALL be steered to the existing spelling. A new file whose key an existing file holds SHALL take a numbered suffix. No governed write that passes validation SHALL meet `CASE_COLLISION` at its commit.
+The names function and folder steering SHALL read the keys of every spelling of a folder before any bytes land. A new folder whose key an existing folder holds SHALL be steered to the existing spelling, and a new file whose key an existing file holds SHALL take a numbered suffix. A door that takes its path from its caller, such as a create, a move or an upload, SHALL refuse what the commit would refuse, with the commit's own code and advice, before any write.
 
 #### Scenario: A governed create in a third spelling is steered to an existing spelling
 - **WHEN** a governed write creates `GARDEN/d.md` in a store that holds `Garden/a.md` and `garden/b.md`
@@ -676,8 +681,21 @@ The names function, folder steering and the preservation of uploads SHALL read t
 
 #### Scenario: An upload whose name differs only by case from a stored file is refused
 - **WHEN** a person uploads `Survey/tide.txt` while the store holds `Survey/Tide.txt`
-- **THEN** the upload is refused with `ARTIFACT_EXISTS`, naming the stored path
+- **THEN** the upload is refused with `ARTIFACT_EXISTS`, naming the stored path and telling the person to choose another name
 - **AND** no bytes of the upload land
+
+#### Scenario: An explicit-path create in a folder that differs only by case is refused before any write
+- **WHEN** a governed create names `Notes/media/n.md` while the store holds only the binary `Notes/Media/x.png` below that folder
+- **THEN** the create is refused with `CASE_COLLISION` before any store write, naming `Notes/Media/`
+
+#### Scenario: An explicit-path create beside a twin in a split folder is refused before any write
+- **WHEN** a governed create names `Notes/Garden/foo.md` while the store holds `Notes/Garden/Foo.md` and two pages in `Notes/garden/`
+- **THEN** the create is refused with `CASE_COLLISION` before any store write, naming `Notes/Garden/Foo.md` and telling the person to choose another name
+
+#### Scenario: An explicit-path move onto a stored twin is refused, and a case-only move is not
+- **WHEN** a governed move sends a page to `Notes/Garden/foo.md` in the store above, and another move sends a page to the other-case spelling of its own name
+- **THEN** the first move is refused with `CASE_COLLISION` before any store write, telling the person to choose another name
+- **AND** the second move passes validation
 
 ### Requirement: Case keys arrive without a schema revision
 The store SHALL keep the keys in a side table with one row for each stored page and binary path, and SHALL add no column to the page or binary tables. It SHALL create the table without a schema revision, so a build without it still serves the store. At start, before it serves a write, it SHALL add the keys that a path lacks and drop those of a path that is gone, and SHALL rebuild every key when the fold or its Unicode data changes. A backfill SHALL NOT fail on case twins.
@@ -687,7 +705,7 @@ The store SHALL keep the keys in a side table with one row for each stored page 
 - **THEN** the store starts, keys the new page and drops the key of the deleted page before it serves a write
 
 ### Requirement: A store that already holds case twins stays usable
-A store that holds case twins SHALL start. A write into either existing spelling SHALL proceed, and so SHALL a path-variants move into the canonical spelling. A governed commit that adds a third spelling or a new full-path twin SHALL be refused. `store-mode status` and the doctor SHALL count the twins live at call time, name the pairs, and name the path-variants preview and apply as the fix, or a hand rename where path-variants declines.
+A store that holds case twins SHALL start. A write into either existing spelling SHALL proceed, and so SHALL a path-variants move into the canonical spelling. A governed commit that adds a third spelling or a new full-path twin SHALL be refused. `store-mode status` and the doctor SHALL count the twins from the case keys as of their last refresh and name the pairs and the fix. A store without keys SHALL read as not counted yet, never as a failure.
 
 #### Scenario: A store that already holds case twins starts and stays usable
 - **WHEN** a store that an older build wrote holds `x.md` beside `X.md` and `Garden/a.md` beside `garden/b.md`, all with no keys
@@ -705,6 +723,11 @@ A store that holds case twins SHALL start. A write into either existing spelling
 - **WHEN** a store holds one pair, and a write deletes one page of that pair
 - **THEN** the next `store-mode status` counts no twin
 
+#### Scenario: A store without case keys is not counted yet
+- **WHEN** `store-mode status` or the doctor reads a store that holds no case keys, because no build with them has opened it
+- **THEN** the figure is `unknown` and the doctor says the twins are not counted yet and asks for a restart
+- **AND** the doctor reports no store failure
+
 ### Requirement: The migration preflight refuses case twins
 The migration preflight SHALL refuse a vault that holds case twins, a folder split included, with `CASE_COLLISION`. The refusal SHALL name each pair and the rename that resolves it: the path-variants merge, or a hand rename where path-variants declines. The dry run, the managed upgrade and the first-start migration SHALL each run it, and the vault SHALL stay in file mode.
 
@@ -718,7 +741,7 @@ The migration preflight SHALL refuse a vault that holds case twins, a folder spl
 - **THEN** it refuses with `CASE_COLLISION`, naming the pair and a hand rename
 
 ### Requirement: An outside edit imports at the person's path, case twin or not
-An outside edit, a binary included, SHALL import at the person's path although it makes a case twin, and the case check SHALL NOT refuse it. The twin SHALL show in the live count and in the audit's path-variants finding. Where the filesystem folds case, a person's rename of a stored page that differs only by case SHALL import as a move of that page, and a projected case-only move SHALL leave one file and no hold.
+An outside edit, a binary included, SHALL import at the person's path although it makes a case twin, and the case check SHALL NOT refuse it. The twin SHALL show in the count and in the audit's path-variants finding. Where the filesystem folds case, a person's rename of a stored page that differs only by case SHALL import as a move of that page, and a projected case-only move SHALL leave one file and no hold.
 
 #### Scenario: An outside file beside a stored page that differs only by case imports
 - **WHEN** an import sweep finds an outside `Notes/foo.md` beside the stored `Notes/Foo.md`, and another changed file

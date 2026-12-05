@@ -558,15 +558,17 @@ def evidence_artifact(
     return evidence_folder(vault_root, scope, category) / name, protected
 
 
-def stored_case_twin(vault_root: Path, artifact_path: Path) -> str | None:
-    """The stored spelling that the artifact's path would split by case; None in file mode.
+def case_collision(vault_root: Path, artifact_path: Path) -> str | None:
+    """Why the artifact's path would split a stored spelling by case, or None; always None in file mode.
 
-    The store refuses such a name when its commit runs, after the bytes are on disk, so every door
-    that checks that a name is free asks this too.
+    The store refuses such a name when its commit runs, after the bytes are on disk, so every door that
+    checks that a name is free asks this too. The text is the commit's own: a file twin says to choose
+    another name, and a folder twin names the folder spelling that the vault holds.
     """
     from .vault_store import read
 
-    return read.stored_case_twin(vault_root, artifact_path.relative_to(vault_root).as_posix())
+    refusal = read.case_refusal(vault_root, artifact_path.relative_to(vault_root).as_posix())
+    return None if refusal is None else refusal.message
 
 
 def too_large(limit: int) -> PreserveError:
@@ -736,18 +738,11 @@ def preserve(
         taken = True  # A filing whose deletion its witness cannot confirm still holds its name.
     # The store refuses a name that differs only by case from a stored path, and its bytes would already be on
     # disk by then, so a twin of the stored name counts as taken here, before any bytes land.
-    twin = None if taken else stored_case_twin(vault_root, artifact_path)
-    if twin is not None:
+    collision = None if taken else case_collision(vault_root, artifact_path)
+    if collision is not None:
         if _allocation is not None:
             raise DefiniteNoEffect.destination_exists(_allocation["destination"])
-        return _raise(
-            "ARTIFACT_EXISTS",
-            ["filename"],
-            (
-                f"{artifact_path.relative_to(vault_root).as_posix()!r} differs only by case from the stored "
-                f"{twin!r}, and one vault cannot hold both. Evidence is append-only; pick a new filename."
-            ),
-        )
+        return _raise("ARTIFACT_EXISTS", ["filename"], collision)
     if taken:
         if _allocation is not None:
             raise DefiniteNoEffect.destination_exists(_allocation["destination"])

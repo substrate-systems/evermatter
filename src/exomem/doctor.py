@@ -1385,7 +1385,8 @@ def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
     """Warn when a store-mode vault holds paths that differ only by case; None when it holds none.
 
     The twins stay readable and editable, and a volume that folds case would merge each pair into one
-    entry, so the check names the fix. It counts at the call, never from a stored figure.
+    entry, so the check names the fix. It counts at the call, from the stored case keys as of their last
+    refresh, and says so. A store that no build with the keys has opened is not counted yet, which is no failure.
     """
     if vault_root is None or not vault_root.is_dir():
         return None
@@ -1403,13 +1404,19 @@ def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
             f"The store's case twins could not be counted ({getattr(error, 'code', type(error).__name__)}).",
             "Fix the store failure that the vault store checks in this report name.",
         )
+    if figure == mode.UNKNOWN:
+        return _check(
+            "vault_store_case_twins", "warn",
+            "The store's case twins are not counted yet: its case keys are added when the service starts on this build.",
+            "Restart the service; this check then counts them.",
+        )
     if not figure["count"]:
         return None
     shown = "; ".join(" and ".join(f"`{name}`" for name in pair) for pair in figure["shown"])
     more = figure["count"] - len(figure["shown"])
     return _check(
         "vault_store_case_twins", "warn",
-        f"The store holds {figure['count']} pair(s) of paths that differ only by case: {shown}"
+        f"The store holds {figure['count']} pair(s) of paths that differ only by case, as of {figure['as_of']}: {shown}"
         + (f", and {more} more." if more > 0 else "."),
         figure["fix"],
         details=figure,
