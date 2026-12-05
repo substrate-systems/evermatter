@@ -235,6 +235,8 @@ def test_a_window_holds_an_item_timed_during_its_last_day(store, tmp_path):
                                                   "note": "Saturday"}, why="plan the call")
     assert [row["plan_id"] for row in window(store, FIRST, column="starts_at")["rows"]] == [KEY]
     assert window(store, SECOND, column="starts_at")["state"] == "none"
+    open_ended = query(store, bounded=True, date_column="starts_at", date_from=FIRST, date_to="9999-12-31")
+    assert [row["plan_id"] for row in open_ended["rows"]] == [KEY]
     with pytest.raises(OpError, match="type date or datetime"):
         window(store, FIRST, column="note")
 

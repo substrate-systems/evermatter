@@ -113,10 +113,12 @@ def _query_arguments(args):
     if "plan_id" in args:
         # One named item is found whatever its lifecycle.
         return {"filters": [{"column": "plan_id", "op": "eq", "value": args["plan_id"]}], "lifecycle": "all", "limit": 1}
-    # The window ends before the next day starts, so an item timed during the last day stays in it.
-    column, after = args["date_column"], dt.date.fromisoformat(args["date_to"]) + dt.timedelta(days=1)
+    # The window ends before the next day starts, so an item timed during the last day stays in it. The last
+    # calendar day has no next day, and nothing lies after it.
+    column, last = args["date_column"], dt.date.fromisoformat(args["date_to"])
+    after = [] if last == dt.date.max else [{"column": column, "op": "lt", "value": (last + dt.timedelta(days=1)).isoformat()}]
     return {"date_column": column, "date_from": args["date_from"], "sort_by": column, "limit": _limit(args),
-            "filters": [{"column": column, "op": "lt", "value": after.isoformat()}]}
+            "filters": after}
 
 
 def _query_store(writer, args):
