@@ -38,6 +38,7 @@ from .kbdir import managed_join, managed_relative, managed_root, managed_split
 from .source_coverage import CAPTURE_HEADING, fence_for, fenced_capture
 from .vault import (
     MISSING_CONTENT_HASH,
+    CreateOnlyConflict,
     LogEntry,
     PathGuard,
     PlannedWrite,
@@ -230,10 +231,13 @@ def _resolve_manifest_path(root: Path, manifest_path: str | None, today: dt.date
         connector_boundary.require_create(root, rel)
     except ValueError as error:
         raise AdoptError("WRITE_REFUSED", "target is unavailable") from error
+    from .vault_store import read as store_read
+
     if defaulted:
         target = unique_path(target.parent, target.stem, target.suffix, vault_root=root)
         rel = target.relative_to(root).as_posix()
-    elif target.exists():
+    elif store_read.page_exists(root, rel):
+        # In store mode the store holds the manifest; its file may lag or be gone.
         raise AdoptError("MANIFEST_EXISTS", f"manifest already exists: {rel}")
     else:
         from . import prior_claims
@@ -361,9 +365,13 @@ def _save_manifest(
     _require_kb(root)
     target, rel = _resolve_manifest_path(root, manifest_path, today)
     content = _render_manifest(report, rel_path=rel, today=today)
-    writes = [PlannedWrite(path=target, content=content)]
+    # Create-only: a manifest that another write creates after the check above is kept.
+    writes = [PlannedWrite(path=target, content=content, create_only=True)]
     warnings = _add_manifest_index_writes(root=root, writes=writes, rel_path=rel, today=today)
-    batch_atomic_write(writes, vault_root=root)
+    try:
+        batch_atomic_write(writes, vault_root=root)
+    except CreateOnlyConflict as conflict:
+        raise AdoptError("MANIFEST_EXISTS", f"manifest already exists: {rel}") from conflict
     return {"path": rel, "ref": context_refs.manifest_ref(rel), "warnings": warnings}
 
 
