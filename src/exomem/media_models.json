@@ -556,7 +556,7 @@
           "sha256": "6f327246b50388f3c176ae304bd95767ea6dc0c9ae92153ef8cbe210b3c14884"
         },
         "rapidocr": {"lang_type": "japan", "ocr_version": "PP-OCRv6", "model_type": "small"},
-        "threshold": 0.6,
+        "threshold": 0.5,
         "guard": {"min_letters": 1, "min_score": 0.5},
         "replaceable_scripts": ["Latn"]
       },
@@ -574,7 +574,7 @@
         "rapidocr": {"lang_type": "cyrillic", "ocr_version": "PP-OCRv5", "model_type": "mobile"},
         "threshold": 0.8,
         "guard": {"min_letters": 1, "min_score": 0.5},
-        "replaceable_scripts": ["Latn"]
+        "replaceable_scripts": []
       }
     },
     "decision": {"region_floor": 0.5, "kana_share": 0.23, "side_limit": 2000},

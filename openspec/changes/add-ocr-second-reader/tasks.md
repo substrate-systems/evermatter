@@ -14,8 +14,9 @@ The tasks run in this order. No task reads a held-out page before task 1 records
   Outcome: the private record and the labels it needed exist and hold no picture text.
 - [x] 1.3 Apply the selection rules of design decisions 1 to 5 to the tuning pages and the record of 1.2. Set each recogniser's threshold, guard values and replaceable scripts, and the kana share and the timeout. Record the values in this file, and commit them before task 3 starts.
   Outcome: the commit that ticks this task records these values in `media_models.json`. No held-out page was read.
-  - Japanese: threshold 0.6; guard 1 letter, score 0.5; replaces Latin (all three conditions of decision 3 hold).
-  - Cyrillic: threshold 0.8; guard 1 letter, score 0.5; replaces Latin (all three conditions of decision 3 hold).
+  - The tuning pages count as the product reads them: Tesseract's side comes from the product's image OCR, which turns a photo upright by its EXIF orientation.
+  - Japanese: threshold 0.5; guard 1 letter, score 0.5; replaces Latin (all three conditions of decision 3 hold).
+  - Cyrillic: threshold 0.8; guard 1 letter, score 0.5; replaces no Latin, because no Cyrillic tuning page that Tesseract reads mostly as Latin has a gaining replacement.
   - Kana share: half the lowest key kana share of the Japanese tuning pages, rounded down to two places.
   - Read timeout and start timeout: each at least three times the slowest read or start on the copy.
   - Neither guard took its ceiling: each takes the smallest values that decision 4 allows, and a minimum score at the region floor removes nothing. Held-out rule 6 decides whether replacing Latin holds.
