@@ -25,6 +25,16 @@ A Records or Planning append or update SHALL convert a value whose JSON type dif
 - **WHEN** an `add_plan_item` call sends the integer 3 for a string field of the plan's collection
 - **THEN** the item commits with "3" and the reply reports the conversion
 
+### Requirement: A Planning motivation is not converted
+
+A Planning append or update SHALL NOT convert a `motivation` that the collection declares as an array. A value that is not a list SHALL stay refused before schema type-checking.
+
+#### Scenario: A single motivation reference is refused
+
+- **WHEN** an `add_plan_item` call sends one `exomem://memory/<uuid>` reference as `motivation`, not a list
+- **THEN** the call is refused because motivation must be a list
+- **AND** nothing is converted
+
 ### Requirement: Only a write's own fields are repaired
 
 The conversion SHALL apply only to the fields that an append or update writes. Enum values SHALL NOT be case-folded, and every other mismatch SHALL stay refused. Revalidation of stored values, a manifest revision included, SHALL NOT convert.
