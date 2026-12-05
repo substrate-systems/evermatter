@@ -601,7 +601,6 @@ class ReferenceIndex:
             with reserved_paths._identity_coordination_scope(
                 self.vault_root,
                 descriptor_ids=("refs-store",),
-                identity_may_change=False,
             ):
                 with reserved_paths._sqlite_owner_target_scope(
                     self.vault_root,
@@ -1942,15 +1941,36 @@ def _store_identity_owners(
 
     A page whose derivation trails its stored bytes (``derivation.underived_parsed``) answers
     from those bytes, by the rule that its drain applies (``identity_row``): a page that a failed
-    delete left with its row is not an owner, and one that a failed write gave an id is. Any
-    pending page could claim a wanted id, so the check reads them all, and a backlog past
-    ``UNDERIVED_CAP`` refuses it (``read.backlog_too_large()``).
+    delete left with its row is not an owner, and one that a failed write gave an id is. The
+    pending pages that could claim a wanted id come from the claims their commits recorded
+    (``_pending_claimants``).
     """
     wanted = list(dict.fromkeys(ids))
     root = Path(vault_root)
     return _from_store_identities(
-        vault_root, lambda conn: _owners_at(conn, root, wanted, _underived_identities(conn, root))
+        vault_root,
+        lambda conn: _owners_at(conn, root, wanted, _pending_claimants(conn, root, wanted)),
     )
+
+
+def _pending_claimants(
+    conn: sqlite3.Connection,
+    root: Path,
+    ids: Iterable[str] = (),
+    *,
+    id_range: tuple[str, str] | None = None,
+) -> dict[str, IdentityRow | None]:
+    """The identity rows, from their stored bytes, of the pending pages that could hold one of
+    ``ids`` or an id in ``id_range`` (from, before).
+
+    Each commit records the id that its page's bytes claim on the page's derivation intent
+    (``derivation.claimants``), so an indexed read finds these pages whatever the backlog. A store
+    whose writer has not recorded claims yet reads every pending page, and a backlog past
+    ``UNDERIVED_CAP`` refuses that read (``read.backlog_too_large()``).
+    """
+    from .vault_store import derivation
+
+    return _underived_identities(conn, root, derivation.claimants(conn, ids, id_range=id_range))
 
 
 def _underived_identities(
@@ -2062,25 +2082,25 @@ def store_owners_by_prefix(vault_root: Path, prefix: str) -> tuple[str, ...] | N
 
     One read through the id index, with the rule of ``_store_identity_owners`` for a page whose
     derivation trails its stored bytes, so a page saved a moment ago is found by its id at once.
-    Any pending page could hold an id under ``prefix``, so a backlog past ``UNDERIVED_CAP`` refuses
-    the read (``read.backlog_too_large()``).
     """
     root = Path(vault_root)
     # The first string after every one that starts with ``prefix``, for an index range.
     end = prefix[:-1] + chr(ord(prefix[-1]) + 1)
 
     def owners(conn: sqlite3.Connection) -> tuple[str, ...]:
-        underived = _underived_identities(conn, root)
-        found = {
-            str(exomem_id)
+        rows = [
+            (str(exomem_id), str(path))
             for exomem_id, path in conn.execute(
                 f"SELECT exomem_id, path FROM {_identities(conn)} "  # noqa: S608
                 "WHERE status = 'valid' AND exomem_id >= ? AND exomem_id < ?",
                 (prefix, end),
             )
-            if path not in underived
-        }
-        for row in underived.values():
+        ]
+        # A row of a pending page is stale: the page's bytes decide, as in ``_owners_at``.
+        pending = _underived_identities(conn, root, {path for _id, path in rows})
+        found = {exomem_id for exomem_id, path in rows if path not in pending}
+        claimants = _pending_claimants(conn, root, id_range=(prefix, end))
+        for row in {**pending, **claimants}.values():
             identifier = None if row is None or row[4] != "valid" else row[1]
             if identifier is not None and identifier.startswith(prefix):
                 found.add(identifier)
@@ -2166,7 +2186,7 @@ def _relative_markdown(vault_root: Path, path: Path) -> str | None:
 
 def is_scanned_page(rel: str) -> bool:
     """Whether the reference scan reads this path: a Markdown page in the Knowledge Base."""
-    if managed_split(rel) is None or not rel.lower().endswith(".md"):
+    if managed_split(rel) is None or not may_claim_id(rel):
         return False
     return not vault_module.in_excluded_scan_dir(rel)
 
@@ -2287,12 +2307,40 @@ def _identity_from_bytes(rel: str, raw: bytes) -> tuple[str, str | None, str, st
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return rel, None, "", "", _UNREADABLE
-    # Parse what text mode reads (universal newlines) but hash the bytes as
-    # stored: recall custody proves a page by the digest of its bytes, so a
-    # CRLF page hashed after newline translation could never be proven.
-    fm, _, _ = vault_module.parse_frontmatter(text.replace("\r\n", "\n").replace("\r", "\n"))
-    held = read_identity(fm)
+    # Hash the bytes as stored: recall custody proves a page by the digest of its bytes, so a CRLF
+    # page hashed after newline translation could never be proven.
+    held = _identity_of_text(text)
     return rel, held.id, held.raw, vault_module.content_hash(text), held.status
+
+
+def _identity_of_text(text: str) -> NoteIdentity:
+    # Parse what text mode reads (universal newlines).
+    fm, _, _ = vault_module.parse_frontmatter(text.replace("\r\n", "\n").replace("\r", "\n"))
+    return read_identity(fm)
+
+
+def may_claim_id(rel: str) -> bool:
+    """Whether a page at ``rel`` can hold an id.
+
+    Any Markdown page can, whatever the scan rule of the moment.
+    """
+    return rel.lower().endswith(".md")
+
+
+def claimed_id(rel: str, raw: bytes) -> str:
+    """The normalized id that one page's bytes claim, or '' when they claim none.
+
+    A derivation intent records it (``derivation.enqueue``), so a read by id finds a waiting page
+    through an index. It skips the scan rule, which configuration may change while the page waits:
+    every page that ``identity_row`` could give an id then holds its claim.
+    """
+    if not may_claim_id(rel):
+        return ""
+    try:
+        held = _identity_of_text(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        return ""
+    return held.id if held.status == "valid" and held.id else ""
 
 
 def identity_row(vault_root: Path, rel: str, raw: bytes) -> IdentityRow | None:

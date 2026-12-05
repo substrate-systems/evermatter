@@ -617,53 +617,64 @@ def _write_durable_json(vault_root: Path, path: Path, payload: Mapping[str, Any]
             if current.ok or current.error.code != "MISSING":
                 with current.require() as existing:
                     destination = existing.version()
-            with ExitStack() as stage:
-                with _lifecycle_name_change(
-                    vault_root, partial(reserved_paths._name_holds, filesystem, parent, temporary, None),
-                ):
+
+            def unchanged() -> bool:
+                return (reserved_paths._name_holds(filesystem, parent, temporary, None)
+                        and reserved_paths._name_holds(
+                            filesystem, parent, name, None if destination is None else destination.identity))
+
+            # One domain hold spans the temporary's whole life: a busy domain refuses before it exists, and a
+            # failure after it exists removes it under the same hold.
+            with ExitStack() as stage, _lifecycle_name_change(vault_root, unchanged):
+                writable = written = None
+                try:
                     require_parent()
                     writable = stage.enter_context(filesystem.file(
                         parent, temporary, access="write", create=True, exclusive=True,
                     ).require())
+                    written = writable.version()
                     require_parent()
                     reserved_paths._publish_owner_identity_delta(
                         vault_root, _GOVERNANCE_TREE, put={temporary_name: writable.identity}, remove={},
                     )
-                filesystem.write(writable, encoded).require()
-                version = writable.version()
-
-                def installing_unchanged() -> bool:
-                    return (reserved_paths._name_holds(filesystem, parent, temporary, version.identity)
-                            and reserved_paths._name_holds(
-                                filesystem, parent, name, None if destination is None else destination.identity))
-
-                try:
-                    with _lifecycle_name_change(vault_root, installing_unchanged):
-                        if destination is None:
-                            # The vault can support no-replace rename without supporting hard links.
-                            with filesystem.file(parent, temporary, access="mutate").require() as staged:
-                                if staged.version() != version:
-                                    raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker changed before installation")
-                                require_parent()
-                                filesystem.rename(staged, parent, name).require()
-                                installed = staged.identity
-                        else:
-                            installed = held_fs.install_temporary(
-                                filesystem, parent, temporary, name, expected_identity=version.identity,
-                                expected_version=version, expected_destination=destination, before_install=require_parent,
-                            ).require()
-                        require_parent()
-                        reserved_paths._publish_owner_identity_delta(
-                            vault_root, _GOVERNANCE_TREE, put={route.logical_relative.as_posix(): installed},
-                            remove={temporary_name: version.identity},
-                        )
-                except (OSError, held_fs.HeldFsError, LifecycleError):
-                    # Preserve the installation refusal if the completed temporary can no longer be proved ours.
-                    with suppress(OSError, held_fs.HeldFsError, LifecycleError, OpError, RuntimeError):
-                        _unlink_lifecycle_name(vault_root, filesystem, route, parent, temporary, staged=(writable, version))
+                    try:
+                        filesystem.write(writable, encoded).require()
+                    finally:
+                        # Even a failed write is this writer's own change to the temporary.
+                        written = writable.version()
+                    version = written
+                    if destination is None:
+                        # The vault can support no-replace rename without supporting hard links.
+                        with filesystem.file(parent, temporary, access="mutate").require() as staged:
+                            if staged.version() != version:
+                                raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker changed before installation")
+                            require_parent()
+                            filesystem.rename(staged, parent, name).require()
+                            installed = staged.identity
+                    else:
+                        installed = held_fs.install_temporary(
+                            filesystem, parent, temporary, name, expected_identity=version.identity,
+                            expected_version=version, expected_destination=destination, before_install=require_parent,
+                        ).require()
+                    require_parent()
+                    reserved_paths._publish_owner_identity_delta(
+                        vault_root, _GOVERNANCE_TREE, put={route.logical_relative.as_posix(): installed},
+                        remove={temporary_name: version.identity},
+                    )
+                except Exception:
+                    # The held allocation and its last own version prove the temporary ours. One that changed since
+                    # stays, the original refusal stands, and the scope drops the inventory as a name no longer holds.
+                    if written is not None:
+                        with suppress(Exception):
+                            _unlink_lifecycle_name(
+                                vault_root, filesystem, route, parent, temporary, staged=(writable, written),
+                            )
                     raise
             if not filesystem.name_changes_flush_parents:
                 filesystem.flush_directory(parent).require()
+    except OpError as exc:
+        # A busy identity domain refuses like any other marker failure, so callers still roll back.
+        raise LifecycleError(exc.code, exc.message) from exc
     except (OSError, held_fs.HeldFsError, RuntimeError) as exc:
         raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker could not be installed safely") from exc
 
@@ -677,6 +688,8 @@ def _unlink_durable(vault_root: Path, path: Path) -> None:
                 return
             with directory.require() as parent:
                 _unlink_lifecycle_name(vault_root, filesystem, route, parent, route.held_relative.name)
+    except OpError as exc:
+        raise LifecycleError(exc.code, exc.message) from exc
     except (OSError, held_fs.HeldFsError, RuntimeError) as exc:
         raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker could not be removed safely") from exc
 

@@ -1068,6 +1068,15 @@ release refuses a schema-22 store. Back up the store with the release that you
 run now before you upgrade. To go back, restore that backup, which loses later
 writes, or roll forward.
 
+Schema 23 records, on each page that waits for its search and identity rows,
+the id that the page claims. A read by a page's id then finds a page saved a
+moment ago, however many pages wait. It adds a nullable `claim` column and an
+index to the derivation queue, and the upgrade fills the claims of the pages
+that wait at that moment. It changes no page. Every earlier release refuses a
+schema-23 store. Back up the store with the release that you run now before
+you upgrade. To go back, restore that backup, which loses later writes, or roll
+forward.
+
 If an earlier release refuses at startup with `STATE_MIGRATION_MANIFEST_INVALID`
 or `STATE_COMPATIBILITY_UNSUPPORTED` after a rollback, the vault holds state
 that the release cannot use. Roll forward to a release that supports it.

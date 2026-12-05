@@ -50,7 +50,8 @@ SCHEMA_PENDING = "COLLECTION_STORE_SCHEMA_PENDING"
 EXPORTING = "COLLECTION_STORE_EXPORT_PENDING"
 SUPERSEDED = ".superseded-"
 _DROPPED = (schema.META_PUBLISHED_REPLICA_HEAD, schema.META_PUBLISHED_REPLICA_EPOCH,
-            schema.META_PENDING_REPLICA_PUBLICATION, authority.PENDING_CREATE)
+            schema.META_PENDING_REPLICA_PUBLICATION, schema.META_REPLICA_PUBLICATION_HELD,
+            authority.PENDING_CREATE)
 
 
 def _signature(found):
@@ -179,7 +180,9 @@ class Pending:
                   CUSTODY_LOST: "reads continue; collection writes and publication resume once "
                                 "single-host custody verifies again",
                   SCHEMA_PENDING: "the store keeps its earlier schema, and the migration is retried on the next "
-                                  f"use at least {RECHECK_SECONDS:g} s later"}
+                                  f"use at least {RECHECK_SECONDS:g} s later",
+                  replica.HELD_CODE: "reads continue; collection writes resume once the owner deletes the "
+                                     "leftover staging entries that it names"}
         message = (f"{self.reason}; recorded commit_seq {self.recorded}, local commit_seq {self.local}; "
                    + remedy.get(self.code, "reads continue; reconcile before collection writes resume"))
         if self.attention:

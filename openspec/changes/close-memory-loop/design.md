@@ -1840,18 +1840,19 @@ updated inventory, stamped with the current token. A gap in the chain discards
 the inventory. A previous release advances without a record. A process that
 dies inside a scope logs nothing. An owner whose failed effect may have changed
 a name that it could not register drops its own process's inventory and logs
-nothing either: the four owners that hold a name change, and a byte publication
-or move whose filesystem call reported success. A filesystem call that reports
-failure after it changed the name, and other owners that register after their
-effect, trust their own process's inventory as above, and the proof walk
-bounds the miss. A new original's stage is logged by the scope that creates it,
+nothing either: the four owners that hold a name change, and a byte
+publication, move, stage creation, view publication or policy mirror whose
+filesystem call reported success. External-state owners never enter the
+inventory. A filesystem call that reports failure after it changed the name
+trusts its own process's inventory as above, and the proof walk bounds the
+miss. A new original's stage is logged by the scope that creates it,
 before the custody step. More than 4,096 names, a logged name that its
-owner cannot hold, or a file that two owners claim also discard it. The log
-restarts after 1 MiB, so a standby stamped before the restart walks again. The
-change log is tenant state beside the token, like the inventory that it
-carries. It holds private names and no request content, so it is not a log or
-journal file under the cloud cell's logging rule, and its name says so. The
-carry rests on the premise of the in-process publication layer: an owner
+owner cannot hold, or a file that two owners claim also discard it. Each
+installed proof drops the records before its token, and the log restarts after
+1 MiB, so a standby stamped before either walks again. A captured-Source
+erasure empties the log, because a logged name can be that note's relations
+file. The change log is tenant state beside the token, like the inventory that
+it carries. The carry rests on the premise of the in-process publication layer: an owner
 publishes every name that it changes before it releases its domain. The first
 promotion from a release without the log still discards the inventory. Every
 advance moves the shared token, a process's own included, so an equal
@@ -1884,8 +1885,17 @@ Both optimistic samples take the gate and every owner
 domain. The final sample also bounds publication. The task walks outside those
 locks and retains its progress when it yields to foreground work. A changed
 generation invalidates the walk. An enumeration failure at an unchanged
-generation remains a failure. At each sample the task releases all locks before
-waiting for a busy domain. The fallback streams directory names and acquires
+generation remains a failure. At each sample the task waits for each owner
+domain in sorted order and keeps each one it wins, then waits for the gate.
+Within one process, a stream of short readers cannot take back a domain that
+the sample has won. Across processes each wait polls the OS lock, so another
+process that retakes a domain between polls can still delay the sample. The
+scope holds every registered domain. While the sample waits for a domain late
+in the order, the owners of the domains that it already holds wait too, each up
+to the mutation timeout, 5 seconds by default. Owners of domains that it does
+not hold yet keep publishing. What owners pay under churn is not measured.
+Promotion, a forget and each re-entry of the
+sliced fallback take the same ordered hold. The fallback streams directory names and acquires
 identities in bounded batches. At a foreground checkpoint it releases every
 identity lock. It resumes the candidate only when a new all-domain sample
 matches its recorded generation. It discards the candidate when that generation
@@ -1956,14 +1966,40 @@ sync tool or a restore can create the same names again, and the filesystem can
 give the new directory the recorded inode after a deletion. A new process
 therefore never removes a stage by identity and name alone: such a removal
 destroys a file that another program put at that name. The staging intent
-still retires, so the next copy uses a new workspace, and each interrupted
+still retires, so below the cap the next copy uses a new workspace, and each interrupted
 publication keeps at most one workspace. A kept workspace that holds only its
 stage, with or without the stage's SQLite journal, costs at most two copies of
 the store. A workspace with unknown contents holds whatever another program put
 there. The local service log names each kept workspace, and the owner deletes
-it by hand. No cap bounds how many workspaces stay. `doctor` warns while any
-workspace that nothing touched for an hour stays, with the count, each path and
-the bytes each holds. Until the ready phase records
+it by hand. While two entries with the workspace name prefix stay, publication
+allocates no new workspace, so repeated hard deaths cannot fill the disk. The
+cap counts entries, not bytes, so two small copies hold it as two large ones
+do. Its cost falls on the owner when it fires: the vault replica, which other
+machines and file sync read, stops updating until the owner deletes the entries,
+and only the service log and `doctor` say so; no tool reply does. It
+records a held state in the store that names those entries and the installed
+replica's file version, and the service log repeats its warning hourly. A retry
+that finds the same entries and the same replica file skips the whole-replica
+hash. A changed replica runs full settlement, so a foreign copy still sets
+divergence. Collection writes continue in the live store meanwhile, also after
+a restart or an upgrade on the same machine admits the same store instance
+again, and the replica stays pending. That admission records the new grant in
+the store and leaves the replica's older grant, which every later grant
+exceeds, so epoch fencing holds. Another machine finds the replica behind the
+recorded head and waits, as it does for any pending publication. Every step
+that must put the store in the replica before it acts waits for the deletion.
+Examples are an admission that starts a new store instance or holds an import
+original that the replica lacks, an idle handoff, a portability export, the
+store-mode claim, the reverse export to files and its abandon, a restore, and
+the owner's continue-past. An orderly stop cannot hand its lease back: it logs
+the failed handback, skips its stop-time managed-repair settlement, and leaves
+the lease to expire on its TTL. A restart on the same machine reclaims that
+unexpired lease at once, because the coordinator renews a lease for its own
+holder. After the owner deletes the entries, the next attempt
+publishes and clears the held state. `doctor` reports the held state that
+publication recorded, with each entry's path and bytes. Without one, it warns
+while any workspace that nothing touched for an hour stays, with the count, each
+path and the bytes each holds. Until the ready phase records
 the stage's digest, the copy retires its own stage when it ends, while it still
 holds the exact allocation and can take the name-change gate. When the gate is
 busy, the process keeps that allocation open, and its next staging recovery

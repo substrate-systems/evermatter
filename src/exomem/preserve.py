@@ -1702,9 +1702,11 @@ def ensure_media_sidecar(
     else:
         sidecar = binary_path.with_name(name + ".md")
     from .governance import connector_boundary
+    from .vault_store import read as store_read
 
-    connector_boundary.require_create(vault_root, sidecar.relative_to(vault_root).as_posix(), replace_existing=True)
-    if sidecar.exists():
+    sidecar_rel = sidecar.relative_to(vault_root).as_posix()
+    connector_boundary.require_create(vault_root, sidecar_rel, replace_existing=True)
+    if store_read.holds_file(vault_root, sidecar_rel):
         return sidecar, False
     _require_unclaimed_page(vault_root, sidecar)
     rel = binary_path.resolve().relative_to(vault_root.resolve()).as_posix()
@@ -1760,9 +1762,11 @@ def ensure_artifact_page(
     else:
         page = binary_path.with_name(f"{name}.md")
     from .governance import connector_boundary
+    from .vault_store import read as store_read
 
-    connector_boundary.require_create(vault_root, page.relative_to(vault_root).as_posix(), replace_existing=True)
-    if page.exists():
+    page_rel = page.relative_to(vault_root).as_posix()
+    connector_boundary.require_create(vault_root, page_rel, replace_existing=True)
+    if store_read.holds_file(vault_root, page_rel):
         return page, False
     _require_unclaimed_page(vault_root, page)
 

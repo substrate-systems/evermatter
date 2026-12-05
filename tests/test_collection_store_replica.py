@@ -107,6 +107,82 @@ def test_first_and_successive_publish_are_reopenable_business_snapshots(store):
         )
 
 
+
+def test_publication_holds_while_two_kept_workspaces_stay_and_resumes_once_they_go(store):
+    """Each hard death keeps a workspace that can hold a store copy. Without the cap, a crash loop
+    allocates one more per restart until the disk fills."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    kept = [collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in kept:
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+    expected = _commit(writer)
+
+    held = _publish(root, writer)
+
+    assert held.status == "held"
+    assert all(workspace.name in held.reason for workspace in kept)
+    assert sorted(path for path in collections.iterdir() if path.name.startswith(replica.WORKSPACE_PREFIX)) == kept
+    assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(writer)
+    for workspace in kept:
+        shutil.rmtree(workspace)
+    resumed = _publish(root, writer)
+    assert (resumed.status, resumed.commit_seq, resumed.head_hash) == ("published", *expected)
+    # A hold left on record would keep doctor warning after publication resumed.
+    assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
+
+
+def test_a_held_retry_skips_the_replica_hash_until_the_replica_changes(store, monkeypatch):
+    """A held publication retries each minute for as long as the entries stay. Hashing the whole replica
+    each time reads it end to end every minute; skipping the hash after the replica changed would hide
+    a foreign copy."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    for letter in "ab":
+        (collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}").mkdir()
+    _commit(writer)
+    assert _publish(root, writer).status == "held"
+    hashed = []
+    file_sha256 = snapshot._file_sha256
+    monkeypatch.setattr(snapshot, "_file_sha256", lambda *args: hashed.append(args) or file_sha256(*args))
+
+    assert _publish(root, writer).status == "held"
+    assert hashed == []
+
+    replica.replica_path(root).write_bytes(b"a foreign copy")
+    assert _publish(root, writer).status == "diverged"
+
+
+def test_doctor_reports_the_hold_that_publication_recorded(store):
+    """Doctor listed only folders that nothing touched for an hour, so it passed while a fresh folder
+    or a stray file held publication."""
+    from exomem import doctor
+
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    folder = collections / f"{replica.WORKSPACE_PREFIX}{'a' * 32}"
+    folder.mkdir()
+    stray = collections / f"{replica.WORKSPACE_PREFIX}{'b' * 32}"
+    stray.write_bytes(b"x" * 10)
+    _commit(writer)
+    assert _publish(root, writer).status == "held"
+
+    check = doctor._check_kept_replica_workspaces(root)
+
+    assert check is not None and check.status == "warn", check
+    assert check.message.startswith("Collection replica publication is held")
+    assert check.details["held"]["entries"] == [
+        {"path": folder.relative_to(root).as_posix(), "bytes": 0},
+        {"path": stray.relative_to(root).as_posix(), "bytes": 10},
+    ]
+    stray.unlink()
+    assert doctor._check_kept_replica_workspaces(root).status == "pass"
+
+
 @pytest.mark.parametrize("concurrent", [False, True])
 def test_a_new_lease_epoch_is_published_without_a_business_commit(store, concurrent):
     root, writer = store
