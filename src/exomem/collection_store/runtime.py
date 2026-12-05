@@ -2725,8 +2725,9 @@ class StoreServer:
                 store_check = query_runtime.current_deadline().queued_checkpoint()
             else:
                 # A read that is not a Records query keeps its allowance on the store thread in the form that never
-                # holds that thread waiting for a slot or a lock (`request_budget.ReadCheckpoint.queued`). The queued Records allowance is not that form: the
-                # release under it serves only the owner's whole release and refuses any other caller.
+                # holds that thread waiting for a slot or a lock (`request_budget.ReadCheckpoint.queued`). The queued
+                # Records allowance is not that form: the release under it serves only the owner's whole release and
+                # refuses any other caller.
                 store_check = request_budget.checkpoint_for_queue()
             with request_budget.checking(store_check):
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
