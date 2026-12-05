@@ -9,7 +9,7 @@
 - [x] 2.1 Add one accessor that reads note identity and returns an integrity error for two different values, and one writer that writes `evermatter_id`. Route every read and write through them.
 - [x] 2.2 Keep a conflicting note in the index without an identity, resolve neither value, and report it in the audit.
 - [x] 2.3 Update the scaffold's frontmatter reference and skill text to name `evermatter_id`.
-- [ ] 2.4 Ship every comparison over reference text through the stored spelling, collection grants included, in a readers release before the writer flip. Prove a rollback from the writers release with the product E2E's compatible-application step pinned to the published readers release (it covers the collection store), and with the other-scheme unit cases for the other stores.
+- [x] 2.4 Ship every comparison over reference text through the stored spelling, collection grants included, in a readers release before the writer flip. Prove a rollback from the writers release with the product E2E's compatible-application step pinned to the published readers release (it covers the collection store), and with the other-scheme unit cases for the other stores.
 
 ## 3. Note identity: the rewrite job (D3)
 
