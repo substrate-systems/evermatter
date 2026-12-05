@@ -54,3 +54,4 @@
 
 - [x] 8.1 Add failing tests: a refusal for room that no eviction can cover wakes nothing, and a pass drops a shortfall that the copies no longer cover. Wake only for covered room, and honour a shortfall on a personal pass only where the served pass's coverage check passes.
 - [x] 8.2 Add a failing test: a shortfall that needs more than one page is freed without a second refusal. Post the unspent remainder again, keeping the first ask's expiry.
+- [x] 8.3 Add a failing test: a store that missed the probe is reported slow, with waiting unknown, and the worker asks it again. Reserve "reconnect" for a store that is absent.

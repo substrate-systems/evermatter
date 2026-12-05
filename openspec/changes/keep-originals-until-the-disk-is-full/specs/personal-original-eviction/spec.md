@@ -135,6 +135,12 @@ A check before an upload's body, on a store that proves a copy by HEAD, SHALL ev
 - **THEN** the message says that the store is busy, not that it must be mounted, and counts the cached copies as usual
 - **AND** where they cover the shortfall the refusal offers a wait and carries `Retry-After`
 
+#### Scenario: The store is slow to answer
+
+- **WHEN** an allocation is refused, the idle copies cover the shortfall, and the store did not answer the probe in time
+- **THEN** the message says that the store is slow to answer and that Evermatter will evict once it does, and never says to reconnect it
+- **AND** whether waiting helps is unknown (null), the refusal carries no `Retry-After`, and the worker asks the store again after a short delay
+
 #### Scenario: More candidates than one read covers
 
 - **WHEN** an allocation is refused and the cached copies outnumber the fixed window that the refusal reads

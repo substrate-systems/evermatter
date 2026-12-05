@@ -5091,6 +5091,8 @@ EVICTION_OFF, EVICTION_NOT_AUTHORISED = "off", "not_authorised"
 EVICTION_STORE_UNAVAILABLE, EVICTION_DRAINED, EVICTION_NO_STORE = "store_unavailable", "drained", "no_store"
 #: The store has not answered yet because a preceding read still holds its slot: it will, so waiting can help.
 EVICTION_STORE_BUSY = "store_busy"
+#: The store did not answer the probe in time and may still do so; a store that is absent answers at once.
+EVICTION_STORE_SLOW = "store_slow"
 
 
 @dataclass(frozen=True, slots=True)
@@ -5099,14 +5101,15 @@ class Evictable:
 
     ``at_least`` marks a lower bound: the read stopped at its window, and more copies lie beyond it. ``blocked``
     names why eviction cannot run at all, in which case ``bytes`` is 0. ``store_busy`` says that the store did not
-    answer within the probe because an earlier read holds it, so the copies are counted but the worker will wait
-    for the store.
+    answer within the probe because an earlier read holds it, and ``store_slow`` that the probe ran out of time;
+    the copies are counted in both, and the worker waits for the store.
     """
 
     bytes: int
     at_least: bool = False
     blocked: str | None = None
     store_busy: bool = False
+    store_slow: bool = False
 
 
 def _retained_store_drained(vault: Path, config: dict[str, object]) -> bool:
@@ -5128,7 +5131,8 @@ def _eviction_blocked(vault: Path, config: dict[str, object]) -> str | None:
 
     A personal install's copies are verified by a filesystem store, so its root must answer for itself within a
     bounded read; another store's check is a HEAD, which the eviction itself makes and a refusal does not. A store
-    that an earlier read still holds is busy, not gone: the worker waits for it longer than a refusal can.
+    that an earlier read still holds is busy, and one that did not answer in time is slow; neither is gone, and the
+    worker waits for it longer than a refusal can.
     """
     from . import media_protection
 
@@ -5144,6 +5148,8 @@ def _eviction_blocked(vault: Path, config: dict[str, object]) -> str | None:
             wait_store_read(vault, backend.name, backend.require_identity, timeout=_PERSONAL_EVICTION_PROBE_SECONDS)
         except StoreReadPending:
             return EVICTION_STORE_BUSY
+        except StoreReadTimedOut:
+            return EVICTION_STORE_SLOW
         except MediaStoreError:
             return EVICTION_STORE_UNAVAILABLE
     return None
@@ -5163,8 +5169,8 @@ def evictable_room(vault: Path) -> Evictable | None:
         if config is None:
             return Evictable(0, blocked=EVICTION_NO_STORE)
         blocked = _eviction_blocked(vault, config)
-        busy = blocked == EVICTION_STORE_BUSY
-        if blocked is not None and not busy:
+        busy, slow = blocked == EVICTION_STORE_BUSY, blocked == EVICTION_STORE_SLOW
+        if blocked is not None and not (busy or slow):
             return Evictable(0, blocked=blocked)
         bounds = media_capacity.bounds_for(config, vault)
         ledger = MediaJobStore(vault, create=False)
@@ -5174,7 +5180,7 @@ def evictable_room(vault: Path) -> Evictable | None:
             return Evictable(0)  # No original was ever cached, so none can leave.
         rows, beyond = _window_candidates(ledger, {"hydration": bounds.hydration_bytes,
                                                    "idle_before": time.time() - float(config["minimum_idle_seconds"])})
-        return Evictable(sum(size for _relative, size in rows), at_least=beyond, store_busy=busy)
+        return Evictable(sum(size for _relative, size in rows), at_least=beyond, store_busy=busy, store_slow=slow)
     except (MediaStoreError, *_LEDGER_UNREADABLE, OSError, ValueError, TypeError, KeyError):
         return None
 

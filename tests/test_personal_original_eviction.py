@@ -518,6 +518,40 @@ def test_a_store_that_an_earlier_read_still_holds_is_busy_not_unmounted(vault, s
     assert originals.original_state(vault, cached).state == "cached"
 
 
+def test_a_store_that_misses_the_probe_is_slow_not_unmounted_and_the_worker_asks_it_again(
+    vault, selected_store, monkeypatch,
+):
+    """Catches "reconnect it" for a drive that is mounted but slow, and a worker that forgets the room it was asked for."""
+    from exomem import media_worker
+
+    cached = _short_of_room(vault, selected_store, monkeypatch, cached_bytes=6_000)
+    monkeypatch.setattr(media_store, "wait_store_read",
+                        lambda *args, **kwargs: (_ for _ in ()).throw(media_store.StoreReadTimedOut()))
+    media_worker._EVICTION_REQUESTS.clear()
+    now = [1_000.0]
+    monkeypatch.setattr(media_worker, "_clock", lambda: now[0])
+
+    with pytest.raises(OpError) as refused:
+        media_capacity.require_room(vault, 10)
+
+    details, message = refused.value.details, refused.value.message
+    assert details["waiting_can_help"] is None and details["eviction_blocked"] is None
+    assert details["eviction_store_slow"] is True and details["evictable_bytes"] == 6_000
+    assert "slow to answer" in message and "will evict" in message
+    assert "reconnect" not in message and "mounted" not in message and "Retry shortly" not in message
+    assert disk_report.retry_headers(refused.value) == {}
+    assert media_worker._eviction_pending(vault) is True
+    asked = media_worker._EVICTION_REQUESTS[str(vault.resolve())].asked_at
+
+    media_worker._evict(vault)  # The probe is silent again: nothing leaves, and the room stays asked for.
+
+    assert originals.original_state(vault, cached).state == "cached"
+    assert media_worker._eviction_pending(vault) is False
+    now[0] += media_worker._EVICTION_HELD_RETRY_SECONDS
+    assert media_worker._eviction_pending(vault) is True
+    assert media_worker._EVICTION_REQUESTS[str(vault.resolve())].asked_at == asked
+
+
 def test_a_refusal_for_room_that_no_eviction_can_cover_wakes_nothing_and_evicts_nothing(
     vault, selected_store, monkeypatch,
 ):

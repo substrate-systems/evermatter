@@ -39,7 +39,8 @@ class RefusalFacts:
     """What a refused write says about the disk besides the floor, all recorded: the originals' bytes and when
     they were counted, and what eviction could free. ``evictable_bytes`` is None when unknown, and a lower
     bound when ``evictable_at_least``; ``eviction_blocked`` names why no eviction can run (a `media_store`
-    `EVICTION_*` reason); ``store_busy`` says the store has not answered because an earlier read holds it."""
+    `EVICTION_*` reason); ``store_busy`` says the store has not answered because an earlier read holds it, and
+    ``store_slow`` that it has not answered in time."""
 
     originals_bytes: int | None
     originals_as_of: str | None
@@ -47,6 +48,7 @@ class RefusalFacts:
     evictable_at_least: bool = False
     eviction_blocked: str | None = None
     store_busy: bool = False
+    store_slow: bool = False
 
 
 #: What a person can do when eviction cannot run, by the reason `media_store` gives; each ends the advice sentence.
@@ -147,14 +149,15 @@ class SpaceRefusal(OpError):
         blocked = None if facts is None else facts.eviction_blocked
         at_least = facts is not None and facts.evictable_at_least
         busy = facts is not None and facts.store_busy
+        slow = facts is not None and facts.store_slow
         covered = blocked is None and evictable is not None and evictable >= self.shortfall
-        #: The eviction worker is woken only for room that its copies cover.
+        #: The eviction worker is woken only for room that its copies cover; a slow store is waited for.
         self.wakes_worker = covered
         waiting: bool | None = covered
         # The read stopped at its window with no eligible copy in it: the copies beyond were not checked, so whether
-        # waiting helps is unknown, never "no".
+        # waiting helps is unknown, never "no". So is a store that did not answer the probe in time.
         unchecked = blocked is None and evictable == 0 and at_least
-        if unchecked:
+        if unchecked or (slow and covered):
             waiting = None
         # With no media store there is no upload floor: the hard floor is the only one to lower, by this key.
         lower = "set `small_save_floor_bytes` lower in the media store policy" if blocked == "no_store" \
@@ -164,6 +167,9 @@ class SpaceRefusal(OpError):
             advice = f"{_EVICTION_BLOCKED[blocked]} {free_space}"
         elif evictable is None:
             advice = "Free disk space on the vault's volume, or lower the floor."
+        elif slow and covered:
+            advice = ("The store that holds the verified copies is slow to answer; Evermatter will evict original "
+                      f"copies once it does. {free_space}")
         elif waiting and busy:
             advice = ("The store that holds the verified copies is busy; eviction frees space when it answers. "
                       "Retry shortly.")
@@ -185,7 +191,7 @@ class SpaceRefusal(OpError):
                         "shortfall_bytes": self.shortfall, "evicted_bytes": self.evicted,
                         "evictable_bytes": evictable,
                         "evictable_is_lower_bound": at_least and evictable is not None,
-                        "eviction_blocked": blocked, "eviction_store_busy": busy,
+                        "eviction_blocked": blocked, "eviction_store_busy": busy, "eviction_store_slow": slow,
                         "originals_bytes": None if facts is None else facts.originals_bytes,
                         "originals_as_of": None if facts is None else facts.originals_as_of,
                         "waiting_can_help": waiting}
@@ -305,7 +311,8 @@ def refusal_facts(vault: Path | None) -> RefusalFacts:
     return RefusalFacts(None if recorded is None else recorded["bytes"],
                         None if recorded is None else recorded["observed_at"],
                         None if room is None else room.bytes, room is not None and room.at_least,
-                        None if room is None else room.blocked, room is not None and room.store_busy)
+                        None if room is None else room.blocked, room is not None and room.store_busy,
+                        room is not None and room.store_slow)
 
 
 def report(vault: Path) -> dict[str, object]:
