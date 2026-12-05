@@ -2559,13 +2559,13 @@ class StoreServer:
             connection.note_read_exit(reason)
             exits.append(reason)
             if records_query and not bounded_records:
-                # The snapshot cannot serve this Records read at all, so the store thread runs it as an ordinary
-                # query, with that query's own deadline and row visits. The queue bounds its wait as it bounds any
-                # unchecked read. The allowance ends when the caller stops waiting, at that bound, and the caller
-                # leaves with the queue's answer unless the read has begun to commit its disclosure. The allowance
-                # is queued, so the thread never waits for the governance store's lock, and it bounds store reads,
-                # so a coordinator sample takes the passive slot without waiting. The queued Records allowance would
-                # refuse every caller but the owner.
+                # The snapshot cannot serve this Records read at all, or not for this caller's release, so the store
+                # thread runs it as an ordinary query, with that query's own deadline and row visits. The queue bounds
+                # its wait as it bounds any unchecked read. The allowance ends when the caller stops waiting, at that
+                # bound, and the caller leaves with the queue's answer unless the read has begun to commit its
+                # disclosure. The allowance is queued, so the thread never waits for the governance store's lock, and it
+                # bounds store reads, so a coordinator sample takes the passive slot without waiting. The queued Records
+                # allowance would refuse every caller but the owner.
                 from ..governance import store as governance_store
 
                 now = time.monotonic()
@@ -2593,7 +2593,7 @@ class StoreServer:
                 # thread in the form that never holds that thread waiting for a slot or a lock
                 # (`request_budget.ReadCheckpoint.queued`). The queued Records allowance is not that form: the
                 # release under it serves only the owner's whole release and refuses any other caller.
-                store_check = None if (check := request_budget.current_checkpoint()) is None else check.for_queue()
+                store_check = request_budget.checkpoint_for_queue()
             with request_budget.checking(store_check):
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
 
@@ -2739,7 +2739,9 @@ class StoreServer:
                 return _WriterAdmission(records_query)
             entry = None if initial is None or collection is None else initial.selected(self.root, collection)
             if records_query and entry is None:
-                return ordinary(scope, "collection_not_routed", bounded_records=True)
+                # The queued Records allowance serves only the owner's whole release, so a restricted read queues as
+                # a read that the snapshot cannot serve at all, under the ordinary release.
+                return ordinary(scope, "collection_not_routed", bounded_records=not restricted)
             if not records_query:
                 scope.enter_context(policy.request_policy_snapshot())
             query = None
@@ -2776,7 +2778,7 @@ class StoreServer:
                     connection.records_snapshot_exit(reader, entry["collection_id"])
                     or connection.RecordsSnapshotIneligible("collection_not_served"))
                 if off_route is not None and not off_route.beside:
-                    return ordinary(scope, off_route.reason, bounded_records=True)
+                    return ordinary(scope, off_route.reason, bounded_records=not restricted)
                 if restricted or off_route is not None:
                     return read_inside(scope, "restricted_release" if restricted else off_route.reason)
             else:

@@ -299,11 +299,41 @@ def off_the_route(request, monkeypatch):
     return request.param
 
 
+def a_guest(root, monkeypatch):
+    from test_collection_field_admission import GUEST
+
+    return GUEST
+
+
+def the_owner_under_an_access_exclusion_of_another_path(root, monkeypatch):
+    """The owner, with an Access exclusion of a note that none of the read's rows come from."""
+    from test_collection_store_service import OWNER
+
+    from exomem import access
+
+    access.access_config_path(root).write_text("excluded: ['Private/Secret.md']\n", encoding="utf-8")
+    return OWNER
+
+
+#: The callers whose query of a collection off the route reads the rows that the owner reads, less those that a rule
+#: withholds, and whether the read takes a disclosure receipt: a caller from whom something can be withheld takes one,
+#: and the owner's own exclusion keeps the receipt-free path. The owner under an exclusion of the queried collection
+#: itself reads none on either route.
+OFF_ROUTE_CALLERS = [(a_guest, True), (a_guest_under_a_release_rule, True), (a_source_restricted_owner, True),
+                     (the_owner_under_an_access_exclusion_of_another_path, False)]
+
+
+@pytest.mark.parametrize(("caller", "discloses"), OFF_ROUTE_CALLERS,
+                         ids=[caller.__name__.replace("_", " ") for caller, _ in OFF_ROUTE_CALLERS])
 @pytest.mark.parametrize("off_the_route", ["typed-v1", "derived"], indirect=True)
 def test_a_restricted_query_of_a_collection_off_the_route_queues_as_the_owners_does(
-        off_the_route, service, monkeypatch):
+        off_the_route, service, monkeypatch, caller, discloses):
     """Defect: a restricted caller's Records query of a typed-v1 or derived collection read on its own snapshot,
-    ahead of S3, which moves those collections. It queues and names the exit that the owner's query names."""
+    ahead of S3, which moves those collections. It queues and names the exit that the owner's query names.
+
+    Defect: queued, it then took the allowance that serves only the owner's whole release, and every restricted
+    caller answered `QUERY_RELEASE_CHANGED`. It reads by its own release: the owner's rows, without the row that a
+    rule adds and withholds, and a caller from whom a row can be withheld records its disclosure."""
     from test_collection_store_derived import DERIVED, PATH, TEXT
 
     from exomem.collection_store import capability
@@ -314,12 +344,20 @@ def test_a_restricted_query_of_a_collection_off_the_route_queues_as_the_owners_d
         monkeypatch.setattr(capability, "RELEASED", ON)
         call(root, "record_memory", action="create", manifest_path=PATH, manifest_text=TEXT, why="derived samples")
         query = {"action": "query", "collection": DERIVED, "limit": 10}
-    _, owner_spans = with_spans(reply_or_refusal(lambda: call(root, "record_memory", **query)))
-    who = a_source_restricted_owner(root, monkeypatch)
-    _, restricted_spans = with_spans(reply_or_refusal(lambda: as_caller(root, who, "record_memory", query)))
+    owner, owner_spans = with_spans(reply_or_refusal(lambda: call(root, "record_memory", **query)))
+    who = caller(root, monkeypatch)
+    start, _ = disclosure_outcomes(root, 0)
+    reply, restricted_spans = with_spans(reply_or_refusal(lambda: as_caller(root, who, "record_memory", query)))
+    _, disclosures = disclosure_outcomes(root, start)
 
     assert taken_route(owner_spans) == ("queue", ["collection_not_served"])
     assert taken_route(restricted_spans) == ("queue", ["collection_not_served"])
+    assert "refused" not in owner and "refused" not in reply, reply
+    # A row's version and handle may differ by release, so the rows compare by record and title.
+    assert ([(row.get("record_id"), row.get("title")) for row in reply["rows"]]
+            == [(row.get("record_id"), row.get("title")) for row in owner["rows"]])
+    assert "Private row" not in [row.get("title") for row in reply["rows"]]
+    assert len(disclosures) == discloses, "a read that can withhold a row records its disclosure"
 
 
 @pytest.mark.parametrize("files_present", [False, True], ids=["metadata-only", "files-present"])

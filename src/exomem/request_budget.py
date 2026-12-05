@@ -624,6 +624,16 @@ def current_checkpoint() -> ReadCheckpoint | None:
     return _READ_CHECKPOINT.get()
 
 
+def checkpoint_for_queue() -> ReadCheckpoint | None:
+    """The current allowance in the form that a read carries onto the store thread's queue (``ReadCheckpoint.for_queue``).
+
+    That form never holds the thread waiting for a slot or a lock, and an allowance that ends at its deadline is
+    already queued, so it keeps its own disclosure commit gate.
+    """
+    check = current_checkpoint()
+    return None if check is None else check.for_queue()
+
+
 def store_read_checkpoint() -> ReadCheckpoint | None:
     check = current_checkpoint()
     return check if check is not None and check.bound_store_reads else None

@@ -549,6 +549,8 @@ class ReadSession:
                     predicate = "EXISTS (SELECT 1 FROM temp.query_admitted AS admitted WHERE admitted.row_id=i.row_id)"
                 if count is not None and paid is None:
                     self.charge_visits(count)
+                elif count is not None:
+                    self._estimated_visits += count  # a reduction bounds its own visits by this session's count
                 self.check_temp()
                 layout = source.layout or self.typed_layout(collection_id)
                 result = AdmittedCollection(self, collection_id, fields, count, order, predicate, layout,

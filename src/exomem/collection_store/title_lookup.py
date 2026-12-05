@@ -55,9 +55,8 @@ _FILTER_INSTEAD = "Query one collection with a filter on its title field instead
 # Outcomes that a retry cannot change name the change that would, and a wait on another service names it.
 # Any other code is transient.
 _SUMMARIES = {  # nosemgrep: ep-word-dict -- keyed by the closed refusal codes that reach this module, not vocabulary.
-    "WRITER_COORDINATOR_UNAVAILABLE": "Exact-title lookup could not check Records: the writer coordinator did not "
-                                      "confirm the store's authority in time. Retry shortly; if this repeats, "
-                                      "check the coordinator's health.",
+    "WRITER_COORDINATOR_UNAVAILABLE": "Exact-title lookup could not check Records: the service did not confirm in "
+                                      "time which process may write to them. Send the same request again in a moment.",
     "TITLE_LOOKUP_NOT_SET_UP": "No Records collection here is set up for exact-title lookup. " + _FILTER_INSTEAD
                                + " To set one up, declare title_lookup in the manifest with a one-field index on its title.",
     "TITLE_LOOKUP_INCOMPLETE": "No Records collection set up for exact-title lookup could be checked in full. "

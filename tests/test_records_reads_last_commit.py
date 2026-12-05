@@ -704,7 +704,9 @@ def test_an_owner_read_waits_for_the_coordinator_slot_that_another_read_holds(se
 
 def test_a_title_lookup_that_the_coordinator_slot_outlasts_names_the_coordinator(service):
     """Defect: a title lookup that waited out the coordinator slot answered that it could not check Records, with no
-    word of what it waited for. Its answer now names the writer coordinator."""
+    word of what it waited for. Its answer now says what it waited for."""
+    from exomem.collection_store import title_lookup
+
     root = service.root
     a_collection_with_title_lookup(root)
     slot = writer_lease._PASSIVE_COORDINATOR_READ
@@ -717,7 +719,7 @@ def test_a_title_lookup_that_the_coordinator_slot_outlasts_names_the_coordinator
     finally:
         freed.join()
     assert reply.get("coverage") == "unavailable", reply
-    assert "writer coordinator" in reply["summary"], reply
+    assert title_lookup.unavailable("WRITER_COORDINATOR_UNAVAILABLE")["summary"] in reply["summary"], reply
 
 @contextmanager
 def governance_store_locked(root, seconds):
@@ -759,6 +761,68 @@ def test_a_read_that_the_governance_store_lock_outlasts_names_the_store(
         ended = time.monotonic() - started
     assert refused.value.code == "QUERY_BUSY" and "governance store" in str(refused.value)
     assert ended < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read waited past its own deadline"
+
+
+@contextmanager
+def governance_store_written(root, seconds):
+    """Another write holds the governance store's write lock for ``seconds``, as a governance write does, while its
+    readers still read."""
+    from exomem.governance import store as governance_store
+
+    governance_store.open_connection(root).close()  # the store exists, as on a vault that has kept a receipt
+    holder = sqlite3.connect(governance_store.sidecar_path(root), check_same_thread=False, isolation_level=None)
+    holder.execute("BEGIN IMMEDIATE")
+    freed = threading.Timer(seconds, holder.close)
+    freed.start()
+    try:
+        yield
+    finally:
+        freed.join()
+
+
+@pytest.mark.parametrize("held", ["briefly", "past-the-deadline"])
+def test_a_restricted_read_beside_the_store_waits_for_its_receipt_within_its_deadline(
+        service, monkeypatch, held, _query_deadline_off_the_runner_clock):
+    """A guest's read beside the store thread keeps a disclosure receipt. When another write holds the governance
+    store's lock as that receipt starts, the read waits for it, outside the receipt lock, and returns its rows. A lock
+    that outlasts the read's deadline answers `QUERY_BUSY`, naming the governance store.
+
+    Defect: the receipt refused at once, and the read answered `QUERY_BUSY` while a governance write ran."""
+    from test_collection_field_admission import GUEST
+
+    from exomem.governance import egress
+    from exomem.query_engine import runtime as query_runtime
+
+    root = service.root
+    seconds = 0.3
+    if held == "past-the-deadline":
+        # The test suite extends every query profile. Exercise the service's own Records deadline here.
+        monkeypatch.setitem(query_runtime.PROFILES, "records", _query_deadline_off_the_runner_clock["records"])
+        seconds = query_runtime.WALL_BACKSTOP_MS / 1000 + 1
+    emit = egress.emit_boundary_receipt
+    with ExitStack() as lock:
+        locked = []
+
+        def emit_while_another_write_holds_the_lock(*args, **kwargs):
+            if not locked:
+                locked.append(lock.enter_context(governance_store_written(root, seconds)))
+            return emit(*args, **kwargs)
+
+        monkeypatch.setattr(egress, "emit_boundary_receipt", emit_while_another_write_holds_the_lock)
+        started = time.monotonic()
+        try:
+            reply, spans = with_spans(lambda: read_as(root, GUEST, QUERY))
+        except OpError as error:
+            reply, spans = {"refused": error.code, "message": str(error)}, []
+        ended = time.monotonic() - started
+    assert locked, "another write held the lock as the receipt started"
+    if held == "briefly":
+        assert [row["title"] for row in reply.get("rows", [])] == ["Canonical"], reply
+        names = {span["name"].split("@", 1)[0] for span in spans}
+        assert "store.read_inside.restricted_release" in names and "store.call" not in names
+    else:
+        assert reply.get("refused") == "QUERY_BUSY" and "governance store" in reply["message"], reply
+        assert ended < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read waited past its own deadline"
 
 
 def test_a_read_that_spent_its_deadline_elsewhere_stops_waiting_for_the_governance_store_lock_at_it(service, monkeypatch):
@@ -2320,12 +2384,16 @@ def test_a_records_read_queued_to_prove_the_release_policy_leaves_at_the_queue_b
     assert waited < 8.0, waited  # the caller left at the bound, while the store thread still ran the read
 
 
+@pytest.mark.parametrize("fits", [True, False], ids=["allowance-fits", "allowance-one-short"])
 def test_a_read_whose_release_differs_by_row_ends_with_its_page_or_the_allowance_on_a_large_collection(
-        service, monkeypatch):
+        service, monkeypatch, fits):
     """Task 2.7: the row-visit allowance binds a restricted read on the snapshot route as it binds the queue's. A
-    guest read of a collection larger than its allowance, one row of which a rule withholds, ends at the allowance
-    with `QUERY_COST_LIMIT`, never by running out its Records deadline. The allowance stands in for the profile's
-    own, so the collection stays small enough to seed quickly."""
+    guest read of a large collection, one row of which a rule withholds, pays one visit for each row (design D11):
+    with an allowance of one visit per row it returns its page, and one row short it ends at the allowance with
+    `QUERY_COST_LIMIT`, never by running out its Records deadline. The allowance stands in for the profile's own,
+    so the collection stays small enough to seed quickly.
+
+    Defect: the read paid for each row two to five times, and an allowance that fits the collection refused it."""
     from test_collection_field_admission import GUEST
     from test_query_engine_analytics import seed
     from test_records_read_routes_agree import a_rule_that_withholds_one_row
@@ -2346,17 +2414,13 @@ def test_a_read_whose_release_differs_by_row_ends_with_its_page_or_the_allowance
     with request_scope(OWNER):
         rows = server.call(seed_rows, wake_maintenance=False)
     assert rows == 2000
-    allowance = rows // 2
+    allowance = rows if fits else rows - 1
     monkeypatch.setitem(query_runtime.PROFILES, "records",
                         {**query_runtime.PROFILES["records"], "max_row_visits": allowance})
-    visited = []
+    charged = []
     charge = query_runtime.Deadline.charge_record_visits
-
-    def charge_and_count(deadline, count, limit):
-        charge(deadline, count, limit)
-        visited.append(deadline.records_visits)
-
-    monkeypatch.setattr(query_runtime.Deadline, "charge_record_visits", charge_and_count)
+    monkeypatch.setattr(query_runtime.Deadline, "charge_record_visits",
+                        lambda deadline, count, limit: (charged.append(count), charge(deadline, count, limit))[1])
 
     def read():
         try:
@@ -2369,9 +2433,14 @@ def test_a_read_whose_release_differs_by_row_ends_with_its_page_or_the_allowance
     elapsed = time.monotonic() - started
     names = {span["name"].split("@", 1)[0] for span in spans}
     assert "store.read_inside.restricted_release" in names and "store.call" not in names
-    assert isinstance(answer, OpError) and answer.code == "QUERY_COST_LIMIT", answer
-    assert visited and max(visited) <= allowance, "the read visited rows past its allowance"
-    assert elapsed < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read outlasted its Records deadline"
+    if fits:
+        assert sum(charged) == rows, f"each row is charged once: {charged}"
+        assert not isinstance(answer, OpError), answer
+        assert len(answer["rows"]) == QUERY["limit"]
+        assert "Private row" not in [row["title"] for row in answer["rows"]]
+    else:
+        assert isinstance(answer, OpError) and answer.code == "QUERY_COST_LIMIT", answer
+        assert elapsed < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read outlasted its Records deadline"
 
 
 @pytest.mark.parametrize("fits", [True, False], ids=["allowance-fits", "allowance-one-short"])
