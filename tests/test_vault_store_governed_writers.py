@@ -379,8 +379,10 @@ def test_a_store_mode_vault_with_a_v3_policy_is_served_and_its_governed_trash_pr
     monkeypatch.setattr(catalog_publication, "prepare_catalog_membership_batch", recorded)
     monkeypatch.setattr(catalog_publication, "publish_markdown_batch", published.append)
 
+    assert stored_page(served, BETA)
     delete_file.delete_file(served, path=BETA, confirm=True, force_orphan=True)
 
+    assert not stored_page(served, BETA)
     assert prepared == [None]
     assert published == []
     assert store.authorization_session_schema_version(served) == 3

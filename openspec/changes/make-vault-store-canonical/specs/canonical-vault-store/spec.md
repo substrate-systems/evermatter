@@ -493,7 +493,7 @@ In store mode, knowledge writes SHALL take the collection store's writer lease a
 - **AND** a knowledge write runs only after the writer holds the lease and has migrated the store
 
 ### Requirement: Store mode admits no enrolled governance catalog
-Store mode SHALL admit no vault whose governance store is at schema v4, the schema that holds an enrolled catalog, because nothing repairs a catalog publication that fails after a store commit. `store-mode migrate` SHALL refuse such a vault at its preflight, and a store-mode start SHALL refuse to serve it, each with `VAULT_STORE_GOVERNANCE_CATALOG`. Only a readable v4 store SHALL refuse. No store-mode write SHALL prepare or publish a catalog.
+Store mode SHALL admit no vault whose governance store is at schema v4, the schema that holds an enrolled catalog, because nothing repairs a catalog publication that fails after a store commit. `store-mode migrate` SHALL refuse such a vault at its preflight, and a store-mode start SHALL refuse to serve it, each with `VAULT_STORE_GOVERNANCE_CATALOG`. Only a readable v4 store SHALL refuse. On an admitted vault, no store-mode write SHALL prepare or publish a catalog.
 
 #### Scenario: The migration refuses a vault with an enrolled catalog
 - **WHEN** an owner runs `store-mode migrate --apply` on a file-mode vault whose governance store is at schema v4
@@ -503,7 +503,7 @@ Store mode SHALL admit no vault whose governance store is at schema v4, the sche
 #### Scenario: A start refuses to serve a store-mode vault with an enrolled catalog
 - **WHEN** the service starts on a store-mode vault whose governance store is at schema v4
 - **THEN** the start refuses with `VAULT_STORE_GOVERNANCE_CATALOG`
-- **AND** the refusal names `governance-schema downmigrate` and `store-mode rollback`
+- **AND** the refusal names `store-mode rollback` first and `governance-schema downmigrate` as a destructive alternative
 
 #### Scenario: A vault with a v3 policy is admitted
 - **WHEN** a store-mode vault's governance store is at schema v3 and a policy restricts a page that a write trashes

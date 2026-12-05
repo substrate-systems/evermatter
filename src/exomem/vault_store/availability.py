@@ -103,9 +103,9 @@ def require_no_governance_catalog(vault_root: Path) -> None:
     A store-mode write commits its pages first and publishes the catalog after the commit. Nothing
     repairs a publication that fails or is killed there, so the catalog would stay behind the store:
     a restricted caller could still find a trashed or newly restricted page. The migration refuses a
-    file-mode vault whose owner enrolled a catalog. No supported command takes a store-mode vault to v4
-    (the offline `governance-schema commit-migration` refuses one), so the start refuses only a vault
-    changed by hand. Either owner pays one command. Only a readable v4 store refuses: an absent or
+    file-mode vault whose owner enrolled a catalog. No command takes a store-mode vault to v4 (the fence
+    refuses the offline `governance-schema commit-migration` there), so the start refuses only a vault
+    enrolled outside the commands. Either owner pays one command. Only a readable v4 store refuses: an absent or
     unreadable one reads as None, and the governed reads fail closed on it.
     """
     from ..governance import schema_v4
@@ -116,9 +116,9 @@ def require_no_governance_catalog(vault_root: Path) -> None:
         raise connection.CollectionStoreError(
             GOVERNANCE_CATALOG,
             "this vault's governance store is at schema v4, whose enrolled catalog store mode does not keep "
-            "in step with its pages: run `evermatter governance-schema status`, then "
-            "`evermatter governance-schema downmigrate` with the activation state digest it shows, to return "
-            f"governance to schema v3, or keep the pages in files ({ROLLBACK} on a store-mode vault)")
+            f"in step with its pages: keep the pages in files ({ROLLBACK} on a store-mode vault), or, as a "
+            "destructive rollback with the service offline, run `evermatter governance-schema status`, then "
+            "`evermatter governance-schema downmigrate` with the activation state digest it shows")
 
 
 def require_servable(vault_root: Path) -> None:
