@@ -5,6 +5,20 @@
 
 ## MODIFIED Requirements
 
+### Requirement: Each pass checks presence and identity before the budgeted re-hash
+
+Each pass SHALL first stat every original in the fixity table. It SHALL record an absent original as `missing`. It SHALL hash an original whose identity differs from the recorded identity in the same pass. It SHALL then re-hash originals within its budget, `unverified` rows first and then the oldest verification first. A row that a kept copy serves SHALL be handled outside the budget, as a changed row is.
+
+#### Scenario: An original changes between passes
+
+- **WHEN** an original's modification time changes after its last verification
+- **THEN** the next pass hashes that original, whatever its place in the re-hash order
+
+#### Scenario: Unchanged originals are re-hashed oldest first
+
+- **WHEN** a pass has budget left after the presence check
+- **THEN** it re-hashes the original with the oldest verification before any newer one
+
 ### Requirement: A mismatch restores only from a copy whose hash matches the binding
 
 An original whose bytes do not hash to its binding's SHA-256 is damaged. Fixity SHALL restore a damaged original only from a copy whose bytes hash to that SHA-256. Candidate copies SHALL be a kept copy, a pool blob, another stored original, and each replica in the binding's replica list (the pointer and `replicas`) that was verified at upload, is not quarantined, and whose decryption identity this install can read.
@@ -148,7 +162,7 @@ The sweep of kept copies SHALL look up only their digests, in bounded batches th
 
 ### Requirement: A kept copy restores a missing original where its filing reads
 
-For a missing `file` row in an archive whose pool is enabled, when its filing reads the pool object once that object exists, fixity SHALL publish the pool object, so every filing of the digest reads it again. A filing reads the pool object when its path may share bytes and is not in Trash, the store does not serve it, and its companion is not retired. For any other `file` row, and for a `blob` row, fixity SHALL restore the bytes at the row's path in the row's own encoding.
+Fixity SHALL restore a missing `file` row by the placement rule. In an archive whose pool is enabled, it SHALL publish the pool object when the store does not serve the path, the path may share bytes and is not in Trash, and the companion is not retired; every filing of the digest then reads it again. It SHALL restore any other `file` row, and every `blob` row, at the row's path in the row's own encoding.
 
 #### Scenario: A deleted pool object is restored from a kept copy
 

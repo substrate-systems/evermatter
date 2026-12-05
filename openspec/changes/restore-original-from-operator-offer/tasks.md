@@ -8,7 +8,7 @@
 ## 2. Offer Job
 
 - [x] 2.1 Add `exomem cell-original-offer` (design D7). Verify: against a local restic repository, the pool object wins over a damaged file at the path, the path is used when no object exists, and nothing matching fails with no kept copy written.
-- [x] 2.2 Add the job kind, the kept-copy backup exclude (design D8) and `cloud_restore_manifests.py original-offer-job`, with the Secret, the host-only mount, the affinity and the labels. Check that no admission policy or cellctl observer blocks or deletes the Job; cellctl's scope policy binds only its own service account, so no policy edit is needed. Verify: renderer tests, and the rehearsal run admits and runs the Job.
+- [x] 2.2 Add the job kind, the kept-copy backup exclude (design D8) and `cloud_restore_manifests.py original-offer-job`, with the Secret, the host-only mount, the affinity and the labels. Check that no admission policy or cellctl observer blocks or deletes the Job; cellctl's scope policy binds only its own service account, so no policy edit is needed. Verify: renderer tests.
 
 ## 3. Runbook and proof
 
@@ -19,7 +19,7 @@
   3. damage a pooled original;
   4. run the offer Job for each.
 
-  Verify: a dispatched run on the PR's head ends with each row `restored` or `verified`, the unresolved count at 0, no exec in the runbook blocks and no restart.
+  Verify: a dispatched run on the PR's head ends with each row `restored` or `verified`, the unresolved count at 0, no exec in the runbook blocks and no restart. The Job is admitted, writes the kept path the server reads, and block 2's readiness read works.
 
 ## 4. Closure
 

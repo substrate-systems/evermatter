@@ -1538,6 +1538,15 @@ def _place_at_path(vault: Path, row: Row, staged: Path) -> None:
         _note_temporaries(vault, [], noted)
 
 
+def _file_at(vault: Path, relative: str) -> bool:
+    """Whether anything sits at the vault path now, links included; a vault guard holder asks it."""
+    try:
+        os.lstat(vault / relative)
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def _publish_pool_object(vault: Path, row: Row, staged: Path) -> None:
     """Publish the verified bytes as the shared pool object, so every filing of the digest reads it again (design D2).
 
@@ -1553,8 +1562,8 @@ def _publish_pool_object(vault: Path, row: Row, staged: Path) -> None:
             for _attempt in range(3):
                 try:
                     with media_store._guard(vault, "original_fixity_restore"):
-                        if not _still_bound(vault, row):
-                            raise _Changed
+                        if not _still_bound(vault, row) or _file_at(vault, row.path):
+                            raise _Changed  # A file at the path would hide the object, and fixity replaces none.
                         prepared.publish()
                         return
                 except original_pool.PublicationRace:
@@ -1714,8 +1723,9 @@ def _fix(state: str) -> str:
         return ("Each route entry is a candidate copy that Evermatter has not read. In a Cloud cell the operator "
                 "restores the original with `exomem cell-original-offer`, which leaves one verified copy for the "
                 "next check to put back where the filing reads it. Evermatter restores a missing original only "
-                "from that offered copy, because the deletion may be deliberate. An entry marked refused names an "
-                "offered copy that the check will not use again until a new offer.")
+                "from a kept copy, which is an operator's offer or a copy that a failed repair kept, because the "
+                "deletion may be deliberate. An entry marked refused names a kept copy that the check will not use "
+                "again until a new offer.")
     return ("Restore the file from a backup, or copy a candidate from the route after checking its SHA-256. "
             "A replica entry names an encrypted object in a store: decrypt it with the identity of its key version. "
             "An entry marked failed says why fixity did not restore from it; owner_restores means its store is not "

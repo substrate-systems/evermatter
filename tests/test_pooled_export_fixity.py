@@ -325,6 +325,34 @@ def test_a_deleted_suffixless_original_is_restored_at_its_path_and_never_into_th
     assert not original_pool.object_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest()).exists()
 
 
+def test_a_file_that_appears_at_a_missing_pooled_filing_path_before_the_publish_moves_nothing(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """A pool object published beside a file at the path would be hidden by it: the owner's file wins."""
+    added = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    original_pool.object_path(vault, digest).unlink()
+    kept = _offer(vault)
+    path = vault / added.artifact_path
+    stage = original_fixity._stage
+
+    def stage_then_reuse_path(*args, **kwargs):
+        staged = stage(*args, **kwargs)
+        path.write_bytes(b"the owner's own file\n")  # the owner writes here after the check, before the publish
+        return staged
+
+    monkeypatch.setattr(original_fixity, "_stage", stage_then_reuse_path)
+
+    original_fixity.run_pass(vault)
+
+    assert path.read_bytes() == b"the owner's own file\n"
+    assert not original_pool.object_path(vault, digest).exists()
+    assert kept.exists()
+    [finding] = original_fixity.attention_findings(vault)[0]
+    assert finding.meta["state"] == "missing"
+
+
 def test_a_missing_pooled_filing_whose_companion_was_retired_refuses_the_kept_copy_and_publishes_nothing(
         vault: Path, tmp_path: Path, monkeypatch) -> None:
     """Another filing may pool the same bytes later: a retired companion still reads none of them."""

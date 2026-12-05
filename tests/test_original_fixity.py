@@ -179,6 +179,7 @@ def test_a_deleted_original_is_reported_with_its_copies_and_never_restored(vault
     [finding] = _findings(vault)
     assert finding.meta["route"] == [{"source": "stored_original", "path": spare.relative_to(vault).as_posix()}]
     assert "exomem cell-original-offer" in finding.proposed_fix  # the owner learns how the operator restores it
+    assert "operator's offer or a copy that a failed repair kept" in finding.proposed_fix  # both sources of a kept copy
     assert original_fixity.readiness(vault) == {"state": "measured", "unresolved": 1}
 
 

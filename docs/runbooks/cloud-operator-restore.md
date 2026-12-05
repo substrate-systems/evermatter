@@ -280,6 +280,7 @@ The procedure offers the backup's bytes to the running cell.
 An offer Job reads one snapshot and writes one file into the cell's fixity state. It mounts no vault.
 The cell's own fixity pass then restores the original and every filing that shares its bytes.
 The cell keeps serving. The procedure needs no exec, no break-glass identity, no scratch restore and no restart.
+The cell must run a release that contains `exomem cell-original-offer`, because the Job uses the cell's own image.
 
 The kind decides what the expected SHA-256 covers:
 
@@ -293,7 +294,10 @@ The kind decides what the expected SHA-256 covers:
 4. Set `CELL_ID`, `SNAPSHOT`, `ORIGINAL` (the vault-relative path), `KIND` (`file` or `blob`) and `EXPECTED` (the SHA-256). Choose a snapshot that holds the original.
 5. Run the first block. Expect `offer ready`. The block refuses inside cellctl's backup window, because the backup's prune takes restic's exclusive lock.
 6. Wait for the cell's next fixity pass, up to one hour. A pass that was already running can miss the offer, so allow a second pass.
-7. Run the second block. It removes the Job and its Secret, then prints the cell's `originals` readiness. Expect `unresolved` one lower than before.
+7. Run the second block. It removes the Job and its Secret, then prints the cell's `originals` readiness. Expect `unresolved` lower by at least one, because a shared pool object lowers it by each filing that reads it.
+8. If the count is unchanged after two passes, ask the owner for the finding's `kept_copy` route entry.
+   - `refused` with `hash_mismatch`, `not_regular` or `unreadable`: the offered copy was unusable. Run the procedure again with an offer from another snapshot.
+   - `refused` with `companion_retired` or `read_back_failed`: the filing cannot be restored this way. Record it and stop.
 
 The first block stores the request in a Secret, so the Job's spec and log never name the path.
 The Job tries the snapshot's pool object for the digest first, then the file at the path. It keeps the first copy that hashes to the expected SHA-256.
