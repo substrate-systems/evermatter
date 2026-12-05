@@ -3537,7 +3537,7 @@ class MediaWorker:
             self._store.finalize_result(
                 item.result,
                 requeue_remaining=item.result.kind in {"extraction", "pending"},
-                queue_match=_queues_match(item.result),
+                queue_match=_queues_match(self._vault_root, item.result),
             )
             if item.result.kind == "extraction":
                 self._discard_speech_progress(item.result.job)
@@ -3562,7 +3562,7 @@ class MediaWorker:
             result,
             requeue_remaining=result.kind in {"extraction", "pending"},
             keep_ocr=pending_target,
-            queue_match=not pending_target and _queues_match(result),
+            queue_match=not pending_target and _queues_match(self._vault_root, result),
         )
 
     def _retire_surplus_parts(self, surplus: tuple[Path, ...]) -> None:
@@ -3773,7 +3773,7 @@ class MediaWorker:
         return n
 
 
-def _queues_match(result: media_jobs.MediaJobResult) -> bool:
+def _queues_match(vault_root: Path, result: media_jobs.MediaJobResult) -> bool:
     """Whether publishing this result queues the comparison of its text (D3 step 2).
 
     Text that a transcript supplied is compared already, and a request to transcribe again skips both steps.
@@ -3783,7 +3783,7 @@ def _queues_match(result: media_jobs.MediaJobResult) -> bool:
         result.kind == "extraction"
         and "supplied" not in payload
         and "replaces" not in payload
-        and transcript_links.can_hold_samples(str(payload.get("text", "")))
+        and transcript_links.worth_comparing(vault_root, result.job.media_type, str(payload.get("text", "")))
     )
 
 

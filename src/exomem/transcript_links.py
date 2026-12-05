@@ -471,10 +471,26 @@ def queue_comparison(vault_root: Path, binary: Path, sidecar: Path, media_type: 
     """
     from . import media_jobs
 
-    if can_hold_samples(text):
+    if worth_comparing(vault_root, media_type, text):
         media_jobs.MediaJobStore(vault_root).enqueue(
             media_jobs.MediaJob(binary, sidecar, media_type, do_ocr=False, do_match=True)
         )
+
+
+def worth_comparing(vault_root: Path, media_type: str, text: str) -> bool:
+    """Whether published text gets the comparison after publication (D3 step 2).
+
+    The text must hold two samples. Text that is not a recording's is compared with recordings only, so a vault
+    without a recording page compares nothing: one indexed lookup decides. A recording filed later compares its
+    own text with this one. A catalogue that cannot say leaves the comparison queued.
+    """
+    from . import lexstore
+
+    if not can_hold_samples(text):
+        return False
+    return media_type in media_engines.SPEECH_KINDS or lexstore.pages_of_types(
+        vault_root, media_engines.SPEECH_KINDS, limit=1
+    ) != []
 
 
 def can_hold_samples(text: str) -> bool:
