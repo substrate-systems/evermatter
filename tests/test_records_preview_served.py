@@ -107,6 +107,8 @@ def test_a_search_that_does_not_finish_drafts_no_collection_and_gives_the_call_a
     request = reply["draft"]["retry"]["args"].get("import_request") or reply["draft"]["retry"]["args"]["arguments"][
         "import_request"]
     assert request == {"mode": "preview", "source_ref": newer}
+    own = reply["draft"]["own_collection"]["args"]
+    assert (own.get("import_request") or own["arguments"]["import_request"])["draft"] == "create"
 
 
 def test_a_collection_that_holds_the_ids_leads_the_reply_and_no_create_is_drafted(service, kept):
