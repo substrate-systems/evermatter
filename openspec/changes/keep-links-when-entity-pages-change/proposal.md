@@ -34,5 +34,5 @@ The change ships only if a real-model comparison shows that the trade does not c
 
 - Code: `link.py` (entity creation), `move_file.py`, `semantic_writes.py` and `semantic_contract.py` (move preflight with changed fields, remediation text), `curation.py` (create-entity and move steps), the `manage_memory` `files.move` argument schema and its generated docs, the `create_entity` docstring in `commands.py`.
 - Skill scaffold: `references/mutation-results.md` "Relations on a write" describes the left-out edge and the retype move.
-- Specs: `markdown-relations` (bare connections; entity creation's typed relations, split in two), `semantic-write-contract` (new requirements), `command-surface` (new lineage requirement), `relation-vocabulary-evolution` (writers without review; the plain-link scenario between two people now covers edits).
+- Specs: `markdown-relations` (bare connections; entity creation's typed relations, split in two), `semantic-write-contract` (new requirements), `command-surface` (new lineage requirement), `relation-vocabulary-evolution` (writers without review; the plain-link scenario between two people now covers edits). `busy-write-intake` (a busy save's untyped link to an existing page is refused before queueing).
 - Stored data: a kind-changing move's lineage entry carries the prior values of the keys it changed. No existing page is rewritten.

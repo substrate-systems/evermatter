@@ -22,3 +22,8 @@
 - [x] 3.1 Regenerate the tool schema docs, skill copies and plugin artifacts that carry the changed arguments and text.
 - [ ] 3.2 Real-model comparison for the create half: the same cases through the refusal arm and the leave-out arm, up to three repeats each. Score: entity and typed edge both exist at the end of the turn; on a case whose evidence states no relation, success is no invented edge. Ship the create half only if the leave-out arm keeps as many typed edges and invents none. Record the run in the eval-runs collection.
 - [ ] 3.3 Real-model check for the move half, one draw: an agent told to file a profile note as a person uses one `files.move` with `fields`.
+
+## 4. A busy save's untyped link is refused at call time
+
+- [x] 4.1 Before a `create_note` or `edit_note` save queues, refuse a plain link or generic relation it adds whose target resolves, with the commit's code and options; leave a forward link, a cold corpus or resolver, or a spent budget to the replay.
+- [ ] 4.2 The check runs only from a warm link resolver as well as a resident corpus, so it stays within the declared check's budget.
