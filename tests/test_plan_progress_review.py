@@ -22,6 +22,8 @@ import pytest
 from canonical_snapshot import canonical_digests
 from conftest import initialize_vault_state_offline
 
+from exomem import context_refs, structured_collections
+
 RECORDS_ID = "49622075-9ff4-4660-9ab7-414854b5bca2"
 PLANNING_ID = "2db90f18-70df-4e41-986e-2d7d7db1caca"
 RECORDS_REF = f"exomem://memory/{RECORDS_ID}"
@@ -462,7 +464,7 @@ def test_review_presents_intent_next_to_the_observed_counts(tmp_path: Path) -> N
     assert result["bindings_truncated"] is False
     [item] = result["items"]
     assert item["plan_id"] == plan_id
-    assert item["plan_ref"] == f"exomem://plan/{PLANNING_ID}/{plan_id}"
+    assert item["plan_ref"] == structured_collections.plan_ref(PLANNING_ID, plan_id)
     assert item["intent"]["title"] == "Ship the thing"
     assert item["intent"]["status"] == "active"
     assert item["intent"]["commitment"] == "committed"
@@ -1069,7 +1071,7 @@ def test_review_produces_no_triageable_reference(tmp_path: Path) -> None:
 
     result = plan_progress.review(tmp_path)
 
-    assert "exomem://review/" not in str(result)
+    assert not any(f"{scheme}://review/" in str(result) for scheme in context_refs.SCHEMES)
     assert not [key for key, _ in _walk(result) if key in {"ref", "fingerprint"}]
     assert not (tmp_path / "Knowledge Base" / "_Review").exists()
 
@@ -1229,7 +1231,7 @@ def test_attention_mode_is_unaffected_by_plan_progress(tmp_path: Path) -> None:
         "Knowledge Base/Sources/Observed Elsewhere.md"
     ]
     serialized = str(attention)
-    assert "exomem://plan/" not in serialized
+    assert not any(f"{scheme}://plan/" in serialized for scheme in context_refs.SCHEMES)
     assert "plan-progress" not in serialized
     assert "divergence" not in serialized
     assert "Diverging outcome" not in serialized

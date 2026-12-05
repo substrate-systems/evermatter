@@ -3832,6 +3832,9 @@ def run_exomem_local_core_fixture(manifest: dict[str, Any], root: Path) -> dict[
         )
 
     def durable_refs() -> tuple[dict[str, bool], dict[str, Any]]:
+        from exomem import context_refs
+
+        prefixes = tuple(f"{scheme}://" for scheme in context_refs.SCHEMES)
         path = base.root / base.id_to_path["structured-active"]
         source = path.read_text(encoding="utf-8")
         parent_ref = memory_refs.ref_from_markdown(source)
@@ -3840,7 +3843,7 @@ def run_exomem_local_core_fixture(manifest: dict[str, Any], root: Path) -> dict[
         context = commands.op_graph_context(base.root, unit_ref=unit.unit_ref, depth=0)
         return (
             {
-                "parent_ref_stable": bool(parent_ref and parent_ref.startswith("exomem://")),
+                "parent_ref_stable": bool(parent_ref and parent_ref.startswith(prefixes)),
                 "unit_ref_stable": bool(unit.unit_ref and "#decision-unit" in unit.unit_ref),
                 "exact_unit_resolves": context.get("unit_status") == "found",
             },
@@ -5259,6 +5262,9 @@ async def run_exomem_direct_probes(
         )
 
     async def durable_refs() -> tuple[dict[str, bool], dict[str, Any]]:
+        from exomem import context_refs
+
+        prefixes = tuple(f"{scheme}://" for scheme in context_refs.SCHEMES)
         payload = await recorder.call(
             "durable-refs",
             "ask_memory",
@@ -5283,8 +5289,8 @@ async def run_exomem_direct_probes(
         )
         return (
             {
-                "parent_ref_stable": parent_ref.startswith("exomem://"),
-                "unit_ref_stable": unit_ref.startswith("exomem://") and "#" in unit_ref,
+                "parent_ref_stable": parent_ref.startswith(prefixes),
+                "unit_ref_stable": unit_ref.startswith(prefixes) and "#" in unit_ref,
                 "exact_unit_resolves": exact.get("status") == "found",
             },
             {"parent_ref": parent_ref or None, "unit_ref": unit_ref},

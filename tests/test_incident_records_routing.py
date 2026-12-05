@@ -19,6 +19,7 @@ from exomem import (
     collection_candidate,
     collection_claims,
     due_state,
+    memory_refs,
     prominence,
     records_disposition,
     semantic_writes,
@@ -149,7 +150,7 @@ def _write_failure_note(
         + "\n",
         encoding="utf-8",
     )
-    return relative, f"exomem://memory/{exomem_id}"
+    return relative, memory_refs.memory_ref(exomem_id)
 
 
 def _target(
@@ -433,7 +434,7 @@ def test_creating_a_collection_backfills_one_grouped_item(tmp_path: Path) -> Non
     assert component["kind"] == "backfill"
     assert component["count"] == 12
     assert len(component["refs"]) == audit.BACKFILL_SAMPLE_REFS
-    assert component["refs"][0] == "exomem://memory/61111111-1111-4111-8111-000000000001"
+    assert component["refs"][0] == memory_refs.memory_ref("61111111-1111-4111-8111-000000000001")
     # No per-page entries for pages outside the discovery lookback.
     assert set(projection["categories"]["unreflected_observations"]) == {INCIDENTS}
     served = due_state.served_entries(tmp_path, now=NOW)
@@ -570,7 +571,7 @@ def test_maximal_files_a_strong_failure_route_with_a_ready_payload(
         "observed_on": "2026-09-27",
         "project": "widget-app",
         "tags": ["widget-app", "failure"],
-        "sources": ["exomem://memory/61111111-1111-4111-8111-000000000007"],
+        "sources": [memory_refs.memory_ref("61111111-1111-4111-8111-000000000007")],
     }
     assert call["why"]
 
@@ -633,7 +634,7 @@ def test_a_recurrence_appends_an_occurrence_to_the_existing_item(
     # The exact identity `record_memory(action="update")` takes.
     assert call["item_key"] == "22222222-2222-4222-8222-222222222227"
     assert call["changes"] == {
-        "sources": ["exomem://memory/61111111-1111-4111-8111-000000000007"]
+        "sources": [memory_refs.memory_ref("61111111-1111-4111-8111-000000000007")]
     }
     assert call["expected_container_hash"] and call["expected_item_version"]
 
@@ -1825,7 +1826,9 @@ def test_evidence_layer_type_is_silence_for_typed_collections(vault: Path) -> No
 
 METHOD = "Knowledge Base/Notes/Insights/dock-capture-method.md"
 METHOD_ID = "71111111-1111-4111-8111-111111111111"
-METHOD_REF = f"exomem://memory/{METHOD_ID}"
+METHOD_REF = memory_refs.memory_ref(METHOD_ID)
+#: A manifest written by an earlier release names the method in the stored spelling.
+STORED_METHOD_REF = memory_refs.canonical_memory_ref(METHOD_REF)
 _DECLARES_METHOD = _INCIDENT_CLAIMS + _INCIDENT_MATCH + 'capture:\n  method: "[[Dock capture method]]"\n'
 
 
@@ -1854,9 +1857,10 @@ def _write_method_page(root: Path, *, title: str = "Dock capture method") -> Non
         "[[Dock capture method]]",
         "[[Dock capture method#Steps|how we capture]]",
         METHOD_REF,
+        STORED_METHOD_REF,
         METHOD,
     ],
-    ids=["title", "alias-and-anchor", "ref", "path"],
+    ids=["title", "alias-and-anchor", "ref", "stored-ref", "path"],
 )
 def test_a_capture_method_resolves_to_its_pages_stable_identity(
     vault: Path, reference: str

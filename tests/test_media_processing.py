@@ -20,7 +20,7 @@ import pytest
 import yaml
 
 from exomem import commands as commands_module
-from exomem import graph_sync, media_jobs, media_worker
+from exomem import graph_sync, media_jobs, media_worker, memory_refs
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 
@@ -259,7 +259,7 @@ def test_dated_evidence_tags_do_not_rewrite_pending_recording(vault: Path) -> No
 
     assert after["tags"] == ["evidence", "audio", captured.isoformat()]
     assert after["captured"] == captured
-    assert after["exomem_id"] == before["exomem_id"]
+    assert memory_refs.read_identity(after).id == memory_refs.read_identity(before).id
     assert reconciled_body == body
     assert binary.read_bytes() == original
     canonical = sidecar.read_bytes()
@@ -445,7 +445,7 @@ def test_partial_pending_sidecar_is_canonically_repaired_with_prose(vault: Path)
     media_processing.reconcile_media(vault, binary)
 
     frontmatter, body = _frontmatter_and_body(sidecar)
-    assert uuid.UUID(str(frontmatter["exomem_id"]))
+    assert uuid.UUID(str(memory_refs.read_identity(frontmatter).id))
     assert frontmatter["title"] == "Evidence: partial.m4a"
     assert frontmatter["source_type"] == "unclassified"
     assert frontmatter["captured"]

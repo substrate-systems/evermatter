@@ -441,7 +441,7 @@ def _canonical_checks(key: Key, before: Mapping, after: Mapping, *, final: bool)
                 k: v for k, v in prior["frontmatter"].items() if k != "updated"
             }:
                 reasons.append(f"frontmatter in {item.path} changed outside the request")
-        identity = prior.get("frontmatter", {}).get("exomem_id")
+        identity = memory_refs.read_identity(prior.get("frontmatter")).id
         if identity:
             parent = memory_refs.memory_ref(identity)
             history = compiled_history.history_dir(parent)

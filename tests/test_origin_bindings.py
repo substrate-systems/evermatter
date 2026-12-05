@@ -6,13 +6,21 @@ from pathlib import Path
 import pytest
 from granted_writer import grant_writer
 
-from exomem import origin_bindings, provenance, semantic_index, source_closure
+from exomem import (
+    context_refs,
+    memory_refs,
+    origin_bindings,
+    provenance,
+    semantic_index,
+    source_closure,
+)
 from exomem.governance import egress
 from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
 from exomem.vault import PlannedWrite, batch_atomic_write
 
 _ID = "12345678-1234-5678-1234-567812345678"
-_REF = f"exomem://memory/{_ID}"
+# A resolved input's root is a reference this release emits.
+_REF = memory_refs.memory_ref(_ID)
 _PATH = "Knowledge Base/Sources/original.md"
 _SOURCE_SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAA"  # the scope `_write_source_rule` gives Sources/**
 
@@ -39,8 +47,9 @@ def _write(
     page.parent.mkdir(parents=True, exist_ok=True)
     content = f"---\ntype: source\nexomem_id: {identity}\n{metadata}---\n\n{body}"
     page.write_text(content, encoding="utf-8")
+    # The binding as an earlier release wrote it into an origin carrier: the stored spelling.
     return {
-        "reference": f"exomem://memory/{identity}",
+        "reference": context_refs.stored(memory_refs.memory_ref(identity)),
         "version": provenance.evidence_version(content),
     }
 
@@ -888,7 +897,7 @@ def test_public_origin_read_checks_earlier_inputs_after_later_resolution(
     ) -> origin_bindings.OriginInputProof:
         nonlocal changed
         proof = resolve(root, binding, **kwargs)
-        if proof.retained.canonical == second["reference"] and not changed:
+        if context_refs.stored(proof.retained.canonical) == second["reference"] and not changed:
             changed = True
             if change == "bytes":
                 _write(root, "Replacement evidence.\n")

@@ -3387,9 +3387,11 @@ def _map_status(block: dict) -> str:
 
 
 def _map_overflow_line(block: dict) -> str:
-    # These are the read contract's derived-view refs, not vocabulary entries.
+    # These are the read contract's derived-view refs, not vocabulary entries. They take the served
+    # map ref's scheme, so a service of either release gets routes it spells itself.
+    ref = str(block.get("ref") or "exomem://map")
     return _packet_line("overflow", str(block.get("overflow") or (
-        "Domain maps: exomem://map/topic/<domain key>; exomem://map/unfiled."
+        f"Domain maps: {ref}/topic/<domain key>; {ref}/unfiled."
     )), "")
 
 

@@ -9,7 +9,7 @@ import pickle
 import pytest
 from test_capture_attempts import attempts, authored, reserve  # noqa: F401
 
-from exomem import source_custody
+from exomem import memory_refs, source_custody
 from exomem import source_result_attribution as attribution
 from exomem import source_result_custody as results
 from exomem.governance.principal import owner_principal, request_scope
@@ -230,7 +230,8 @@ def test_real_capture_result_keeps_source_custody_and_replays_a_retired_projecti
         selected = results.Binding.model_validate_json(conn.execute(
             "SELECT data FROM source_result_publications WHERE state='selected'").fetchone()[0])
     assert selected.pointer.kind == ("capture" if reserved else "mutation")
-    assert reference in selected.recipe.sources
+    # A recipe keeps its Sources in the stored scheme.
+    assert memory_refs.canonical_memory_ref(reference) in selected.recipe.sources
     with request_scope(owner_principal(surface="mcp")), manager.mutation_guard(vault):
         manifest, guard = source_custody.read_manifest(vault, reference)
         retired = manifest.model_copy(update={"retirement": source_custody.RetirementFence(
@@ -287,7 +288,8 @@ def test_real_committed_capture_failure_keeps_its_format_and_retires_identifying
             with manager.idempotency._connect() as conn:
                 selected = owner.journal._decode(conn.execute("SELECT publication_id,kind,row_key,state,data "
                     "FROM source_result_publications WHERE state='selected'").fetchone())
-            assert selected.encoding == "failure-json" and selected.recipe.sources == (reference,)
+            assert selected.encoding == "failure-json"
+            assert selected.recipe.sources == (memory_refs.canonical_memory_ref(reference),)
             copy = owner.catalogue.copy_record(selected.copy_id).value
             _fence(owner, reference)
             assert owner.retire(copy, reference) == "retired"
@@ -336,9 +338,10 @@ def test_truncated_same_url_capture_preserves_known_members_and_finite_uncertain
                 key = conn.execute("SELECT key FROM mutations").fetchone()[0]
                 selected = owner.journal.selected(conn, "mutation", key)
             assert selected.recipe.unknown is True
-            assert set(selected.recipe.sources) == {primary, *shown}
+            expected = set(map(memory_refs.canonical_memory_ref, {primary, *shown}))
+            assert set(selected.recipe.sources) == expected
             image = owner.catalogue.image_header(selected.image_id).value
             assert image.unknown_through_epoch > 0
-            assert set(image.opaque_source_refs) == {primary, *shown}
+            assert set(image.opaque_source_refs) == expected
         finally:
             owner.close()

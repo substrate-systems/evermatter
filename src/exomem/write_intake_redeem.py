@@ -107,8 +107,11 @@ def _overrides_the_batch(stored: Mapping[str, Any], overrides: Any) -> bool:
 def idempotency_key(ref: str, overrides: Mapping[str, Any] | None) -> str:
     """The merged call's key, from the reference and a digest of the canonical overrides.
 
-    The same redeem sent twice is one call.
+    The same redeem sent twice is one call, whichever scheme its reference carries.
     """
+    from . import context_refs
+
+    ref = context_refs.stored(ref)
     text = json.dumps(overrides or {}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     redeem_key = f"{ref}\0{hashlib.sha256(text.encode('utf-8')).hexdigest()}"
     return f"redeem:{hashlib.sha256(redeem_key.encode('utf-8')).hexdigest()}"

@@ -201,7 +201,7 @@ def test_reconcile_keeps_a_stamped_legacy_page_grandfathered(vault: Path) -> Non
 
     memory_refs.backfill_ids(vault, dry_run=False)
 
-    assert "exomem_id:" in page.read_text(encoding="utf-8")
+    assert f"{memory_refs.ID_FIELD}:" in page.read_text(encoding="utf-8")
     payload = reconcile_module.reconcile(vault, dry_run=True).as_dict()
     findings = [
         finding for finding in payload["semantic_contract_findings"]
@@ -1298,7 +1298,8 @@ def test_reconcile_creates_baseline_only_when_not_dry_run_and_never_refreshes_it
     first_bytes = path.read_bytes()
     assert activation_manifest.is_grandfathered(vault, page)
     assert page.read_bytes() == before_page
-    assert "exomem_id:" not in page.read_text(encoding="utf-8")
+    text = page.read_text(encoding="utf-8")
+    assert not any(f"{key}:" in text for key in memory_refs.IDENTITY_KEYS)
     assert not review_state.state_path(vault).exists()
 
     later = vault / "Knowledge Base/Notes/Insights/later-reconcile.md"

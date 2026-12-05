@@ -15,6 +15,8 @@ from _public_call import public_call
 from import_guidance import checks, session_close, session_score
 from import_guidance.session_close import Case
 
+from exomem import memory_refs
+
 SEED = session_close.suite_dir() / "seeds" / "c01"
 PERSON = "Entities/People/Tavi Brennock.md"
 OTHER = "Entities/People/Corin Haldane.md"
@@ -336,6 +338,9 @@ def test_diff_reports_changed_pages_and_which_recaps_a_compiled_page_cites_and_t
     # An entity page is not of a compiled type, and a ref names the recap as a wikilink to its path does.
     assert seen["pages"] == {PERSON: {"compiled": False, "cites": []}, ROUTINE: {"compiled": True, "cites": [RECAP]}}
     after[ROUTINE] = page(routine("['[[Sources/Episodes/2026-11-03-recap]]']"), 6)
+    assert session_close.diff_vault(before, after)["pages"][ROUTINE]["cites"] == [RECAP]
+    # A ref in the spelling the release emits names the recap as the stored spelling does.
+    after[ROUTINE] = page(routine(f"[{memory_refs.memory_ref(RECAP_ID)}]"), 6)
     assert session_close.diff_vault(before, after)["pages"][ROUTINE]["cites"] == [RECAP]
     assert seen["order"] == "before"
     # The same edit after the recap is reported as after, not as before.

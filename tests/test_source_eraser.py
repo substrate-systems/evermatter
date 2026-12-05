@@ -105,6 +105,42 @@ def test_erase_retires_the_page_copies_and_derived_rows_until_complete(vault, at
     assert fresh != reference
 
 
+def test_a_source_enrolled_by_the_earlier_release_stays_publishable(vault, attempts, erasable):
+    """v0.217.0 enrolled each Source under the old scheme; an upgrade must not refuse its writes."""
+    manager, _call = attempts
+    identity = "6f0c2a4e-1d3b-4c5a-9e8f-7a6b5c4d3e2f"
+    with request_scope(owner_principal(surface="mcp")), manager.mutation_guard(vault):
+        source_custody.publish(vault, source_custody.prepare_enrollment(
+            vault, reference=f"exomem://memory/{identity}", source_hash="1" * 64))
+        source_custody.publish(vault, source_custody.prepare_enrollment(
+            vault, reference=memory_refs.memory_ref(identity), source_hash="1" * 64))
+
+        source_custody.require_publishable(vault, memory_refs.memory_ref(identity))
+
+    path = source_custody.manifest_path(vault, memory_refs.memory_ref(identity))
+    stored = json.loads(path.read_text())
+    assert stored["source_ref"] == f"exomem://memory/{identity}"
+
+
+def test_a_source_enrolled_under_the_emitted_scheme_erases(vault, attempts, erasable):
+    """Erasure reads custody by the stored spelling; the earlier release reads the manifest back."""
+    manager, call = attempts
+    path, reference, source_hash = capture(vault, call)
+    identity = memory_refs.parse_memory_ref(reference)
+    assert reference == memory_refs.memory_ref(identity)
+
+    manifest, _ = source_custody.read_manifest(vault, memory_refs.canonical_memory_ref(reference))
+    stored = json.loads(source_custody.manifest_path(vault, reference).read_text())
+    result = drive(call, reference, source_hash)
+
+    assert manifest is not None and manifest.publication == "published"
+    assert stored["source_ref"] == f"exomem://memory/{identity}"
+    assert result["status"] == "complete", json.dumps(result, indent=1)
+    assert result["settled"] is True
+    assert not (vault / path).exists()
+    assert lookup_empty(vault, manager, reference)
+
+
 def test_an_unsettled_answer_says_when_a_repeat_can_see_the_graph_drain(vault, attempts, erasable):
     """Callers pace repeats by the answer; one that repeats sooner holds the boundary the drain needs."""
     _manager, call = attempts
@@ -451,7 +487,8 @@ def test_a_copy_reserved_before_its_native_binding_closes_as_no_effect(vault, at
                 image_id, data = conn.execute(
                     "SELECT c.image_id,c.data FROM copies c JOIN members m ON m.image_id=c.image_id "
                     "WHERE m.source_ref=? AND json_extract(c.data,'$.owner.owner')=?",
-                    (reference, source_native_custody.OWNER)).fetchone()
+                    (memory_refs.canonical_memory_ref(reference),
+                     source_native_custody.OWNER)).fetchone()
             template = generated_fragment_store.Copy.model_validate_json(data)
             # The binding this copy names was never written, so no byte can exist for it.
             store.reserve_copy(image_id, owner=template.owner.model_copy(update={"version": uuid.uuid4().hex}),
@@ -852,12 +889,13 @@ def _seed_unclosable_copies(vault, manager, reference: str, copies: int, unrelat
                 image_id, data = conn.execute(
                     "SELECT c.image_id,c.data FROM copies c JOIN members m ON m.image_id=c.image_id "
                     "WHERE m.source_ref=? AND json_extract(c.data,'$.owner.owner')=?",
-                    (reference, source_native_custody.OWNER)).fetchone()
+                    (memory_refs.canonical_memory_ref(reference),
+                     source_native_custody.OWNER)).fetchone()
             template = generated_fragment_store.Copy.model_validate_json(data)
             with native._connect() as conn:
                 ledger, scope, binding = conn.execute(
                     "SELECT ledger_id,physical_scope,data FROM source_native_bindings WHERE source_ref=?",
-                    (reference,)).fetchone()
+                    (memory_refs.canonical_memory_ref(reference),)).fetchone()
                 # Each seeded copy names a native binding that does not match it, so every call reads its
                 # custody row and must leave it open.
                 probes = [uuid.uuid4().hex for _ in range(copies)]
