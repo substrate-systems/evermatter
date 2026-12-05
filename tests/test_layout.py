@@ -157,6 +157,20 @@ def test_a_malformed_record_is_refused_not_read_as_nested(tmp_path):
         assert refused.value.code == "LAYOUT_RECORD_INVALID", text
 
 
+def test_an_unmanaged_entry_that_is_not_one_top_level_name_is_refused_by_name(tmp_path):
+    """An entry such as `Reference/Old` matches no top-level name, so its folder would be managed with no word."""
+    for index, entry in enumerate(["Reference/Old", ".hidden", "..", '""']):
+        vault_root = tmp_path / str(index)
+        _write(vault_root, f"_Schema/{layout.RECORD_NAME}", f"layout: root\nunmanaged: [{entry}]\n")
+
+        with pytest.raises(layout.LayoutError) as refused:
+            layout.resolve(vault_root)
+
+        assert refused.value.code == "LAYOUT_RECORD_INVALID", entry
+        assert repr(entry.strip('"')) in str(refused.value), entry
+        assert "single top-level name" in refused.value.remediation, entry
+
+
 # --------------------------------------------------------------------------- #
 # area folders and translate_path
 # --------------------------------------------------------------------------- #

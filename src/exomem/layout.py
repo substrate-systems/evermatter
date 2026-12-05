@@ -118,6 +118,15 @@ def _parse_record(text: str, where: str) -> LayoutRecord:
             f"{where} needs `layout` set to nested or root, and `unmanaged` as a list of names.",
             f"Fix {where}: set `layout`, and list each top-level entry that sits outside the managed root under `unmanaged`.",
         )
+    for entry in unmanaged:
+        # An entry is matched against top-level names only: a path, a dot name or an empty value matches nothing,
+        # so the folder that the owner meant to keep out would be managed with no word.
+        if not entry.strip() or "/" in entry or entry.startswith("."):
+            raise LayoutError(
+                "LAYOUT_RECORD_INVALID",
+                f"{where} lists {entry!r} under `unmanaged`, which is not a single top-level folder or file name.",
+                f"Fix {where}: write {entry!r} as a single top-level name with no `/` and no leading dot, such as `Reference`, or remove it.",
+            )
     return LayoutRecord(Layout(layout), tuple(unmanaged), where)
 
 
