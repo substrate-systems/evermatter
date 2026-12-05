@@ -31,7 +31,14 @@ from typing import IO, TYPE_CHECKING
 
 from rpds import HashTrieMap, HashTrieSet
 
-from . import build_record, call_spans, foreground_priority, held_fs, request_budget
+from . import (
+    build_record,
+    call_spans,
+    foreground_priority,
+    held_fs,
+    identity_change_log,
+    request_budget,
+)
 from .cli_ops import OpError
 from .kbdir import managed_join, managed_root_rel, managed_split_parts
 
@@ -556,18 +563,31 @@ def _note_identity_changes(
         changes.names.clear()
 
 
-def _log_identity_changes(vault_root: Path, changes: _IdentityChanges) -> None:
-    from .writer_lease import _append_reserved_identity_log, active_manager
+def _identity_token_path(vault_root: Path) -> Path:
+    from .writer_lease import _reserved_identity_generation_path, active_manager
 
+    return _reserved_identity_generation_path(active_manager().config.state_dir, vault_root)
+
+
+def _log_identity_changes(vault_root: Path, changes: _IdentityChanges) -> None:
     if changes.unexplained:
         return  # The gap in the chain makes a promotion walk again.
-    record: dict[str, object] = {"done": changes.token}
-    if changes.overflow:
-        record["overflow"] = True
-    else:
-        record["names"] = sorted([descriptor_id, name] for descriptor_id, name in changes.names)
-        record["families"] = sorted(changes.families)
-    _append_reserved_identity_log(active_manager().config.state_dir, vault_root, record)
+    identity_change_log.append_done(
+        _identity_token_path(vault_root), changes.token,
+        names=changes.names, families=changes.families, overflow=changes.overflow,
+    )
+
+
+def forget_identity_changes(vault_root: Path) -> bool:
+    """Empty the change log, which can name a retired note's own files; False when it cannot be emptied.
+
+    The gate keeps a trim from writing back what this drops. Raises MUTATION_BUSY while owners hold it.
+    """
+    if not _identity_coordination_domains(None)[1]:
+        # Under an owner's authority the scope would skip the gate, so a trim could restore the records.
+        raise RuntimeError("the identity change log empties only outside an owner's authority")
+    with _identity_coordination_scope(vault_root, identity_may_change=False):
+        return identity_change_log.forget(_identity_token_path(vault_root))
 
 
 @contextmanager
@@ -4333,40 +4353,12 @@ def _replay_identity_changes(
     that failed or crashed, breaks the chain. The caller holds the gate and every owner domain, so
     no name changes while this rereads the logged names.
     """
-    from .writer_lease import _read_reserved_identity_log, active_manager
-
     if cached.published_paths is None or cached.generation is None:
         return None
-    records = _read_reserved_identity_log(active_manager().config.state_dir, vault_root)
-    if records is None:
+    changed = identity_change_log.changes_since(_identity_token_path(vault_root), cached.generation, current)
+    if changed is None:
         return None
-    links: dict[object, object] = {}
-    done: dict[object, Mapping[str, object]] = {}
-    for record in records:
-        if "done" in record:
-            done[record["done"]] = record
-        elif "to" in record:
-            source = record.get("from")
-            # A source token seen twice, as after a lost token file, makes the chain ambiguous.
-            links[source] = None if source in links else record["to"]
-    names: set[tuple[str, str]] = set()
-    families: set[str] = set()
-    step: object = cached.generation
-    try:
-        for _ in range(len(links)):
-            if step == current:
-                break
-            following = links.get(step)
-            change = done.get(following) if following is not None else None
-            if change is None or change.get("overflow"):
-                return None
-            names.update((str(descriptor_id), str(name)) for descriptor_id, name in change["names"])
-            families.update(str(descriptor_id) for descriptor_id in change["families"])
-            step = following
-    except (KeyError, TypeError, ValueError):
-        return None  # A record of another shape proves nothing.
-    if step != current:
-        return None
+    names, families = changed
 
     identities = dict(cached.identities)
     paths = {key: list(entries) for key, entries in cached.published_paths.items()}
@@ -4614,7 +4606,9 @@ def _install_baseline_identity_catalogue(
 ) -> IdentityCatalogue:
     """Publish one built inventory, keeping whatever a racing build installed.
 
-    Only the promoted worker's proof replaces a carried inventory.
+    Only the promoted worker's proof replaces a carried inventory. A proof stamped with the token
+    trims the change log to what follows that token. Every caller holds the gate and has drained
+    the owner domains, so no record is appended meanwhile.
     """
 
     with _PUBLISHED_IDENTITY_LOCK:
@@ -4628,7 +4622,11 @@ def _install_baseline_identity_catalogue(
         _BASELINE_IDENTITY_CATALOGUES[vault_key] = candidate
         if required is not None:
             del _PROMOTION_IDENTITY_PROOFS[vault_key]
-        return candidate
+    if candidate.generation is not None and candidate.vault_root is not None:
+        # Older records serve only carries stamped before this proof; dropping them bounds how long the
+        # log keeps private names that no longer exist.
+        identity_change_log.trim(_identity_token_path(candidate.vault_root), candidate.generation)
+    return candidate
 
 
 def _stamp_identity_generation(
@@ -5574,13 +5572,16 @@ def _stage_owner_chunks(
     with ExitStack() as stack:
         identity = None
         try:
-            with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)):
+            with _identity_coordination_scope(
+                root, descriptor_ids=(descriptor_id,),
+            ), _effect_registered_or_dropped(root, applies=not route.external) as effect:
                 filesystem = stack.enter_context(held_fs.acquire(route.trust_root).require())
                 parent = stack.enter_context(filesystem.parent(
                     route.held_relative.parent.as_posix(), create=True, access="flush").require())
                 _require_owner_parent(filesystem, route, parent)
                 writable = stack.enter_context(filesystem.file(
                     parent, temporary, access="write", create=True, exclusive=True).require())
+                effect.done = True
                 identity = writable.identity
                 # Published in the scope that created it, so the change log names it even when this
                 # process dies before the next step.
@@ -5713,6 +5714,7 @@ def _sqlite_owner_target_scope(
 
     if not _identity_coordination_active(vault_root, descriptor_id):
         raise RuntimeError("private SQLite target lacks coordination")
+    # No effect guard: every SQLite owner family is external state, whose names never enter the inventory.
     route = _owner_relative_path(
         vault_root,
         database,
