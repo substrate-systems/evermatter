@@ -74,8 +74,20 @@ _SWEEP_BATCH_SIZE = 128
 _SWEEP_BATCH_PAUSE_SECONDS = 1.0
 #: Bytes one request may carry: under the proxy edge's 100 MB body cap.
 MAX_PATCH_BYTES = 64 * 1024 * 1024
-DEFAULT_MAX_BYTES = 2 * 1024**3
+#: The part a client sends: half of what one request may carry, the size `evermatter attach` sends.
+PART_BYTES = MAX_PATCH_BYTES // 2
+#: The largest file that one upload may hold, on every upload route of a standalone server.
+#: `max_bytes_from_env` reads the setting; a Cloud cell keeps the gateway's own cap. A session
+#: carries any size in parts and the disk checks bound what it stores, so the default only stops
+#: a mistaken declaration; 10 GiB keeps a long recording.
+DEFAULT_MAX_BYTES = 10 * 1024**3
 MAX_BYTES_ENV = "EXOMEM_UPLOAD_SESSION_MAX_BYTES"
+#: The most that one plain `/upload` request carries: the proxy edge's 100 MB body cap. A larger
+#: file goes in parts through a session. A deployment reached without that proxy may raise it.
+DEFAULT_SINGLE_REQUEST_BYTES = 100 * 1024 * 1024
+SINGLE_REQUEST_ENV = "EXOMEM_UPLOAD_MAX_BYTES"
+#: The creation fields of a session that an upload ticket opens; the ticket fixes the rest.
+TICKET_METADATA = ("filename", "sha256")
 #: Sessions one credential binding may keep open at once.
 MAX_LIVE_PER_BINDING = 4
 #: The route a session is created at; a session lives at `<SESSIONS_PATH>/<id>`.
@@ -162,15 +174,33 @@ def header_count(value: str) -> int | None:
     return None
 
 
-def max_bytes_from_env() -> int:
-    """The longest session; a malformed setting falls back to the default."""
-    raw = os.environ.get(MAX_BYTES_ENV, "").strip()
+def _positive_setting(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
     if not raw:
-        return DEFAULT_MAX_BYTES
+        return default
     if raw.isascii() and raw.isdigit() and int(raw) > 0:
         return int(raw)
-    log.warning("%s is not a positive integer; using %d", MAX_BYTES_ENV, DEFAULT_MAX_BYTES)
-    return DEFAULT_MAX_BYTES
+    log.warning("%s is not a positive integer; using %d", name, default)
+    return default
+
+
+def max_bytes_from_env() -> int:
+    """The largest file one upload may hold, and so the longest session; a malformed setting falls back to the default."""
+    return _positive_setting(MAX_BYTES_ENV, DEFAULT_MAX_BYTES)
+
+
+def single_request_max_bytes() -> int:
+    """The most one plain `/upload` request carries, never more than one file may hold."""
+    return min(_positive_setting(SINGLE_REQUEST_ENV, DEFAULT_SINGLE_REQUEST_BYTES), max_bytes_from_env())
+
+
+def too_large(size: int) -> str:
+    """The refusal for a file above the per-file cap: the cap, and the setting that raises it."""
+    from .env_compat import emitted_name
+
+    cap = max_bytes_from_env()
+    return (f"TOO_LARGE: this file is {size:,} bytes and this server keeps one file of at most {cap:,} bytes. "
+            f"The server's {emitted_name(MAX_BYTES_ENV)} setting raises that limit")
 
 
 def required_metadata(lane: str) -> tuple[str, ...]:
@@ -182,19 +212,21 @@ def required_metadata(lane: str) -> tuple[str, ...]:
     raise ValueError("unsupported upload session lane")
 
 
-def handoff(base_url: str, *, lane: str = LANE) -> dict[str, Any]:
+def handoff(base_url: str, *, lane: str = LANE, ticket: bool = False) -> dict[str, Any]:
     """What an upload handoff tells a client about sessions under `base_url`.
 
     Only what a client needs to open and fill a session; the recipe stays in
-    the docs, because every field here costs every caller's result.
+    the docs, because every field here costs every caller's result. A session
+    that an upload ticket opens takes only `TICKET_METADATA`.
     """
     return {
         "create_url": f"{base_url}{SESSIONS_PATH}",
         "protocol": f"tus {TUS_VERSION}",
         "resend_header": SECRET_HEADER,
         "max_part_bytes": MAX_PATCH_BYTES,
+        "part_bytes": PART_BYTES,
         "max_bytes": max_bytes_from_env(),
-        "metadata": list(required_metadata(lane)),
+        "metadata": list(TICKET_METADATA if ticket else required_metadata(lane)),
         "recipe": RECIPE_URL,
     }
 

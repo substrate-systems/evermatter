@@ -1945,7 +1945,8 @@ A client then points at `http://127.0.0.1:8764/mcp` with
   `--raw-protection` keeps a directly preserved original owner-only until you
   release the whole artifact; a held file takes that choice when its command
   redeems it. A direct preserve on the local listener never crosses the proxy
-  edge, so its cap is `EVERMATTER_LOCAL_UPLOAD_MAX_BYTES` (default 1 GiB), not the
+  edge, so its cap is `EVERMATTER_LOCAL_UPLOAD_MAX_BYTES` (default 1 GiB, and at most
+  `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`), not the
   public `EVERMATTER_UPLOAD_MAX_BYTES` (default 100 MB, Cloudflare's edge cap). A held
   file stays within what `save_evidence` can fetch, which on this server is
   the session maximum below. The held files of one local session together stay
@@ -2002,15 +2003,23 @@ Both lanes accept `diarize` as `true` or `false` for audio and video.
 Source uses the canonical Source writer and stores its original beside the
 Source page. It does not accept `archive=members`. Evidence also accepts
 `raw_protection` and `archive`. One request carries at most 64 MiB, and one session holds at most
-`EVERMATTER_UPLOAD_SESSION_MAX_BYTES` (default 2 GiB). A session expires 24 hours
+`EVERMATTER_UPLOAD_SESSION_MAX_BYTES` (default 10 GiB). A session expires 24 hours
 after its last part.
 
-For a large original on the personal HTTP listener, call `upload_files` with
-`lane="source"`, the file's `expected_sha256`, its exact `size_bytes` and its `filename`.
-Above the one-shot limit, the reply describes a resumable Source upload.
-Save that reply privately as a handoff file and run `evermatter attach --handoff-file handoff.json original.bin`.
-The same command resumes from the server's offset after a dropped request.
-It returns a Source receipt after the full hash matches and the Source commits.
+For a large file on the personal HTTP listener, call `upload_files` with the
+lane, the file's `expected_sha256`, its exact `size_bytes` and its `filename`.
+This works on every lane: `source`, `evidence` with or without a destination,
+and `import`. Above the single-request limit, the reply describes a resumable
+upload. Its `next` steps `open`, `send` and `check` give the curl lines that
+send the file in parts from a shell, such as a chat client's sandbox. Run the
+`send` line again after an interruption: it reads the server's offset and goes
+on from there. Alternatively, save that reply privately as a handoff file and run
+`evermatter attach --handoff-file handoff.json original.bin`, which does the same.
+An Evidence or import session, a held Source session and a Source session with
+an import identity end as a held file. Its lane's save, or `imports.file`,
+redeems it as for a small file. An Evidence session with a destination saves
+the file on arrival. A Source session without a hold returns a Source receipt
+after the full hash matches and the Source commits.
 It can retrieve the same receipt for 24 hours after settlement. The account
 must retain its owner binding and the issuing MCP login must remain active.
 Refreshing the access token keeps that login active.
@@ -2022,9 +2031,17 @@ If creation reports a spent handoff without returning a session, request a
 new handoff. If a known session becomes unavailable, check Source custody
 before starting another upload.
 
-Requests within the one-shot limit still produce a held file for `save_source`.
-An explicit hold or import identity keeps that limit. Cloud's gateway also uses
-the one-shot limit. The tool reports the applicable limit for an oversized request.
+Requests within the single-request limit still produce a held file for `save_source`.
+Cloud's gateway takes every file in one request, so it keeps its own limit. A
+file above `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` is refused before any byte,
+and the refusal names that setting.
+
+Two settings bound uploads on a personal server. `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`
+(default 10 GiB) is the largest file that one upload may hold, on every route.
+`EVERMATTER_UPLOAD_MAX_BYTES` (default 100 MB, Cloudflare's edge cap on one request
+body) is the most that one `/upload` request carries; a larger file goes in parts.
+It never exceeds the first setting. Raise it only when no proxy with a smaller
+body cap sits in front of the listener.
 
 A Source capability does not grant read access to its destination. If governance
 withholds the custody receipt, the session retains the bytes and reports

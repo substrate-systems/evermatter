@@ -202,15 +202,16 @@ class _Gateway(httpx.BaseTransport):
 
 
 def test_cloud_reports_its_one_shot_cap_for_a_large_source(cell):
-    from exomem import upload_handoff
+    from exomem import upload_sessions
 
     key, app, _ = cell
+    limit = upload_sessions.single_request_max_bytes()
 
     async def scenario(client):
-        requested = {**_prepare_arguments(), "hold": False, "size_bytes": upload_handoff.MAX_BYTES + 1}
+        requested = {**_prepare_arguments(), "hold": False, "size_bytes": limit + 1}
         result = await _tool(client, "upload_files", requested, _mcp_origin(key, LOGIN_A))
         assert result["error"]["code"] == "TOO_LARGE"
-        assert f"{upload_handoff.MAX_BYTES:,}" in result["error"]["message"]
+        assert f"{limit:,}" in result["error"]["message"]
         assert "token" not in result
 
     _run(app, scenario)

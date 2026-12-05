@@ -1,0 +1,249 @@
+"""A file larger than one request reaches the vault in parts, on every upload lane, from a plain shell.
+
+An agent in a sandbox has a shell and curl, not the `evermatter` command. These tests follow the
+`upload_files` reply's own `open`, `send` and `check` lines through a real shell and curl against a
+real listener, so a line that a shell cannot run, or a session that a lane cannot finish, fails here.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastmcp import Client
+from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture is used by name
+from test_upload_sessions import _listening
+
+from exomem import (
+    client_artifacts,
+    commands,
+    import_upload,
+    preserve,
+    public_tools,
+    server,
+    server_transfer,
+    upload_handoff,
+    upload_sessions,
+)
+from exomem.governance import principal
+
+needs_shell = pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("sh") is None or shutil.which("curl") is None,
+    reason="the reply's steps are POSIX shell lines that run curl",
+)
+
+# Incompressible bytes, so the import archive that packs them is also larger than one request.
+_DATA = b"".join(hashlib.sha256(index.to_bytes(4, "big")).digest() for index in range(6400))
+
+
+def _shell(line: str, listener: tuple[str, int], **values: str) -> str:
+    """Run one reply line with its `<placeholders>` filled in, as the step's text tells the agent to.
+
+    The loopback listener stands in for the server's public address, which the session's login is bound to.
+    """
+    line = line.replace("https://capture.example", "http://{}:{}".format(*listener))
+    for name, value in values.items():
+        line = line.replace(f"<{name}>", value)
+    return subprocess.run(["sh", "-c", line], capture_output=True, text=True, timeout=120, check=True).stdout
+
+
+def _header(output: str, name: str) -> str:
+    return next(line.split(":", 1)[1].strip() for line in output.splitlines()
+                if line.lower().startswith(name.lower() + ":"))
+
+
+def _send_in_parts(upload_env, monkeypatch, path, arguments):  # noqa: F811
+    """Ask `upload_files` for `path`, run the reply's open, send and check lines, and return the reply and receipt."""
+    vault, who, *_, receiver = upload_env
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
+    # One request carries at most 64 KiB here, and the send step's parts are 48 KiB.
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
+    monkeypatch.setattr(upload_sessions, "PART_BYTES", 48 * 1024)
+    data = path.read_bytes()
+    with _listening(receiver) as listener:
+        async def ask():
+            async with Client(server.build_server(require_auth=False)) as client:
+                return (await client.call_tool("upload_files", {
+                    **arguments, "expected_sha256": hashlib.sha256(data).hexdigest(),
+                    "size_bytes": len(data), "filename": path.name})).structured_content
+
+        reply = asyncio.run(ask())
+        steps = {step["step"]: step for step in reply["next"]}
+        opened = _shell(steps["open"]["shell"], listener, token=reply["token"])
+        session = {"location": _header(opened, "location"),
+                   "secret": _header(opened, upload_sessions.SECRET_HEADER)}
+        sent = _shell(steps["send"]["shell"], listener, file=str(path), **session)
+        assert sent.strip() == f"sent {len(data)} of {len(data)} bytes"
+        deadline = time.monotonic() + 60
+        while (state := json.loads(_shell(steps["check"]["shell"], listener, **session)))["state"] != "committed":
+            assert state["state"] != "failed" and time.monotonic() < deadline, state
+            time.sleep(0.05)
+    return reply, steps, state["receipt"]
+
+
+@pytest.mark.parametrize(("arguments", "steps"), [
+    ({"lane": "evidence"}, ["attachments", "open", "send", "check", "save"]),
+    ({"lane": "evidence", "scope": "Case", "category": "Recordings"}, ["attachments", "open", "send", "check", "status"]),
+    ({"lane": "import"}, ["open", "send", "check", "import"]),
+    ({"lane": "source", "hold": True}, ["attachments", "open", "send", "check", "save"]),
+], ids=["evidence", "evidence-saved-on-arrival", "import", "source-held"])
+def test_a_file_past_the_old_100_mib_limit_is_ticketed_in_parts_not_refused(upload_env, arguments, steps):  # noqa: F811
+    """Catches a lane that still refuses a file above one request instead of sending it in parts."""
+    vault, who, *_ = upload_env
+    size = 100 * 1024 * 1024 + 1
+    wire = public_tools.UploadFiles(**arguments, expected_sha256="ab" * 32, size_bytes=size, filename="big.bin")
+    _, request = public_tools._upload_files(wire.model_dump(exclude_none=True), None)
+
+    with principal.request_scope(who):
+        reply = commands.op_transfer_artifact(vault, **request)
+
+    assert reply["size_bytes"] == size and reply["resumable"]["max_bytes"] >= size
+    assert [step["step"] for step in reply["next"]] == steps
+
+
+@needs_shell
+def test_held_evidence_sent_in_parts_from_a_shell_is_saved_with_its_hash(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a held Evidence session that a shell cannot finish, or whose hold `save_evidence` cannot redeem."""
+    vault, who, *_ = upload_env
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+
+    reply, steps, receipt = _send_in_parts(upload_env, monkeypatch, original, {"lane": "evidence"})
+
+    assert reply["hold"] is True and receipt["state"] == "held"
+    assert receipt["hash"] == hashlib.sha256(_DATA).hexdigest() and receipt["size"] == len(_DATA)
+    with principal.request_scope(who):
+        saved = commands.op_preserve_artifacts(vault, scope="Case", category="Recordings", files=[receipt["file"]])
+    [row] = saved["files"]
+    assert row["outcome"] == "stored" and row["hash"] == hashlib.sha256(_DATA).hexdigest()
+    assert (vault / row["stored_path"]).read_bytes() == _DATA
+
+
+@needs_shell
+def test_evidence_sent_in_parts_to_its_destination_is_saved_on_arrival(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a session that holds a destination ticket's file without saving it, or leaves its status stale."""
+    vault, who, *_ = upload_env
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+
+    reply, steps, receipt = _send_in_parts(
+        upload_env, monkeypatch, original, {"lane": "evidence", "scope": "Case", "category": "Recordings"})
+
+    assert receipt["state"] == "stored" and receipt["hash"] == hashlib.sha256(_DATA).hexdigest()
+    assert (vault / receipt["stored_path"]).read_bytes() == _DATA
+    with principal.request_scope(who):
+        status = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
+    assert status["state"] == "saved" and status["receipt"]["hash"] == receipt["hash"]
+
+
+@needs_shell
+def test_a_source_sent_in_parts_keeps_its_import_identity(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a session hold that drops the import identity, so a replayed import stores the file twice."""
+    original = tmp_path / "meeting.bin"
+    original.write_bytes(_DATA)
+    app = server.build_server(require_auth=False)
+
+    def import_once():
+        reply, steps, receipt = _send_in_parts(
+            upload_env, monkeypatch, original, {"lane": "source", "import_identity": "meeting-42"})
+        assert reply["hold"] is True and receipt["state"] == "held"
+
+        async def save():
+            async with Client(app) as client:
+                return (await client.call_tool("save_source", {
+                    "title": "Meeting", "source_kind": "session", "files": [receipt["file"]],
+                    "detail": "full"})).structured_content
+
+        [row] = asyncio.run(save())["files"]
+        return row
+
+    first = import_once()
+    assert first["outcome"] == "stored" and first["hash"] == hashlib.sha256(_DATA).hexdigest()
+    replayed = import_once()
+    assert replayed["state"] == "already_stored" and replayed["ref"] == first["ref"]
+
+
+@needs_shell
+def test_an_import_archive_sent_in_parts_is_found_by_its_import_step(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches an import session whose hold `imports.file` cannot find from the ticket token alone."""
+    vault, who, *_ = upload_env
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w:gz") as archive:
+        member = tarfile.TarInfo("folder/recording.bin")
+        member.size = len(_DATA)
+        archive.addfile(member, io.BytesIO(_DATA))
+    original = tmp_path / "folder.tgz"
+    original.write_bytes(packed.getvalue())
+
+    reply, steps, receipt = _send_in_parts(upload_env, monkeypatch, original, {"lane": "import"})
+
+    assert receipt["hash"] == hashlib.sha256(packed.getvalue()).hexdigest()
+    token = steps["import"]["arguments"]["arguments"]["upload"]
+    with principal.request_scope(who):
+        staged = import_upload.stage(vault, token)
+    assert (vault / staged.path / "folder" / "recording.bin").read_bytes() == _DATA
+
+
+def test_one_setting_bounds_a_file_on_every_upload_route(upload_env, monkeypatch):  # noqa: F811
+    """Catches a route that keeps its own copy of the per-file limit and refuses, or admits, what the setting does not."""
+    cap = 4096
+    monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(cap))
+    monkeypatch.delenv("EXOMEM_UPLOAD_MAX_BYTES", raising=False)
+    monkeypatch.delenv("EXOMEM_LOCAL_UPLOAD_MAX_BYTES", raising=False)
+    vault, who, *_ = upload_env
+
+    # One request never carries more than one file may hold, on the public and the loopback route.
+    config = server_transfer.load_transfer_config()
+    assert config.upload_max_bytes == cap and config.local_upload_max_bytes == cap
+    assert client_artifacts.fetch_budget().max_file_bytes == cap
+    with pytest.raises(preserve.PreserveError) as stopped:
+        preserve.preserve_stream(vault, scope="Case", category="Recordings", filename="big.bin",
+                                 stream=io.BytesIO(b"x" * (cap + 1)))
+    assert stopped.value.code == "TOO_LARGE" and f"{cap:,}-byte limit" in stopped.value.reason
+    with principal.request_scope(who):
+        with pytest.raises(ValueError) as refused:
+            upload_handoff.prepare_upload(vault, lane="evidence", expected_sha256="ab" * 32,
+                                          size_bytes=cap + 1, filename="big.bin", held_only=True)
+    assert str(refused.value) == (
+        f"TOO_LARGE: this file is {cap + 1:,} bytes and this server keeps one file of at most {cap:,} bytes. "
+        "The server's EVERMATTER_UPLOAD_SESSION_MAX_BYTES setting raises that limit")
+
+
+def test_a_file_declared_above_the_old_2_gib_session_limit_gets_a_session(upload_env, monkeypatch):  # noqa: F811
+    """Catches a session route that keeps a limit of its own below the per-file setting's 10 GiB default."""
+    monkeypatch.delenv(upload_sessions.MAX_BYTES_ENV, raising=False)
+    vault, who, *_, receiver = upload_env
+    size, digest = 3 * 1024**3, "ab" * 32
+    with principal.request_scope(who):
+        reply = upload_handoff.prepare_upload(
+            vault, lane="evidence", expected_sha256=digest, size_bytes=size, filename="recording.mp4")
+    assert reply["resumable"]["max_bytes"] == 10 * 1024**3
+    # Only the declared length travels, so the disk stands in as large enough for it.
+    monkeypatch.setattr(shutil, "disk_usage", lambda path: SimpleNamespace(total=2**45, used=0, free=2**45))
+
+    def encoded(value: str) -> str:
+        return base64.b64encode(value.encode()).decode()
+
+    async def open_session():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver),
+                                     base_url="https://capture.example") as client:
+            return await client.post(upload_sessions.SESSIONS_PATH, headers={
+                "Authorization": "Bearer " + reply["token"], "Tus-Resumable": upload_sessions.TUS_VERSION,
+                "Upload-Length": str(size),
+                "Upload-Metadata": f"filename {encoded('recording.mp4')},sha256 {encoded(digest)}"})
+
+    opened = asyncio.run(open_session())
+    assert opened.status_code == 201, opened.text
+    assert opened.headers["location"].startswith(upload_sessions.SESSIONS_PATH + "/")
