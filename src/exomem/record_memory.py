@@ -336,6 +336,11 @@ def record_memory(
             # Resolve under the caller's authority first: an absent or withheld selector
             # answers exactly as a sealed store-routed collection does, so the refusal
             # below never confirms that a collection exists.
+            if action == "import" and collection is None:
+                raise CollectionError(
+                    "IMPORT_UNAVAILABLE", "an import preview without a collection needs a collection store, and "
+                    "this vault has none: create the collection, then preview the file into it"
+                )
             assert collection is not None
             record_governance.resolve_collection(vault_root, collection)
             if action == "import":

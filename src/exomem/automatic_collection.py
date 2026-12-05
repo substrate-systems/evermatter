@@ -429,7 +429,7 @@ def require_field_bounds(
         )
 
 
-def with_added_fields(manifest_text: str, added: Mapping[str, str]) -> str:
+def with_added_fields(manifest_text: str, added: Mapping[str, str | Mapping[str, Any]]) -> str:
     """`manifest_text` with one declaration per `added` field at the end of `item_schema.fields`, every other byte kept.
 
     The manifest is YAML frontmatter and a collection may carry comments and saved views, so this edits
@@ -451,7 +451,7 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str]) -> str:
     newline = "\r\n" if "\r\n" in front_text else "\n"
     indent = " " * declared.value[0][0].start_mark.column
     entries = "".join(
-        textwrap.indent(yaml.safe_dump({name: {"type": field_type}}, sort_keys=False), indent)
+        textwrap.indent(yaml.safe_dump({name: _field_spec(field_type, False)}, sort_keys=False), indent)
         for name, field_type in added.items()
     ).replace("\n", newline)
     # The `fields` mapping ends where the next token starts (a sibling key, a later top-level key), or at the document
@@ -465,11 +465,43 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str]) -> str:
         revised = front_text[:line_start] + entries + front_text[line_start:]
     # The edit is checked against the document it edits, so a layout this does not foresee is refused, never written.
     expected = yaml.safe_load(front_text)
-    expected["item_schema"]["fields"].update({name: {"type": field_type} for name, field_type in added.items()})
+    expected["item_schema"]["fields"].update({name: _field_spec(field_type, False) for name, field_type in added.items()})
     try:
         intact = yaml.safe_load(revised) == expected
     except yaml.YAMLError:
         intact = False
     if not intact:
         _refuse_fields("layout", "a field cannot be added in place to this collection's manifest without moving other content")
+    return manifest_text.replace(front_text, revised, 1)
+
+
+def with_saved_import(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
+    """`manifest_text` with one more saved import under `imports`, every byte outside that key's value kept.
+
+    The value is written again as one JSON flow mapping, which YAML reads as it reads the block form, and a manifest
+    without `imports` gains the key at the end of its frontmatter. The edit is checked against the document it edits.
+    """
+    _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
+    document = yaml.compose(front_text or "")
+    current = yaml.safe_load(front_text) or {}
+    merged = {**(current.get(IMPORTS_KEY) or {}), name: dict(spec)}
+    value = json.dumps(merged, ensure_ascii=False)
+    node = next((value_node for key_node, value_node in document.value
+                 if getattr(key_node, "value", None) == IMPORTS_KEY), None) if isinstance(document, yaml.MappingNode) else None
+    newline = "\r\n" if "\r\n" in front_text else "\n"
+    if node is None:
+        revised = (front_text if front_text.endswith("\n") else front_text + newline) + f"{IMPORTS_KEY}: {value}{newline}"
+    else:
+        start, end = node.start_mark.index, node.end_mark.index
+        # A block mapping ends where the next key starts, so its own trailing line break stays in place.
+        tail = front_text[start:end]
+        kept = tail[len(tail.rstrip()):]
+        revised = front_text[:start] + value + kept + front_text[end:]
+    expected = {**current, IMPORTS_KEY: merged}
+    try:
+        intact = yaml.safe_load(revised) == expected
+    except yaml.YAMLError:
+        intact = False
+    if not intact:
+        _refuse_fields("layout", "a saved import cannot be added in place to this collection's manifest")
     return manifest_text.replace(front_text, revised, 1)
