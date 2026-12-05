@@ -24,7 +24,7 @@ Three locations hold binary files. Pick by origin and purpose, and let MIME play
    `Evidence/<scope>/<category>/`, as the exact bytes you handed over. A draft you never hand over stays
    ephemeral.
 3. Did your own compiled note produce it, as supporting output that you never handed over? It goes to
-   `Notes/<type>/<scope>/_attachments/`, beside that note.
+   `<Area>/<scope>/_attachments/`, beside that note.
 4. Otherwise it is a third-party artifact kept as received. It goes to `Evidence/<scope>/<category>/`:
    append-only, with no analytical processing and no frontmatter.
 
@@ -44,13 +44,14 @@ Never encode a file into a tool argument: the encoding bills as model output. Pa
 
 ## Writeable paths (managed root only)
 
-The skill may write inside the managed root, subject to per-tool rules.
+The skill may write inside the managed root, subject to per-tool rules. A path is relative to the managed root,
+where a compiled area is `<Area>/`: below `Notes/` in a `nested` vault, at the top level in a `root` vault.
 
 | Path | Written through | Notes |
 |---|---|---|
 | `Sources/**` | `save_source` | Append-only; never edit an existing file. `_attachments/` subfolders may hold binary originals, also append-only |
-| `Notes/**` | `create_note`, `edit_note`, `add_observation`, `supersede_note` | Follow the live engagement policy, the operation envelope and the standing authority. `_attachments/` subfolders may hold binary outputs, append-only |
-| `Entities/**` | `connections.create_entity`, `edit_note`, `supersede_note` | Same policy as Notes |
+| `<Area>/**` (each compiled area, such as `Insights/` or `Research/`) | `create_note`, `edit_note`, `add_observation`, `supersede_note` | Follow the live engagement policy, the operation envelope and the standing authority. `_attachments/` subfolders may hold binary outputs, append-only |
+| `Entities/**` | `connections.create_entity`, `edit_note`, `supersede_note` | Same policy as the compiled areas |
 | `Evidence/**` | `save_evidence` | Append-only proof-bearing and handed-over artifacts; no frontmatter on binaries |
 | `index.md`, `<subfolder>/index.md`, `log.md` | the server | Catalogs and the activity feed. The server updates them on every governed write. Never hand-edit them |
 | `_Schema/**` | governed schema and registry writers (`schema.*`) | Follow the operation envelope and any active holds. An instruction change needs an explicit user request; never rewrite the skill autonomously |
@@ -73,7 +74,7 @@ context). It never writes to them. They might hold hand-authored reference or st
 trackers, datasets or admin folders, and any other top-level folder.
 
 If you ask the skill to write to one of these paths, it declines, explains that they are read-only inputs, and
-offers to compile the finding into a `Notes/Research/<scope>/` page that links back.
+offers to compile the finding into a `Research/<scope>/` page that links back.
 
 The single exception is an explicit, unambiguous override in the conversation, such as "override write-scope,
 edit that file directly". The skill then complies, but it must (1) show the proposed diff first, (2) say that
@@ -95,7 +96,7 @@ or a private subtree that should not even be searchable.
 # or a path relative to the managed root (a leading wrapper folder name is ignored).
 readonly:          # searchable and indexed, but every write is refused
   - Reference
-  - Notes/Research/Frozen Report
+  - Research/Frozen Report
 excluded:          # hidden from search and embeddings, and unwritable
   - Personal/Journal
 ```
