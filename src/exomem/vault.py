@@ -12278,15 +12278,16 @@ def latest_operation_id(vault_root: Path, path: str) -> str | None:
 
 
 def operation_log_lines(
-    vault_root: Path, prefix: str, *, rotated_since: float | None = None, max_archives: int | None = None
+    vault_root: Path, prefix: str, *, rotated_since: float | None = None, max_archive_bytes: int | None = None
 ) -> tuple[list[str], bool]:
     """Every line that starts with `prefix` in the live log and its rotated archives, and whether that is all of them.
 
     Archives are read newest first by modification time. With `rotated_since` (a Unix time) an archive last
     written before it is skipped without losing a line: rotation writes an archive after every entry it holds,
-    so it holds nothing newer than that time. With `max_archives` the read stops after that many, and the second
-    value is False when older archives went unread. A store-held archive has no file time and counts as newest.
-    A log that is absent holds no line; one that cannot be read raises, so a count never reads part as the whole.
+    so it holds nothing newer than that time. With `max_archive_bytes` the read stops once the archives it read
+    hold that many bytes, and the second value is False when older archives went unread. A store-held archive
+    has no file time and counts as newest. A log that is absent holds no line; one that cannot be read raises,
+    so a count never reads part as the whole.
     """
     live, *archives = _operation_log_paths(vault_root)
 
@@ -12297,22 +12298,23 @@ def operation_log_lines(
             return float("inf")
 
     chosen: list[Path] = []
-    complete = True
     for at, path in sorted(((rotated_at(path), path) for path in archives), key=lambda pair: pair[0], reverse=True):
         if rotated_since is not None and at < rotated_since:
             break
-        if max_archives is not None and len(chosen) >= max_archives:
-            complete = False
-            break
         chosen.append(path)
     lines: list[str] = []
-    for log_path in (live, *chosen):
+    archive_bytes = 0
+    for index, log_path in enumerate((live, *chosen)):
+        if index and max_archive_bytes is not None and archive_bytes >= max_archive_bytes:
+            return lines, False
         try:
             text, _guard = read_guarded_text(vault_root, log_path)
         except FileNotFoundError:
             continue
+        if index:
+            archive_bytes += len(text.encode("utf-8"))
         lines.extend(line for line in text.splitlines() if line.startswith(prefix))
-    return lines, complete
+    return lines, True
 
 
 def plan_log_writes_many(
