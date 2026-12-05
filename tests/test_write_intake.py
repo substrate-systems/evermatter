@@ -1786,6 +1786,8 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
      "COMPACT_METADATA_REQUIRES_RICH_KIND"),
     ("observe_memory", {"path": "_Governance/control.md", "operation": "update"}, "RESERVED_PATH"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "/etc/hosts"}, "INVALID_PATH"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep each step small #rollout"},
+     "AMBIGUOUS_SEMANTIC_UNIT_CONTENT"),
     ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
@@ -1798,7 +1800,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     "note-with-a-multiline-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
     "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
-    "plan-collection-outside-the-vault",
+    "observation-ending-in-an-inline-hashtag", "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault", "record-facade-before-collection-path",
     "record-collection-outside-the-vault-with-full-detail",
 ])
@@ -2028,12 +2030,13 @@ def test_an_evidence_save_waits_for_a_sensitivity_class_declared_before_replay(v
                   "duration": "2 weeks", "sensitivity": ["identity"]}),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "tags": ["rollout"], "context": "from the review"}),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "Sources/Citation standards"}),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep step #3 small"}),
     ("record_memory", {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": _A_RECORD_UUID,
                        "item": ledger_item(slug="keyed-note"), "why": "record an entry"}),
     ("preserve_evidence", {"scope": "case-1", "category": "notes", "filename": "n.txt", "content": "text",
                            "sensitivity": ["identity"]}),
 ], ids=["note-with-its-experiment-fields", "observation", "observation-of-a-title-in-a-sources-folder",
-        "record-with-a-uuid-key", "evidence-with-a-known-class"])
+        "observation-with-a-hash-inside-its-text", "record-with-a-uuid-key", "evidence-with-a-known-class"])
 def test_a_valid_save_behind_the_queue_is_still_queued(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, call: dict,
 ) -> None:
