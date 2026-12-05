@@ -205,7 +205,7 @@ def test_cloud_reports_its_one_shot_cap_for_a_large_source(cell):
     from exomem import upload_sessions
 
     key, app, _ = cell
-    limit = upload_sessions.single_request_max_bytes()
+    limit = upload_sessions.ticket_request_max_bytes()
 
     async def scenario(client):
         requested = {**_prepare_arguments(), "hold": False, "size_bytes": limit + 1}

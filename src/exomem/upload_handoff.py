@@ -466,8 +466,8 @@ def prepare_upload(
             if cloud:
                 raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this Evermatter Cloud request has no verified gateway origin")
             raise ValueError("UPLOAD_HANDOFF_UNAVAILABLE: this transport has no verified HTTP session; use a personal HTTP MCP connection")
-        # One request carries at most the single-request limit; a larger file goes in parts through a session.
-        limit = min(upload_sessions.single_request_max_bytes(), fetch_budget().max_file_bytes)
+        # One request carries at most what the listener and the proxy edge take; a larger file goes in parts.
+        limit = min(upload_sessions.ticket_request_max_bytes(), fetch_budget().max_file_bytes)
         if max_bytes is not None:
             if type(max_bytes) is not int or max_bytes <= 0:
                 raise ValueError("INVALID_UPLOAD_HANDOFF: max_bytes must be positive")
@@ -494,7 +494,15 @@ def prepare_upload(
         # Source without a hold or an import identity commits itself, with the fields its session names.
         resumable_hold = resumable and (held_only or lane != "source" or import_key is not None)
         if resumable:
-            await _check_source_authority(vault_root, who)
+            try:
+                await _check_source_authority(vault_root, who)
+            except SourceOriginBusy:
+                raise
+            except ValueError:
+                raise ValueError(
+                    f"UPLOAD_HANDOFF_UNAVAILABLE: this login cannot open an upload in parts, which a file above "
+                    f"{limit:,} bytes needs. The owner's own login can, or send a file of at most {limit:,} bytes"
+                ) from None
         elif not await _active(vault_root, who):
             raise _unavailable()
         if size_bytes is not None and size_bytes > limit:
@@ -506,8 +514,10 @@ def prepare_upload(
             if size_bytes > upload_sessions.max_bytes_from_env():
                 raise ValueError(upload_sessions.too_large(size_bytes))
             if expected is None:
-                raise ValueError(f"INVALID_UPLOAD_HANDOFF: a file above {limit:,} bytes is sent in parts, "
-                                 "which needs its expected_sha256")
+                raise ValueError(
+                    f"INVALID_UPLOAD_HANDOFF: the send page takes a file of at most {limit:,} bytes. A larger file is "
+                    "sent in parts, which needs its expected_sha256: send it from a sandbox with expected_sha256, or "
+                    "the person runs `evermatter attach <file> --scope <scope> --category <category>` on the server")
             limit = size_bytes
         # The name decides whether a one-shot upload charges the allowance; a resumable session names its file
         # at creation, where the allowance is checked again before any byte.

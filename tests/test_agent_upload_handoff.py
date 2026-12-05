@@ -152,7 +152,7 @@ def test_upload_files_selects_a_resumable_handoff_for_a_large_source(upload_env)
     from exomem import commands, public_tools, upload_sessions
 
     vault, who, *_ = upload_env
-    size = upload_sessions.single_request_max_bytes() + 1
+    size = upload_sessions.ticket_request_max_bytes() + 1
     digest = hashlib.sha256(b"sample original").hexdigest()
     wire = public_tools.UploadFiles(lane="source", expected_sha256=digest, size_bytes=size)
     leaf, arguments = public_tools._upload_files(wire.model_dump(exclude_none=True), None)
@@ -169,7 +169,7 @@ def test_upload_files_selects_a_resumable_handoff_for_a_large_source(upload_env)
 def test_large_source_respects_the_session_limit_and_an_explicit_hold(upload_env, monkeypatch):
     from exomem import upload_sessions
 
-    limit = upload_sessions.single_request_max_bytes() + 1
+    limit = upload_sessions.ticket_request_max_bytes() + 1
     monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, str(limit))
     # The refusal names the limit and the one setting that raises it, by the name the operator sets.
     with pytest.raises(ValueError, match=(

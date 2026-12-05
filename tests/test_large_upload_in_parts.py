@@ -36,7 +36,7 @@ from exomem import (
     upload_handoff,
     upload_sessions,
 )
-from exomem.governance import principal
+from exomem.governance import principal, raw_protection
 from exomem.state_paths import vault_state_dir
 
 needs_shell = pytest.mark.skipif(
@@ -332,3 +332,30 @@ def test_an_import_archive_larger_than_an_import_unpacks_is_refused_at_its_ticke
 
     assert str(refused.value).startswith("ARCHIVE_TOO_LARGE: ")
     assert "EVERMATTER_IMPORT_MAX_EXPANDED_BYTES" in str(refused.value)
+
+
+def test_a_raised_single_request_setting_keeps_tickets_within_the_proxy_edge(upload_env, monkeypatch):  # noqa: F811
+    """Catches a ticket that follows a raised single-request setting into one request that the proxy edge refuses."""
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(1024**3))
+    monkeypatch.delenv(upload_sessions.EDGE_REQUEST_ENV, raising=False)
+    vault, who, *_ = upload_env
+
+    def ticket() -> dict:
+        with principal.request_scope(who):
+            return upload_handoff.prepare_upload(vault, lane="evidence", expected_sha256="ab" * 32,
+                                                 size_bytes=200 * 1024**2, filename="recording.mp4")
+
+    assert "resumable" in ticket()
+    monkeypatch.setenv(upload_sessions.EDGE_REQUEST_ENV, str(1024**3))
+    assert "resumable" not in ticket()
+
+
+def test_a_login_that_cannot_send_in_parts_is_told_what_can(upload_env, monkeypatch):  # noqa: F811
+    """Catches a restricted login's large file refused with only the opaque UPLOAD_HANDOFF_UNAVAILABLE."""
+    monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda *args, **kwargs: False)
+    vault, who, *_ = upload_env
+    with principal.request_scope(who), pytest.raises(ValueError) as refused:
+        upload_handoff.prepare_upload(vault, lane="evidence", expected_sha256="ab" * 32,
+                                      size_bytes=200 * 1024**2, filename="recording.mp4")
+
+    assert str(refused.value).startswith("UPLOAD_HANDOFF_UNAVAILABLE: this login cannot open an upload in parts")

@@ -82,9 +82,13 @@ PART_BYTES = MAX_PATCH_BYTES // 2
 #: a mistaken declaration; 10 GiB keeps a long recording.
 DEFAULT_MAX_BYTES = 10 * 1024**3
 MAX_BYTES_ENV = "EXOMEM_UPLOAD_SESSION_MAX_BYTES"
-#: The most that one plain `/upload` request carries: the proxy edge's 100 MB body cap. A larger
-#: file goes in parts through a session. A deployment reached without that proxy may raise it.
-DEFAULT_SINGLE_REQUEST_BYTES = 100 * 1024 * 1024
+#: The most that one request through the proxy edge carries: its 100 MB body cap. A ticket sends a
+#: larger file in parts, so a raised single-request setting never routes it into the edge's refusal.
+#: A deployment reached without that proxy may raise it.
+DEFAULT_EDGE_REQUEST_BYTES = 100 * 1024 * 1024
+EDGE_REQUEST_ENV = "EXOMEM_UPLOAD_EDGE_MAX_BYTES"
+#: The most that one plain `/upload` request carries. A larger file goes in parts through a session.
+DEFAULT_SINGLE_REQUEST_BYTES = DEFAULT_EDGE_REQUEST_BYTES
 SINGLE_REQUEST_ENV = "EXOMEM_UPLOAD_MAX_BYTES"
 #: The creation fields of a session that an upload ticket opens; the ticket fixes the rest.
 TICKET_METADATA = ("filename", "sha256")
@@ -192,6 +196,11 @@ def max_bytes_from_env() -> int:
 def single_request_max_bytes() -> int:
     """The most one plain `/upload` request carries, never more than one file may hold."""
     return min(_positive_setting(SINGLE_REQUEST_ENV, DEFAULT_SINGLE_REQUEST_BYTES), max_bytes_from_env())
+
+
+def ticket_request_max_bytes() -> int:
+    """The most that a ticket sends in one request: what the listener takes, within the proxy edge's limit."""
+    return min(single_request_max_bytes(), _positive_setting(EDGE_REQUEST_ENV, DEFAULT_EDGE_REQUEST_BYTES))
 
 
 def too_large(size: int) -> str:
