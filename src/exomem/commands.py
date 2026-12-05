@@ -10859,7 +10859,7 @@ def op_transfer_artifact(
         uploads: Cancellation only: held-upload references owned by this authenticated session.
         scope: Evidence upload only: with category, the send saves the file there on arrival.
         category: Evidence upload only: with scope, the send saves the file there on arrival.
-        description: Evidence upload with scope and category only: one caption for the saved file.
+        description: One caption. Evidence with scope and category saves it with the file; other uploads keep none.
         status: Status read only: the `upload-` name a destination ticket's reply carried.
     """
     from . import cloud_cell
@@ -10897,10 +10897,8 @@ def op_transfer_artifact(
         raise ValueError("INVALID_MODE: declare the file on a held upload or an Evidence upload with scope and category")
     held_only = hold
     destination = None
-    if scope is not None or category is not None or description is not None:
-        given = next(name for name, value in
-                     (("scope", scope), ("category", category), ("description", description))
-                     if value is not None)
+    if scope is not None or category is not None:
+        given = next(name for name, value in (("scope", scope), ("category", category)) if value is not None)
         if operation != "upload" or lane != "evidence" or scope is None or category is None:
             raise ValueError(
                 f"INVALID_MODE: `{given}` belongs to an evidence upload that saves on arrival; "
@@ -10913,6 +10911,9 @@ def op_transfer_artifact(
                     f"INVALID_MODE: an evidence upload that saves on arrival takes no `{name}`; remove it"
                 )
         destination = {"scope": scope, "category": category, "description": description}
+    elif description is not None and operation != "upload":
+        # An upload of any lane takes a description; only a save on arrival stores it, and the reply says where else it goes.
+        raise ValueError("INVALID_MODE: `description` belongs to an upload; remove it")
 
     if operation == "cancel":
         from . import held_uploads
@@ -11010,7 +11011,7 @@ def op_transfer_artifact(
 
         return upload_handoff.prepare_upload(
             vault_root, lane=lane, expected_sha256=expected_sha256, import_identity=import_identity,
-            size_bytes=size_bytes, filename=filename, held_only=held_only,
+            size_bytes=size_bytes, filename=filename, held_only=held_only, description=description,
         )
     if artifact is not None or expected_sha256 is not None:
         if operation != "download" or not artifact:
@@ -11050,6 +11051,10 @@ def op_transfer_artifact(
     )
     if operation == "upload":
         handoff.update(handoff_status="handoff_prepared", committed=False)
+        if description is not None:
+            from . import upload_handoff
+
+            handoff["warnings"] = [upload_handoff.description_note(lane)]
         if lane == "source":
             # The unheld send is for a person or device that holds the file. It stores at once under the file name,
             # with no url, identity check or duplicate check; the held send lets save_source carry all of them.
@@ -11363,11 +11368,17 @@ def _process_media(
             row["index_refresh"] = deferred_index.exact_full_status(vault_root, row["sidecar_path"])
             # All exact-path facts stay in the row that terminal governance can withhold.
             return {"operation": operation, "results": [row]}
-        return {
+        result = {
             "operation": operation,
             **media_jobs.tool_status(vault_root),
             "index_refresh": index_sync.deferred_work_status(vault_root)["full_upserts"],
         }
+        if vault_root is not None and not cloud_cell_module.cloud_mode_enabled():
+            # A cloud cell's disk belongs to the host; the owner of a local vault sees where theirs goes.
+            from . import disk_report
+
+            result["disk"] = disk_report.report(vault_root)
+        return result
 
     selected_paths = _selected_media_paths(vault_root, path=path, paths=paths)
     if selected_paths is not None:

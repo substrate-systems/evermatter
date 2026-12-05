@@ -317,7 +317,7 @@ def test_upload_space_floor_refuses_before_leaving_an_original(vault, selected_s
     _configure(selected_store, vault, upload_floor_bytes=1_000)
     monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(total=4_000, used=2_995, free=1_005))
     data = b"a ten byte"  # the configured floor leaves room for five bytes
-    with pytest.raises((OpError, upload_sessions.SessionError), match="Retry after eviction frees space") as refused:
+    with pytest.raises((OpError, upload_sessions.SessionError), match="byte floor") as refused:
         if door == "stage":
             with upload_stage.stage(vault, io.BytesIO(data), limit=100, too_large=ValueError):
                 pytest.fail("the staged upload exceeded the vault's room")
@@ -329,7 +329,7 @@ def test_upload_space_floor_refuses_before_leaving_an_original(vault, selected_s
             upload_sessions.create(vault, binding="owner", length=len(data), sha256="a" * 64, target={}, max_bytes=100)
 
     assert refused.value.code == "MEDIA_SPACE_BUSY"
-    assert "1,005 free bytes" in str(refused.value)
+    assert "1,005 bytes free" in str(refused.value)
     assert "1,000-byte floor" in str(refused.value)
     assert not list(upload_stage.stage_root(vault).glob("*.part"))
     assert not list(vault.rglob("recording.txt"))
@@ -346,7 +346,7 @@ def test_single_request_upload_reports_vault_pressure(vault, selected_store, mon
 
     assert response.status_code == 503
     assert response.json()["code"] == "MEDIA_SPACE_BUSY"
-    assert "Retry after eviction frees space" in response.json()["reason"]
+    assert "byte floor" in response.json()["reason"]
     assert not list(vault.rglob("recording.txt"))
 
 
@@ -415,7 +415,7 @@ def test_an_expired_parked_commit_releases_space_without_another_upload(vault, s
 
     _configure(selected_store, vault, upload_floor_bytes=1_000)
     unit = media_capacity._allocation_unit(vault)
-    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=1_000 + 8 * unit))
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(total=64 * 1024**3, free=1_000 + 8 * unit))
     monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 0.02)
     monkeypatch.setattr(upload_sessions, "REATTEMPT_MAX_SECONDS", 0.12)
     data = b"An acknowledged original parks until its session expires."
@@ -449,7 +449,7 @@ def test_a_reattempt_that_meets_expiry_between_its_clock_reads_still_releases_th
 
     _configure(selected_store, vault, upload_floor_bytes=1_000)
     unit = media_capacity._allocation_unit(vault)
-    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=1_000 + 8 * unit))
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(total=64 * 1024**3, free=1_000 + 8 * unit))
     monkeypatch.setattr(upload_sessions, "REATTEMPT_INITIAL_SECONDS", 0.02)
     monkeypatch.setattr(upload_sessions, "REATTEMPT_MAX_SECONDS", 0.12)
     data = b"A reattempt reads the clock twice."

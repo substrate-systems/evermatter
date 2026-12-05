@@ -45,8 +45,12 @@ _SOURCE_TICKET_STORE = "source-upload-handoffs"
 UNAVAILABLE_REASON = "no usable upload handoff"
 #: The upload route's content-free refusal for a ticket it cannot use: a new upload is always a valid way on.
 TICKET_UNUSABLE_REASON = f"{UNAVAILABLE_REASON}; request a new one with upload_files"
-#: A claimed ticket is spent whatever the send's outcome, so every refusal after the claim says so.
+#: A one-shot ticket's sends: a send that keeps nothing leaves the ticket usable, up to this many sends in all.
+MAX_SENDS = 5
+#: A claimed ticket is spent when its send may have kept bytes, so such a refusal says so.
 SPENT_REMEDY = "This upload is used now; a retry needs a new one from upload_files."
+#: What a refusal says when its send kept nothing and the ticket was put back.
+RETRY_REMEDY = "Nothing was kept and this upload still works: fix the cause and send the file again."
 #: The private store of per-ticket status records. It is never the ticket store: `claim_upload`
 #: deletes a ticket record to spend it, while its status lives on to the record's `expires`.
 STATUS_STORE_DIRNAME = "upload-status"
@@ -252,7 +256,8 @@ def _send_step(endpoint: str, lane: str, what: str, placeholder: str, *, filenam
     return {
         "step": "send",
         "text": (f"Send {what} once, as multipart form fields. Replace <token> with this reply's `token` "
-                 f"and {placeholder} with its path. A refused send also uses up this upload."),
+                 f"and {placeholder} with its path. A send that keeps nothing leaves this upload usable for up to "
+                 f"{MAX_SENDS} sends; a send that fails after the file arrives uses it up."),
         "shell": (f'curl -sS -H "Authorization: Bearer <token>" -F lane={lane} -F hold=1 '
                   f"-F 'file=@{placeholder}'{literal} {shlex.quote(endpoint)}"),
     }
@@ -312,7 +317,8 @@ def _destination_steps(endpoint: str, page_url: str | None, *, filename: str | N
     steps = [{**_send_step(endpoint, "evidence", "the file", "<file>", filename=filename),
               "text": "From a shell, send the file once; the server saves it as Evidence on arrival and returns "
                       "its stored_path, hash and `cite` wikilink. Replace <token> with this reply's `token` and <file> with "
-                      "its path. A refused send also uses up this upload."}]
+                      "its path. A send that keeps nothing leaves this upload usable for up to "
+                      f"{MAX_SENDS} sends; a send that fails after the file arrives uses it up."}]
     if page_url is not None:
         steps.append({"step": "page", "url": page_url,
                       "text": "With no shell or no network, give the person this link. They open it on the device that holds the "
@@ -370,9 +376,11 @@ def prepare_upload(
     vault_root: Path, *, lane: str, expected_sha256: str | None,
     base_url: str | None = None, max_bytes: int | None = None, import_identity: str | None = None,
     size_bytes: int | None = None, filename: str | None = None, held_only: bool = False,
-    destination: Mapping[str, str | None] | None = None,
+    destination: Mapping[str, str | None] | None = None, description: str | None = None,
 ) -> dict:
     """Issue one upload handoff; the caller's current session owns its result.
+
+    A ticket without a `destination` stores no `description`; the reply says where it goes.
 
     A `destination` (`scope`, `category` and an optional `description`) makes an evidence ticket save on
     arrival: the send stores the file there and returns its receipt, so no second call redeems a hold. Such
@@ -384,6 +392,8 @@ def prepare_upload(
         from .source_capture import validate_sha256
 
         saved_to, destination_warnings = _destination(lane, destination)
+        if description is not None and saved_to is None:
+            destination_warnings = [*destination_warnings, description_note(lane)]
         expected = None if expected_sha256 is None and saved_to is not None else validate_sha256(expected_sha256)
         import_key = None
         if import_identity is not None:
@@ -467,6 +477,9 @@ def prepare_upload(
                               details={"retry_after_ms": refusal.retry_after * 1000})
             if refusal is not None:
                 raise ValueError(f"{media_allowance.MEDIA_ALLOWANCE_EXCEEDED}: {refusal}")
+        # A ticket the send would be refused for gets no ticket: the disk floor, then the hold quota.
+        await asyncio.to_thread(
+            _admit_issue, vault_root, binding, size_bytes, limit, held=resumable_hold or not resumable)
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.
         secret = secrets.token_hex(_TICKET_BYTES)
         if route is not None:
@@ -556,6 +569,31 @@ def prepare_upload(
         return pool.submit(context.run, lambda: asyncio.run(prepare())).result()
 
 
+def _admit_issue(vault_root: Path, binding: str, size_bytes: int | None, limit: int, *, held: bool) -> None:
+    """Refuse at issue a ticket whose send the disk floor or the hold quota would refuse.
+
+    The floor applies with or without a declared size; the quota needs the size and only a send that ends as a
+    held file meets it. The refusals are the ones the send would meet, so the agent hears them before any byte moves.
+    """
+    from . import media_capacity
+
+    media_capacity.require_room(vault_root, size_bytes)
+    if held and size_bytes is not None:
+        refusal = held_uploads.quota_refusal(vault_root, binding, size_bytes, limit)
+        if refusal is not None:
+            raise ValueError(f"{refusal.code}: {refusal.reason}")
+
+
+def description_note(lane: str) -> str:
+    """The reply line for a `description` that a ticket does not store: the save that takes it."""
+    from . import operation_entries
+
+    if lane not in held_uploads.LANE_COMMANDS or lane == held_uploads.IMPORT_LANE:
+        return "`description` is not stored: an import upload takes none."
+    tool, _ = operation_entries.spell_call(held_uploads.LANE_COMMANDS[lane], {}, "public")
+    return f"`description` is not stored with this upload: give it to {tool} when you save the file."
+
+
 def _destination(
     lane: str, destination: Mapping[str, str | None] | None,
 ) -> tuple[dict[str, str | None] | None, list[str]]:
@@ -582,13 +620,14 @@ def page_endpoint(upload_url: str) -> str:
 async def claim_upload(
     vault_root: Path, token: str, *, resumable: bool = False, size_bytes: int | None = None, sha256: str | None = None,
     admit: Callable[[principal.RequestPrincipal, dict], Awaitable[None]] | None = None,
-    admit_ticket: Callable[[str, dict | None], Awaitable[None]] | None = None,
+    admit_ticket: Callable[[dict], Awaitable[None]] | None = None,
 ) -> dict:
     """Consume the ticket before byte receipt, after delegated admission if supplied.
 
-    `admit_ticket` is a plain ticket's admission, called with the ticket's lane and its declared file (or None)
-    after its checks and before the ticket is spent, so that what it raises leaves the ticket usable. It raises
-    no `ValueError`, which the routes answer as an unusable ticket.
+    `admit_ticket` is a plain ticket's admission, called with the ticket's issued record after its checks and
+    before the ticket is spent, so that what it raises leaves the ticket usable. It raises no `ValueError`,
+    which the routes answer as an unusable ticket. The claimed ticket carries that record as `issued`, which
+    `restore_ticket` puts back when the send keeps nothing.
     """
     secret = parse_ticket(token, resumable=resumable)
     if secret is None:
@@ -631,7 +670,7 @@ async def claim_upload(
     elif not await _active(vault_root, who):
         raise _unavailable()
     elif admit_ticket is not None:
-        await admit_ticket(record["lane"], record.get("declared_file"))
+        await admit_ticket(record)
     with FileLock(store / ".lock"):
         try:
             if json.loads(path.read_text(encoding="utf-8")) != record or float(record["expires"]) <= _now():
@@ -649,9 +688,37 @@ async def claim_upload(
             raise _unavailable() from None
     # The ticket is spent; its destination status record, when one exists, moves to arriving.
     update_status(vault_root, key, state="arriving")
-    return {**record, "principal": who, "nonce": secret,
+    return {**record, "principal": who, "nonce": secret, "issued": record,
             **({"source_handoff": {"principal": record["principal"], "binding": record["binding"],
                                   "deployment": record["deployment"], "ticket_sha256": key}} if resumable else {})}
+
+
+def say_ticket(reason: str, *, usable: bool) -> str:
+    """A refusal's reason followed by what happened to the ticket: still usable, or used up."""
+    return f"{reason.rstrip('.')}. {RETRY_REMEDY if usable else SPENT_REMEDY}"
+
+
+def restore_ticket(vault_root: Path, ticket: dict, *, resumable: bool = False) -> bool:
+    """Put a claimed ticket back after a send that kept nothing; False when it stays spent.
+
+    The caller has seen a refusal that kept no byte and, for a resumable ticket, created no session record. A
+    ticket whose life ended or whose sends reached `MAX_SENDS` stays spent, and so does one whose record cannot
+    be written: the claim spent it already, so failing to restore it only costs a new upload.
+    """
+    issued = ticket.get("issued")
+    if not isinstance(issued, dict):
+        return False
+    try:
+        sends = int(issued.get("sends", 0)) + 1
+        if sends >= MAX_SENDS or float(issued["expires"]) <= _now():
+            return False
+        key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
+        store = private_state.store(vault_root, _SOURCE_TICKET_STORE if resumable else STORE_DIRNAME)
+        with FileLock(store / ".lock"):
+            private_state.write_record(store, key, {**issued, "sends": sends}, temp_suffix=".part")
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return True
 
 
 def source_principal(vault_root: Path, record: dict) -> principal.RequestPrincipal:

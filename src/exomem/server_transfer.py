@@ -36,6 +36,7 @@ from . import (
     artifact_recovery,
     auth_sessions,
     cf_access,
+    disk_report,
     download_links,
     local_ingress,
     media_capacity,
@@ -102,27 +103,74 @@ class _AllowanceSessionError(upload_sessions.SessionError):
         self.headers = answer.headers
 
 
-async def _ticket_admission(
-    vault_root: Path, request: Request, lane: str, declared_file: Mapping[str, Any] | None = None,
-) -> None:
-    """A ticket's before-body allowance check, which `claim_upload` runs before it spends the ticket (D5).
+async def _ticket_admission(vault_root: Path, request: Request, ticket: Mapping[str, Any]) -> None:
+    """A ticket's admission, which `claim_upload` runs before it spends the ticket (D5).
 
-    A ticket that declares its file's size and name is checked on that declaration. Otherwise Content-Length
-    less the framing allowance is the least the file can hold. With no name yet, only a Source upload can be
-    refused here; any other request reads its form and asks again after the claim.
+    A send that this refuses keeps its ticket. It checks, in order, the ticket's size limit against
+    Content-Length, the media allowance, the disk floor and the hold quota. A ticket that declares its file's size
+    and name is checked on that declaration. Otherwise Content-Length less the framing allowance is the least the
+    file can hold. With no name yet, only a Source upload can be refused by the allowance here; any other request
+    reads its form and asks again after the claim.
     """
-    if declared_file is not None:
-        answer = await _allowance_refused(
-            vault_root, declared_file["size_bytes"], declared_file["filename"], lane, before_body=True)
-        if answer is not None:
-            raise _AllowanceStop(answer)
-        return
+    lane, declared_file = ticket["lane"], ticket.get("declared_file")
     declared = _header_count(request.headers.get("content-length", ""))
-    if declared is not None and declared > _FORM_OVERHEAD_BYTES:
+    if declared is not None and declared > ticket["max_bytes"] + _FORM_OVERHEAD_BYTES:
+        raise _AllowanceStop(_AllowanceAnswer(
+            413, {"code": "TOO_LARGE", "reason": _ticket_kept("upload exceeds the handoff limit")}, {}))
+    if declared_file is not None:
+        file_bytes = declared_file["size_bytes"]
         answer = await _allowance_refused(
-            vault_root, declared - _FORM_OVERHEAD_BYTES, None, lane, most_bytes=declared, before_body=True)
-        if answer is not None:
-            raise _AllowanceStop(answer)
+            vault_root, file_bytes, declared_file["filename"], lane, before_body=True)
+    else:
+        # The least the file can hold; None when the client sent no length, and the form is read after the claim.
+        file_bytes = declared - _FORM_OVERHEAD_BYTES if declared is not None and declared > _FORM_OVERHEAD_BYTES else None
+        answer = None if file_bytes is None else await _allowance_refused(
+            vault_root, file_bytes, None, lane, most_bytes=declared, before_body=True)
+    if answer is None:
+        answer = await _room_refused(vault_root, file_bytes)
+    if answer is None and file_bytes is not None:
+        answer = await _quota_refused(vault_root, ticket, file_bytes)
+    if answer is not None:
+        raise _AllowanceStop(answer)
+
+
+async def _room_refused(vault_root: Path, file_bytes: int | None) -> _AllowanceAnswer | None:
+    """The answer for a file that the disk floor would refuse, read before a ticket is spent."""
+    from .cli_ops import OpError, http_status_for
+
+    try:
+        await run_in_threadpool(media_capacity.require_room, vault_root, file_bytes)
+    except OpError as exc:
+        if exc.code != media_capacity.UPLOAD_SPACE_BUSY:
+            raise
+        return _AllowanceAnswer(
+            http_status_for(exc.code), {"code": exc.code, "reason": _ticket_kept(exc.message)},
+            disk_report.retry_headers(exc))
+    return None
+
+
+async def _quota_refused(vault_root: Path, ticket: Mapping[str, Any], file_bytes: int) -> _AllowanceAnswer | None:
+    """The answer for a file that the ticket's holder has no hold quota for, read before the ticket is spent."""
+    from . import held_uploads
+
+    refusal = await run_in_threadpool(
+        held_uploads.quota_refusal, vault_root, ticket["binding"], file_bytes, ticket["max_bytes"])
+    if refusal is None:
+        return None
+    return _AllowanceAnswer(
+        _held_upload_status(refusal.code), {"code": refusal.code, "reason": _ticket_kept(refusal.reason)}, {})
+
+
+def _ticket_kept(reason: str) -> str:
+    """A refusal raised before the claim, which says that the ticket was not used."""
+    return upload_handoff.say_ticket(reason, usable=True)
+
+
+def _held_upload_status(code: str) -> int:
+    """The HTTP status of a hold's refusal."""
+    from .cli_ops import http_status_for
+
+    return {"TOO_LARGE": 413, "HELD_UPLOAD_NO_SPACE": 507}.get(code, http_status_for(code))
 
 
 async def _allowance_refused(
@@ -1005,9 +1053,13 @@ class _OriginalDownloadResponse(Response):
 
 
 async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dict) -> JSONResponse:
-    """Receive one claimed ticket's file into a held upload; the ticket fixes lane and limit."""
+    """Receive one claimed ticket's file into a held upload; the ticket fixes lane and limit.
+
+    A send that is refused with no byte kept puts the ticket back, so the same ticket can send again, up to
+    `MAX_SENDS` sends. A send whose outcome is unknown, or whose login is no longer valid, leaves it spent.
+    """
     try:
-        status, body = await _hold_ticket_upload(vault_root, request, ticket)
+        status, body, headers = await _hold_ticket_upload(vault_root, request, ticket)
     except BaseException:
         # The claim spent the ticket, and the break may come after the save committed: the state is unknown.
         if "destination" in ticket:
@@ -1015,18 +1067,25 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
                 vault_root, hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest(),
                 state="unknown", code="UPLOAD_SEND_FAILED")
         raise
+    # The refusal that says the login is gone keeps the ticket spent: the ticket's own principal can no longer send.
+    restored = status != 201 and body["code"] != "UPLOAD_HANDOFF_UNAVAILABLE" and upload_handoff.restore_ticket(
+        vault_root, ticket)
     if "destination" in ticket:
-        _record_send_outcome(vault_root, ticket, status, body)
+        _record_send_outcome(vault_root, ticket, status, body, restored=restored)
     if status != 201:
-        # The claim spent the ticket, so a refusal must say that a retry needs a new upload.
-        body = {**body, "reason": f"{body['reason']}. {upload_handoff.SPENT_REMEDY}"}
-    return JSONResponse(body, status_code=status)
+        body = {**body, "reason": upload_handoff.say_ticket(body["reason"], usable=restored)}
+    return JSONResponse(body, status_code=status, headers=headers)
 
 
-def _record_send_outcome(vault_root: Path, ticket: dict, status: int, body: dict) -> None:
-    """Move a destination ticket's status to what its one send settled: refused, held or saved."""
+def _record_send_outcome(vault_root: Path, ticket: dict, status: int, body: dict, *, restored: bool) -> None:
+    """Move a destination ticket's status to what its send settled: refused, held or saved.
+
+    A refused send whose ticket was put back leaves the ticket waiting for another send, with the refusal named.
+    """
     key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
-    if status != 201:
+    if status != 201 and restored:
+        upload_handoff.update_status(vault_root, key, state="not_received", last_refusal=body.get("code"))
+    elif status != 201:
         upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"))
     elif (body.get("save") or {}).get("state") == "kept":
         upload_handoff.update_status(vault_root, key, state="kept", code=body["save"].get("code"),
@@ -1039,8 +1098,10 @@ def _record_send_outcome(vault_root: Path, ticket: dict, status: int, body: dict
         upload_handoff.update_status(vault_root, key, state="saved", receipt=body)
 
 
-async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) -> tuple[int, dict]:
-    """The status and body of one claimed ticket's send: 201 with the held upload, or a refusal."""
+async def _hold_ticket_upload(
+    vault_root: Path, request: Request, ticket: dict,
+) -> tuple[int, dict, dict[str, str]]:
+    """The status, body and headers of one claimed ticket's send: 201 with the held upload, or a refusal."""
     from . import held_uploads
     from .cli_ops import OpError, http_status_for
 
@@ -1061,7 +1122,7 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
     bounded = Request(request.scope, receive=bounded_receive)
     declared = _header_count(request.headers.get("content-length", ""))
     if declared is not None and declared > maximum + _FORM_OVERHEAD_BYTES:
-        return 413, {"code": "TOO_LARGE", "reason": "upload exceeds the handoff limit"}
+        return 413, {"code": "TOO_LARGE", "reason": "upload exceeds the handoff limit"}, {}
     # The allowance's before-body check ran in `claim_upload`, before the ticket was spent (`_ticket_admission`).
     file = ticket.get("declared_file")
     try:
@@ -1075,19 +1136,19 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                     or any(len(form.getlist(key)) != 1 for key in form)):
                 return 400, {"code": "INVALID_UPLOAD",
                              "reason": (f"send file, lane={ticket['lane']} and hold=1 once each. "
-                                        "The only optional form field is filename")}
+                                        "The only optional form field is filename")}, {}
             upload = form.get("file")
             if not hasattr(upload, "file"):
-                return 400, {"code": "INVALID_UPLOAD", "reason": "multipart field `file` is required"}
+                return 400, {"code": "INVALID_UPLOAD", "reason": "multipart field `file` is required"}, {}
             if not await upload_handoff._active(vault_root, ticket["principal"]):
                 # The cause alone: the refusal's remedy is the spent ticket's, which the caller adds.
-                return 401, {"code": "UPLOAD_HANDOFF_UNAVAILABLE", "reason": upload_handoff.UNAVAILABLE_REASON}
+                return 401, {"code": "UPLOAD_HANDOFF_UNAVAILABLE", "reason": upload_handoff.UNAVAILABLE_REASON}, {}
             filename = held_uploads.upload_filename(str(form.get("filename") or upload.filename or ""))
             if file is not None and (upload.size != file["size_bytes"] or file["filename"] not in (None, filename)):
-                return 400, {"code": "INVALID_UPLOAD", "reason": "send the file with the declared size and name"}
+                return 400, {"code": "INVALID_UPLOAD", "reason": "send the file with the declared size and name"}, {}
             if (answer := await _allowance_refused(
                     vault_root, upload.size, filename, ticket["lane"], before_body=False)) is not None:
-                return answer.status, answer.body
+                return answer.status, answer.body, answer.headers
             with principal_module.request_scope(ticket["principal"]):
                 held = await run_in_threadpool(
                     held_uploads.hold, vault_root, upload.file,
@@ -1109,18 +1170,16 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                             if ticket["lane"] == held_uploads.IMPORT_LANE else None),
                 )
                 if "destination" in ticket:
-                    return 201, await run_in_threadpool(_save_on_arrival, vault_root, held, ticket["destination"])
-        return 201, held
+                    return 201, await run_in_threadpool(_save_on_arrival, vault_root, held, ticket["destination"]), {}
+        return 201, held, {}
     except (MultiPartException, HTTPException, ClientDisconnect, ValueError):
-        return 413, {"code": "TOO_LARGE", "reason": "upload exceeds the handoff limit or is malformed"}
+        return 413, {"code": "TOO_LARGE", "reason": "upload exceeds the handoff limit or is malformed"}, {}
     except OpError as exc:
         if exc.code != media_capacity.UPLOAD_SPACE_BUSY:
             raise
-        return http_status_for(exc.code), {"code": exc.code, "reason": exc.message}
+        return http_status_for(exc.code), {"code": exc.code, "reason": exc.message}, disk_report.retry_headers(exc)
     except held_uploads.HeldUploadError as exc:
-        return {"TOO_LARGE": 413, "HELD_UPLOAD_NO_SPACE": 507}.get(exc.code, http_status_for(exc.code)), {
-            "code": exc.code, "reason": exc.reason,
-        }
+        return _held_upload_status(exc.code), {"code": exc.code, "reason": exc.reason}, {}
 
 
 # Raw, so a JS escape reaches the browser as written instead of being read by Python.
@@ -1545,7 +1604,8 @@ def register_transfer_routes(
         except OpError as exc:
             if exc.code != media_capacity.UPLOAD_SPACE_BUSY:
                 raise
-            return JSONResponse({"code": exc.code, "reason": exc.message}, status_code=http_status_for(exc.code))
+            return JSONResponse({"code": exc.code, "reason": exc.message}, status_code=http_status_for(exc.code),
+                                headers=disk_report.retry_headers(exc))
 
     async def _accept_upload(request: Request, form: FormData, max_bytes: int) -> JSONResponse:
         from .cli_ops import OpError, error_dict, http_status_for
@@ -1616,7 +1676,7 @@ def register_transfer_routes(
             except held_uploads.HeldUploadError as exc:
                 return JSONResponse(
                     {"code": exc.code, "reason": exc.reason},
-                    status_code={"TOO_LARGE": 413, "HELD_UPLOAD_NO_SPACE": 507}.get(exc.code, http_status_for(exc.code)),
+                    status_code=_held_upload_status(exc.code),
                 )
             return JSONResponse(held, status_code=201)
         from . import archive_members
@@ -1704,6 +1764,7 @@ def register_transfer_routes(
             return JSONResponse(
                 {"code": error["code"], "reason": error["message"]},
                 status_code=http_status_for(error["code"]),
+                headers=disk_report.retry_headers(exc) if isinstance(exc, OpError) else None,
             )
 
         try:
@@ -1828,7 +1889,7 @@ def register_transfer_routes(
             return _tus_refusal("INVALID_UPLOAD", "a Source ticket cannot select another lane", 400)
         preserve_module = _preserve_module()
         from . import add
-        from .cli_ops import OpError, error_dict
+        from .cli_ops import OpError, error_dict, http_status_for
 
         raw_protection, members, flag_refusal = _upload_flags(
             metadata.get("raw_protection", ""), metadata.get("archive", "")
@@ -1921,6 +1982,16 @@ def register_transfer_routes(
                 except (OpError, ValueError) as exc:
                     error = error_dict(exc)
                     raise upload_sessions.SessionError(error["code"], error["message"], 400) from exc
+            # The session's own room check runs after the claim; this one keeps a ticket that room cannot serve.
+            if (answer := await _room_refused(vault_root, declared)) is not None:
+                raise _AllowanceSessionError(answer)
+
+        def refused_before_record(code: str, reason: str, status: int, **headers: str) -> JSONResponse:
+            """Answer a typed refusal that `create` raised before any session record: a claimed ticket comes back."""
+            restored = ticket is not None and upload_handoff.restore_ticket(vault_root, ticket, resumable=True)
+            if restored:
+                reason = upload_handoff.say_ticket(reason, usable=True)
+            return _tus_refusal(code, reason, status, handoff_spent=ticket is not None and not restored, **headers)
 
         try:
             if delegated:
@@ -1951,12 +2022,17 @@ def register_transfer_routes(
             return _tus_refusal(exc.code, exc.reason, 400)
         except (OpError, ValueError) as exc:
             error = error_dict(exc)
+            if isinstance(exc, OpError):
+                # A typed refusal from `create`, raised before any session record exists.
+                space = error["code"] == media_capacity.UPLOAD_SPACE_BUSY
+                return refused_before_record(
+                    error["code"], error["message"], http_status_for(error["code"]) if space else 400,
+                    **disk_report.retry_headers(exc))
             return _tus_refusal(error["code"], error["message"], 400)
         except add.AddError as exc:
             return _tus_refusal(exc.code, exc.reason, 400)
         except upload_sessions.SessionError as exc:
-            return _tus_refusal(exc.code, exc.reason, exc.status, handoff_spent=ticket is not None,
-                                **getattr(exc, "headers", {}))
+            return refused_before_record(exc.code, exc.reason, exc.status, **getattr(exc, "headers", {}))
         except OSError:
             if ticket is None:
                 raise

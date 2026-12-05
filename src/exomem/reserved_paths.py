@@ -5561,7 +5561,7 @@ def _stage_owner_chunks(
     vault_root: Path, path: Path, descriptor_id: str, data: held_fs.Chunks,
     *, expected_sha256: str, expected_size: int, temporary_name: str | None = None,
     on_created: Callable[[held_fs.StableIdentity], None] | None = None,
-    meter_allocation: bool = False,
+    meter_allocation: bool = False, hydration: bool = False,
 ) -> Iterator[StagedOwnerFile]:
     """Copy and hash all supplied bytes outside identity coordination, including on a pool hit."""
     root = Path(os.path.abspath(vault_root))
@@ -5616,6 +5616,7 @@ def _stage_owner_chunks(
 
                 parts = media_capacity.metered_chunks(
                     root, os.fstat(writable.descriptor).st_dev, parts, upload_size=expected_size,
+                    hydration=hydration,
                 )
             try:
                 filesystem.write(writable, held_fs.Chunks(lambda: parts)).require()

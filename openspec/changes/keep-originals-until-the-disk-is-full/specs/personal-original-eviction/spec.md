@@ -1,0 +1,169 @@
+## MODIFIED Requirements
+
+### Requirement: Uploads keep a free-space floor on the vault disk
+
+The service SHALL apply the configured `upload_floor_bytes` to hydration allocations on the vault volume and the hard floor to every other payload allocation: multipart spools, resumable parts, final storage copies, signed-container extraction, archive members, direct preserve and held uploads. A refusal SHALL report `MEDIA_SPACE_BUSY` as its own requirement says. A vault without the key SHALL apply no floor.
+
+#### Scenario: An upload that would cross the floor
+
+- **WHEN** the next upload allocation would consume the available room above the floor
+- **THEN** the allocation is refused with `MEDIA_SPACE_BUSY` that names the free space, the floor and the size
+- **AND** the listener retains any bytes it acknowledged on prior resumable requests
+
+#### Scenario: Another write needs space reserved for a completed upload
+
+- **WHEN** a final part has reserved space for its ordinary or pooled commit stages
+- **THEN** another upload or hydration cannot spend that room
+- **AND** a space refusal during commit leaves the full original available to the background retry
+
+### Requirement: A small original meets a hard floor, not the upload floor
+
+An allocation for an original, of any size, SHALL meet only the hard floor: the owner's `small_save_floor_bytes`, else 1 % of the volume, at least the larger of 1 GiB and `max_temporary_bytes` and at most 10 GiB, and never above the upload floor. Hydration of an evicted original SHALL keep the upload floor. The rows that an original causes SHALL follow its floor. A `small_save_bytes` setting SHALL be ignored with one warning.
+
+#### Scenario: A small save between the two floors
+
+- **WHEN** free space is above the hard floor and below the upload floor and a 3 MB or a 10 MB evidence original is saved
+- **THEN** the save succeeds
+
+#### Scenario: Media between the two floors
+
+- **WHEN** free space is in the same range and an evicted original needs hydration
+- **THEN** the hydration is refused with `MEDIA_SPACE_BUSY` that reports the upload floor
+- **AND** an original saved at the same time is kept
+
+#### Scenario: A small save below the hard floor
+
+- **WHEN** free space is below the hard floor and an evidence original is saved
+- **THEN** it is refused with `MEDIA_SPACE_BUSY` that reports the hard floor
+
+#### Scenario: Several small originals in one commit
+
+- **WHEN** free space is between the floors and one commit writes four originals of any size
+- **THEN** the commit succeeds
+
+#### Scenario: One large original in the commit
+
+- **WHEN** free space is between the floors and a commit writes a small original and one above 1 MiB
+- **THEN** the commit succeeds and writes both
+
+#### Scenario: A move of a large page
+
+- **WHEN** free space is below the hard floor and a page above 1 MiB is moved
+- **THEN** the move is refused with `MEDIA_SPACE_BUSY` and the page stays where it was
+
+#### Scenario: Later graph work for a large original
+
+- **WHEN** free space falls below the hard floor while the links to a moved original resume
+- **THEN** that work waits with the reason `no_room` until the hard floor is met
+
+#### Scenario: A stream of unknown length
+
+- **WHEN** an upload of unknown length arrives with free space between the floors
+- **THEN** it meets the hard floor for every write, whatever its length
+
+#### Scenario: A setting that is not a whole number
+
+- **WHEN** the policy sets `small_save_floor_bytes` to text, a negative number or a fraction
+- **THEN** saves use the volume-sized floor and the log names the key once
+
+#### Scenario: A retired setting
+
+- **WHEN** the policy sets `small_save_bytes`
+- **THEN** saves ignore it and the log names the key once
+
+## ADDED Requirements
+
+### Requirement: A refusal for room explains itself and wakes eviction
+
+A refusal for room SHALL answer at once with `MEDIA_SPACE_BUSY`, evict nothing inside the request and wake the eviction worker. Its message SHALL name the free space, the floor applied, the size, the bytes that Evermatter's originals and state use, and whether waiting can help. Waiting can help only when an evictable local original exists. An HTTP refusal SHALL carry `Retry-After` only when waiting can help.
+
+#### Scenario: Nothing can be evicted
+
+- **WHEN** an allocation is refused and no local original can be evicted
+- **THEN** the message says that no stored original can be evicted and offers no wait
+- **AND** the HTTP answer carries no `Retry-After`
+
+#### Scenario: Eviction can free room
+
+- **WHEN** an allocation is refused and an evictable local original exists
+- **THEN** the eviction worker is asked for a pass and the request evicts nothing
+- **AND** the message says that eviction is freeing space and the HTTP answer carries `Retry-After`
+
+### Requirement: A page without a stored copy reference does not stop the media total
+
+The media total SHALL count a page that names no stored original as 0 bytes, so such a page SHALL NOT make the total unknown. Eviction SHALL keep refusing to evict an original whose companion page has incomplete identity. `evermatter doctor` SHALL name those pages by path.
+
+#### Scenario: One companion page has no stored original
+
+- **WHEN** a companion page names no stored original and offload checks the media allowance
+- **THEN** the total is counted and offload is not refused with `MEDIA_ALLOWANCE_UNKNOWN`
+
+#### Scenario: Eviction meets a page with incomplete identity
+
+- **WHEN** a page that blocks an original's eviction has incomplete identity
+- **THEN** that original is kept local and `evermatter doctor` names the page
+
+### Requirement: An upload ticket is admitted before it is issued
+
+`upload_files` SHALL check the disk floor, the size limit and the hold quota before it issues a ticket when it is given `size_bytes`, and the floor alone without it. A refusal SHALL issue no ticket and SHALL say why. The ticket route SHALL run the same checks before it claims a ticket, so that a refusal there spends none.
+
+#### Scenario: No room at issue
+
+- **WHEN** `upload_files` is called while free space is below the hard floor
+- **THEN** it refuses with `MEDIA_SPACE_BUSY` and issues no ticket
+
+#### Scenario: The hold quota is full
+
+- **WHEN** `upload_files` is called with a `size_bytes` while the session holds its quota
+- **THEN** it refuses with `HELD_UPLOAD_QUOTA` and issues no ticket
+
+### Requirement: A send that kept nothing leaves its ticket usable
+
+A one-shot send that is refused with no byte kept SHALL leave the ticket usable until it expires, for at most five sends. A resumable ticket SHALL come back only after a typed refusal raised before any session record exists. A cancel, an I/O error, a send whose outcome is unknown and a send whose login is no longer valid SHALL leave the ticket spent. A save kept as a `kept` state counts as bytes kept.
+
+#### Scenario: Room returns after a refused send
+
+- **WHEN** a ticket send is refused for room and room returns before the ticket expires
+- **THEN** the same ticket sends the file and the file is held
+
+#### Scenario: Five sends that kept nothing
+
+- **WHEN** one ticket is refused five times with nothing kept
+- **THEN** the fifth refusal says that the ticket is used and a sixth send is refused as an unusable ticket
+
+#### Scenario: A cancelled resumable ticket
+
+- **WHEN** a resumable session that a ticket opened is cancelled
+- **THEN** the ticket stays spent
+
+### Requirement: A description is accepted on every upload lane
+
+`upload_files` SHALL accept `description` on every lane. A ticket that saves on arrival SHALL store it with the file. Any other ticket SHALL store none, and the reply SHALL say which save takes it.
+
+#### Scenario: A description on a held Source upload
+
+- **WHEN** `upload_files` is called with lane `source`, `expected_sha256` and a `description`
+- **THEN** the ticket is issued and the reply says that the description goes on `save_source`
+
+### Requirement: The owner can read the disk use by category
+
+One function SHALL report free space and bytes by category: originals, cached media, state, backups and other use of the disk. `evermatter doctor` SHALL print it and the media status SHALL carry it. A figure that cannot be read SHALL be null, never 0.
+
+#### Scenario: A figure that was never counted
+
+- **WHEN** the originals were never inventoried
+- **THEN** the report shows the originals and the other use as null
+
+### Requirement: The owner is warned before saves fail
+
+`read_instructions` and `recall_context` SHALL carry one owner-only line on a local personal service when free space is below the larger of twice the hard floor and 3 % of the volume, or when the oldest open queued save is older than 5 minutes. The line SHALL lead with the outcome. An unknown reading SHALL raise no warning.
+
+#### Scenario: Free space nears the floor
+
+- **WHEN** free space is below twice the hard floor and above the hard floor
+- **THEN** `read_instructions` and `recall_context` carry the line before any upload is refused
+
+#### Scenario: A cloud cell or a non-owner
+
+- **WHEN** the caller is not the owner of a local personal service
+- **THEN** no warning line is added

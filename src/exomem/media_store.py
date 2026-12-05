@@ -3503,7 +3503,8 @@ def _hydrate_shared(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobSto
         with closing(_decrypted_chunks(store_for(vault), snapshot.reference, str(config["identity_path"]))) as chunks:
             with original_pool.prepare(vault, snapshot.binary_sha256, snapshot.binary_size,
                     held_fs.Chunks(lambda: chunks), temporary_name=temporary, on_created=record_created,
-                    meter_allocation=media_capacity.managed_allocations(vault)) as prepared:
+                    meter_allocation=media_capacity.managed_allocations(vault),
+                    hydration=True) as prepared:
                 for _attempt in range(3):
                     try:
                         with _guard(vault, "media_store_hydrate"):
@@ -3564,6 +3565,7 @@ def _hydrate_reserved(vault: Path, snapshot: OriginalSnapshot, ledger: MediaJobS
             if media_capacity.managed_allocations(vault):
                 destination = media_capacity.MeteredSink(
                     vault, sink, device=os.fstat(file.descriptor).st_dev, size=snapshot.binary_size,
+                    hydration=True,
                 )
             plaintext = _decrypt_into(backend, snapshot.reference, str(config["identity_path"]), destination)
         os.fsync(file.descriptor)
@@ -4960,6 +4962,42 @@ def personal_eviction_status(conn: sqlite3.Connection, config: dict[str, object]
             "observed_at": inventory.get("observed_at"), "inventory_attempted_at": inventory.get("attempted_at"),
             "inventory_state": inventory.get("last_attempt"), "waiting": wait.get("reason"),
             "waiting_observed_at": wait.get("observed_at")}
+
+
+def recorded_local_originals(vault: Path) -> dict[str, object] | None:
+    """The last recorded inventory of the bound originals that the volume holds: bytes (plaintext) and when.
+
+    None when the worker has recorded none, or the ledger cannot be read; an unknown figure is never zero.
+    """
+    vault = Path(vault).resolve()
+    try:
+        config = originals.configuration(vault)
+        ledger = MediaJobStore(vault, create=False)
+        if config is None or not ledger.path.exists():
+            return None
+        with closing(ledger._connect(readonly=True)) as conn:
+            record = _eviction_status_record(conn, _PERSONAL_INVENTORY, config) or {}
+        local, observed = record.get("local"), record.get("observed_at")
+    except (*_LEDGER_UNREADABLE, OSError, ValueError, TypeError):
+        return None
+    if not isinstance(local, dict) or type(local.get("bytes")) is not int:
+        return None
+    return {"bytes": local["bytes"], "observed_at": observed}
+
+
+def evictable_bytes(vault: Path) -> int | None:
+    """The cached original bytes that eviction could free now, at most; 0 when eviction is off, None when unreadable."""
+    vault = Path(vault).resolve()
+    try:
+        config = originals.configuration(vault)
+        if config is None or not _may_evict(config):
+            return 0
+        bounds = media_capacity.bounds_for(config, vault)
+        if bounds is None:
+            return 0
+        return occupancy(vault, bounds, eviction_idle_seconds=float(config["minimum_idle_seconds"])).evictable_bytes
+    except (MediaStoreError, OSError, ValueError, TypeError, KeyError):
+        return None
 
 
 def _record_inventory_attempt(

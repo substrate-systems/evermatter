@@ -62,7 +62,7 @@ _CACHE_WITNESSES = "media_cache_witnesses"
 _WITNESS_COLUMNS = "binary_rel, reference, sha256"
 _WITNESS_JOURNAL = "media_cache_witness_journal"
 _SIDE_COLUMNS = ("companion_rel, counted, flagged, displaced, object, version, sha256, size, reference, "
-                 "binary_rel, owned, reason")
+                 "binary_rel, owned, reason, names_reference")
 #: The most audit rows that an offload checks read-only once it holds the boundary (D2).
 REPLAY_ROWS = 256
 #: Keep each guarded write small even when the edited versions occupy different index pages (D2).
@@ -163,6 +163,10 @@ class SideRow:
     binary_rel: str | None = None
     owned: bool = True
     reason: str | None = None
+    #: Whether the page carries a stored copy reference (`stored_object`). An unknown row of a page that
+    #: names none leaves the owner total known: it counts no stored version, as before the projection. It
+    #: still stops eviction and the inventory while flagged. A page whose front matter cannot be read counts as naming one.
+    names_reference: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,7 +310,7 @@ def _create_projection_tables(conn: sqlite3.Connection, *, table: str = "", inde
     conn.execute(f"CREATE TABLE IF NOT EXISTS media_reference_rows{table} ("
                  "companion_rel TEXT PRIMARY KEY, counted INTEGER NOT NULL, flagged INTEGER NOT NULL, "
                  "displaced INTEGER NOT NULL, object TEXT, version TEXT, sha256 TEXT, size INTEGER, reference TEXT, "
-                 "binary_rel TEXT, owned INTEGER NOT NULL, reason TEXT)")
+                 "binary_rel TEXT, owned INTEGER NOT NULL, reason TEXT, names_reference INTEGER NOT NULL DEFAULT 1)")
     conn.execute(f"CREATE INDEX IF NOT EXISTS media_reference_rows{index}_version "
                  f"ON media_reference_rows{table}(object, version) WHERE counted = 1")
     conn.execute(f"CREATE INDEX IF NOT EXISTS media_reference_rows{index}_binary "
@@ -327,6 +331,10 @@ def initialize(conn: sqlite3.Connection) -> None:
     media_version_counts.create(conn)
     # A pin captures the acquired object's identity. Joining its current filing later
     # would silently move that pin when a companion changes.
+    side = {row[1] for row in conn.execute("PRAGMA table_info(media_reference_rows)")}
+    if side and "names_reference" not in side:
+        # Rows that predate the column name a reference, which keeps their total unknown until the next rebuild.
+        conn.execute("ALTER TABLE media_reference_rows ADD COLUMN names_reference INTEGER NOT NULL DEFAULT 1")
     for table in ("media_access", "jobs"):
         columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
         if columns and "object_key" not in columns:
@@ -694,7 +702,10 @@ def policy_key(vault: Path) -> str:
                 "policy-filings-v1", original_pool.enabled(vault),
                 {name: value for name, value in placement.items() if name != POLICY_FIELD},
             )
-    return hashlib.sha256(json.dumps(placement, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    # The salt makes a binding database that was built before `names_reference` rebuild once, so the
+    # flagged rows of pages that name no stored copy stop holding the owner total unknown.
+    keyed = ("names-reference-v1", placement)
+    return hashlib.sha256(json.dumps(keyed, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def object_key(vault: Path, binary_rel: str, digest: str | None = None, *, pooled: bool | None = None,
@@ -1101,8 +1112,9 @@ def _reason(error: BaseException) -> str:
 
 
 def _unknown(rel: str, error: BaseException, *, flagged: bool, owned: bool = True,
-             binary_rel: str | None = None) -> SideRow:
-    return SideRow(rel, False, flagged=flagged and owned, binary_rel=binary_rel, owned=owned, reason=_reason(error))
+             binary_rel: str | None = None, names_reference: bool = True) -> SideRow:
+    return SideRow(rel, False, flagged=flagged and owned, binary_rel=binary_rel, owned=owned, reason=_reason(error),
+                   names_reference=names_reference)
 
 
 def classify(vault: Path, rel: str, data: bytes, *, selected: Basis,
@@ -1127,6 +1139,7 @@ def classify(vault: Path, rel: str, data: bytes, *, selected: Basis,
     except (ValueError, UnicodeError) as error:
         return PageFacts(side=_unknown(rel, error, flagged=True, owned=owned, binary_rel=prior_binary))
     binding = None
+    names = "stored_object" in fields
     if owned:
         try:
             binding = _derive(vault, rel, data, fields, marker, selected=selected, placements=placements,
@@ -1138,18 +1151,21 @@ def classify(vault: Path, rel: str, data: bytes, *, selected: Basis,
             except RACES:
                 raise
             except (ValueError, UnicodeError) as fault:
-                return PageFacts(side=_unknown(rel, fault, flagged=True, binary_rel=prior_binary))
+                return PageFacts(side=_unknown(rel, fault, flagged=True, binary_rel=prior_binary,
+                                               names_reference=names))
             return PageFacts(displaced=(error, found, found is not None))
         except RACES:
             raise
         except (ValueError, UnicodeError) as error:
-            return PageFacts(side=_unknown(rel, error, flagged=True, binary_rel=prior_binary))
+            return PageFacts(side=_unknown(rel, error, flagged=True, binary_rel=prior_binary,
+                                           names_reference=names))
         if binding is not None and binding.reference is not None:
             # A binding already resolved this placement and proved the selected store's reference.
             return PageFacts(binding=binding)
         # A witnessed Trash retirement retains the original identity on the source page.
         if prior_binary is not None and binding is None and originals.bound_path(fields) is None:
-            return PageFacts(side=_unknown(rel, ValueError(_LOST_BINDING), flagged=True, binary_rel=prior_binary))
+            return PageFacts(side=_unknown(rel, ValueError(_LOST_BINDING), flagged=True, binary_rel=prior_binary,
+                                           names_reference=names))
     try:
         counted = None if selected.store is None else page_reference(rel, fields, selected.store, placements)
     except originals.DisplacedReference as error:
@@ -1157,7 +1173,7 @@ def classify(vault: Path, rel: str, data: bytes, *, selected: Basis,
     except RACES:
         raise
     except (ValueError, UnicodeError) as error:
-        return PageFacts(binding=binding, side=_unknown(rel, error, flagged=False, owned=owned))
+        return PageFacts(binding=binding, side=_unknown(rel, error, flagged=False, owned=owned, names_reference=names))
     if counted is None:
         return PageFacts(binding=binding)
     return PageFacts(binding=binding, side=_counted(rel, *counted, owned=owned))
@@ -1282,11 +1298,11 @@ def _derive_round(vault: Path, conn: sqlite3.Connection, view, paths: Iterable[s
 
 def _side_values(row: SideRow) -> tuple:
     return (row.companion_rel, int(row.counted), int(row.flagged), int(row.displaced), row.object, row.version,
-            row.sha256, row.size, row.reference, row.binary_rel, int(row.owned), row.reason)
+            row.sha256, row.size, row.reference, row.binary_rel, int(row.owned), row.reason, int(row.names_reference))
 
 
 def _put_sides(conn: sqlite3.Connection, rows: Iterable[SideRow], *, table: str = "media_reference_rows") -> None:
-    conn.executemany(f"INSERT OR REPLACE INTO {table} ({_SIDE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    conn.executemany(f"INSERT OR REPLACE INTO {table} ({_SIDE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      (_side_values(row) for row in rows))
 
 
@@ -2719,7 +2735,7 @@ def check_outside(vault: Path) -> bool:
 
 def _outside_rows(conn: sqlite3.Connection) -> dict[str, SideRow]:
     """The published side rows of the pages that the store does not own, which only `check_outside` writes."""
-    return {row[0]: SideRow(row[0], bool(row[1]), bool(row[2]), bool(row[3]), *row[4:10], bool(row[10]), row[11])
+    return {row[0]: SideRow(row[0], bool(row[1]), bool(row[2]), bool(row[3]), *row[4:10], bool(row[10]), row[11], bool(row[12]))
             for row in conn.execute(f"SELECT {_SIDE_COLUMNS} FROM media_reference_rows WHERE owned = 0")}
 
 
@@ -3062,7 +3078,7 @@ def _read_total(conn: sqlite3.Connection, *, versions: Iterable[media_version_co
     unknown: list[tuple[str, str]] = []
     if has_side:
         unknown.extend((row[0], row[1] or "") for row in conn.execute(
-            "SELECT companion_rel, reason FROM media_reference_rows WHERE counted = 0 "
+            "SELECT companion_rel, reason FROM media_reference_rows WHERE counted = 0 AND names_reference = 1 "
             "ORDER BY companion_rel LIMIT ?", (unknown_limit,)))
     if conflicts and len(unknown) < unknown_limit:
         unknown.extend((path, _CONFLICT) for path in
@@ -3275,10 +3291,11 @@ def _corrected(total: OwnerTotal, derived: _Round | None, conn: sqlite3.Connecti
             figure = edit.after
     # At most every derived page drops out of the published unknown rows, so this many still name five.
     published_unknown = conn.execute(
-        "SELECT companion_rel, reason FROM media_reference_rows WHERE counted = 0 ORDER BY companion_rel LIMIT ?",
-        (5 + len(companions),)).fetchall()
+        "SELECT companion_rel, reason FROM media_reference_rows WHERE counted = 0 AND names_reference = 1 "
+        "ORDER BY companion_rel LIMIT ?", (5 + len(companions),)).fetchall()
     unknown = [*((row[0], row[1] or "") for row in published_unknown if row[0] not in companions),
-               *((side.companion_rel, side.reason or "") for side in derived.sides if not side.counted)]
+               *((side.companion_rel, side.reason or "") for side in derived.sides
+                 if not side.counted and side.names_reference)]
     if conflicts:
         unknown.extend((page, _CONFLICT) for page in conflicting)
         unknown.extend((path, _CONFLICT) for path in

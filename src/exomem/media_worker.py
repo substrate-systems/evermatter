@@ -212,6 +212,24 @@ _LOCK_UNAVAILABLE_RECHECK_SECONDS = 30.0
 _SUPERVISE_POLL_SECONDS = 0.5
 #: How often the supervisor checks the eviction target between jobs (D3, M3).
 _EVICTION_INTERVAL_SECONDS = 60.0
+#: Vaults whose refused write asked for an eviction pass now. A refusal answers at once and frees nothing itself;
+#: the supervisor takes the request on its next poll, so the pass runs off the request.
+_EVICTION_REQUESTS: set[str] = set()
+_EVICTION_REQUESTS_LOCK = threading.Lock()
+
+
+def request_eviction(vault_root: Path) -> None:
+    """Ask this process's supervisor for an eviction pass now, without waiting for its timer."""
+    with _EVICTION_REQUESTS_LOCK:
+        _EVICTION_REQUESTS.add(str(Path(vault_root).resolve()))
+
+
+def _eviction_requested(vault_root: Path) -> bool:
+    with _EVICTION_REQUESTS_LOCK:
+        if str(Path(vault_root).resolve()) not in _EVICTION_REQUESTS:
+            return False
+        _EVICTION_REQUESTS.discard(str(Path(vault_root).resolve()))
+        return True
 #: The handed-off offloads and scene frames one pass of the hand-off thread takes; the next pass takes the rest.
 _HANDOFF_PASS_LIMIT = 32
 #: Backstop for the writes a signature comparison cannot separate from its own.
@@ -2526,7 +2544,7 @@ class MediaWorker:
             while not self._stop_event.is_set():
                 requeuing = False
                 try:
-                    if _clock() >= eviction_at:
+                    if _clock() >= eviction_at or _eviction_requested(self._vault_root):
                         # A pass may wait on the store, so it runs beside this watchdog, one pass at a time.
                         if eviction is None or not eviction.is_alive():
                             eviction = threading.Thread(target=_evict, args=(self._vault_root,),

@@ -1783,6 +1783,43 @@ def test_a_page_the_projection_cannot_count_gets_an_unknown_row_flagged_only_for
     assert (row["counted"], row["flagged"]) == (0, int(flagged)), row["reason"]
 
 
+@pytest.mark.parametrize("body", [
+    pytest.param(lambda rel: _bound("", rel), id="incomplete identity"),
+    pytest.param(lambda rel: (f"---\nevidence_file: ../outside.bin\nbinary_sha256: {'a' * 64}\n"
+                              "binary_size: 3\n---\n").encode(), id="unsafe path"),
+])
+def test_a_page_without_a_stored_copy_reference_keeps_the_owner_total_known_and_still_stops_eviction(
+        stored, selected_store, store_thread, body):
+    """Catches one companion page with no stored copy, which the allowance counts as zero bytes, making every
+    offload refuse `MEDIA_ALLOWANCE_UNKNOWN`; and a fix that also lifts the page's eviction flag."""
+    assert media_bindings.recover(stored)
+    bind(store_thread, [1], size=30)
+    rel = f"{NOTES}/classified.bin.md"
+    put_page(store_thread, rel, body(rel))
+
+    media_bindings.follow_until(stored)
+
+    total = media_bindings.head_total(stored)
+    assert (total.state, total.used_bytes) == (media_bindings.COUNTED, 30), total.blockers
+    with closing(media_jobs.MediaJobStore(stored)._connect(readonly=True)) as ledger:
+        assert [path for path, _reason in media_bindings.flagged_pages(ledger)] == [rel]
+
+
+def test_the_doctor_names_the_companion_notes_that_block_eviction_by_path(stored, selected_store, store_thread):
+    """Catches an owner who learns only that eviction stopped, with no note to repair."""
+    from exomem import doctor
+
+    assert media_bindings.recover(stored)
+    rel = f"{NOTES}/classified.bin.md"
+    put_page(store_thread, rel, _bound("", rel))
+    media_bindings.follow_until(stored)
+
+    check = doctor._check_media_blocking_companions(stored)
+
+    assert check.status == "warn" and rel in check.message
+    assert [page["path"] for page in check.details["pages"]] == [rel]
+
+
 def test_a_trash_page_without_a_placement_marks_the_reference_unknown(stored, selected_store, store_thread):
     assert media_bindings.recover(stored)
     rel = "Knowledge Base/_trash/unplaced.bin.md"

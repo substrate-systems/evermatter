@@ -80,9 +80,10 @@ def test_upload_refuses_before_a_spool_write_crosses_the_floor(vault, monkeypatc
 
     assert response.status_code == 503, response.text
     assert response.json()["code"] == "MEDIA_SPACE_BUSY"
-    assert "Retry after eviction frees space" in response.json()["reason"]
+    assert "byte floor" in response.json()["reason"]
     if route == "ticket":
-        assert upload_handoff.SPENT_REMEDY in response.json()["reason"]
+        # The refusal came before any byte was kept, so the ticket is back.
+        assert upload_handoff.RETRY_REMEDY in response.json()["reason"]
     assert disk_writes == ([rollover + chunk] if can_roll else [])
     assert len(spools) == 1 and spools[0].closed
     assert not list(vault.rglob("recording.bin"))
@@ -98,7 +99,7 @@ def test_direct_original_checks_the_floor_at_final_install(vault, monkeypatch):
     assert not original_pool.enabled(vault)
     unit = media_capacity._allocation_unit(vault)
     free = [floor + 8 * unit]
-    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(total=64 * 1024**3, free=free[0]))
     before = vault_files._before_batch_destination_published
 
     def load_from_another_process(final, *, restoring):
@@ -126,7 +127,7 @@ def test_complete_container_keeps_its_part_until_its_payloads_fit(vault, tmp_pat
     data = container_bytes([("receipt.pdf", payload)])
     unit = media_capacity._allocation_unit(vault)
     free = [floor + 64 * unit]
-    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=free[0]))
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(total=64 * 1024**3, free=free[0]))
     target = {"lane": "evidence", "scope": "test", "category": "samples", "filename": "bundle.asice"}
     session, secret = upload_sessions.create(
         vault, binding="owner", length=len(data), sha256=hashlib.sha256(data).hexdigest(),

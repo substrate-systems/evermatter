@@ -218,6 +218,18 @@ def pending_count(store: Path, binding: str) -> tuple[int, int]:
         return _usage(store, binding)
 
 
+def quota_refusal(vault_root: Path, binding: str, size: int, limit: int) -> HeldUploadError | None:
+    """The refusal that `hold` would give a ``size``-byte file from this binding's live holds, or None when it fits.
+
+    A ticket checks it at issue and before its claim, so that a send the hold would refuse leaves the ticket usable.
+    ``limit`` is the ticket's per-file limit, which the session's held total shares.
+    """
+    held_count, held_bytes = pending_count(_store(vault_root), binding)
+    if held_count >= HOLD_MAX_COUNT or held_bytes + size > limit:
+        return _quota()
+    return None
+
+
 def _quota() -> HeldUploadError:
     return HeldUploadError(
         "HELD_UPLOAD_QUOTA",

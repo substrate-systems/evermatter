@@ -1332,17 +1332,27 @@ def test_a_source_reply_names_the_send_that_holds_the_file(upload_env, tmp_path,
     assert receipt["outcome"] == "stored" and receipt["hash"] == digest
 
 
-def test_a_refused_send_says_a_retry_needs_a_new_upload(upload_env):
-    # The claim spends the ticket, so an agent that retries it unaided is refused again with no way on.
+def test_a_refused_send_that_kept_nothing_leaves_the_ticket_usable(upload_env):
+    # Catches a ticket spent by a malformed form: the agent would need a new upload for a one-field slip.
     from exomem import upload_handoff
     descriptor = _prepare(upload_env)
     refused = _post(upload_env, descriptor, lane="")
     assert refused.status_code == 400
     assert "lane=source" in refused.json()["reason"]
-    assert upload_handoff.SPENT_REMEDY in refused.json()["reason"]
+    assert upload_handoff.RETRY_REMEDY in refused.json()["reason"]
     retried = _post(upload_env, descriptor)
-    assert retried.status_code == 401
-    assert retried.json()["reason"] == upload_handoff.TICKET_UNUSABLE_REASON
+    assert retried.status_code == 201
+    assert _post(upload_env, descriptor).status_code == 401
+
+
+def test_a_ticket_allows_five_sends_that_keep_nothing(upload_env):
+    # Catches a refused send that never spends the ticket: a loop on one ticket would never stop.
+    from exomem import upload_handoff
+    descriptor = _prepare(upload_env)
+    reasons = [_post(upload_env, descriptor, lane="").json()["reason"] for _ in range(upload_handoff.MAX_SENDS)]
+    assert all(upload_handoff.RETRY_REMEDY in reason for reason in reasons[:-1])
+    assert upload_handoff.SPENT_REMEDY in reasons[-1]
+    assert _post(upload_env, descriptor).status_code == 401
 
 
 def test_import_id_survives_a_new_hosted_upload_and_stays_scoped_to_the_importer(
@@ -1720,7 +1730,8 @@ def test_a_source_ticket_names_the_attachment_route_and_who_failed(upload_env, m
     assert "files" in first["text"] and "save_source" in first["text"]
 
 
-def test_a_stray_argument_names_itself_and_its_fix(upload_env, monkeypatch, tmp_path):
+def test_a_description_on_a_held_source_upload_is_accepted_and_says_where_it_goes(upload_env, monkeypatch, tmp_path):
+    # Catches a refusal of `description` on a lane that stores none: the agent's whole call fails for a caption.
     client = _mcp_client(upload_env, monkeypatch, tmp_path)
     digest = hashlib.sha256(b"exact original\n").hexdigest()
 
@@ -1731,7 +1742,8 @@ def test_a_stray_argument_names_itself_and_its_fix(upload_env, monkeypatch, tmp_
             })
 
     reply = asyncio.run(run())
-    assert "description" in str(reply) and "remove" in str(reply)
+    assert reply["token"] and "description" not in reply.get("saves_to", {})
+    assert any("save_source" in warning and "not stored" in warning for warning in reply["warnings"])
 
 
 def test_a_busy_second_file_after_a_stored_one_claims_no_loss(upload_env, tmp_path, monkeypatch):
@@ -1858,11 +1870,22 @@ def test_writing_a_status_removes_records_whose_time_ran_out(upload_env, monkeyp
     assert sorted(path.stem for path in store.glob("*.json")) == [second["status"]]
 
 
-def test_a_refused_send_records_its_code(upload_env):
+def test_a_refused_send_that_keeps_the_ticket_names_its_code(upload_env):
     _, who, *_ = upload_env
     ticket = _destination_ticket(upload_env)
     refused = _post(upload_env, ticket, lane="")
     assert refused.status_code == 400
+    record = _status(upload_env, who, ticket["status"])
+    assert record["state"] == "not_received" and record["last_refusal"] == "INVALID_UPLOAD"
+
+
+def test_the_last_refused_send_records_its_code(upload_env):
+    from exomem import upload_handoff
+
+    _, who, *_ = upload_env
+    ticket = _destination_ticket(upload_env)
+    for _ in range(upload_handoff.MAX_SENDS):
+        assert _post(upload_env, ticket, lane="").status_code == 400
     record = _status(upload_env, who, ticket["status"])
     assert record["state"] == "refused" and record["code"] == "INVALID_UPLOAD"
 
@@ -2005,3 +2028,171 @@ def test_a_resumed_held_upload_ends_as_a_held_file_that_one_save_source_call_sto
     front = parse_frontmatter((vault / receipt["page"]).read_text(encoding="utf-8"))[0]
     assert front["url"] == record["url"] and front["link_provider"] == "ExampleProvider"
     assert front["extracted_by"] == "client-transcription"
+
+
+_GiB = 1024**3
+#: The invented volume's hard floor: 1 % of a 1 TiB volume, which the sizing caps at ten GiB.
+_HARD_FLOOR = 10 * _GiB
+#: Free space above the owner's whole upload floor, so a refusal for room can only come from a test lowering it.
+_ROOMY = 100 * _GiB
+#: An original above the old one-MiB split, which the upload floor used to refuse.
+_TWO_MIB = b"o" * (2 * 1024**2)
+
+
+def _disk(vault, monkeypatch, *, free):
+    """Give the vault an upload-floor policy on an invented 1 TiB volume with a mutable ``free`` byte count (a list)."""
+    import json
+    import shutil
+    from types import SimpleNamespace
+
+    from exomem import originals
+
+    config = originals.local_configuration_path(vault)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"vaults": {str(vault): {"store": "test", "upload_floor_bytes": 50 * _GiB}}}))
+    total = 1024 * _GiB
+    monkeypatch.setattr(
+        shutil, "disk_usage", lambda _path: SimpleNamespace(total=total, free=free[0], used=total - free[0]))
+
+
+def test_upload_files_issues_no_ticket_when_the_disk_has_no_room(upload_env, monkeypatch):
+    # Catches a ticket issued for a send that the disk floor will refuse: the agent finds out only after it sends.
+    from exomem import private_state, upload_handoff
+    from exomem.cli_ops import OpError
+
+    vault = upload_env[0]
+    _disk(vault, monkeypatch, free=[_HARD_FLOOR - _GiB])
+    for declared in ({"size_bytes": 2 * 1024**2, "filename": "a.bin"}, {}):
+        with pytest.raises(OpError, match="MEDIA_SPACE_BUSY") as refused:
+            _prepare(upload_env, **declared)
+        assert f"{_HARD_FLOOR:,}-byte floor" in refused.value.message
+    assert not list(private_state.store(vault, upload_handoff.STORE_DIRNAME).glob("*.json"))
+
+
+def test_upload_files_refuses_a_file_the_hold_quota_has_no_room_for(upload_env, monkeypatch):
+    # Catches a ticket issued while the session already holds its quota: the send would be refused after it moves bytes.
+    from exomem import private_state, upload_handoff
+
+    vault = upload_env[0]
+    monkeypatch.setattr(held_uploads, "HOLD_MAX_COUNT", 1)
+    held = _post(upload_env, _prepare(upload_env))
+    assert held.status_code == 201
+    with pytest.raises(ValueError, match="HELD_UPLOAD_QUOTA"):
+        _prepare(upload_env, size_bytes=4, filename="b.txt")
+    assert not list(private_state.store(vault, upload_handoff.STORE_DIRNAME).glob("*.json"))
+
+
+def test_a_send_refused_for_room_leaves_the_ticket_usable_after_room_returns(upload_env, monkeypatch):
+    # Catches a ticket spent by a disk that was full for a minute: the file never arrived, so the ticket stays usable.
+    from exomem import upload_handoff
+
+    vault = upload_env[0]
+    data = _TWO_MIB
+    free = [_ROOMY]
+    _disk(vault, monkeypatch, free=free)
+    descriptor = _prepare(upload_env, data)
+    free[0] = _HARD_FLOOR - _GiB
+
+    refused = _post(upload_env, descriptor, data)
+
+    assert refused.status_code == 503 and refused.json()["code"] == "MEDIA_SPACE_BUSY"
+    assert upload_handoff.RETRY_REMEDY in refused.json()["reason"]
+    free[0] = _ROOMY
+    assert _post(upload_env, descriptor, data).status_code == 201
+
+
+@pytest.mark.parametrize("waiting_can_help", [True, False])
+def test_a_refusal_for_room_asks_for_a_retry_only_when_waiting_can_help(upload_env, monkeypatch, waiting_can_help):
+    # Catches a Retry-After that promises room no eviction will free, or its absence where eviction is under way.
+    from exomem import media_store
+
+    vault = upload_env[0]
+    free = [_ROOMY]
+    _disk(vault, monkeypatch, free=free)
+    descriptor = _prepare(upload_env, _TWO_MIB)
+    free[0] = _HARD_FLOOR - _GiB
+    monkeypatch.setattr(media_store, "evictable_bytes", lambda _vault: 1 if waiting_can_help else 0)
+
+    refused = _post(upload_env, descriptor, _TWO_MIB)
+
+    assert refused.status_code == 503
+    assert ("Retry-After" in refused.headers) is waiting_can_help
+    assert refused.json()["code"] == "MEDIA_SPACE_BUSY"
+
+
+def _open_session(app, descriptor, data, *, request_id=None):
+    """The tus creation request that a resumable Source ticket authorises, and the client that sent it."""
+    from exomem import upload_sessions
+
+    client = httpx.Client(transport=_ASGISyncTransport(app), base_url="https://capture.example")
+    content = {"filename": "recording.bin", "sha256": hashlib.sha256(data).hexdigest()}
+    headers = {
+        "Tus-Resumable": "1.0.0",
+        "Authorization": "Bearer " + descriptor["token"],
+        "Upload-Length": str(len(data)),
+        "Upload-Metadata": ",".join(f"{key} {base64.b64encode(value.encode()).decode()}"
+                                    for key, value in content.items()),
+    }
+    return client, headers, lambda: client.post(upload_sessions.SESSIONS_PATH, headers=headers)
+
+
+def test_a_resumable_ticket_waits_for_room_before_any_session_is_opened(upload_env, monkeypatch):
+    # Catches the claim that precedes the room check: a full disk would spend a ticket that no session ever used.
+    from exomem import upload_handoff
+
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    data = _TWO_MIB
+    free = [_ROOMY]
+    _disk(upload_env[0], monkeypatch, free=free)
+    descriptor = _prepare(upload_env, data, size_bytes=len(data))
+    _, _, create = _open_session(upload_env[-1], descriptor, data)
+    free[0] = _HARD_FLOOR - _GiB
+
+    refused = create()
+    assert refused.status_code == 503 and refused.json()["code"] == "MEDIA_SPACE_BUSY"
+    assert "handoff_spent" not in refused.json()
+    free[0] = _ROOMY
+    assert create().status_code == 201
+
+
+def test_a_resumable_ticket_comes_back_after_a_typed_refusal_before_any_session_record(upload_env, monkeypatch):
+    # Catches a ticket spent by a refusal that left no session behind, such as too many open sessions.
+    from exomem import upload_handoff, upload_sessions
+
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    data = b"A recording larger than one shot."
+    descriptor = _prepare(upload_env, data, size_bytes=len(data))
+    _, _, create = _open_session(upload_env[-1], descriptor, data)
+    created = upload_sessions.create
+    refusals = []
+
+    def refuse_once(*args, **kwargs):
+        if not refusals:
+            refusals.append(True)
+            raise upload_sessions.SessionError("UPLOAD_SESSION_QUOTA", "too many sessions are open", 429)
+        return created(*args, **kwargs)
+
+    monkeypatch.setattr(upload_sessions, "create", refuse_once)
+
+    refused = create()
+    assert refused.status_code == 429 and refused.json()["code"] == "UPLOAD_SESSION_QUOTA"
+    assert "handoff_spent" not in refused.json() and upload_handoff.RETRY_REMEDY in refused.json()["reason"]
+    assert create().status_code == 201
+
+
+def test_a_cancelled_resumable_ticket_stays_spent(upload_env, monkeypatch):
+    # Catches a restore that follows a cancel: a session record existed, so the ticket is spent whatever came after.
+    from exomem import upload_handoff, upload_sessions
+
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    data = b"A recording larger than one shot."
+    descriptor = _prepare(upload_env, data, size_bytes=len(data))
+    client, _, create = _open_session(upload_env[-1], descriptor, data)
+
+    created = create()
+    assert created.status_code == 201
+    cancelled = client.delete(created.headers["location"], headers={
+        "Tus-Resumable": "1.0.0", upload_sessions.SECRET_HEADER: created.headers[upload_sessions.SECRET_HEADER]})
+    assert cancelled.status_code == 204
+
+    assert create().status_code == 401

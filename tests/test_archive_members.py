@@ -249,7 +249,7 @@ def test_archive_floor_counts_gzip_framing_and_rolls_back_only_new_blobs(
     with monkeypatch.context() as pressure:
         pressure.setenv(originals.CONFIG_ENV, str(config))
         pressure.setattr(shutil, "disk_usage", disk_usage)
-        with pytest.raises(OpError, match="Retry after eviction frees space") as refused:
+        with pytest.raises(OpError, match="byte floor") as refused:
             _preserve(vault, archive)
 
     assert refused.value.code == "MEDIA_SPACE_BUSY"
