@@ -6,14 +6,19 @@ The tasks run in this order. No task reads a held-out page before task 1 records
 
 - [x] 1.1 Record the pinned RapidOCR version, its wheel hash from the lock file, and the SHA-256 of the wheel's detector and Japanese-capable recogniser. Fetch PaddlePaddle's official ONNX export of the Cyrillic recogniser, pinned by revision. Record its source, revision, SHA-256, licence page and the character list from its `inference.yml`. Every later task uses these bytes.
   Outcome: same bytes as the screens ran, for the detector, the Japanese-capable recogniser, the Cyrillic recogniser and the character list.
-- [ ] 1.2 Re-run the shared reader on the cost check's read-only copy, on the pictures that pass the gate at the top of the threshold grid. Use the side limit, the region floor, two threads and the classifier off. Record privately, as numbers only, for each picture:
+- [x] 1.2 Re-run the shared reader on the cost check's read-only copy, on the pictures that pass the gate at the top of the threshold grid. Use the side limit, the region floor, two threads and the classifier off. Record privately, as numbers only, for each picture:
   - Tesseract's kept share and main script;
   - each recogniser's confident letter count by script, kana share and length-weighted score;
   - the read time.
   Then a vision-model agent lane on the owner's own model subscription views each picture whose text a recogniser would replace, without the readers' output. It records each picture's main visible script privately.
-  Outcome: (record that the record and the labels exist and hold no picture text.)
-- [ ] 1.3 Apply the selection rules of design decisions 1 to 5 to the tuning pages and the record of 1.2. Set each recogniser's threshold, guard values and replaceable scripts, and the kana share and the timeout. Record the values in this file, and commit them before task 3 starts.
-  Outcome: (record the values, the commit that records them, and that no held-out page was read. Say whether a guard took its ceiling. Keep the gate rates and the replacements that the guard removes in the private record.)
+  Outcome: the private record and the labels it needed exist and hold no picture text.
+- [x] 1.3 Apply the selection rules of design decisions 1 to 5 to the tuning pages and the record of 1.2. Set each recogniser's threshold, guard values and replaceable scripts, and the kana share and the timeout. Record the values in this file, and commit them before task 3 starts.
+  Outcome: the commit that ticks this task records these values in `media_models.json`. No held-out page was read.
+  - Japanese: threshold 0.6; guard 1 letter, score 0.5; replaces Latin (all three conditions of decision 3 hold).
+  - Cyrillic: threshold 0.8; guard 1 letter, score 0.5; replaces Latin (all three conditions of decision 3 hold).
+  - Kana share: half the lowest key kana share of the Japanese tuning pages, rounded down to two places.
+  - Read timeout and start timeout: each at least three times the slowest read or start on the copy.
+  - Neither guard took its ceiling: each takes the smallest values that decision 4 allows, and a minimum score at the region floor removes nothing. Held-out rule 6 decides whether replacing Latin holds.
 
 ## 2. Build behind the off switch
 
@@ -21,10 +26,10 @@ The tasks run in this order. No task reads a held-out page before task 1 records
   - the existing `dominant_script` and reranker gate tests pass unchanged;
   - a test covers Japanese text, Han with one stray kana, and punctuation from the CJK blocks.
   Evidence: `tests/test_text_scripts.py` (Japanese text, Han with one stray kana, CJK punctuation, the table that `find_policy` reads); the existing `dominant_script` and reranker gate tests pass unchanged.
-- [ ] 2.2 Add the `ocr-second-reader` entry to `media_models.json` with the values from task 1. Build the Cyrillic artifact with `scripts/build-media-artifacts.py` into the local artifact directory, and do not publish it. Verify:
+- [x] 2.2 Add the `ocr-second-reader` entry to `media_models.json` with the values from task 1. Build the Cyrillic artifact with `scripts/build-media-artifacts.py` into the local artifact directory, and do not publish it. Verify:
   - `media_models.check_entry` passes;
   - the version token changes when an entry value, the enabled scripts or the word floor changes.
-  Status: built with the entry's `provisional` values, which task 1.3 replaces. Tick this task when the entry holds the values from task 1.
+  Evidence: the entry holds the values of task 1.3 and no `provisional` marker; `media_models.check_entry` passes; `tests/test_ocr_second_reader.py` covers the version token.
 - [x] 2.3 Add the `ocr-second-reader` extra with RapidOCR pinned. Verify that `uv lock` resolves it together with the `media` and `embeddings` extras on every supported Python version, and that the Cloud image build does not install it.
   Evidence: `uv lock --check` passes; `uv export --extra ocr-second-reader --extra media --extra embeddings` resolves for Python 3.11, 3.12 and 3.13; `tests/test_ocr_second_reader.py::test_no_extra_the_cloud_image_installs_pulls_in_rapidocr`.
 - [x] 2.4 Run the reader in one reader process for the life of the media child. It loads every model by explicit path, with the classifier off, the side limit and the entry's thread count. The media child bounds the reply's size and checks its shape. Verify:

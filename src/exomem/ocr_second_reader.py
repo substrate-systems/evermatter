@@ -96,7 +96,7 @@ def version_token(entry: Mapping[str, Any], scripts: Iterable[str], word_floor: 
 
     The inputs are the RapidOCR version, the detector and the enabled recognisers with their model
     SHA-256 values and values, the `decision` group, the enabled scripts and the word floor. The limits
-    (timeout, threads) and the provisional marker do not change a text, so they stay out. The token is
+    (timeout, threads) do not change a text, so they stay out. The token is
     computed, never stored, so no copy can fall out of step with the entry.
     """
     names = sorted(scripts)

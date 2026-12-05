@@ -613,11 +613,10 @@ def test_the_version_token_changes_when_an_entry_value_the_enabled_scripts_or_th
     assert _token(reader) != base
 
 
-def test_the_version_token_ignores_the_limits_and_the_provisional_marker(reader: Harness) -> None:
+def test_the_version_token_ignores_the_limits(reader: Harness) -> None:
     base = _token(reader)
     reader.entry["timeout_seconds"] = 99.0
     reader.entry["threads"] = 4
-    reader.entry["provisional"] = {}
 
     assert _token(reader) == base
 

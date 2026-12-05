@@ -86,7 +86,7 @@ def test_an_unpublished_second_reader_pin_still_matches_the_build_script_that_ma
 
     entry = media_models.model_spec("ocr-second-reader")
     if entry["artifact"]["asset_digest"] is not None:
-        return  # published: the asset's digest vouches for its bytes, and a later edit of the script drifts nothing
+        pytest.skip("published: the asset's digest vouches for its bytes, and a later edit of the script drifts nothing")
     script = Path(__file__).resolve().parents[1] / entry["recipe"]["script"]
 
     assert hashlib.sha256(script.read_bytes()).hexdigest() == entry["recipe"]["script_sha256"], (
