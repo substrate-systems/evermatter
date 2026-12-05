@@ -16,13 +16,14 @@ from __future__ import annotations
 
 import datetime as dt
 import logging
+import sqlite3
 import time
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import media_engines, media_types, transcript_match
-from .vault import content_hash, kb_root, parse_frontmatter, read_guarded_text
+from .vault import PathGuardError, content_hash, kb_root, parse_frontmatter, read_guarded_text
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,11 @@ COMPARISON_SECONDS = 10 * 60.0
 #: about thirty seconds of connected speech. The search only proposes recordings; each is then scored
 #: on samples of its own text.
 QUERY_WORDS = 75
+
+#: The failures that a comparison expects: a page or an original that moved or cannot be read, and an index
+#: that cannot answer. A decoder or speech engine failure already ends `transcript_match.sample_recording`
+#: with None. Any other failure is a defect, and the worker logs it as an error.
+EXPECTED_FAILURES: tuple[type[Exception], ...] = (OSError, PathGuardError, sqlite3.Error)
 
 #: The page fields that a comparison writes on a recording, in the order a page shows them.
 _WRITTEN = (TRANSCRIPTS, MATCHED, MATCHED_AT, TEXT_FROM)

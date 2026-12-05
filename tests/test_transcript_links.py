@@ -9,6 +9,7 @@ their times, so a recording's samples are what an engine would return. Every tal
 from __future__ import annotations
 
 import importlib.util
+import logging
 import os
 import random
 import sqlite3
@@ -649,7 +650,7 @@ def test_a_transcript_that_changed_before_the_commit_is_compared_again(vault, sp
 
 @pytest.mark.parametrize("failure", ["sampling", "search"])
 @needs_decoder
-def test_a_comparison_that_fails_leaves_the_recording_to_the_speech_engine(vault, speech, monkeypatch, failure):
+def test_a_comparison_that_fails_leaves_the_recording_to_the_speech_engine(vault, speech, monkeypatch, caplog, failure):
     def fails(*_args, **_kwargs):
         raise RuntimeError("the comparison cannot run")
 
@@ -667,6 +668,9 @@ def test_a_comparison_that_fails_leaves_the_recording_to_the_speech_engine(vault
     fields, _body = page(vault, recording)
     assert speech["transcribed"] == ["talk.wav"]
     assert fields["extracted_by"] == "scripted-engine" and "text_from" not in fields
+    # An engine that cannot hear is expected; a search that breaks is a defect, which the log shows as an error.
+    errors = [record for record in caplog.records if record.levelno >= logging.ERROR and "transcript comparison" in record.getMessage()]
+    assert bool(errors) is (failure == "search")
 
 
 @needs_decoder
