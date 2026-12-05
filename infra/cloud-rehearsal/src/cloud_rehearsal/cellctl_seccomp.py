@@ -24,7 +24,7 @@ NODE_LABEL_PREFIX = "node-restriction.kubernetes.io/exomem-seccomp-cellctl-"
 # One line of JSON on stdout. Syscall numbers are x86_64's, the only architecture the profile covers.
 # Each call has invalid arguments, so an unfiltered kernel refuses it with another errno or allows it.
 # Family 30 (AF_TIPC) is one that RuntimeDefault allows and the profile closes. Netlink is open only for the route
-# protocol (0), which glibc's address lookup opens; protocol 9 is NETLINK_AUDIT.
+# protocol (0), which glibc's address lookup opens; protocol 9 is NETLINK_AUDIT. socketpair is open for unix only.
 PROBE = r"""
 import ctypes, errno, json, socket
 libc = ctypes.CDLL(None, use_errno=True)
@@ -44,6 +44,9 @@ out["socket_tipc"] = "allowed" if libc.socket(30, socket.SOCK_RDM, 0) >= 0 else 
 out["socket_inet"] = "allowed" if libc.socket(socket.AF_INET, socket.SOCK_STREAM, 0) >= 0 else errno.errorcode[ctypes.get_errno()]
 out["socket_netlink_route"] = "allowed" if libc.socket(socket.AF_NETLINK, socket.SOCK_RAW, 0) >= 0 else errno.errorcode[ctypes.get_errno()]
 out["socket_netlink_audit"] = "allowed" if libc.socket(socket.AF_NETLINK, socket.SOCK_RAW, 9) >= 0 else errno.errorcode[ctypes.get_errno()]
+pair = (ctypes.c_int * 2)()
+out["socketpair_unix"] = "allowed" if libc.socketpair(socket.AF_UNIX, socket.SOCK_STREAM, 0, pair) >= 0 else errno.errorcode[ctypes.get_errno()]
+out["socketpair_tipc"] = "allowed" if libc.socketpair(30, socket.SOCK_RDM, 0, pair) >= 0 else errno.errorcode[ctypes.get_errno()]
 print(json.dumps(out))
 """
 
@@ -58,6 +61,8 @@ EXPECTED = {
     "socket_inet": "allowed",
     "socket_netlink_route": "allowed",
     "socket_netlink_audit": "EPERM",
+    "socketpair_unix": "allowed",
+    "socketpair_tipc": "EPERM",
 }
 
 

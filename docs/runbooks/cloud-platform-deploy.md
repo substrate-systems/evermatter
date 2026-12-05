@@ -217,7 +217,7 @@ By default cellctl's Pod runs under containerd's `RuntimeDefault` profile. The s
 `infra/helm/platform/files/seccomp/cellctl.json` instead. The profile is that default without pipe
 splicing, System V message queues, extended attribute writes, fileless execution, `ptrace`,
 `process_vm_*` and `modify_ldt`. It allows only the unix, inet and inet6 socket families and netlink route
-sockets. It covers amd64 nodes only.
+sockets, and socket pairs only for unix. It covers amd64 nodes only.
 
 The profile is static. A syscall that a later containerd adds to its default stays closed here. To change
 the profile, edit `infra/seccomp/cellctl/main.go`, run `GOARCH=amd64 go run .` in that directory and

@@ -549,7 +549,7 @@ The adversary starts inside `cellctl`'s Pod. One way out is the node kernel: on 
 - A generator builds the profile in five steps:
   1. It calls the default-profile function of the containerd release that the pinned K3s ships, for a container with no capabilities.
   2. It removes these calls: the splicing calls, System V message queues, the extended-attribute setters, `memfd_create`, `execveat`, `ptrace` and the cross-process memory calls, and `modify_ldt`.
-  3. It allows `AF_UNIX`, `AF_INET` and `AF_INET6` sockets, and netlink only for the route protocol that glibc's address lookup opens.
+  3. It allows `AF_UNIX`, `AF_INET` and `AF_INET6` sockets, and netlink only for the route protocol that glibc's address lookup opens. It allows `socketpair` only for `AF_UNIX`, because `socketpair` also runs a family's create code.
   4. It keeps only the x86-64 architecture.
   5. It writes the chart's profile file.
   The generator names the K3s release it was built for. A test fails when the pinned K3s version changes until someone updates that name, as a reminder to check the containerd version. CI regenerates the file and fails on any difference.

@@ -48,7 +48,7 @@ var removals = []struct {
 	{"extended attribute writes: cellctl sets no attribute on any file",
 		[]string{"setxattr", "lsetxattr", "fsetxattr", "setxattrat",
 			"removexattr", "lremovexattr", "fremovexattr", "removexattrat"}},
-	{"fileless execution: memfd_create plus execveat runs code that never touches the read-only root filesystem",
+	{"fileless execution: memfd_create plus execveat runs code from an anonymous file; /tmp still allows exec, so this closes one route, not all",
 		[]string{"memfd_create", "execveat"}},
 	{"modify_ldt: installs a segment descriptor; cellctl is 64-bit Python and never needs one",
 		[]string{"modify_ldt"}},
@@ -109,6 +109,17 @@ func main() {
 			{Index: 0, Value: unix.AF_NETLINK, Op: specs.OpEqualTo},
 			{Index: 2, Value: unix.NETLINK_ROUTE, Op: specs.OpEqualTo},
 		},
+	})
+
+	// socketpair runs a family's create code too, and upstream allows it for every family.
+	// cellctl needs it only for unix pairs, such as asyncio's self-pipe.
+	if missing := removeNames(profile, []string{"socketpair"}); len(missing) > 0 {
+		fail("upstream no longer allows socketpair unconditionally")
+	}
+	profile.Syscalls = append(profile.Syscalls, specs.LinuxSyscall{
+		Names:  []string{"socketpair"},
+		Action: specs.ActAllow,
+		Args:   []specs.LinuxSeccompArg{{Index: 0, Value: unix.AF_UNIX, Op: specs.OpEqualTo}},
 	})
 
 	// No SECCOMP_FILTER_FLAG_LOG and no log action: a caller could flood the node's audit
