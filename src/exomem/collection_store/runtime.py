@@ -1390,16 +1390,17 @@ def writer_admitted(vault_root):
     return token is not None and handle is not None and not handle._closed and server.runtime._writer_token == token
 
 
-def read_served(vault_root, work):
+def read_served(vault_root, work, *, queue=False):
     """Run read-only ``work`` over the store this process serves for the vault, from a thread no request binds.
 
     A background pass, such as the service's activation index build, otherwise reads every store
     collection as unserved and leaves it out. The work reads one snapshot of the store's last commit
-    beside the store thread (``StoreServer.read_beside``), so keep it short. It never queues on the
-    store thread: where no admitted writer is open, as while the store opens or after it released its
-    lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). A call that a request already
-    binds, a vault whose store owns nothing, a process that serves no store for it and a rolled-back
-    store run ``work`` as it is.
+    beside the store thread (``StoreServer.read_beside``), so keep it short. By default it never queues
+    on the store thread: where no admitted writer is open, as while the store opens or after it released
+    its lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). A pass that must answer on an
+    idle service passes ``queue``, which sends one short admission unit through the store thread
+    and then reads beside it (``read_slice``). A call that a request already binds, a vault whose store owns nothing, a process
+    that serves no store for it and a rolled-back store run ``work`` as it is.
     """
     from . import capability
 
@@ -1408,7 +1409,30 @@ def read_served(vault_root, work):
     if served is None or capability.records_summary_disabled(root):
         return work()
     server, proof = served
-    return server.read_beside(work, initial=proof, progress=False, queue=False)
+    return server.read_beside(work, initial=proof, progress=False, queue=queue)
+
+
+def read_slice(vault_root, work):
+    """Run read-only ``work`` as one short slice of a pass that no request binds (the due-state full pass).
+
+    The caller reads one collection per slice, copies what it needs and works on it after the read: a
+    read beside counts as a store borrower for as long as it lasts. Where no writer is open, the slice
+    queues one admission unit on the store thread, and that queue's own wait is the retry budget. A store that still cannot
+    serve it raises ``CollectionError(STORE_UNAVAILABLE)``, which the pass's callers already report as a
+    collection they could not read, never as an empty one.
+    """
+    from ..cli_ops import OpError, _AuditBudgetExhausted
+    from ..structured_collections import STORE_UNAVAILABLE, CollectionError
+
+    try:
+        return read_served(vault_root, work, queue=True)
+    except _AuditBudgetExhausted:
+        raise  # the request's own budget, not a store that could not answer
+    except (connection.CollectionStoreError, OpError) as error:
+        raise CollectionError(
+            STORE_UNAVAILABLE, "the collection store could not be read now",
+            {"cause": getattr(error, "code", type(error).__name__)},
+        ) from error
 
 
 def _store_mode_server(root):
@@ -2307,7 +2331,9 @@ class StoreServer:
         file. Work that reads no import progress, as title resolution reads titles alone, passes
         ``progress`` False and skips that file. A background reader passes ``queue`` False: where no
         admitted writer is open it is refused as busy instead, so it never runs on the store thread,
-        takes back a lease the store released or reads a takeover's writer that is not admitted.
+        takes back a lease the store released or reads a takeover's writer that is not admitted. A pass that
+        must answer on an idle service passes ``queue`` True (``read_slice``), which runs one short slice
+        through the admission unit above.
 
         An ordinary Records query uses its query session for the store snapshot too. ``row_list`` binds the read to
         the Records deadline, row-visit allowance and lifetime on either snapshot route; ``records_query`` also

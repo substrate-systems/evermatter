@@ -1677,6 +1677,29 @@ def discover_collections_with_errors(
     return tuple(manifests), tuple(unreadable)
 
 
+def discover_served(
+    vault_root: Path, *, authorize_path: Callable[[str], bool] | None = None
+) -> tuple[tuple[CollectionManifest, ...], tuple[UnreadableManifest, ...]]:
+    """`discover_collections_with_errors` for a pass that no request binds to the store (the due-state full pass).
+
+    The service reads the store's collections in one short slice (`runtime.read_slice`); the pass reads each
+    collection's rows in a slice of its own (`record_formats.read_served_snapshot`). Where the store cannot answer,
+    the sweep lists every store collection as unreadable (`STORE_UNAVAILABLE`), as it does without a service,
+    so a caller reports them unevaluated instead of silent.
+    """
+    from .collection_store import runtime as store_runtime
+
+    def sweep():
+        return discover_collections_with_errors(Path(vault_root), authorize_path=authorize_path)
+
+    try:
+        return store_runtime.read_slice(vault_root, sweep)
+    except CollectionError as error:
+        if error.code != STORE_UNAVAILABLE:
+            raise
+        return sweep()
+
+
 def discover_file_manifests(
     root: Path,
     proof,
