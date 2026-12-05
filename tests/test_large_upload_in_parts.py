@@ -19,6 +19,7 @@ import sys
 import tarfile
 import threading
 import time
+import tracemalloc
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,6 +32,7 @@ from test_upload_sessions import _listening
 from exomem import (
     client_artifacts,
     commands,
+    held_uploads,
     import_upload,
     preserve,
     private_state,
@@ -40,6 +42,7 @@ from exomem import (
     upload_handoff,
     upload_sessions,
 )
+from exomem.__main__ import _attach_main
 from exomem.governance import principal, raw_protection
 from exomem.state_paths import vault_state_dir
 
@@ -245,6 +248,40 @@ def test_an_import_archive_sent_in_parts_is_found_by_its_import_step(upload_env,
     with principal.request_scope(who):
         staged = import_upload.stage(vault, token)
     assert (vault / staged.path / "folder" / "recording.bin").read_bytes() == _DATA
+
+
+def test_attach_streams_a_one_request_file_instead_of_reading_it_whole(upload_env, tmp_path):  # noqa: F811
+    """Catches `evermatter attach` holding a one-request file in memory, which the single-request limit lets reach GiBs."""
+    vault, who, *_ = upload_env
+    data = _DATA * 80
+    original = tmp_path / "recording.bin"
+    original.write_bytes(data)
+    expected, size = hashlib.sha256(data).hexdigest(), len(data)
+    with principal.request_scope(who):
+        descriptor = upload_handoff.prepare_upload(vault, lane="evidence", expected_sha256=expected)
+    handoff = tmp_path / "handoff.json"
+    handoff.write_text(json.dumps(descriptor), encoding="utf-8")
+    received = []
+
+    class Server(httpx.BaseTransport):
+        # httpx's MockTransport reads the whole body first, so this one takes it part by part, as a server does.
+        def handle_request(self, request):
+            received.append(sum(len(chunk) for chunk in request.stream))
+            return httpx.Response(201, json={
+                "lane": "evidence", "hash_algorithm": "sha256", "hash": expected, "size": size,
+                "state": "held", "file": {"download_url": held_uploads.HELD_SCHEME + "held"}})
+
+    del data
+    tracemalloc.start()
+    try:
+        code = _attach_main(["--handoff-file", str(handoff), "--root", str(tmp_path), "recording.bin"],
+                            transport=Server())
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+    assert code == 0 and received[0] > size
+    assert peak < size / 4
 
 
 def test_one_setting_bounds_a_file_on_every_upload_route(upload_env, monkeypatch):  # noqa: F811

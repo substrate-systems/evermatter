@@ -972,30 +972,33 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
                                 print("attach: upload acknowledgement unavailable; use the same handoff to resume",
                                       file=sys.stderr)
                                 return 1
-                    data = filesystem.read(handle, max_bytes=descriptor["max_bytes"]).require()
-                    if version != handle.version():
-                        raise ValueError("file changed while reading")
-        digest = hashlib.sha256(data).hexdigest()
-        if digest != expected:
-            raise ValueError("file bytes do not match expected_sha256")
+                    if version.size > descriptor["max_bytes"] or not isinstance(handle.descriptor, int):
+                        raise ValueError("file is larger than the handoff takes")
+                    # The request streams the body from the held file, so a file never sits whole in memory.
+                    with os.fdopen(os.dup(handle.descriptor), "rb") as body:
+                        digest = hashlib.file_digest(body, "sha256").hexdigest()
+                        if digest != expected or handle.version() != version:
+                            raise ValueError("file bytes do not match expected_sha256")
+                        body.seek(0)
+                        try:
+                            with httpx.Client(
+                                transport=transport, trust_env=False, follow_redirects=False,
+                                timeout=httpx.Timeout(30.0, read=300.0, write=300.0),
+                            ) as client:
+                                response = client.post(
+                                    endpoint, headers={"Authorization": f"Bearer {token}"},
+                                    files={"file": (name, body, mimetypes.guess_type(name)[0] or "application/octet-stream")},
+                                    data={"hold": "1", "lane": descriptor["lane"],
+                                          **({"filename": name} if "filename" in descriptor else {})},
+                                )
+                        except httpx.HTTPError:
+                            print("attach: upload acknowledgement unavailable; prepare a new handoff before retrying",
+                                  file=sys.stderr)
+                            return 1
     except (OSError, ValueError, TypeError, KeyError, held_fs.HeldFsError):
         print("attach: invalid handoff or file; use a regular file within --root with the expected SHA-256", file=sys.stderr)
         return 2
 
-    try:
-        with httpx.Client(
-            transport=transport, trust_env=False, follow_redirects=False,
-            timeout=httpx.Timeout(30.0, read=300.0, write=300.0),
-        ) as client:
-            response = client.post(
-                endpoint, headers={"Authorization": f"Bearer {token}"},
-                files={"file": (name, data, mimetypes.guess_type(name)[0] or "application/octet-stream")},
-                data={"hold": "1", "lane": descriptor["lane"],
-                      **({"filename": name} if "filename" in descriptor else {})},
-            )
-    except httpx.HTTPError:
-        print("attach: upload acknowledgement unavailable; prepare a new handoff before retrying", file=sys.stderr)
-        return 1
     try:
         payload = response.json()
     except ValueError:
@@ -1012,7 +1015,7 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
         return 1
     if (payload.get("lane") != descriptor["lane"]
             or payload.get("hash_algorithm") != "sha256" or payload.get("hash") != digest
-            or type(payload.get("size")) is not int or payload["size"] != len(data)
+            or type(payload.get("size")) is not int or payload["size"] != version.size
             or (saved and (payload.get("state") not in ("stored", "already_stored")
                            or not isinstance(payload.get("stored_path"), str)))
             or (not saved and (payload.get("state") != "held"
