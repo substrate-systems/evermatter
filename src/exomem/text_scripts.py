@@ -330,6 +330,11 @@ _KANA_SCRIPTS = ("Hira", "Kana", "Hrkt")
 _HAN_SCRIPT = "Hani"
 
 
+# ASCII letters are all Latin, so one pass counts them in bulk and an English page never walks its characters.
+_ASCII_LETTER = re.compile(r"[A-Za-z]")
+_NON_ASCII = re.compile(r"[^\x00-\x7f]+")
+
+
 def letter_counts(text: str) -> dict[str, int]:
     """How many letters of `text` each script has, by ISO 15924 code, read after NFKC.
 
@@ -337,12 +342,34 @@ def letter_counts(text: str) -> dict[str, int]:
     `OTHER_SCRIPT`. Punctuation, digits and marks do not count, so the punctuation of the
     CJK blocks never votes.
     """
+    normalized = unicodedata.normalize("NFKC", text or "")
     counts: dict[str, int] = {}
-    for character in unicodedata.normalize("NFKC", text or ""):
-        if unicodedata.category(character).startswith("L"):
-            script = letter_script(character)
-            counts[script] = counts.get(script, 0) + 1
+    ascii_letters = len(_ASCII_LETTER.findall(normalized))
+    if ascii_letters:
+        counts["Latn"] = ascii_letters
+    for run in _NON_ASCII.findall(normalized):
+        for character in run:
+            if unicodedata.category(character).startswith("L"):
+                script = letter_script(character)
+                counts[script] = counts.get(script, 0) + 1
     return counts
+
+
+def by_script_name(counts: dict[str, int]) -> dict[str, int]:
+    """`counts` re-keyed by the lowercase names of `SCRIPT_NAMES`, so Hiragana and Katakana vote as one `kana`.
+
+    Letters in none of the declared blocks stay under `OTHER_SCRIPT`.
+    """
+    named: dict[str, int] = {}
+    for script, number in counts.items():
+        name = SCRIPT_NAMES.get(script, OTHER_SCRIPT)
+        named[name] = named.get(name, 0) + number
+    return named
+
+
+def is_script_code(code: object) -> bool:
+    """Whether `code` is an ISO 15924 code this table declares, or `JAPANESE_SCRIPT`."""
+    return isinstance(code, str) and (code in SCRIPT_NAMES or code == JAPANESE_SCRIPT)
 
 
 def with_japanese(counts: dict[str, int], kana_share: float) -> dict[str, int]:

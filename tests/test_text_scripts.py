@@ -44,3 +44,13 @@ def test_every_declared_block_script_has_the_name_find_policy_reports() -> None:
     assert declared <= set(text_scripts.SCRIPT_NAMES)
     assert find_policy.dominant_script("かな") == "kana"
     assert find_policy.dominant_script("漢字") == "han"
+
+
+def test_ascii_letters_and_other_scripts_count_side_by_side() -> None:
+    assert text_scripts.letter_counts("abc Привет, 123") == {"Latn": 3, "Cyrl": 6}
+
+
+def test_hiragana_and_katakana_vote_as_one_named_script() -> None:
+    named = text_scripts.by_script_name(text_scripts.letter_counts("ひらがなカタカナ abc"))
+
+    assert named == {"kana": 8, "latin": 3}
