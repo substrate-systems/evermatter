@@ -2110,6 +2110,41 @@ def test_a_cut_save_replays_the_withheld_reason_when_advice_never_attached(
     ) == [(replay["path"],)]
 
 
+@pytest.mark.parametrize("closes", ["before", "after"])
+def test_a_save_whose_advice_found_its_collector_closed_replays_the_not_attached_mark(
+    stored, monkeypatch, closes,
+):
+    """Defect: a worker that stopped waiting for its leaf closes the collector. A commit that then
+    registers its advice, or one that registered it just before, has no worker to attach it. Its
+    stored outcome carried no mark, so a keyed replay presented the omission as the whole advice."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import write_advice
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    real_defer = write_advice.Collector.defer
+
+    def defer_beside_a_close(collector, advice):
+        if closes == "before":
+            collector.close()
+        slot = real_defer(collector, advice)
+        collector.close()
+        return slot
+
+    keyed = {**QUOKKA, "slug": "closed-collector", "idempotency_key": "closed-collector"}
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        with monkeypatch.context() as raced:
+            raced.setattr(write_advice.Collector, "defer", defer_beside_a_close)
+            saved = call(stored, "remember", **keyed)
+        replay = call(stored, "remember", **keyed)
+
+    not_attached = {"state": "unavailable", "reason": write_advice.NOT_ATTACHED}
+    assert saved["path"] and saved["sync"] == not_attached
+    assert replay["replayed"] is True and replay["sync"] == not_attached
+
+
 @pytest.mark.parametrize("enabled", [False, True], ids=["switch-off", "switch-on"])
 def test_a_served_save_marks_where_its_leaf_returned(stored, monkeypatch, enabled):
     """Defect that this guards: the worker path never marks the leaf's return, so the drill reads
