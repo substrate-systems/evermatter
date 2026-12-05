@@ -10,6 +10,7 @@ from test_governance_egress import _external, write_rule, write_scope
 from exomem import planning, record_page
 from exomem.cli_ops import OpError
 from exomem.collection_store.preview import preview_store
+from exomem.governance import scrubber
 from exomem.governance.principal import request_scope
 from exomem.plan_memory import plan_memory
 
@@ -225,6 +226,32 @@ def test_an_authorised_body_left_out_of_the_byte_budget_marks_the_page_partial(p
     assert sum("body" in row for row in reply["rows"]) == 2
     assert len({row["item_version"] for row in reply["rows"]}) == 3
     assert record_page.mcp_bytes(reply) + record_page.wrapper_reserve() <= record_page.BUDGET_BYTES
+
+
+def test_an_item_too_long_for_the_page_leaves_the_other_items_on_it(planning_store):
+    planning_store.append_record(
+        CID, item={"title": "Inspect the drive", "kind": "outcome", "due_on": FIRST, "venue": "North hall " * 1700},
+        why="plan the inspection",
+    )
+    planning_store.append_record(
+        CID, item={"title": "Review the bearing", "kind": "outcome", "due_on": FIRST}, why="plan the review",
+    )
+    reply = window(planning_store, FIRST)
+    assert reply["state"] == "partial"
+    assert {row["values"]["title"] for row in reply["rows"]} == {"Check the fixtures", "Review the bearing"}
+
+
+def test_a_page_stays_within_the_budget_after_the_scrubber_masks_credentials(planning_store):
+    # The terminal scrubber replaces each credential-shaped token with a longer marker before the client sees it.
+    for number in range(40):
+        planning_store.append_record(
+            CID, item={"title": f"Rotate key {number}", "kind": "outcome", "due_on": FIRST},
+            body=("Rotate ghp_" + "A" * 36 + " today.\n") * 12, why="plan the rotation",
+        )
+    reply = window(planning_store, FIRST, limit=100)
+    cleaned, _blocked = scrubber.scrub_value(reply)
+    assert reply["state"] == "partial"
+    assert record_page.mcp_bytes(cleaned) + record_page.wrapper_reserve() <= record_page.BUDGET_BYTES
 
 
 def test_a_window_holds_an_item_timed_during_its_last_day(store, tmp_path):

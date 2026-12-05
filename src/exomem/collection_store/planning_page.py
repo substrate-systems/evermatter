@@ -7,7 +7,7 @@ import json
 from contextlib import closing
 
 from .. import collection_refs, memory_refs, planning, record_governance, record_page
-from ..governance import egress
+from ..governance import egress, scrubber
 from ..query_engine import reference_resolution, runtime, typed_rows, validation
 from ..structured_collections import CollectionError
 from . import capability, derived_rows, governance, tokens, typed_storage
@@ -170,7 +170,8 @@ def _reply(scope):
 
 
 def _fill(reply, collection_id, entries, more):
-    """Add rows while the reply fits the wire. A row whose body does not fit keeps its fields and marks the page partial.
+    """Add each row that fits the wire. A row whose body does not fit keeps its fields and marks the page partial;
+    a row that does not fit even without its body is left out, the rows after it still fill the page, and it is partial.
 
     An entry without a version is a partial reader's: its version covers only what the row releases here.
     """
@@ -188,7 +189,7 @@ def _fill(reply, collection_id, entries, more):
                 break
         else:
             more = True
-            break
+            continue
         more = more or ("body" not in row and (body_due or body is not None))
         reply["rows"].append(row)
         size += entry_size
@@ -197,8 +198,10 @@ def _fill(reply, collection_id, entries, more):
 
 
 def _result_bytes(reply):
-    # The complete MCP result, with what the wrapper adds after the reply leaves here.
-    return record_page.mcp_bytes(reply) + record_page.wrapper_reserve()
+    # The complete MCP result as sent: after the terminal scrubber, which can lengthen text, and with what the
+    # wrapper adds after the reply leaves here. Records measures its page the same way.
+    cleaned, _blocked = scrubber.scrub_value(reply)
+    return record_page.mcp_bytes(cleaned) + record_page.wrapper_reserve()
 
 
 def _identity_page(session, lookup, key):
