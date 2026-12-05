@@ -117,6 +117,7 @@ A named line SHALL say to fix the cause and send the save again only for a save 
 
 - **WHEN** a failed save has a recorded target
 - **THEN** its line says to fix the cause and send it again
+- **AND** it says that a save to the same place clears it and a save under another title leaves it for the person to dismiss
 
 #### Scenario: A save that does not clear says who dismisses it
 

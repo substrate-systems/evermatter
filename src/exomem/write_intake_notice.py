@@ -109,8 +109,9 @@ def _named_line(save: Named) -> str:
     return f"Not saved: {what}.{' ' + reason if reason else ''} {how}"
 
 
-#: What a line says to do with a save that a later save to its target clears.
-_CLEARS = "Fix that and send it again; it clears when the save lands."
+#: What a line says to do with a save that a later save to its target clears, and what it says of a save elsewhere.
+_CLEARS = ("Fix that and send it again. A save to the same place clears it; a save under another title leaves it "
+           "for the person to dismiss in review.")
 #: What a line says for a save that nothing but its owner clears (the agent prepares, the person confirms).
 _DISMISS = "The person must dismiss it in review; the diagnostics line below holds its reference."
 

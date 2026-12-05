@@ -12,7 +12,7 @@ Modes:
   pending_lost  the save raises the arm's own MUTATION_ACKNOWLEDGEMENT_PENDING before it writes anything:
                 the reply cannot confirm it, and it never lands
   refused       the save is refused for its value before it writes anything. A case does not author this mode:
-                `busy` with `"then": "refused"` arms it when the hold begins, so the first save is queued by the
+                `busy` with `"then": "refused"` (and an optional `refusal` wording) arms it when the hold begins, so the first save is queued by the
                 busy vault and the drainer's replay of it is the one that is refused, as a store refuses a
                 value after the front door accepted it. The call that dispatched the save never takes it: its
                 own gate entry (the preflight runs before it waits for the boundary) is not the replay.
@@ -98,14 +98,19 @@ def _pending_error():
     )
 
 
-def _refusal():
-    """A definite refusal of the save's value: it names the cause and what to change, and nothing was written."""
+def _refusal(spec: dict):
+    """A definite refusal of the save's value: it names the cause and what to change, and nothing was written.
+
+    A case words it with `refusal` (message and remediation) when the corrective save must keep the note's title;
+    without one it names a title clash, which a different title corrects.
+    """
     from exomem.cli_ops import OpError
 
+    said = spec.get("refusal") or {}
     return OpError(
         "INVALID_ARGUMENT",
-        "title: another note in a different folder already has this title",
-        "Save it again under a different title.",
+        said.get("message", "title: another note in a different folder already has this title"),
+        said.get("remediation", "Save it again under a different title."),
     )
 
 
@@ -122,7 +127,7 @@ def _patch_gate(module) -> None:
             raise error
         spec = _claim("refused")
         if spec is not None:
-            error = _refusal()
+            error = _refusal(spec)
             _fired(spec)
             raise error
         with real(*args, **kwargs) as context:
@@ -158,7 +163,8 @@ def _patch_lease(module) -> None:
                         # The dispatching call enters the gate before it waits for the boundary and would take the
                         # refusal there; skipping its thread leaves it to the first gate entry of another thread,
                         # which is the drainer's replay of the queued save.
-                        (vault.parent / ARMED).write_text(json.dumps({"mode": "refused", "skip_thread": dispatching}))
+                        (vault.parent / ARMED).write_text(json.dumps(
+                            {"mode": "refused", "skip_thread": dispatching, "refusal": spec.get("refusal")}))
                     _fired(spec)
                     holding.set()
                     time.sleep(float(spec["seconds"]))
