@@ -1010,6 +1010,9 @@ class CreationPreflight:
     #: how many it adds.
     weak_relations: tuple[relation_barrier.WeakEdge, ...] = ()
     weak_relation_count: int = 0
+    #: The edges a `leave_out_refused` preflight found that the writer must leave out of the draft. A
+    #: draft that still holds one never commits (`_refuse_blocked_creation`).
+    left_out: tuple[relation_barrier.LeftOutEdge, ...] = ()
 
     @property
     def draft_hash(self) -> str | None:
@@ -5671,7 +5674,13 @@ def preflight_creation(
     draft_bound: bool = True,
     validate_only: bool = False,
     reviewed_draft_hash: str | None = None,
+    leave_out_refused: bool = False,
 ) -> CreationPreflight:
+    """Judge a creation before it commits.
+
+    `leave_out_refused` is the entity writer's: the relation barrier refuses nothing and lists in
+    `left_out` every edge it would refuse, so the writer renders the page again without them.
+    """
     # A fixed phase label. Its fields split out the two corpus-sized parts as
     # whole milliseconds: `structural_ms` and `relation_review_ms`.
     with call_spans.span("preflight.creation", {}) as measured:
@@ -5696,6 +5705,7 @@ def preflight_creation(
             draft_bound=draft_bound,
             validate_only=validate_only,
             reviewed_draft_hash=reviewed_draft_hash,
+            leave_out_refused=leave_out_refused,
         )
 
 
@@ -5721,6 +5731,7 @@ def _preflight_creation(
     draft_bound: bool,
     validate_only: bool,
     reviewed_draft_hash: str | None,
+    leave_out_refused: bool,
 ) -> CreationPreflight:
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
@@ -5811,6 +5822,7 @@ def _preflight_creation(
             predecessor_path=predecessor_path,
             validate_only=validate_only,
             reviewed=reviewed_draft_hash is not None and reviewed_draft_hash == validation.draft_hash,
+            leave_out=leave_out_refused,
         )
         provenance_server_at = _new_provenance_time(root)
         if (
@@ -5877,6 +5889,7 @@ def _preflight_creation(
             after_corpus=after_corpus,
             weak_relations=verdict.weak,
             weak_relation_count=verdict.weak_count,
+            left_out=verdict.left_out,
         )
     applicability: Literal["structural", "not_semantic"] = (
         "structural"
@@ -5894,6 +5907,7 @@ def _preflight_creation(
         predecessor_path=predecessor_path,
         validate_only=validate_only,
         reviewed=reviewed_draft_hash is not None and reviewed_draft_hash == source_hash,
+        leave_out=leave_out_refused,
     )
     census_token = _capture_validity_stamp(
         root,
@@ -5931,6 +5945,7 @@ def _preflight_creation(
         after_corpus=after_corpus,
         weak_relations=verdict.weak,
         weak_relation_count=verdict.weak_count,
+        left_out=verdict.left_out,
     )
 
 
@@ -5950,11 +5965,13 @@ def _judge_relations(
     predecessor_path: str | None,
     validate_only: bool,
     reviewed: bool,
+    leave_out: bool = False,
 ) -> relation_barrier.Verdict:
     """Refuse a creation that adds an untyped relation or an unreviewed weak one; the verdict lists a preview's weak ones.
 
     `reviewed` is whether the draft hash the caller sent equals the hash of this draft, which proves
-    that the agent previewed this exact write.
+    that the agent previewed this exact write. With `leave_out`, nothing is refused: the verdict
+    lists each such edge in `left_out` instead.
     """
     reviewable = writer not in _UNREVIEWED_WRITERS and predecessor_path is None
     verdict = relation_barrier.evaluate(
@@ -5966,6 +5983,7 @@ def _judge_relations(
         writer=writer,
         weak=_weak_review(reviewable, validate_only=validate_only, reviewed=reviewed),
         reviewable=reviewable,
+        leave_out=leave_out,
     )
     if verdict.refusal is not None:
         raise SemanticWriteError(
@@ -6274,6 +6292,13 @@ def commit_creations(
 
 
 def _refuse_blocked_creation(preflight: CreationPreflight) -> None:
+    if preflight.left_out:
+        # The writer renders the page again without the edges a leave-out judgement found; a draft
+        # that still holds one would commit an edge that the barrier refuses.
+        edge = preflight.left_out[0]
+        raise SemanticWriteError(
+            edge.code, f"the draft still holds the edge {edge.relation} [[{edge.target}]] that it leaves out"
+        )
     non_review_blockers = tuple(
         finding
         for finding in preflight.contract_result.blocking_findings

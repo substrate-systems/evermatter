@@ -2377,6 +2377,11 @@ def _prepare_step(
                 raise _error("CURATION_BINDING_STALE", f"entity destination {path!r} exists")
             expected_absent = True
             prepared = {"destination": path}
+            if validation.relations_left_out:
+                # The step saves the entity without these edges, as the call does; the plan shows them.
+                prepared["relations_left_out"] = [
+                    edge.as_dict() for edge in validation.relations_left_out
+                ]
             after_hash = None
             effect_before = [{"path": path, "absent": True}]
             effect_after = [{"path": path, "exists": True}]
@@ -3125,18 +3130,27 @@ def seal_proposal(
 
 
 def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
-    """What a plan's preparation could not check, shown beside the plan, not only in a binding.
+    """What a plan's preparation could not check or will leave out, shown beside the plan, not only in a binding.
 
     A repoint step whose catalogue lookup could not answer leaves prose mentions of the old
-    paths unchecked (`repoint_links.prepare`).
+    paths unchecked (`repoint_links.prepare`). A create-entity step saves its entity without the
+    edges the relation barrier refuses (`link`).
     """
-    from . import path_mentions
+    from . import path_mentions, relation_barrier
 
-    unchecked = any(
-        isinstance(item.get("prepared"), Mapping) and item["prepared"].get("mentions_unchecked")
-        for item in binding_manifest
+    items = [item for item in binding_manifest if isinstance(item.get("prepared"), Mapping)]
+    warnings = (
+        [path_mentions.NOT_CHECKED]
+        if any(item["prepared"].get("mentions_unchecked") for item in items)
+        else []
     )
-    return [path_mentions.NOT_CHECKED] if unchecked else []
+    for item in items:
+        if left_out := item["prepared"].get("relations_left_out"):
+            outcome = relation_barrier.left_out_outcome(
+                [edge["title"] for edge in left_out], preview=True
+            )
+            warnings.append(f"Step {item['step_id']}: {outcome}.")
+    return warnings
 
 
 def prepare_proposal(

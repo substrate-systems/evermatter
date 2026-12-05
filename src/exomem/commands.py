@@ -5670,11 +5670,12 @@ def op_link(
         tags: Lowercase dash-separated; normalized by the server.
         connections: List of vault-relative wikilink targets, written as prose links
             under `## See also`. Same path conventions as `note.sources`. A target that
-            is an entity page is refused with UNTYPED_ENTITY_RELATION_REFUSED: name how
-            the two relate in `relations`.
+            is an entity page is left out: name how the two relate in `relations`.
         relations: `{kind, target}` objects written under `## Relations`
             as `- kind [[target]]`; kind is a registered specific relation key, target
-            follows `connections` conventions. A generic kind is refused.
+            follows `connections` conventions. A generic, plain or weak kind is left out.
+            The entity is saved without each left-out edge; the reply's `next_action`
+            names the `edit_note` call that adds it with the listed relations.
         (per-type fields): see the bullet list above.
         identity_decision: `{outcome: "distinct", candidate_fingerprint}` when
             the name already denotes other active entities and this is a
@@ -5692,8 +5693,9 @@ def op_link(
         ref: The page or write that led to this entity, kept in the log entry.
 
     Returns:
-        {path, warnings}, or a non-mutating `identity_preparation` when the
-        name already denotes active entities of other types only.
+        {path, warnings}, with `relations_left_out` and `next_action` when the
+        entity was saved without an edge, or a non-mutating `identity_preparation`
+        when the name already denotes active entities of other types only.
 
     Errors:
         ENTITY_TYPE_UNKNOWN (entity_type not in the active registry);

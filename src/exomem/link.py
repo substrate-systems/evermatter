@@ -30,6 +30,7 @@ from . import (
     origin_bindings,
     promotions,
     provenance,
+    relation_barrier,
     relation_endpoints,
     relation_registry,
     semantic_contract,
@@ -88,6 +89,12 @@ class LinkResult:
     identity_decision: dict | None = None
     # How the requested entity type resolved and where it projects.
     vocabulary_resolution: dict[str, str] | None = None
+    # The edges the barrier refused that the entity was saved without (`relation_barrier.LeftOutEdge`).
+    relations_left_out: tuple[relation_barrier.LeftOutEdge, ...] = ()
+    # The entity's display name, which the left-out edges' next action names the page by.
+    name: str = ""
+    # Whether this is a preview, which saved nothing.
+    preview: bool = False
 
     def as_dict(self) -> dict:
         value: dict[str, object] = {
@@ -103,6 +110,14 @@ class LinkResult:
             value["identity_decision"] = self.identity_decision
         if self.vocabulary_resolution is not None:
             value["vocabulary_resolution"] = self.vocabulary_resolution
+        if self.relations_left_out:
+            value["relations_left_out"] = [edge.as_dict() for edge in self.relations_left_out]
+            value["outcome"] = relation_barrier.left_out_outcome(
+                [edge.title for edge in self.relations_left_out], preview=self.preview
+            )
+            value["next_action"] = relation_barrier.left_out_next_action(
+                self.name or self.path, self.relations_left_out
+            )
         return value
 
 
@@ -1056,61 +1071,14 @@ def link(
     # Entity-ness is judged on the canonical vault-relative target: a rendered target is relative to the
     # Knowledge Base when Obsidian opens that folder, so it names no file from the vault root.
     entity_pages = _entity_pages(vault_root, connections_norm)
+    # A connection to an entity page is rendered as the plain link that the barrier refuses between
+    # two entities, so the barrier finds it, with every refused relation, and the page leaves it out.
     entity_connections = [
         render_wikilink_target(item, vault_root) for item in connections_norm if item in entity_pages
     ]
     prose_connections = tuple(
         render_wikilink_target(item, vault_root) for item in connections_norm if item not in entity_pages
     )
-    source = _render_entity(
-        entity_type=entity_type,
-        name=display_name,
-        summary=summary_clean,
-        why_in_kb=why_clean,
-        date_iso=stamp_iso,
-        tags=_clean_tags(tags),
-        connections=entity_connections,
-        prose_links=prose_connections,
-        relations=tuple(relation_pairs),
-        affiliation=affiliation,
-        relationship=relationship,
-        domain=domain,
-        language=language,
-        repo=repo,
-        license=license,
-        used_in=used_in,
-        decided=decided,
-        project=project,
-        decision_status=decision_status,
-        exomem_id=identity,
-        definition=definition,
-        facets=facet_values,
-        aliases=aliases_clean,
-        origin_metadata=origin_block,
-    )
-    # Parse the rendered page once: an unclosed fence or a stray heading in the
-    # summary or why_in_kb must not hide the edges this call authored. The
-    # expected edges come from the rendered Relations block alone, so a malformed
-    # connection still reaches the preflight's own relation finding.
-    def _edges(markdown: str) -> set[tuple[str, str]]:
-        return {
-            (candidate.kind, candidate.target)
-            for candidate in markdown_relations.scan_markdown_relations(markdown).candidates
-            if candidate.canonical and candidate.grammar_valid
-        }
-
-    authored_block = (
-        source.rsplit("\n## Relations\n", 1)[1] if relation_pairs or entity_connections else ""
-    )
-    if not _edges("## Relations\n" + authored_block) <= _edges(source):
-        raise LinkError(
-            "INVALID_LINK",
-            ["summary", "why_in_kb"],
-            "summary or why_in_kb hides the Relations section; close every code fence",
-        )
-    written_metadata, _body, _marker = parse_frontmatter(source)
-    if instances.page_scope(vault_root, rel_entity, written_metadata) != selected_scope:
-        raise LinkError("REGISTRY_UNAVAILABLE", [], "authored page uses a different registry instance")
     registrations = tuple(
         semantic_writes.DraftRegistration(item.key, item.category, item.folder)
         for item in key_plan.introductions
@@ -1123,19 +1091,85 @@ def link(
         registrations,
         render_stamp=stamp_iso,
     ).encode()
-    try:
-        preflight = semantic_writes.preflight_creation(
-            vault_root,
-            path=rel_entity,
-            source=source,
-            operation="create",
-            writer="link",
-            draft_id=identity,
-            draft_token=token,
-            registrations=registrations,
+
+    def prepare(
+        connected: list[str], typed: list[tuple[str, str]], *, leave_out: bool
+    ) -> semantic_writes.CreationPreflight:
+        """Render the page with these edges and judge it; `leave_out` lists the edges it must drop."""
+        source = _render_entity(
+            entity_type=entity_type,
+            name=display_name,
+            summary=summary_clean,
+            why_in_kb=why_clean,
+            date_iso=stamp_iso,
+            tags=_clean_tags(tags),
+            connections=connected,
+            prose_links=prose_connections,
+            relations=tuple(typed),
+            affiliation=affiliation,
+            relationship=relationship,
+            domain=domain,
+            language=language,
+            repo=repo,
+            license=license,
+            used_in=used_in,
+            decided=decided,
+            project=project,
+            decision_status=decision_status,
+            exomem_id=identity,
+            definition=definition,
+            facets=facet_values,
+            aliases=aliases_clean,
+            origin_metadata=origin_block,
         )
-    except semantic_writes.SemanticWriteError as error:
-        raise LinkError(error.code, list(error.missing), error.reason) from error
+        # Parse the rendered page once: an unclosed fence or a stray heading in the
+        # summary or why_in_kb must not hide the edges this call authored. The
+        # expected edges come from the rendered Relations block alone, so a malformed
+        # connection still reaches the preflight's own relation finding.
+        def _edges(markdown: str) -> set[tuple[str, str]]:
+            return {
+                (candidate.kind, candidate.target)
+                for candidate in markdown_relations.scan_markdown_relations(markdown).candidates
+                if candidate.canonical and candidate.grammar_valid
+            }
+
+        authored_block = source.rsplit("\n## Relations\n", 1)[1] if typed or connected else ""
+        if not _edges("## Relations\n" + authored_block) <= _edges(source):
+            raise LinkError(
+                "INVALID_LINK",
+                ["summary", "why_in_kb"],
+                "summary or why_in_kb hides the Relations section; close every code fence",
+            )
+        written_metadata, _body, _marker = parse_frontmatter(source)
+        if instances.page_scope(vault_root, rel_entity, written_metadata) != selected_scope:
+            raise LinkError("REGISTRY_UNAVAILABLE", [], "authored page uses a different registry instance")
+        try:
+            return semantic_writes.preflight_creation(
+                vault_root,
+                path=rel_entity,
+                source=source,
+                operation="create",
+                writer="link",
+                draft_id=identity,
+                draft_token=token,
+                registrations=registrations,
+                leave_out_refused=leave_out,
+            )
+        except semantic_writes.SemanticWriteError as error:
+            raise LinkError(error.code, list(error.missing), error.reason) from error
+
+    preflight = prepare(entity_connections, relation_pairs, leave_out=True)
+    left_out = preflight.left_out
+    if left_out:
+        # The barrier names each edge by the relation and link text this page wrote. An edge it
+        # finds that is not one of those bullets (a facet value) is judged again below, and refuses.
+        dropped = {(edge.relation, edge.target) for edge in left_out}
+        link_key = relation_registry.link_relation_key()
+        preflight = prepare(
+            [item for item in entity_connections if (link_key, item) not in dropped],
+            [pair for pair in relation_pairs if pair not in dropped],
+            leave_out=False,
+        )
     adjusted = filename_adjusted_warning(
         name, slug, planned=filename_slug, final=entity_path.stem, vault_root=vault_root
     )
@@ -1218,6 +1252,9 @@ def link(
             slug=filename_slug if slug is not None else "",
             identity_decision=accepted_decision,
             vocabulary_resolution=type_resolution,
+            relations_left_out=left_out,
+            name=display_name,
+            preview=True,
         )
     committed = semantic_writes.commit_creation(
         vault_root,
@@ -1235,4 +1272,6 @@ def link(
         slug=filename_slug if slug is not None else "",
         identity_decision=accepted_decision,
         vocabulary_resolution=type_resolution,
+        relations_left_out=left_out,
+        name=display_name,
     )
