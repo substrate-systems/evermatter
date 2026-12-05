@@ -7,7 +7,14 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Literal, Never
 
-from . import collection_refs, operation_entries, planning, records, request_budget, structured_collections
+from . import (
+    collection_refs,
+    operation_entries,
+    planning,
+    records,
+    request_budget,
+    structured_collections,
+)
 from .cli_ops import OpError, action_argument_contract
 from .query_compat import public_filter_annotation
 from .structured_collections import CollectionError, collection_remediation
