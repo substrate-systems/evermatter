@@ -23,7 +23,7 @@ A preview SHALL refuse what its commit refuses. A kind-folder refusal SHALL name
 ### Requirement: A kind-changing move passes the new kind's checks
 
 The move SHALL run the new kind's writer checks on the moved page.
-`fields` SHALL set or, with null, remove frontmatter keys. Each key SHALL pass the checks `edit_note` applies to it, so a value `edit_note` refuses is refused.
+`fields` SHALL set or, with null, remove frontmatter keys. Each key SHALL pass the checks `edit_note` applies to it, so a value `edit_note` refuses is refused. `fields` SHALL refuse `topics` and name `edit_note`, which registers new topic keys.
 A key the new kind does not declare SHALL be kept and named in the response.
 The page's relations SHALL be judged under the new kind. An inbound relation that the new kind makes debt SHALL be reported with its page, not refused.
 

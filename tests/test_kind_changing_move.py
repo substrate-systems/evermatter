@@ -214,6 +214,16 @@ def test_a_key_the_system_owns_is_refused_with_the_code_edit_note_gives(
         _refused_alike(call, root, PERSON, {**AS_PERSON, key: value}, "INVALID_SET")
 
 
+def test_topics_are_left_to_edit_note_which_registers_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+
+    refusal = _refused_alike(call, root, PERSON, {**AS_PERSON, "topics": ["Health"]}, "FIELD_PROTECTED")
+    assert "edit_note" in refusal["error"]["message"]
+
+
 def test_a_schema_excluded_key_is_refused_with_the_code_edit_note_gives(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

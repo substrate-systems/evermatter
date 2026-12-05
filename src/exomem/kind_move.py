@@ -84,6 +84,14 @@ def normalize(fields: object) -> dict[str, Any] | None:
             set_frontmatter_field.require_writable_field(key)
         except set_frontmatter_field.SetFrontmatterError as error:
             raise KindMoveError(error.code, error.reason) from error
+    # `edit_note` resolves topics to registered keys and registers new ones, writes a move does
+    # not make, so a move leaves them to that edit rather than store them raw.
+    if set_frontmatter_field.TOPICS_FIELD in fields:
+        raise KindMoveError(
+            "FIELD_PROTECTED",
+            f"`fields` cannot set `{set_frontmatter_field.TOPICS_FIELD}`: move the page without "
+            "it, then set it with `edit_note`, which registers new topic keys.",
+        )
     return dict(fields) or None
 
 

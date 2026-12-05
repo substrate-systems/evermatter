@@ -221,7 +221,7 @@ def set_frontmatter_field(
     topic_writes: tuple[PlannedWrite, ...] = ()
     topic_plan: source_taxonomy.TaxonomyPlan | None = None
     topic_warnings: list[str] = []
-    if field == "topics":
+    if field == TOPICS_FIELD:
         try:
             value, topic_plan, topic_warnings = vocabulary_resolution.plan_topic_registrations(vault_root, value)
         except vocabulary_resolution.VocabularyResolutionError as error:
@@ -339,6 +339,11 @@ def set_frontmatter_field(
         warnings=warnings,
         semantic=committed.as_dict(),
     )
+
+
+#: The page key whose values `edit_note` resolves and registers as topic keys. The page schema
+#: fixes it; it is a protocol key, not vocabulary.
+TOPICS_FIELD = "topics"
 
 
 def _require_settable(field: str, why: str) -> None:
