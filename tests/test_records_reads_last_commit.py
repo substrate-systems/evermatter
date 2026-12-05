@@ -84,16 +84,20 @@ def with_spans(work):
     return result, spans
 
 
-def test_a_read_that_leaves_the_snapshot_route_records_its_exit_reason(service):
-    """The route and the reason of every store read are in its spans, so a drill counts queued reads by reason."""
+def a_release_policy_past_its_bounded_check(root):
+    """More governance entries than the bounded release-policy check counts: a Records read queues to prove the policy."""
     from exomem.governance import policy
 
-    root, server = service.root, runtime._server(service.root)
-    # More governance entries than the bounded release-policy check counts: the read queues to prove the policy.
     plans = policy.governance_root(root) / "structured-files"
     plans.mkdir(parents=True, exist_ok=True)
     for number in range(300):
         (plans / f"plan-{number}.json").write_text("{}", encoding="utf-8")
+
+
+def test_a_read_that_leaves_the_snapshot_route_records_its_exit_reason(service):
+    """The route and the reason of every store read are in its spans, so a drill counts queued reads by reason."""
+    root, server = service.root, runtime._server(service.root)
+    a_release_policy_past_its_bounded_check(root)
     with store_thread_held(server) as (_holder, release):
         threading.Timer(0.3, release.set).start()
         reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
@@ -2066,23 +2070,23 @@ def test_a_queued_read_that_meets_the_held_coordinator_slot_gives_the_store_thre
     server, slot = runtime._server(service.root), writer_lease._PASSIVE_COORDINATOR_READ
     sampled = []
 
-    def sample_the_lease():
+    def sample_the_lease_while_another_read_holds_the_slot():
+        # Taken on the store thread, so the hold outlasts the sample however long the read waited in the queue.
+        assert slot.acquire(timeout=5)
+        freed = threading.Timer(2.0, slot.release)  # another read's coordinator call
+        freed.start()
         started = time.monotonic()
         try:
             service.manager.client.status()
             sampled.append(("answered", time.monotonic() - started))
         except OpError as error:
             sampled.append((error.code, time.monotonic() - started))
+        finally:
+            freed.join()
 
-    assert slot.acquire(timeout=5)
-    freed = threading.Timer(2.0, slot.release)  # another read's coordinator call
-    freed.start()
-    try:
-        with request_scope(OWNER), query_runtime.deadline_scope(query_runtime.Deadline(5000)) as deadline, \
-                request_budget.checking(deadline.queued_checkpoint()):
-            server.call(sample_the_lease, wake_maintenance=False, read_only=True)
-    finally:
-        freed.join()
+    with request_scope(OWNER), query_runtime.deadline_scope(query_runtime.Deadline(5000)) as deadline, \
+            request_budget.checking(deadline.queued_checkpoint()):
+        server.call(sample_the_lease_while_another_read_holds_the_slot, wake_maintenance=False, read_only=True)
     code, seconds = sampled[0]
     assert code == "WRITER_COORDINATOR_UNAVAILABLE" and seconds < 0.5, sampled
 
@@ -2099,18 +2103,20 @@ def test_a_queued_read_that_meets_the_governance_store_lock_gives_the_store_thre
     monkeypatch.setattr(server, "_views_tick", lambda: 3600.0)
     probed = []
 
-    def check_the_policy_guard():
-        started = time.monotonic()
-        try:
-            governance_store.clear_legacy_policy_guard(service.root)
-            probed.append(("answered", time.monotonic() - started))
-        except governance_store.GovernanceStoreBusy:
-            probed.append(("refused", time.monotonic() - started))
+    def check_the_policy_guard_while_a_write_holds_the_lock():
+        # Taken on the store thread, so the lock outlasts the check however long the read waited in the queue.
+        with governance_store_locked(service.root, 2.0):
+            started = time.monotonic()
+            try:
+                governance_store.clear_legacy_policy_guard(service.root)
+                probed.append(("answered", time.monotonic() - started))
+            except governance_store.GovernanceStoreBusy:
+                probed.append(("refused", time.monotonic() - started))
 
-    with governance_store_locked(service.root, 2.0):
-        with request_scope(OWNER), query_runtime.deadline_scope(query_runtime.Deadline(5000)) as deadline, \
-                request_budget.checking(deadline.queued_checkpoint()):
-            server.call(check_the_policy_guard, wake_maintenance=False, read_only=True)
+    governance_store.open_connection(service.root).close()
+    with request_scope(OWNER), query_runtime.deadline_scope(query_runtime.Deadline(5000)) as deadline, \
+            request_budget.checking(deadline.queued_checkpoint()):
+        server.call(check_the_policy_guard_while_a_write_holds_the_lock, wake_maintenance=False, read_only=True)
     outcome, seconds = probed[0]
     assert outcome == "refused" and seconds < 0.5, probed
 
@@ -2155,6 +2161,94 @@ def test_a_restricted_read_that_an_interim_exit_queues_never_waits_on_the_store_
     assert answer["rows"] and "Private row" not in {row["title"] for row in answer["rows"]}, answer
     (check,) = carried
     assert check.queued and not check.wait_for_coordinator_slot, vars(check)
+
+
+def probe_first_in_the_queued_read(server, monkeypatch, probe):
+    """Run ``probe`` on the store thread at the start of the first read that queues there, under that read's allowance."""
+    send, probed = server.call, []
+
+    def queued(work, **options):
+        if not options.get("read_only") or "_execution" in options or probed:
+            return send(work, **options)
+        probed.append(True)
+
+        def probe_then_read():
+            probe()
+            return work()
+
+        return send(probe_then_read, **options)
+
+    monkeypatch.setattr(server, "call", queued)
+
+
+def test_a_records_read_queued_to_prove_the_release_policy_never_holds_the_store_thread_at_the_governance_store_lock(
+        service, monkeypatch):
+    """A Records read that the snapshot cannot serve runs as an ordinary query on the store thread. There it never
+    waits for another write's lock on the governance store, since every write queued behind it would wait too: its
+    governance read refuses at once."""
+    from exomem.governance import store as governance_store
+
+    root, server = service.root, runtime._server(service.root)
+    a_release_policy_past_its_bounded_check(root)
+    # A views tick's own policy read would hold the store's identity guard through the lock.
+    monkeypatch.setattr(server, "_views_tick", lambda: 3600.0)
+    governance_store.open_connection(root).close()
+    probed = []
+
+    def check_the_policy_guard_while_a_write_holds_the_lock():
+        with governance_store_locked(root, 2.0):
+            started = time.monotonic()
+            try:
+                governance_store.clear_legacy_policy_guard(root)
+                probed.append(("answered", time.monotonic() - started))
+            except governance_store.GovernanceStoreBusy:
+                probed.append(("refused", time.monotonic() - started))
+
+    probe_first_in_the_queued_read(server, monkeypatch, check_the_policy_guard_while_a_write_holds_the_lock)
+    reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
+    assert "store.read_exit.release_policy_unproven" in {span["name"].split("@", 1)[0] for span in spans}
+    outcome, seconds = probed[0]
+    assert outcome == "refused" and seconds < 0.5, probed
+    assert [row["title"] for row in reply["rows"]] == ["Canonical"]
+
+
+def test_a_records_read_queued_to_prove_the_release_policy_never_holds_the_store_thread_at_the_coordinator_slot(
+        service, monkeypatch):
+    """A Records read that the snapshot cannot serve runs as an ordinary query on the store thread. There its
+    coordinator sample takes the sole passive slot without waiting for it, so a coordinator that has stalled another
+    read's sample never holds the thread: the sample refuses at once."""
+    root, server = service.root, runtime._server(service.root)
+    a_release_policy_past_its_bounded_check(root)
+    client, slot = service.manager.client, writer_lease._PASSIVE_COORDINATOR_READ
+    stalled, read_json = threading.Event(), client._read_json
+
+    def the_coordinator_answers_slowly(request):
+        if stalled.is_set():
+            time.sleep(2.0)
+        return read_json(request)
+
+    sampled = []
+
+    def sample_the_lease_while_the_coordinator_stalls_another_sample():
+        assert slot.acquire(timeout=5)  # the stalled sample of another read
+        stalled.set()
+        started = time.monotonic()
+        try:
+            client.status()
+            sampled.append(("answered", time.monotonic() - started))
+        except OpError as error:
+            sampled.append((error.code, time.monotonic() - started))
+        finally:
+            stalled.clear()
+            slot.release()
+
+    monkeypatch.setattr(client, "_read_json", the_coordinator_answers_slowly)
+    probe_first_in_the_queued_read(server, monkeypatch, sample_the_lease_while_the_coordinator_stalls_another_sample)
+    reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
+    assert "store.read_exit.release_policy_unproven" in {span["name"].split("@", 1)[0] for span in spans}
+    code, seconds = sampled[0]
+    assert code == "WRITER_COORDINATOR_UNAVAILABLE" and seconds < 0.5, sampled
+    assert [row["title"] for row in reply["rows"]] == ["Canonical"]
 
 
 def test_a_read_whose_release_differs_by_row_ends_with_its_page_or_the_allowance_on_a_large_collection(

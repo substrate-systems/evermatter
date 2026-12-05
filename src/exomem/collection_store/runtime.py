@@ -2559,9 +2559,18 @@ class StoreServer:
             connection.note_read_exit(reason)
             exits.append(reason)
             if records_query and not bounded_records:
-                with request_budget.checking(None):
-                    return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
-            if records_query:
+                # The snapshot cannot serve this Records read at all, so the store thread runs it as an ordinary
+                # query, with that query's own deadline and row visits. The queue bounds its wait as it bounds any
+                # unchecked read, and the allowance ends when the caller stops waiting. The allowance is queued, so
+                # the thread never waits for the governance store's lock, and it bounds store reads, so a
+                # coordinator sample takes the passive slot without waiting. The queued Records allowance would
+                # refuse every caller but the owner.
+                now = time.monotonic()
+                store_check = request_budget.ReadCheckpoint(
+                    request_budget.RequestBudget(seconds=self._deadlines(now, None)[1] - now, entry=now),
+                    bound_store_reads=True, waits_for_store_locks=True, queued=True,
+                )
+            elif records_query:
                 from ..query_engine import runtime as query_runtime
 
                 # Every caller falls back before charging a row visit. The store thread's take starts the
