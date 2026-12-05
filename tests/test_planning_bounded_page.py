@@ -7,6 +7,8 @@ from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifes
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
+from exomem import planning
+from exomem.cli_ops import OpError
 from exomem.collection_store.preview import preview_store
 from exomem.governance.principal import request_scope
 from exomem.plan_memory import plan_memory
@@ -69,7 +71,9 @@ def test_a_moved_plan_keeps_its_identity_across_current_date_windows(planning_st
     assert item["body"] == "Inspect the fixtures, then collect the keys."
     assert item["item_version"] == query(planning_store, plan_id=KEY)["rows"][0]["item_version"]
 
-    change(planning_store, KEY, due_on=SECOND)
+    with preview_store(planning_store.root, planning_store.handle):
+        plan_memory(planning_store.root, "update", collection=CID, item_id=item["id"],
+                    changes={"due_on": SECOND}, why="move the inspection")
     old = window(planning_store, FIRST)
     assert old["state"] == "none" and old["rows"] == []
     second = window(planning_store, SECOND)
@@ -88,15 +92,19 @@ def test_a_restricted_reader_sees_only_released_fields_and_versions(planning_sto
     initial = identity(planning_store, KEY)["rows"][0]
     with request_scope(_external()):
         (released,) = window(planning_store, FIRST)["rows"]
-        unavailable = window(planning_store, FIRST, column="confidential_on")
-        missing = window(planning_store, FIRST, column="no_such_field")
+        refusals = []
+        for column in ("confidential_on", "no_such_field"):
+            with pytest.raises(OpError) as refused:
+                window(planning_store, FIRST, column=column)
+            refusals.append((refused.value.code, refused.value.message.replace(column, "FIELD")))
     assert released["values"]["due_on"] == FIRST
     assert "venue" not in released["values"]
     assert "confidential_on" not in released["values"]
     assert "body" not in released
     assert released["item_version"] != initial["item_version"]
-    assert unavailable["state"] == missing["state"] == "unavailable"
-    assert unavailable["scope"] == missing["scope"] is None
+    withheld, missing = refusals
+    assert withheld == missing
+    assert "due_on" in missing[1] and "confidential_on" not in missing[1]
 
     change(planning_store, KEY, venue="South test hall")
     assert identity(planning_store, KEY)["rows"][0]["item_version"] != initial["item_version"]
@@ -126,12 +134,13 @@ def test_a_whole_body_edit_changes_the_readers_item_version(store):
     assert after["item_version"] != before["item_version"]
 
 
-def test_row_specific_policy_refuses_the_window_but_admits_a_visible_key(planning_store):
+def test_a_window_over_row_specific_access_holds_only_the_readable_items(planning_store):
     write_scope(planning_store.root, paths=f"Planning/**/{KEY}.md")
     write_rule(planning_store.root, ceiling=0)
     with request_scope(_external()):
-        broad = window(planning_store, FIRST)
-        assert broad["state"] == "unavailable" and broad["rows"] == []
+        assert window(planning_store, FIRST)["state"] == "none"
+        (visible,) = window(planning_store, SECOND)["rows"]
+        assert visible["plan_id"] == OTHER
         assert identity(planning_store, OTHER)["rows"][0]["plan_id"] == OTHER
         hidden = identity(planning_store, KEY)
         missing = identity(planning_store, "33333333-3333-4333-8333-333333333333")
@@ -139,40 +148,68 @@ def test_row_specific_policy_refuses_the_window_but_admits_a_visible_key(plannin
         assert hidden["rows"] == missing["rows"] == []
 
 
-def test_an_unindexed_small_collection_answers_from_current_rows(store):
+def test_a_ready_index_answers_a_window_without_the_ordinary_query(planning_store, monkeypatch):
+    # The ordinary query reads every item first, so a window that fell back to it would fail on a large collection.
+    monkeypatch.setattr(planning, "query", lambda *_args, **_kwargs: pytest.fail("the window read the whole collection"))
+    assert window(planning_store, FIRST)["rows"][0]["plan_id"] == KEY
+    assert identity(planning_store, KEY)["rows"][0]["plan_id"] == KEY
+
+
+def test_a_collection_without_an_index_answers_past_its_archived_items(store):
+    from uuid import uuid4
+
     manifest = manifest_text("planning").removesuffix("---\n") + "    due_on: {type: date}\n---\n"
     store.create_collection(manifest_path("planning"), manifest, why="create the schedule", scaffold=False)
     store.append_record(
         CID, item_key=KEY, item={"title": "Check the fixtures", "kind": "outcome", "due_on": FIRST},
         body="Inspect the fixtures, then collect the keys.", why="plan the inspection",
     )
-    store.append_record(
-        CID, item_key=OTHER, item={"title": "Check the labels", "kind": "outcome", "due_on": SECOND},
-        why="plan the label review",
-    )
-    first = window(store, FIRST)
-    assert first["state"] == "items"
-    (item,) = first["rows"]
-    assert item["plan_id"] == KEY
-    assert item["body"] == "Inspect the fixtures, then collect the keys."
-    assert item["values"]["due_on"] == FIRST
-    assert window(store, SECOND)["rows"][0]["plan_id"] == OTHER
-
-
-def test_an_unindexed_collection_past_the_key_cap_has_no_census(store):
-    from uuid import uuid4
-
-    manifest = manifest_text("planning").removesuffix("---\n") + "    due_on: {type: date}\n---\n"
-    store.create_collection(manifest_path("planning"), manifest, why="create the schedule", scaffold=False)
-    for position in range(33):
+    for position in range(40):
         store.append_record(
-            CID, item_key=str(uuid4()),
-            item={"title": f"Inspect station {position}", "kind": "outcome", "due_on": FIRST},
-            why="plan the inspection",
+            CID, item_key=str(uuid4()), why="keep an old inspection",
+            item={"title": f"Inspect station {position}", "kind": "outcome", "due_on": FIRST, "status": "cancelled", "lifecycle": "archived"},
         )
     reply = window(store, FIRST)
-    assert reply["state"] == "unavailable"
-    assert reply["rows"] == []
+    assert reply["state"] == "items"
+    (item,) = reply["rows"]
+    assert item["body"] == "Inspect the fixtures, then collect the keys."
+    assert item == identity(store, KEY)["rows"][0]
+    assert window(store, SECOND)["state"] == "none"
+
+
+def test_an_access_rule_elsewhere_leaves_the_owners_window_whole(planning_store):
+    before = window(planning_store, FIRST)
+    write_scope(planning_store.root, paths="Notes/Elsewhere/**")
+    write_rule(planning_store.root, ceiling=0)
+    after = window(planning_store, FIRST)
+    assert after["state"] == "items"
+    assert after["rows"] == before["rows"]
+
+
+def test_a_file_collection_answers_a_window_and_an_item(tmp_path):
+    from test_planning_mutation import _manifest
+
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
+    path = "Knowledge Base/Planning/Work/_collection.md"
+    manifest = _manifest().replace("    area:\n", "    due_on:\n      type: date\n    area:\n")
+    planning.create_collection(tmp_path, path, manifest, why="create the schedule")
+    for key, day in ((KEY, FIRST), (OTHER, SECOND)):
+        planning.add(tmp_path, path, item={"title": f"Inspect on {day}", "kind": "outcome", "due_on": day},
+                     body="Collect the keys.", plan_id=key, why="plan the inspection")
+
+    def read(**scope):
+        return plan_memory(tmp_path, "query", collection=path, bounded=True, **scope)
+
+    page = read(date_column="due_on", date_from=FIRST, date_to=FIRST)
+    assert page["state"] == "items"
+    (item,) = page["rows"]
+    assert (item["plan_id"], item["values"]["due_on"]) == (KEY, FIRST)
+    assert item["body"] == "Collect the keys."
+    assert read(plan_id=KEY)["rows"] == [item]
+    assert read(date_column="due_on", date_from=FIRST, date_to=SECOND, limit=1)["state"] == "partial"
+    with pytest.raises(OpError, match="due_on"):
+        read(date_column="due", date_from=FIRST, date_to=FIRST)
 
 
 def test_an_authorised_body_left_out_of_the_byte_budget_marks_the_page_partial(planning_store):
