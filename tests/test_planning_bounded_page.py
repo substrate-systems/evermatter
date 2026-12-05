@@ -261,13 +261,14 @@ def test_a_file_window_holding_an_item_too_large_for_the_ordinary_reply_is_parti
     path = "Knowledge Base/Planning/Work/_collection.md"
     manifest = _manifest().replace("    area:\n", "    due_on:\n      type: date\n    venue:\n      type: string\n    area:\n")
     planning.create_collection(tmp_path, path, manifest, why="create the schedule")
+    # The large item comes first, so a page that stopped at it would hide the small one.
     for key, venue in ((KEY, "North hall " * 2800), (OTHER, "South hall")):
         planning.add(tmp_path, path, item={"title": f"Inspect {key[:4]}", "kind": "outcome", "due_on": FIRST,
                                            "venue": venue}, plan_id=key, why="plan the inspection")
     page = plan_memory(tmp_path, "query", collection=path, bounded=True, date_column="due_on",
                        date_from=FIRST, date_to=FIRST)
     assert page["state"] == "partial"
-    assert KEY not in {row["plan_id"] for row in page["rows"]}
+    assert [row["plan_id"] for row in page["rows"]] == [OTHER]
 
 
 def test_a_page_stays_within_the_budget_after_the_scrubber_masks_credentials(planning_store):
