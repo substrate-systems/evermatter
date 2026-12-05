@@ -38,7 +38,7 @@ from typing import Protocol
 
 import yaml
 
-from . import collection_profiles, homes, kbdir, note_types, vault
+from . import collection_profiles, homes, kbdir, note_types, reserved_paths, vault
 from .cli_ops import OpError
 from .freshness import signature_from_stat
 from .held_fs import vault_name_key
@@ -55,8 +55,8 @@ class LayoutError(OpError):
 # The layout record
 # --------------------------------------------------------------------------- #
 
-#: The record's file name inside the managed root's schema folder.
-RECORD_NAME = "vault-layout.yaml"
+#: The record's file name inside the managed root's schema folder. The reserved-path registry owns the name, so that no generic write can replace the record.
+RECORD_NAME = reserved_paths.LAYOUT_RECORD_NAME
 
 
 @dataclass(frozen=True, slots=True)

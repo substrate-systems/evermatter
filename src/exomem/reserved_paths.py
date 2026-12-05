@@ -69,6 +69,12 @@ FACE_INDEX_PATH = f"{FACES_DIRNAME}/index.sqlite"
 FACE_PEOPLE_PATH = f"{FACES_DIRNAME}/people.sqlite"
 # The receipt of the last face store delete: its time and counts, no face data. It outlives the face store.
 FACE_DELETION_DIRNAME = "face-deletion"
+# The vault's layout record decides which folder holds every page, so only `layout.write_record` and the relayout
+# write it. `layout.RECORD_NAME` reads the file name from here. The schema folder's name is the casefolded
+# `vault.SCHEMA_OVERLAY_DIRNAME`, which this module cannot import; a test keeps the two in step.
+LAYOUT_RECORD_DESCRIPTOR_ID = "layout-record"
+LAYOUT_RECORD_NAME = "vault-layout.yaml"
+LAYOUT_RECORD_PATH = f"_schema/{LAYOUT_RECORD_NAME}"
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: A recall sidecar named for the vector space it holds (`index_paths.space_sidecar_name`).
@@ -570,6 +576,12 @@ _REGISTRY = (
     InternalStateDescriptor(
         RELATIONS_FILE_DESCRIPTOR_ID, "vault_store.relationships", StatePlacement.VAULT_CANONICAL,
         leaf_patterns=(re.compile(r".+\.md" + re.escape(RELATIONS_FILE_SUFFIX)),),
+    ),
+    InternalStateDescriptor(
+        LAYOUT_RECORD_DESCRIPTOR_ID, "layout", StatePlacement.VAULT_CANONICAL,
+        # Store mode holds the record as a page, so the store keeps owning it.
+        vault_store=True,
+        exact=(LAYOUT_RECORD_PATH,),
     ),
     InternalStateDescriptor(
         CONNECTOR_BOUNDARY_DESCRIPTOR_ID,

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import audit, commands, state_migration
+from exomem import audit, commands, layout, state_migration
 from exomem import schema as schema_module
 from exomem.collection_store import connection, preview
 from exomem.collection_store.writer import CollectionWriter
@@ -168,3 +168,17 @@ def test_a_derived_name_is_held_once_across_the_vault_in_store_mode(stored_root:
 
     assert [first, *pages] == ["Procedures/Churn cause.md", "Insights/churn cause (2).md", "Insights/Churn cause (3).md"]
     assert {first, *pages} <= set(_store_paths(stored_root))
+
+
+def test_a_store_mode_vault_keeps_its_layout_record_as_a_stored_page_that_no_generic_write_replaces(
+    stored_root: Path,
+) -> None:
+    """The record is reserved, which must not take it out of the store: it stays a stored page and still reads as `root`."""
+    record = "_Schema/vault-layout.yaml"
+    assert record in _store_paths(stored_root)
+    assert ownership.classify(record) is ownership.Ownership.PAGE
+
+    with library_scope(), pytest.raises(ValueError, match="RESERVED_PATH"):
+        commands.op_create_file(stored_root, path=record, content="layout: nested\n", overwrite=True)
+
+    assert layout.inspect(stored_root).layout is layout.Layout.ROOT

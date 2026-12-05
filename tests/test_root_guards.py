@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from exomem import activation_conventions as ac
-from exomem import commands, kbdir, reserved_paths
+from exomem import commands, kbdir, layout, reserved_paths, vault
 from exomem.governance.principal import library_scope
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
@@ -157,3 +157,33 @@ def test_an_unreadable_editor_folder_does_not_fail_the_identity_catalogue(root_v
         locked.chmod(0o700)
 
     assert catalogue.vault_root == root_vault
+
+
+_RECORD = "_Schema/vault-layout.yaml"
+_RECORD_WRITES = {
+    "overwrite by create": lambda vault: commands.op_create_file(
+        vault, path=_RECORD, content="layout: nested\n", overwrite=True
+    ),
+    "append": lambda vault: commands.op_append_to_file(vault, path=_RECORD, content="tail\n"),
+    "move": lambda vault: commands.op_move_file(vault, old_path=_RECORD, new_path="Scratch/moved.yaml"),
+    "delete": lambda vault: commands.op_delete(vault, path=_RECORD, confirm=True),
+}
+# Reading and locating a reserved file report it as absent, so the move and the delete name a missing page.
+_RECORD_REFUSALS = {"overwrite by create": "RESERVED_PATH", "append": "RESERVED_PATH", "move": "NOT_FOUND", "delete": "NOT_FOUND"}
+
+
+@pytest.mark.parametrize(("name", "write"), _RECORD_WRITES.items(), ids=_RECORD_WRITES.keys())
+def test_no_generic_write_replaces_the_layout_record(root_vault: Path, name: str, write) -> None:
+    """The record decides which folder every page lives in. A generic write that flipped it would hide the whole vault."""
+    before = _bytes(root_vault, _RECORD)
+
+    with library_scope(), pytest.raises(ValueError, match=_RECORD_REFUSALS[name]):
+        write(root_vault)
+
+    assert _bytes(root_vault, _RECORD) == before
+    assert layout.inspect(root_vault).layout is layout.Layout.ROOT
+
+
+def test_the_reserved_record_path_is_the_schema_folders_record() -> None:
+    """The registry spells the schema folder casefolded, because it cannot import the module that names it."""
+    assert reserved_paths.LAYOUT_RECORD_PATH == f"{vault.SCHEMA_OVERLAY_DIRNAME}/{layout.RECORD_NAME}".casefold()
