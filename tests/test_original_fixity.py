@@ -407,7 +407,7 @@ def test_the_retry_after_a_failed_trash_move_reads_the_kept_copy_and_downloads_n
     assert downloads == []
     [finding] = _findings(vault)
     assert [step["source"] for step in finding.meta["route"]] == ["kept_copy"]
-    assert not original_fixity._kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest()).exists()
+    assert not original_fixity.kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest()).exists()
 
 
 def test_a_busy_restore_reuses_the_verified_download(
@@ -439,7 +439,7 @@ def test_a_busy_restore_reuses_the_verified_download(
 
     assert original.read_bytes() == DAMAGED
     assert len(downloads) == 1
-    kept = original_fixity._kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
+    kept = original_fixity.kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
     assert kept.read_bytes() == TRANSCRIPT
     [failed] = _findings(vault)
     assert failed.meta["route"][-1]["code"] == "MUTATION_BUSY"
@@ -457,7 +457,7 @@ def test_a_kept_copy_that_no_longer_hashes_to_the_binding_is_never_installed(
         vault: Path, selected_store, monkeypatch: pytest.MonkeyPatch) -> None:
     """The kept copy sits in private state for days: bytes that changed there must not replace the owner's original."""
     original, trash = _damaged_with_a_blocked_trash(vault)
-    kept = original_fixity._kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
+    kept = original_fixity.kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
     kept.write_bytes(DAMAGED)
     downloads = _count_downloads(monkeypatch)
     trash.unlink()
@@ -475,14 +475,14 @@ def test_the_sweep_of_kept_copies_drops_the_stale_ones_of_every_batch_and_keeps_
     """The sweep takes the copies a batch at a time: a copy past the first batch must be judged, not skipped or dropped."""
     digests = [hashlib.sha256(str(number).encode()).hexdigest() for number in range(450)]
     for digest in digests:
-        original_fixity._kept_path(vault, digest).write_bytes(b"plaintext")
+        original_fixity.kept_path(vault, digest).write_bytes(b"plaintext")
     with contextlib.closing(original_fixity._connect(vault)) as connection, connection:
         connection.execute("INSERT INTO originals(path, sha256, kind, binding, state) VALUES ('needs-its-copy', ?, 'file', "
                            "'binding', ?)", (digests[-1], original_fixity.CORRUPT_NO_COPY))
 
         original_fixity._drop_unneeded_kept_copies(vault, connection)
 
-    kept = original_fixity._kept_path(vault, "0" * 64).parent.glob("*.kept")
+    kept = original_fixity.kept_path(vault, "0" * 64).parent.glob("*.kept")
     assert [path.name for path in kept] == [f"{digests[-1]}.kept"]
 
 
@@ -515,7 +515,7 @@ def test_the_sweep_of_kept_copies_gets_one_row_for_a_digest_that_many_unresolved
 def test_a_kept_copy_goes_when_the_original_is_whole_again(vault: Path, selected_store) -> None:
     """A kept copy is the plaintext of an original: it must not outlive the finding that it served."""
     original, _trash = _damaged_with_a_blocked_trash(vault)
-    kept = original_fixity._kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
+    kept = original_fixity.kept_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest())
     assert kept.exists()
 
     original.write_bytes(TRANSCRIPT)  # the owner put the bytes back by hand
