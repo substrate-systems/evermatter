@@ -746,8 +746,8 @@ def query(
     """Run the shared bounded query evaluator over current Planning files.
 
     ``bodies``, when given, receives the body of each returned file item by plan id, from the same snapshot.
-    ``reply_bound=False`` drops only this reply's own size bound, for a caller that never sends this reply and
-    sizes a smaller page of its own; every other check of the reply still runs.
+    ``reply_bound=False`` is for a caller that never sends this reply and sizes a smaller page of its own: the reply
+    leaves out its rendered table and its own size bound, and every other check of the reply still runs.
     """
     from .collection_store.preview import selected_writer
 
@@ -888,7 +888,8 @@ def query(
                 "continuation": result.continuation,
                 "derived": result.derived,
                 "generated_at": dt.datetime.now(tz=dt.UTC).isoformat().replace("+00:00", "Z"),
-                "rendered": result.rendered,
+                # A caller that sizes its own page never sends the rendered table, which can outgrow a string.
+                "rendered": result.rendered if reply_bound else "",
                 "output_format": output_format,
                 "aggregate": result.aggregate,
                 "query": {
