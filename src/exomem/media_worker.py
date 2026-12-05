@@ -1038,8 +1038,8 @@ class MediaWorker:
             tracks = speech_tracks.as_data(job.tracks) if job.tracks is not None else preserve.speech_tracks_pin(claimed_content)
             if tracks is not None:
                 kwargs["tracks"] = tracks
-            # A video's scene frame carries `parent_media`; the second OCR reader never reads one.
-            if (accepts_kwargs or "scene_frame" in signature.parameters) and parse_frontmatter(claimed_content)[0].get("parent_media"):
+            # The second OCR reader never reads a video's scene frame.
+            if (accepts_kwargs or "scene_frame" in signature.parameters) and preserve.is_scene_frame(claimed_content):
                 kwargs["scene_frame"] = True
             with media_store.logical_view(self._vault_root, job.binary_path) as view:
                 result = extract.extract_text(view, **kwargs)
