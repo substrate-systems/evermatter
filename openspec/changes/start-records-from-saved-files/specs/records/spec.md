@@ -118,14 +118,19 @@ While the list of matching collections is partial, a preview without a `collecti
 - **WHEN** a collection holds countries with `id` 1 to 20 and a `name`, and an agent previews 4 fixtures with `id` 1 to 4, `home` and `away`
 - **THEN** the reply lists the countries with their calls, does not lead with them and drafts the create
 
-### Requirement: A collection that is not active offers no call
+### Requirement: A collection that is not live offers no call
 
-A listed collection SHALL carry its lifecycle. A collection whose lifecycle is not `active` SHALL offer no call and SHALL NOT lead the reply.
+A listed collection SHALL carry its lifecycle. A collection whose lifecycle has a status that is not of the `live` class in the statuses registry SHALL offer no call and SHALL NOT lead the reply.
 
 #### Scenario: A retired collection holds the rows
 
 - **WHEN** an agent retires the collection that holds an export's rows and then previews the same export
 - **THEN** the reply lists the collection as retired, offers no call for it and drafts the create
+
+#### Scenario: A collection with another live status holds the rows
+
+- **WHEN** the collection that holds an export's rows has the lifecycle `published` and an agent previews the same export
+- **THEN** the reply leads with that collection's call and drafts no create
 
 ### Requirement: A drafted manifest holds the table's fields and mapping
 

@@ -229,19 +229,38 @@ def test_an_extension_draft_from_a_read_the_limit_cut_short_counts_at_least(serv
     assert "insert" in draft["next"]  # the agent is told that the import inserts rows this preview did not count
 
 
+def kept_as(root: Path, lifecycle: str) -> str:
+    """The club's members kept as Records, then revised to `lifecycle`; returns the collection id."""
+    draft = preview(root, saved(root, "members-2026-11.csv", EXPORT))["draft"]
+    members = kept_from(root, draft)
+    created = draft["create"]["args"].get("manifest_text") or draft["create"]["args"]["arguments"]["manifest_text"]
+    guards = served_call(root, "record_memory", action="inspect", collection=members)["lifecycle_guards"]
+    served_call(root, "record_memory", action="revise", collection=members, why=f"set {lifecycle}", **guards,
+                manifest_text=created.replace("lifecycle: active", f"lifecycle: {lifecycle}"))
+    return members
+
+
 def test_a_retired_collection_is_listed_with_its_lifecycle_and_never_leads(service):
     """Defect: after the agent retired a collection, the next preview of the same export led with its refresh and
     drafted no create, so the rows could only go back into the retired collection."""
-    draft = preview(service.root, saved(service.root, "members-2026-11.csv", EXPORT))["draft"]
-    members = kept_from(service.root, draft)
-    created = draft["create"]["args"].get("manifest_text") or draft["create"]["args"]["arguments"]["manifest_text"]
-    guards = served_call(service.root, "record_memory", action="inspect", collection=members)["lifecycle_guards"]
-    served_call(service.root, "record_memory", action="revise", collection=members, why="retire", **guards,
-                manifest_text=created.replace("lifecycle: active", "lifecycle: retired"))
+    members = kept_as(service.root, "archived")
 
     reply = preview(service.root, saved(service.root, "members-2026-12.csv", EXPORT))
 
     assert "create" in reply["draft"]
     [entry] = reply["collections"]["listed"]
-    assert (entry["collection_id"], entry["lifecycle"]) == (members, "retired")
+    assert (entry["collection_id"], entry["lifecycle"]) == (members, "archived")
     assert entry["refresh"] == [] and "extension" not in entry
+
+
+def test_a_collection_whose_lifecycle_is_another_live_status_leads(service):
+    """Defect: the preview offered calls only to the lifecycle `active`, so a collection whose lifecycle is another
+    live status, such as `published`, was listed with no call and the preview drafted a second collection."""
+    members = kept_as(service.root, "published")
+
+    reply = preview(service.root, saved(service.root, "members-2026-12.csv", EXPORT))
+
+    assert "create" not in reply["draft"]
+    [entry] = reply["collections"]["listed"]
+    assert (entry["collection_id"], entry["lifecycle"]) == (members, "published")
+    assert reply["draft"]["refresh"] == entry["refresh"][0]["preview"]
