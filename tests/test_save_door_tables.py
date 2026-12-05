@@ -109,3 +109,16 @@ def test_a_finished_filing_run_names_the_tables_of_its_files(vault, mcp):
     assert reply.get("filing") == "done", reply
     [entry] = reply["tables"]["files"]
     assert one_table(entry) == (None, 12)
+
+
+def test_a_source_saved_as_pasted_table_text_names_its_table(vault, mcp):
+    """Defect: a person pasted a CSV, the agent saved it as text, and the reply never said it held a table."""
+    reply = call(mcp, "save_source", {"title": "Loans export", "source_kind": "dataset",
+                                      "content": EXPORT.decode(), "why": "the person's export"})
+    assert reply["tables"]["text"].startswith("This text holds a table of 12 rows")
+
+
+def test_a_source_saved_as_prose_names_no_table(vault, mcp):
+    reply = call(mcp, "save_source", {"title": "Club notice", "source_kind": "dataset", "why": "the person's notice",
+                                      "content": "Dear members, the hall opens at nine.\nBring cups, plates, and a chair."})
+    assert "tables" not in reply

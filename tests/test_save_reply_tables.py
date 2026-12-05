@@ -131,3 +131,17 @@ def test_a_filing_reply_states_the_rule_once_for_all_its_files(store, tmp_path, 
         tables = table_calls.filing_reply(store.root, filed)
     assert tables["text"].startswith("Capture is silent:") and tables["text"].count("Capture is") == 1
     assert [entry["text"].startswith("This file holds 1 table.") for entry in tables["files"]] == [True, True]
+
+
+def test_text_holding_a_table_leads_with_the_rule_and_names_the_file_door(store, tmp_path, monkeypatch):
+    """A text save keeps no file that an import reads, so its reply sends the agent to the door that keeps one."""
+    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
+    envelope.set_disposition("proactive_capture", "silent")
+    with request_scope(OWNER), preview_store(store.root, store.handle):
+        csv_text = table_calls.text_reply(store.root, "id,title\n1,Atlas\n2,Herbal\n3,Maps\n")
+        json_text = table_calls.text_reply(store.root, json.dumps({"venues": VENUES, "games": GAMES}))
+        uneven = table_calls.text_reply(store.root, "id,title\n1,Atlas, second edition\n")
+    assert csv_text["text"].startswith("Capture is silent:")
+    assert "a table of 3 rows" in csv_text["text"] and "file name ending in .csv" in csv_text["text"]
+    assert "a table of 18 rows" in json_text["text"] and "ending in .json" in json_text["text"]
+    assert uneven is None
