@@ -512,6 +512,25 @@ class CollectionWriter:
             return tuple(cid for cid in identities
                          if cid in paths and self._shown(cid, paths[cid], authorize_path))
 
+    def released_item_keys(self, collection_id, item_keys):
+        """The item keys of ``item_keys`` that name a Planning row of ``collection_id`` that this caller may read.
+
+        The collection is admitted as a Planning query admits it, so a collection the caller may not read, an
+        unknown one and one of another profile release nothing. The rows are then decided together
+        (`OperationAuthorization.released_rows`): one decision for each set of rows that the policy treats alike.
+        """
+        wanted = json.dumps(sorted(set(item_keys)))
+        with self.read_snapshot():
+            try:
+                self._collection(collection_id, facade_profile="planning")
+            except collections.CollectionError:
+                return frozenset()
+            rows = dict(self.connection.execute(
+                "SELECT item_key, row_id FROM items WHERE collection_id=? "
+                "AND item_key IN (SELECT value FROM json_each(?))", (collection_id, wanted)))
+            released = self._operation.released_rows(collection_id, rows.values())
+            return frozenset(key for key, row_id in rows.items() if row_id in released)
+
     def _shown(self, cid, path, authorize_path):
         """Whether the caller may see this collection's manifest: its path is authorized and its subject releases."""
         if authorize_path is not None and not authorize_path(path):

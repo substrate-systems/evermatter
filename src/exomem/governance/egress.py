@@ -72,6 +72,7 @@ from ..collection_store.preview import (
 )
 from ..find_types import Hit, SemanticUnitHit
 from ..kbdir import managed_form, managed_root_rel, managed_split
+from ..plan_row_release import PlanRowRelease
 from ..published_admission import (
     Admission,
     AdmittedPredicate,
@@ -9997,6 +9998,8 @@ class ReaderView:
         self._verdicts: dict[str, str] = {}
         # Pinned for the request, like the held set and tombstones its filter reads once.
         self._page_verdicts: dict[str, bool] = {}
+        # Decides the Planning rows that the collection store holds, for `anchor_visible`.
+        self.plan_rows = PlanRowRelease(self._root, principal)
 
     def __call__(self, rel_path: str) -> bool:
         verdict = self._page_verdicts.get(rel_path)
