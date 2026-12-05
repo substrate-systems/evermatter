@@ -391,22 +391,26 @@ def _matched(writer, keyed: _Keyed, table: _Table, column: _Column) -> list[tupl
 
 
 def _agreement(stored: _Stored, table: _Table, column: _Column, matched) -> dict[str, Any]:
-    """How many matched rows hold the stored row's value in at least one field that both name alike, beside the key.
+    """How many matched rows hold the stored row's value in a field that identifies a row, beside the key.
 
-    Ids that number rows from 1 match any other list numbered so; the values of the fields that both share tell such a
-    list apart from a file about the same rows. A row counts as compared when both sides fill one shared field.
+    Ids that number rows from 1 match any other list numbered so; the values of a field that both name alike tell such a
+    list apart from a file about the same rows. Only a field whose values are all different in the file identifies a
+    row: a flag or a category agrees by chance. A row counts as compared when both sides fill one such field.
     """
     [key_name] = stored.manifest.schema.natural_key
     fields = stored.manifest.schema.fields
     shared = {name: path for path, name in _names(list(table.columns), set()).items()
-              if name in fields and name != key_name and path != column.path}
-    compared = agreeing = 0
+              if name in fields and name != key_name and path != column.path and table.columns[path].values is not None}
+    compared, agreeing, agreeing_on = 0, 0, set()
     for row, values in matched:
-        pairs = [(row[path], values[name], fields[name].type) for name, path in shared.items()
+        pairs = [(name, row[path], values[name]) for name, path in shared.items()
                  if row.get(path) is not None and values.get(name) is not None]
+        same = {name for name, value, held in pairs if _same(table, value, held, fields[name].type)}
         compared += bool(pairs)
-        agreeing += any(_same(table, value, held, kind) for value, held, kind in pairs)
-    return {"fields": sorted(shared), "compared": compared, "agreeing": agreeing}
+        agreeing += bool(same)
+        agreeing_on |= same
+    return {"compared_on": sorted(shared), "agreeing_on": sorted(agreeing_on), "compared": compared,
+            "agreeing": agreeing}
 
 
 def _key_fits(declared: str, key_type: str) -> bool:
@@ -701,7 +705,8 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         "collections": found.get("collections", {"listed": [], "more": 0, "partial": False}),
     })
     asked = request.draft == "create"
-    lead = next((entry for entry in reply["collections"]["listed"] if entry["refresh"] or "extension" in entry), None)
+    # A collection leads only when its matched rows agree on a field that identifies a row: the ids alone may be chance.
+    lead = next((entry for entry in reply["collections"]["listed"] if entry["agreement"]["agreeing"]), None)
     if lead is not None and not asked:
         # The collection holds these rows, and a create would split them in two; an agent with a reason asks for it.
         reply["draft"] = _found(lead, raw)
@@ -721,7 +726,7 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
 
 
 def _found(entry: Mapping[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
-    """The reply's draft where a listed collection holds the table's ids: its call leads, and no create is drafted."""
+    """The reply's draft where a listed collection holds the table's rows: its call leads, and no create is drafted."""
     title, refresh, extension = entry["title"], (entry["refresh"] or [None])[0], entry.get("extension")
     if refresh is not None and extension is not None:
         lead = (f"Send the refresh preview of {title}, through its saved import {refresh['saved_import']}, when this "
@@ -732,7 +737,7 @@ def _found(entry: Mapping[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
     else:
         lead = f"Send the extension preview of {title}, which drafts the revise that adds this file's fields to it."
     return {
-        "none": f"{title} holds {entry['matching']} of {entry['looked_up']} of these ids, so no new collection is drafted",
+        "none": f"{entry['text']}, so no new collection is drafted",
         "next": f"{lead} If these rows need a collection of their own, send own_collection instead: it drafts the create.",
         **({"refresh": refresh["preview"]} if refresh is not None else {}),
         **({"extension": extension["preview"]} if extension is not None else {}),
@@ -794,10 +799,14 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
         # No matched row holds a stored value in a shared field: other rows that share the ids, so no call is offered.
         return {"collection_id": stored.collection_id, "title": stored.title, "matching": count, "looked_up": looked,
                 "agreement": agreement, "refresh": [],
-                "text": f"{text}, but no matched row agrees on {', '.join(agreement['fields'])}: these look like other "
-                        "rows with the same ids, so no call is offered"}
-    if agreement["compared"]:
-        text += f"; {agreement['agreeing']} of {agreement['compared']} matched rows agree on {', '.join(agreement['fields'])}"
+                "text": f"{text}, but no matched row agrees on {', '.join(agreement['compared_on'])}: these look like "
+                        "other rows with the same ids, so no call is offered"}
+    if agreement["agreeing"]:
+        text += (f"; {agreement['agreeing']} of {agreement['compared']} matched rows agree on "
+                 f"{', '.join(agreement['agreeing_on'])}")
+    else:
+        text += (", but no field beside the key that identifies a row is in both, so the ids alone do not show that "
+                 "these are its rows: its calls are listed and the create is drafted")
     refreshes, covered = [], set()
     for name, spec in importer.saved_imports(stored.manifest, stored.front).items():
         mapping = spec.get("mapping") if isinstance(spec.get("mapping"), Mapping) else {}

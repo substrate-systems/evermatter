@@ -111,7 +111,8 @@ def test_a_search_that_does_not_finish_drafts_no_collection_and_gives_the_call_a
 
 def test_a_collection_that_holds_the_ids_leads_the_reply_and_no_create_is_drafted(service, kept):
     """Defect: the reply named a collection that holds the file's ids beside a ready create, and agents sent the create."""
-    plan = saved(service.root, "training.csv", "member,kind\n" + "".join(f"{n},k{n % 2}\n" for n in range(101, 113)))
+    plan = saved(service.root, "training.csv",
+                 "member,name,kind\n" + "".join(f"{n},Member {n},k{n % 2}\n" for n in range(101, 113)))
 
     reply = preview(service.root, plan)
 
@@ -129,7 +130,8 @@ def test_ids_that_match_by_accident_offer_no_call_and_the_create_is_drafted(serv
     reply = preview(service.root, saved(service.root, "venues.csv", "id,name\n1,Pool\n2,Hall\n3,Track\n4,Gym\n"))
 
     [entry] = reply["collections"]["listed"]
-    assert (entry["matching"], entry["agreement"]) == (4, {"fields": ["name"], "compared": 4, "agreeing": 0})
+    assert (entry["matching"], entry["agreement"]) == (
+        4, {"compared_on": ["name"], "agreeing_on": [], "compared": 4, "agreeing": 0})
     assert entry["refresh"] == [] and "extension" not in entry
     assert reply["draft"]["operation"] == "create"
 
@@ -142,3 +144,41 @@ def test_the_list_of_collections_that_hold_the_ids_is_capped_and_counts_the_rest
     found = preview(service.root, saved(service.root, "loans-d.csv", "id,title\n1,Atlas\n2,Herbal\n"))["collections"]
 
     assert (len(found["listed"]), found["more"]) == (2, 1)
+
+
+def test_ids_that_match_without_an_identifying_field_to_compare_do_not_lead_the_reply(service):
+    """Defect: the agreement check counted a row as the same row when no shared field identifies a row (none shared, or
+    a flag that agrees by chance), so the reply led with a refresh that would clear or rename stored rows."""
+    countries = keep(service.root, "countries.csv",
+                     "id,name,active\n" + "".join(f"{n},Country {n},{'true' if n % 3 else 'false'}\n" for n in range(1, 21)))
+
+    # Fixtures share the ids and no other field.
+    fixtures = preview(service.root, saved(service.root, "fixtures.csv",
+                                           "id,home,away\n1,Pool,Hall\n2,Hall,Track\n3,Track,Gym\n4,Gym,Pool\n"))
+    [entry] = fixtures["collections"]["listed"]
+    assert entry["collection_id"] == countries and entry["agreement"]["compared"] == 0
+    assert entry["refresh"] and "extension" in entry  # listed with its calls, as a hint
+    assert fixtures["draft"]["operation"] == "create"
+
+    # Venues share `active`, whose two values agree by chance, and `name`, which identifies a row and never agrees.
+    venues = preview(service.root, saved(service.root, "venues.csv",
+                                         "id,name,active\n1,Venue 1,true\n2,Venue 2,true\n3,Venue 3,false\n4,Venue 4,true\n"))
+    [entry] = venues["collections"]["listed"]
+    assert entry["agreement"] == {"compared_on": ["name"], "agreeing_on": [], "compared": 4, "agreeing": 0}
+    assert entry["refresh"] == [] and "extension" not in entry
+    assert venues["draft"]["operation"] == "create"
+
+
+def test_a_second_file_whose_rows_agree_on_an_identifying_field_leads_with_the_extension(service):
+    hives = keep(service.root, "hives.json", '{"apiary": {"hives": [' + ",".join(
+        f'{{"hive_id": {301 + n}, "label": "Site {n // 2} {n}", "boxes": {2 + n % 3}}}' for n in range(16)) + "]}}",
+                 mapping={"rows": "apiary.hives[]"})
+
+    checks = preview(service.root, saved(service.root, "season-checks.json", '{"apiary": {"checks": [' + ",".join(
+        f'{{"hive_id": {301 + n}, "label": "Site {n // 2} {n}", "treated": {"true" if n % 2 else "false"}, '
+        f'"honey_kg": {10 + n}.5}}' for n in range(17)) + "]}}"), mapping={"rows": "apiary.checks[]"})
+
+    [entry] = checks["collections"]["listed"]
+    assert entry["collection_id"] == hives
+    assert entry["agreement"] == {"compared_on": ["label"], "agreeing_on": ["label"], "compared": 16, "agreeing": 16}
+    assert "create" not in checks["draft"] and checks["draft"]["extension"] == entry["extension"]["preview"]

@@ -128,7 +128,7 @@ def test_an_agent_keeps_an_export_as_records_extends_it_from_a_second_file_and_r
     found = preview(store, plan)
     [match] = found["collections"]["listed"]
     assert (match["collection_id"], match["matching"], match["looked_up"]) == (cid, 6, 7)
-    assert match["agreement"] == {"fields": ["name"], "compared": 6, "agreeing": 5}
+    assert match["agreement"] == {"compared_on": ["name"], "agreeing_on": ["name"], "compared": 6, "agreeing": 5}
     extended = send(store, match["extension"]["preview"])["draft"]
     assert extended["operation"] == "revise"
     assert extended["rows"] == {"read": 7, "checked": 7, "match_stored": 6, "match_stored_at_least": None,

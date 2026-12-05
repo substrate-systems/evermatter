@@ -25,12 +25,26 @@ A preview without a row path SHALL list the file's tables with the ready preview
 
 ### Requirement: A preview names the collections that hold the same rows
 
-A preview of a table without a `collection` SHALL look up the values of the table's key candidates in the Records collections whose natural key is one field of the same type, or of type `number` for an integer candidate, and SHALL list at most 5 collections where values match, with the number that match. For the matched rows it SHALL count those that hold the stored value in a field that both name alike, and SHALL offer no call for a collection where none does.
+A preview of a table without a `collection` SHALL look up the values of the table's key candidates in the Records collections whose natural key is one field of the same type, or of type `number` for an integer candidate, and SHALL list at most 5 collections where values match, with the number that match.
 
 #### Scenario: Another file about the same rows
 
 - **WHEN** a collection holds 24 modules and an agent previews a file of another shape that holds the same 24 ids
 - **THEN** the reply says that the collection holds 24 of 24 ids, gives the preview that drafts its extension and drafts no create
+
+### Requirement: A listed collection says whether its rows agree
+
+For the matched rows of a listed collection, the reply SHALL count those that hold the stored value in a field that both name alike, beside the key, whose values all differ in the file. It SHALL name only the fields that agree, and SHALL offer no call for a collection where rows compare and none agrees.
+
+#### Scenario: Two lists numbered from 1
+
+- **WHEN** a collection holds 20 countries with `id` 1 to 20 and a `name`, and an agent previews 4 venues with `id` 1 to 4 and a `name`
+- **THEN** the reply says that no matched row agrees on `name`, offers no call for the countries and drafts the create
+
+#### Scenario: A flag agrees by chance
+
+- **WHEN** the countries and the venues also both have a boolean `active` that holds the same values
+- **THEN** the reply compares only `name`, says that no matched row agrees on it and offers no call for the countries
 
 ### Requirement: The list of matching collections is a hint
 
@@ -56,10 +70,6 @@ For a listed collection the reply SHALL carry one preview call through each save
 - **WHEN** a collection holds countries as `id` and `name` and an agent previews venues as `id` and `name` with no equal id
 - **THEN** the reply does not name the countries collection
 
-#### Scenario: Two lists numbered from 1
-
-- **WHEN** a collection holds 20 countries with `id` 1 to 20 and a `name`, and an agent previews 4 venues with `id` 1 to 4 and a `name`
-- **THEN** the reply says that no matched row agrees on `name`, offers no call for the countries and drafts the create
 
 ### Requirement: A refresh call names what it clears
 
@@ -86,7 +96,7 @@ A preview of a table without a `collection` SHALL return a `records.create` call
 
 ### Requirement: A preview drafts no create where the rows may be kept
 
-While the list of matching collections is partial, a preview without a `collection` SHALL draft no create and SHALL give the same preview call to send again. When a listed collection carries a refresh or extension call, it SHALL draft no create, SHALL lead with that call, and SHALL give the preview with `draft: "create"` that drafts one.
+While the list of matching collections is partial, a preview without a `collection` SHALL draft no create and SHALL give the same preview call to send again. When matched rows of a listed collection agree on a field whose values all differ in the file, it SHALL draft no create, SHALL lead with that collection's call, and SHALL give the preview with `draft: "create"` that drafts one.
 
 #### Scenario: The search does not finish
 
@@ -95,8 +105,13 @@ While the list of matching collections is partial, a preview without a `collecti
 
 #### Scenario: A collection holds the ids
 
-- **WHEN** an agent previews a file whose ids a collection holds, and the collection's extension preview is listed
+- **WHEN** an agent previews a file whose ids a collection holds, whose rows hold the stored `label` of each matched row, and the collection's extension preview is listed
 - **THEN** the reply drafts no create, leads with that extension preview, and gives the preview that drafts a create
+
+#### Scenario: Only the ids are shared
+
+- **WHEN** a collection holds countries with `id` 1 to 20 and a `name`, and an agent previews 4 fixtures with `id` 1 to 4, `home` and `away`
+- **THEN** the reply lists the countries with their calls, does not lead with them and drafts the create
 
 ### Requirement: A drafted manifest holds the table's fields and mapping
 
