@@ -286,6 +286,22 @@ def test_new_bytes_for_a_recording_keep_its_links_and_get_the_speech_engine(vaul
     assert fields["transcripts"] == [link(subtitles)]
 
 
+def test_moving_the_transcript_that_supplied_the_text_queues_nothing(vault, speech):
+    from exomem import move_file
+
+    recording, subtitles, _copy = supplied_recording(vault, speech)
+    moved = Path(subtitles.path).parent / "Moved" / Path(subtitles.path).name
+    ends = {"old_path": Path(subtitles.path).as_posix(), "new_path": moved.as_posix()}
+    # The move repoints the recording's append-only page, which a person reviews in a preview first.
+    preview = move_file.move_file(vault, **ends, validate_only=True, preview=True)
+    move_file.move_file(vault, **ends, preview_digest=preview.preview_digest)
+
+    media_processing.reconcile_media(vault, vault / recording.path, explicit=False)
+    assert media_jobs.MediaJobStore(vault).get_by_binary(vault / recording.path) is None
+    fields, _body = page(vault, recording)
+    assert [fields["text_from"]] == fields["transcripts"] == fields["transcripts_matched"] == [transcript_links.link_to(f"{moved.as_posix()}.md")]
+
+
 def test_removing_another_link_or_deleting_the_transcript_queues_nothing(vault, speech):
     recording, subtitles, second = supplied_recording(vault, speech, second_version=True)
     assert set(page(vault, recording)[0]["transcripts"]) == {link(subtitles), link(second)}
@@ -337,6 +353,42 @@ def test_one_filing_call_with_both_files_gives_the_recording_the_subtitles_text(
     fields = yaml.safe_load((Path(str(recording) + ".md")).read_text(encoding="utf-8").split("\n---\n", 1)[0].removeprefix("---\n"))
     assert speech["transcribed"] == []
     assert fields["text_from"] == transcript_links.link_to(stored["talk.srt"]["path"] + ".md")
+
+
+@pytest.mark.parametrize("recording_first", [True, False], ids=["recording-first", "subtitles-first"])
+def test_one_source_capture_with_both_files_gives_the_recording_the_subtitles_text(vault, speech, tmp_path, monkeypatch, recording_first, source_schema):
+    import hashlib
+    import uuid
+
+    from exomem import client_artifacts, commands, writer_lease
+
+    payloads = {"talk.wav": wav(), "talk.srt": srt(speech["talk"]).encode()}
+    names = ["talk.wav", "talk.srt"] if recording_first else ["talk.srt", "talk.wav"]
+
+    def staged(file, _budget, **_kwargs):
+        data = payloads[file["file_id"]]
+        path = tmp_path / f"{uuid.uuid4().hex}.bin"
+        path.write_bytes(data)
+        return client_artifacts.StagedArtifact(
+            file_id=file["file_id"], path=path, size=len(data), sha256=hashlib.sha256(data).hexdigest(),
+            content_type="application/octet-stream", filename=file["file_id"],
+        )
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", staged)
+    command = next(c for c in commands.PRODUCT_COMMANDS if c.name == "capture_source")
+    result = writer_lease.invoke_command(
+        command, vault, source_schema=source_schema, title="A recorded talk", source_kind="session",
+        files=[{"download_url": f"https://files.example/{name}", "file_id": name} for name in names],
+    )
+    assert result["summary"] == {"stored": 2, "failed": 0}
+    jobs = {job.media_type: job for job in media_jobs.MediaJobStore(vault).pending_jobs()}
+    assert jobs["subtitles"].id < jobs["audio"].id
+
+    run_worker(vault)
+    recording = vault / jobs["audio"].sidecar_path
+    fields = yaml.safe_load(recording.read_text(encoding="utf-8").split("\n---\n", 1)[0].removeprefix("---\n"))
+    assert speech["transcribed"] == []
+    assert fields["text_from"] == transcript_links.link_to(Path(jobs["subtitles"].sidecar_path).relative_to(vault).as_posix())
 
 
 @pytest.mark.parametrize(
