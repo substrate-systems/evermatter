@@ -27,6 +27,7 @@ from .vault import (
     PathGuardError,
     PlannedWrite,
     batch_atomic_write,
+    find_body_wikilinks,
     read_guarded_text,
     render_wikilinks_for_vault,
     shipped_schema_target,
@@ -116,24 +117,41 @@ def _shipped_text(src: Path) -> str:
     return text
 
 
-def _for_layout(text: str, vault_layout: Layout) -> str:
-    """Scaffold Markdown as a vault of `vault_layout` holds it."""
-    return _NOTES_HUB_LINK.sub(r"\1", text) if vault_layout is Layout.ROOT else text
+def scaffold_markdown(src: Path, vault_layout: Layout) -> str:
+    """The text that a vault of `vault_layout` holds for the scaffold Markdown file `src`.
+
+    A product-owned doc keeps the text that `refresh_shipped_schema` deploys. A page in the managed root
+    writes each link target relative to that root, and takes the layout's form: a `nested` vault holds
+    the target below its wrapper folder, the vault-relative form that a fix pass writes, so a new vault
+    has no link for maintenance to rewrite; a `root` vault has no Notes hub, so the hub link keeps only
+    its alias.
+    """
+    text = _shipped_text(src)
+    if src in shipped_schema_sources():
+        return text
+    if vault_layout is Layout.ROOT:
+        return _NOTES_HUB_LINK.sub(r"\1", text)
+    laid = text
+    for match in reversed(find_body_wikilinks(text)):
+        target, separator, alias = match.group(0)[2:-2].partition("|")
+        link = f"[[{managed_join(target, layout=vault_layout)}{separator}{alias}]]"
+        laid = laid[: match.start()] + link + laid[match.end() :]
+    return laid
 
 
 def _shipped_bytes(src: Path, vault_layout: Layout) -> bytes:
     """Scaffold file bytes as deployed to a vault store."""
     if src.suffix == ".md":
-        return _for_layout(_shipped_text(src), vault_layout).encode("utf-8")
+        return scaffold_markdown(src, vault_layout).encode("utf-8")
     return src.read_bytes()
 
 
-def _adapt_copy_to_layout(dest: Path, vault_layout: Layout) -> None:
-    """Rewrite a copied scaffold page for `vault_layout`, only when it differs."""
+def _adapt_copy_to_layout(src: Path, dest: Path, vault_layout: Layout) -> None:
+    """Rewrite the copy `dest` of the scaffold page `src` for `vault_layout`, only when it differs."""
     if dest.suffix != ".md":
         return
     text = dest.read_text(encoding="utf-8")
-    adapted = _for_layout(text, vault_layout)
+    adapted = scaffold_markdown(src, vault_layout)
     if adapted != text:
         dest.write_text(adapted, encoding="utf-8", newline="\n")
 
@@ -356,7 +374,7 @@ def _overlay_in_store(vault_root: Path) -> dict:
         for src, dest in copies:
             dest.parent.mkdir(parents=True, exist_ok=True)
             package_skills.copy_shipped_file(src, dest)
-            _adapt_copy_to_layout(dest, vault_layout)
+            _adapt_copy_to_layout(src, dest, vault_layout)
             created.append(dest.relative_to(vault_root).as_posix())
         for folder in _area_folders(vault_layout, vault_root):
             (kb / folder).mkdir(parents=True, exist_ok=True)
@@ -497,7 +515,7 @@ def init_vault(
         if dest.exists() and (not force or dest == kb / _entity_area(chosen) / "index.md"):
             continue
         package_skills.copy_shipped_file(src, dest)
-        _adapt_copy_to_layout(dest, chosen)
+        _adapt_copy_to_layout(src, dest, chosen)
         created.append(dest.relative_to(vault_root).as_posix())
 
     for folder in _area_folders(chosen, vault_root):

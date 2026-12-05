@@ -273,4 +273,4 @@ def test_a_new_vaults_top_index_links_only_the_hub_that_its_layout_has(tmp_path:
     root_index = (root / "index.md").read_text(encoding="utf-8")
     assert "[[Notes/" not in root_index and "Notes — compiled material" in root_index
     nested_index = (nested / KB / "index.md").read_text(encoding="utf-8")
-    assert "[[Notes/index|Notes]]" in nested_index and (nested / KB / "Notes" / "index.md").is_file()
+    assert f"[[{KB}/Notes/index|Notes]]" in nested_index and (nested / KB / "Notes" / "index.md").is_file()
