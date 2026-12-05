@@ -1,4 +1,4 @@
-# exomem — multi-stage container image.
+# Evermatter — multi-stage container image.
 #
 # Five final targets share this one file:
 #   lean (target `lean`, DEFAULT — base deps only, no torch, no model download)
@@ -79,7 +79,7 @@ RUN uv pip install --python /app/.venv/bin/python "torch>=2.12" --index-url http
 # This is intentionally separate from `ml`: the CPU image stays portable and
 # small, while this image carries the NVIDIA/CUDA torch wheel for Linux hosts
 # that run Docker with the NVIDIA container runtime. CUDA capability still does
-# NOT imply CUDA residency: exomem's default `normal` mode selects CPU unless the
+# NOT imply CUDA residency: Evermatter's default `normal` mode selects CPU unless the
 # user opts into performance mode or an explicit CUDA device.
 ########################################################################
 FROM builder-lean AS builder-cuda
@@ -317,7 +317,7 @@ CMD ["--transport", "http", "--port", "8765"]
 ########################################################################
 # Final: cuda (target `cuda`). Fresh slim base — no build tooling, no uv, no
 # source tree — just the populated venv. The image is CUDA-capable but remains
-# CPU-default at idle via exomem's mode resolver. NVIDIA_* env vars are hints
+# CPU-default at idle via Evermatter's mode resolver. NVIDIA_* env vars are hints
 # consumed by the NVIDIA container runtime; without that runtime, doctor reports
 # CUDA unavailable and the service degrades to CPU.
 ########################################################################

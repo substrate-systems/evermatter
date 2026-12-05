@@ -1539,7 +1539,7 @@ def _move_file_local(
         )
         logged_mentions = reported_mentions if restricted else mentions_updated
         body = (
-            f"Moved {old_rel!r} → {new_rel!r} via exomem Tier 2. "
+            f"Moved {old_rel!r} → {new_rel!r} via evermatter Tier 2. "
             f"wikilinks_updated={logged_updated} across "
             f"{logged_files} file(s)."
         )
@@ -2357,7 +2357,7 @@ def adopt_move(
             op="move_file",
             rel_path_no_ext=new_rel_no_ext,
             body=(
-                f"Moved {old_rel!r} → {new_rel!r} via exomem Tier 2, adopted after an "
+                f"Moved {old_rel!r} → {new_rel!r} via evermatter Tier 2, adopted after an "
                 "interrupted rename. wikilinks_updated=0 across 0 file(s)."
             ),
         )

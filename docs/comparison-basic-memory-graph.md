@@ -19,7 +19,7 @@
 > below is safe to cite, in either direction.** Under
 > `rescope-benchmark-instrument-and-public-suite`, repo-authored
 > cross-contender comparisons are permanently retired; the runner may
-> survive only as an exomem-only regression instrument with any
+> survive only as an Evermatter-only regression instrument with any
 > competitor-containing output labelled internal-diagnostic. The one claim
 > that survives, as a product-interface observation rather than a score:
 > Basic Memory's `build_context` genuinely does not expose origin/source

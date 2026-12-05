@@ -164,7 +164,7 @@ def _take_snapshot(cell_id: str, *, collects: bool, tag: str | None) -> str | No
 
 def backup_main(argv: list[str]) -> int:
     started = time.monotonic()
-    parser = _Parser(prog="exomem cell-backup", allow_abbrev=False)
+    parser = _Parser(prog="evermatter cell-backup", allow_abbrev=False)
     parser.add_argument("--retention", choices=RETENTION, required=True)
     parser.add_argument("--captured-at", required=True)
     try:
@@ -232,7 +232,7 @@ def _restore_clone() -> int:
 
 
 def restore_main(argv: list[str]) -> int:
-    parser = _Parser(prog="exomem cell-restore", allow_abbrev=False)
+    parser = _Parser(prog="evermatter cell-restore", allow_abbrev=False)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--snapshot")
     source.add_argument("--from-clone", action="store_true")

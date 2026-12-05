@@ -1165,7 +1165,7 @@ def _append_introductions(
             _KIND_SECTION if introduction.axis == "source_kind" else _DOMAIN_SECTION
         )
         entry = (
-            "# auto-registered by exomem",
+            "# auto-registered by evermatter",
             f"{introduction.key}:",
             f"  label: {introduction.label}",
             f"  path_label: {introduction.path_label}",

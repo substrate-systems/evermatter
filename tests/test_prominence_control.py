@@ -804,7 +804,7 @@ def test_configure_memory_tells_a_hook_capable_client_what_its_hooks_read(
             )
 
     assert result["engagement"]["hook_cadence"] == {
-        "reads": "operator environment, then this client machine's exomem configuration file",
+        "reads": "operator environment, then this client machine's Evermatter configuration file",
         "saved_preference_reaches_hooks": False,
         "change_with": (
             "evermatter prominence <level> on the client machine "

@@ -1177,7 +1177,7 @@ def commit_edit(
     rel_no_ext = rel_path.removesuffix(".md")
     recorded = temporal.parse(date_iso)
     day = temporal.render_date(recorded.day) if recorded is not None else date_iso
-    log_body_parts = [f"Edit via exomem. {why.strip()}"]
+    log_body_parts = [f"Edit via evermatter. {why.strip()}"]
     if changed:
         log_body_parts.append(f"Changed: {', '.join(changed)}.")
     log_body = " ".join(log_body_parts)

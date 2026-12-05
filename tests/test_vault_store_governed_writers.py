@@ -598,7 +598,7 @@ def test_a_preserve_logs_into_a_stored_log_that_no_file_projects_yet(served):
     )
 
     assert not [warning for warning in result.warnings if "log.md" in warning]
-    assert b"Mobile preserve via exomem" in read.owned_bytes(served, LOG)
+    assert b"Mobile preserve via evermatter" in read.owned_bytes(served, LOG)
 
 
 def test_a_saved_adoption_manifest_logs_into_a_stored_log_that_no_file_projects_yet(served):

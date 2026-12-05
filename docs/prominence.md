@@ -139,7 +139,7 @@ do not persist a server preference.
 A level saved through `memory_settings` or `configure_memory` is stored on the **server**, per
 identity. The capture and retrieve nudge hooks are standalone copies installed
 into a hook directory on your **client** machine, and they resolve from
-`EVERMATTER_PROMINENCE` and that machine's exomem configuration file only. They
+`EVERMATTER_PROMINENCE` and that machine's Evermatter configuration file only. They
 cannot ask the service: they do not import the package, and a client talking to
 a service on another box has no credential to ask with.
 

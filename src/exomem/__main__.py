@@ -204,7 +204,7 @@ def _unsupported_platform_refusal(raw: list[str]) -> str | None:
     support = held_fs.platform_support()
     if support.supported:
         return None
-    command = raw[0] if raw else "exomem"
+    command = raw[0] if raw else "evermatter"
     return (
         f"evermatter: {command} cannot run here. {support.reason}. "
         "Run `evermatter doctor` for the full report."
@@ -1514,7 +1514,7 @@ def _index_main(argv: list[str]) -> int:
             f"for this vault (operation={owner.get('operation')!r}, "
             f"held {owner.get('age_seconds')}s). Two processes contending for the "
             "graph claim soft-deadlock rather than sharing it.\n"
-            "index: take a stop window — stop the exomem service, run this drain "
+            "index: take a stop window — stop the Evermatter service, run this drain "
             "to completion, then restart the service.",
             file=sys.stderr,
         )
@@ -3763,7 +3763,7 @@ def _init_main(argv: list[str]) -> int:
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(
         f"  2. Install the Evermatter {managed_root_rel()} skill so Claude knows how to use it: "
-        "python -m exomem install-skill"
+        "evermatter install-skill"
     )
     print(f"  3. Adapt {managed_join('_Schema/project-keys.yaml')} to your own projects.")
     print(
@@ -4848,7 +4848,7 @@ def _run_offline_state_migration(
 
     vault_root = _offline_vault_root(vault)
     authority = state_migration.assert_offline_migration_authority(
-        source="exomem maintain --migrate-state --offline",
+        source="evermatter maintain --migrate-state --offline",
     )
     if arm_connector_boundary:
         return state_migration.arm_connector_boundary_offline(vault_root, authority=authority)
@@ -4990,7 +4990,7 @@ def _simple_maintain_main(argv: list[str]) -> int:
 
             try:
                 authority = state_migration.assert_offline_migration_authority(
-                    source="exomem maintain --cleanup-held-upload-cancellations --offline",
+                    source="evermatter maintain --cleanup-held-upload-cancellations --offline",
                 )
                 # The launcher passes its own deadline; an operator's run gets a bounded default budget.
                 deadline = args.deadline_monotonic if args.deadline_monotonic is not None else time.monotonic() + 600

@@ -55,7 +55,7 @@ installed interpreter/package identity in `provenance.json` beside it.
 
 ```sh
 <operator-python> -m exomem.service_upgrade --runtime-dir <runtime-dir> \
-  --wheel /absolute/path/to/exomem-0.80.0-py3-none-any.whl \
+  --wheel /absolute/path/to/evermatter-0.80.0-py3-none-any.whl \
   --source-revision <40-hex-commit> --profile standard
 ```
 

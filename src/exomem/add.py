@@ -2068,7 +2068,7 @@ def _activity_summary(
     The index is a derived output bound to the Source page, so the gate never classifies its
     links: the caller's title and tags stay inert text here, as they do in the log body.
     """
-    base = f"`{managed_relative(rel_source_no_ext)}` (source, {source_type}, mobile capture via exomem)"
+    base = f"`{managed_relative(rel_source_no_ext)}` (source, {source_type}, mobile capture via evermatter)"
     excerpt = f"\"{title.strip()}\""
     tags_part = f"; tags: {tags}" if tags else ""
     return f"{base} — {escape_wikilinks_for_log(excerpt + tags_part)}"
@@ -2140,7 +2140,7 @@ def _log_entry_body(
     """Multi-line description body for log.md."""
     parts: list[str] = []
     parts.append(
-        f"Mobile capture via exomem. source_type={source_type}. \"{title.strip()}\"."
+        f"Mobile capture via evermatter. source_type={source_type}. \"{title.strip()}\"."
     )
     if url:
         parts.append(f"url: {url}.")

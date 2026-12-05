@@ -491,7 +491,7 @@ def _delete_file_local(
     today_iso = today.isoformat()
     rel_no_ext = rel_path.removesuffix(".md") if rel_path.endswith(".md") else rel_path
     log_body = (
-        f"Trashed {rel_path!r} → {trash_rel!r} via exomem Tier 2. "
+        f"Trashed {rel_path!r} → {trash_rel!r} via evermatter Tier 2. "
         f"inbound_links_at_trash={len(inbound_all)} "
         f"(ignored={len(inbound_ignored)}, remaining={len(inbound)})."
     )
