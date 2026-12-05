@@ -33,6 +33,20 @@ Each listed table SHALL carry the ready import preview call when the vault has a
 - **WHEN** an agent saves a JSON file that is over the inspection limit
 - **THEN** the save succeeds, and its reply says that the tables were not listed, carries the preview call and states the size up to which a preview lists a JSON file's tables
 
+### Requirement: A text save names a pasted table
+
+A Source save of text whose whole content is one JSON table, or CSV with a header and at least two rows of the same two or more fields, SHALL name the table and its row count. Where the caller may preview, its text SHALL lead with the capture rule and name the save that keeps the same text as a file. Other text SHALL get no table.
+
+#### Scenario: A pasted CSV
+
+- **WHEN** an agent saves as a Source the text of a CSV export with a header and 12 rows, in a vault with a collection store
+- **THEN** the reply names a table of 12 rows, leads with the capture rule and names the evidence save that keeps the same text as a file
+
+#### Scenario: Prose with commas
+
+- **WHEN** an agent saves as a Source two lines of prose that each hold a comma
+- **THEN** the reply names no table
+
 ### Requirement: A finished filing run names the tables of its files
 
 The finished reply of `imports.file` SHALL list the tables of the JSON, CSV and TSV files that it filed, from at most 8 MiB read in filing order and for at most 20 files, with the number of files that it did not check.
