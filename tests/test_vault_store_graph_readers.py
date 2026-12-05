@@ -2669,6 +2669,51 @@ def assert_store_load_budgets(budgets):
     assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
 
 
+# A p50 of three sequential samples on one runner moves a few percent between runs, so 10% is noise;
+# the 25 ms floor keeps a cell of a few milliseconds from tripping the ratio on a one-millisecond move.
+REGRESSION_RATIO = 1.10
+REGRESSION_FLOOR_MS = 25
+
+
+def judge_against_base(budgets, base_budgets):
+    """Judge each cell that a bar covers against main's run of the same drill, on the same runner.
+
+    ``budgets`` and ``base_budgets`` are the `budgets` of this run's report and of the base run's.
+    Each judged cell keeps its row and gains an `acceptance`: "within-bar" (inside the bar, no regression),
+    "debt" (over the bar, no worse than main) or "regression" (slower than main beyond both tolerances,
+    whether or not it is inside its bar). A cell that main lacks is judged on its bar alone.
+    """
+    judged = {}
+    for name, row in budgets["cells"].items():
+        if not row["bar"]:
+            continue
+        base = base_budgets["cells"].get(name)
+        over_bar = row["verdict"] != "observed-within-bar"
+        slower_by = row["p50_ms"] - base["p50_ms"] if base else 0
+        regressed = bool(base) and row["p50_ms"] > base["p50_ms"] * REGRESSION_RATIO and slower_by > REGRESSION_FLOOR_MS
+        acceptance = "regression" if regressed else "debt" if over_bar else "within-bar"
+        judged[name] = {**row, "acceptance": acceptance, "base_p50_ms": base["p50_ms"] if base else None}
+    return judged
+
+
+def assert_no_regression(budgets, base_budgets):
+    """Fail on a regression against main, a declared cell that was not judged, or a run below the load target.
+
+    A cell over its bar that is no worse than main is latency debt: it is printed so the log records it, and it passes.
+    """
+    from exomem.request_latency_contract import load_contract
+
+    judged = judge_against_base(budgets, base_budgets)
+    unjudged = [name for name in declared_store_load_cells(load_contract()) if name not in judged]
+    assert not unjudged, f"cells that a bar declares were not judged: {unjudged}"
+    for name, row in judged.items():
+        if row["acceptance"] == "debt":
+            print(f"latency debt: {name} p50 {row['p50_ms']:.0f} ms, base {row['base_p50_ms']:.0f} ms, ceiling {row['ceiling_ms']} ms")
+    regressed = {name: row for name, row in judged.items() if row["acceptance"] == "regression"}
+    assert not regressed, f"cells slower than main: {regressed}"
+    assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
+
+
 def drill_series(milliseconds, count=3, warm_up_seconds=1.0):
     """The samples of one drill cell: each read's milliseconds and the warm-up that preceded it."""
     return [{"ms": milliseconds, "warm_up_seconds": warm_up_seconds} for _ in range(count)]
@@ -2738,6 +2783,87 @@ def test_a_run_that_judged_less_than_the_contract_declares_fails_when_it_asserts
     assert_store_load_budgets({"target_reached": True, "cells": every_verdict})
     with pytest.raises(AssertionError, match="below the load target"):
         assert_store_load_budgets({"target_reached": False, "cells": every_verdict})
+
+
+def drill_budgets(cells, target_reached=True):
+    """A report's `budgets` for the given cells, each a drill series, judged against the contract's bars."""
+    return {"target_reached": target_reached, "cells": store_load_verdicts({"samples": cells})}
+
+
+def declared_within_bar():
+    """Every declared cell at one millisecond. The warm-up cells come from the cold service cells."""
+    from exomem.request_latency_contract import load_contract
+
+    return {cell: drill_series(1.0) for cell in declared_store_load_cells(load_contract()) if "/warm_all/" not in cell}
+
+
+def test_a_cell_over_its_bar_that_main_also_misses_at_the_same_p50_passes_as_debt(capsys):
+    from exomem.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    slow = {"owner/find/cold service": drill_series(owner_first * 2)}
+    budgets = drill_budgets(declared_within_bar() | slow)
+    base = drill_budgets(declared_within_bar() | slow)
+
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "debt"
+    assert_no_regression(budgets, base)
+    assert "latency debt: owner/find/cold service" in capsys.readouterr().out
+
+
+def test_a_cell_within_its_bar_that_is_slower_than_main_beyond_both_tolerances_is_a_regression():
+    from exomem.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 0.9)})
+    base = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 0.5)})
+
+    row = judge_against_base(budgets, base)["owner/find/cold service"]
+    assert (row["verdict"], row["acceptance"]) == ("observed-within-bar", "regression")
+    with pytest.raises(AssertionError, match="slower than main"):
+        assert_no_regression(budgets, base)
+
+
+def test_a_cell_over_its_bar_and_slower_than_main_is_a_regression():
+    from exomem.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 3)})
+    base = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 2)})
+
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "regression"
+    with pytest.raises(AssertionError, match="slower than main"):
+        assert_no_regression(budgets, base)
+
+
+def test_noise_inside_the_tolerance_passes():
+    # Slower by more than 10% but by less than the floor: a cell of a few milliseconds.
+    # Slower by more than the floor but by less than 10%: a cell of a second, inside its 2 s bar.
+    cases = (("owner/find/cold service", 1.0, 2.0), ("few withheld/find/cold service", 1000.0, 1050.0))
+    for cell, base_ms, now_ms in cases:
+        budgets = drill_budgets(declared_within_bar() | {cell: drill_series(now_ms)})
+        base = drill_budgets(declared_within_bar() | {cell: drill_series(base_ms)})
+        assert judge_against_base(budgets, base)[cell]["acceptance"] == "within-bar", cell
+        assert_no_regression(budgets, base)
+
+
+def test_a_cell_that_main_lacks_is_judged_on_its_bar_alone():
+    from exomem.request_latency_contract import load_contract
+
+    owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
+    budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 2)})
+    base = {"target_reached": True, "cells": {}}
+
+    assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "debt"
+
+
+@pytest.mark.skipif(not os.environ.get("EXOMEM_DRILL_REPORT"), reason="Judges a finished drill report")
+def test_store_load_drill_acceptance():
+    """The workflow's judge: a branch passes when it is no worse than main's merge base, or on its bars for a main dispatch."""
+    budgets = json.loads(Path(os.environ["EXOMEM_DRILL_REPORT"]).read_text())["budgets"]
+    if base_report := os.environ.get("EXOMEM_DRILL_BASE_REPORT"):
+        assert_no_regression(budgets, json.loads(Path(base_report).read_text())["budgets"])
+    else:
+        assert_store_load_budgets(budgets)
 
 
 def fitted_slope(samples):
@@ -3635,5 +3761,5 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
         print(f"{row['verdict']}: {name} median {row['p50_ms']:.0f} ms of {row['samples']} against {row['ceiling_ms']}")
     print(f"target_reached: {report['budgets']['target_reached']}")
     # The workflow sets this; a local profile run reads the verdicts from the report instead.
-    if os.environ.get("EXOMEM_ADMISSION_DRILL_ASSERT_BUDGETS"):
+    if os.environ.get("EXOMEM_ADMISSION_DRILL_ASSERT_BUDGETS") == "1":
         assert_store_load_budgets(report["budgets"])
