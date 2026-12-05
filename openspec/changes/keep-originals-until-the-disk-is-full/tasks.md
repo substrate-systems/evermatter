@@ -33,3 +33,12 @@
 
 - [x] 5.1 Add the user note and run the scoped suites.
 - [x] 5.2 Run the strict OpenSpec gate, the privacy validator and ruff.
+
+## 6. Review round: eviction, floor, report
+
+- [x] 6.1 Add failing tests: a personal install refuses at once and evicts nothing in a request; an unmounted store or an unauthorised policy counts 0 evictable bytes and offers no wait; the refusal reads a bounded window and reports "at least".
+- [x] 6.2 Evict inside a request only on a store that checks by HEAD, under the worker's own gate; build the evictable figure from an index-bounded window of cached copies.
+- [x] 6.3 Add failing tests: a personal vault with no upload floor or no policy meets the volume-sized hard floor; `small_save_floor_bytes: 0` switches it off.
+- [x] 6.4 Apply the hard floor to every personal install; a hydration meets the hard floor where no upload floor is set.
+- [x] 6.5 Measure the backups from the configured local repository on the vault's volume, else null with a reason; read the oldest open save by two index seeks for the owner's warning.
+- [x] 6.6 Carry `Retry-After` on an owner's resumable create; keep a lost binding through the forced rebuild.

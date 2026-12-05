@@ -7,7 +7,7 @@
 
 ### Requirement: Uploads keep a free-space floor on the vault disk
 
-The service SHALL apply the configured `upload_floor_bytes` to the hydration of an original above `small_save_bytes` and the hard floor to every other payload allocation: multipart spools, resumable parts, final storage copies, signed-container extraction, archive members, client downloads, direct preserve and held uploads. A refusal SHALL report `MEDIA_SPACE_BUSY` as its own requirement says. A vault without the key SHALL apply no floor.
+The service SHALL apply the configured `upload_floor_bytes` to the hydration of an original above `small_save_bytes` and the hard floor to every other payload allocation: multipart spools, resumable parts, final storage copies, signed-container extraction, archive members, client downloads, direct preserve and held uploads. A refusal SHALL report `MEDIA_SPACE_BUSY`. A personal install SHALL apply the hard floor without the key; a served cell without it applies no floor.
 
 #### Scenario: An upload that would cross the floor
 
@@ -23,7 +23,7 @@ The service SHALL apply the configured `upload_floor_bytes` to the hydration of 
 
 ### Requirement: An original of any size meets a hard floor, not the upload floor
 
-An allocation for an original, of any size, SHALL meet only the hard floor: the owner's `small_save_floor_bytes`, else 1 % of the volume, at least the larger of 1 GiB and `max_temporary_bytes` and at most 10 GiB, and never above the upload floor. The hydration of an evicted original above `small_save_bytes` (default 1 MiB) SHALL keep the upload floor; a smaller one meets the hard floor. The rows that an original causes SHALL follow its floor.
+An allocation for an original SHALL meet only the hard floor: the owner's `small_save_floor_bytes` (0 switches it off), else 1 % of the volume between the larger of 1 GiB and `max_temporary_bytes` and 10 GiB, the lower bound winning. The upload floor never lies below it. The hydration of an evicted original above `small_save_bytes` (default 1 MiB) SHALL meet the upload floor, or the hard floor where none is set. The rows that an original causes follow its floor.
 
 #### Scenario: A small save between the two floors
 
@@ -71,6 +71,16 @@ An allocation for an original, of any size, SHALL meet only the hard floor: the 
 - **WHEN** an upload of unknown length arrives with free space between the floors
 - **THEN** it meets the hard floor for every write, whatever its length
 
+#### Scenario: A personal install with no floor configured
+
+- **WHEN** a personal install has no `upload_floor_bytes` and free space is below the volume-sized floor
+- **THEN** a save is refused with `MEDIA_SPACE_BUSY` that reports the hard floor
+
+#### Scenario: The floor is switched off
+
+- **WHEN** the policy sets `small_save_floor_bytes` to 0
+- **THEN** a save meets no hard floor
+
 #### Scenario: A setting that is not a whole number
 
 - **WHEN** the policy sets `small_save_floor_bytes` or `small_save_bytes` to text, a negative number or a fraction
@@ -80,18 +90,35 @@ An allocation for an original, of any size, SHALL meet only the hard floor: the 
 
 ### Requirement: A refusal for room evicts idle copies first and explains itself
 
-A check that runs before an upload's body SHALL evict idle cached copies for the shortfall, least valuable first, within about two seconds and with no lock held, check the room again, and refuse only if still short. A refusal SHALL wake the eviction worker, read recorded figures only and answer `MEDIA_SPACE_BUSY` with free space, floor, size, bytes evicted and the originals' bytes and count time. Only when the evictable bytes reach the shortfall SHALL it say to retry and carry `Retry-After`.
+A check before an upload's body, on a store that proves a copy by HEAD, SHALL evict idle cached copies for the shortfall within about two seconds, with no lock held, then check again. A personal install SHALL NOT evict in a request. A refusal SHALL wake the eviction worker and answer `MEDIA_SPACE_BUSY` from bounded recorded figures. Evictable bytes are 0 where the worker cannot evict. Only when they reach the shortfall SHALL it say to retry and carry `Retry-After`; else it names what to change.
 
 #### Scenario: Eviction covers the shortfall
 
-- **WHEN** an upload is short of room and idle cached copies hold at least the shortfall
+- **WHEN** the check at ticket issue, or before a ticket send's body, finds an upload short of room and idle cached copies hold at least the shortfall
 - **THEN** the request evicts them, finds the room and admits the upload
+- **AND** a check inside a stream only wakes the eviction worker
 
 #### Scenario: Eviction cannot cover the shortfall
 
 - **WHEN** an upload is short of room and the idle cached copies hold less than the shortfall
 - **THEN** the request evicts what it can and refuses with `MEDIA_SPACE_BUSY` that names the bytes evicted
 - **AND** the refusal offers no wait and carries no `Retry-After`
+
+#### Scenario: A personal install is short of room
+
+- **WHEN** a personal install is refused for room and its store verifies a copy by a full digest
+- **THEN** the request evicts nothing, wakes the eviction worker and answers at once, and no lock outlives the request
+
+#### Scenario: Eviction cannot run
+
+- **WHEN** an allocation is refused and the policy does not authorise eviction, or the store is not mounted
+- **THEN** the evictable bytes are 0 and the message names what to change: authorise eviction, mount the store, or free disk space
+- **AND** the refusal offers no wait and carries no `Retry-After`
+
+#### Scenario: More candidates than one read covers
+
+- **WHEN** an allocation is refused and the cached copies outnumber the fixed window that the refusal reads
+- **THEN** the message reports the evictable bytes as "at least" that sum
 
 #### Scenario: Nothing can be evicted
 
@@ -108,9 +135,14 @@ A check that runs before an upload's body SHALL evict idle cached copies for the
 - **WHEN** a held upload is refused for room
 - **THEN** its HTTP answer carries the same figures, and `Retry-After` when waiting can help
 
+#### Scenario: A resumable create is refused for room
+
+- **WHEN** an owner or a delegated resumable create is refused for room and waiting can help
+- **THEN** its HTTP answer carries `Retry-After`
+
 ### Requirement: A page without a stored copy reference does not stop the media total
 
-The media total SHALL count a page that never named a stored original as 0 bytes, so such a page SHALL NOT make the total unknown. A page that had a binding and lost it SHALL keep the total unknown. Eviction SHALL keep refusing to evict an original whose companion page has incomplete identity. `evermatter doctor` SHALL name those pages by path.
+The media total SHALL count a page that never named a stored original as 0 bytes, so such a page SHALL NOT make the total unknown. A page that had a binding and lost it SHALL keep the total unknown, also through a rebuild of the projection. Eviction SHALL keep refusing to evict an original whose companion page has incomplete identity. `evermatter doctor` SHALL name those pages by path.
 
 #### Scenario: One companion page has no stored original
 
@@ -122,6 +154,11 @@ The media total SHALL count a page that never named a stored original as 0 bytes
 - **WHEN** a companion page that held a stored original's binding is edited so that it names none
 - **THEN** the media total is unknown and names that page until a save restores the binding
 
+#### Scenario: A rebuild meets a page that lost its binding
+
+- **WHEN** the projection rebuilds while a page that held a binding names a broken reference
+- **THEN** the page's unknown row keeps the original it held, so a later edit cannot drop it
+
 #### Scenario: Eviction meets a page with incomplete identity
 
 - **WHEN** a page that blocks an original's eviction has incomplete identity
@@ -129,7 +166,7 @@ The media total SHALL count a page that never named a stored original as 0 bytes
 
 ### Requirement: An upload ticket is admitted before it is issued
 
-`upload_files` SHALL check the disk floor, the size limit and the hold quota before it issues a ticket when it is given `size_bytes`, and the floor alone without it. A refusal SHALL issue no ticket and SHALL say why. The ticket route SHALL run the same checks before it claims a ticket, so that a refusal there spends none.
+`upload_files` SHALL check the disk floor, the size limit and the hold quota before it issues a ticket when it is given `size_bytes`, and the floor alone without it. A refusal SHALL issue no ticket and SHALL say why. The ticket route SHALL run the same checks before it claims a ticket, so that a refusal there spends none. A ticket issue, a ticket claim and a delegated resumable create SHALL evict first; the owner's resumable create and a direct `/upload` SHALL NOT.
 
 #### Scenario: No room at issue
 
@@ -224,7 +261,7 @@ A one-shot send that is refused with no byte kept SHALL leave the ticket usable 
 
 ### Requirement: The owner can read the disk use by category
 
-One function SHALL report free space and bytes for originals, state, backups and other use, with cached copies as a part of the originals, never a category. `evermatter doctor` SHALL print it and the media status SHALL carry it. An unreadable figure SHALL be null, never 0, and each walk SHALL stop after a bounded time. State and backups leave the other use only on the vault's volume. A figure from the inventory SHALL carry its time; the other use is null when figures disagree.
+One function SHALL report free space and bytes for originals, state, backups and other use, with cached copies a part of the originals. `evermatter doctor` SHALL print it and the media status SHALL carry it. An unreadable figure SHALL be null, never 0, and each walk SHALL stop after a bounded time. Backups SHALL be the configured local repository on the vault's volume, else null with a reason. A figure from the inventory carries its time; the other use is null when figures disagree.
 
 #### Scenario: A figure that was never counted
 
@@ -236,6 +273,16 @@ One function SHALL report free space and bytes for originals, state, backups and
 - **WHEN** the state directory is on a different volume than the vault
 - **THEN** its bytes are not taken from the vault volume's used bytes
 
+#### Scenario: Backups that use none of this disk
+
+- **WHEN** no backup is configured, the repository is remote or it is on another volume
+- **THEN** the backups figure is null with the reason, and the other use is not reduced
+
+#### Scenario: A local backup repository on the vault's volume
+
+- **WHEN** the configured repository is a local path on the vault's volume
+- **THEN** its allocated bytes are the backups figure
+
 #### Scenario: The inventory is older than the volume
 
 - **WHEN** the recorded originals and the state exceed the volume's used bytes
@@ -243,7 +290,7 @@ One function SHALL report free space and bytes for originals, state, backups and
 
 ### Requirement: The owner is warned before saves fail
 
-`read_instructions` and `recall_context` SHALL carry one owner-only line on a local personal service when free space is below the larger of twice the hard floor and 3 % of the volume, or the oldest open queued save is older than 5 minutes. A vault with no upload floor SHALL be measured against the volume-sized floor, and the line says so. Below its upload floor, a vault with evicted originals SHALL be told they cannot come back until space frees. An unknown reading raises no warning.
+`read_instructions` and `recall_context` SHALL carry one owner-only line on a local personal service when free space is below the larger of twice the hard floor and 3 % of the volume, or the oldest open save is over 5 minutes old. Below the floor that a hydration meets, evicted originals SHALL be said to stay away until space frees. An unknown reading raises no warning. The line SHALL read only the volume, the policy, one recorded inventory and two index seeks, and SHALL NOT count the queue.
 
 #### Scenario: Free space nears the floor
 
@@ -253,12 +300,12 @@ One function SHALL report free space and bytes for originals, state, backups and
 #### Scenario: A vault with no upload floor
 
 - **WHEN** a vault with no `upload_floor_bytes` has free space below twice the volume-sized floor
-- **THEN** the line reports the free space and that no floor is set
+- **THEN** the line reports the free space and the floor at which saves stop
 
 #### Scenario: Evicted originals below the upload floor
 
-- **WHEN** free space is below the upload floor and some originals are evicted
-- **THEN** the line says that evicted files cannot come back until the upload floor is free
+- **WHEN** free space is below the floor that a large hydration meets and some originals are evicted
+- **THEN** the line says that evicted files cannot come back until that floor is free
 
 #### Scenario: A cloud cell or a non-owner
 
