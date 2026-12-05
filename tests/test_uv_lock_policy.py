@@ -32,6 +32,22 @@ def test_release_please_keeps_root_package_version_locked() -> None:
     assert "x-release-please-version" in match.group("suffix")
 
 
+def test_release_please_keeps_cellctl_lock_on_the_root_package_version() -> None:
+    # cellctl's dev group takes the root package by path, so its lock records that version and
+    # `uv lock --check` there fails after a release unless the release PR bumps it too.
+    release_config = json.loads(_read("release-please-config.json"))
+    assert {"type": "generic", "path": "infra/cellctl/uv.lock"} in release_config["packages"]["."]["extra-files"]
+
+    match = re.search(
+        r'\[\[package\]\]\nname = "evermatter"\n'
+        r'version = "(?P<version>[^"]+)"(?P<suffix>[^\n]*)',
+        _read("infra/cellctl/uv.lock"),
+    )
+    assert match is not None
+    assert match.group("version") == tomllib.loads(_read("pyproject.toml"))["project"]["version"]
+    assert "x-release-please-version" in match.group("suffix")
+
+
 def test_uv_writer_version_is_pinned_across_repository_surfaces() -> None:
     project = tomllib.loads(_read("pyproject.toml"))
 

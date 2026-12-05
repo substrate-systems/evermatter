@@ -612,8 +612,9 @@ def _fitting(root: Path, selected: Sequence[_Page]) -> int:
     from .governance import egress
 
     paths = [item.path for item in selected]
+    visible = egress.visible_page_filter(root)
     inbound = vault.find_inbound_wikilinks_many(
-        root, paths, visible=egress.visible_page_filter(root)
+        root, paths, visible=visible, governed=visible is not None
     )
     room = curation.MAX_SEALED_BYTES * SEALED_HEADROOM
     used = 0
@@ -1095,6 +1096,8 @@ def _source_corrections(
         return []
     # A citer may still link a Source by an earlier path, which resolves to it through its lineage.
     priors = {path: vault.lineage_link_targets(root, path) for path in cited}
+    # No `visible`: a Source keeps a project key while any page cites it, and a view that drops a withheld
+    # citer would drop a key that citer still carries.
     inbound = vault.find_inbound_wikilinks_many(
         root, list(dict.fromkeys([*cited, *(prior for found in priors.values() for prior in found)]))
     )

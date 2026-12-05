@@ -45,7 +45,8 @@ def test_edit_refusal_over_mcp_carries_its_code(
 
     error = result.structured_content["error"]
     assert error["code"] == "STRING_NOT_FOUND"
-    assert error["message"].endswith("Nothing was saved.")
+    assert error["message"].startswith("Not saved:")
+    assert error["message"].endswith(f"Your input is kept as {error['kept']['ref']}.")
 
 
 def test_unknown_filter_field_over_mcp_is_a_refusal_naming_its_path(
@@ -417,3 +418,24 @@ def test_a_composed_refusal_keeps_the_producer_remediation_in_diagnostics() -> N
     )
 
     assert refused["diagnostics"]["producer_remediation"] == "Retry the read when the lock clears."
+
+
+def test_a_source_saved_without_a_kind_is_refused_before_it_waits_for_the_store(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Behind a long write, a refusal raised on the store thread reaches the agent as an unknown outcome."""
+    from exomem.collection_store import runtime as store_runtime
+
+    _, call = _serve(tmp_path, monkeypatch)
+
+    def no_route(*_args, **_kwargs):
+        raise AssertionError("the save was routed toward the store queue")
+
+    monkeypatch.setattr(store_runtime, "route_with_proof", no_route)
+    monkeypatch.setattr(store_runtime, "route", no_route)
+
+    refused = call("save_source", {"title": "Pasted terms", "content": "The terms."})["error"]
+
+    assert refused["code"] == "SOURCE_KIND_REQUIRED"
+    # The early refusal is the leaf's own: it still lists the kinds the agent can choose.
+    assert "article" in refused["candidates"]

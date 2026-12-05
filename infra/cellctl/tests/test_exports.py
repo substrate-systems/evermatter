@@ -625,8 +625,9 @@ async def test_each_role_holds_exactly_its_c6_columns(cell_db):
         granted[(row["grantee"], row["privilege_type"])].add(row["column_name"])
     observation = {"observed_state", "error_code", "archive_bytes", "archive_sha256", "archive_version_id", "upload_id",
                    "ready_at", "expires_at", "download_url", "download_url_expires_at", "link_issued_at", "packing_report"}
+    # Migration 0102 adds the export's signed recipient, which the web app records with the request.
     assert granted[("substrate_app", "INSERT")] == {"export_id", "cell_id", "requested_state", "link_requested_at",
-                                                    "operation_grant"}
+                                                    "operation_grant", "recipient"}
     assert granted[("substrate_app", "UPDATE")] == {"requested_state", "link_requested_at"}
     assert granted[("exomem_cellctl", "UPDATE")] == observation
     assert ("exomem_cellctl", "INSERT") not in granted

@@ -105,6 +105,10 @@ _MAX_HELD_LOADS = 500
 _CANDIDATE_CONTENT_CODES = frozenset(
     {"UNREPRESENTABLE_RECORD_VALUE", "SCHEMA_UNKNOWN_FIELD", "SCHEMA_FIELD_TYPE", "SCHEMA_ENUM"}
 )
+#: Refusals that only the declaration and the names a save supplies decide: an undeclared field and
+#: a missing required one. A check before the save runs gives them once no open save can change the
+#: declaration.
+DECLARATION_FIELD_CODES = frozenset({"SCHEMA_UNKNOWN_FIELD", "SCHEMA_REQUIRED_FIELD"})
 HELD_FATE = "Nothing was added to the collection; the refused candidate is kept as a held candidate."
 _HOLD_FAILED_WARNING = (
     "HELD_CANDIDATE_NOT_WRITTEN: the refused candidate could not be preserved; "
@@ -342,6 +346,7 @@ def append_record(
     supplied_manifest = record_governance.resolve_collection_for_mutation(root, collection)
     if supplied_manifest.storage.strategy == "dataset":
         record_formats.load_adapter(root, supplied_manifest).refuse_mutation("append")
+    overrides, coerced = coerce_supplied(supplied_manifest, overrides)
     overrides = _registered_classes(root, supplied_manifest, overrides)
     key = (
         _validate_item_key(item_key, manifest=supplied_manifest, candidate=overrides)
@@ -490,7 +495,7 @@ def append_record(
                 if delivery_guard is not None:
                     delivery_guard.recheck(root)
                 _release_held_file(root, resumed, warnings)
-                return _with_warnings(
+                return with_coerced(_with_warnings(
                     _result(
                         operation="append",
                         manifest=manifest,
@@ -505,7 +510,7 @@ def append_record(
                         audit_correlation=correlation,
                     ),
                     warnings,
-                )
+                ), coerced)
             raise collections.CollectionError(
                 "RECORD_ID_CONFLICT", "record ID already has different data"
             )
@@ -647,6 +652,7 @@ def append_record(
     )
     committed = {**committed, "recurrence": recurrence} if recurrence else committed
     committed = _with_row_sensitivity(root, after_manifest, values, committed, rel_path=committed_path)
+    committed = with_coerced(committed, coerced)
     return {"capture_sweep": sweep, **committed} if sweep else committed
 
 
@@ -1978,7 +1984,7 @@ def file_save_value_refusal(root, manifest, action, arguments):
         if manifest.storage.strategy == "dataset":
             return None
         # The append reaches the key and value checks before it considers the body.
-        values = arguments["item"]
+        values, _ = coerce_supplied(manifest, arguments["item"])
         _refuse_excluded_authored_names(values)
         values = _registered_classes(root, manifest, values)
         if key := arguments.get("item_key"):
@@ -1995,6 +2001,7 @@ def file_save_value_refusal(root, manifest, action, arguments):
             and manifest.record_presentation is None and manifest.item_presentation is None):
         return None
     record_governance.require_mutation_visibility(root, manifest)
+    changes, _ = coerce_supplied(manifest, changes)
     target = _file_update_target(root, manifest, key, changes, (),
                                  arguments.get("expected_container_hash"), arguments.get("expected_item_version"))
     try:
@@ -2072,6 +2079,7 @@ def update_record(
                 "INVALID_RECORD_PRESENTATION", "collection has no presentation recipe"
             )
         record_governance.require_mutation_visibility(root, manifest)
+        changes, coerced = coerce_supplied(manifest, changes)
         target = _file_update_target(
             root, manifest, item_key, changes, delete_fields, expected_container_hash, expected_item_version,
             validate_snapshot=validate_snapshot,
@@ -2309,6 +2317,7 @@ def update_record(
         root, after_manifest, path=committed_path, key=item_key, values=values
     )
     committed = {**committed, "recurrence": recurrence} if recurrence else committed
+    committed = with_coerced(committed, coerced)
     return {"capture_sweep": sweep, **committed} if sweep else committed
 
 
@@ -4791,6 +4800,82 @@ def _issue_refusal(issues: list[_Issue]) -> collections.CollectionError:
     return collections.CollectionError(first.code, first.headline or first.reason, details)
 
 
+#: The largest integer that a JSON number in double precision holds exactly.
+_EXACT_INTEGER_LIMIT = 2**53
+_NOT_EXACT = object()
+
+
+def _exact_scalar(value: Any, declared: str) -> Any:
+    """`value` in the `declared` field type, when converting it back gives exactly `value`.
+
+    The declared types are the schema's closed field types. Any other pair has no exact conversion.
+    """
+    kind = type(value)
+    if declared == "string" and kind is int:
+        return str(value)
+    if declared == "integer" and kind is str:
+        try:
+            number = int(value)
+        except ValueError:
+            return _NOT_EXACT
+        return number if str(number) == value else _NOT_EXACT
+    if declared == "integer" and kind is float:
+        exact = value.is_integer() and abs(value) <= _EXACT_INTEGER_LIMIT
+        return int(value) if exact else _NOT_EXACT
+    if declared == "number" and kind is str:
+        try:
+            number = json.loads(value)
+        except ValueError:
+            return _NOT_EXACT
+        exact = type(number) in (int, float) and json.dumps(number) == value
+        return number if exact else _NOT_EXACT
+    if declared == "array" and kind in (str, int, float, bool):
+        return [value]
+    return _NOT_EXACT
+
+
+def _exactly_converted(
+    name: str, value: Any, spec: collections.FieldSpec, coerced: list[dict[str, Any]]
+) -> Any:
+    """`value`, or its exact conversion when only that fits; the shipped rules decide the fit."""
+    try:
+        collections.validate_field_value(name, value, spec, non_null=True)
+        return value
+    except collections.CollectionError:
+        pass
+    stored = _exact_scalar(value, spec.type)
+    if stored is _NOT_EXACT:
+        return value
+    try:
+        collections.validate_field_value(name, stored, spec, non_null=True)
+    except collections.CollectionError:
+        return value
+    coerced.append({"field": name, "supplied": value, "stored": stored})
+    return stored
+
+
+def coerce_supplied(
+    manifest: collections.CollectionManifest, values: Mapping[str, Any]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """`values` with each exact type mismatch in a declared field converted, and the conversions.
+
+    An append or an update calls it on the values it writes, before any other check reads them, so
+    every later rule sees the stored type. Every other mismatch stays as sent, for the refusal.
+    """
+    coerced: list[dict[str, Any]] = []
+    if not isinstance(values, Mapping):
+        return values, coerced  # The write's own check refuses a non-object with its error.
+    declared = {name: value for name, value in values.items() if name in manifest.schema.fields}
+    converted = _collect_schema_issues(
+        manifest.schema, declared, [], declared, check_required=False, coerced=coerced)
+    return {**values, **converted}, coerced
+
+
+def with_coerced(result: dict[str, Any], coerced: list[dict[str, Any]]) -> dict[str, Any]:
+    """`result` with its write's conversions as `coerced`; a write with none is unchanged."""
+    return {**result, "coerced": coerced} if coerced else result
+
+
 def supplied_value_refusal(
     manifest: collections.CollectionManifest, values: Mapping[str, Any]
 ) -> collections.CollectionError | None:
@@ -4803,7 +4888,9 @@ def supplied_value_refusal(
     """
     issues: list[_Issue] = []
     supplied = {name: value for name, value in values.items() if name in manifest.schema.fields}
-    _collect_schema_issues(manifest.schema, supplied, issues, supplied, check_required=False)
+    # The write converts an exact mismatch, so it is no refusal here either.
+    _collect_schema_issues(
+        manifest.schema, supplied, issues, supplied, check_required=False, coerced=[])
     return _issue_refusal(issues) if issues else None
 
 
@@ -4833,11 +4920,19 @@ def _collect_schema_issues(
     written: Collection[str] | None,
     *,
     check_required: bool = True,
+    coerced: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Run the shipped per-field schema rules field by field, in declared order."""
+    """Run the shipped per-field schema rules field by field, in declared order.
+
+    With `coerced`, which only an append or an update passes, a value that the call writes and that
+    one exact conversion fits to its declared type is stored converted, and the conversion is
+    appended to `coerced`. Revalidation of stored values passes none, so it converts nothing.
+    """
     value = dict(values)
     for name, spec in schema.fields.items():
         supplied = written is None or name in written
+        if coerced is not None and supplied and name in value:
+            value[name] = _exactly_converted(name, value[name], spec, coerced)
         if check_required and spec.required and (name not in value or (supplied and value[name] is None)):
             gap = "missing" if name not in value else "null"
             issues.append(

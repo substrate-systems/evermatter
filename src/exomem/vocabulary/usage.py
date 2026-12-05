@@ -27,6 +27,8 @@ if TYPE_CHECKING:
 
 #: Graph edge origins an author wrote, as opposed to structure the indexer adds.
 _AUTHORED_EDGE_ORIGINS = ("semantic_relation", "markdown_relation", "frontmatter")
+#: The trusted sources a usage statement names as `{field}`: the names are the stored tables' (a closed, schema-fixed set).
+_GRAPH_FIELDS = ("graph_nodes", "graph_node_rows", "graph_edges")
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,8 +59,12 @@ def restricted(vault_root: Path, *, checkpoint: ReadCheckpoint | None = None) ->
 
 
 def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[tuple[Any, ...]] | str:
-    """Rows from one current graph snapshot, or the reason there is none."""
-    from ..epistemic_graph import EpistemicGraphIndex
+    """Rows from one current graph snapshot, or the reason there is none.
+
+    `sql` names a stored table as a `{graph_nodes}`, `{graph_node_rows}` or `{graph_edges}` field, which each
+    snapshot fills with its trusted source: the usage report reads every stored row, for an owner only.
+    """
+    from ..epistemic_graph import EpistemicGraphIndex, trusted_source
 
     refusal: list[str] = []
     try:
@@ -72,7 +78,8 @@ def _graph_rows(vault_root: Path, sql: str, *, semantic: bool = False) -> list[t
             from ..vault_store import read as store_read
 
             store_read.require_current_parser(connection)
-        return [tuple(row) for row in connection.execute(sql).fetchall()]
+        sources = {name: trusted_source(connection, name) for name in _GRAPH_FIELDS}
+        return [tuple(row) for row in connection.execute(sql.format(**sources)).fetchall()]
     except Exception:  # noqa: BLE001
         return "graph_unavailable"
     finally:
@@ -128,7 +135,7 @@ def entity_types(vault_root: Path, snapshot: Snapshot) -> Usage:
         value = "json_extract(metadata, '$.entity_type_raw')"
         # Registry keys are tokens, so each one is a safe SQL literal.
         hubs = ", ".join(f"'{key}'" for key in note_types.entity_hub_keys())
-        source = f"FROM graph_nodes WHERE kind = 'file' AND page_type IN ({hubs})"
+        source = f"FROM {{graph_node_rows}} WHERE kind = 'file' AND page_type IN ({hubs})"
         rows = _graph_rows(vault_root, f"SELECT {value}, COUNT(*) {source} GROUP BY 1")
         if isinstance(rows, str):
             return _unavailable(rows, "graph entity pages")
@@ -151,7 +158,7 @@ def note_types(vault_root: Path, snapshot: Snapshot) -> Usage:
     """Pages per registered note type, from the graph's file nodes."""
 
     def read() -> Usage:
-        source = "FROM graph_nodes WHERE kind = 'file' AND page_type IS NOT NULL"
+        source = "FROM {graph_nodes} WHERE kind = 'file' AND page_type IS NOT NULL"
         rows = _graph_rows(vault_root, f"SELECT page_type, COUNT(*) {source} GROUP BY 1")
         if isinstance(rows, str):
             return _unavailable(rows, "graph file pages")
@@ -180,7 +187,7 @@ def relations(vault_root: Path, snapshot: Snapshot) -> Usage:
         # key its authored label names in this snapshot, like category labels.
         value = "COALESCE(relation_type, raw_relation)"
         source = (
-            "FROM graph_edges "
+            "FROM {graph_edges} "
             f"WHERE (relation_type IS NOT NULL OR registry_status = '{CANDIDATE_STATUS}') "
             f"AND origin IN ({origins})"
         )
@@ -211,7 +218,7 @@ def homes(vault_root: Path, snapshot: Snapshot) -> Usage:
     from ..note_types import nested_folder
 
     def read() -> Usage:
-        rows = _graph_rows(vault_root, "SELECT path FROM graph_nodes WHERE kind = 'file'")
+        rows = _graph_rows(vault_root, "SELECT path FROM {graph_nodes} WHERE kind = 'file'")
         if isinstance(rows, str):
             return _unavailable(rows, source)
         pages = sorted(str(path) for (path,) in rows)
@@ -233,7 +240,7 @@ def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
     """Semantic units per category, from the graph's unit nodes."""
 
     def read() -> Usage:
-        source = "FROM graph_nodes WHERE unit_category IS NOT NULL"
+        source = "FROM {graph_node_rows} WHERE unit_category IS NOT NULL"
         rows = _graph_rows(vault_root, f"SELECT unit_category, COUNT(*) {source} GROUP BY 1", semantic=True)
         if isinstance(rows, str):
             return _unavailable(rows, "graph semantic units")

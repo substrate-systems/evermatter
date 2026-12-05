@@ -9835,50 +9835,72 @@ def derive_inbound_rows(
 
 
 def store_inbound_wikilinks(
-    conn, targets: Iterable[str], visible: Callable[[str], bool] | None = None
+    conn, targets: Iterable[str], visible: Callable[[str], bool] | None = None,
+    *, governed_root: Path | None = None, omit_waiting: bool = False,
 ) -> dict[str, list[InboundLink]]:
     """`find_inbound_wikilinks` for each target, from the inbound rows that ``conn`` sees.
 
-    Two keyed reads per chunk of targets: the link rows of the targets' three forms, and the pages
-    that share their basenames. The selection rule is the file index's own. A page whose rows trail
-    its stored bytes gives its links from those bytes (``_underived_inbound``). The links come in
-    path order, then scan order, which is deterministic across runs. A store that an older build
+    The governed reader (``governed_root``) admits owned sources through ``released_inbound`` for the
+    request's own caller: it fetches admitted owned links and basename competitors in one statement and
+    never calls ``visible`` for an owned source. ``visible`` still decides keyed unowned candidates and
+    pages read from their bytes. The legacy route reads every row of the target chunk and leaves
+    ``visible`` to the file index's selection rule, for an owner's full read and for a view that is not the
+    request's own. Both routes select links by that rule. A page whose rows trail its stored bytes
+    gives its links from those bytes (``_underived_inbound``). With ``omit_waiting``, a restricted
+    governed read does that only for a failed derivation and omits ordinary waiting pages, so a hub read
+    never refuses for a backlog. The links come in path order,
+    then scan order, which is deterministic across runs. A store that an older build
     set up raises ``VAULT_STORE_DERIVED_BEHIND`` until its pass has derived every page's rows: a
-    partial or empty answer would say that fewer pages, or none, link to the page. So does more than
-    ``UNDERIVED_CAP`` pages whose rows wait: any of them could add a link, and the check reads them
-    all, so it refuses before it reads one.
+    partial or empty answer would say that fewer pages, or none, link to the page. For a check
+    that must read waiting pages too, more than ``UNDERIVED_CAP`` such pages causes a refusal
+    before the check reads any of their bytes.
     """
+    from .governance import egress, trusted_views
     from .vault_store import read as store_read
 
     wanted = list(dict.fromkeys(targets))
     if not wanted:
         return {}
     store_read.require_link_rows(conn)
-    underived = _underived_inbound(conn)
+    restricted = governed_root is not None and egress.caller_restricted(governed_root)
+    underived = _underived_inbound(conn, failed_only=restricted and omit_waiting)
     forms = {target: _inbound_target_forms(target) for target in wanted}
     keys = list(dict.fromkeys(key for form in forms.values() for key in form[1:]))
     stems = list(dict.fromkeys(form[3] for form in forms.values()))
-    rows: list[tuple] = []
-    for start in range(0, len(keys), store_read.KEYS_PER_QUERY):
-        chunk = keys[start : start + store_read.KEYS_PER_QUERY]
-        rows.extend(row for row in conn.execute(
-            "SELECT source_path, seq, line, context, raw_target, bucket_key FROM inbound_links "
-            f"WHERE bucket_key IN ({', '.join('?' * len(chunk))})",
-            chunk,
-        ) if row[0] not in underived)
-    sources: dict[str, str] = {}
-    for start in range(0, len(stems), store_read.KEYS_PER_QUERY):
-        chunk = stems[start : start + store_read.KEYS_PER_QUERY]
-        sources.update((path, "") for path, in conn.execute(
-            f"SELECT path FROM inbound_sources WHERE stem IN ({', '.join('?' * len(chunk))})",
-            chunk,
-        ) if path not in underived)
+    if governed_root is not None:
+        rows, sources = _released_inbound_candidates(conn, governed_root, keys, stems, visible)
+        visible_pending = visible
+        visible = None  # The source rows and basename competitors have already been admitted.
+    else:
+        visible_pending = None
+        links = trusted_views.source(conn, "inbound_links")
+        names = trusted_views.source(conn, "inbound_sources")
+        rows: list[tuple] = []
+        for start in range(0, len(keys), store_read.KEYS_PER_QUERY):
+            chunk = keys[start : start + store_read.KEYS_PER_QUERY]
+            rows.extend(row for row in conn.execute(
+                f"SELECT source_path, seq, line, context, raw_target, bucket_key FROM {links} "
+                f"WHERE bucket_key IN ({', '.join('?' * len(chunk))})",
+                chunk,
+            ) if row[0] not in underived)
+        sources: dict[str, str] = {}
+        for start in range(0, len(stems), store_read.KEYS_PER_QUERY):
+            chunk = stems[start : start + store_read.KEYS_PER_QUERY]
+            sources.update((path, "") for path, in conn.execute(
+                f"SELECT path FROM {names} WHERE stem IN ({', '.join('?' * len(chunk))})",
+                chunk,
+            ) if path not in underived)
     wanted_keys, wanted_stems = set(keys), set(stems)
     for path, given in underived.items():
         if given is None:
             continue
         stem, links = given
-        rows.extend((path, seq, *link) for seq, link in enumerate(links) if link[3] in wanted_keys)
+        matching = [(path, seq, *link) for seq, link in enumerate(links) if link[3] in wanted_keys]
+        if not matching and stem not in wanted_stems:
+            continue
+        if visible_pending is not None and not visible_pending(path):
+            continue
+        rows.extend(matching)
         if stem in wanted_stems:
             sources[path] = ""
     buckets: dict[str, list[_InboundEntry]] = {}
@@ -9921,21 +9943,67 @@ def store_inbound_wikilinks(
     return found
 
 
+def _released_inbound_candidates(
+    conn, root: Path, keys: list[str], stems: list[str],
+    visible: Callable[[str], bool] | None,
+) -> tuple[list[tuple], dict[str, str]]:
+    """Read owned candidates through the release views and admit keyed unowned candidates separately."""
+    from .governance import egress, trusted_views
+    from .vault_store import derivation, governed_views
+    from .vault_store import read as store_read
+
+    conn = governed_views.ready(conn)
+    pages = trusted_views.source(conn, "store_pages_meta")
+    links = trusted_views.source(conn, "inbound_links")
+    names = trusted_views.source(conn, "inbound_sources")
+    admitted_rows = []
+    unowned_candidates = []
+    for row in conn.execute(f"""
+        WITH link_keys AS (SELECT value FROM json_each(?)), stems AS (SELECT value FROM json_each(?)),
+        candidates(path, seq, line, context, raw_target, bucket_key, owned) AS (
+        SELECT source_path, seq, line, context, raw_target, bucket_key, 1 FROM released_inbound
+        WHERE bucket_key IN link_keys
+        UNION ALL
+        SELECT path, NULL, NULL, NULL, NULL, stem, 1 FROM released_inbound_sources
+        WHERE stem IN stems
+        UNION ALL
+        SELECT l.source_path, l.seq, l.line, l.context, l.raw_target, l.bucket_key, 0 FROM {links} AS l
+        WHERE l.bucket_key IN link_keys AND NOT EXISTS (SELECT 1 FROM {pages} AS p WHERE p.path = l.source_path)
+        UNION ALL
+        SELECT s.path, NULL, NULL, NULL, NULL, s.stem, 0 FROM {names} AS s
+        WHERE s.stem IN stems AND NOT EXISTS (SELECT 1 FROM {pages} AS p WHERE p.path = s.path)
+        )
+        SELECT * FROM candidates AS c WHERE NOT EXISTS (
+            SELECT 1 FROM store_derivation_queue AS d WHERE d.path = c.path AND d.operation = ?
+        )
+    """, (json.dumps(keys), json.dumps(stems), derivation.DERIVE)):
+        (admitted_rows if row[-1] else unowned_candidates).append(row[:-1])
+
+    # An absent owned sender is stale evidence. Actual unowned paths can still contribute rows.
+    owned_as_page = store_read.owned_as_pages(root, {row[0] for row in unowned_candidates})
+    unowned_paths = {row[0] for row in unowned_candidates if not owned_as_page[row[0]]}
+    admitted = unowned_paths if visible is None else egress.admitted(visible, unowned_paths)
+    admitted_rows.extend(row for row in unowned_candidates if row[0] in admitted)
+    return [row for row in admitted_rows if row[1] is not None], {row[0]: "" for row in admitted_rows if row[1] is None}
+
+
 def store_inbound_sources(conn, rels: Iterable[str]) -> frozenset[str]:
     """The paths among ``rels`` that the store holds inbound rows for, read in a few keyed queries.
 
     A page whose rows trail its stored bytes counts as its bytes give (``_underived_inbound``).
     """
+    from .governance import trusted_views
     from .vault_store import read as store_read
 
     wanted = list(dict.fromkeys(rels))
     # Only the pending state of ``wanted`` decides the answer, so the read is keyed to ``wanted``.
     underived = _underived_inbound(conn, wanted)
+    names = trusted_views.source(conn, "inbound_sources")
     found: set[str] = set()
     for start in range(0, len(wanted), store_read.KEYS_PER_QUERY):
         chunk = wanted[start : start + store_read.KEYS_PER_QUERY]
         found.update(path for path, in conn.execute(
-            f"SELECT path FROM inbound_sources WHERE path IN ({', '.join('?' * len(chunk))})",
+            f"SELECT path FROM {names} WHERE path IN ({', '.join('?' * len(chunk))})",
             chunk,
         ) if path not in underived)
     found.update(path for path, given in underived.items() if given is not None)
@@ -9943,12 +10011,12 @@ def store_inbound_sources(conn, rels: Iterable[str]) -> frozenset[str]:
 
 
 def _underived_inbound(
-    conn, paths: Iterable[str] | None = None
+    conn, paths: Iterable[str] | None = None, *, failed_only: bool = False,
 ) -> dict[str, tuple[str, tuple[tuple[int, str, str, str], ...]] | None]:
     """The rows that each page whose derivation trails its stored bytes will hold, from those bytes.
 
-    A failed or waiting derivation leaves a page's inbound rows describing bytes that the store no
-    longer holds, so every read of the rows takes these in their place: ``inbound_rows`` of the
+    A failed or waiting derivation can leave a page's inbound rows describing bytes that the store
+    no longer holds. A read that needs the current content takes ``inbound_rows`` of the
     bytes, or None for a page that gives no rows (the store holds none there, the walk does not
     reach it, or its bytes are not UTF-8), as the drain writes them once it succeeds. No link guard
     or link rewrite then trusts a row that its page no longer gives. With ``paths`` the read covers
@@ -9969,16 +10037,35 @@ def _underived_inbound(
 
     # A failed page stays pending for as long as it fails: each page is parsed once while its bytes
     # stay the same, not on every check (``derivation.underived_parsed``).
-    return derivation.underived_parsed(conn, paths, "inbound", rows)
+    return derivation.underived_parsed(conn, paths, "inbound", rows, failed_only=failed_only)
 
 
 def _store_inbound(
-    vault_root: Path, targets: Iterable[str], visible: Callable[[str], bool] | None
+    vault_root: Path, targets: Iterable[str], visible: Callable[[str], bool] | None,
+    *, governed: bool = False, omit_waiting: bool = False,
 ) -> dict[str, list[InboundLink]] | None:
-    """`store_inbound_wikilinks` at this request's snapshot, or None when the vault reads files."""
-    return _at_store_snapshot(
-        vault_root, lambda conn: store_inbound_wikilinks(conn, targets, visible)
-    )
+    """`store_inbound_wikilinks` at this request's snapshot, or None when the vault reads files.
+
+    A request snapshot binds its caller's admitted view. A write path that asks for a governed read outside
+    one (a reclassify, a revert) binds it here (`governed_reads`). Where that binding does not apply (a bound
+    writer), or the view withholds every page at once (`governed_views.decides_by_page`), the read keeps the
+    legacy route, which `visible` filters.
+    """
+    from .graph_released import governed_reads
+    from .vault_store import governed_views
+    from .vault_store import read as store_read
+
+    with ExitStack() as scope:
+        bound = governed
+        if governed and not store_read.in_request(vault_root):
+            bound = scope.enter_context(governed_reads(vault_root))
+        return _at_store_snapshot(
+            vault_root, lambda conn: store_inbound_wikilinks(
+                conn, targets, visible,
+                governed_root=vault_root if bound and governed_views.decides_by_page(conn) else None,
+                omit_waiting=omit_waiting,
+            ),
+        )
 
 
 def store_pages_named(vault_root: Path, stem: str) -> list[str] | None:
@@ -9986,13 +10073,15 @@ def store_pages_named(vault_root: Path, stem: str) -> list[str] | None:
     a bare ``[[stem]]`` can name. None when the vault reads files."""
 
     def named(conn) -> list[str]:
+        from .governance import trusted_views
         from .vault_store import read as store_read
 
         store_read.require_link_rows(conn)
         underived = _underived_inbound(conn)
+        names = trusted_views.source(conn, "inbound_sources")
         return sorted({
             *(path for path, in conn.execute(
-                "SELECT path FROM inbound_sources WHERE stem = ?", (stem,)
+                f"SELECT path FROM {names} WHERE stem = ?", (stem,)
             ) if path not in underived),
             *(path for path, given in underived.items() if given is not None and given[0] == stem),
         })
@@ -10117,6 +10206,8 @@ def find_inbound_wikilinks(
     visible: Callable[[str], bool] | None = None,
     target_has_no_file: bool = False,
     lineage: bool = True,
+    governed: bool = False,
+    omit_waiting: bool = False,
 ) -> list[InboundLink]:
     """Return every wikilink in the vault that resolves to `target_rel_path`.
 
@@ -10145,13 +10236,20 @@ def find_inbound_wikilinks(
 
     A store-mode vault answers from its inbound rows at the request's snapshot. There every stored
     page counts toward its basename whether or not it has a file, so `target_has_no_file` is moot.
+    `governed` takes the owned sources from the released views for the request's own caller, instead of
+    calling `visible` for each: pass it only when `visible` is that caller's release view, never a view
+    approved for another principal. File mode ignores it. `omit_waiting` (with `governed`) leaves out the
+    sources whose rows wait for the derivation, which a restricted display read may do and a planner
+    that rewrites or guards links may not.
 
     With `lineage`, links to the target's prior paths count too (`lineage_link_targets`), because
     they resolve to it. A move or reclassification that plans rewrites of links to the old path
     passes `lineage=False`: the page keeps its lineage, so its prior paths keep resolving.
     """
     priors = lineage_link_targets(vault_root, target_rel_path) if lineage else ()
-    stored = _store_inbound(vault_root, (target_rel_path, *priors), visible)
+    stored = _store_inbound(
+        vault_root, (target_rel_path, *priors), visible, governed=governed, omit_waiting=omit_waiting,
+    )
     if stored is not None:
         if not priors:
             return stored[target_rel_path]
@@ -10185,6 +10283,7 @@ def find_inbound_wikilinks_many(
     *,
     held: bool = False,
     visible: Callable[[str], bool] | None = None,
+    governed: bool = False,
 ) -> dict[str, list[InboundLink]]:
     """`find_inbound_wikilinks` without lineage for several targets over one index read.
 
@@ -10192,10 +10291,11 @@ def find_inbound_wikilinks_many(
     yet: a target that the index did not read counts toward its basename, as `target_has_no_file`
     does for one target, and the index answers which ones those are without a look at the disk.
     A store-mode vault answers from its inbound rows, where `held` is moot. `visible` is a
-    reader's view, as for `find_inbound_wikilinks`; `None` is the owner's.
+    reader's view, as for `find_inbound_wikilinks`, which also says what `governed` means; `None` is the
+    owner's.
     """
     targets = list(targets)
-    stored = _store_inbound(vault_root, targets, visible)
+    stored = _store_inbound(vault_root, targets, visible, governed=governed)
     if stored is not None:
         return stored
     data = _inbound_index(vault_root)
@@ -10219,6 +10319,7 @@ def cached_inbound_wikilinks(
     visible: Callable[[str], bool] | None = None,
     read_hashes: Mapping[str, str | None] | None = None,
     candidate_limit: int | None = None,
+    governed: bool = False,
 ) -> list[InboundLink] | None:
     """Borrow complete current evidence without a walk, build or cache wait.
 
@@ -10229,13 +10330,13 @@ def cached_inbound_wikilinks(
     A file-mode planner can require the cache to have seen the same guarded bytes.
 
     A store-mode vault's rows are current at the request's snapshot, so the
-    answer is the complete read, never `None`.
+    answer is the complete read, never `None`. `governed` is as for `find_inbound_wikilinks`.
 
     A candidate limit applies to file-mode reads with a current index. The
     bound covers possible candidates before the caller's view reads them.
     """
     if candidate_limit is None:
-        stored = _store_inbound(vault_root, (target_rel_path,), visible)
+        stored = _store_inbound(vault_root, (target_rel_path,), visible, governed=governed)
         if stored is not None:
             return stored[target_rel_path]
     elif _store_inbound_mode(vault_root):

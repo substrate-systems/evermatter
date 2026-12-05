@@ -228,6 +228,7 @@ def record_memory(
                                             "expected_item_version": expected_item_version})
         from .collection_store import preview
 
+        item_id = collection_refs.row_reference(item_id, profile="records")
         # A reader guards no write, so the id names its row at any version.
         bound = preview.bind_row(vault_root, str(collection), item_id, stale_ok=reads_history) or collection_refs.bind_item(
             lambda **kw: record_memory(vault_root, "query", **kw),
@@ -1176,13 +1177,22 @@ def _require_one_history_selector(given: Mapping[str, Any]) -> None:
 def value_refusal(
     vault_root: Path, arguments: Mapping[str, Any], budget: request_budget.RequestBudget
 ) -> OpError | None:
-    """The first declared-value refusal of a plain append or update, or None where its order is unknown.
+    """The first refusal of a plain append or update that the declaration proves, or None where it
+    is unknown.
 
-    The busy intake raises it instead of queueing a save whose replay would refuse the same value
-    (`commands.declared_refusal_before_queueing`, which also decides whether a queued save may change the
-    declaration first). It takes no lock and no store writer, and reads within `budget`. Whatever is not
-    certain answers None, including a disabled route or a row whose guards the writer would refuse first.
+    The busy intake raises it instead of queueing a save whose replay would refuse the same way
+    (`commands.declared_refusal_before_queueing`, which also decides whether an open save may change
+    the declaration or the row first). It takes no lock and no store writer, and reads within
+    `budget`. Whatever is not certain answers None, including a disabled route or a row whose guards
+    the writer would refuse first.
+
+    A declared value's refusal is checked on every cell. Where the snapshot checks run
+    (`write_intake_kept.person_parts_on`), a collection that the store serves also gets the writer's
+    own first refusal for an undeclared or missing required field, and an edit by `item_id` gets the
+    binder's refusal of a row the snapshot does not hold or a version it shows changed; a bound row
+    then has its values checked as the plain update it stands for.
     """
+    from . import write_intake_kept
     from .collection_store import preview, timeline
 
     action = arguments.get("action")
@@ -1190,38 +1200,60 @@ def value_refusal(
     collection = arguments.get("collection")
     if not isinstance(values, Mapping) or not values or type(collection) is not str:
         return None
-    if any(arguments.get(name) is not None for name in ("held", "item_id", "new_fields", "new_collection")):
+    # nosemgrep: ep-word-set -- closed facade fields of modes that prepare another writer call.
+    if any(arguments.get(name) is not None for name in ("held", "new_fields", "new_collection")):
         return None  # These facade modes prepare a different writer call.
+    snapshot_checks = write_intake_kept.person_parts_on()
+    item_id = arguments.get("item_id")
+    if item_id is not None and (not snapshot_checks or type(item_id) is not str):
+        return None
     root = Path(vault_root)
 
     def decide(selector, manifest):
         expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest), values)
-        if expected is None:
-            return None
-        if preview.selected_writer(root, manifest) is None:
-            if timeline.given(arguments):
+        served = preview.selected_writer(root, manifest) is not None
+        call = dict(arguments)
+        del call["action"]
+        call.pop("item_id", None)
+        if item_id is not None:
+            if not served:
+                return None
+            refused, bound = collection_refs.snapshot_row_refusal(
+                root, selector, item_id, profile="records")
+            if refused is not None or bound is None:
+                return refused
+            call.update(bound)
+        if not served:
+            if expected is None or timeline.given(arguments):
                 return None  # The facade's timeline refusal precedes every file-backed write.
             try:
                 first = records.file_save_value_refusal(root, manifest, action, arguments)
             except CollectionError as error:
                 first = error
+        elif expected is None and not snapshot_checks:
+            return None
         else:
-            call = {**arguments, "collection": selector}
-            del call["action"]
+            call["collection"] = selector
             first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
         if first is None:
             return None
-        if (first.code, first.reason) != (expected.code, expected.reason):
+        if served and snapshot_checks and first.code in records.DECLARATION_FIELD_CODES:
+            return first
+        if expected is None or (first.code, first.reason) != (expected.code, expected.reason):
             return None
         return first if first.details.get("field") == expected.details.get("field") else None
 
     refusal = collection_refs.decide_on_declaration(
         root, collection, budget, profile="records", decide=decide,
     )
-    if refusal is None:
-        return None
-    return OpError(refusal.code, refusal.reason, collection_refs.RESEND_WITH_A_DECLARED_VALUE,
-                   details=_json_safe_details(refusal.details))
+    if refusal is None or isinstance(refusal, OpError):
+        return refusal
+    remediation = (
+        collection_remediation(refusal) if refusal.code in records.DECLARATION_FIELD_CODES
+        else collection_refs.RESEND_WITH_A_DECLARED_VALUE
+    )
+    details = _json_safe_details(refusal.details)
+    return OpError(refusal.code, refusal.reason, remediation, details=details)
 
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:

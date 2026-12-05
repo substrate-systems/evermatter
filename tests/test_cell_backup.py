@@ -212,6 +212,18 @@ def test_restore_accepts_grant_shape_and_passes_only_the_snapshot_to_restic(job,
     assert SYNTACTIC_GRANT not in event
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="requires the Linux protected restore worker")
+def test_protected_restore_never_falls_back_when_the_authority_is_unavailable(job, monkeypatch):
+    monkeypatch.delenv("EXOMEM_CLOUD_RESTORE_EXECUTOR_URL", raising=False)
+    operation = "00000000-0000-4000-8000-000000000001"
+
+    assert main(["cell-restore", "--protected", "--snapshot", SNAPSHOT, "--operation-id", operation]) == 1
+
+    assert (job / "report").read_text() == "RESTORE_PROTECTED_NOT_COMPLETE"
+    assert not (job / "calls").exists()
+    assert not list((job / "data").glob(".restore-*"))
+
+
 @pytest.mark.parametrize("grant", ["secret\nvalue", "secret value", "secret.two", "secret..two", "secret.two.pad="])
 def test_invalid_arguments_never_reach_restic_or_print_the_token(job, capsys, grant):
     assert main(["cell-restore", "--snapshot", SNAPSHOT, f"--grant={grant}"]) == 1

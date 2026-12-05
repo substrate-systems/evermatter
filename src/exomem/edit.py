@@ -279,6 +279,10 @@ def edit(
     )
     abs_path = editable.abs_path
     rel_path = editable.rel_path
+    if not validate_only:
+        from .write_intake_bound_target import remember_hash
+
+        remember_hash(vault_root, rel_path, editable.raw_hash)
     fm_text = editable.fm_text
     body = editable.body
 
