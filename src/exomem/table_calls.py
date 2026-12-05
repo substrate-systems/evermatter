@@ -98,7 +98,7 @@ def save_reply(
             reply: dict[str, Any] = {
                 "listed": None,
                 "text": ("This file is larger than a save reads, so its tables were not listed."
-                         + (" Preview the file to list them." if ref is not None else "")),
+                         + (f" Preview the file to list them.{_json_walk_limit(inspection)}" if ref is not None else "")),
             }
             if ref is not None and rule:
                 reply["text"] = f"{keep_rule()} {reply['text']}"
@@ -118,6 +118,16 @@ def save_reply(
         if rule:
             text = f"{keep_rule()} {text}"
     return {"text": text, **found}
+
+
+def _json_walk_limit(inspection: Inspection) -> str:
+    """For a JSON file, the size up to which a preview lists its tables: it parses the file whole, unlike a CSV file."""
+    if inspection.dataset_format != "json":
+        return ""
+    from .collection_store.import_draft import TABLE_WALK_BYTES
+
+    return (f" A preview lists the tables of a JSON file up to {TABLE_WALK_BYTES >> 20} MiB; of a larger one it reads "
+            "only the table that mapping.rows names.")
 
 
 def _text_table(content: str) -> tuple[str, int] | None:
@@ -253,7 +263,8 @@ def filing_reply(vault_root: Path, filed: Iterable[tuple[str, str, str | None]])
         checked += 1
         read += 0 if original is None else size
         inspection = inspect_source(io.BytesIO(original or b""), filename=name, size=size)
-        found = save_reply(root, source_ref=page_path, inspection=inspection, rule=False)
+        # A file that adoption stored beside its page is read at its own path; a page that fences it reads as it.
+        found = save_reply(root, source_ref=artifact_path or page_path, inspection=inspection, rule=False)
         if found is None:
             continue
         with_tables += 1

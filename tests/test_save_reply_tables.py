@@ -73,6 +73,8 @@ def test_a_file_over_the_inspection_limit_is_saved_with_the_preview_of_the_whole
     assert tables["listed"] is None and "not listed" in tables["text"]
     request = tables["preview"]["args"].get("import_request") or tables["preview"]["args"]["arguments"]["import_request"]
     assert request == {"mode": "preview", "source_ref": result.path}
+    # A preview parses a JSON file whole to list its tables, so the reply states the size it does that up to.
+    assert "up to 8 MiB" in tables["text"] and "mapping.rows" in tables["text"]
 
 
 @pytest.mark.parametrize("data", [b'{"rows": [{"id": 1}, ', b"\xff\xfe"], ids=["truncated", "encoding"])
@@ -145,3 +147,19 @@ def test_text_holding_a_table_leads_with_the_rule_and_names_the_file_door(store,
     assert "a table of 3 rows" in csv_text["text"] and "file name ending in .csv" in csv_text["text"]
     assert "a table of 18 rows" in json_text["text"] and "ending in .json" in json_text["text"]
     assert uneven is None
+
+
+def test_a_filed_file_stored_beside_its_page_previews_through_the_stored_original(store):
+    """Defect: a filing reply named the Source page of a file that adoption stored on its own, which a preview refuses."""
+    from test_records_from_saved_files import send
+
+    original = "Knowledge Base/Sources/Datasets/2026-12-05-loans.csv"
+    (store.root / original).parent.mkdir(parents=True, exist_ok=True)
+    (store.root / original).write_bytes(b"id,title\n1,Atlas\n2,Herbal\n")
+    (store.root / f"{original}.md").write_text(f"---\ntype: source\ntitle: Loans\nevidence_file: {original}\n---\n",
+                                                encoding="utf-8")
+    with request_scope(OWNER):
+        with preview_store(store.root, store.handle):
+            tables = table_calls.filing_reply(store.root, [("loans.csv", f"{original}.md", original)])
+        [listed] = tables["files"][0]["listed"]
+        assert send(store, listed["preview"])["rows"]["total"] == 2
