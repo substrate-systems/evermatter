@@ -2543,8 +2543,9 @@ def op_bootstrap(
             # the session's one emission, so the next recall would omit the list.
             payload["due_state"] = due_block
     except request_budget_module.ReadBudgetExhausted:
-        if budget is None or budget.remaining() > 0:
+        if budget is None:
             raise
+        # A busy read stops at once, with time left; the list is the only thing lost, never the instructions.
         due_block = None
         budget.note_truncated(due_stage)
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap

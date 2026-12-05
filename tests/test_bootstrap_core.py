@@ -101,6 +101,22 @@ def test_bootstrap_reports_due_state_skipped_when_no_time_remains(monkeypatch) -
     assert limited["budget"]["truncated"] == []
 
 
+def test_bootstrap_keeps_its_instructions_when_the_due_read_stops_on_a_busy_store(monkeypatch) -> None:
+    from exomem import due_state
+
+    def busy(*_args, **_kwargs):
+        raise request_budget.ReadBudgetExhausted("bootstrap.due_state")
+
+    complete = _bootstrap(monkeypatch, "balanced", None)
+    monkeypatch.setattr(due_state, "served", busy)
+    with request_budget.bound_to(50):
+        limited = _bootstrap(monkeypatch, "balanced", None)
+
+    assert limited["workflow"] == complete["workflow"]
+    assert "due_state" not in limited
+    assert limited["budget"]["truncated"] == ["bootstrap.due_state"]
+
+
 def _root() -> pathlib.Path:
     root = pathlib.Path(tempfile.mkdtemp())
     (root / "Knowledge Base").mkdir()

@@ -201,10 +201,7 @@ class _Resolver:
             # The writer's process-shared, freshness-checked resolver: the same vault-wide policy the edge was
             # authored under. A fresh `WikilinkResolver` read every page, about 6 s of CPU on every search while
             # an edge notice was open.
-            if self._bound_wait:
-                self._resolver = find.shared_resolver(self._root, bound_wait=True)
-            else:
-                self._resolver = find.shared_resolver(self._root)
+            self._resolver = find.shared_resolver(self._root, bound_wait=self._bound_wait)
         return self._resolver
 
     def __call__(self, raw: str) -> str | None:
