@@ -10320,6 +10320,11 @@ def op_capture_source(
         if source_redaction_warnings:
             source["warnings"] = [*source_redaction_warnings, *(source.get("warnings") or [])]
         out = {"source": source, "text_only": True}
+        if isinstance(content, str) and source.get("capture_outcome") != "reused" and custody_only is not True:
+            from . import table_calls
+
+            if (tables := table_calls.text_reply(vault_root, content)) is not None:
+                out["tables"] = tables
         if custody_only is True:
             out["custody_only"] = True
         if source_identity is not None:
