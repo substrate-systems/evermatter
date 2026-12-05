@@ -5213,6 +5213,10 @@ def _tls_answers(address: str, ca_pem: bytes) -> bool:
         return True
 
 
+# Rule 11's message in templates/cellctl.yaml: the scenario expects cellctl's PV patch only where this rule renders.
+RETAIN_PATCH_RULE_MESSAGE = "cellctl may only set a cell volume's reclaim policy to Retain, and change nothing else in it."
+
+
 @dataclass
 class ProtectedExecutor:
     """What the scenario reads: the cluster, the stand-ins and the facts read off the chart."""
@@ -5225,8 +5229,8 @@ class ProtectedExecutor:
     executor_ca: str
     executor_url: str
     cellctl_namespace: str
-    # The PV patch the chart grants cellctl for relocation's Retain step, when it renders that rule. Admission (rule 11)
-    # lets it change only the reclaim policy, and the PV's CSI source is immutable, so it cannot repoint the chain.
+    # Whether the chart renders admission rule 11, which confines cellctl's one PV patch, relocation's Retain step, to
+    # the reclaim policy. The PV's CSI source is immutable, so that patch cannot repoint the chain.
     cellctl_retain_patch: bool
     created_namespaces: list[str]
     created_volumes: list[str]
@@ -5385,11 +5389,12 @@ def protected_executor(
             grant_public_key=grant_public_key, executor_ca=executor_ca,
             executor_url=executor_env["EXOMEM_EXECUTOR_URL"],
             cellctl_namespace=cellctl_namespace, created_namespaces=[], created_volumes=[],
+            # Expected only where admission confines it: a rendered grant without rule 11 is the defect.
             cellctl_retain_patch=any(
-                doc["kind"] == "ClusterRole" and any(
-                    "persistentvolumes" in rule.get("resources", []) and "patch" in rule.get("verbs", [])
-                    for rule in doc.get("rules", []))
-                for doc in cellctl_identity),
+                doc["kind"] == "ValidatingAdmissionPolicy" and any(
+                    validation.get("message") == RETAIN_PATCH_RULE_MESSAGE
+                    for validation in doc["spec"].get("validations", []))
+                for doc in cellctl_documents),
         )
         stack.callback(_delete_case_objects, env)
         stack.callback(lambda: _print_executor_diagnostics(k3s.name, standin, state))

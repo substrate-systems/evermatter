@@ -177,6 +177,10 @@ jobs:
           require_output_version trivy "$TRIVY_VERSION" --version
           require_output_version shellcheck "$SHELLCHECK_VERSION" --version
           require_output_version oras "$ORAS_VERSION" version
+      - name: Regenerate cellctl's seccomp profile and require the committed copy
+        run: |
+          (cd infra/seccomp/cellctl && GOARCH=amd64 go run .)
+          git diff --exit-code -- infra/helm/platform/files/seccomp/
       - name: Terraform, TFLint, Checkov, Ansible, Helm, policy, SOPS, types, tests, and secret scan
         run: |
           EXOMEM_RUN_REAL_SOPS_TESTS=1 \

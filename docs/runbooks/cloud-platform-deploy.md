@@ -210,6 +210,63 @@ infra/scripts/apply_active_sops_secrets.py \
   --trust-contract infra/contracts/active-secret-registry-v1.json
 ```
 
+## Run cellctl under its seccomp profile
+
+By default cellctl's Pod runs under containerd's `RuntimeDefault` profile. The setting
+`cellctl.seccompProfile: Localhost` runs it under the static profile in
+`infra/helm/platform/files/seccomp/cellctl.json` instead. The profile is that default without pipe
+splicing, System V message queues, extended attribute writes, fileless execution, `ptrace`,
+`process_vm_*` and `modify_ldt`. It allows only the unix, inet and inet6 socket families and netlink route
+sockets, and socket pairs only for unix. It covers amd64 nodes only.
+
+The profile is static. A syscall that a later containerd adds to its default stays closed here. To change
+the profile, edit `infra/seccomp/cellctl/main.go`, run `GOARCH=amd64 go run .` in that directory and
+commit the new file. The Pod then needs the new file on its node first, as below.
+
+The deploy identity changes container images only, so the switch is an operator Helm upgrade. A node that
+joins later gets the file from the full `k3s` role run.
+
+1. Run the role's `cellctl_seccomp` tag over every node, with the inventory from "Converge the fleet". Do not pass `--limit`.
+
+   ```bash
+   (cd infra/ansible && ansible-playbook --inventory inventory.yml site.yml --tags cellctl_seccomp)
+   ```
+
+2. Print the profile's digest, then list the nodes that carry its label.
+
+   ```bash
+   digest=$(sha256sum infra/helm/platform/files/seccomp/cellctl.json | cut -c1-12)
+   echo "$digest"
+   kubectl get nodes -l "node-restriction.kubernetes.io/exomem-seccomp-cellctl-${digest}=installed"
+   ```
+
+3. Check that the node that `cellctl.nodeSelector` selects is in the list. Stop here if it is not.
+4. On each listed node, confirm that the profile file is still there. Run this command on the node.
+
+   ```bash
+   ls /var/lib/kubelet/seccomp/exomem/
+   ```
+
+   The output must name `cellctl-<digest>.json` with the digest from step 2. If it does not, run step 1 again.
+5. Set `cellctl.seccompProfile: Localhost` in the private platform values.
+6. Upgrade the release as in "Upgrade the release", then wait for cellctl.
+
+   ```bash
+   kubectl -n exomem-cloud rollout status deployment/cellctl --timeout=180s
+   kubectl -n exomem-cloud get deployment cellctl -o jsonpath='{.spec.template.spec.securityContext.seccompProfile}'
+   ```
+
+Expected result: the second command prints `"type":"Localhost"` and `exomem/cellctl-<digest>.json`, and the
+rollout completes. The `Recreate` strategy stops the old Pod first.
+
+The upgrade command refuses a `Localhost` deploy, before it changes anything, when no Ready, schedulable node
+matches cellctl's node selector, which includes amd64 and the label. If it does, run step 1 and start the upgrade again. The command does not read the file on the node.
+A labelled node whose file is gone makes cellctl fail with `CreateContainerError`. Running cells keep serving,
+but a cell that cellctl had stopped stays stopped until the file is back. Step 4 catches that case before the upgrade.
+
+To revert, set `cellctl.seccompProfile: RuntimeDefault` and upgrade the release. Files and labels of an
+older digest stay on the nodes and do no harm.
+
 ## Render and upgrade the release
 
 ### Prepare the cell image floor
@@ -346,6 +403,8 @@ uv run --frozen python infra/scripts/platform_upgrade.py "$TAG"
   `barriers_crossed` records a crossing, and `cloud-deploy` stops on an unrecorded entry of either
   scope. Record it here once its runbook step is done; the command prints a note while one is open.
 - A secret-contract change with no barrier entry stops the command and names the omission.
+- A `Localhost` cellctl seccomp profile with no Ready, schedulable node that matches cellctl's node selector stops the command at
+  `cellctl-seccomp`. Follow "Run cellctl under its seccomp profile".
 - On success it records the platform Deployment and dispatches `cloud-deploy`; on a failed
   upgrade it records `failure` and dispatches nothing.
 

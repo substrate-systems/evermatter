@@ -8,6 +8,7 @@ dataclasses are the shape; decide.py is the only decision logic.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime
@@ -21,6 +22,10 @@ from .imports import ImportRow
 from .state import CellRow, RolloutRow
 
 logger = logging.getLogger("cellctl")
+
+# A held cell row clears within a short transaction; past this the next reconcile pass retries.
+_IMPORT_LOCK_ATTEMPTS = 3
+_IMPORT_LOCK_BACKOFF_SECONDS = 0.05
 
 OBSERVED_COLUMNS = (
     "observed_generation",
@@ -503,8 +508,19 @@ async def write_import(connection: asyncpg.Connection, import_id: str, updates: 
     values = {name: json.dumps(value) if name == "part_urls" and value is not None else value
               for name, value in updates.items()}
     assignments, parameters = _assignments(values, start=2)
-    await connection.execute(f"UPDATE exomem_cloud_imports SET {assignments} WHERE import_id=$1",
-                             uuid.UUID(import_id), *parameters)
+    # Substrate's import authority trigger takes the cell row FOR SHARE NOWAIT, so the write fails with
+    # 55P03 while another transaction holds that row. The UPDATE is idempotent: retry it a few times
+    # inside a savepoint, so a caller's open transaction survives a refused attempt.
+    for attempt in range(_IMPORT_LOCK_ATTEMPTS):
+        try:
+            async with connection.transaction():
+                await connection.execute(f"UPDATE exomem_cloud_imports SET {assignments} WHERE import_id=$1",
+                                         uuid.UUID(import_id), *parameters)
+            return
+        except asyncpg.exceptions.LockNotAvailableError:
+            if attempt == _IMPORT_LOCK_ATTEMPTS - 1:
+                raise
+            await asyncio.sleep(_IMPORT_LOCK_BACKOFF_SECONDS * (attempt + 1))
 
 
 async def finalize_import(
