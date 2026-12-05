@@ -455,6 +455,11 @@ def _build(spec: RegistrySpec, text: str | None) -> Snapshot:
     )
 
 
+def effective_entries(spec: RegistrySpec, text: str | None) -> Mapping[str, Entry]:
+    """Every effective entry, pack and vault, that ``spec`` has for an overlay ``text`` (None: no overlay)."""
+    return _build(spec, text).entries
+
+
 def load(
     spec: RegistrySpec, vault_root: Path | None, *,
     configured: Callable[[], dict[str, Any] | None] | None = None,
