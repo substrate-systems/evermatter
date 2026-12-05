@@ -451,7 +451,7 @@ class CreateNote(Wire):
     type: str | None = None
     project: str | None = Field(default=None, description="The note's project key; a new one registers itself.")
     projects: list[str] | None = Field(default=None, description="The note's project keys; a new one registers itself.")
-    sources: list[str] | None = Field(default=None, description="Page titles; a Source you just saved, by its `cite_as`.")
+    sources: list[str] | None = Field(default=None, description="Page titles, or the path a save_source reply gave.")
     tags: list[str] | None = None
     fields: dict[str, Any] | None = Field(default=None, description="Type-specific metadata, such as severity or hypothesis.")
     unlinked_reason: str | None = _UNLINKED
@@ -1088,7 +1088,7 @@ class AddRecord(Wire):
     )
     body: str | None = None
     hold: bool | None = None
-    held: str | None = Field(default=None, description="Full held_id from inspect_memory records.inspect, never a prefix.")
+    held: str | None = Field(default=None, description="Full held id from inspect_memory records.inspect, never a prefix.")
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     sensitivity: list[str] | None = Field(
         default=None,

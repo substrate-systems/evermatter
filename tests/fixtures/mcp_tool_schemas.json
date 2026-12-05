@@ -168,7 +168,7 @@
         },
         "held": {
           "type": "string",
-          "description": "Full held_id from inspect_memory records.inspect, never a prefix."
+          "description": "Full held id from inspect_memory records.inspect, never a prefix."
         },
         "effective_at": {
           "type": "string",
@@ -258,7 +258,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Page titles; a Source you just saved, by its `cite_as`."
+          "description": "Page titles, or the path a save_source reply gave."
         },
         "tags": {
           "items": {
