@@ -1021,6 +1021,14 @@ def observe_memory(
             if expected_unit is None
             else _round_tripped_unit(preflight.after.document, expected_unit)
         )
+        suffix_read = (
+            _suffix_read_fields(proposed_unit, expected_unit["tags"], expected_unit["context"])
+            if expected_unit is not None
+            else None
+        )
+        suffix_outcome = (
+            _suffix_read_outcome(suffix_read, preview=previewing) if suffix_read is not None else None
+        )
 
         if target_fingerprints is not None:
             # An episode correction must not change a different claim after target drift.
@@ -1083,6 +1091,8 @@ def observe_memory(
                 dated_default_kind=dated_default_kind,
                 dated_default_outcome=dated_default_outcome,
                 placement_outcome=placement_outcome,
+                suffix_read=suffix_read,
+                suffix_outcome=suffix_outcome,
                 warnings=link_warnings,
             )
 
@@ -1204,6 +1214,8 @@ def observe_memory(
             dated_default_kind=dated_default_kind,
             dated_default_outcome=dated_default_outcome,
             placement_outcome=placement_outcome,
+            suffix_read=suffix_read,
+            suffix_outcome=suffix_outcome,
             timings=(
                 timings.as_dict() if timings is not None and write_timings_enabled() else None
             ),
@@ -3119,7 +3131,10 @@ def _assert_round_trip(
         and relation_values == relations
     )
     if compact:
-        matches = common_matches and unit.tags == tags and unit.context == context
+        matches = (common_matches and unit.tags == tags and unit.context == context) or _suffix_read_from_text(
+            unit, kind=kind, category=category, content=content, tags=tags, context=context,
+            relation_values=relation_values, relations=relations, anchor=anchor,
+        )
     else:
         # Preserved rows are part of the expectation, so a reconstruction that
         # drops one fails the write instead of round-tripping its own deletion.
@@ -3158,6 +3173,67 @@ def _assert_round_trip(
             "Move reserved trailing syntax into explicit tags/context/relations fields "
             "or select content that round-trips without reinterpretation.",
         )
+
+
+def _suffix_read_from_text(
+    unit: Any,
+    *,
+    kind: str,
+    category: str,
+    content: str,
+    tags: tuple[str, ...],
+    context: str | None,
+    relation_values: tuple[tuple[str, str], ...],
+    relations: tuple[tuple[str, str], ...],
+    anchor: str | None,
+) -> bool:
+    """Whether the parser read trailing tags or context out of the written text and changed nothing else.
+
+    The parse is accepted when the fields it read render the very line that the arguments rendered:
+    nothing the caller wrote was moved or dropped, and only where the text ends reads as syntax.
+    """
+    if (
+        unit.kind != kind
+        or unit.category_key != category
+        or unit.anchor != anchor
+        or relation_values != relations
+        or unit.tags[len(unit.tags) - len(tags) :] != tags
+        or (context is not None and unit.context != context)
+    ):
+        return False
+
+    def line(text: str, line_tags: tuple[str, ...], line_context: str | None) -> str:
+        return _render_unit(
+            kind=kind, category=category, content=text, tags=line_tags, context=line_context,
+            relations=(), anchor=anchor or "",
+        )
+
+    return line(unit.content, unit.tags, unit.context) == line(content, tags, context)
+
+
+def _suffix_read_fields(
+    unit: Any, tags: tuple[str, ...], context: str | None,
+) -> dict[str, Any] | None:
+    """The tags and context that the parser read out of the written text, or None when it read none."""
+    read_tags = list(unit.tags[: len(unit.tags) - len(tags)])
+    read_context = unit.context if context is None else None
+    if not read_tags and read_context is None:
+        return None
+    return {"tags": read_tags, "context": read_context}
+
+
+def _suffix_read_outcome(read: Mapping[str, Any], *, preview: bool) -> str:
+    """The sentence that names what the parser read from the end of the text."""
+    named = [f"#{tag}" for tag in read["tags"]]
+    what = ["tags"] if named else []
+    if read["context"] is not None:
+        named.append(f"({read['context']})")
+        what.append("the context")
+    verb = ("would read", "would save") if preview else ("read", "saved")
+    return (
+        f"The text ends with {' '.join(named)}; Evermatter {verb[0]} that as {' and '.join(what)} "
+        f"and {verb[1]} the line as you wrote it."
+    )
 
 
 #: How many dropped relations the outcome sentence names before it counts the rest.
@@ -3215,6 +3291,8 @@ def _result(
     dated_default_kind: str | None = None,
     dated_default_outcome: str | None = None,
     placement_outcome: str | None = None,
+    suffix_read: Mapping[str, Any] | None = None,
+    suffix_outcome: str | None = None,
     timings: dict[str, Any] | None = None,
     warnings: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -3241,6 +3319,10 @@ def _result(
         value["observation_at_end"] = True
         outcome = value.get("outcome")
         value["outcome"] = f"{outcome} {placement_outcome}" if outcome else placement_outcome
+    if suffix_read is not None and suffix_outcome is not None:
+        value["suffix_read"] = dict(suffix_read)
+        outcome = value.get("outcome")
+        value["outcome"] = f"{outcome} {suffix_outcome}" if outcome else suffix_outcome
     if timings is not None:
         value["timings"] = timings
     if warnings:

@@ -57,11 +57,10 @@ _ACTIVE_RELEASE_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] =
 _ACTIVE_ADMISSION_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
 # Covers the usual exact lookup: two snapshots, three issuer reads, the reply and the host check.
-# A slower lookup refuses retryably until it can read a row.
+# A slower round ends unverified, and the next round starts the lookup again.
 _REFERENCE_RESPONSE_SECONDS = 0.95
-# A lookup that has read its row by the cutoff runs on: its later stages carry their own allowances.
-# A worker that stalls past this extra time refuses as missing.
-_REFERENCE_LATE_SECONDS = 2.0
+# A lookup repeats its rounds for this long at most, and never past the request budget less its delivery reserve.
+_REFERENCE_REPEAT_SECONDS = 20.0
 _REFERENCE_SLOT_POLL_SECONDS = 0.01
 
 
@@ -107,9 +106,6 @@ class _ReferenceIssuerReservation:
         self.slot = slot
         self._lock = threading.Lock()
         self._checking = self._closed = False
-        # Set before the lookup can read a row. From then on a refusal reads the same for foreign and
-        # missing references, and an outcome still unknown at the late deadline refuses retryably.
-        self.rows_read = False
 
     def acquire(self, *, timeout: float) -> bool:
         if timeout != 0:
@@ -261,12 +257,6 @@ def reserve_receipt_reader(principal: RequestPrincipal) -> _ReferenceIssuerReser
     return _ReferenceIssuerReservation(slot)
 
 
-def note_rows_read() -> None:
-    """Mark the current exact lookup as reading rows: its refusals must now read alike for every reference."""
-    if (reservation := _REFERENCE_ISSUER.get()) is not None:
-        reservation.rows_read = True
-
-
 @contextmanager
 def receipt_issuer_binding(reservation: _ReferenceIssuerReservation | None) -> Iterator[None]:
     token = _REFERENCE_ISSUER.set(reservation)
@@ -279,12 +269,36 @@ def receipt_issuer_binding(reservation: _ReferenceIssuerReservation | None) -> I
 async def bounded_reference_response(
     principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]], *, entered: float | None = None,
 ) -> Any:
-    """Release a prepared exact receipt, or hold all refusals to the same cutoff.
+    """Release a prepared exact receipt, repeating the lookup while its login or store cannot be verified.
 
-    Return None to refuse the receipt as missing. Raise `StatusUnavailable` when the login or the
-    store could not be checked in time, at the cutoff when the lookup had not read a row by then.
-    A lookup that read its row by the cutoff releases its receipt when it finishes, within the late
-    allowance.
+    Return None to refuse the receipt as missing. Raise `StatusUnavailable` when no round could verify the
+    login and the store before the total ends: `_REFERENCE_REPEAT_SECONDS` from `entered`, or the request
+    budget less its delivery reserve when that is shorter. Every round runs the whole lookup again and lasts
+    the same time for every reference, so a foreign, a missing and an unverifiable reference stay alike.
+    """
+    began = time.monotonic() if entered is None else entered
+    budget_end = request_budget.budget_seconds() - request_budget.DELIVERY_RESERVE_SECONDS
+    last_end = began + max(0.0, min(_REFERENCE_REPEAT_SECONDS, budget_end))
+    round_entered = entered
+    while True:
+        try:
+            return await _reference_round(principal, prepare, entered=round_entered)
+        except StatusUnavailable as unchecked:
+            if time.monotonic() + _REFERENCE_RESPONSE_SECONDS > last_end:
+                if unchecked.__cause__ is not None:
+                    # The class only: its message could carry a reference or a path.
+                    _log.warning("exact receipt lookup could not verify, last error %s", type(unchecked.__cause__).__name__)
+                raise
+        round_entered = None
+
+
+async def _reference_round(
+    principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]], *, entered: float | None,
+) -> Any:
+    """One round of an exact lookup: release its receipt, or hold every refusal to the same cutoff.
+
+    `prepare` returns None for a typed refusal. Any error it raises, and a round that ends before it
+    answers, leave the outcome unknown: the round raises `StatusUnavailable`, never a missing receipt.
     """
     from .governance.projection_timing import surface_refusal_floor
 
@@ -295,6 +309,7 @@ async def bounded_reference_response(
     slot = _IssuerReleaseSlot(login, exact=True) if login is not None else None
     # A partially bound login can never release a receipt. Any other login can retry.
     acquired, unchecked = False, slot is not None
+    failure: BaseException | None = None
     # An earlier lookup from the same login can hold the slot. Wait for it within this cutoff.
     while slot is not None and loop.time() < deadline:
         if acquired := slot.acquire(timeout=0):
@@ -302,8 +317,8 @@ async def bounded_reference_response(
         await asyncio.sleep(min(_REFERENCE_SLOT_POLL_SECONDS, deadline - loop.time()))
     if acquired:
         reservation = _ReferenceIssuerReservation(slot)
-        # The cutoff cancels a lookup that has not read its row. The late allowance bounds the rest.
-        scope = anyio.CancelScope(deadline=deadline + _REFERENCE_LATE_SECONDS)
+        # The cutoff cancels a lookup that has not answered.
+        scope = anyio.CancelScope(deadline=deadline)
 
         async def prepare_before_cutoff():
             binding = _REFERENCE_ISSUER.set(reservation)
@@ -337,29 +352,25 @@ async def bounded_reference_response(
         task.add_done_callback(finish)
         try:
             done, _ = await asyncio.wait({task}, timeout=max(0, deadline - loop.time()))
-            if not done and reservation.rows_read:
-                # Only the sender's own receipt can come back from here. A refusal past the cutoff
-                # leaves when its work ends: foreign and missing references differ in that work only
-                # by a row parse and at most two alias reads.
-                done, _ = await asyncio.wait({task}, timeout=max(0, scope.deadline - loop.time()))
         except BaseException:
             scope.cancel()
             raise
         if done and not task.cancelled():
-            error = task.exception()
-            if error is None and (response := task.result()) is not None:
+            failure = task.exception()
+            if failure is None and (response := task.result()) is not None:
                 reservation.close()
                 return response
-            # A lookup that the late deadline cancelled ends without an answer: unknown, not missing.
-            unchecked = isinstance(error, StatusUnavailable) or scope.cancelled_caught
+            # A lookup that the cutoff cancelled ends without an answer: unknown, not missing.
+            unchecked = failure is not None or scope.cancelled_caught
         else:
-            # No answer by the cutoff, or by the late deadline after a row read: the outcome is
-            # unknown, never a missing receipt. Every reference kind reaches here the same way.
+            # No answer by the cutoff: the outcome is unknown, never a missing receipt.
+            # Every reference kind reaches here the same way.
             scope.cancel()
             unchecked = True
     await asyncio.sleep(max(0, deadline - loop.time()))
     if unchecked:
-        raise StatusUnavailable
+        # StatusUnavailable from `prepare` is its own retryable answer, and it needs no log line.
+        raise StatusUnavailable from (None if isinstance(failure, StatusUnavailable) else failure)
     return None
 
 
@@ -409,9 +420,33 @@ def older_failed_counts(conn: sqlite3.Connection, allowed: Scopes) -> tuple[int,
 
 def _binding_range(access: str) -> tuple[str, str]:
     """The key range that holds every access scope of this access scope's client binding."""
-    binding = json.dumps(json.loads(access)[:-1], ensure_ascii=False, separators=(",", ":"))
-    # Every access scope of this binding starts with the binding list and a comma. "-" follows "," in byte order.
-    return binding[:-1] + ",", binding[:-1] + "-"
+    return _prefix_range(json.loads(access)[:-1])
+
+
+def _prefix_range(parts: list[Any]) -> tuple[str, str]:
+    """The key range of every scope whose list starts with `parts`."""
+    prefix = json.dumps(parts, ensure_ascii=False, separators=(",", ":"))
+    # Such a scope starts with the prefix list and a comma. "-" follows "," in byte order.
+    return prefix[:-1] + ",", prefix[:-1] + "-"
+
+
+#: The scope list's leading parts that name one client registration: the audience, the issuer family,
+#: the client's issuer and its client id. Later parts are the generation, the session audience and the login.
+_REGISTRATION_PARTS = 4
+
+
+def registration_range(scope: str) -> tuple[str, str] | None:
+    """The key range of every scope of the client registration that `scope` belongs to.
+
+    None for a scope that names no client, such as the local owner's.
+    """
+    try:
+        parts = json.loads(scope)
+    except ValueError:
+        return None
+    if not isinstance(parts, list) or len(parts) <= _REGISTRATION_PARTS:
+        return None
+    return _prefix_range(parts[:_REGISTRATION_PARTS])
 
 
 def row_matches(row: sqlite3.Row, allowed: Scopes, *, prior_login=None) -> bool:

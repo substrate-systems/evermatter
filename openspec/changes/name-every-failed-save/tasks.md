@@ -1,0 +1,29 @@
+## 1. Definite refusals
+
+- [x] 1.1 End a replayed save `failed` with the retained public refusal when one exists for its receipt and generation. Make the store writer's held-candidate rejection the definite type. Evidence: `tests/test_collection_store_service.py::test_a_queued_store_save_refused_for_its_value_ends_failed_not_unknown`, red on `origin/main` with `MUTATION_OUTCOME_UNKNOWN`, green here.
+
+## 2. Receipt lookups
+
+- [x] 2.1 Repeat the whole bounded lookup in equal rounds for `min(20 s, request budget - delivery reserve)` from entry. Remove the 2 s late allowance and its tests. Evidence: the first-round, unexpected-error and never-verifies tests in `tests/test_write_intake.py`, red on `origin/main`.
+- [x] 2.2 Count any error that is not a typed refusal as not verified and log its class at warning. Keep a foreign and a missing reference alike. Evidence: the same tests, and the foreign-versus-missing cases that already ran.
+
+## 3. Observation suffix
+
+- [x] 3.1 Accept the parser's fields for a compact observation whose only difference is trailing tags or context read out of the content, and name them in the reply. Evidence: `tests/test_observe_memory.py`, the trailing-tags cases and the byte-identical cases, red on `origin/main`.
+
+## 4. Named failures
+
+- [x] 4.1 Name up to five failed saves on the sender's next owner reply, with the reason and the next step, from the registration's scopes, gated by the stored-details disclosure basis. Evidence: `tests/test_write_intake_notice.py`, the named, later-sign-in, other-client and restricted cases.
+- [x] 4.2 Clear a named save on dismissal, supersession or a settle as committed, and never name a queued save. Evidence: the dismissal, settled-committed and queued-save cases in the same file.
+- [x] 4.3 Keep the read to one range query and at most two indexed seeks of five rows per scope. Evidence: the same-statements case in the same file.
+- [ ] 4.4 Prove on a real model that a reply carrying a named failure makes the agent tell the person what failed and why, and does not make it resend blindly. Held until the next real-model run of the save corpus.
+
+- [x] 4.5 Name the receipt on every refusal about an accepted save, and let a dispatched save write its open receipt without a fresh issuer proof. Withhold the names, not the count, when the final login check fails. Evidence: `tests/test_save_answer_receipt.py::test_a_request_past_the_ceiling_is_receipted_while_the_issuer_cannot_confirm_its_login` and `tests/test_write_intake.py::test_a_login_check_that_ends_an_accepted_save_names_the_receipt_the_save_wrote`, red on `origin/main`.
+
+## 5. Lifecycle slot
+
+- [x] 5.1 Replace a stale prepared slot on a live page with the next transition, and log the page and the slot. Keep the refusal where a trash proof exists. Evidence: `tests/test_stale_lifecycle_slot.py`, red on `origin/main` with `LIFECYCLE_TRANSITION_STALE`.
+
+## 6. Delivery
+
+- [x] 6.1 Add the user note under `user-notes/`.

@@ -1,9 +1,13 @@
-"""The count-only save notice for owner replies from the serving process.
+"""The save notice for owner replies from the serving process.
 
-The notice counts the caller's unresolved saves in two groups: failed saves (failed rows whose
-outcome is known, and kept rows past their grace) and saves not confirmed (outcome-unknown rows).
-It adds a line while the caller's scope or the cell is at a kept cap. It names no title, reference
-or argument, so a reply needs no login or disclosure check to carry it, and it records no delivery.
+The notice counts the unresolved saves of the caller's client registration in two groups: failed
+saves (failed rows whose outcome is known, and kept rows past their grace) and saves not confirmed
+(outcome-unknown rows). It adds a line while the caller's scope or the cell is at a kept cap.
+
+Where the caller's current access shows stored save details, the notice also names up to five of
+those saves, newest first, with the reason each one ended. A caller that cannot see stored details
+gets the counts alone, so the counts need no disclosure check. The notice records no delivery: a
+save stays named on every reply until it is dismissed, settled or superseded.
 
 The counts come from count rows that the intake's own triggers keep in the same transaction as
 each change, whichever process makes it: the receipt counts, the kept totals and the
@@ -22,7 +26,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +44,33 @@ _READ_SECONDS = 0.05
 _RETRY_FIRST_SECONDS, _RETRY_MOST_SECONDS, _UNKNOWN_AFTER_SECONDS = 1.0, 30.0, 60.0
 #: Callers whose counts one process keeps; past it the cache starts again.
 _CACHED_CALLERS = 1024
+#: A notice names at most this many saves; its counts still cover every one.
+NAMED_LIMIT = 5
+#: A read looks for names in this many scopes of the registration, the caller's own first.
+_NAMED_SCOPES = 8
+#: The longest refusal message or remediation that the notice quotes.
+_REASON_CHARS = 240
+
+
+#: How a named save ended. They are this module's own labels for the three ways a failed row reads.
+NOT_SAVED, NOT_CONFIRMED, SAVED_FOLLOW_UP_FAILED = "not_saved", "not_confirmed", "saved_follow_up_failed"
+
+
+@dataclass(frozen=True, slots=True)
+class Named:
+    """One failed save as the notice names it: what it was, and why it ended."""
+
+    ref: str
+    seq: int
+    outcome: str
+    tool: str
+    #: The save's title, or the note or collection it targets; None for a save that named neither.
+    label: str | None
+    code: str | None
+    message: str | None
+    remediation: str | None
+    #: When a kept save was told to its sender; the notice names it once its grace has ended.
+    told_at: float | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,6 +79,25 @@ class Counts:
     unconfirmed: int = 0
     full: bool = False
     unknown: bool = False
+    named: tuple[Named, ...] = ()
+
+
+def _clip(text: str | None) -> str:
+    text = " ".join((text or "").split())
+    return text if len(text) <= _REASON_CHARS else text[:_REASON_CHARS].rstrip() + "..."
+
+
+def _named_line(save: Named) -> str:
+    what = save.tool if save.label is None else f'{save.tool} "{save.label}"'
+    if save.outcome == NOT_CONFIRMED:
+        return (f"Not confirmed: {what}. It may have landed; check it before you send it again. "
+                f"({save.ref})")
+    if save.outcome == SAVED_FOLLOW_UP_FAILED:
+        return f"Saved, but its follow-up failed: {what}. ({save.ref})"
+    reason = " ".join(part for part in (
+        f"{save.code}:" if save.code else "", _clip(save.message), _clip(save.remediation),
+    ) if part)
+    return f"Not saved: {what}.{' ' + reason if reason else ''} ({save.ref})"
 
 
 def lines(counts: Counts) -> list[str]:
@@ -61,6 +111,14 @@ def lines(counts: Counts) -> list[str]:
         groups.append("1 save not confirmed" if counts.unconfirmed == 1
                       else f"{counts.unconfirmed} saves not confirmed")
     found = [", ".join(groups) + "; see review."] if groups else []
+    if counts.named:
+        found += [_named_line(save) for save in counts.named]
+        more = counts.failed + counts.unconfirmed - len(counts.named)
+        if more > 0:
+            found.append(f"And {more} more; see review.")
+        found.append("Tell the person what failed and why. Send each one again once its reason is "
+                     "fixed, or prepare a dismissal in review for the person to confirm. It stays "
+                     "listed until then.")
     return [*found, FULL_LINE] if counts.full else found
 
 
@@ -74,13 +132,17 @@ class _Read:
     #: When each open kept row still in its grace was named, as the read found them.
     told: tuple[float, ...]
     full: bool
+    #: The newest failed and kept saves of the registration, newest first.
+    named: tuple[Named, ...] = ()
 
     def counts(self, now: float) -> Counts:
         from .write_intake_kept import GRACE_SECONDS
 
         in_grace = sum(1 for told_at in self.told if told_at > now - GRACE_SECONDS)
+        named = tuple(save for save in self.named
+                      if save.told_at is None or save.told_at <= now - GRACE_SECONDS)[:NAMED_LIMIT]
         return Counts(failed=self.failed + self.open_kept - in_grace, unconfirmed=self.unconfirmed,
-                      full=self.full)
+                      full=self.full, named=named)
 
 
 class _Counter:
@@ -182,46 +244,122 @@ class _Counter:
         return Counts(unknown=True)
 
 
+def _registration_scopes(conn: sqlite3.Connection, scopes: tuple[str, ...]) -> tuple[str, ...]:
+    """The caller's scopes, then the other scopes of its client registration that hold a failed or kept save.
+
+    A later sign-in of the same client has a scope of its own, so a failure under the earlier one
+    stays the registration's. The receipt counts hold one row per scope and state, so the read sees
+    only scopes that hold such a save.
+    """
+    from . import write_intake, write_intake_access, write_intake_kept
+
+    found = dict.fromkeys(scopes)
+    span = write_intake_access.registration_range(scopes[0])
+    if span is not None:
+        found.update(dict.fromkeys(scope for (scope,) in conn.execute(
+            "SELECT DISTINCT scope FROM intake_receipt_counts WHERE scope >= ? AND scope < ? "
+            "AND state IN (?, ?) AND n > 0 ORDER BY scope",
+            (*span, write_intake.FAILED, write_intake_kept.KEPT),
+        )))
+    return tuple(found)
+
+
 def _read(conn: sqlite3.Connection, scopes: tuple[str, ...]) -> _Read:
-    """The scopes' count rows in one read transaction, under the read bound."""
+    """The registration's count rows and its newest failed saves in one read transaction, under the read bound."""
     from . import write_intake, write_intake_access, write_intake_kept
 
     told_before = time.time() - write_intake_kept.GRACE_SECONDS
     failed = unconfirmed = open_kept = 0
     told: list[float] = []
+    named: list[Named] = []
     full = False
     if not write_intake_access.indexed(conn):
         raise sqlite3.OperationalError("intake receipt count projection is incomplete")
     if not write_intake_kept.ready(conn):
         raise sqlite3.OperationalError("intake kept count formula is out of date")
     limits = write_intake_kept.Limits.configured()
-    for scope in scopes:
-        # The receipt counts hold every failed row of the scope, outcome-unknown ones included.
-        failed += conn.execute(
+    for position, scope in enumerate(_registration_scopes(conn, scopes)):
+        scope_failed = conn.execute(
             "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts "
             "WHERE scope = ? AND state = ?", (scope, write_intake.FAILED),
         ).fetchone()[0]
+        # The receipt counts hold every failed row of the scope, outcome-unknown ones included.
         unknown = conn.execute(
             "SELECT COALESCE(SUM(n), 0) FROM intake_unknown_counts WHERE scope = ?", (scope,),
         ).fetchone()[0]
-        failed, unconfirmed = failed - unknown, unconfirmed + unknown
-        totals = write_intake_kept._totals(conn, scope)  # noqa: SLF001
-        full = full or write_intake_kept._full(limits, *totals, 1) is not None  # noqa: SLF001
+        failed, unconfirmed = failed + scope_failed - unknown, unconfirmed + unknown
+        if scope in scopes:
+            # A cap is the caller's own: another login's kept rows do not fill its room.
+            totals = write_intake_kept._totals(conn, scope)  # noqa: SLF001
+            full = full or write_intake_kept._full(limits, *totals, 1) is not None  # noqa: SLF001
         row = conn.execute(
             "SELECT open_kept FROM intake_kept_totals WHERE scope = ?", (scope,),
         ).fetchone()
         scope_open = row[0] if row is not None else 0
+        in_grace = 0
         if scope_open > 0:
             open_kept += scope_open
             # A literal state, not a parameter: SQLite uses a partial index only for its own
             # predicate.
-            told += [told_at for (told_at,) in conn.execute(
+            in_scope = [told_at for (told_at,) in conn.execute(
                 "SELECT told_at FROM intake INDEXED BY intake_kept_grace WHERE scope = ? "
                 "AND state = 'kept' AND superseded_at IS NULL AND told_at > ? LIMIT ?",
                 (scope, told_before, scope_open),
             )]
+            told += in_scope
+            in_grace = len(in_scope)
+        if position < _NAMED_SCOPES and (scope_failed or scope_open):
+            named += _named(conn, scope, failed=scope_failed, kept=scope_open, in_grace=in_grace)
+    named.sort(key=lambda save: -save.seq)
     return _Read(failed=max(0, failed), unconfirmed=unconfirmed, open_kept=open_kept,
-                 told=tuple(told), full=full)
+                 told=tuple(told), full=full, named=tuple(named[:NAMED_LIMIT + len(told)]))
+
+
+def _named(conn: sqlite3.Connection, scope: str, *, failed: int, kept: int, in_grace: int) -> list[Named]:
+    """The scope's newest failed and kept saves, in at most two indexed seeks of a few rows each.
+
+    A kept save still in its grace is read too, so that it is named once its grace ends with no
+    store change; the notice drops it until then.
+    """
+    from . import write_intake, write_intake_access, write_intake_kept
+
+    titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
+    titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
+    # A refusal's public fields come from the stored error; a row with no valid error names none.
+    reason = "".join(f", CASE WHEN json_valid(intake.error) THEN json_extract(intake.error, '$.{field}') END "
+                     f"AS {field}" for field in ("code", "message", "remediation"))
+    columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, "
+               f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
+               f"{'title_row.title' if titled else 'NULL'} AS title{reason}")
+    rows = []
+    if failed:
+        rows += conn.execute(
+            f"SELECT {columns} FROM intake_scoped_receipts AS scope_row INDEXED BY intake_receipt_scope "
+            f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? AND scope_row.state = ? "
+            "ORDER BY scope_row.seq DESC LIMIT ?", (scope, write_intake.FAILED, NAMED_LIMIT),
+        ).fetchall()
+    if kept:
+        rows += conn.execute(
+            f"SELECT {columns} FROM intake INDEXED BY intake_kept_grace{titles} WHERE intake.scope = ? "
+            "AND intake.state = 'kept' AND intake.superseded_at IS NULL ORDER BY intake.seq DESC LIMIT ?",
+            (scope, NAMED_LIMIT + in_grace),
+        ).fetchall()
+    return [Named(
+        ref=write_intake.ref_for(row["id"]), seq=row["seq"], outcome=_outcome(row),
+        tool=write_intake._listed_tool(row["command"]),  # noqa: SLF001
+        label=row["title"] if isinstance(row["title"], str) and row["title"].strip() else None,
+        code=row["code"], message=row["message"], remediation=row["remediation"],
+        # A kept row with no recorded telling is past its grace, as the counts read it.
+        told_at=row["told_at"] if row["state"] == write_intake_kept.KEPT and row["told_at"] else None,
+    ) for row in rows]
+
+
+def _outcome(row: sqlite3.Row) -> str:
+    from . import write_intake_access
+
+    if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
+        return SAVED_FOLLOW_UP_FAILED
+    return NOT_CONFIRMED if row["unresolved"] else NOT_SAVED
 
 
 _COUNTERS: dict[Path, _Counter] = {}
@@ -240,9 +378,11 @@ def _counter(vault_root: Path) -> _Counter:
 def save_notice(vault_root: Path, who: Any) -> str | None:
     """The notice for caller `who` of the serving process, or None when it hears nothing.
 
-    The notice requires a drainer, a direct owner and a way for the person to review a save.
+    The notice requires a drainer, a direct owner and a way for the person to review a save. A signed
+    login's names leave only after the transport's final login check: the delivery keeps the notice
+    without them, and `without_names` puts it in their place when that check cannot release them.
     """
-    from . import write_intake, write_intake_kept
+    from . import write_intake, write_intake_access, write_intake_kept
 
     if write_intake.drainer_for(vault_root) is None or not write_intake_kept.person_parts_on():
         return None
@@ -250,12 +390,28 @@ def save_notice(vault_root: Path, who: Any) -> str | None:
     if not scopes:
         return None
     counts = _counter(vault_root).counts(scopes)
+    if counts is not None and counts.named and not write_intake._stored_details_admitted(  # noqa: SLF001
+        vault_root, who,
+    ):
+        # Names are stored display text: the caller needs a current unrestricted disclosure basis.
+        counts = replace(counts, named=())
     found = lines(counts) if counts is not None else []
+    if counts is not None and counts.named and who is not None and write_intake_access.needs_authoritative_release(who):
+        delivery = write_intake._RECEIPT_DELIVERY.get()  # noqa: SLF001
+        if delivery is not None:
+            delivery.notice_without_names = "\n".join(lines(replace(counts, named=())))
     return "\n".join(found) if found else None
 
 
 def with_save_notice(result: Any, notice: str | None) -> Any:
     """`result` with `notice` as its `save_notice`; a reply that is no object stays as it is."""
     if notice is None or not isinstance(result, Mapping) or NOTICE_KEY in result:
+        return result
+    return {**result, NOTICE_KEY: notice}
+
+
+def without_names(result: Any, notice: str) -> Any:
+    """`result` with `notice` in place of its `save_notice`, after its final login check withheld the names."""
+    if not isinstance(result, Mapping) or NOTICE_KEY not in result:
         return result
     return {**result, NOTICE_KEY: notice}

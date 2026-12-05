@@ -267,7 +267,7 @@ When the caller has failed saves, the `unsettled_writes` block SHALL name how to
 
 ### Requirement: Other owner logins see only a count of failed saves
 
-The `unsettled_writes` block of every verified login of the owner account SHALL give the number of failed saves that the owner's other logins sent and that are not dismissed. It SHALL carry no title, argument, reference or time of those saves. It SHALL name the owner's local `evermatter intake list` as the next step for them.
+The `unsettled_writes` block of every verified login of the owner account SHALL give the number of failed saves that the owner's other logins sent and that are not dismissed. It SHALL carry no title, argument, reference or time of those saves. It SHALL name the owner's local `evermatter intake list` as the next step for them. A later sign-in of the same client registration is told which saves failed by the save notice that `name-every-failed-save` defines.
 
 #### Scenario: Another login of the owner sees only a count
 
@@ -440,17 +440,24 @@ A signed personal receipt SHALL be available only to its originating owner accou
 - **AND** the second client does not see the receipt in lists or in the counts of its own saves
 - **AND** the second client's `unsettled_writes` counts the receipt only when it failed and is not dismissed, without its title, arguments, reference or time
 
+#### Scenario: A later sign-in of the same client is told by the save notice
+
+- **WHEN** a save that one login of a client sent fails
+- **AND** a later sign-in of the same client registration has no connector restriction
+- **THEN** only its save notice names that save, as `name-every-failed-save` says
+- **AND** its `unsettled_writes` counts the save without title, argument, reference or time
+
 #### Scenario: A newly signed-in client retries an older login's save
 
 - **WHEN** the same client resends a recognised write using the same original identity after signing in again
 - **THEN** the service preserves the earlier save's eligible execution claim
-- **AND** the response does not disclose the earlier login's reference, arguments, or outcome
+- **AND** the retry's own answer does not disclose the earlier login's reference, arguments, or outcome
 
 #### Scenario: The issuer cannot confirm a previously valid login
 
 - **WHEN** a connector has cached evidence for a login that the issuer cannot confirm
-- **THEN** the connector receives no receipt reference, arguments, outcome, counts, or unsettled saves
-- **AND** a lookup that the service could not verify before reading a receipt, or a list or resend that it could not verify, returns a retryable refusal, not a missing reference
+- **THEN** the connector receives no receipt reference, arguments, outcome, counts, or unsettled saves, except that the refusal of a save it has just sent names that save's own receipt (`name-every-failed-save`)
+- **AND** a lookup that the service could not verify before reading a receipt, after it repeated the lookup for the time that `name-every-failed-save` allows, or a list or resend that it could not verify, returns a retryable refusal, not a missing reference
 - **AND** a status reply marks only its intake counts unknown
 - **AND** the next reply that confirms the login names the unsettled saves that this reply could not disclose
 

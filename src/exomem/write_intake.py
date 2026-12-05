@@ -448,9 +448,20 @@ def _add_replay_key(conn: sqlite3.Connection) -> None:
 _TITLE_CHARS = 200
 
 
-def _stored_title(arguments: Mapping[str, Any]) -> str | None:
+def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
+    """The save's title, else the first place its custody declares as its target: the note or collection."""
     title = arguments.get("title")
-    return title.strip()[:_TITLE_CHARS] if isinstance(title, str) and title.strip() else None
+    if isinstance(title, str) and title.strip():
+        return title.strip()[:_TITLE_CHARS]
+    from . import commands
+
+    try:
+        custody = commands.save_custody(command, arguments)
+        target = custody.target_values(arguments)[0] if custody is not None else None
+    except Exception:  # noqa: BLE001 - a save that names no target stays untitled and still queues
+        log.debug("write intake could not read the target of a %s save", command.name, exc_info=True)
+        return None
+    return target.strip()[:_TITLE_CHARS] if isinstance(target, str) and target.strip() else None
 
 
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:
@@ -764,6 +775,23 @@ def _retained_refusal(vault_root: Path, intake_id: str, generation: int) -> bool
     except TimeoutError:
         log.info("write intake could not check save %s for a retained refusal in time", intake_id)
         return None
+
+
+def _retained_refusal_payload(vault_root: Path, intake_id: str, generation: int) -> dict[str, Any] | None:
+    """The public refusal that this replay identity's attempt left, or None when none is proved.
+
+    A lookup that cannot say, or fails, proves nothing, so the caller keeps its own outcome.
+    """
+    from . import writer_lease
+
+    store = writer_lease.get_manager().idempotency
+    try:
+        return store.retained_refusal(_refusal_scope(vault_root), intake_id, generation)
+    except TimeoutError:
+        log.info("write intake could not read the retained refusal of save %s in time", intake_id)
+    except Exception:  # noqa: BLE001 - an unreadable refusal leaves the outcome as the replay found it
+        log.warning("write intake could not read the retained refusal of save %s", intake_id, exc_info=True)
+    return None
 
 
 def _refusal_lookup_keeps_failing(vault_root: Path, intake_id: str, generation: int) -> bool:
@@ -1993,6 +2021,12 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
         commit_proved = reported_commit and (not cleanup_failure or replay.requested_commit_confirmed)
         unproved_cleanup = cleanup_failure and reported_commit and not commit_proved
         if unproved_cleanup or (replay.commit_reached and not rolled_back and not commit_proved):
+            if not unproved_cleanup and (
+                retained := _retained_refusal_payload(vault_root, claim.id, claim.generation)
+            ) is not None:
+                # The commit gate marks an attempt before validation, so the marker alone proves nothing. The
+                # refusal stored for this receipt and generation was raised before any effect: the save failed.
+                return (FAILED, str(retained["code"]), retained, True)
             # A prerequisite or pre-dispatch failure cannot prove the requested write committed.
             unknown = _unproved_replay_effect()
             public = unknown.as_public_dict()
@@ -2717,6 +2751,9 @@ class Admission:
                 raise
             try:
                 return written[0] if written else self._open_receipt_reply(started, error.code)[0]
+            except _StatusUnavailable as unchecked:
+                # The receipt is written, only the login could not be checked: the refusal names the receipt.
+                raise (unchecked if hasattr(unchecked, "kept") else error) from None
             except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal):
                 raise error from None
             except Exception:  # noqa: BLE001 - without a receipt the caller keeps the bare refusal
@@ -2744,7 +2781,7 @@ class Admission:
         receipt = None
         if hold and _receipt_request_runs(intake_id):
             receipt = OpenReceipt(intake_id, self.drainer.vault_root, self.origin, self.origin_ttl)
-        title = _stored_title(self.arguments) or "this save"
+        title = _stored_title(self.arguments, self.command) or "this save"
         reply = {**reply, "committed": None, "user_summary": (
             f"Not confirmed yet: Evermatter is still finishing {title} and will tell you the outcome on your next call."
         )}
@@ -2903,11 +2940,22 @@ class Admission:
         from .governance.principal import effective_principal
 
         principal = effective_principal()
-        _check_admission_authority(principal, accepted=False)
+        if settles_through is None:
+            # A save that already ran has no admission to refuse: its outcome is unknown, so its receipt is
+            # written whatever the issuer says now, and the login check at release decides who may read it.
+            _check_admission_authority(principal, accepted=False)
         receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started,
                                                                      settles_through=settles_through,
                                                                      hold_head=hold_head))
-        _release_admission(principal)
+        # The receipt is this caller's own: it was inserted here, or an earlier row of the same login answered.
+        ref = (receipt.get("queued_write") or {}).get("ref")
+        saved = (ref.removeprefix(REF_PREFIX), _stored_title(self.arguments, self.command) or "this save") if ref else None
+        if saved is not None and (delivery := _RECEIPT_DELIVERY.get()) is not None:
+            delivery.accepted_save = saved
+        try:
+            _release_admission(principal)
+        except _StatusUnavailable as error:
+            raise (_name_receipt(error, *saved) if saved is not None else error) from None
         return receipt
 
     def _accept_source(self, call: Callable[[], Any]) -> dict[str, Any]:
@@ -3027,7 +3075,7 @@ class Admission:
                     self._require_source_binding(conn, winner)
                 else:
                     if self._insert_row(conn, intake_id, now, "before_dispatch", encoded=_json(arguments),
-                                        title=_stored_title(arguments)) is not None:
+                                        title=_stored_title(arguments, self.command)) is not None:
                         # A receipt settled on another worker between the scout and this transaction.
                         raise _scoped_retry_unavailable()
                     conn.execute("UPDATE intake SET input_manifest = ? WHERE id = ?", (_json(manifest), intake_id))
@@ -3104,7 +3152,7 @@ class Admission:
                     raise _receipt_unavailable()
                 return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes)), None
             claimed = self._insert_row(conn, intake_id, now, reason, encoded=self._stored_arguments(settles_through),
-                                       title=_stored_title(self.arguments))
+                                       title=_stored_title(self.arguments, self.command))
             if claimed is not None:
                 try:
                     # Read a competing terminal's payload only through the
@@ -3576,6 +3624,12 @@ class ReceiptDelivery:
     reference_started: float | None = None
     reference_found: bool = False
     stored_details: bool = False
+    #: The reply's save notice names failed saves; this is the notice without the names, which the
+    #: transport puts in its place when its final login check cannot release them.
+    notice_without_names: str | None = None
+    #: The receipt (intake id, label) that this request wrote for its own save. A refusal of the login check
+    #: that follows names it, so the sender can read the receipt once the login can be checked.
+    accepted_save: tuple[str, str] | None = None
     reference_renderer: Callable[[Any], Any] | None = None
     read_reservation: write_intake_access._ReferenceIssuerReservation | None = None
     counts: bool = False
@@ -3587,7 +3641,7 @@ class ReceiptDelivery:
 
     @property
     def needs_release(self) -> bool:
-        return self.receipt or self.unsettled is not None
+        return self.receipt or self.unsettled is not None or self.notice_without_names is not None
 
     @property
     def uses_bounded_issuer(self) -> bool:
@@ -3601,7 +3655,12 @@ class ReceiptDelivery:
         if not has_unsettled and not self.receipt:
             return False
         if self.admission:
-            _check_admission_authority(principal, accepted=True)
+            try:
+                _check_admission_authority(principal, accepted=True)
+            except _StatusUnavailable as error:
+                if self.accepted_save is not None:
+                    _name_receipt(error, *self.accepted_save)
+                raise
         else:
             with write_intake_access.receipt_issuer_binding(self.read_reservation):
                 state = write_intake_access.release_state(principal)
@@ -4297,6 +4356,18 @@ def status_unavailable(*, write: bool = False, accepted: bool = True) -> _Status
         "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not verify this login yet",
         "Retry shortly using the same request.", details=details,
     )
+
+
+def _name_receipt(error: _StatusUnavailable, intake_id: str, title: str) -> _StatusUnavailable:
+    """Put the receipt that a save already has on the refusal of the login check that followed it.
+
+    The sender wrote that receipt in this request, so it may read its reference again once the login can
+    be checked. Only a refusal that the save's own request raises names it, never a lookup or a resend.
+    """
+    from . import write_intake_kept
+
+    write_intake_kept.mark(error, write_intake_kept.Keeping(intake_id), unconfirmed=title)
+    return error
 
 
 def _require_login(state: auth_sessions.OriginLogin, *, write: bool, accepted: bool = True) -> None:

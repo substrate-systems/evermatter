@@ -2795,7 +2795,8 @@ class CollectionWriter:
         self.handle.release_cache.touch(manifest.collection_id,
                                        governance.held_identity(manifest.collection_id, reference))
         self._precommit(manifest)
-        result = collections.CollectionError(
+        # The held copy and the validation refusal both reached a known outcome, as in the file backend.
+        result = records._DefiniteCandidateRejection(
             error.code,
             error.reason,
             {

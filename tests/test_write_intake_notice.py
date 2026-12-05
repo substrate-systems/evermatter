@@ -1,4 +1,4 @@
-"""Every owner reply of the serving process carries a count-only `save_notice`.
+"""Every owner reply of the serving process carries a `save_notice`: counts, and names where disclosure allows.
 
 Each case names the failure that only it catches. The serving process is the one that runs the
 intake drainer (the `drainer` fixture); stdio and the CLI run none.
@@ -9,14 +9,28 @@ from __future__ import annotations
 import sqlite3
 import time
 import types
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 import test_write_intake
 from test_write_no_loss import _mcp, _mcp_call
 
-from exomem import write_intake, write_intake_notice
+from exomem import (
+    auth_sessions,
+    capabilities,
+    write_intake,
+    write_intake_access,
+    write_intake_notice,
+    write_intake_settle,
+)
 from exomem import write_intake_kept as kept
+from exomem.governance import connector_boundary
+from exomem.governance.principal import (
+    ClientBinding,
+    OriginSessionBinding,
+    local_owner_principal,
+)
 
 drainer = test_write_intake.drainer
 managers = test_write_intake.managers
@@ -38,7 +52,12 @@ def _search(mcp) -> dict:
     return _mcp_call(mcp, "search_memory", {"query": "north meadow"})["result"]
 
 
-def test_a_read_carries_the_count_only_notice_once_a_kept_saves_grace_ends(
+def _counts(notice: str) -> str:
+    """The notice's count line, which leads it before any named save."""
+    return notice.splitlines()[0]
+
+
+def test_a_read_carries_the_notice_once_a_kept_saves_grace_ends(
     vault: Path, managers, drainer, monkeypatch,
 ) -> None:
     """Defect: only save and recall replies named failed saves, so an agent that only read never
@@ -51,7 +70,7 @@ def test_a_read_carries_the_count_only_notice_once_a_kept_saves_grace_ends(
     after_grace = _search(mcp)
 
     assert "save_notice" not in inside_grace
-    assert after_grace["save_notice"] == "1 save failed; see review."
+    assert _counts(after_grace["save_notice"]) == "1 save failed; see review."
 
 
 def test_saves_not_confirmed_are_counted_apart_from_failed_ones(
@@ -70,7 +89,7 @@ def test_saves_not_confirmed_are_counted_apart_from_failed_ones(
 
     notice = _search(mcp)["save_notice"]
 
-    assert notice == "2 saves failed, 1 save not confirmed; see review."
+    assert _counts(notice) == "2 saves failed, 1 save not confirmed; see review."
 
 
 def test_a_dismissal_by_another_process_clears_the_notice_on_the_next_reply(
@@ -81,7 +100,7 @@ def test_a_dismissal_by_another_process_clears_the_notice_on_the_next_reply(
     mcp = _mcp(monkeypatch)
     _refuse_plan_item(mcp, "Ship the beta")
     _end_every_grace(vault)
-    assert _search(mcp)["save_notice"] == "1 save failed; see review."
+    assert _counts(_search(mcp)["save_notice"]) == "1 save failed; see review."
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         conn.execute("DELETE FROM intake")
 
@@ -104,7 +123,8 @@ def test_a_kept_row_joins_the_notice_when_its_grace_ends_with_no_store_change(
 
     notice = _search(mcp)["save_notice"]
 
-    assert notice == "1 save failed; see review."
+    assert _counts(notice) == "1 save failed; see review."
+    assert 'Planning/Roadmap' in notice
 
 
 def test_a_full_kept_cap_shows_its_line_alone(vault: Path, managers, drainer, monkeypatch) -> None:
@@ -166,7 +186,7 @@ def test_an_old_empty_notice_cannot_hide_a_new_failure_during_a_refresh(
         busy = _search(mcp)
 
     assert busy["save_notice"] == "Evermatter could not check for failed saves; see review."
-    assert _search(mcp)["save_notice"] == "1 save failed; see review."
+    assert _counts(_search(mcp)["save_notice"]) == "1 save failed; see review."
 
 
 @pytest.mark.parametrize("upgrade_step", ["receipt projection", "kept counts"])
@@ -183,3 +203,190 @@ def test_an_incomplete_receipt_upgrade_cannot_publish_counts(
             conn.execute("DROP TABLE intake_kept_totals")
 
     assert _search(mcp)["save_notice"] == "Evermatter could not check for failed saves; see review."
+
+
+# --------------------------------------------------------------------------- named failures
+
+
+def _login(name: str, *, client: str = "client-one"):
+    """A signed owner login of one client registration; each sign-in has its own session."""
+    return replace(local_owner_principal(surface="mcp"),
+                   client_binding=ClientBinding("https://issuer.invalid", client),
+                   origin_session=OriginSessionBinding(name, "1", "mcp"))
+
+
+@pytest.fixture
+def signed_logins(monkeypatch):
+    """Signed logins whose issuer is reachable, so a login check passes."""
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+
+
+def _keep_as(vault: Path, who, title: str | None, *, unknown: bool = False) -> str:
+    """A refused `remember` that `who` sent, kept as the intake keeps it; returns its reference."""
+    principal = write_intake.principal_record(who)
+    code, message = (kept.OUTCOME_UNKNOWN, "the save may have landed") if unknown else (
+        "SCHEMA_ENUM", "status: 'done' is not one of the declared values")
+    arguments = {"content": "# Field notes"} if title is None else {"title": title, "content": f"# {title}"}
+    row = kept.keep(vault, kept.Attempt(
+        command="remember", arguments=arguments, form="leaf",
+        principal=principal, surface=None, scope=write_intake_access.recorded_scope(principal),
+        error_code=code, error={"code": code, "message": message, "remediation": "Use a declared status."},
+        state=write_intake.FAILED if unknown else kept.KEPT, title=title,
+        outcome={"outcome_unknown": True} if unknown else None, ending=unknown, target=(),
+    ))
+    return write_intake.ref_for(row.intake_id)
+
+
+def _notice_for(vault: Path, who) -> str | None:
+    return write_intake_notice.save_notice(vault, who)
+
+
+def test_a_failed_save_is_named_with_its_reason_on_every_reply_until_it_is_dismissed(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect: the notice said only that a save failed, so the person never learned which note or why."""
+    mcp = _mcp(monkeypatch)
+    ref = _refuse_plan_item(mcp, "Ship the beta")["error"]["kept"]["ref"]
+    _end_every_grace(vault)
+
+    first, second = _search(mcp)["save_notice"], _search(mcp)["save_notice"]
+
+    assert first == second
+    named = first.splitlines()[1]
+    assert named.startswith('Not saved: plan_memory "Planning/Roadmap". INVALID_ARGUMENT:')
+    assert "`item`" in named and named.endswith(f"({ref})")
+    write_intake.dismiss(vault, ref)
+    assert "save_notice" not in _search(mcp)
+
+
+def test_a_later_sign_in_of_the_same_client_is_told_which_save_failed(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a re-sign-in starts a new login scope, so the client that sent a refused save never heard of it."""
+    ref = _keep_as(vault, _login("login-a"), "Field notes")
+    _end_every_grace(vault)
+
+    notice = _notice_for(vault, _login("login-b"))
+
+    assert _counts(notice) == "1 save failed; see review."
+    assert 'Not saved: remember "Field notes". SCHEMA_ENUM: status:' in notice
+    assert notice.splitlines()[1].endswith(f"Use a declared status. ({ref})")
+
+
+def test_another_client_sees_only_the_count_of_a_failed_save(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: naming the save to every client would show one app the notes another app wrote."""
+    ref = _keep_as(vault, _login("login-a"), "Field notes", unknown=True)
+    other_client = _login("login-c", client="client-two")
+
+    notice = _notice_for(vault, other_client)
+    block = write_intake._pending_unsettled(  # noqa: SLF001
+        vault, write_intake._unsettled_scopes(other_client))  # noqa: SLF001
+
+    assert notice is None
+    assert block is not None and block["other_logins_failed"] == 1
+    assert ref not in str(block) and "Field notes" not in str(block)
+
+
+def test_a_registration_with_a_connector_restriction_sees_only_the_count(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a login whose connector may not read every scope was handed the title of a save it could
+    not otherwise see."""
+    _keep_as(vault, _login("login-a"), "Field notes")
+    _end_every_grace(vault)
+    assert "Field notes" in _notice_for(vault, _login("login-b"))
+    restricted = connector_boundary.Snapshot(
+        revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+    )
+    monkeypatch.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: restricted)
+
+    notice = _notice_for(vault, _login("login-b"))
+
+    assert notice == "1 save failed; see review."
+
+
+def test_a_save_that_was_not_confirmed_is_named_apart_and_leaves_once_settled_as_committed(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: an outcome-unknown save stayed in the notice after the owner proved it landed, so the person
+    was told a landed save had failed."""
+    sender = _login("login-a")
+    ref = _keep_as(vault, sender, "Field notes", unknown=True)
+    first = _notice_for(vault, sender)
+
+    write_intake_settle.settle(vault, ref, "landed")
+
+    assert _counts(first) == "1 save not confirmed; see review."
+    assert f'Not confirmed: remember "Field notes". It may have landed; check it before you send it again. ({ref})' in first
+    assert _notice_for(vault, sender) is None
+
+
+def test_a_queued_save_that_commits_is_never_named(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a notice that read open saves too would name a save that was still on its way to landing."""
+    sender = _login("login-a")
+    _, holder = managers
+    with test_write_intake._Hold(holder, vault):
+        queued = test_write_intake._send(
+            test_write_intake._command("remember"), vault, test_write_intake._remember_kwargs(vault, 12),
+            principal=sender)
+        named_while_queued = _notice_for(vault, sender)
+    test_write_intake._wait_for_state(vault, queued["queued_write"]["ref"], "applied")
+
+    assert queued["state"] == "queued"
+    assert named_while_queued is None
+    assert _notice_for(vault, sender) is None
+
+
+def test_a_notice_names_the_newest_five_and_reads_the_same_statements_however_many_failed(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a read that asked once per failed save would slow every owner reply as failures piled up."""
+    sender = _login("login-a")
+    scopes = write_intake._unsettled_scopes(sender)  # noqa: SLF001
+    statements: list[int] = []
+
+    def read_statements() -> int:
+        conn = write_intake.connect(vault, mode="read")
+        seen: list[str] = []
+        conn.set_trace_callback(seen.append)
+        write_intake_notice._read(conn, scopes)  # noqa: SLF001
+        conn.close()
+        return len(seen)
+
+    for number in range(7):
+        _keep_as(vault, sender, f"Note {number}", unknown=True)
+    statements.append(read_statements())
+    for number in range(7, 50):
+        _keep_as(vault, sender, f"Note {number}", unknown=True)
+    statements.append(read_statements())
+    notice = _notice_for(vault, sender)
+
+    assert statements[0] == statements[1]
+    lines = notice.splitlines()
+    assert _counts(notice) == "50 saves not confirmed; see review."
+    assert [line.split('"')[1] for line in lines[1:6]] == [f"Note {n}" for n in range(49, 44, -1)]
+    assert lines[6] == "And 45 more; see review."
+
+
+def test_a_save_with_neither_title_nor_note_is_named_by_the_tool_the_caller_sees(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: a save that named no title was listed by its internal command name, which no tool list on the
+    caller's surface shows."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, None, unknown=True)
+    listed = capabilities.ActiveSurfaceDescriptor(
+        surface="mcp", profile="product", tier2_enabled=True, product_commands=("create_note", "edit_note"),
+        tool_shape="public")
+
+    with capabilities.active_surface(listed):
+        notice = _notice_for(vault, sender)
+        block = write_intake._pending_unsettled(vault, write_intake._unsettled_scopes(sender))  # noqa: SLF001
+
+    assert notice.splitlines()[1].startswith("Not confirmed: create_note. It may have landed")
+    assert block is not None and block["saves"][0]["command"] == "create_note"

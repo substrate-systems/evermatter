@@ -13,6 +13,7 @@ import contextvars
 import hashlib
 import inspect
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -40,7 +41,7 @@ from test_planning_mutation import _manifest as planning_manifest
 from exomem import (
     auth_sessions,
     call_ledger,
-    capabilities,
+    cli_ops,
     client_artifacts,
     cloud_cell,
     cloud_origin,
@@ -1044,14 +1045,11 @@ def _unsettled_refs(reply: dict) -> list[str]:
     return [save["ref"] for save in reply.get("unsettled_writes", {}).get("saves", [])]
 
 
-def test_an_untitled_unsettled_save_is_named_by_the_tool_the_caller_sees(vault: Path, managers, drainer) -> None:
-    """Defect: the block's summary named an untitled save by its public tool, but `saves[].command` gave the internal
-    command name, which no tool list on that surface shows."""
+def test_an_unsettled_save_that_names_its_note_is_named_by_that_note(vault: Path, managers, drainer) -> None:
+    """Defect: the block named an edit that carried no title only by its tool, so the person could not tell which
+    note it was about."""
     _writer, holder = managers
     page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
-    listed = capabilities.ActiveSurfaceDescriptor(
-        surface="mcp", profile="product", tier2_enabled=True, product_commands=("create_note", "edit_note"),
-        tool_shape="public")
     with _Hold(holder, vault):
         ref = _send(_command("edit_memory"), vault, {
             "path": page, "why": "A source corrected the cohort steps.",
@@ -1059,11 +1057,10 @@ def test_an_untitled_unsettled_save_is_named_by_the_tool_the_caller_sees(vault: 
                           "new_string": "1%, 10%, 50%, 100%"},
         })["queued_write"]["ref"]
         time.sleep(0.4)  # longer than the intake wait
-        with capabilities.active_surface(listed):
-            waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 43), scope="principal:session-c")
+        waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 43), scope="principal:session-c")
     (save,) = [save for save in waiting["unsettled_writes"]["saves"] if save["ref"] == ref]
-    assert save["command"] == "edit_note"
-    assert "untitled (edit_note)" in waiting["user_summary"]
+    assert save["title"] == page and "command" not in save
+    assert page in waiting["user_summary"]
     _wait_for_state(vault, ref, "applied")
     _wait_for_state(vault, waiting["queued_write"]["ref"], "applied")
 
@@ -5156,6 +5153,8 @@ async def test_a_timed_out_receipt_reader_keeps_its_slot_until_its_worker_exits(
     other = replace(caller, client_binding=ClientBinding("https://issuer.invalid", "client-two"))
     entered, release, finished = (threading.Event() for _ in range(3))
     monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.08)
+    # One round per lookup: the held slot is under test, not the repeat.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
 
     def wait_in_worker():
         entered.set()
@@ -5188,45 +5187,79 @@ async def test_a_timed_out_receipt_reader_keeps_its_slot_until_its_worker_exits(
 
 
 @pytest.mark.anyio
-async def test_a_receipt_ready_after_the_cutoff_still_reaches_its_sender(monkeypatch):
-    """Defect: a loaded host finished the sender's lookup after the cutoff; it read as missing."""
+async def test_a_lookup_that_never_verifies_ends_before_the_request_budget_leaves_its_delivery_reserve(monkeypatch):
+    """Defect: a lookup that could not verify answered missing; it now retries, but only inside the request budget."""
     caller = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                      origin_session=OriginSessionBinding("first", "2", "mcp"))
     monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.1)
+    monkeypatch.setenv(request_budget.BUDGET_ENV_VAR, str(request_budget.DELIVERY_RESERVE_SECONDS + 0.4))
+    rounds = []
 
-    async def slow_after_reading_its_row():
-        write_intake_access.note_rows_read()
-        await asyncio.sleep(0.3)
+    async def never_verifies():
+        rounds.append(time.monotonic())
+        await asyncio.sleep(5)
+
+    began = time.monotonic()
+    try:
+        with pytest.raises(write_intake_access.StatusUnavailable):
+            await write_intake_access.bounded_reference_response(caller, never_verifies, entered=began)
+    finally:
+        await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+    # The default total is 20 s, so only the budget can end the rounds here: 0.4 s holds four rounds of 0.1 s.
+    assert 2 <= len(rounds) <= 4 and time.monotonic() - began < 1.5
+
+
+@pytest.mark.anyio
+async def test_a_lookup_that_could_not_verify_in_its_first_round_returns_the_receipt_in_the_same_call(monkeypatch):
+    """Defect: a lookup whose first round ran out of time answered retry, though the next round verified."""
+    caller = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("first", "2", "mcp"))
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.1)
+    rounds = []
+
+    async def stalls_in_its_first_round():
+        rounds.append(time.monotonic())
+        if len(rounds) == 1:
+            await asyncio.sleep(5)
         return "current payload"
 
     try:
         assert await write_intake_access.bounded_reference_response(
-            caller, slow_after_reading_its_row,
+            caller, stalls_in_its_first_round,
         ) == "current payload"
     finally:
         await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+    # Every round is as long as the cutoff, so the second starts when the first ends.
+    assert len(rounds) == 2 and rounds[1] - rounds[0] >= 0.1
 
 
 @pytest.mark.anyio
-async def test_a_receipt_still_unready_at_the_late_deadline_answers_retry_not_missing(monkeypatch):
-    """Defect: a lookup that outlived the late allowance after its row read answered missing."""
+async def test_an_unexpected_lookup_error_answers_retryable_not_missing_and_names_its_class(monkeypatch, caplog):
+    """Defect: any error other than a typed refusal ended the lookup as a missing reference, unlogged."""
     caller = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                      origin_session=OriginSessionBinding("first", "2", "mcp"))
-    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.1)
-    monkeypatch.setattr(write_intake_access, "_REFERENCE_LATE_SECONDS", 0.1)
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.05)
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0.2)
 
-    async def stalled_after_reading_its_row():
-        write_intake_access.note_rows_read()
-        await asyncio.sleep(0.5)
-        return "current payload"
+    class StoreReadBroke(Exception):
+        pass
 
-    try:
+    async def broken():
+        raise StoreReadBroke("detail that stays out of the log")
+
+    async def missing():
+        return None
+
+    with caplog.at_level(logging.WARNING, logger="exomem.write_intake_access"):
         with pytest.raises(write_intake_access.StatusUnavailable):
-            await write_intake_access.bounded_reference_response(caller, stalled_after_reading_its_row)
-    finally:
-        await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+            await write_intake_access.bounded_reference_response(caller, broken)
+        # A reference that verifiably does not exist still ends as missing, after one round.
+        assert await write_intake_access.bounded_reference_response(caller, missing) is None
+    warned = [record.getMessage() for record in caplog.records if record.levelno == logging.WARNING]
+    assert len(warned) == 1 and "StoreReadBroke" in warned[0] and "detail that stays" not in warned[0]
 
 
 @pytest.mark.anyio
@@ -5271,6 +5304,34 @@ async def test_a_refused_receipt_uses_the_same_capacity_until_its_response_deadl
     finally:
         release_shared_floor.set()
         await asyncio.gather(*tuple(write_intake_access._REFERENCE_TASKS), return_exceptions=True)
+
+
+def test_a_login_check_that_ends_an_accepted_save_names_the_receipt_the_save_wrote(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: the check at release answered `QUEUED_WRITE_STATUS_UNAVAILABLE` for a save that was already accepted,
+    with no reference, so its sender could neither read the receipt nor tell which save the refusal was about."""
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    issuer = {"login": auth_sessions.OriginLogin.VALID}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: issuer["login"])
+    with _Hold(holder, vault), write_intake.receipt_delivery() as delivery:
+        receipt = _send(_command("remember"), vault, _remember_kwargs(vault, 92), principal=sender)
+        ref = receipt["queued_write"]["ref"]
+        issuer["login"] = auth_sessions.OriginLogin.UNREADABLE
+        with pytest.raises(write_intake._StatusUnavailable) as unchecked:
+            delivery.check_release(sender, has_unsettled=False)
+
+    refusal = cli_ops.error_dict(unchecked.value)
+    assert refusal["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+    assert refusal["kept"] == {"ref": ref}
+    assert refusal["kept_lead"] == "Not confirmed:" and ref in refusal["fate"]
+    # The reference is the receipt's own: it reads and settles once the issuer answers.
+    issuer["login"] = auth_sessions.OriginLogin.VALID
+    assert _wait_for_state(vault, ref, "applied")["state"] == "applied"
+    assert len(_pages_titled(vault, "Queued save 92")) == 1
 
 
 def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_failure(
@@ -5337,6 +5398,8 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
 
     monkeypatch.setattr(authority, "revalidate_login", check_login)
     monkeypatch.setattr(connector_boundary, "release_view", host_identity)
+    # One round per lookup: the answers for an unverifiable login are under test. One block below repeats.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
     lookup_sequence = write_intake._exact_reference_sequence
     render_receipt = write_intake._view
 
@@ -5429,12 +5492,13 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 refusal = withheld["structuredContent"]
                 assert refusal["error"]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
                 assert refusal["error"]["retry"] == {"tool": "edit_note"}
-                assert "Whether it was saved is not known." in refusal["error"]["message"]
-                assert write_intake.REF_PREFIX not in str(withheld)
+                assert refusal["error"]["message"].startswith("Not confirmed: The service could not verify this login yet.")
                 unreadable = False
                 retry = await call(writes[0])
                 assert not retry["isError"], retry.get("structuredContent")
                 ref = retry["structuredContent"]["queued_write"]["ref"]
+                # The save's own refusal names its receipt, and the resend finds the same one.
+                assert refusal["error"]["kept"] == {"ref": ref}
                 assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
             entered_cache, release_cache = threading.Event(), threading.Event()
             await auth_sessions._validation_cache_io(cache.get, bearer)
@@ -5456,6 +5520,7 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 finally:
                     release_cache.set()
                     await auth_sessions._validation_cache_io(cache.get, bearer)
+
             healthy_status = await call({}, tool="coordination_status")
             assert healthy_status["structuredContent"]["write_intake"]["state"] == "ready"
             withhold_next = True
@@ -5516,6 +5581,26 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 slow_store.setattr(write_intake, "_RECEIPT_SNAPSHOT_SECONDS", 0)
                 slow = await call({"mode": "queued-write", "ref": ref}, tool="review_memory")
             assert slow["structuredContent"]["error"] == unconfirmed[0]
+
+            def recover_issuer():
+                nonlocal unreadable
+                unreadable = False
+
+            with monkeypatch.context() as repeating:
+                # The issuer cannot read the login in the first round and can in the second, in one call.
+                repeating.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 20)
+                unreadable = True
+                recovery = threading.Timer(0.3, recover_issuer)
+                recovery.start()
+                try:
+                    repeated = await asyncio.wait_for(
+                        call({"mode": "queued-write", "ref": ref}, tool="review_memory"), 5,
+                    )
+                finally:
+                    recovery.cancel()
+                    unreadable = False
+                assert repeated["structuredContent"]["queued_write"]["ref"] == ref
+
             claim = claim_head(vault)
             write_intake._finish_failed(vault, claim, "MUTATION_OUTCOME_UNKNOWN",
                                        {"code": "MUTATION_OUTCOME_UNKNOWN", "committed": None})

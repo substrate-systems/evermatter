@@ -961,7 +961,7 @@ def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> Capture |
     return Capture(
         command=command.name, arguments=stored, form=form, tool=tool, principal=dict(principal),
         surface=write_intake.surface_record(), scope=write_intake_access.recorded_scope(principal),
-        title=_title(leaf), attempt=uuid.uuid4().hex,
+        title=write_intake._stored_title(leaf, command), attempt=uuid.uuid4().hex,  # noqa: SLF001
         fill=_fill_field(command, leaf, custody, form, tool),
     )
 
@@ -1202,11 +1202,6 @@ def keep_abandoned(vault_root: Any, captured: Capture, error: BaseException, *, 
         )
     except Exception:  # noqa: BLE001 - keeping never changes what the request ends with
         log.warning("an abandoned request's input could not be kept", exc_info=True)
-
-
-def _title(leaf: Mapping[str, Any]) -> str | None:
-    title = leaf.get("title")
-    return title if isinstance(title, str) and title.strip() else None
 
 
 def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = None, inferred: bool = False,
