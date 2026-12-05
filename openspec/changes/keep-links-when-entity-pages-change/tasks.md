@@ -1,17 +1,24 @@
-## 1. Entity creation leaves out a bare entity connection
+## 1. Entity creation leaves out a refused edge
 
-- [ ] 1.1 `create_entity` creates the entity when a `connections` entry names another entity page, leaves that entry out, and lists it first in the response with the relations that fit the pair and the edit that adds one.
-- [ ] 1.2 A test creates a person with a bare connection to another person and checks that the page exists, holds no link to that person, and that the response names the entry and its options.
+- [ ] 1.1 `create_entity` creates the entity and leaves out every edge the barrier refuses for a writer without review: a bare entity connection, a generic relation and a weak relation.
+- [ ] 1.2 Its `user_summary` names each left-out target; its `next_action` is the exact `edit_note` call with the ranked options and the owner-page rule.
+- [ ] 1.3 A preview (`validate_only`) and a curation plan's create-entity step show the same left-out edges.
+- [ ] 1.4 Update the `create_entity` docstring and the scaffold's `references/mutation-results.md` "Relations on a write".
+- [ ] 1.5 Tests: a bare person-to-person connection and a `knows` relation each leave the entity saved without the edge, with the summary and next action; a preview writes nothing and names the edge.
 
 ## 2. A page changes kind in one move
 
-- [ ] 2.1 `files.move` takes `fields`; the move judges the page under them at the new path and keeps its identity.
-- [ ] 2.2 Links to the moved page are rewritten as in any move, and roll back with it.
-- [ ] 2.3 The preview refuses every move its commit refuses, with `fields` and without.
-- [ ] 2.4 The remediation for a page whose kind does not fit its folder names `files.move` with `fields`.
-- [ ] 2.5 Tests: a profile note moved to the people folder as a person entity keeps its identity and its inbound link; the same move without `fields` is refused alike at preview and commit; refused `fields` move nothing.
+- [ ] 2.1 `files.move` takes `fields`; the new kind decides the destination folder and a `new_path` elsewhere is refused.
+- [ ] 2.2 The move runs the new kind's writer checks (for an entity: registered type, facets, name checks) on the moved page.
+- [ ] 2.3 `fields` accepts the new kind's declared keys, refuses identity and lineage keys, removes a key set to null, and refuses by name an old-kind key the new kind does not declare.
+- [ ] 2.4 The page's relations are judged under the new kind; inbound plain links that now join two entities are reported as debt.
+- [ ] 2.5 The page keeps identity and body; stored links are rewritten and roll back as in any move.
+- [ ] 2.6 The lineage entry records the prior path and fields; a curation plan's move step and inverse carry `fields`; file mode and store mode agree.
+- [ ] 2.7 The preview refuses what the commit refuses; the kind-folder remediation names `files.move` with `fields`.
+- [ ] 2.8 Tests: one per scenario in the semantic-write-contract delta.
 
 ## 3. Proof and delivery
 
-- [ ] 3.1 Regenerate the tool schema docs and plugin copies that carry the `files.move` arguments.
-- [ ] 3.2 A real-model check, one draw per case: an agent told to file a profile note as a person uses one `files.move` with `fields`; an agent whose bare entity connection was left out adds the typed relation from the response. Record the run in the eval-runs collection.
+- [ ] 3.1 Regenerate the tool schema docs, skill copies and plugin artifacts that carry the changed arguments and text.
+- [ ] 3.2 Real-model comparison for the create half: the same cases through the refusal arm and the leave-out arm, up to three repeats each. Score: entity and typed edge both exist at the end of the turn; on a case whose evidence states no relation, success is no invented edge. Ship the create half only if the leave-out arm keeps as many typed edges and invents none. Record the run in the eval-runs collection.
+- [ ] 3.3 Real-model check for the move half, one draw: an agent told to file a profile note as a person uses one `files.move` with `fields`.
