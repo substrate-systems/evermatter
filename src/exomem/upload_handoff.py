@@ -188,6 +188,18 @@ def update_status(vault_root: Path, ticket_key: str, **fields: object) -> None:
         pass
 
 
+def extend_status(vault_root: Path, ticket_key: str, until: float) -> None:
+    """Keep a ticket's status record to at least `until`: an upload in parts can outlast the ticket's window."""
+    try:
+        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+        name = status_name(ticket_key)
+        record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+        if isinstance(record, dict) and float(record.get("expires", 0)) < until:
+            private_state.write_record(store, name, {**record, "expires": until}, temp_suffix=".part")
+    except (OSError, ValueError, TypeError):
+        pass
+
+
 def mark_kept(vault_root: Path, name: str, ref: str) -> None:
     """Say on a status record that its file is kept with the save `ref`: no hold expiry ends it."""
     try:

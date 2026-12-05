@@ -277,6 +277,51 @@ def test_a_file_saved_on_arrival_keeps_one_copy_outside_the_vault(upload_env, tm
     assert receipt["state"] == "stored" and copies == [1]
 
 
+def test_a_destination_status_lasts_while_its_parts_arrive(upload_env, monkeypatch):  # noqa: F811
+    """Catches a status record that lapses at the ticket's window while its session still takes parts."""
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
+    vault, who, *_, receiver = upload_env
+    digest = hashlib.sha256(_DATA).hexdigest()
+    clock = [time.time()]
+    monkeypatch.setattr(upload_handoff, "_now", lambda: clock[0])
+    monkeypatch.setattr(upload_sessions, "_now", lambda: clock[0])
+    with principal.request_scope(who):
+        reply = upload_handoff.prepare_upload(
+            vault, lane="evidence", expected_sha256=digest, size_bytes=len(_DATA), filename="recording.bin",
+            destination={"scope": "Case", "category": "Recordings"})
+    [status] = [step["arguments"]["arguments"]["status"] for step in reply["next"] if step["step"] == "status"]
+
+    def encoded(value: str) -> str:
+        return base64.b64encode(value.encode()).decode()
+
+    async def send(offset: int, part: bytes, **headers: str) -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver),
+                                     base_url="https://capture.example") as client:
+            return await client.patch(headers.pop("location"), content=part, headers={
+                "Tus-Resumable": upload_sessions.TUS_VERSION, "Upload-Offset": str(offset),
+                "Content-Type": "application/offset+octet-stream", **headers})
+
+    async def open_session() -> httpx.Response:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=receiver),
+                                     base_url="https://capture.example") as client:
+            return await client.post(upload_sessions.SESSIONS_PATH, headers={
+                "Authorization": "Bearer " + reply["token"], "Tus-Resumable": upload_sessions.TUS_VERSION,
+                "Upload-Length": str(len(_DATA)),
+                "Upload-Metadata": f"filename {encoded('recording.bin')},sha256 {encoded(digest)}"})
+
+    opened = asyncio.run(open_session())
+    assert opened.status_code == 201, opened.text
+    session = {"location": opened.headers["location"],
+               upload_sessions.SECRET_HEADER: opened.headers[upload_sessions.SECRET_HEADER]}
+    # Each part arrives within the session's life, but the last one comes after the ticket's window has passed.
+    for offset in range(0, 3 * 48 * 1024, 48 * 1024):
+        clock[0] += 3600
+        assert asyncio.run(send(offset, _DATA[offset:offset + 48 * 1024], **session)).status_code == 204
+
+    with principal.request_scope(who):
+        assert upload_handoff.read_status(vault, status)["state"] == "arriving"
+
+
 def test_an_import_archive_larger_than_an_import_unpacks_is_refused_at_its_ticket(upload_env, monkeypatch):  # noqa: F811
     """Catches an import ticket that takes an archive which imports.file must refuse after every byte is sent."""
     monkeypatch.delenv(import_upload.MAX_EXPANDED_ENV, raising=False)

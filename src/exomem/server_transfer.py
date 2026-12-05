@@ -666,6 +666,15 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     return saved
 
 
+def _keep_status_with_session(vault_root: Path, record: dict) -> None:
+    """Keep a destination ticket's status record while its session lives, and through the hold its commit makes."""
+    from . import held_uploads
+
+    if "destination" in record.get("target", {}) and isinstance(record.get("source_handoff"), dict):
+        upload_handoff.extend_status(vault_root, record["source_handoff"]["ticket_sha256"],
+                                     float(record["expires"]) + held_uploads.HOLD_TTL_SECONDS)
+
+
 def _commit_evidence_session(vault_root: Path, part: Path, record: dict, manager: Any, preserve_module: Any) -> dict:
     target = record["target"]
     try:
@@ -2094,6 +2103,8 @@ def register_transfer_routes(
             refusal = exc
         finally:
             new_offset, complete = await run_in_threadpool(patch.close)
+        if new_offset > offset:
+            await run_in_threadpool(_keep_status_with_session, vault_root, session.record)
         if refusal is not None:
             return _tus_refusal(
                 refusal.code, refusal.reason, refusal.status, **{"Upload-Offset": str(new_offset)}
