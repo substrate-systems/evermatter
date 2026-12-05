@@ -33,7 +33,7 @@ from rpds import HashTrieMap, HashTrieSet
 from . import build_record, call_spans, foreground_priority, held_fs, request_budget
 from .cli_ops import OpError
 from .kbdir import (
-    kb_dirname,
+    Layout,
     managed_join,
     managed_root_parts,
     managed_root_rel,
@@ -76,9 +76,9 @@ FACE_DELETION_DIRNAME = "face-deletion"
 LAYOUT_RECORD_DESCRIPTOR_ID = "layout-record"
 LAYOUT_RECORD_NAME = "vault-layout.yaml"
 LAYOUT_RECORD_PATH = f"_schema/{LAYOUT_RECORD_NAME}"
-# The wrapper's record, as a `root` vault's managed root spells it: with no vault-root record it decides the layout,
-# so a generic write must not create it either. The wrapper name is read once, at import, like the registry below.
-LAYOUT_WRAPPER_RECORD_PATH = f"{kb_dirname().casefold()}/{LAYOUT_RECORD_PATH}"
+# The wrapper's record, as a `root` vault's managed root (the vault root) spells it: with no vault-root record it
+# decides the layout, so a generic write must not create it either. Read once, at import, like the registry below.
+LAYOUT_WRAPPER_RECORD_PATH = managed_join(LAYOUT_RECORD_PATH, layout=Layout.NESTED).casefold()
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: A recall sidecar named for the vector space it holds (`index_paths.space_sidecar_name`).
