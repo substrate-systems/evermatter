@@ -35,7 +35,14 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_rederive import PROFILES, settle_to_the_end
 from test_vault_store_write_path import commits_since, planned, revision, store_rows, tree
 
-from exomem import delete_directory, delete_file, move_file, recover_from_trash, semantic_contract
+from exomem import (
+    delete_directory,
+    delete_file,
+    layout,
+    move_file,
+    recover_from_trash,
+    semantic_contract,
+)
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection
@@ -311,6 +318,9 @@ def test_a_moves_store_reads_do_not_grow_with_its_linking_pages(served, monkeypa
         assert len(result.files_touched) == linkers
         return len(opened)
 
+    # The served vault binds its layout once, as the live cell does when it resolves the vault; that
+    # one read of the layout record is not a cost of the move.
+    layout.bind(served)
     few = reads_for_one_move(2, "Knowledge Base/Notes/Few.md", "Knowledge Base/Notes/Few2.md")
     many = reads_for_one_move(30, "Knowledge Base/Notes/Many.md", "Knowledge Base/Notes/Many2.md")
 
@@ -1088,6 +1098,25 @@ def test_the_rows_of_a_folder_trash_equal_a_cold_derivation_from_the_files(serve
     delete_directory.delete_directory(
         served, path=HARBOUR, confirm=True, recursive=True, force_orphan=True
     )
+
+    assert differences_from_a_cold_build(served, tmp_path) == []
+
+
+@pytest.mark.parametrize("trashed", ["page", "folder"])
+def test_the_rows_of_a_recovery_equal_a_cold_derivation_from_the_files(served, tmp_path, trashed):
+    """Rows that a store recovery commits and that differ from what file mode derives from the same
+    vault: a linking page's edge left unresolved, or a row still at the trash path."""
+    if trashed == "page":
+        store_gamma(served)
+        store_delta(served)
+        trash = delete_file.delete_file(served, path=GAMMA, confirm=True, force_orphan=True)
+    else:
+        store_folder(served, 5)
+        store_outside_linker(served)
+        trash = delete_directory.delete_directory(
+            served, path=HARBOUR, confirm=True, recursive=True, force_orphan=True
+        )
+    recover_from_trash.recover_from_trash(served, trash_path=trash.trash_path)
 
     assert differences_from_a_cold_build(served, tmp_path) == []
 

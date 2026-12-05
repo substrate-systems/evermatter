@@ -214,6 +214,9 @@ def homes(vault_root: Path, snapshot: Snapshot) -> Usage:
 
     source = "graph file pages in home folders"
 
+    # A local import: the note-type registry module imports this package at load time.
+    from ..note_types import nested_folder
+
     def read() -> Usage:
         rows = _graph_rows(vault_root, "SELECT path FROM {graph_nodes} WHERE kind = 'file'")
         if isinstance(rows, str):
@@ -221,7 +224,7 @@ def homes(vault_root: Path, snapshot: Snapshot) -> Usage:
         pages = sorted(str(path) for (path,) in rows)
         holders: dict[str, tuple[str, ...]] = {}
         for key, entry in snapshot.entries.items():
-            folder = f"{managed_join('')}{entry.attributes['folder']}/".casefold()
+            folder = f"{managed_join('')}{nested_folder(entry.attributes['folder'])}/".casefold()
             holders[key] = tuple(path for path in pages if path.casefold().startswith(folder))
         return Usage(
             True,
@@ -256,8 +259,8 @@ def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
 
 
 def catalogue_axis(vault_root: Path, snapshot: Snapshot, *, column: str) -> Usage:
-    """Knowledge Base pages per source kind or domain, from the lexical catalogue."""
-    source = f"catalogue Knowledge Base pages by {column}"
+    """Managed pages per source kind or domain, from the lexical catalogue."""
+    source = f"catalogue managed pages by {column}"
 
     def read() -> Usage:
         from .. import lexstore

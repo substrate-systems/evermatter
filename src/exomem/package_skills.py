@@ -170,7 +170,7 @@ def refuse_store_owned_output(out_dir: Path, *, vault: Path) -> None:
     if ownership.classify(first) is ownership.Ownership.PAGE:
         raise ValueError(
             f"this vault keeps its pages in the collection store, which owns {out_dir.relative_to(root).as_posix()}; "
-            "pass --out with a folder inside the vault that holds no pages, such as one outside the Knowledge Base"
+            "pass --out with a folder inside the vault that holds no pages, such as a folder outside the managed root"
         )
 
 

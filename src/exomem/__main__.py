@@ -5,7 +5,7 @@ Subcommands:
 - `setup` — guided one-command local onboarding (scan → init → doctor → register → skill)
 - `setup --remote` — guided remote-connector onboarding (tunnel → .env + GitHub OAuth
   → `doctor --profile remote --probe` gate → connector URL) for claude.ai / iOS access
-- `init` — bootstrap a fresh Knowledge Base into a vault
+- `init` — bootstrap a fresh Evermatter scaffold into a vault
 - `install-skill` — install the Evermatter skill into Claude Code
 - `personalize` — scan a vault and generate a starter `_access.yaml` (readonly/excluded siblings)
 - `install-hook` — wire the KB capture + retrieval hooks into Claude Code or Codex
@@ -36,7 +36,7 @@ Subcommands:
   also warms the lexical caches
 - `backfill-media` — make pre-existing Evidence binaries searchable (sidecar + OCR/ASR/PDF + CLIP)
 - `index` — build/refresh the semantic (bge) vector index incrementally; `--scope vault`
-  (or EXOMEM_INDEX_SCOPE=vault) makes notes OUTSIDE Knowledge Base/ semantically searchable
+  (or EXOMEM_INDEX_SCOPE=vault) makes notes OUTSIDE the managed root semantically searchable
 - `enroll-speaker` / `list-speakers` / `remove-speaker` — manage named-speaker voice profiles
   for opt-in diarization (desk-side admin; never an MCP tool)
 """
@@ -57,7 +57,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import env_compat, semantic_authoring
-from .kbdir import managed_join, managed_root_rel
+from .kbdir import Layout, managed_join, managed_root_label, managed_root_rel
 
 
 def _module_available(name: str) -> bool:
@@ -211,7 +211,42 @@ def _unsupported_platform_refusal(raw: list[str]) -> str | None:
     )
 
 
+def _vault_flag_value(raw: list[str]) -> str | None:
+    """The value of the last `--vault` in `raw`, in either spelling (`--vault X`, `--vault=X`), or None."""
+    # `--vault` is a flag that this CLI defines, so reading it here is reading its own grammar, not guessing at free text.
+    found = None
+    for index, token in enumerate(raw):
+        if token == "--vault" and index + 1 < len(raw):
+            found = raw[index + 1]
+        elif token.startswith("--vault="):
+            found = token.partition("=")[2]
+    return found
+
+
+def _bind_vault_flag(raw: list[str]) -> None:
+    """Bind the managed root of the vault this command reads, so it reads that vault's layout.
+
+    The vault is the one `--vault` names, else `EXOMEM_VAULT_PATH`, the order every command applies.
+    A process serves a single vault (design L2), and many commands read the vault path without
+    `resolve_vault`, so they would read a `root` vault as `nested`. The command reports a vault that
+    cannot say its layout, so a refusal here is left to it.
+    """
+    value = _vault_flag_value(raw) or os.environ.get("EXOMEM_VAULT_PATH")
+    if not value:
+        return
+    path = Path(value).expanduser()
+    if not path.is_dir():
+        return
+    from . import layout
+
+    try:
+        layout.bind(path)
+    except Exception:  # noqa: BLE001 - the store's read errors are open-ended; the command re-resolves the vault and reports them, and a defect in bind surfaces there
+        return
+
+
 def _dispatch_main(raw: list[str]) -> int:
+    _bind_vault_flag(raw)
     if raw and raw[0] in _COMMANDS:
         return _run_command(raw[0], raw[1:])
     # Registry-driven product operations (reads + writes): `exomem ask_memory "..."`,
@@ -1291,11 +1326,17 @@ def _serve_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     from . import server
+    from .cli_ops import OpError
 
     try:
         server.run(transport=args.transport, host=args.host, port=args.port)
     except KeyboardInterrupt:
         return 130
+    except OpError as error:
+        # `str(error)` drops the remedy, and a refusal at start (such as a vault layout that no
+        # record settles) is only useful with the change it asks for.
+        print(f"evermatter failed: {error}\n{error.remediation}", file=sys.stderr)
+        return 1
     except Exception as e:  # noqa: BLE001 — top-level CLI guard: report and exit non-zero
         print(f"evermatter failed: {e}", file=sys.stderr)
         return 1
@@ -1409,7 +1450,7 @@ def _backfill_media_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help=f"vault root containing '{managed_join('')}' (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EXOMEM_VAULT_PATH)",
     )
     parser.add_argument(
         "--dry-run",
@@ -1471,21 +1512,21 @@ def _index_main(argv: list[str]) -> int:
         description="Build/refresh the semantic (bge) vector index INCREMENTALLY: "
         "skip files already up to date, embed new/changed ones in batches, prune "
         "rows for files that are gone. Idempotent; unlike a full audit_fix rebuild "
-        f"it never wipes the sidecar first. Covers {managed_join('')} by default, or "
-        f"the whole vault with --scope vault (so notes outside {managed_join('')} "
+        "it never wipes the sidecar first. Covers the managed root by default, or "
+        "the whole vault with --scope vault (so notes outside it "
         "become semantically searchable).",
     )
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help=f"vault root containing '{managed_join('')}' (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EXOMEM_VAULT_PATH)",
     )
     parser.add_argument(
         "--scope",
         choices=("kb", "vault"),
         default=None,
         help="index scope override; default reads EXOMEM_INDEX_SCOPE (else 'kb'). "
-        f"'vault' indexes the whole vault, not just {managed_join('')}.",
+        "'vault' indexes the whole vault, not just the managed root.",
     )
     parser.add_argument(
         "--batch-size",
@@ -1836,7 +1877,7 @@ def _status_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help=f"vault root containing '{managed_join('')}' (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EXOMEM_VAULT_PATH)",
     )
     parser.add_argument("--json", action="store_true", help="emit stable JSON")
     args = parser.parse_args(argv)
@@ -1932,7 +1973,7 @@ def _doctor_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=None,
-        help=f"vault root containing '{managed_join('')}' (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EXOMEM_VAULT_PATH)",
     )
     parser.add_argument(
         "--profile",
@@ -2009,7 +2050,7 @@ def _relations_main(argv: list[str]) -> int:
         "--vault",
         default=None,
         help=(
-            f"vault root containing '{managed_join('')}'; reads its snapshot locally "
+            "vault root; reads its snapshot locally "
             "instead of asking the service (default: the service, else $EXOMEM_VAULT_PATH)"
         ),
     )
@@ -2295,7 +2336,7 @@ def _enroll_speaker_main(argv: list[str]) -> int:
             "sidecar — desk-side admin, never an MCP tool. Re-enrolling the same name running-averages "
             "the centroid over samples. From an audio sample: evermatter enroll-speaker --name Alice --self "
             "alice-sample.wav. From a recording's Source: evermatter enroll-speaker --name Alice "
-            "--recording 'Knowledge Base/Evidence/Audio/talk.m4a' --label 'Speaker A' shows the "
+            f"--recording '{managed_join('Evidence/Audio/talk.m4a')}' --label 'Speaker A' shows the "
             "label's lines and asks before it reads the audio."
         ),
     )
@@ -2325,7 +2366,7 @@ def _enroll_speaker_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help=f"vault root containing '{managed_join('')}' (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EXOMEM_VAULT_PATH)",
     )
     from .cloud_import_client import add_endpoint_arguments
 
@@ -2401,7 +2442,7 @@ def _list_speakers_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help=f"vault root containing '{managed_join('')}' (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EXOMEM_VAULT_PATH)",
     )
     args = parser.parse_args(argv)
 
@@ -2430,7 +2471,7 @@ def _remove_speaker_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help=f"vault root containing '{managed_join('')}' (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EXOMEM_VAULT_PATH)",
     )
     args = parser.parse_args(argv)
 
@@ -2762,7 +2803,7 @@ def _collections_main(argv: list[str]) -> int:
         command.add_argument(
             "--vault",
             default=os.environ.get("EXOMEM_VAULT_PATH"),
-            help=f"vault root containing '{managed_join('')}' (default: $EXOMEM_VAULT_PATH)",
+            help="vault root (default: $EXOMEM_VAULT_PATH)",
         )
     args = parser.parse_args(argv)
     if not args.vault:
@@ -2923,7 +2964,7 @@ def _store_mode_main(argv: list[str]) -> int:
         command.add_argument(
             "--vault",
             default=os.environ.get("EXOMEM_VAULT_PATH"),
-            help=f"vault root containing '{managed_join('')}' (default: $EXOMEM_VAULT_PATH)",
+            help="vault root (default: $EXOMEM_VAULT_PATH)",
         )
     args = parser.parse_args(argv)
     if not args.vault:
@@ -3746,7 +3787,7 @@ def _cell_init_main(argv: list[str]) -> int:
 def _init_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter init",
-        description=f"Bootstrap a fresh {managed_root_rel()} scaffold into a vault.",
+        description="Bootstrap a fresh Evermatter scaffold into a vault.",
     )
     parser.add_argument(
         "--vault",
@@ -3755,7 +3796,13 @@ def _init_main(argv: list[str]) -> int:
     parser.add_argument(
         "--force",
         action="store_true",
-        help=f"Overlay the scaffold even if {managed_join('')} exists (existing files kept).",
+        help=f"Overlay the scaffold even if {managed_root_label()} exists (existing files kept).",
+    )
+    parser.add_argument(
+        "--layout",
+        choices=[layout.value for layout in Layout],
+        help="Layout of a new vault (default: root, the vault root is the managed root). A vault "
+        "that exists keeps its layout.",
     )
     args = parser.parse_args(argv)
 
@@ -3766,14 +3813,16 @@ def _init_main(argv: list[str]) -> int:
     vault = args.vault or os.environ.get("EXOMEM_VAULT_PATH") or "."
     cli_fence.require("init", Path(vault))
     try:
-        report = init_module.init_vault(Path(vault), force=args.force)
+        report = init_module.init_vault(Path(vault), force=args.force, vault_layout=args.layout)
     except FileExistsError as e:
         print(f"evermatter init: {e}", file=sys.stderr)
         return 1
     except OpError as error:
         print(f"evermatter init: {error.message}\n{error.remediation}", file=sys.stderr)
         return 1
-    print(f"Initialized {managed_root_rel()} at {report['kb']}")
+    # In `root` the managed root is the vault root, which has no folder name to print.
+    label = "vault" if report["layout"] == Layout.ROOT else managed_root_rel()
+    print(f"Initialized {label} at {report['kb']}")
     print(f"  {len(report['created'])} files created + the typed folder tree.")
     if (storage := report.get("original_storage")) is not None:
         if storage["layout"] == "shared":
@@ -3783,7 +3832,7 @@ def _init_main(argv: list[str]) -> int:
     print("Next:")
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(
-        f"  2. Install the Evermatter {managed_root_rel()} skill so Claude knows how to use it: "
+        f"  2. Install the Evermatter {label} skill so Claude knows how to use it: "
         "python -m exomem install-skill"
     )
     print(f"  3. Adapt {managed_join('_Schema/project-keys.yaml')} to your own projects.")
@@ -5296,7 +5345,7 @@ def _print_adopt_human(result: dict) -> None:
         f"{totals.get('dirs', 0)} folders"
     )
     if governance.get("kb_present"):
-        print(f"  Governed layer: {governance.get('governed_path') or managed_join('')}")
+        print(f"  Governed layer: {governance.get('governed_path') or managed_root_label()}")
     else:
         print("  Governed layer: not initialized yet")
     print("  Originals: untouched; non-KB files stay read-only input.")
@@ -5565,7 +5614,7 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
                 print(f"Error [{err['code']}]: {err['message']}", file=sys.stderr)
             return 1
 
-    parser = _CLIParser(prog="kb", description=f"Query and write the local {managed_root_rel()}.")
+    parser = _CLIParser(prog="kb", description="Query and write the local vault.")
     sub = parser.add_subparsers(dest="op", required=True, parser_class=_CLIParser)
     for name in sorted(cmds):
         cmd = cmds[name]

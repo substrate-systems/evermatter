@@ -162,7 +162,7 @@ class ExomemBackend:
             self._vault = root
             return VaultState(root, True)
         if root.is_dir():
-            return VaultState(root, False, "folder exists but holds no Knowledge Base yet")
+            return VaultState(root, False, "folder exists but is not an Evermatter vault yet")
         return VaultState(root, False, "path does not exist")
 
     def adopt_vault_root(self, root: Path) -> VaultState:
@@ -487,7 +487,7 @@ class ExomemBackend:
         """
         if self._vault is None:
             return {"notes": 0, "sources": 0, "known": False}
-        from .. import find_corpus
+        from .. import find_corpus, indexes, note_types
         from ..vault_store import mode as store_mode
 
         root = Path(self._vault)
@@ -513,7 +513,10 @@ class ExomemBackend:
         def count(name: str) -> int:
             return sum(1 for path in files(kb / name) if path.name != "index.md")
 
-        return {"notes": count("Notes"), "sources": count("Sources"), "known": True}
+        # The compiled areas sit below a `Notes/` parent in `nested` and at the managed root in `root`.
+        parent = "/".join(note_types.compiled_parent())
+        areas = (parent,) if parent else indexes.compiled_area_folders(root)
+        return {"notes": sum(count(area) for area in areas), "sources": count("Sources"), "known": True}
 
     def mode(self) -> dict:
         from .. import mode as mode_module
@@ -656,11 +659,11 @@ class ExomemBackend:
             # state and the real next steps.
             raise BackendError(
                 "VAULT_EXISTS",
-                f"{folder} already holds (part of) a Knowledge Base",
+                f"{folder} already holds (part of) an Evermatter vault",
                 "choose 'Use an existing vault' to connect to it, pick an empty "
                 "folder, or overlay an incomplete scaffold with `evermatter init --force`",
             ) from exc
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, cli_ops.OpError) as exc:
             raise BackendError.from_exception(exc) from exc
 
     def install_hooks(self) -> dict:

@@ -1,11 +1,11 @@
 """Adoption Studio run lifecycle: canonical-file-backed, deterministic, governed.
 
 A durable adoption run is a JSON object under
-``Knowledge Base/_Adoption/runs/<run_id>/`` written only through
+``<managed root>/_Adoption/runs/<run_id>/`` written only through
 ``vault.batch_atomic_write`` — so it inherits the access-tier backstop and the
 writer-lease fence exactly like every other governed write. The run is fully
 reconstructable after a process restart with no dependence on any rebuildable
-sidecar. Originals outside ``Knowledge Base/`` are never rewritten, moved, or
+sidecar. Originals outside the managed root are never rewritten, moved, or
 deleted under any action or failure: imports are copies with provenance, and
 scan/select/plan write nothing outside the run object.
 
@@ -68,7 +68,7 @@ from . import adopt as adopt_module
 from . import overview as overview_module
 from .adopt import _TEXT_IMPORT_SUFFIXES
 from .governance import raw_protection
-from .kbdir import is_in_managed_root, managed_join, managed_root
+from .kbdir import is_in_managed_root, managed_root, managed_root_label
 from .log_events import log_event
 from .mutation_terminal import as_reused
 from .vault import (
@@ -219,7 +219,7 @@ _RECALL_SAMPLE = 10
 _REASONS = {
     "NOT_IN_INVENTORY": "path is not among the scanned adoption candidates",
     "UNSUPPORTED_IMPORT_TYPE": "the scan did not mark this file importable",
-    "ALREADY_GOVERNED": f"path is already inside {managed_join('')}",
+    "ALREADY_GOVERNED": f"path is already inside {managed_root_label()}",
     adoption_plan.OVER_CEILING: "file is larger than the adoption ceiling",
     "NOT_REGULAR_FILE": "only regular files import; links and special files do not",
     "HIDDEN_FOLDER": "hidden folders are not scanned unless include_hidden=true",
@@ -1683,7 +1683,7 @@ def _recorded_stage(stage: import_stage.Stage | None) -> dict | None:
 
 
 def _refuse_pending_renames(root: Path, verb: str, *, run_id: str | None = None, under: str | None = None) -> None:
-    """Refuse `verb` while a run has renamed staged files into the Knowledge Base and not committed their Source pages.
+    """Refuse `verb` while a run has renamed staged files into the managed root and not committed their Source pages.
 
     Such a file is in no stage and has no page, so a run that is cancelled, re-planned or restarted would leave
     it with no run to finish it. `apply` finishes it. A caller names the run, or a folder of staged files.
@@ -1700,7 +1700,7 @@ def _refuse_pending_renames(root: Path, verb: str, *, run_id: str | None = None,
         )
         raise AdoptionRunError(
             "RENAMES_PENDING",
-            f"{verb} is refused: run {runs} renamed {len(holds)} staged file(s) into the Knowledge Base "
+            f"{verb} is refused: run {runs} renamed {len(holds)} staged file(s) into {managed_root_label()} "
             f"and has not committed their Source pages. {route}",
         )
 
@@ -1830,7 +1830,7 @@ def start(
         if not initialize_kb:
             raise AdoptionRunError(
                 "KB_NOT_INITIALIZED",
-                f"{managed_join('')} is required; pass initialize_kb=true to bootstrap the scaffold first",
+                f"{managed_root_label(sentence_start=True)} is required; pass initialize_kb=true to bootstrap the scaffold first",
             )
         from . import init as init_module
 
@@ -3449,7 +3449,7 @@ def _commit_chunk(
     Returns the items now on disk. A batch that raises may still have committed, so
     each item is resolved by the same identity check the next call would use; the
     rest fail as retryable, and the call's closing save records them. `placed` holds the items
-    whose binary is already at its Knowledge Base path. When the batch fails, a binary that this
+    whose binary is already at its managed root path. When the batch fails, a binary that this
     call renamed goes back to its stage; one that an earlier call renamed stays where it is.
 
     The Sources index, the top index and the log are rewritten whole for any entry, so a batch
@@ -3867,7 +3867,7 @@ def _file_by_rename(
     root: Path, stage: import_stage.Stage, survivors: list[tuple[dict, adopt_module.ImportItem]], *,
     run_id: str, ceiling: int, outcomes: dict, placed: dict[str, import_rename.Placed],
 ) -> list[tuple[dict, adopt_module.ImportItem]]:
-    """Rename each renamable survivor's staged file into its Knowledge Base path, before the batch.
+    """Rename each renamable survivor's staged file into its managed root path, before the batch.
 
     A member that the primitive refuses fails here and leaves the batch; a member it cannot rename
     stays a survivor and files by copy, which the adoption ceiling bounds. Each renamed member is added to `placed`.
@@ -5581,7 +5581,7 @@ def file(
                 )
                 raise AdoptionRunError(
                     exc.code,
-                    f"{managed_join('')} is required; run {begin}, then repeat the file call: it carries on that run",
+                    f"{managed_root_label(sentence_start=True)} is required; run {begin}, then repeat the file call: it carries on that run",
                 ) from exc
             raise
         return _filing_reply(root, store, run, stop={"code": exc.code, "reason": exc.reason})
