@@ -10568,7 +10568,10 @@ def wikilink_lookup_stages(target: str) -> list[tuple[str, str]]:
         return []
     stages = [("path", cleaned), ("path", managed_join(cleaned))]
     if "/" not in cleaned:
-        stages.extend((("stem", cleaned), ("title", title_key(cleaned))))
+        stages.append(("stem", cleaned))
+    # A title may hold "/" ("Shop / locker model"), so a slashed target that names no path is
+    # tried as a title too; a file stem never holds one.
+    stages.append(("title", title_key(cleaned)))
     return stages
 
 

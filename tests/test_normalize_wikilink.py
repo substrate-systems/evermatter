@@ -118,6 +118,29 @@ def test_title_fallback_resolves_date_prefixed_file(vault: Path, tmp_path: Path)
     assert canonical == "Knowledge Base/Sources/Articles/2026-05-15-tu-test-manual"
 
 
+def test_a_title_with_a_slash_resolves_to_its_page_and_a_real_path_still_wins(vault: Path) -> None:
+    """A connection written by a title that holds "/" names that page, not a folder path.
+
+    The failure: the slash made the title read as a folder, so the link resolved to nothing and
+    fell back to a made-up `Knowledge Base/<first part>/...` path.
+    """
+    idea = vault / "Knowledge Base" / "Notes" / "Ideas" / "self-service-shop-locker-model.md"
+    idea.parent.mkdir(parents=True, exist_ok=True)
+    idea.write_text(
+        '---\ntype: idea\ntitle: "Self-service shop / locker model (idea)"\n---\n\n# Idea\n',
+        encoding="utf-8",
+    )
+    canonical, warning = normalize_wikilink("Self-service shop / locker model (idea)", vault)
+    assert warning is None
+    assert canonical == "Knowledge Base/Notes/Ideas/self-service-shop-locker-model"
+
+    canonical, warning = normalize_wikilink(
+        "Notes/Insights/progressive-disclosure-without-mode-fragmentation", vault
+    )
+    assert warning is None
+    assert canonical == "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fragmentation"
+
+
 def test_unresolved_with_kb_prefix_passes_through(vault: Path) -> None:
     """Unresolvable targets that already have the canonical prefix stay as-is
     so callers building wikilink strings get a clean fallback."""
