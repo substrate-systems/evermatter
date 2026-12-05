@@ -1788,6 +1788,7 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "path": "/etc/hosts"}, "INVALID_PATH"),
     ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep each step small #rollout"},
      "AMBIGUOUS_SEMANTIC_UNIT_CONTENT"),
+    ("observe_memory", {**_ADD_TO_THE_FLAG_PAGE, "content": "Keep each step\nsmall"}, "INVALID_COMPACT_CONTENT"),
     ("plan_memory", {"action": "add", "collection": "../outside/_collection.md", "item": {"title": "Ship it"},
                      "why": "plan it"}, "INVALID_COLLECTION_PATH"),
     ("record_memory", {"action": "append", "collection": "../outside/_collection.md",
@@ -1800,7 +1801,8 @@ def _code_and_message(error: BaseException) -> tuple[str, str]:
     "note-with-a-multiline-summary", "note-with-a-reserved-source", "note-of-an-unsupported-type",
     "assess-without-a-target", "observation-without-content",
     "observation-compact-verdict-before-disposition", "reserved-observation-path", "observation-outside-the-kb",
-    "observation-ending-in-an-inline-hashtag", "plan-collection-outside-the-vault",
+    "observation-ending-in-an-inline-hashtag", "observation-across-two-lines",
+    "plan-collection-outside-the-vault",
     "record-collection-outside-the-vault", "record-facade-before-collection-path",
     "record-collection-outside-the-vault-with-full-detail",
 ])

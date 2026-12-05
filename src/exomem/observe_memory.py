@@ -2382,19 +2382,20 @@ def _canonical_arguments(
 
 
 def round_trip_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | None:
-    """The ambiguity refusal that a compact add is certain to get from the commit, or None.
+    """The refusal that a compact add's own text is certain to get from the commit, or None.
 
-    The commit renders the unit as a Markdown line and refuses it when the governed parser reads
-    other fields back: a trailing `#tag`, `(context)` or `^name` in the content is read as a suffix
-    field. The parser reads a compact line by itself, so that outcome follows from the arguments
-    alone and no page can change it. The busy intake runs this before it queues, so the caller
-    hears of the refusal at once and not from a failed replay. The line is rendered and read back
-    by the commit's own code, in an empty page, so the refusal is the commit's.
+    The commit renders the unit as one Markdown line. It refuses content that holds a line break,
+    and it refuses a line that the governed parser reads back as other fields: a trailing `#tag`,
+    `(context)` or `^name` in the content is read as a suffix field. The parser reads a compact line
+    by itself, so both outcomes follow from the arguments alone and no page can change them. The busy
+    intake runs this before it queues, so the caller hears of the refusal at once and not from a
+    failed replay. The line is rendered and read back by the commit's own code, in an empty page, so
+    the refusal is the commit's.
 
     Only a compact add is judged. A rich unit lands at a heading level that its page chooses, and
-    a unit with governed fields takes its kind from the page's registry, so those round trips stay
-    with the commit. Every other refusal that the arguments decide, and every render that fails, is
-    left to the commit too, so a call that this check passes is not necessarily accepted.
+    a unit with governed fields takes its kind from the page's registry, so those stay with the
+    commit. Every other refusal that the arguments decide is left to the commit too, so a call that
+    this check passes is not necessarily accepted.
     """
     op = str(arguments.get("operation") or "").strip().lower()
     category, content = arguments.get("category"), arguments.get("content")
@@ -2427,14 +2428,12 @@ def round_trip_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | Non
     # The anchor's spelling cannot change how the content parses, so no page's names are read.
     anchor = _generated_anchor(**fields, existing=set())
     try:
+        # A compact line cannot hold a line break, so the render refuses it before any parse.
         rendered = _render_unit(**fields, anchor=anchor)
-    except ObserveMemoryError:
-        return None
-    unit = _unit_by_anchor(semantic_units.parse_semantic_units(_add_compact("", rendered)), anchor)
-    if unit is None:
-        return None
-    try:
-        _assert_round_trip(unit, **fields, anchor=anchor)
+        document = semantic_units.parse_semantic_units(_add_compact("", rendered))
+        unit = _unit_by_anchor(document, anchor)
+        if unit is not None:
+            _assert_round_trip(unit, **fields, anchor=anchor)
     except ObserveMemoryError as error:
         return error
     return None
