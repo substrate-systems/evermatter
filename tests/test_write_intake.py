@@ -2623,8 +2623,10 @@ def test_a_busy_save_reads_no_more_of_the_queue_behind_a_longer_backlog(
         return steps[0]
 
     # A refused save keeps its input as a row of its own scope. The first one adds that scope to the receipt counts,
-    # which a reply reads, so it comes before both measurements: they compare queue length alone.
+    # which a reply reads, so it comes before both measurements: they compare queue length alone. Its row then leaves
+    # the intake wait, as the backlog's rows do, so neither measurement counts it row by row.
     queue_reads_of_a_refused_append()
+    time.sleep(write_intake.intake_wait_seconds() + 0.1)
     behind_short = queue_reads_of_a_valid_append("ship-the-release")
     refused_behind_short = queue_reads_of_a_refused_append()
     queue_backlog(range(limit, limit + 25))
