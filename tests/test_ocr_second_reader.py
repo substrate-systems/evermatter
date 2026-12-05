@@ -556,3 +556,87 @@ def test_a_missing_cyrillic_artifact_stops_only_that_recogniser(reader: Harness)
 
     assert reader.reads() == ["read japanese"]
     assert result is not None and result.text == JAPANESE
+
+
+# --- The doctor ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def doctor_check(reader: Harness, monkeypatch: pytest.MonkeyPatch):
+    from exomem import doctor
+
+    monkeypatch.setattr(extract, "resolve_tesseract_cmd", lambda: "tesseract")
+    return doctor._check_ocr_second_reader
+
+
+def test_the_doctor_passes_and_names_the_scripts_the_second_reader_reads(doctor_check) -> None:
+    [check] = doctor_check()
+
+    assert check.status == "pass" and "japanese, cyrillic" in check.message
+
+
+def test_the_doctor_says_nothing_when_the_setting_is_unset_or_off(doctor_check, monkeypatch) -> None:
+    monkeypatch.delenv(ocr_second_reader.SETTING_ENV)
+    assert doctor_check() == []
+    monkeypatch.setenv(ocr_second_reader.SETTING_ENV, "off")
+    assert doctor_check() == []
+
+
+def test_the_doctor_names_the_extra_when_it_is_missing(doctor_check, monkeypatch) -> None:
+    monkeypatch.setattr(ocr_second_reader, "_installed_package", lambda: None)
+
+    [check] = doctor_check()
+
+    assert check.status == "warn" and ocr_second_reader.EXTRA in check.message and ocr_second_reader.EXTRA in check.remediation
+
+
+def test_the_doctor_names_both_rapidocr_versions(doctor_check, reader: Harness, monkeypatch) -> None:
+    monkeypatch.setattr(ocr_second_reader, "_installed_package", lambda: (Path("unused"), "9.9.9"))
+
+    [check] = doctor_check()
+
+    assert check.status == "warn" and "9.9.9" in check.message and reader.entry["rapidocr"]["version"] in check.message
+
+
+def test_the_doctor_names_the_model_file_whose_sha256_differs(doctor_check, reader: Harness) -> None:
+    reader.entry["recognisers"]["japanese"]["model"]["sha256"] = "0" * 64
+
+    [check] = doctor_check()
+
+    assert check.status == "warn" and "rec.onnx" in check.message and "differs" in check.message
+
+
+def test_the_doctor_warns_about_a_missing_artifact_without_downloading_it(doctor_check, reader: Harness) -> None:
+    served = media_models.artifact_spec(reader.entry)
+    (embedding_backend.artifact_dir(reader.entry["model"], served) / "artifact.json").unlink()
+
+    [check] = doctor_check()
+
+    assert check.status == "warn" and "artifact" in check.message and "cyrillic" in check.message
+
+
+def test_the_doctor_warns_for_each_script_name_the_entry_does_not_ship(doctor_check, monkeypatch) -> None:
+    monkeypatch.setenv(ocr_second_reader.SETTING_ENV, "japanese,thai,hebrew")
+
+    checks = doctor_check()
+
+    assert [check.status for check in checks] == ["warn", "warn", "pass"]
+    assert "'thai'" in checks[0].message and "'hebrew'" in checks[1].message
+    assert "japanese" in checks[2].message and "thai" not in checks[2].message
+
+
+def test_the_doctor_names_the_always_read_setting_when_the_list_does_not_apply(doctor_check, monkeypatch) -> None:
+    monkeypatch.delenv(ocr_models.ALWAYS_LANGS_ENV)
+
+    [check] = doctor_check()
+
+    assert check.status == "warn" and ocr_models.ALWAYS_LANGS_ENV.removeprefix("EXOMEM_") in check.remediation
+
+
+def test_the_doctor_warns_that_a_cloud_cell_ignores_the_setting(doctor_check, monkeypatch) -> None:
+    monkeypatch.setenv(CLOUD_MODE_ENV, "1")
+
+    checks = doctor_check()
+
+    assert checks and all(check.status == "warn" for check in checks)
+    assert any("Cloud cell" in check.message for check in checks)

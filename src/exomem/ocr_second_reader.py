@@ -164,7 +164,7 @@ def _artifact_root(acquire: bool) -> Path:
     """Where the served artifact is installed; acquires it first when `acquire`, else only reports it."""
     model = media_models.ensure_media_model(KIND) if acquire else media_models.cached_media_model(KIND)
     if model is None:
-        raise embedding_backend.ModelFilesUnavailable("it is not installed")
+        raise embedding_backend.ModelFilesUnavailable("no copy is in the artifact directory")
     return model.root
 
 
@@ -571,6 +571,14 @@ class Diagnosis:
     problems: tuple[Problem, ...]
 
 
+def _always_read_ignored(tesseract_cmd: str) -> str | None:
+    """Why the always-read list does not apply, or None when it does."""
+    try:
+        return ocr_models.always_read(ocr_models.installed_models(tesseract_cmd)).ignored
+    except (ocr_models.OcrUnavailable, ocr_models.OcrFailed, OSError, subprocess.SubprocessError):
+        return "no-inventory"  # Tesseract could not list its models, so the list cannot be applied
+
+
 def diagnose(env: Mapping[str, str] | None = None, tesseract_cmd: str | None = None) -> Diagnosis | None:
     """Whether the second reader can run here, and why not; None when the setting is unset or off.
 
@@ -586,7 +594,7 @@ def diagnose(env: Mapping[str, str] | None = None, tesseract_cmd: str | None = N
         problems.append(Problem("cloud", "a Cloud cell ignores the setting"))
     runtime = check_runtime(entry, setting.names, acquire=False) if setting.names else Readiness(())
     problems.extend(runtime.problems)
-    ignored = "no-tesseract" if tesseract_cmd is None else ocr_models.always_read(ocr_models.installed_models(tesseract_cmd)).ignored
+    ignored = "no-tesseract" if tesseract_cmd is None else _always_read_ignored(tesseract_cmd)
     if ignored is not None:
         problems.append(
             Problem("always-read", f"the always-read list does not apply ({ignored}); set {ocr_models.ALWAYS_LANGS_ENV} to the installed models")
