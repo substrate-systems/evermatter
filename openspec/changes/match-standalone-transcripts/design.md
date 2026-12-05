@@ -90,7 +90,7 @@ In step 1, a failed sample or search ends the comparison, and the recording is t
 
 ## Scale
 
-The store target is 20,000 pages, and the Cloud target is 10,000 tenants. One comparison reads two 30-second windows, runs one bounded search for each and scores at most eight pages. It runs in the background media worker, never in a request. Step 1 costs about one minute of speech recognition for a recording of at least four minutes, and only in a vault with subtitles that belong to no recording yet. Step 2 decodes nothing: it runs two bounded searches and scores at most eight pages, each read up to the cap of D7. It runs only for text long enough for two samples, and for text that is not a recording's only in a vault with a recording page, which one indexed lookup decides.
+The store target is 20,000 pages, and the Cloud target is 10,000 tenants. One comparison reads two 30-second windows, runs one bounded search for each and scores at most eight pages. It runs in the background media worker, never in a request. Step 1 costs speech recognition of its two 30-second windows, only for a recording long enough to hold both apart, and only in a vault with subtitles that belong to no recording yet. Step 2 decodes nothing: it runs two bounded searches and scores at most eight pages, each read up to the cap of D7. It runs only for text long enough for two samples, and for text that is not a recording's only in a vault with a recording page, which an indexed lookup for each speech type decides. Existing stores take that index at their next owner-schema pass; until then the lookup reads the catalogue rows, which hold no page text.
 
 ## Risks
 

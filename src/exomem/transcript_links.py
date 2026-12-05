@@ -318,7 +318,7 @@ def disclosure_of(
     also decide who reads a page inside it, through the dependency that egress checks first
     (`document_containers.parent_for_path`), so a page inside a container never matches a page outside it.
     """
-    from . import access, document_containers
+    from . import access, document_containers, reserved_paths
     from .governance import egress, raw_protection
     from .governance import policy as policy_module
     from .governance.membership import MembershipUnresolved
@@ -327,7 +327,8 @@ def disclosure_of(
         scopes = egress.file_scopes(vault_root, rel_path, policy_module.load(vault_root))[0]
         tier = access.access_tier(vault_root, rel_path)
         container = document_containers.parent_for_path(vault_root, rel_path)
-    except (*UNREADABLE, MembershipUnresolved) as error:
+    except (*UNREADABLE, MembershipUnresolved, reserved_paths.ReservedPathLeafError) as error:
+        # A store that cannot answer for a container is no answer, as egress treats it.
         log.warning("transcript comparison: the readers of %s cannot be named, so it is not used (%s)", rel_path, error)
         return None
     return frozenset(scopes), tier, raw_protection.marked(rel_path), container
@@ -357,9 +358,8 @@ def _read(vault_root: Path, rel: str) -> _Page | None:
 
     path = vault_root / rel
     try:
-        # UTF-8 spends at most four bytes on a character, so a larger file holds more text than the cap.
-        if path.stat().st_size > 4 * READ_CHARACTERS:
-            return _too_long(rel)
+        # No size check on the disk copy: in store mode the guarded read serves the stored page, and the
+        # disk copy can be absent. The guarded read bounds the page; the parts are capped as they are read.
         content, _guard = read_guarded_text(vault_root, path)
         frontmatter, body, _block = parse_frontmatter(content)
         text = body
@@ -533,12 +533,13 @@ def worth_comparing(vault_root: Path, media_type: str, text: str) -> bool:
     """Whether published text gets the comparison after publication (D3 step 2).
 
     The text must hold two samples. Text that is not a recording's is compared with recordings only, so a vault
-    without a recording page compares nothing: one indexed lookup decides. A recording filed later compares its
+    without a recording page compares nothing: one lookup per speech type decides. A recording filed later compares its
     own text with this one. A catalogue that cannot say leaves the comparison queued.
     """
     from . import lexstore
 
-    if not can_hold_samples(text):
+    if len(text) > READ_CHARACTERS or not can_hold_samples(text):
+        # Text over the cap is never read for a comparison (`_read`), so it is not queued for one.
         return False
     return media_type in media_engines.SPEECH_KINDS or lexstore.pages_of_types(
         vault_root, media_engines.SPEECH_KINDS, limit=1
