@@ -8121,7 +8121,7 @@ def canonical_variant(
     folder with the most entries, which a merge into it only grows, and last code-point order.
 
     At the top of the vault or of the managed root, code reads folders that no registry declares
-    (such as the Evidence tree), so a split there with no declared spelling has no canonical one:
+    (such as the Records tree), so a split there with no declared spelling has no canonical one:
     a count could send a whole tree into a spelling that code never reads.
     """
     counts = {name: len(found) for name in spellings if (found := entries(name)) is not None}

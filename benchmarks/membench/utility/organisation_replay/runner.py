@@ -303,8 +303,11 @@ def fresh_slot(slot: Slot, spec: ArmSpec) -> None:
         [
             sys.executable,
             "-c",
-            "import pathlib, sys; from exomem.init import init_vault; init_vault(pathlib.Path(sys.argv[1]))",
+            "import pathlib, sys; from exomem.init import init_vault; "
+            "init_vault(pathlib.Path(sys.argv[1]), vault_layout=sys.argv[2])",
             str(slot.vault),
+            # SCHEMA.md spells every home and answer-key folder as `Notes/<Name>`, the `nested` layout.
+            "nested",
         ],
         env=_child_env(os.environ, slot, spec),
         cwd=slot.cwd,
