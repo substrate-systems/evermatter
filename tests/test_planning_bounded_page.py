@@ -255,6 +255,29 @@ def test_an_indexed_window_keeps_the_items_after_one_too_large_for_any_page(plan
     assert sum(row["values"]["due_on"] == SECOND for row in reply["rows"]) == 21
 
 
+def test_an_indexed_window_keeps_the_items_after_one_whose_fields_outgrow_any_page(store):
+    manifest = manifest_text("planning").removesuffix("---\n") + """    due_on: {type: date, filterable: true}
+    venue: {type: string}
+    notes: {type: string}
+indexes:
+  lifecycle_due_on:
+    keys: [{field: lifecycle}, {field: due_on}]
+---
+"""
+    manifest = manifest.replace("    lifecycle: {type: string}", "    lifecycle: {type: string, filterable: true}")
+    store.create_collection(manifest_path("planning"), manifest, why="create the schedule", scaffold=False)
+    # Each field fits alone; together they outgrow the reader's per-row bound.
+    store.append_record(CID, item={"title": "Inspect the drive", "kind": "outcome", "due_on": FIRST,
+                                   "venue": "North hall " * 1800, "notes": "Bring the gauge. " * 1200},
+                        why="plan the inspection")
+    for number in range(20):
+        store.append_record(CID, item={"title": f"Review bay {number:02}", "kind": "outcome", "due_on": SECOND},
+                            why="plan the review")
+    reply = query(store, bounded=True, date_column="due_on", date_from=FIRST, date_to=SECOND)
+    assert reply["state"] == "partial"
+    assert sum(row["values"]["due_on"] == SECOND for row in reply["rows"]) == 20
+
+
 def test_a_page_ends_at_the_first_item_that_misses_the_space_left(planning_store):
     # Each long item fits an empty page alone, but not after another one, so the page stops there.
     for title in ("Inspect the drive", "Inspect the bearing"):
