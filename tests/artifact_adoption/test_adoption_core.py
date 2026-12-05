@@ -1040,7 +1040,6 @@ def test_media_pending_rerender_preserves_the_committed_adoption_block(
     )
 
     rendered = media_processing._render_pending_sidecar(
-        vault=vault,
         binary=binary,
         media_type="image",
         provenance=provenance,

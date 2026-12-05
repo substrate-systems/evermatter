@@ -50,7 +50,7 @@ The core relation `transcript_of` points from the transcript to the recording. T
 
 In step 1, the link travels in the extraction result with the supplied text and the transcript's content hash. The parent checks the transcript again and commits the text and the link in one write. When that check fails, the parent returns the job, and the recording is transcribed or compared again.
 
-One comparison adds all its matches together, and neither step adds to a page that already has the field. So a person removes a link by editing the list, also when that leaves it empty, and the link does not return. Deleting the whole field lets the next comparison decide again. New bytes for the recording keep only the links that a person added, because the automatic links described the old bytes. When none remain, the field goes, and the new bytes are compared again.
+One comparison adds all its matches together, and neither step adds to a page that already has the field. So a person removes a link by editing the list, also when that leaves it empty, and the link does not return. Deleting the whole field lets the next comparison decide again.
 
 A match that nobody confirmed must be visible and have one undo.
 
