@@ -50,7 +50,7 @@ The system SHALL publish a matching transcript's text as the recording's text wh
 
 ### Requirement: A person's choice about a recording stands
 
-The system SHALL NOT compare a recording when a person asks to transcribe it again. A person SHALL be able to add or remove a link on the recording's page. A link that a person removed SHALL NOT return. When a person removes the link whose transcript supplied the recording's text, the system SHALL transcribe the recording without a further request.
+The system SHALL NOT compare a recording when a person asks to transcribe it again. A person SHALL be able to add or remove a link on the recording's page. A link that a person removed SHALL NOT return while the recording keeps its bytes. New bytes SHALL keep only the links that a person added. When a person removes the link whose transcript supplied the recording's text, the system SHALL transcribe the recording without a further request.
 
 #### Scenario: A person replaces supplied text
 
@@ -62,6 +62,12 @@ The system SHALL NOT compare a recording when a person asks to transcribe it aga
 
 - **WHEN** a person removed one of a recording's two links and that transcript's text is published again
 - **THEN** the recording keeps only the other link
+
+#### Scenario: The recording's file is replaced
+
+- **WHEN** a recording that the system linked to a transcript gets new bytes
+- **THEN** its page keeps only the links that a person added
+- **AND** a page left without links is compared again
 
 ### Requirement: A match that nobody confirmed is visible
 
