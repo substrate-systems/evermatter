@@ -10561,18 +10561,21 @@ class WikilinkResolution:
         return {"status": self.status, count: len(witnesses), "witnesses": [item.path for item in witnesses]}
 
 
-def wikilink_lookup_stages(target: str) -> list[tuple[str, str]]:
-    """The `(axis, key)` lookups that resolve `target`, in precedence order; none for a blank one."""
-    cleaned = wikilink_page_key(split_wikilink_target(target)[0])
-    if not cleaned:
-        return []
+def wikilink_key_stages(cleaned: str) -> list[tuple[str, str]]:
+    """The `(axis, key)` lookups that resolve the page key `cleaned` (`wikilink_page_key`), in order."""
     stages = [("path", cleaned), ("path", managed_join(cleaned))]
     if "/" not in cleaned:
         stages.append(("stem", cleaned))
-    # A title may hold "/" ("Shop / locker model"), so a slashed target that names no path is
+    # A title may hold "/" ("Garden / greenhouse plan"), so a slashed name that names no path is
     # tried as a title too; a file stem never holds one.
     stages.append(("title", title_key(cleaned)))
     return stages
+
+
+def wikilink_lookup_stages(target: str) -> list[tuple[str, str]]:
+    """The `(axis, key)` lookups that resolve `target`, in precedence order; none for a blank one."""
+    cleaned = wikilink_page_key(split_wikilink_target(target)[0])
+    return wikilink_key_stages(cleaned) if cleaned else []
 
 
 def select_wikilink(
@@ -11371,6 +11374,9 @@ def _normalize_wikilink(
 
     if not targeted:
         def prepared(axis: str, key: str) -> WikilinkMatches:
+            if axis == "title" and "/" in cleaned:
+                # The spec tries a slashed name's title after its prior and retired paths (below).
+                return WikilinkMatches((), True)
             return WikilinkMatches(tuple(_stage_candidates(resolver, contains, axis, key, visible=visible)), True)
 
         selected = select_wikilink(target, prepared)
@@ -11398,6 +11404,15 @@ def _normalize_wikilink(
             found = retired(cleaned)
         if found is not None:
             return _wikilink_path_key(found) + anchor, None, None
+
+    # A title that holds "/" comes after every path step, so a path that a page left or a collection
+    # retired is never taken by a page titled like it.
+    if not targeted and "/" in cleaned:
+        for axis, key in wikilink_lookup_stages(target):
+            if axis == "title":
+                titled = _stage_candidates(resolver, contains, axis, key, visible=visible)
+                if titled:
+                    return _selected(titled, axis)
 
     # 3. Bare name (no `/`): stem match first, then frontmatter title, then a prior stem,
     # which never wins over a live name.

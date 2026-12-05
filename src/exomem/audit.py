@@ -3318,21 +3318,25 @@ def _check_wikilinks(
             moved_claimants = prior_claimants(target_for_resolve) if "/" in target_for_resolve else []
             if len(moved_claimants) == 1:
                 continue
-            # Bare-name lookup: Obsidian resolves [[name]] by filename anywhere
-            # in the vault. Only attempt if no path separator.
-            ambiguous_stem = False
-            ambiguous_title = False
-            if "/" not in target_for_resolve:
-                stem_matches = names_to_paths.get(target_for_resolve)
-                if stem_matches and len(stem_matches) == 1:
-                    continue
-                ambiguous_stem = bool(stem_matches)
-                # Title fallback. Only resolves when unambiguous; ambiguous
-                # title matches stay flagged so the user can disambiguate.
-                title_matches = titles_to_paths.get(vault_module.title_key(target_for_resolve))
-                if not ambiguous_stem and title_matches and len(title_matches) == 1:
-                    continue
-                ambiguous_title = not ambiguous_stem and bool(title_matches)
+            # Stem and title lookups: the resolver's own stages, so a name that the reader
+            # resolves is never a forward reference. Obsidian resolves [[name]] by filename
+            # anywhere in the vault, which only a name without a path separator can be; a title may
+            # hold "/". A prior path that several pages claim stays flagged ahead of a title.
+            stem_matches: list[str] | None = None
+            title_matches: list[str] | None = None
+            for axis, key in vault_module.wikilink_lookup_stages(target_for_resolve):
+                if axis == "stem":
+                    stem_matches = names_to_paths.get(key)
+                elif axis == "title" and not moved_claimants:
+                    title_matches = titles_to_paths.get(key)
+            if stem_matches and len(stem_matches) == 1:
+                continue
+            ambiguous_stem = bool(stem_matches)
+            # Title fallback. Only resolves when unambiguous; ambiguous
+            # title matches stay flagged so the user can disambiguate.
+            if not ambiguous_stem and title_matches and len(title_matches) == 1:
+                continue
+            ambiguous_title = not ambiguous_stem and bool(title_matches)
             # Attachment links: Obsidian resolves a wikilink carrying an
             # explicit (non-.md) extension to the file on disk of any type
             # (e.g. [[.../scan.pdf]], [[Reference/diagram.png]]). The resolution

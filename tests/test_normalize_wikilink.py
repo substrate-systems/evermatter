@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from exomem import memory_refs
 from exomem.vault import (
     AmbiguousWikilinkError,
     UnresolvedWikilinkError,
@@ -118,27 +119,62 @@ def test_title_fallback_resolves_date_prefixed_file(vault: Path, tmp_path: Path)
     assert canonical == "Knowledge Base/Sources/Articles/2026-05-15-tu-test-manual"
 
 
-def test_a_title_with_a_slash_resolves_to_its_page_and_a_real_path_still_wins(vault: Path) -> None:
+def _write_page(vault: Path, rel: str, title: str, extra: str = "") -> None:
+    page = vault / rel
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(f'---\ntype: idea\ntitle: "{title}"\n{extra}---\n\n# Idea\n', encoding="utf-8")
+
+
+def test_a_title_with_a_slash_resolves_to_its_page(vault: Path) -> None:
     """A connection written by a title that holds "/" names that page, not a folder path.
 
     The failure: the slash made the title read as a folder, so the link resolved to nothing and
     fell back to a made-up `Knowledge Base/<first part>/...` path.
     """
-    idea = vault / "Knowledge Base" / "Notes" / "Ideas" / "self-service-shop-locker-model.md"
-    idea.parent.mkdir(parents=True, exist_ok=True)
-    idea.write_text(
-        '---\ntype: idea\ntitle: "Self-service shop / locker model (idea)"\n---\n\n# Idea\n',
-        encoding="utf-8",
+    _write_page(
+        vault, "Knowledge Base/Notes/Ideas/garden-greenhouse-plan.md", "Garden / greenhouse plan (idea)"
     )
-    canonical, warning = normalize_wikilink("Self-service shop / locker model (idea)", vault)
+    canonical, warning = normalize_wikilink("Garden / greenhouse plan (idea)", vault)
     assert warning is None
-    assert canonical == "Knowledge Base/Notes/Ideas/self-service-shop-locker-model"
+    assert canonical == "Knowledge Base/Notes/Ideas/garden-greenhouse-plan"
 
+
+def test_a_real_path_beats_a_page_whose_title_reads_as_that_path(vault: Path) -> None:
+    real = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fragmentation"
+    _write_page(
+        vault, "Knowledge Base/Notes/Ideas/rival.md",
+        "Notes/Insights/progressive-disclosure-without-mode-fragmentation",
+    )
     canonical, warning = normalize_wikilink(
         "Notes/Insights/progressive-disclosure-without-mode-fragmentation", vault
     )
     assert warning is None
-    assert canonical == "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fragmentation"
+    assert canonical == real
+
+
+@pytest.mark.parametrize("how", ["moved page", "retired collection"])
+def test_a_path_a_page_left_or_a_collection_retired_beats_a_page_titled_like_it(
+    vault: Path, how: str
+) -> None:
+    """The spec orders the exact path, a prior path, a retired path, and only then a title."""
+    _write_page(vault, "Knowledge Base/Notes/Ideas/rival.md", "Notes/Old/garden-plan")
+    retired = None
+    if how == "moved page":
+        _write_page(
+            vault, "Knowledge Base/Notes/Ideas/moved.md", "Moved plan",
+            "moved_from:\n  - path: Knowledge Base/Notes/Old/garden-plan.md\n",
+        )
+        memory_refs.ReferenceIndex(vault).rebuild_all()
+        expected = "Knowledge Base/Notes/Ideas/moved"
+    else:
+        expected = "Knowledge Base/Collections/Plans/garden-plan"
+
+        def retired(target: str) -> str | None:
+            return expected if target == "Notes/Old/garden-plan" else None
+
+    canonical, warning = normalize_wikilink("Notes/Old/garden-plan", vault, retired=retired)
+    assert warning is None
+    assert canonical == expected
 
 
 def test_unresolved_with_kb_prefix_passes_through(vault: Path) -> None:
