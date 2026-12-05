@@ -147,7 +147,8 @@ class _FragmentLanding:
             return
         rows = self.tx.execute(
             "SELECT stored.path, stored.sha256, stored.revision, pages.structure_json FROM store_pages AS stored "
-            "JOIN pages ON pages.path = stored.path WHERE pages.structure_json IS NOT NULL "
+            f"JOIN {lexstore.lexical_source(self.tx, 'pages')} AS pages ON pages.path = stored.path "
+            "WHERE pages.structure_json IS NOT NULL "
             "AND stored.path IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(paths)),),
         )
@@ -633,7 +634,9 @@ class _Derivation:
         These are the rows that file mode builds its graph resolver from, read before this commit
         changes any of them.
         """
-        return dict(self.tx.execute("SELECT path, title FROM pages WHERE in_vault = 1").fetchall())
+        return dict(self.tx.execute(
+            f"SELECT path, title FROM {lexstore.lexical_source(self.tx, 'pages')} WHERE in_vault = 1"
+        ).fetchall())
 
     # ------------------------------------------------------------------ lexical and identity rows
 

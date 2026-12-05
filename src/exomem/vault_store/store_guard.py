@@ -64,6 +64,9 @@ _EDGE_TABLES = (
 _NODE_TABLES = ("graph_nodes",)
 _PARENT_TABLES = ("graph_parent_refs",)
 _LINK_TABLES = ("graph_dependencies", "graph_dependency_coverage")
+#: The lexical catalogue's page, name-key and unit tables.
+_LEXICAL_UNIT_TABLES = ("semantic_units", "unit_row_keys", "unit_revisions")
+_LEXICAL_TABLES = ("pages", "wikilink_keys", *_LEXICAL_UNIT_TABLES)
 
 
 #: Every table of the store file. A mapped table becomes protected with the batch that converts its readers (D9).
@@ -88,10 +91,13 @@ REGISTRY: dict[str, Mapped | Excluded] = {
     **_mapped("released_unit_parents", *_PARENT_TABLES, protected=True),
     **_mapped("released_links", *_LINK_TABLES, protected=True),
     **_mapped("released_inbound", *_INBOUND_TABLES, protected=True),
-    # Batch 5: the lexical catalogue.
-    **_mapped("named_pages and released_pages", "pages"),
-    **_mapped("released_links", "wikilink_keys"),
-    **_mapped("released_units", "semantic_units", "unit_row_keys", "unit_revisions"),
+    # Batch 5: the lexical catalogue. Every reader reads the trusted source (`lexstore.lexical_source`); a reader that
+    # serves a filtering caller cuts it to the caller's page cut, or to graph_released.Released, before any limit.
+    **_mapped("named_pages and released_pages: find admits from the named_pages cut, and the unit and carry readers "
+              "from the released_pages cut", "pages", protected=True),
+    **_mapped("released_pages: the name-key witness lookup is cut by graph_released.Released", "wikilink_keys",
+              protected=True),
+    **_mapped("released_pages: unit readers take the released_pages cut", *_LEXICAL_UNIT_TABLES, protected=True),
     # Excluded.
     **_excluded("holds a unit ref or id and no path; a reader reaches the unit through store_unit_ids",
                 "store_unit_aliases", "store_unit_anchor_requests"),

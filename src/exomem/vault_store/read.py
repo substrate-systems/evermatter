@@ -847,7 +847,7 @@ def vault_triple(conn: Connection, revision: int) -> tuple[int, int, str]:
 
 
 def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, str]:
-    count, rows = conn.execute(statement).fetchone()
+    count, rows = conn.execute(statement.format(pages=trusted_views.source(conn, "pages"))).fetchone()
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
 
 
@@ -855,11 +855,11 @@ def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, 
 #: ``pages_vault``), with the revision that the catalogue's triggers give its rows.
 _KB_PAGES = (
     "SELECT COUNT(*), (SELECT value FROM meta WHERE key = 'frequency_revision') "
-    "FROM pages WHERE in_kb = 1"
+    "FROM {pages} WHERE in_kb = 1"
 )
 _VAULT_PAGES = (
     "SELECT COUNT(*), (SELECT value FROM meta WHERE key = 'frequency_revision') "
-    "FROM pages WHERE in_vault = 1"
+    "FROM {pages} WHERE in_vault = 1"
 )
 
 

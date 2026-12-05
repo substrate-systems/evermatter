@@ -1910,6 +1910,8 @@ def request_admission(
         admitted if admitted is not None else (lambda _path: True),
         status_basis,
         catalogue_ranking=admitted is None,
+        # The walk filter is the caller's own release, which its page cut decides for the store's pages.
+        caller_release=visible is None and admitted is not None,
     )
 
 
