@@ -72,7 +72,7 @@ from ..collection_store.preview import (
 )
 from ..find_types import Hit, SemanticUnitHit
 from ..kbdir import managed_form, managed_root_rel, managed_split
-from ..plan_row_release import PlanRowRelease
+from ..plan_row_release import PagesWithPlanRows, PlanRowRelease
 from ..published_admission import (
     Admission,
     AdmittedPredicate,
@@ -9458,6 +9458,9 @@ def _release_decides_for(
 ) -> bool:
     """Whether `keep` is `who`'s own whole release under the purpose that `purpose` declares for it: the decision
     that `reader_view` would build itself. A purpose that cannot be read proves nothing."""
+    if isinstance(keep, PagesWithPlanRows):
+        # A caller view's page predicate, which also carries its Planning rows (`anchor_visible` decides those).
+        keep = keep.pages
     if not isinstance(keep, CallerRelease) or keep.principal != who:
         return False
     try:
