@@ -17043,11 +17043,27 @@ def _added_relation_refusal(
     vault, and the budget is spent before that build ends. A link to a page that does not resolve is allowed by
     the barrier, so the save queues. A preview that fails any other way, or runs out of `budget`, leaves the
     save to its replay.
+
+    The barrier judges the page's status and the target's kind, and a queued or in-flight save that sets a
+    frontmatter field (`Command.sets_any_frontmatter_field`, whichever page it names) can change either before
+    this save replays, for instance by setting the page to a draft, which the barrier exempts. No query of the
+    queue answers by page path at a cost that stays flat as the queue grows, so the check reads the one that
+    answers by that kind of save, as the declared value check does: the queue is marked before the preview, and
+    a refusal stands only while no such save was open at the mark or has been accepted since
+    (`write_intake.declaration_mark`), and none is in flight (`save_answer.others_in_flight`). Otherwise the
+    save queues and its replay judges the link against the page the earlier save left.
     """
+    from . import save_answer, write_intake
+
     if not (
         semantic_contract_module.corpus_is_resident(vault_root)
         and find_module.writer_resolver_is_resident(vault_root)
     ):
+        return None
+    if _frontmatter_save_in_flight(save_answer):
+        return None
+    marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
+    if marker is None:
         return None
     try:
         with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
@@ -17055,8 +17071,18 @@ def _added_relation_refusal(
     except request_budget_module.ReadBudgetExhausted:
         return None
     except Exception as error:  # noqa: BLE001 - only the barrier's refusal is certain; the replay judges any other
-        return error if relation_barrier_module.is_untyped_refusal(error) and budget.remaining() > 0 else None
+        if not relation_barrier_module.is_untyped_refusal(error) or budget.remaining() <= 0:
+            return None
+        if _frontmatter_save_in_flight(save_answer):
+            return None
+        changed = write_intake.declaration_changed_since(vault_root, marker, seconds=budget.remaining())
+        return error if changed is False else None
     return None
+
+
+def _frontmatter_save_in_flight(save_answer: Any) -> bool:
+    """Whether a save in flight in this process may set a frontmatter field of any page."""
+    return any(entry.declares for entry in save_answer.others_in_flight())
 
 
 def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
@@ -17136,7 +17162,7 @@ _DECLARED_VALUE_REFUSALS = MappingProxyType({
 
 
 #: The preview that runs the relation barrier for each command whose save can add a generic relation or a plain
-#: link (`_added_relation_refusal`). It reads no declaration, so a queued save that may change one leaves it as it is.
+#: link (`_added_relation_refusal`). A queued or in-flight save that sets a frontmatter field leaves the save to its replay.
 _RELATION_PREVIEWS = MappingProxyType({
     "remember": _preview_remember,  # nosemgrep: ep-word-dict -- a registered command name.
     "edit_memory": _preview_edit_memory,  # nosemgrep: ep-word-dict -- a registered command name.
