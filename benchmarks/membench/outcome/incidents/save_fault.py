@@ -21,6 +21,7 @@ This file imports only the standard library at module level: the launcher runs i
 
 from __future__ import annotations
 
+import functools
 import importlib.abc
 import inspect
 import json
@@ -133,6 +134,10 @@ def _patch_lease(module) -> None:
     # The dispatcher's own named parameters; everything else is the command's arguments, which the arm classifies.
     own = {name for name, p in inspect.signature(real).parameters.items() if p.kind is p.KEYWORD_ONLY}
 
+    # `wraps` keeps the product's signature visible: it reads the dispatcher's own keyword-only names from it
+    # (`invoke_control_arguments`), and without them a queued save would store its control arguments and
+    # fail its replay with a TypeError.
+    @functools.wraps(real)
     def invoke_command(command, *injected, **kwargs):
         from exomem.commands import invocation_is_read_only
 
