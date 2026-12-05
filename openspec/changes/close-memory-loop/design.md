@@ -1840,7 +1840,11 @@ updated inventory, stamped with the current token. A gap in the chain discards
 the inventory. A previous release advances without a record. A process that
 dies inside a scope logs nothing. An owner whose failed effect may have changed
 a name that it could not register drops its own process's inventory and logs
-nothing either. A new original's stage is logged by the scope that creates it,
+nothing either: the four owners that hold a name change, and a byte publication
+or move whose filesystem call reported success. A filesystem call that reports
+failure after it changed the name, and other owners that register after their
+effect, trust their own process's inventory as above, and the proof walk
+bounds the miss. A new original's stage is logged by the scope that creates it,
 before the custody step. More than 4,096 names, a logged name that its
 owner cannot hold, or a file that two owners claim also discard it. The log
 restarts after 1 MiB, so a standby stamped before the restart walks again. The
