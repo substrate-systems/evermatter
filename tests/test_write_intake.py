@@ -1964,6 +1964,32 @@ def test_log_body_precedes_a_value_refusal_only_when_the_candidate_can_be_held(
         assert _wait_for_state(vault, queued["queued_write"]["ref"], "failed")["error"]["code"] == code
 
 
+def test_a_busy_add_record_refuses_a_short_held_id_now_and_queues_a_full_one(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect (2026-12-05): an agent resumed a held candidate by the first eight characters of its id. A busy
+    store queued that save and returned a receipt, and only the replay refused it as HELD_NOT_FOUND."""
+    _writer, holder = managers
+    setup_ledger_collection(vault)
+    record = _command("record_memory")
+    call = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "why": "resume the held row"}
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises(OpError) as early:
+            _send(record, vault, {**call, "held": "38a30417"}, scope="principal:session-b")
+        assert early.value.code == "HELD_NOT_FOUND"
+        assert "coverage.held_refs[].held_id" in early.value.remediation
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+
+        queued = _send(record, vault, {**call, "held": "11111111-1111-4111-8111-111111111111"},
+                       scope="principal:session-b")
+        assert queued["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    assert _wait_for_state(vault, queued["queued_write"]["ref"], "failed")["error"]["code"] == "HELD_NOT_FOUND"
+
+
 def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path, managers):
     record = _command("record_memory")
     call = {"action": "append", "collection": LEDGER_COLLECTION_PATH, "item_key": "not-a-uuid",

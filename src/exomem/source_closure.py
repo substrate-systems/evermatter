@@ -18,9 +18,10 @@ PUBLIC_SOURCE_VALUE_BYTES = 256
 UNRESOLVED_CODE = "UNRESOLVED_SOURCE_CITATION"
 UNRESOLVED_MESSAGE = "one or more explicit sources do not resolve to captured material"
 UNRESOLVED_REMEDIATION = (
-    "Capture the original material as governed Source or Evidence, then retry the "
-    "unchanged derived write with that governed reference; otherwise remove the "
-    "unsupported citation explicitly."
+    "Cite each saved Source by a path from `cite_as` in the reply that saved it, not by its title: "
+    "a title can fail for a Source saved a moment ago. When the material is not saved yet, capture it "
+    "as a governed Source or Evidence first, then retry the unchanged write; otherwise remove the "
+    "unsupported citation."
 )
 
 _EXTERNAL_LOCATOR = re.compile(r"^[a-z][a-z0-9+.-]*:", re.IGNORECASE)
@@ -147,6 +148,15 @@ def _eligible_path(path: str) -> bool:
     return relative.startswith("Sources/") or relative.startswith("Evidence/")
 
 
+def _names_file(root: Path, key: str) -> bool:
+    """Whether the explicit path `key` names a Markdown file under the vault."""
+    try:
+        vault.resolve_under_vault(root, f"{key}.md", must_exist=True, must_be_file=True)
+    except vault.VaultPathError:
+        return False
+    return True
+
+
 def locate(
     root: Path,
     supplied: str,
@@ -167,12 +177,25 @@ def locate(
         else:
             if _EXTERNAL_LOCATOR.match(target):
                 return None
-            canonical, warning = vault.normalize_wikilink(
-                target,
-                root,
-                resolver=resolver,
-                strict=True,
-            )
+            try:
+                canonical, warning = vault.normalize_wikilink(
+                    target,
+                    root,
+                    resolver=resolver,
+                    strict=True,
+                )
+            except vault.UnresolvedWikilinkError:
+                if "/" not in target:
+                    raise
+                # A page saved a moment ago may not be in the resolver's derived rows yet. A path
+                # names its file without them, as the link check in `record_governance` reads it.
+                canonical, warning = vault.normalize_wikilink(
+                    target,
+                    root,
+                    resolver=resolver,
+                    targeted_namespace_contains=lambda key: _names_file(root, key),
+                    strict=True,
+                )
             if warning:
                 return None
             relative = canonical.split("#", 1)[0].removesuffix(".md") + ".md"
