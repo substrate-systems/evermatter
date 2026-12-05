@@ -129,6 +129,8 @@
     get_attributes: false
   register: k3s_removed_marker
   when: k3s_node_role == 'agent'
+  # A tagged run, such as --tags cellctl_seccomp, must still skip a removed agent.
+  tags: [always]
 
 - name: Report that a removed agent is not rejoined
   ansible.builtin.debug:
@@ -138,12 +140,14 @@
   when:
     - k3s_node_role == 'agent'
     - k3s_removed_marker.stat.exists
+  tags: [always]
 
 - name: Never rejoin an agent that remove-agent.yml removed
   ansible.builtin.meta: end_host
   when:
     - k3s_node_role == 'agent'
     - k3s_removed_marker.stat.exists
+  tags: [always]
 
 # Recorded on every node: Ansible templates delegate_to before it evaluates
 # `when`, so even skipped agent tasks on the server need these defined.

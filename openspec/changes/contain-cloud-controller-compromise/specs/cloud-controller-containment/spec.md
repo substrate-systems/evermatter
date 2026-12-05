@@ -379,7 +379,7 @@ When the operator enables it, `cellctl`'s Pod SHALL run under a seccomp profile 
 - **THEN** the call fails with `EPERM`, and an `AF_INET` socket still opens
 
 #### Scenario: No node holds the profile
-- **WHEN** the operator upgrades the platform with the profile enabled and no amd64 node carries the label for its digest
+- **WHEN** the operator upgrades the platform with the profile enabled and no Ready, schedulable node matches `cellctl`'s node selector, which includes amd64 and the label for the profile's digest
 - **THEN** the upgrade refuses before it changes `cellctl`, and the running `cellctl` keeps its current profile
 
 #### Scenario: The generated profile drifts

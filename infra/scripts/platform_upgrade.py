@@ -39,7 +39,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
 import io
 import json
 import os
@@ -305,31 +304,30 @@ def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str
 
 
 def review_cellctl_seccomp_node(runner: Runner, manifest: str, checkout: Path) -> None:
-    """With cellctl on the Localhost profile, a Ready amd64 node must hold the file the Pod names.
+    """With cellctl on the Localhost profile, a Ready, schedulable node must match the Pod's whole nodeSelector.
 
-    The k3s role labels a node once it has installed the profile; without a labelled node the
-    Recreate rollout removes the running cellctl and leaves its replacement Pending."""
+    The chart adds the profile's digest label and amd64 to that selector, and the k3s role labels a node once it
+    has installed the file. Without a match the Recreate rollout removes the running cellctl and leaves its
+    replacement Pending. The check reads the selector from the render, so it holds no copy of the chart's rule."""
     step = "cellctl-seccomp"
     deployment = manifest_objects(manifest).get(("Deployment", CLOUD_NAMESPACE, "cellctl"), {})
-    profile = ((pod_template(deployment) or {}).get("securityContext") or {}).get("seccompProfile") or {}
+    template = pod_template(deployment) or {}
+    profile = (template.get("securityContext") or {}).get("seccompProfile") or {}
     if profile.get("type") != "Localhost":
         return
-    # The chart names the label by the sha256 of this file's bytes; the k3s role does the same.
-    digest = hashlib.sha256((helm_chart(checkout) / "files/seccomp/cellctl.json").read_bytes()).hexdigest()[:12]
-    label = f"node-restriction.kubernetes.io/exomem-seccomp-cellctl-{digest}"
-    listed = run(runner, step, ["kubectl", "get", "nodes", "-l", f"{label}=installed,kubernetes.io/arch=amd64",
-                                "-o", "json", "--request-timeout=5s"]).stdout
+    selector = ",".join(f"{key}={value}" for key, value in sorted((template.get("nodeSelector") or {}).items()))
+    listed = run(runner, step, ["kubectl", "get", "nodes", "-l", selector, "-o", "json", "--request-timeout=5s"]).stdout
     try:
         nodes = json.loads(listed)["items"]
-        ready = [node for node in nodes if any(
+        ready = [node for node in nodes if not (node.get("spec") or {}).get("unschedulable") and any(
             condition.get("type") == "Ready" and condition.get("status") == "True"
             for condition in node["status"]["conditions"])]
     except (ValueError, KeyError, TypeError) as error:
         raise Stop(step, "the node list is incomplete; run `kubectl get nodes` again") from error
     if not ready:
-        raise Stop(step, f"cellctl.seccompProfile is Localhost but no Ready amd64 node carries {label}=installed; "
+        raise Stop(step, f"cellctl.seccompProfile is Localhost but no Ready, schedulable node matches {selector}; "
                          "run the k3s role with --tags cellctl_seccomp, then rerun the upgrade")
-    print(f"review: cellctl's seccomp profile is installed on {len(ready)} Ready amd64 node(s)")
+    print(f"review: {len(ready)} Ready node(s) match cellctl's nodeSelector, its seccomp profile included")
 
 
 def live_release_tag(runner: Runner) -> str | None | bool:

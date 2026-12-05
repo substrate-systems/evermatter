@@ -717,20 +717,23 @@ async def test_an_import_write_waits_out_a_briefly_held_cell_row(cell_db):
         await app.execute("INSERT INTO exomem_cloud_imports(cell_id,kind,declared_bytes,declared_files) VALUES($1,'adopt',4,1)", CELL)
         import_id = (await db.read_import(controller, CELL)).import_id
 
-        async def hold_cell_row(seconds: float) -> None:
+        async def hold_cell_row(seconds: float, locked: asyncio.Event) -> None:
             async with owner.transaction():
                 await owner.execute("SELECT 1 FROM exomem_cloud_cells WHERE cell_id=$1 FOR UPDATE", CELL)
+                locked.set()
                 await asyncio.sleep(seconds)
 
-        held = asyncio.create_task(hold_cell_row(0.06))
-        await asyncio.sleep(0.01)
+        locked = asyncio.Event()
+        held = asyncio.create_task(hold_cell_row(0.06, locked))
+        await locked.wait()
         await db.write_import(controller, import_id, {"upload_id": "upload-1"})
         await held
         assert (await db.read_import(controller, CELL)).upload_id == "upload-1"
 
         # A row held past the retries still fails, so the next pass retries it instead of this one hanging.
-        held = asyncio.create_task(hold_cell_row(1.0))
-        await asyncio.sleep(0.01)
+        locked = asyncio.Event()
+        held = asyncio.create_task(hold_cell_row(1.0, locked))
+        await locked.wait()
         with pytest.raises(asyncpg.exceptions.LockNotAvailableError):
             await db.write_import(controller, import_id, {"upload_id": "upload-2"})
         await held

@@ -8,7 +8,6 @@ that a success records the platform Deployment and dispatches cloud-deploy.
 
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import os
@@ -93,15 +92,23 @@ spec:
         seccompProfile:
           type: Localhost
           localhostProfile: exomem/cellctl-0123456789ab.json
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
+        kubernetes.io/arch: amd64
+        node-restriction.kubernetes.io/exomem-seccomp-cellctl-0123456789ab: installed
       containers:
         - name: cellctl
           image: cellctl@sha256:2222
 """
-SECCOMP_PROFILE = b'{"defaultAction": "SCMP_ACT_ERRNO"}\n'
+# The rendered Deployment's whole nodeSelector, which the check passes to `kubectl get nodes -l`.
+LOCALHOST_SELECTOR = ("kubernetes.io/arch=amd64,"
+                      "node-restriction.kubernetes.io/exomem-seccomp-cellctl-0123456789ab=installed,"
+                      "node-role.kubernetes.io/control-plane=true")
 
 
-def seccomp_node(ready: str) -> dict:
-    return {"metadata": {"name": "node-1"}, "status": {"conditions": [{"type": "Ready", "status": ready}]}}
+def seccomp_node(ready: str, *, unschedulable: bool = False) -> dict:
+    return {"metadata": {"name": "node-1"}, "spec": {"unschedulable": unschedulable},
+            "status": {"conditions": [{"type": "Ready", "status": ready}]}}
 
 
 OPERATOR_STEP = {"id": "secret-matrix-0.172.0", "version": "0.172.0", "scope": "platform",
@@ -178,8 +185,7 @@ class Recorded:
         (self.checkout / "infra/contracts").mkdir(parents=True, exist_ok=True)
         (self.checkout / "infra/contracts/upgrade-barriers-v1.json").write_text(
             json.dumps({"schema_version": 1, "barriers": self.barriers}))
-        (self.checkout / "infra/helm/platform/files/seccomp").mkdir(parents=True, exist_ok=True)
-        (self.checkout / "infra/helm/platform/files/seccomp/cellctl.json").write_bytes(SECCOMP_PROFILE)
+        (self.checkout / "infra/helm/platform").mkdir(parents=True, exist_ok=True)
         (self.checkout / "infra/helm/platform/reservation-post-renderer.py").write_text("")
 
     def _render_platform(self) -> str:
@@ -336,20 +342,17 @@ def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:
 def test_a_localhost_cellctl_profile_with_no_ready_labelled_node_stops_before_any_change(
     tmp_path: Path, capsys
 ) -> None:
-    """Defect: the upgrade deploys cellctl under a profile no Ready node holds, so Recreate removes the running
-    controller and its replacement stays Pending."""
-    digest = hashlib.sha256(SECCOMP_PROFILE).hexdigest()[:12]
-    label = f"node-restriction.kubernetes.io/exomem-seccomp-cellctl-{digest}"
-
-    result, runner, calls = run_upgrade(tmp_path, new_manifest=LOCALHOST_MANIFEST, seccomp_nodes=[seccomp_node("False")])
+    """Defect: the upgrade deploys cellctl under a profile no Ready, schedulable node holds, so Recreate removes the
+    running controller and its replacement stays Pending."""
+    result, runner, calls = run_upgrade(tmp_path, new_manifest=LOCALHOST_MANIFEST, seccomp_nodes=[
+        seccomp_node("False"), seccomp_node("True", unschedulable=True)])
 
     refusal = capsys.readouterr().err.splitlines()[-1]
     assert result == 1
     assert runner.mutating() == []
-    assert ["kubectl", "get", "nodes", "-l", f"{label}=installed,kubernetes.io/arch=amd64", "-o", "json",
-            "--request-timeout=5s"] in calls
+    assert ["kubectl", "get", "nodes", "-l", LOCALHOST_SELECTOR, "-o", "json", "--request-timeout=5s"] in calls
     assert refusal.startswith("cellctl-seccomp: ")
-    assert "no Ready amd64 node carries" in refusal and "--tags cellctl_seccomp" in refusal
+    assert "no Ready, schedulable node matches" in refusal and "--tags cellctl_seccomp" in refusal
 
 
 def test_a_localhost_cellctl_profile_goes_ahead_when_a_ready_node_carries_the_label(tmp_path: Path) -> None:

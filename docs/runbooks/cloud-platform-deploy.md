@@ -229,8 +229,7 @@ joins later gets the file from the full `k3s` role run.
 1. Run the role's `cellctl_seccomp` tag over every node, with the inventory from "Converge the fleet". Do not pass `--limit`.
 
    ```bash
-   cd infra/ansible
-   ansible-playbook --inventory inventory.yml site.yml --tags cellctl_seccomp
+   (cd infra/ansible && ansible-playbook --inventory inventory.yml site.yml --tags cellctl_seccomp)
    ```
 
 2. Print the profile's digest, then list the nodes that carry its label.
@@ -260,8 +259,8 @@ joins later gets the file from the full `k3s` role run.
 Expected result: the second command prints `"type":"Localhost"` and `exomem/cellctl-<digest>.json`, and the
 rollout completes. The `Recreate` strategy stops the old Pod first.
 
-The upgrade command refuses a `Localhost` deploy, before it changes anything, when no Ready amd64 node carries
-the label. If it does, run step 1 and start the upgrade again. The command does not read the file on the node.
+The upgrade command refuses a `Localhost` deploy, before it changes anything, when no Ready, schedulable node
+matches cellctl's node selector, which includes amd64 and the label. If it does, run step 1 and start the upgrade again. The command does not read the file on the node.
 A labelled node whose file is gone makes cellctl fail with `CreateContainerError`. Running cells keep serving,
 but a cell that cellctl had stopped stays stopped until the file is back. Step 4 catches that case before the upgrade.
 
@@ -404,7 +403,7 @@ uv run --frozen python infra/scripts/platform_upgrade.py "$TAG"
   `barriers_crossed` records a crossing, and `cloud-deploy` stops on an unrecorded entry of either
   scope. Record it here once its runbook step is done; the command prints a note while one is open.
 - A secret-contract change with no barrier entry stops the command and names the omission.
-- A `Localhost` cellctl seccomp profile with no Ready amd64 node that carries its label stops the command at
+- A `Localhost` cellctl seccomp profile with no Ready, schedulable node that matches cellctl's node selector stops the command at
   `cellctl-seccomp`. Follow "Run cellctl under its seccomp profile".
 - On success it records the platform Deployment and dispatches `cloud-deploy`; on a failed
   upgrade it records `failure` and dispatches nothing.
