@@ -602,3 +602,38 @@ def test_a_restricted_listing_shows_no_count_or_old_name_of_a_withheld_page(stor
     for body in external.values():
         assert "Old plan" not in body
     assert "Open study" in external[f"{kb}/index.md"] and "Open study" in external[f"{kb}/log.md"]
+
+
+def test_a_restricted_listing_names_no_imported_folder_that_holds_only_withheld_pages(stored, writer):  # noqa: F811
+    """`adopt` wrote an imported folder into Recent activity as plain text, which named nothing the filter decided,
+    so a restricted caller read the name of a folder that overview hides, with a count of its withheld pages."""
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    index = (
+        "# Index\n\n## Recent activity\n\n"
+        # The format that `adopt` writes now, for a folder of withheld pages and for one of released pages.
+        "- 2026-01-03 — `Sources/Sealed/` (imported sources) - copied 2 selected file(s) with original path/hash provenance\n"
+        "- 2026-01-02 — `Sources/Papers/` (imported sources) - copied 1 selected file(s) with original path/hash provenance\n"
+        # The format that `adopt` wrote before, which names no folder that the filter can decide.
+        "- 2026-01-01 — Sources/Archive/ (imported sources) - copied 4 selected file(s)\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut(f"{kb}/Sources/Sealed/First.md", secret),
+            write.PagePut(f"{kb}/Sources/Sealed/Second.md", secret),
+            write.PagePut(f"{kb}/Sources/Archive/Third.md", secret),
+            write.PagePut(f"{kb}/index.md", index.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/index.md")["body"]
+    owner = invoke_command(read_memory, stored, path=f"{kb}/index.md")["body"]
+
+    assert "Sealed" not in external and "Archive" not in external
+    assert "`Sources/Papers/` (imported sources) - copied 1" in external
+    assert "Sources/Sealed/" in owner and "Sources/Archive/" in owner

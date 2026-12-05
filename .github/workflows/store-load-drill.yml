@@ -5,8 +5,11 @@
 # Dispatch it by hand, at most once a week. It has no schedule and no pull_request trigger: one
 # run holds a hosted runner for hours, and hosted runners are a shared, finite pool. It gates no pull request
 # and no release. A dispatch on a branch runs the drill twice on the same runner, once on the branch and once on
-# the merge base with main, and judges the branch against main: a cell over its bar that is no worse than main
-# is reported as latency debt and passes, and a cell slower than main fails, whether or not it is inside its bar.
+# the merge base with main, and judges every cell that both runs timed the same way against main, bar or no bar:
+# a cell more than 10% and more than 25 ms slower than main fails, whether or not it is inside its bar, and a
+# cell over its bar that is no worse than main is reported as latency debt and passes. A cell main did not time
+# the same way is judged on its bar alone, and the log names it. The branch always runs first; any bias from
+# that order is not measured.
 # A dispatch on main has no other baseline, so it keeps the absolute judgement: it fails when a budgeted cell is
 # over its bar. Either way it fails when a cell that a bar declares was not judged or when the run is below the
 # load target, and it uploads both full reports. The log and the report's `budgets.target_reached` say whether

@@ -1458,6 +1458,13 @@ def _released_items(
         return target if target.startswith(managed_join("")) else managed_join(target)
 
     kept = []
+    # `adopt` wrote imported folders as plain text before it put them in backticks; such an entry names a hidden
+    # folder by its path, written as under the managed root or below it, with a trailing slash.
+    hidden_paths = {
+        spelling + "/"
+        for folder in hidden_folders
+        for spelling in {folder, folder.removeprefix(managed_join(""))}
+    }
     for line in text.split("\n"):
         # An index's entries are its generated list items; headings, prose and counts rows stay. A writer names an
         # entry's page as a wikilink or as inline code (`add`, `note` and `preserve` write its path in backticks).
@@ -1465,7 +1472,8 @@ def _released_items(
             targets = [match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)]
             targets += _code_spans(line)
             if (
-                withholds(line)
+                any(path in line for path in hidden_paths)
+                or withholds(line)
                 or any(_folder(target) in hidden_folders for target in targets)
                 or undecided(_spellings(target) for target in targets if _folder(target) not in shown_folders)
             ):

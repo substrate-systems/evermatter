@@ -393,6 +393,7 @@ A filtering caller SHALL read a generated listing without entries that name a wi
 
 - **WHEN** a restricted caller reads the top index, whose recent activity names a withheld page as inline code, and its Notes counts include withheld pages
 - **THEN** the answer holds no entry for the withheld page and counts only released pages
+- **AND** it holds no entry that names a folder holding only withheld pages, in backticks or as plain text
 - **AND** its hash differs from the stored listing's, so a write that guards on it does not overwrite the stored listing
 
 #### Scenario: A moved page's old name stays out
