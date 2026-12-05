@@ -241,6 +241,20 @@ def test_an_item_too_long_for_the_page_leaves_the_other_items_on_it(planning_sto
     assert {row["values"]["title"] for row in reply["rows"]} == {"Check the fixtures", "Review the bearing"}
 
 
+def test_an_indexed_window_keeps_the_items_after_one_too_large_for_any_page(planning_store):
+    planning_store.append_record(
+        CID, item={"title": "Inspect the drive", "kind": "outcome", "due_on": FIRST, "venue": "North hall " * 2900},
+        why="plan the inspection",
+    )
+    for number in range(20):
+        planning_store.append_record(CID, item={"title": f"Review bay {number:02}", "kind": "outcome",
+                                                "due_on": SECOND}, why="plan the review")
+    reply = query(planning_store, bounded=True, date_column="due_on", date_from=FIRST, date_to=SECOND)
+    assert reply["state"] == "partial"
+    assert "Inspect the drive" not in {row["values"]["title"] for row in reply["rows"]}
+    assert sum(row["values"]["due_on"] == SECOND for row in reply["rows"]) == 21
+
+
 def test_a_page_ends_at_the_first_item_that_misses_the_space_left(planning_store):
     # Each long item fits an empty page alone, but not after another one, so the page stops there.
     for title in ("Inspect the drive", "Inspect the bearing"):
