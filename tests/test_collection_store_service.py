@@ -2053,8 +2053,8 @@ def test_detached_records_rechecks_empty_policy_inside_the_body_snapshot(service
         occupied.set()
         assert release.wait(5)
 
-    def change_after_routing():
-        admitted = permits()
+    def change_after_routing(**checked):
+        admitted = permits(**checked)
         if admitted and not installed.is_set():
             write_scope(root, paths="Unrelated/**")
             write_rule(root, ceiling=0, audience=OWNER.audience_id)
@@ -2608,8 +2608,8 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
     initial_timeouts = []
     reading_thread = None
 
-    def can_refresh():
-        return (refresh != "authority_changed" or not release.is_set()) and permits_records_snapshot()
+    def can_refresh(**checked):
+        return (refresh != "authority_changed" or not release.is_set()) and permits_records_snapshot(**checked)
 
     def open_reader(path, *, busy_timeout_ms):
         if threading.get_ident() == reading_thread:

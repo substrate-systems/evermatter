@@ -485,7 +485,7 @@ class ReadCheckpoint:
     def __init__(self, budget: RequestBudget, *, bound_disclosure: bool = False,
                  bound_store_reads: bool = False, store_sql_steps: int | None = None,
                  wait_for_store_read_slot: bool = False, wait_for_coordinator_slot: bool | None = None,
-                 parent: ReadCheckpoint | None = None) -> None:
+                 parent: ReadCheckpoint | None = None, queued: bool = False) -> None:
         self.budget = budget
         self.bound_disclosure = bound_disclosure
         self.bound_store_reads = bound_store_reads
@@ -502,6 +502,12 @@ class ReadCheckpoint:
             self.wait_for_store_read_slot |= parent.wait_for_store_read_slot
             self.wait_for_coordinator_slot |= parent.wait_for_coordinator_slot
             self.waits_for_store_locks = parent.waits_for_store_locks
+        # Whether the allowance is a read's that queued for the store thread. That read never holds the thread
+        # waiting for the coordinator's slot or for the governance store's lock: every write queued behind it
+        # would wait too.
+        self.queued = queued or parent is not None and parent.queued
+        if self.queued:
+            self.wait_for_coordinator_slot = False
 
     def remaining(self) -> float:
         remaining = self.budget.remaining()
@@ -533,6 +539,10 @@ class ReadCheckpoint:
 
     def take(self) -> None:
         """Start an allowance that ``starts_on_take``; the store thread calls this as it takes the read."""
+
+    def for_queue(self) -> ReadCheckpoint:
+        """This allowance for the read's run on the store thread, once it queues there (``queued``)."""
+        return self if self.queued else ReadCheckpoint(self.budget, parent=self, queued=True)
 
 
 _Result = TypeVar("_Result")

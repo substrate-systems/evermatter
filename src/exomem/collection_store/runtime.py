@@ -2292,7 +2292,7 @@ class StoreServer:
                     # This read runs on its caller's thread, so a coordinator sample waits within the read's own
                     # allowance for the sole slot that another read holds, as a Records query does under its
                     # admission checkpoint. A read queued for the store thread refuses at once instead, so that it
-                    # never holds the thread and the writes queued behind it (`query_engine.runtime._QueryCheckpoint`).
+                    # never holds the thread and the writes queued behind it (`request_budget.ReadCheckpoint.queued`).
                     check = request_budget.ReadCheckpoint(
                         request_budget.RequestBudget(seconds=until - time.monotonic()), bound_disclosure=True,
                         bound_store_reads=True, wait_for_coordinator_slot=True,
@@ -2558,16 +2558,22 @@ class StoreServer:
                 )
             connection.note_read_exit(reason)
             exits.append(reason)
-            if not records_query:
-                return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
-            if not bounded_records:
+            if records_query and not bounded_records:
                 with request_budget.checking(None):
                     return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
-            from ..query_engine import runtime as query_runtime
+            if records_query:
+                from ..query_engine import runtime as query_runtime
 
-            # Every caller falls back before charging a row visit. The store thread's take starts the
-            # fallback's allowance, as it did for every ordinary query, so queue wait never spends query time.
-            with request_budget.checking(query_runtime.current_deadline().queued_checkpoint()):
+                # Every caller falls back before charging a row visit. The store thread's take starts the
+                # fallback's allowance, as it did for every ordinary query, so queue wait never spends query time.
+                store_check = query_runtime.current_deadline().queued_checkpoint()
+            else:
+                # Another read, or the rerun of a restricted query (`read_inside`), keeps its allowance on the store
+                # thread in the form that never holds that thread waiting for a slot or a lock
+                # (`request_budget.ReadCheckpoint.queued`). The queued Records allowance is not that form: the
+                # release under it serves only the owner's whole release and refuses any other caller.
+                store_check = None if (check := request_budget.current_checkpoint()) is None else check.for_queue()
+            with request_budget.checking(store_check):
                 return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
 
         def read_inside(scope, reason):
@@ -2615,7 +2621,7 @@ class StoreServer:
                 # on the read's own snapshot (design D5): the Records snapshot proof covers only the owner's
                 # uniform release. The read first takes the owner's admission and collection check below.
                 restricted = records_query and (empty_policy is False or access_state[1]["excluded"]
-                                                or not self.permits_records_snapshot()
+                                                or not self.permits_records_snapshot(unqueued=True)
                                                 or wire is not None and not wire.before[1])
                 scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if snapshot_release:
@@ -3172,14 +3178,17 @@ class StoreServer:
         with self._condition:
             return bool(self._requests)
 
-    def permits_records_snapshot(self):
-        """Whether this caller's release is the owner's whole release, which the Records snapshot proof covers."""
+    def permits_records_snapshot(self, *, unqueued=False):
+        """Whether this caller's release is the owner's whole release, which the Records snapshot proof covers.
+
+        A read that has already found no ``queued_reason`` for this caller passes ``unqueued``, so it checks that once.
+        """
         from ..governance.authorization_request import records_snapshot_principal
         from ..governance.egress import unrestricted_source_access
         from ..governance.principal import effective_principal
 
         principal = effective_principal()
-        return (records_snapshot_principal(principal) and self.queued_reason(principal) is None
+        return (records_snapshot_principal(principal) and (unqueued or self.queued_reason(principal) is None)
                 and unrestricted_source_access(self.root, purpose=principal.purpose, principal=principal))
 
     def queued_reason(self, principal):

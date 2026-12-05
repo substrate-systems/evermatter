@@ -364,10 +364,16 @@ class _BoundedReadConnection(sqlite3.Connection):
 
 
 def _connect_read(uri: str, deadline: float | None, unbounded: float) -> sqlite3.Connection:
-    """Open a read-only connection whose lock waits end at ``deadline``, else after ``unbounded`` seconds each."""
-    connection = sqlite3.connect(uri, uri=True, timeout=_lock_wait(deadline, unbounded),
+    """Open a read-only connection whose lock waits end at ``deadline``, else after ``unbounded`` seconds each.
+
+    A read queued for the store thread waits for no lock, so it never holds that thread and the writes queued behind it
+    (``request_budget.ReadCheckpoint.queued``).
+    """
+    check = request_budget.current_checkpoint()
+    waits_until = time.monotonic() if deadline is not None and check is not None and check.queued else deadline
+    connection = sqlite3.connect(uri, uri=True, timeout=_lock_wait(waits_until, unbounded),
                                  factory=_BoundedReadConnection)
-    connection.deadline = deadline
+    connection.deadline = waits_until
     return connection
 
 

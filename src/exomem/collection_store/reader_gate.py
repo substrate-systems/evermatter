@@ -86,13 +86,22 @@ class ReaderGate:
         self._condition = threading.Condition()
         self._held: list[ReadSlot] = []
         self._waiting: deque[_Waiter] = deque()
-        self._closers = 0  # the closures in force; the gate reopens when the last one ends
-        self._reopen_by = 0.0  # while closed: the instant past which a waiting reader gives up
-        self._refusal = None  # while closed: what a store read raises when its wait ends there
+        # The closures in force, oldest first: each one's refusal, what a store read raises when its wait ends at
+        # the gate, and its bound, the instant past which a waiting internal reader gives up. The gate reopens
+        # when the last one ends, and the oldest one still open answers for it.
+        self._closures: list[tuple[object, float]] = []
 
     @property
     def _closed(self) -> bool:
-        return self._closers > 0
+        return bool(self._closures)
+
+    @property
+    def _refusal(self):
+        return self._closures[0][0] if self._closures else None
+
+    @property
+    def _reopen_by(self) -> float:
+        return self._closures[0][1] if self._closures else 0.0
 
     @property
     def per_client(self) -> int:
@@ -171,14 +180,13 @@ class ReaderGate:
         store read raises when its deadline ends at the gate.
 
         Closures can overlap: an adoption can settle on a request thread while the store thread copies the
-        WAL. The gate counts them and reopens when the last one ends. The first closer's refusal and bound
-        hold until then, so a reader at the gate hears what closed it first.
+        WAL. The gate keeps each one's refusal and bound, and reopens when the last one ends. The oldest
+        closure still open answers for the gate, so a reader at it never hears of a closure that has ended.
         """
         until = time.monotonic() + max_wait
+        closure = (refusal, until + COPY_WAIT_SECONDS)
         with self._condition:
-            if not self._closers:
-                self._refusal, self._reopen_by = refusal, until + COPY_WAIT_SECONDS
-            self._closers += 1
+            self._closures.append(closure)
             while self._held and (left := until - time.monotonic()) > 0:
                 self._condition.wait(left)
             drained = not self._held
@@ -186,9 +194,7 @@ class ReaderGate:
             yield drained
         finally:
             with self._condition:
-                self._closers -= 1
-                if not self._closers:
-                    self._refusal = None
+                self._closures.remove(closure)
                 self._condition.notify_all()
 
     def open_slots(self) -> int:
