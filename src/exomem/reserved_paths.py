@@ -4410,7 +4410,7 @@ def _replay_identity_changes(
 
 #: The warming component a write or read names while the private-identity inventory is cold here.
 IDENTITY_WARMING_COMPONENT = "reserved_identity"
-IDENTITY_WARMING_MESSAGE = "the private path catalogue is still warming"
+IDENTITY_WARMING_MESSAGE = "the private path check is still running"
 
 
 def _builds_in_background_only(vault_key: str) -> bool:
@@ -4681,7 +4681,7 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
         if cached is None:
             raise OpError(
                 "MUTATION_WARMING", IDENTITY_WARMING_MESSAGE,
-                "Retry the same request after the path check finishes.",
+                "Retry the same request after the private path check finishes.",
                 details={"warming_component": IDENTITY_WARMING_COMPONENT},
             )
         return cached
