@@ -141,7 +141,7 @@ Each returned item SHALL carry its stable identity, current `item_version`, admi
 
 ### Requirement: Planning reports the outcome of a bounded read
 
-Within 64 KiB, a response SHALL include a `user_summary`, the admitted collection and window or plan ID, current row versions, ISO-8601 UTC generation time and `derived: true`. The summary SHALL state whether the read completed. The state SHALL be `items`, `none` or `partial`. Truncation or omitted authorised detail SHALL be partial. A read that cannot complete SHALL refuse with a code and the change that would let it succeed. Withheld and absent scopes or fields SHALL have the same result.
+Within the Records reply budget, a response SHALL include a `user_summary`, the admitted collection and window or plan ID, current row versions, UTC generation time and `derived: true`. The summary SHALL state whether the read completed. The state SHALL be `items`, `none` or `partial`. Truncation or omitted authorised detail SHALL be partial. A read that cannot complete SHALL refuse with a code and what would let it succeed. Withheld and absent scopes or fields SHALL have the same result.
 
 #### Scenario: Date-window row admission varies across the collection
 
