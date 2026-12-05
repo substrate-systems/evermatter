@@ -1109,7 +1109,7 @@
               "type": "object"
             }
           ],
-          "description": "Local YYYY-MM-DD bounds or a stable plan_id. Say when a read is incomplete. Leave out superseded details unless asked."
+          "description": "Local date bounds or a stable plan_id. Say when a read is incomplete. Leave out superseded details unless asked."
         },
         "options": {
           "type": "object",
