@@ -803,7 +803,7 @@ wheels = [
 
 [[package]]
 name = "evermatter"
-version = "0.226.0"
+version = "0.226.0" # x-release-please-version
 source = { editable = "../../" }
 dependencies = [
     { name = "aiofile" },
