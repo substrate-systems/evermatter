@@ -530,6 +530,35 @@ def test_relation_proposals_read_as_if_the_withheld_page_were_absent(
 
 
 @pytest.mark.parametrize("audience", AUDIENCES)
+def test_relation_recurrence_reads_as_if_the_withheld_page_were_absent(
+    tmp_path: Path, audience: str
+) -> None:
+    """Defect: resolve-relation counts a relation label that only a withheld page uses, and names that page
+    as its example, to a caller the page is withheld from."""
+    base = {
+        **_filler(),
+        f"{NOTES}/alpha.md": _page("Alpha", "Alpha conclusions.", type="insight"),
+    }
+    withheld = {
+        f"{WITHHELD_DIR}/merger-memo.md": _page(
+            "Hidden Draft", "Withheld body text.\n\n## Relations\n\n- quietly_funds [[Alpha]]", type="insight"
+        )
+    }
+    vaults = _twins(tmp_path, base, withheld, audience)
+    resolve = {"operation": "resolve-relation", "query": "quietly funds"}
+
+    answers = {
+        variant: _call(vault, _principal(audience), "connect_memory", **resolve)
+        for variant, vault in vaults.items()
+    }
+
+    assert not _names_withheld(answers["A"])
+    assert _text(answers["A"]) == _text(answers["B"]) == _text(answers["C"])
+    owner = _call(vaults["A"], None, "connect_memory", **resolve)
+    assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
 def test_a_guessed_relation_ref_to_a_withheld_page_reads_as_absent(
     tmp_path: Path, audience: str
 ) -> None:
@@ -2933,7 +2962,7 @@ def test_owner_session_closure_rechecks_raw_admission_before_ranking(tmp_path: P
 
     from test_authorization_session_lifecycle import NOW, _custody, _file_connection
 
-    from exomem import freshness, lexstore, relation_census
+    from exomem import freshness, lexstore, relation_census, viewer_map
     from exomem.governance import authorization_session_lifecycle as lifecycle
     from exomem.governance import raw_protection
 
@@ -2974,6 +3003,7 @@ def test_owner_session_closure_rechecks_raw_admission_before_ranking(tmp_path: P
         valid_session = commands.op_ask_memory(root, **args)
         valid_audit = commands.op_review_memory(root, mode="audit", detail="full")
         valid_census = relation_census.census(root)
+        valid_map = viewer_map.op_viewer_map(root)
         assert egress.redact_withheld_references(root, reference, purpose="recall") == reference
     assert valid_audit.get("available") is not False
     assert isinstance(valid_census["graph_generation"], int)
@@ -2990,10 +3020,12 @@ def test_owner_session_closure_rechecks_raw_admission_before_ranking(tmp_path: P
                 assert [hit["path"] for hit in result["hits"]] == [f"{NOTES}/alpha.md"]
             audit = commands.op_review_memory(root, mode="audit", detail="full")
             census = relation_census.census(root)
+            mapped = viewer_map.op_viewer_map(root)
             assert "__exomem_raw_v1__" not in egress.redact_withheld_references(root, reference, purpose="recall")
         assert audit["available"] is False
         assert census["graph_generation"] is None
         assert census["cohort"]["eligible_pages"] == valid_census["cohort"]["eligible_pages"] - 1
+        assert mapped["counts"]["observed_nodes"] == valid_map["counts"]["observed_nodes"] - 1, mapped
     connection.close()
 
 

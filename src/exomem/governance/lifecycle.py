@@ -40,7 +40,7 @@ from .. import (
 from ..cli_ops import OpError
 from ..kbdir import managed_root
 from ..vault import parse_frontmatter
-from . import membership, receipts
+from . import membership, receipts, trusted_views
 from . import policy as policy_module
 from .transaction import DirectoryChangedError, fsync_directory
 
@@ -1171,14 +1171,18 @@ def direct_residue(
         refs = _query_path(
             tables.refs, (("SELECT 1 FROM identities WHERE path = ? LIMIT 1", rels),)
         )
+        # An erasure proof reads every stored row of a path, withheld or not, so each table is read whole.
         graph = _query_path(
             tables.graph,
-            (
-                ("SELECT 1 FROM graph_nodes WHERE path = ? LIMIT 1", rels),
-                ("SELECT 1 FROM graph_parent_refs WHERE path = ? LIMIT 1", rels),
-                ("SELECT 1 FROM graph_edges WHERE source_path = ? LIMIT 1", rels),
-                ("SELECT 1 FROM graph_dependencies WHERE source_path = ? LIMIT 1", rels),
-                ("SELECT 1 FROM graph_dependency_coverage WHERE source_path = ? LIMIT 1", rels),
+            tuple(
+                (f"SELECT 1 FROM {trusted_views.source(tables.graph, table)} WHERE {column} = ? LIMIT 1", rels)
+                for table, column in (
+                    ("graph_nodes", "path"),
+                    ("graph_parent_refs", "path"),
+                    ("graph_edges", "source_path"),
+                    ("graph_dependencies", "source_path"),
+                    ("graph_dependency_coverage", "source_path"),
+                )
             ),
         )
         scene = False
@@ -1616,7 +1620,9 @@ def _restored_derivatives_exact(operation: LifecycleOperation) -> bool:
             if graph_enabled:
                 checks.append(
                     _all_rows(
-                        tables.graph, "SELECT 1 FROM graph_nodes WHERE path = ? LIMIT 1", markdown
+                        tables.graph,
+                        f"SELECT 1 FROM {trusted_views.source(tables.graph, 'graph_nodes')} WHERE path = ? LIMIT 1",
+                        markdown,
                     )
                 )
             stored = tables.view is not None

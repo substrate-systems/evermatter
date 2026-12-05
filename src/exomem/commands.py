@@ -4051,27 +4051,32 @@ def op_graph_context(
         {available, reason, seeds, nodes, edges, truncation}. Nodes and edges
         carry source path/anchor/hash provenance and relation metadata.
     """
+    from .graph_released import governed_reads
+
     if path:
         # A memory ref is resolved over the pages this caller may see for the purpose it declares.
         with principal_module.declared_purpose_scope(purpose):
             path = _resolve_memory_identifier(vault_root, path)
-    context = epistemic_graph_module.graph_context(
-        vault_root,
-        path=path,
-        query=query,
-        unit_ref=unit_ref,
-        categories=categories,
-        kinds=kinds,
-        depth=depth,
-        relation_types=relation_types,
-        node_types=node_types,
-        max_nodes=max_nodes,
-        max_edges=max_edges,
-        traversal_profile=traversal_profile,
-        registry_scope=registry_scope,
-        keep=egress_module.restricted_release_filter(vault_root, purpose=purpose),
-        seed_keep=egress_module.unit_seed_parent_filter(vault_root, purpose=purpose),
-    )
+    with governed_reads(vault_root, purpose=purpose) as restricted_store:
+        context = epistemic_graph_module.graph_context(
+            vault_root,
+            path=path,
+            query=query,
+            unit_ref=unit_ref,
+            categories=categories,
+            kinds=kinds,
+            depth=depth,
+            relation_types=relation_types,
+            node_types=node_types,
+            max_nodes=max_nodes,
+            max_edges=max_edges,
+            traversal_profile=traversal_profile,
+            registry_scope=registry_scope,
+            keep=egress_module.restricted_release_filter(vault_root, purpose=purpose),
+            seed_keep=egress_module.unit_seed_parent_filter(vault_root, purpose=purpose),
+            refuse_deadline=restricted_store,
+            governed=restricted_store,
+        )
     # A neighborhood is provenance: a sub-notice page must not appear as a
     # seed, a node, or an edge endpoint (design D4 / graph-find-ranking).
     guarded = egress_module.guard_graph_context(vault_root, context, purpose=purpose)
@@ -6939,13 +6944,10 @@ def op_list_inbound_links(
     # target's basename is unique among the pages the caller may see.
     visible = egress_module.visible_page_filter(vault_root)
     try:
-        if continuation is None:
-            result = list_inbound_links_module.list_inbound_links(vault_root, target=target, visible=visible)
-            payload = result.as_dict()
-        else:
-            payload = {"target": list_inbound_links_module.normalize_target(vault_root, target)}
+        target_norm = list_inbound_links_module.normalize_target(vault_root, target)
     except list_inbound_links_module.ListInboundLinksError as e:
         raise ValueError(f"{e.code}: {e.reason}") from e
+    payload = {"target": target_norm}
     # Release gate on the TARGET (finding N2). The dispatcher's entry filter
     # cannot reach this one: every inbound row's own `path` is the PERMITTED
     # source note, so nothing about the row looks withheld — while
@@ -6971,6 +6973,7 @@ def op_list_inbound_links(
     # elsewhere, so only this answer could disclose which of the two exists.
     governed = not egress_module.gate_state(Path(vault_root))[0].empty
     from . import entity_recurrence
+    from .graph_released import governed_reads
 
     entity_prefix = entity_recurrence.entities_prefix()
     match_target = payload["target"]
@@ -6992,24 +6995,24 @@ def op_list_inbound_links(
     refused = unseen or (
         governed and not all(_link_target_released(vault_root, page) for page in pages)
     )
-    if refused and continuation is None:
-        payload["inbound"] = []
-        payload["count"] = 0
-    elif visible is not None and continuation is None:
-        # The count is the length of the list the caller receives: a link from
-        # a page it may not see is decided here, before counting, rather than
-        # left for the entry filter to drop beside a count that still includes it.
-        payload["inbound"] = [
-            row for row in payload["inbound"] if visible(str(row.get("path") or ""))
-        ]
-        payload["count"] = len(payload["inbound"])
+    if continuation is None:
+        if refused:
+            payload.update(inbound=[], count=0)
+        else:
+            result = list_inbound_links_module.list_for_target(
+                vault_root, target_norm, visible=visible, governed=restricted,
+            )
+            payload = result.as_dict()
     for row in payload.get("inbound", ()):
         row["origin"] = "wikilink"
     admitted = [] if refused else [page for page in pages if visible is None or visible(page)]
     if len(admitted) == 1 and admitted[0].startswith(entity_prefix):
-        payload["derived_mentions"] = epistemic_graph_module.EpistemicGraphIndex(
-            vault_root,
-        ).inbound_name_mentions(admitted[0], after=continuation or "", limit=limit, reader=visible)
+        with governed_reads(vault_root) as released_only:
+            payload["derived_mentions"] = epistemic_graph_module.EpistemicGraphIndex(
+                vault_root,
+            ).inbound_name_mentions(
+                admitted[0], after=continuation or "", limit=limit, reader=visible, governed=released_only,
+            )
     if restricted:
         # The echoed `target` is the normalised form, which can be strictly
         # more specific than the input (a bare basename resolves to a full
