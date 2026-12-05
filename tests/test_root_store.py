@@ -8,13 +8,14 @@ from the store rather than from the folders on disk.
 from __future__ import annotations
 
 import shutil
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
 
 from exomem import audit, commands, layout, state_migration
 from exomem import schema as schema_module
+from exomem import vault as vault_module
 from exomem.collection_store import connection, preview
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance.principal import library_scope
@@ -182,3 +183,94 @@ def test_a_store_mode_vault_keeps_its_layout_record_as_a_stored_page_that_no_gen
         commands.op_create_file(stored_root, path=record, content="layout: nested\n", overwrite=True)
 
     assert layout.inspect(stored_root).layout is layout.Layout.ROOT
+
+
+@pytest.fixture
+def listings(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The statements that pooled store readers run: a spy on the reader that each snapshot lends."""
+    statements: list[str] = []
+    real = connection.store_reader
+
+    def spy(path, pool=None, *, oldest=None):
+        lent = real(path, pool, oldest=oldest)
+
+        @contextmanager
+        def traced():
+            with lent as reader:
+                reader.set_trace_callback(statements.append)
+                try:
+                    yield reader
+                finally:
+                    reader.set_trace_callback(None)
+
+        return traced()
+
+    monkeypatch.setattr(connection, "store_reader", spy)
+    return statements
+
+
+def _page_list_reads(statements: list[str]) -> int:
+    return sum(statement.strip() == "SELECT path FROM store_pages" for statement in statements)
+
+
+def _create(root: Path, title: str) -> str:
+    with library_scope():
+        return commands.op_remember(root, content=UNIT, status="draft", title=title, note_type="insight")["path"]
+
+
+def test_a_second_create_in_store_mode_reads_no_page_list(stored_root: Path, listings: list[str]) -> None:
+    """The name check read every stored page path on each create, so a create cost more as the vault grew."""
+    first = _create(stored_root, "Churn cause")
+    reads_for_first = _page_list_reads(listings)
+    listings.clear()
+    second = _create(stored_root, "churn cause")
+
+    assert (first, second) == ("Insights/Churn cause.md", "Insights/churn cause (2).md")
+    assert reads_for_first == 1
+    assert _page_list_reads(listings) == 0
+
+
+def test_a_page_committed_outside_the_create_path_holds_its_name_with_no_page_list_read(
+    stored_root: Path, listings: list[str]
+) -> None:
+    """The kept names follow the store's audit log, so a page that any writer committed counts, with no new page list."""
+    _create(stored_root, "Warm up")
+    writer = preview._BOUND.get()[1]
+    write.commit(
+        writer,
+        write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR, "another writer",
+            puts=(write.PagePut("Insights/Churn cause.md", b"---\ntitle: Churn cause\n---\nbody\n"),),
+        ),
+    )
+    listings.clear()
+
+    again = _create(stored_root, "churn cause")
+
+    assert again == "Insights/churn cause (2).md"
+    assert _page_list_reads(listings) == 0
+
+
+def _folder_listings(statements: list[str]) -> int:
+    return sum("path >=" in statement for statement in statements)
+
+
+def test_the_machinery_folders_pages_are_listed_once_and_then_follow_the_store_s_audit_log(
+    stored_root: Path, listings: list[str]
+) -> None:
+    """A trash folder grows with use, so a short-link render that listed it from the store each time cost more as the vault grew."""
+    page = _create(stored_root, "Churn cause")
+    assert vault_module._machinery_stored(stored_root) == []
+    assert _folder_listings(listings) > 0
+
+    with library_scope():
+        trashed = commands.op_delete(stored_root, path=page, confirm=True, force_orphan=True)["trash_path"]
+    listings.clear()
+
+    assert vault_module._machinery_stored(stored_root) == [trashed]
+    with library_scope():
+        restored = commands.op_recover_from_trash(stored_root, trash_path=trashed)["restored_path"]
+    listings.clear()
+    assert restored == page
+    assert vault_module._machinery_stored(stored_root) == []
+    assert _folder_listings(listings) == 0

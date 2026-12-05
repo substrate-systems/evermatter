@@ -21,12 +21,14 @@ from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, TypeVar
 
+from rpds import HashTrieMap, HashTrieSet
+
 from .. import find_corpus, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..governance import trusted_views
 from ..held_fs import vault_name_key
 from ..kbdir import managed_state
-from . import governed_views, mode, ownership
+from . import governed_views, kept, mode, ownership
 
 if TYPE_CHECKING:
     from ..governance.admitted_view import AdmittedView
@@ -359,21 +361,6 @@ class StoreSnapshot:
             if len(rows) < KEYS_PER_QUERY:
                 return
 
-    def name_buckets(self) -> dict[str, list[str]]:
-        """The paths of the Markdown pages, grouped by the key of their file name without `.md` (`vault_name_key`).
-
-        The store indexes a page by its path and by no name key, so this is one pass over the path index,
-        in path order, and reads no body or metadata. A caller that asks about several names takes this
-        once and looks each name up in the result. A page that a commit stored counts at once, so a
-        collision check reads the store and not the projection.
-        """
-        buckets: dict[str, list[str]] = {}
-        for (path,) in self.connection.execute("SELECT path FROM store_pages"):
-            leaf = path.rpartition("/")[2]
-            if ownership.is_markdown(leaf):
-                buckets.setdefault(vault_name_key(leaf[: -len(".md")]), []).append(path)
-        return buckets
-
     def held_pages(self, rels: Iterable[str]) -> frozenset[str]:
         """The paths in ``rels`` that the store holds a page at, read in a few queries."""
         return frozenset(path for path, in self._each(rels, "path"))
@@ -488,6 +475,51 @@ class StoreSnapshot:
             ):
                 found[row[0]] = BinaryMeta(*row)
         return found
+
+
+def _name_key(path: str) -> str | None:
+    """The key of a Markdown page's file name without `.md` (`vault_name_key`), or None for any other path."""
+    leaf = path.rpartition("/")[2]
+    return vault_name_key(leaf[: -len(".md")]) if ownership.is_markdown(leaf) else None
+
+
+def _build_names(view: StoreSnapshot) -> HashTrieMap[str, HashTrieSet[str]]:
+    # The raw table, not a governed view: every page holds its name, whatever the writer may see.
+    names: dict[str, HashTrieSet[str]] = {}
+    for (path,) in view.connection.execute("SELECT path FROM store_pages"):
+        key = _name_key(path)
+        if key is not None:
+            names[key] = names.get(key, HashTrieSet()).insert(path)
+    return HashTrieMap(names)
+
+
+def _step_names(
+    names: HashTrieMap[str, HashTrieSet[str]], delta: kept.PathDelta
+) -> HashTrieMap[str, HashTrieSet[str]]:
+    for path in delta.removed:
+        key = _name_key(path)
+        if key is not None and path in names.get(key, ()):
+            left = names[key].remove(path)
+            names = names.insert(key, left) if len(left) else names.remove(key)
+    for path in delta.added:
+        key = _name_key(path)
+        if key is not None:
+            names = names.insert(key, names.get(key, HashTrieSet()).insert(path))
+    return names
+
+
+_NAMES = kept.Kept(_build_names, _step_names)
+
+
+def page_names(vault_root: Path, view: StoreSnapshot) -> HashTrieMap[str, HashTrieSet[str]]:
+    """The paths of the Markdown pages at `view`'s revision, grouped by the key of their file name without `.md`.
+
+    The store indexes a page by its path and by no name key, so the first call for a store revision reads
+    the path index once, and this process then keeps the answer: its own commits move it (`kept`), so a
+    create asks about a name without reading the index. A page that a commit stored counts at once, so a
+    collision check reads the store and not the projection. Do not change the result: it is shared.
+    """
+    return _NAMES.at(vault_root, view)
 
 
 @dataclass(frozen=True, slots=True)

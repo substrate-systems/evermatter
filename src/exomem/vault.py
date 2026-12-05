@@ -73,7 +73,11 @@ from .kbdir import (
 from .log_events import log_event
 
 if TYPE_CHECKING:
+    from rpds import HashTrieSet
+
     from .graph_sync import GraphSyncCheckpoint
+    from .vault_store.kept import Kept
+    from .vault_store.read import StoreSnapshot
     from .vault_store.relationships import Change as RelationshipChange
     from .vault_store.unit_anchors import AnchorLanding
     from .vault_store.write import Expect as StoreExpectation
@@ -10609,6 +10613,46 @@ def _below_machinery(rel: str) -> bool:
     return bool(below) and below[0] in _MACHINERY_FOLDER_NAMES
 
 
+def _machinery_prefixes() -> tuple[str, ...]:
+    """The stored-path prefix of each machinery folder of the managed root."""
+    key = managed_root_key()
+    return tuple(f"{key}/{name}/" if key else f"{name}/" for name in _MACHINERY_FOLDER_NAMES)
+
+
+def _is_stored_machinery(path: str) -> bool:
+    """Whether a stored path is a Markdown page below a machinery folder."""
+    return path.lower().endswith(obsidian_links.MARKDOWN_SUFFIX) and path.startswith(_machinery_prefixes())
+
+
+@functools.cache
+def _stored_machinery() -> Kept[HashTrieSet[str]]:
+    """The machinery pages that a store-mode vault holds, kept by this process between writes (`vault_store.kept`).
+
+    A trash or archive folder grows with use, so reading it from the store on each short-link render cost
+    more as the vault grew. The kept set moves with this process's commits and is rebuilt after any other.
+    Made on first use: the store modules import this module.
+    """
+    from rpds import HashTrieSet
+
+    from .vault_store import kept
+
+    def build(view: StoreSnapshot) -> HashTrieSet[str]:
+        return HashTrieSet(
+            meta.path for prefix in _machinery_prefixes() for meta in view.pages(prefix) if _is_stored_machinery(meta.path)
+        )
+
+    def step(pages: HashTrieSet[str], delta: kept.PathDelta) -> HashTrieSet[str]:
+        for path in delta.removed:
+            if path in pages:
+                pages = pages.remove(path)
+        for path in delta.added:
+            if _is_stored_machinery(path):
+                pages = pages.insert(path)
+        return pages
+
+    return kept.Kept(build, step)
+
+
 def _machinery_stored(vault_root: Path) -> list[str]:
     """The Markdown pages that a store-mode vault holds below a machinery folder, from the store's path index."""
     from . import find_corpus
@@ -10617,14 +10661,8 @@ def _machinery_stored(vault_root: Path) -> list[str]:
         return []
     from .vault_store import read
 
-    key = managed_root_key()
     with read.snapshot(vault_root) as view:
-        return [
-            meta.path
-            for name in _MACHINERY_FOLDER_NAMES
-            for meta in view.pages(f"{key}/{name}/" if key else f"{name}/")
-            if meta.path.lower().endswith(obsidian_links.MARKDOWN_SUFFIX)
-        ]
+        return sorted(_stored_machinery().at(Path(vault_root), view))
 
 
 def _machinery_markdown(vault_root: Path) -> list[str]:

@@ -9,7 +9,7 @@ title would take over every bare link to it. `unique_path` numbers such a name w
 from __future__ import annotations
 
 import functools
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
 from . import find, layout, readiness
@@ -26,7 +26,7 @@ from .vault import (
     writer_link_visibility,
 )
 from .vault_store.mode import store_mode_for_reads
-from .vault_store.read import snapshot
+from .vault_store.read import page_names, snapshot
 
 #: The warning a write carries when no title index could answer. Same shape as
 #: `duplicates.unavailable_warning`: a code, then what could not run and what the write did instead.
@@ -42,13 +42,12 @@ def name_holder(
     """For one write, the question whether an owned page anywhere in the vault has a file name, under `vault_name_key`.
 
     A file-mode vault answers from the link index of the resolver that `resolver` returns. A store-mode
-    vault reads the store's page paths once, at the first question, and answers every later candidate
-    name from that single read: the store has no name index, so a question per candidate would be a pass
-    per candidate. Neither reads the vault's folders. Every page counts, whatever the writer may see: a
-    name that a withheld page holds would make a bare link ambiguous for its owner, and the number tells
-    the writer only that the name is taken.
+    vault answers from the name index that this process keeps for the store (`read.page_names`), which its
+    own commits move, so a create reads no page list. Neither reads the vault's folders. Every page counts,
+    whatever the writer may see: a name that a withheld page holds would make a bare link ambiguous for its
+    owner, and the number tells the writer only that the name is taken.
     """
-    taken: frozenset[str] | None = None
+    taken: Mapping[str, Iterable[str]] | None = None
 
     def held(file_name: str) -> bool:
         nonlocal taken
@@ -56,12 +55,8 @@ def name_holder(
         if store_mode_for_reads(vault_root):
             if taken is None:
                 with snapshot(vault_root) as view:
-                    taken = frozenset(
-                        name
-                        for name, paths in view.name_buckets().items()
-                        if any(not in_excluded_scan_dir(path) for path in paths)
-                    )
-            return key in taken
+                    taken = page_names(vault_root, view)
+            return any(not in_excluded_scan_dir(path) for path in taken.get(key, ()))
         answerer = resolver()
         return answerer is not None and bool(answerer.link_names().index.get(key))
 
