@@ -30,7 +30,6 @@ from . import (
     sensitivity_classes,
     source_taxonomy,
     temporal,
-    transcript_links,
     vocabulary_resolution,
 )
 from .vault import _FM_PATTERN as _VAULT_FM_PATTERN
@@ -484,6 +483,9 @@ def set_pointer_field(
     value = _governed_enum_value(field, value, page_type=front.get("type"), page=(vault_root, rel_path, front))
     project_plan = _plan_project_keys(vault_root, field, value)
     changes = {field: value}
+    # Imported here: the module brings the media stack, which a server start does not load.
+    from . import transcript_links
+
     if field == transcript_links.TRANSCRIPTS and transcript_links.MATCHED in front:
         # A link the person removed leaves the comparison's list too, or it would still count as a link.
         changes[transcript_links.MATCHED] = transcript_links.unmatched(
