@@ -262,13 +262,38 @@ def test_a_file_window_holding_an_item_too_large_for_the_ordinary_reply_is_parti
     manifest = _manifest().replace("    area:\n", "    due_on:\n      type: date\n    venue:\n      type: string\n    area:\n")
     planning.create_collection(tmp_path, path, manifest, why="create the schedule")
     # The large item comes first, so a page that stopped at it would hide the small one.
-    for key, venue in ((KEY, "North hall " * 2800), (OTHER, "South hall")):
+    for key, venue in ((KEY, "North hall " * 2900), (OTHER, "South hall")):
         planning.add(tmp_path, path, item={"title": f"Inspect {key[:4]}", "kind": "outcome", "due_on": FIRST,
                                            "venue": venue}, plan_id=key, why="plan the inspection")
     page = plan_memory(tmp_path, "query", collection=path, bounded=True, date_column="due_on",
                        date_from=FIRST, date_to=FIRST)
     assert page["state"] == "partial"
     assert [row["plan_id"] for row in page["rows"]] == [OTHER]
+
+
+def test_an_unindexed_window_holding_an_item_too_large_for_the_ordinary_reply_keeps_the_rest(store):
+    manifest = manifest_text("planning").removesuffix("---\n") + (
+        "    due_on: {type: date}\n    venue: {type: string}\n---\n")
+    store.create_collection(manifest_path("planning"), manifest, why="create the schedule", scaffold=False)
+    # The large item comes first, so a page that stopped at it would hide the small one.
+    for key, venue in ((KEY, "North hall " * 2900), (OTHER, "South hall")):
+        store.append_record(CID, item_key=key, item={"title": f"Inspect {key[:4]}", "kind": "outcome",
+                                                     "due_on": FIRST, "venue": venue}, why="plan the inspection")
+    page = window(store, FIRST)
+    assert page["state"] == "partial"
+    assert [row["plan_id"] for row in page["rows"]] == [OTHER]
+
+
+def test_a_busy_unindexed_window_answers_the_start_of_the_window(store):
+    manifest = manifest_text("planning").removesuffix("---\n") + (
+        "    due_on: {type: date}\n    venue: {type: string}\n---\n")
+    store.create_collection(manifest_path("planning"), manifest, why="create the schedule", scaffold=False)
+    for number in range(12):
+        store.append_record(CID, item={"title": f"Inspect bay {number:02}", "kind": "outcome", "due_on": FIRST,
+                                       "venue": "North hall " * 300}, why="plan the inspection")
+    page = window(store, FIRST)
+    assert page["state"] == "partial"
+    assert page["rows"]
 
 
 def test_a_page_stays_within_the_budget_after_the_scrubber_masks_credentials(planning_store):
