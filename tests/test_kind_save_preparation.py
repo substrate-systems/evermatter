@@ -43,6 +43,8 @@ def test_a_store_save_can_finish_while_a_reviewed_kind_is_prepared(
 
     with store_thread(stored), ThreadPoolExecutor(max_workers=2) as requests:
         commit(stored, puts=(write.PagePut(subject, body),))
+        # A store-write worker refuses saves while the corpus is cold, so warm it before the first save.
+        semantic_contract.warm_corpus_context(stored)
         call(
             stored, "remember", title="A warm write", summary="The harbour log is present.",
             content="## Observations\n\n- [finding] The harbour log is present.", status="draft",
