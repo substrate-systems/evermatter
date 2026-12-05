@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -412,7 +413,9 @@ def test_full_bootstrap_and_edit_description_teach_both_recovery_paths(
     for text in (full, description):
         assert "relation_review_hash" in text
         assert "transition_token" in text
-        assert "- supports [[Knowledge Base/Notes/Research/example-target]]" in text
+        # The relation line, with an example target spelled as the text's reader finds it: the bootstrap
+        # follows the served vault's layout, and the static description names the managed root.
+        assert re.search(r"- supports \[\[[^\]\n]*Research/example-target\]\]", text)
         assert "supports:: [[" in text
         assert "not" in text.lower() or "unsupported" in text.lower()
     reviewed = bootstrap["authoring_contract"]["reviewed_existing_edit"]

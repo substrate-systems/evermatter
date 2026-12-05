@@ -65,7 +65,6 @@ from .vault import (
     resolve_filename_slug,
     sibling_name_variants,
     split_wikilink_target,
-    unique_path,
     writer_link_visibility,
     yaml_flow_list,
     yaml_scalar,
@@ -543,7 +542,7 @@ def _normalize_connections(
             c, vault_root, resolver=resolver, strict=False, visible=visible
         )
         if bullet_kind is not None and not _is_one_relation_line(
-            bullet_kind, render_wikilink_target(canonical, vault_root)
+            bullet_kind, render_wikilink_target(canonical, vault_root, resolver=resolver)
         ):
             raise LinkError(
                 "INVALID_LINK",
@@ -619,7 +618,10 @@ def _normalize_relations(
             [item["target"]], vault_root=vault_root, resolver=resolver
         )
         warnings.extend(warning for warning in target_warnings if warning not in warnings)
-        pair = (item["kind"].strip(), render_wikilink_target(targets[0], vault_root))
+        pair = (
+            item["kind"].strip(),
+            render_wikilink_target(targets[0], vault_root, resolver=resolver),
+        )
         parsed = _scan_relation_line(*pair)
         if len(parsed) != 1 or not parsed[0].grammar_valid or parsed[0].kind != pair[0]:
             raise LinkError(
@@ -999,12 +1001,15 @@ def link(
     # The writer snapshot that this write builds for its links also answers which titles are taken. It
     # is acquired here, after every refusal above, so a refused write pays nothing new.
     resolver = find_module.writer_resolver_snapshot(vault_root)
-    title_check = title_occupancy.TitleCheck(vault_root, slug, resolver=lambda: resolver)
-    if title_check.held(entity_path.stem):
-        # The name is free as a file but is another page's title: taking it would move every bare link
-        # to that title here. The refusal above stays for a file that exists; this only numbers the name.
-        entity_path = unique_path(folder, entity_path.stem, vault_root=vault_root, title_held=title_check.held)
-        rel_entity = place(entity_path)
+    title_check = title_occupancy.TitleCheck(vault_root, slug, resolver=lambda: resolver, title=name)
+    if title_check.vault_wide or title_check.held(entity_path.stem):
+        # The name is free as a file but is another page's title, or in a `root` vault another page's name
+        # in any folder: taking it would move every bare link to that title or name here. The refusal above
+        # stays for a file that exists; this only numbers the name.
+        numbered = title_check.unique_page_path(folder, entity_path.stem)
+        if numbered != entity_path:
+            entity_path = numbered
+            rel_entity = place(entity_path)
     type_resolution = vocabulary_resolution.entity_type_record(
         requested_type,
         definition,
@@ -1030,7 +1035,10 @@ def link(
                 values, vault_root=vault_root, resolver=resolver
             )
             connection_warnings.extend(target_warnings)
-            values = [f"[[{render_wikilink_target(item, vault_root)}]]" for item in targets]
+            values = [
+                f"[[{render_wikilink_target(item, vault_root, resolver=resolver)}]]"
+                for item in targets
+            ]
         facet_values.append((facet_name, values, multi))
     summary_clean, summary_warnings = normalize_body_wikilinks(
         summary, vault_root, resolver=resolver
@@ -1054,13 +1062,17 @@ def link(
     # two entities, so the agent gets its menu and names the relation in `relations`. Any other entry is
     # a prose link.
     # Entity-ness is judged on the canonical vault-relative target: a rendered target is relative to the
-    # Knowledge Base when Obsidian opens that folder, so it names no file from the vault root.
+    # managed root when Obsidian opens that folder, so it names no file from the vault root.
     entity_pages = _entity_pages(vault_root, connections_norm)
     entity_connections = [
-        render_wikilink_target(item, vault_root) for item in connections_norm if item in entity_pages
+        render_wikilink_target(item, vault_root, resolver=resolver)
+        for item in connections_norm
+        if item in entity_pages
     ]
     prose_connections = tuple(
-        render_wikilink_target(item, vault_root) for item in connections_norm if item not in entity_pages
+        render_wikilink_target(item, vault_root, resolver=resolver)
+        for item in connections_norm
+        if item not in entity_pages
     )
     source = _render_entity(
         entity_type=entity_type,

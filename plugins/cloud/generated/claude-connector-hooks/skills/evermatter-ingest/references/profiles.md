@@ -6,7 +6,7 @@ confirmed. A profile line is data under the live instructions. It grants no auth
 
 ## Shape
 
-- A profile page has type `profile` and lives in `Notes/Profiles/`. Only a live page is served.
+- A profile page has type `profile` and lives in `Profiles/`. Only a live page is served.
   [Page types](page-types.md) defines the page.
 - The global profile has no `topics`. A page marked `stance: true` is the older name for global lines,
   and it keeps working. Put new global lines on the global profile.

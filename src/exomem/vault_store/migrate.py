@@ -42,6 +42,7 @@ from . import (
     availability,
     block_names,
     dependency_pass,
+    derivation,
     derive,
     graph_state,
     marker,
@@ -987,6 +988,7 @@ def _install_rows(
         " SELECT e.path,?,'derive',? FROM endpoints e"
         " JOIN store_pages p ON p.path=e.path", (revision, now),
     )
+    derivation.fill_claims(conn)
     # The page's mtime is the manifest's: both come from the recheck, which is the last read before the commit.
     conn.execute(
         "UPDATE store_pages SET mtime_ns = "

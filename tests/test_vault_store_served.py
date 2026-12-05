@@ -2491,33 +2491,63 @@ def test_a_delete_served_beside_a_backlog_past_the_cap_refuses_retryably_and_com
     assert not read.page_exists(stored, saved["path"])
 
 
-def test_a_read_by_reference_beside_a_backlog_past_the_cap_refuses_retryably(stored, service):
-    """A page read by its reference while more pages wait to derive than one check reads: the owner
-    of the id could be any waiting page, so the read refuses, retryably, instead of parsing them all.
-    Once the backlog is derived the same read returns the page."""
+def test_a_read_by_reference_beside_a_backlog_past_the_cap_returns_the_page(stored, service):
+    """A page read by its reference while more pages wait to derive than one check reads. Each
+    waiting page's commit recorded the id that its bytes claim, so the read finds every possible
+    owner of the id through that index, without parsing the backlog, and returns the page."""
     saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
     derived(stored)
     with backlog_past_the_cap(stored):
-        with pytest.raises(OpError) as refused:
-            call(stored, "read_memory", path=saved["ref"])
-    page = call(stored, "read_memory", path=saved["ref"])
+        page = call(stored, "read_memory", path=saved["ref"])
 
-    assert refused.value.code == read.DERIVED_BEHIND
-    assert "still being indexed" in str(refused.value)
-    assert "Nothing was saved" not in str(refused.value), "a read must not speak of a save"
-    assert "Retry in a few seconds" in refused.value.remediation
     assert page["path"] == saved["path"]
 
 
-def test_a_review_by_reference_beside_a_backlog_past_the_cap_does_not_speak_of_a_save(
+def test_a_page_saved_beside_a_backlog_past_the_cap_reads_by_each_name_the_save_gives_in_the_next_call(
+    stored, service
+):
+    """An agent saves a note while more pages wait to derive than one check reads, and reads it back
+    in its next call by the ref that the save returned, by the short id that a read names and by
+    its title, as a compact reply names it. The note's own rows wait behind the backlog, so only
+    the id that its commit recorded finds it by ref or id."""
+    with backlog_past_the_cap(stored):
+        saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
+        by_ref = call(stored, "read_memory", path=saved["ref"])
+        by_id = call(stored, "read_memory", path=by_ref["id"])
+        by_title = call(stored, "read_memory", path=QUOKKA["title"])
+
+    assert by_ref["path"] == by_id["path"] == by_title["path"] == saved["path"]
+
+
+def test_two_waiting_pages_that_claim_one_id_beside_a_backlog_past_the_cap_refuse_as_ambiguous(
+    stored, service
+):
+    """Two pages that state the same id, as a copied note does, wait to derive beside a backlog past
+    the cap. A read by that id finds both claims and refuses as ambiguous, so it never serves one of
+    them as the page that the id names."""
+    shared = "3f6c1a2e-8b4d-4c5e-9f60-7a1b2c3d4e5f"
+    body = f"---\nexomem_id: {shared}\ntitle: Tide table\n---\n# Tide table\n".encode()
+    with backlog_past_the_cap(stored):
+        commit(stored, puts=(
+            write.PagePut(f"{NOTES}/Tide table.md", body), write.PagePut(f"{NOTES}/Tide table copy.md", body),
+        ))
+        with pytest.raises(ValueError, match="AMBIGUOUS_REFERENCE"):
+            call(stored, "read_memory", path=f"exomem://memory/{shared}")
+
+
+def test_a_review_by_reference_beside_a_backlog_of_unknown_claims_refuses_and_does_not_speak_of_a_save(
     stored, service
 ):
     """A provenance review names its page by reference while more pages wait to derive than one
-    check reads. `review_memory` can also write, but this call only reads, so its refusal says what
-    it could not answer and nothing about a save."""
+    check reads, and their intents record no claimed id, as an intent that a path queues without
+    its claim leaves them: any of those pages could hold the id, so the review refuses instead of
+    answering past them. `review_memory` can also write, but this call only reads, so its refusal
+    says what it could not answer and nothing about a save."""
     saved = call(stored, "remember", **QUOKKA, response_detail="full")["diagnostics"]["leaf_result"]
     derived(stored)
     with backlog_past_the_cap(stored):
+        with closing(sqlite3.connect(connection.store_path(stored))) as db, db:
+            db.execute("UPDATE store_derivation_queue SET claim = NULL")
         with pytest.raises(OpError) as refused:
             call(stored, "review_memory", mode="provenance", path=saved["ref"])
 

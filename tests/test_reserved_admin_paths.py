@@ -394,6 +394,7 @@ def test_closed_registry_matches_independent_owner_inventory(tmp_path: Path) -> 
         "idempotency-store",
         "held-publication",
         "held-probe",
+        "layout-record",
         "lexical-quarantine",
         "lexical-rebuild",
         "lexical-store",
