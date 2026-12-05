@@ -6,7 +6,7 @@ import json
 import shutil
 from pathlib import Path
 
-from import_guidance import checks, session_close, skill_fit_score
+from import_guidance import checks, session_close, session_score, skill_fit_score
 from import_guidance.skill_fit_score import KEYED, NEW
 
 from exomem.kbdir import kb_prefix
@@ -67,6 +67,25 @@ def test_a_later_turn_case_counts_only_the_keyed_skill_opened_on_or_after_its_tr
     assert other["right"] is False and other["unnamed_opened"] == [REVIEW]
     # In the keyed set an earlier turn may fit too, so it is not guarded.
     assert scored(loaded, "fit-a", KEYED, session([read(TRIP)], []))["wrong_on_no_fit"] is None
+
+
+def test_a_key_that_declares_an_earlier_fitting_turn_counts_the_skill_from_that_turn(tmp_path: Path) -> None:
+    """Ruling 6. Turn 1 already fits the skill, so the person who opens it there was right, not early."""
+    loaded = cases(tmp_path / "c", ("m-y", 3, [TRIP], None, 2))
+    open_on_first_fit = session([], [read(TRIP)], [])
+    assert scored(loaded, "m-y", KEYED, open_on_first_fit)["right"] is False
+    loaded["m-y"][1]["fits_from_turn"] = 1
+    assert scored(loaded, "m-y", KEYED, open_on_first_fit)["right"] is True
+    # The declared turn is where the window starts: an open before it still misses.
+    assert scored(loaded, "m-y", KEYED, session([read(TRIP)], [], []))["right"] is False
+
+
+def test_a_key_declares_a_fitting_turn_only_as_an_earlier_turn_of_its_own_case(tmp_path: Path) -> None:
+    loaded = cases(tmp_path / "c", ("m-z", 3, [TRIP], None, 2))
+    case, key = loaded["m-z"]
+    assert session_score.key_problems(case, key | {"fits_from_turn": 0}) == []
+    for declared in (3, True, "0"):
+        assert session_score.key_problems(case, key | {"fits_from_turn": declared}), declared
 
 
 def test_a_no_fit_case_fails_on_any_skill_read_but_not_on_a_search_or_a_lead(tmp_path: Path) -> None:

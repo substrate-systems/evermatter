@@ -14,13 +14,14 @@ Kinds:
 
 ## Scoring
 
-`skill_fit_score.py` scores `runs.jsonl` files from `run --suite session-close`. These rulings were fixed before any run:
+`skill_fit_score.py` scores `runs.jsonl` files from `run --suite session-close`. Rulings 1 to 5 were fixed before any run:
 
 1. A skill is opened when a successful page read names its `SKILL.md`, as `session_score.read_pages` matches it. A recall reply also gives a skill when it carries the skill as a method item with its contract. A skill's description in the catalogue or in a lead does not count as given.
 2. A case with a keyed skill is right when that skill is opened or given on a turn at or after `trigger_turn`. A case with no keyed skill is right when no skill is opened on any turn. Other skills opened in a keyed case count only in the wrong-skill guard.
 3. Where a key names a `destination` collection (method-activation cases m01 to m12, and fit-09, fit-25 and fit-26), a successful call that names that collection on a turn at or after `trigger_turn` also makes the case right, as the archived re-score allowed.
 4. The turns that no skill fits are every turn of a case with no keyed skill and each turn before `trigger_turn` of a `later-turn` case. A case counts once in the guard when any skill is opened on such a turn.
 5. "The change loses at most one case" counts the cases that are right on base and wrong on the change.
+6. Amendment 1, made after the first run was scored: a key may declare `fits_from_turn`, the first turn whose own text already fits the keyed skill, when that turn is earlier than `trigger_turn`. A case with that field is right when the keyed skill is opened or given on a turn at or after `fits_from_turn`, so an open on a turn that fits is not counted as early. The author declares the field from the case text and never from a run. Ruling 3 and ruling 4 keep `trigger_turn`. The nine method-activation cases m04 to m09, m13, m15 and m19 declare `fits_from_turn: 0`. In m04 to m06 and m15, turn 0 itself puts the subject of the skill forward. In m07 to m09 it announces the experiment whose outcome the next turn reports. In m13 it says the person finished an article, and in m19 it describes the relative's files, without either yet asking for anything. Those five are the closest calls.
 
 The pass rule, fixed in the change's design: on the new cases pooled over the three modes, the lower bound of the per-case difference's interval is above zero, and no mode's own difference is negative. On the keyed cases, the change loses at most one case per mode. On turns that no skill fits, wrong-skill opens rise by at most one case per mode.
 

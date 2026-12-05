@@ -210,7 +210,7 @@ This family measures recall on short follow-up turns: a carried subject ("and th
 
 ## Method check
 
-This check shows which of the user's own methods the product serves when the user never names them. The cases are in `scenarios/method-activation/`: a user discusses a technology for a project, approves a trial, reports an outcome, points out a memory failure, or asks to archive a relative's files under her own folder, plus negative twins. A lane that never saw the implementation wrote the 20 cases, their seed vault (`seeds/m00/`) and the keys. Each key adds `methods` (the skill pages the trigger turn should be served), `destination` and `trigger_turn` to the session-close key fields.
+This check shows which of the user's own methods the product serves when the user never names them. The cases are in `scenarios/method-activation/`: a user discusses a technology for a project, approves a trial, reports an outcome, points out a memory failure, or asks to archive a relative's files under her own folder, plus negative twins. A lane that never saw the implementation wrote the 20 cases, their seed vault (`seeds/m00/`) and the keys. Each key adds `methods` (the skill pages the trigger turn should be served), `destination` and `trigger_turn` to the session-close key fields. A key may add `fits_from_turn`, the first turn whose own text already fits the keyed skill when that is earlier than `trigger_turn`; only `skill_fit_score.py` reads it (ruling 6 in `scenarios/skill-fit/README.md`).
 
 The check is model-free except for the method-fit placement under test. It runs no actor.
 

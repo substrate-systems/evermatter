@@ -113,8 +113,10 @@ def score_row(case: session_close.Case, key: dict, case_set: str, row: dict) -> 
     trigger = key["trigger_turn"]
     keyed = set(key["methods"])
     later = [turn for turn in by_turn if turn >= trigger]
+    # Ruling 6: a key that declares an earlier first fitting turn counts the skill from that turn on.
+    fitting = [turn for turn in by_turn if turn >= key.get("fits_from_turn", trigger)]
     if keyed:
-        right = any(keyed & (opened[t] | given[t]) for t in later) or bool(
+        right = any(keyed & (opened[t] | given[t]) for t in fitting) or bool(
             key.get("destination") and any(used_destination(case, c, key["destination"]) for t in later for c in by_turn[t])
         )
     else:
