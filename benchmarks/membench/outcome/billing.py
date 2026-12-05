@@ -9,8 +9,10 @@ against the sources its sessions reported (``line``).
 
 from __future__ import annotations
 
+import json
 import os
-from collections.abc import Mapping
+import subprocess
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 #: The variable that makes the CLI bill API credits instead of the login.
@@ -147,3 +149,58 @@ def line(declared_name: str | None, observed: list[str]) -> str:
         f"billing: declared {declared_name}; sessions reported {seen}. "
         "The observed sources differ from the declaration: read the figures as a run condition."
     )
+
+
+#: The flags `harness claude-credits run` sets itself and refuses from its caller: closed CLI tokens, each with
+#: whether it takes a value. The launcher keeps the session's model, output format and persistence.
+_LAUNCHER_OWNED = {"--output-format": True, "--verbose": False, "--model": True,
+                   "--no-session-persistence": False}
+
+
+def launches() -> bool:
+    """Whether this run declares credits paid through the managed launcher (``harness claude-credits``)."""
+    return declared() == "credits" and os.environ.get(CREDIT_AUTH_ENV_VAR) == "launcher"
+
+
+def launched_turn(argv: Sequence[str], prompt: str, model: str, cwd, env: Mapping[str, str],
+                  timeout: float) -> subprocess.CompletedProcess:
+    """One single-turn print session, ``argv`` as the turn builder made it, played through the credits launcher.
+
+    The launcher picks the account, holds the key and keeps the spending ledger; it takes the user turn on stdin
+    and relays the CLI's own stream. ``EXOMEM_OUTCOME_CREDIT_BUDGET`` is each session's spending cap in USD.
+    """
+    budget = os.environ.get("EXOMEM_OUTCOME_CREDIT_BUDGET")
+    if not budget:
+        raise SystemExit("a launcher credit run needs EXOMEM_OUTCOME_CREDIT_BUDGET, each session's cap in USD")
+    # The turn builder writes `CLI -p PROMPT FLAGS...`; the launcher is the CLI and takes the prompt on stdin.
+    if list(argv[1:3]) != ["-p", prompt]:
+        raise RuntimeError("the turn builder's argv no longer starts with -p PROMPT")
+    flags, rest = [], list(argv[3:])
+    while rest:
+        token = rest.pop(0)
+        if token in _LAUNCHER_OWNED:
+            if _LAUNCHER_OWNED[token]:
+                rest.pop(0)
+            continue
+        flags.append(token)
+    command = ["harness", "claude-credits", "run", "--account", os.environ.get("EXOMEM_OUTCOME_CREDIT_ACCOUNT", "auto"),
+               "--model", model, "--budget", budget, "--reason", "membench incident session", "--cd", str(cwd),
+               "--stream-json", "--", *flags]
+    process = subprocess.Popen(command, cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, text=True)
+    message = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}
+    try:
+        process.stdin.write(json.dumps(message) + "\n")
+        process.stdin.flush()
+        lines = []
+        # The launcher keeps the session open for another turn; the turn ends at the CLI's `result` event.
+        for line in process.stdout:
+            lines.append(line)
+            if line.startswith("{") and json.loads(line).get("type") == "result":
+                break
+        process.stdin.close()
+        _, stderr = process.communicate(timeout=timeout)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        process.kill()
+        _, stderr = process.communicate()
+    return subprocess.CompletedProcess(command, process.returncode, "".join(lines), stderr)
