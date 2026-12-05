@@ -730,7 +730,7 @@ def _with_new_fields(
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
     if added:
         try:
-            automatic_collection.require_field_bounds(vault_root, manifest, added, store_created=store_created)
+            automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
         except CollectionError as refusal:
             raise CollectionError(
                 refusal.code, refusal.reason,
@@ -768,7 +768,7 @@ def _unknown_field_route(
         manifest, text, store_created = _current_manifest(vault_root, values["collection"], action)
         added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
         try:
-            automatic_collection.require_field_bounds(vault_root, manifest, added, store_created=store_created)
+            automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
             # A layout that `new_fields` cannot extend in place refuses that retry too, so it is not offered.
             automatic_collection.with_added_fields(text, added)
         except CollectionError as refusal:
