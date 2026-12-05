@@ -1,4 +1,4 @@
 ---
-title: Governed vaults stay in files for now
+title: Vaults with access limits keep their files
 ---
-A vault with an enrolled access catalog now stays in files, and if one was moved earlier, the service explains how to move it back before it starts again.
+If your vault limits what some people can see, its notes stay as files for now. If it was switched earlier, the service now explains how to switch it back.

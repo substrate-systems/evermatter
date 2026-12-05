@@ -104,8 +104,8 @@ def require_no_governance_catalog(vault_root: Path) -> None:
     repairs a publication that fails or is killed there, so the catalog would stay behind the store:
     a restricted caller could still find a trashed or newly restricted page. The migration refuses a
     file-mode vault whose owner enrolled a catalog. The start also refuses a store-mode vault that a
-    build without this check migrated at v4; rollback returns it to files. Only a readable v4 store refuses: an absent or
-    unreadable one reads as None, and the governed reads fail closed on it.
+    build without this check migrated at v4; rollback returns it to files. Only a readable v4 store
+    refuses: an absent or unreadable one reads as None, and the governed reads fail closed on it.
     """
     from ..governance import schema_v4
     from ..governance import store as governance_store
@@ -114,10 +114,11 @@ def require_no_governance_catalog(vault_root: Path) -> None:
     if version is not None and version >= schema_v4.SCHEMA_USER_VERSION:
         raise connection.CollectionStoreError(
             GOVERNANCE_CATALOG,
-            "this vault's governance store is at schema v4, whose enrolled catalog store mode does not keep "
-            f"in step with its pages: keep the pages in files ({ROLLBACK} on a store-mode vault), or, as a "
-            "destructive rollback with the service offline, run `evermatter governance-schema status`, then "
-            "`evermatter governance-schema downmigrate` with the activation state digest it shows")
+            "this vault's governance store is at schema v4, and store mode admits no enrolled governance "
+            f"catalog until the catalog repair ships: keep the pages in files ({ROLLBACK} on a store-mode "
+            "vault), or, as a destructive rollback with the service offline, run "
+            "`evermatter governance-schema status`, then `evermatter governance-schema downmigrate` with "
+            "the activation state digest it shows")
 
 
 def require_servable(vault_root: Path) -> None:
