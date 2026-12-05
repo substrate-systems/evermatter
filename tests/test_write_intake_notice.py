@@ -288,11 +288,28 @@ def test_another_client_sees_only_the_count_of_a_failed_save(
         vault, write_intake._unsettled_scopes(other_client))  # noqa: SLF001
 
     assert notice is None
-    assert block is not None and block["other_logins_failed"] == 1
+    assert block is not None and block["diagnostics"]["other_logins_failed"] == 1
     assert ref not in str(block) and "Field notes" not in str(block)
 
 
 def test_a_registration_with_a_connector_restriction_sees_only_the_count(
+def test_a_reply_with_only_another_logins_failures_says_nothing_about_them_in_its_summary(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: every save reply opened with "1 save from another login failed. Check it with `evermatter intake
+    list`", which a chat client cannot act on, so the person asked what "another login" was."""
+    _keep_as(vault, _login("login-a"), "Field notes", unknown=True)
+    other_client = _login("login-c", client="client-two")
+    block = write_intake._pending_unsettled(  # noqa: SLF001
+        vault, write_intake._unsettled_scopes(other_client))  # noqa: SLF001
+
+    reply = write_intake.render_unsettled_writes(block, {"success": True, "user_summary": "Saved the note."})
+
+    assert reply["user_summary"] == "Saved the note."
+    assert reply["unsettled_writes"]["diagnostics"] == {
+        "other_logins_failed": 1, "next_step": "evermatter intake list"}
+
+
     vault: Path, managers, drainer, signed_logins, monkeypatch,
 ) -> None:
     """Defect: a login whose connector may not read every scope was handed the title of a save it could

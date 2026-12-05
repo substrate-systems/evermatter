@@ -267,13 +267,14 @@ When the caller has failed saves, the `unsettled_writes` block SHALL name how to
 
 ### Requirement: Other owner logins see only a count of failed saves
 
-The `unsettled_writes` block of every verified login of the owner account SHALL give the number of failed saves that the owner's other logins sent and that are not dismissed. It SHALL carry no title, argument, reference or time of those saves. It SHALL name the owner's local `evermatter intake list` as the next step for them. A later sign-in of the same client registration is told which saves failed by the save notice that `name-every-failed-save` defines.
+The `unsettled_writes` block of every verified login of the owner account SHALL give, in its `diagnostics`, the number of failed saves that the owner's other logins sent and that are not dismissed, and name the owner's local `evermatter intake list` as the next step. It SHALL carry no title, argument, reference or time of those saves, and the reply's `user_summary` SHALL NOT mention them. A later sign-in of the same client registration is told which saves failed by the save notice that `name-every-failed-save` defines.
 
 #### Scenario: Another login of the owner sees only a count
 
 - **WHEN** a save that one owner client sent fails
 - **AND** a second owner client recalls or saves
-- **THEN** the second client's reply says that one save from another login failed and names `evermatter intake list`
+- **THEN** the second client's `unsettled_writes.diagnostics` counts one failed save of another login and names `evermatter intake list`
+- **AND** its `user_summary` says nothing of that save
 - **AND** the reply carries no title, argument, reference or time of that save
 
 ### Requirement: The other-login count relies on owner-only admission

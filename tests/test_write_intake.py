@@ -4876,12 +4876,12 @@ def test_another_login_sees_only_a_count_of_failed_saves(
     for marker in range(968, 971):
         result = _send(remember, vault, _remember_kwargs(vault, marker), principal=sender)
         assert _unsettled_refs(result) == [first["queued_write"]["ref"]]
-        assert "other_logins_failed" not in result["unsettled_writes"]
+        assert "diagnostics" not in result["unsettled_writes"]
     other = _send(remember, vault, _remember_kwargs(vault, 971), principal=fresh_login)
-    assert other["unsettled_writes"]["other_logins_failed"] == 1
+    assert other["unsettled_writes"]["diagnostics"] == {
+        "other_logins_failed": 1, "next_step": "evermatter intake list"}
     assert other["unsettled_writes"]["saves"] == []
-    assert other["unsettled_writes"]["next_step"] == "evermatter intake list"
-    assert "1 save from another login failed" in other["user_summary"]
+    assert "another login" not in other["user_summary"] and "summary" not in other["unsettled_writes"]
     assert first["queued_write"]["ref"] not in str(other)
     assert write_intake.read(vault, ref=first["queued_write"]["ref"])["queued_write"]["state"] == "failed"
 
@@ -4999,9 +4999,9 @@ def test_a_refreshed_logins_own_older_failed_save_counts_as_its_own_with_partial
 
     block = _send(remember, vault, _remember_kwargs(vault, 982), principal=refreshed)["unsettled_writes"]
     assert (block["failed"], block["coverage"]) == (1, "partial")
-    assert "other_logins_failed" not in block
+    assert "other_logins_failed" not in block["diagnostics"]
     # The older save is counted but not named, so the block names where the owner can see it.
-    assert block["next_step"] == "evermatter intake list"
+    assert block["diagnostics"]["next_step"] == "evermatter intake list"
     # A loaded host can queue this reply's own save too, so the sentence is checked for what it must not say.
     assert "from another login" not in block["summary"]
 

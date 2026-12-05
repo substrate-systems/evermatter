@@ -3756,8 +3756,9 @@ def _listed_tool(command: str) -> str:
     return tools[0] if tools else capabilities.NO_LISTED_TOOL
 
 
-def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int, unmatched: int,
+def _unsettled_sentence(names: list[str], own: int, own_failed: int,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False) -> str:
+    """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics."""
     sentences = []
     if own:
         from . import capabilities
@@ -3785,19 +3786,6 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int, others: int
     if own_failed and not cloud:
         sentences.append("The owner clears a failed save with `evermatter intake dismiss <ref>` on the machine "
                          "that hosts the vault. It can only be cleared there.")
-    if others:
-        line = f"{others} {_plural(others, 'save', 'saves')} from another login failed."
-        if not cloud:
-            line += f" Check {_plural(others, 'it', 'them')} with `evermatter intake list` where Evermatter runs."
-        sentences.append(line)
-    if unmatched:
-        line = (
-            f"{unmatched} failed {_plural(unmatched, 'save', 'saves')} from an older sign-in "
-            f"{_plural(unmatched, 'is', 'are')} not matched to a login yet."
-        )
-        if not cloud:
-            line += f" Check {_plural(unmatched, 'it', 'them')} with `evermatter intake list` where Evermatter runs."
-        sentences.append(line)
     return " ".join(sentences)
 
 
@@ -3946,13 +3934,13 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                 save["resend"] = input_not_kept(bool(row["targeted"]))
         saves.append(save)
     names = {save["ref"]: save.get("title") or f"untitled ({save['command']})" for save in saves}
+    summary = _unsettled_sentence(
+        [names[save["ref"]] for save in saves if save["state"] != KEPT], own, own_failed,
+        [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
+    )
     block: dict[str, Any] = {
         "state": "ready",
-        "summary": _unsettled_sentence(
-            [names[save["ref"]] for save in saves if save["state"] != KEPT], own, own_failed,
-            others, older_unresolved,
-            [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
-        ),
+        **({"summary": summary} if summary else {}),
         "saves": saves,
         "queued": own_queued,
         "failed": own_failed,
@@ -3961,13 +3949,16 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     }
     if own_kept:
         block["kept"] = own_kept
-    if others:
-        block["other_logins_failed"] = others
-    if older_unresolved:
-        block["unmatched_failed"] = older_unresolved
-    # An older own failure is counted but not named; the owner's local list names it.
-    if not cloud and (others or older_unresolved or older_own):
-        block["next_step"] = "evermatter intake list"
+    # A chat client cannot act on another login's failed save or on one that no login owns yet: the counts and the
+    # owner's local list are for the operator, so they stay out of the sentence that the agent repeats.
+    diagnostics = {
+        **({"other_logins_failed": others} if others else {}),
+        **({"unmatched_failed": older_unresolved} if older_unresolved else {}),
+        # An older own failure is counted but not named; the owner's local list names it.
+        **({"next_step": "evermatter intake list"} if not cloud and (others or older_unresolved or older_own) else {}),
+    }
+    if diagnostics:
+        block["diagnostics"] = diagnostics
     return block
 
 
@@ -4024,7 +4015,7 @@ def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:
     block = dict(_UNKNOWN_UNSETTLED) if block is None else block
     summary = result.get("user_summary")
     rendered = {**result, "unsettled_writes": block}
-    if isinstance(summary, str) and summary:
+    if isinstance(summary, str) and summary and block.get("summary"):
         rendered["user_summary"] = (f"{summary} {block['summary']}" if summary.endswith(".")
                                     else f"{summary}. {block['summary']}")
     return rendered
