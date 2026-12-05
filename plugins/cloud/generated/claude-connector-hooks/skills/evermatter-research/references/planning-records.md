@@ -94,6 +94,14 @@ guards, and never replay an obsolete intent blindly.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.
 
+**Authoring a Planning manifest.** `records.describe` carries a known-good example under
+`examples.planning_work`. A Planning manifest declares `semantic_profile: planning` and eight core
+`item_schema.fields`: a required `title` plus `kind`, `status`, `lifecycle`, `priority`, `commitment`,
+`horizon`, and `health`, each `type: string` — the vault's planning-values registry governs the values
+(`lifecycle` is a fixed `active`/`archived` set). `scaffold: true`, the create and validate default,
+supplies any of the eight a draft omits. Validate it with `plans.validate`, create it with `plans.create`,
+never the `records.*` route.
+
 **Linking a page to its collection.** When a page's subject has its entries in a Records or Planning collection,
 name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. Copy `manifest_path` from
 `query_records()` or `query_plan_items()`, because a title does not identify a collection. `recorded_in` is the only

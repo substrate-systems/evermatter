@@ -11,6 +11,7 @@ from typing import Any, Literal, Never
 
 from . import (
     automatic_collection,
+    capabilities,
     collection_refs,
     kbdir,
     memory_refs,
@@ -347,7 +348,7 @@ def record_memory(
             if query is None:
                 raise CollectionError(
                     "QUERY_UNAVAILABLE", "a query with item_key reads a store-routed collection; this one keeps "
-                    "each body in its item file, so read that file with read_memory"
+                    f"each body in its item file, so read that file with {capabilities.active_tools_text('read_memory')}"
                 )
             raise CollectionError(
                 "QUERY_UNAVAILABLE", "a v1 query runs only on a store-routed Records collection"

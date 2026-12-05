@@ -362,7 +362,7 @@ class CollectionWriter:
         if profile is not None and not (profile == "records" and not operation.mutation) and manifest.semantic_profile != profile:
             raise collections.CollectionError(
                 "PLANNING_PROFILE_REQUIRED" if profile == "planning" else "RECORDS_PROFILE_REQUIRED",
-                f"{profile.title()} collection is required",
+                collections.profile_route_reason(manifest, profile),
             )
         return row, manifest, declared
 
@@ -2498,7 +2498,7 @@ class CollectionWriter:
         if self._facade_profile is not None and manifest.semantic_profile != self._facade_profile:
             raise collections.CollectionError(
                 "PLANNING_PROFILE_REQUIRED" if self._facade_profile == "planning" else "RECORDS_PROFILE_REQUIRED",
-                f"{self._facade_profile.title()} collection is required",
+                collections.profile_route_reason(manifest, self._facade_profile, authoring=True),
             )
         if self._facade_profile == "planning" and scaffold:
             manifest_text = planning._with_default_scaffold(manifest_text, manifest, vault_root=self.root)

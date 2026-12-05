@@ -1904,7 +1904,8 @@ def require_records_profile(
     """Keep the Records product surface from claiming Planning collections."""
     if manifest.semantic_profile != "records":
         raise collections.CollectionError(
-            "RECORDS_PROFILE_REQUIRED", "Records actions require a records semantic profile"
+            "RECORDS_PROFILE_REQUIRED",
+            collections.profile_route_reason(manifest, "records"),
         )
     return manifest
 

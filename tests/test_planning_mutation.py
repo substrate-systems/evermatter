@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from test_collection_store_writer import store as store
 
 from exomem import structured_collections as collections
 from exomem.governance.principal import RequestPrincipal, request_scope
@@ -855,3 +856,226 @@ def test_a_plan_item_named_as_json_text_of_its_key_and_version_is_edited(tmp_pat
         tmp_path / "Knowledge Base" / "Planning" / "Work" / "Items" / "Keep this for later.md"
     ).read_text(encoding="utf-8")
     assert "priority: high" in item
+
+
+def _minimal_manifest() -> str:
+    """The one-field Planning draft an author hands `scaffold: true`."""
+    return """---
+type: collection
+exomem_id: 2db90f18-70df-4e41-986e-2d7d7db1caca
+title: Planning work
+semantic_profile: planning
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: markdown-items
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [title]
+  fields:
+    title:
+      type: string
+      required: true
+---
+
+One file per intended item.
+"""
+
+
+def _log_vault(root: Path) -> None:
+    (root / "Knowledge Base").mkdir()
+    (root / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
+
+
+def test_planning_refusal_names_each_failing_core_field(tmp_path: Path) -> None:
+    """INVALID_PLAN must list every core-field problem and the change that fixes it."""
+    from exomem import planning
+
+    _log_vault(tmp_path)
+    broken = _manifest().replace(
+        "    lifecycle:\n      type: string\n", "", 1
+    ).replace(
+        "    kind:\n      type: string\n",
+        "    kind:\n      type: enum\n      enum: [work-item]\n",
+        1,
+    ).replace(
+        "    title:\n      type: string\n      required: true\n",
+        "    title:\n      type: string\n",
+        1,
+    )
+
+    with pytest.raises(CollectionError) as raised:
+        planning.validate(
+            tmp_path,
+            mode="create",
+            manifest_path="Knowledge Base/Planning/Work/_collection.md",
+            manifest_text=broken,
+            scaffold=False,
+        )
+
+    assert raised.value.code == "INVALID_PLAN"
+    reason = raised.value.reason
+    assert "add `lifecycle: {type: string}`" in reason
+    assert "`kind` is enum; declare `type: string`" in reason
+    assert "`title` is not required; declare `required: true`" in reason
+    named = {problem["field"] for problem in raised.value.details["fields"]}
+    assert named == {"title", "kind", "lifecycle"}
+
+
+def test_planning_scaffold_supplies_the_core_fields_a_manifest_omits(tmp_path: Path) -> None:
+    """`scaffold: true` adds the Planning core fields before the profile check, on validate and create."""
+    from exomem import planning
+    from exomem.plan_memory import plan_memory
+
+    _log_vault(tmp_path)
+    manifest_path = "Knowledge Base/Planning/Work/_collection.md"
+    minimal = _minimal_manifest()
+
+    checked = plan_memory(
+        tmp_path, "validate", manifest_path=manifest_path, manifest_text=minimal
+    )
+    assert checked["valid"] is True
+    receipt = planning.create_collection(
+        tmp_path, manifest_path, minimal, why="capture intended work"
+    )
+    assert receipt["operation"] == "create"
+    added = plan_memory(
+        tmp_path,
+        "add",
+        collection=manifest_path,
+        item={"title": "Keep this for later"},
+        why="capture future work",
+    )
+    assert added["operation"] == "add"
+    created = collections.load_manifest(tmp_path, tmp_path / manifest_path)
+    assert set(planning.PLANNING_CORE_FIELDS) <= set(created.schema.fields)
+    assert (
+        tmp_path / "Knowledge Base" / "Planning" / "Work" / "Items" / "Keep this for later.md"
+    ).exists()
+    assert (tmp_path / manifest_path).read_text(encoding="utf-8").endswith(
+        "---\n\nOne file per intended item.\n"
+    )
+
+
+def test_planning_scaffold_never_retypes_a_declared_field(tmp_path: Path) -> None:
+    """A field the caller declared with a wrong type is still refused, never silently retyped."""
+    from exomem import planning
+
+    _log_vault(tmp_path)
+    manifest = _minimal_manifest().replace(
+        "      required: true\n",
+        "      required: true\n    kind:\n      type: integer\n",
+        1,
+    )
+
+    with pytest.raises(CollectionError) as raised:
+        planning.create_collection(
+            tmp_path,
+            "Knowledge Base/Planning/Work/_collection.md",
+            manifest,
+            why="capture intended work",
+        )
+
+    assert raised.value.code == "INVALID_PLAN"
+    assert "`kind` is integer; declare `type: string`" in raised.value.reason
+
+
+def test_planning_scaffold_supplies_core_fields_on_a_store_create(store) -> None:
+    """The store writer's create, under the Planning tool's profile, supplies the core fields too."""
+    minimal = _minimal_manifest().replace("strategy: markdown-items", "strategy: sqlite")
+    # The profile the Planning tool binds before it validates or creates (`admission._prepare_create`).
+    store._facade_profile = "planning"
+
+    store.validate_create("Knowledge Base/Planning/Work/_collection.md", minimal)
+    receipt = store.create_collection(
+        "Knowledge Base/Planning/Work/_collection.md",
+        minimal,
+        why="capture intended work",
+        scaffold=True,
+    )
+    assert receipt["operation"] == "create"
+    added = store.append_record(
+        "2db90f18-70df-4e41-986e-2d7d7db1caca",
+        item={"title": "Keep this for later"},
+        item_key="11111111-1111-4111-8111-111111111111",
+        why="capture future work",
+    )
+    assert added["outcome"] == "committed"
+
+
+def test_the_described_planning_example_validates_creates_and_takes_an_item(
+    tmp_path: Path,
+) -> None:
+    """`describe` must ship a Planning manifest that validates, creates and takes an item."""
+    from exomem.plan_memory import plan_memory
+
+    _log_vault(tmp_path)
+    example = collections.manifest_authoring_contract()["examples"]["planning_work"]
+
+    checked = plan_memory(
+        tmp_path,
+        "validate",
+        manifest_path=example["manifest_path"],
+        manifest_text=example["manifest_text"],
+    )
+    assert checked["valid"] is True
+    created = plan_memory(
+        tmp_path,
+        "create",
+        manifest_path=example["manifest_path"],
+        manifest_text=example["manifest_text"],
+        why="capture intended work",
+    )
+    assert created["operation"] == "create"
+    added = plan_memory(
+        tmp_path,
+        "add",
+        collection=example["manifest_path"],
+        item=example["append_item"],
+        why="capture future work",
+    )
+    assert added["operation"] == "add"
+
+
+def test_the_described_planning_example_creates_in_a_store_vault(store) -> None:
+    """The Planning example's store form validates and creates through the store writer."""
+    example = collections.manifest_authoring_contract(store=True)["examples"]["planning_work"]
+    text, assigned = collections.assign_missing_id(example["manifest_text"])
+    store._facade_profile = "planning"
+
+    store.validate_create(example["manifest_path"], text)
+    receipt = store.create_collection(
+        example["manifest_path"], text, why="capture intended work", scaffold=True
+    )
+    assert receipt["operation"] == "create"
+    added = store.append_record(
+        assigned,
+        item=example["append_item"],
+        item_key="11111111-1111-4111-8111-111111111111",
+        why="capture future work",
+    )
+    assert added["outcome"] == "committed"
+
+
+def test_records_validate_of_a_planning_manifest_names_the_planning_route(
+    tmp_path: Path,
+) -> None:
+    """A Planning manifest refused by the Records route must be told the Planning route."""
+    from exomem.cli_ops import OpError
+    from exomem.record_memory import record_memory
+
+    with pytest.raises(OpError) as raised:
+        record_memory(
+            tmp_path,
+            "validate",
+            manifest_path="Knowledge Base/Planning/Work/_collection.md",
+            manifest_text=_manifest(),
+        )
+
+    assert raised.value.code == "RECORDS_PROFILE_REQUIRED"
+    message = str(raised.value)
+    assert "plans.validate" in message
+    assert "plans.create" in message
+    assert "semantic_profile: records" in message

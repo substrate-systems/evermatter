@@ -23,6 +23,7 @@ from . import (
     record_governance,
     records,
     state_paths,
+    vault,
 )
 from . import structured_collections as collections
 from .collection_store import ownership
@@ -32,6 +33,21 @@ from .planning_values import PlanningValues, Unavailable
 from .structured_collections import CollectionError, parse_plan_ref
 
 _LIFECYCLES = frozenset({"active", "archived"})
+#: The eight core fields every Planning item schema declares, as their manifest specs: `title` is
+#: required and each is `type: string`, because the vault's Planning values registry governs the
+#: values (`lifecycle` excepted, whose `_LIFECYCLES` set is fixed). The scaffold and the profile
+#: check read this one definition — there is no second copy to drift.
+# nosemgrep: ep-word-set -- The Planning core-field contract, shared by the scaffold and the check.
+PLANNING_CORE_FIELDS: Mapping[str, Mapping[str, Any]] = {
+    "title": {"type": "string", "required": True},
+    "kind": {"type": "string"},
+    "status": {"type": "string"},
+    "lifecycle": {"type": "string"},
+    "priority": {"type": "string"},
+    "commitment": {"type": "string"},
+    "horizon": {"type": "string"},
+    "health": {"type": "string"},
+}
 #: The roles a progress-evidence descriptor may carry; `plan_progress.ROLES` is this tuple.
 EVIDENCE_ROLES = ("progress", "completion")
 _RELATION_REFUSAL = "Planning relationship is not available"
@@ -236,30 +252,55 @@ def _registered(planning_values: PlanningValues, name: str, value: Any) -> Any:
         ) from None
 
 
-def require_planning_profile(
-    manifest: collections.CollectionManifest,
-) -> collections.CollectionManifest:
-    """Keep Planning operations from mutating observed-state collections."""
+def _require_planning_semantics(manifest: collections.CollectionManifest) -> None:
+    """The profile and storage a Planning action needs; the core fields follow."""
     if manifest.semantic_profile != "planning":
         raise CollectionError(
             "PLANNING_PROFILE_REQUIRED", "Planning actions require a planning semantic profile"
         )
     if not manifest.storage.item_rows:
         raise CollectionError("INVALID_PLAN", "Planning requires sqlite or markdown-items storage")
-    required_types = {
-        "title": "string",
-        "kind": "string",
-        "status": "string",
-        "lifecycle": "string",
-        "priority": "string",
-        "commitment": "string",
-        "horizon": "string",
-        "health": "string",
-    }
-    for name, field_type in required_types.items():
+
+
+def require_planning_profile(
+    manifest: collections.CollectionManifest,
+) -> collections.CollectionManifest:
+    """Keep Planning operations from mutating observed-state collections."""
+    _require_planning_semantics(manifest)
+    problems: list[dict[str, str]] = []
+    for name, spec in PLANNING_CORE_FIELDS.items():
         field = manifest.schema.fields.get(name)
-        if field is None or field.type != field_type or (name == "title" and not field.required):
-            raise CollectionError("INVALID_PLAN", "Planning manifest has incompatible core fields")
+        if field is None:
+            declaration = yaml.safe_dump(dict(spec), default_flow_style=True, sort_keys=False)
+            problems.append(
+                {"field": name, "problem": "missing", "fix": f"add `{name}: {declaration.strip()}`"}
+            )
+        elif field.type != spec["type"]:
+            problems.append(
+                {
+                    "field": name,
+                    "problem": "type",
+                    "received": field.type,
+                    "fix": f"`{name}` is {field.type}; declare `type: {spec['type']}`",
+                }
+            )
+        elif spec.get("required") and not field.required:
+            problems.append(
+                {
+                    "field": name,
+                    "problem": "required",
+                    "fix": f"`{name}` is not required; declare `required: true`",
+                }
+            )
+    if problems:
+        retyped = any(problem["problem"] == "type" for problem in problems)
+        raise CollectionError(
+            "INVALID_PLAN",
+            "Planning manifest has incompatible core fields: "
+            + collections.listed_within(problem["fix"] for problem in problems)
+            + (" (the vault's Planning values registry governs each field's values)" if retyped else ""),
+            {"fields": problems},
+        )
     return manifest
 
 
@@ -271,14 +312,15 @@ def create_collection(
     root = Path(vault_root)
     record_governance.require_candidate_manifest_visibility(root, manifest_path)
     manifest = collections.parse_manifest_bytes(root, manifest_path, manifest_text.encode("utf-8"))
-    require_planning_profile(manifest)
-    records.require_file_create(root, manifest)
+    _require_planning_semantics(manifest)
     if scaffold:
+        # The scaffold supplies omitted core fields, so it runs before the field check, not after.
         manifest_text = _with_default_scaffold(manifest_text, manifest, vault_root=root)
         manifest = collections.parse_manifest_bytes(
             root, manifest_path, manifest_text.encode("utf-8")
         )
-        require_planning_profile(manifest)
+    manifest = require_planning_profile(manifest)
+    records.require_file_create(root, manifest)
     record_governance.require_proposed_manifest_visibility(root, manifest)
     return records.create_collection(
         vault_root, manifest_path, manifest_text, why=why, scaffold=scaffold
@@ -303,11 +345,10 @@ def validate(
         records._preflight_collection_create(
             root, root / manifest_path, manifest_text, scaffold=scaffold, commit=False
         )
-        manifest = require_planning_profile(
-            collections.parse_manifest_bytes(
-                root, root / manifest_path, manifest_text.encode("utf-8")
-            )
+        manifest = collections.parse_manifest_bytes(
+            root, root / manifest_path, manifest_text.encode("utf-8")
         )
+        _require_planning_semantics(manifest)
         effective_text = (
             _with_default_scaffold(manifest_text, manifest, vault_root=root)
             if scaffold
@@ -396,12 +437,38 @@ def rebaseline(
     )
 
 
+def _with_core_fields(
+    manifest_text: str, manifest: collections.CollectionManifest
+) -> tuple[str, tuple[str, ...]]:
+    """`manifest_text` with the `PLANNING_CORE_FIELDS` its `item_schema.fields` omits, and their names.
+
+    PyYAML cannot round-trip comments or flow style, so the frontmatter is rebuilt from the parsed
+    mapping, as `automatic_collection.minimal_manifest` writes one, and the body is kept byte for
+    byte. It happens only when a core field is missing: a manifest that declares all eight keeps its
+    bytes. A field the draft declared, whatever its type, stays as written for the profile check.
+    """
+    missing = {
+        name: dict(spec)
+        for name, spec in PLANNING_CORE_FIELDS.items()
+        if name not in manifest.schema.fields
+    }
+    if not missing:
+        return manifest_text, ()
+    frontmatter, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
+    frontmatter["item_schema"].setdefault("fields", {}).update(missing)
+    newline = "\r\n" if "\r\n" in front_text else "\n"
+    rebuilt = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True).rstrip("\n")
+    return manifest_text.replace(front_text, rebuilt.replace("\n", newline), 1), tuple(missing)
+
+
 def _with_default_scaffold(
     manifest_text: str,
     manifest: collections.CollectionManifest,
     *,
     vault_root: Path | None,
 ) -> str:
+    # Core fields first: the profile check reads the scaffolded text, and the recipe lists them.
+    manifest_text, supplied = _with_core_fields(manifest_text, manifest)
     newline = "\r\n" if "\r\n" in manifest_text else "\n"
     closing = list(re.finditer(r"(?m)^---\r?$", manifest_text))
     if len(closing) < 2:
@@ -412,6 +479,7 @@ def _with_default_scaffold(
     if per_item and manifest.item_filename is None and manifest.schema.natural_key == ("title",):
         additions.extend(("item_filename:", "  version: 1", "  fields: [title]"))
     if per_item and manifest.item_presentation is None:
+        effective = set(manifest.schema.fields) | set(supplied)
         summary = [
             name
             for name in (
@@ -423,7 +491,7 @@ def _with_default_scaffold(
                 "horizon",
                 "health",
             )
-            if name in manifest.schema.fields
+            if name in effective
         ]
         long_text = [
             name

@@ -210,6 +210,23 @@ def enum_listing(options: Iterable[Any]) -> str:
     return listed_within(json.dumps(option, ensure_ascii=False) for option in options)
 
 
+def profile_route_reason(manifest: CollectionManifest, wanted: str, *, authoring: bool = False) -> str:
+    """The reason a `wanted`-profile operation refuses `manifest`: the operations its own profile belongs to.
+
+    `authoring` adds how to write a manifest for `wanted`, for a refusal of a draft rather than of a collection.
+    """
+    own = manifest.semantic_profile
+    family = "plans" if own == "planning" else own
+    reason = (
+        f"`semantic_profile: {own}` belongs to the `{family}.*` operations "
+        f"(`{family}.validate` on inspect_memory, `{family}.create`/`{family}.revise`/"
+        f"`{family}.rebaseline` on manage_memory)"
+    )
+    if authoring:
+        reason += f"; a {wanted.title()} manifest declares `semantic_profile: {wanted}`"
+    return reason
+
+
 def sqlite_store_required() -> CollectionError:
     """The refusal for a sqlite manifest that no collection store holds: no file reader stands in for it."""
     return CollectionError(
@@ -723,6 +740,47 @@ item_schema:
 
 One item records the state observed for one identity on one effective date.
 """
+    planning_text = f"""---
+type: collection
+title: Intended work
+semantic_profile: planning
+collection_version: 1
+schema_version: 1
+lifecycle: active
+storage:
+  strategy: {strategy}
+  source: Items
+  format_version: 1
+item_schema:
+  natural_key: [title]
+  fields:
+    title:
+      type: string
+      required: true
+    kind:
+      type: string
+    status:
+      type: string
+    lifecycle:
+      type: string
+    priority:
+      type: string
+    commitment:
+      type: string
+    horizon:
+      type: string
+    health:
+      type: string
+    context:
+      type: string
+    area:
+      type: string
+    parent:
+      type: string
+---
+
+{"The store holds one row per intended item and publishes a bounded summary page." if store else "One ordinary Markdown file per intended outcome, initiative or work item."}
+"""
     examples = {
         "minimal": {
             "manifest_path": managed_join("Records/Examples/Events/_collection.md"),
@@ -811,6 +869,16 @@ One item records the state observed for one identity on one effective date.
                 "Approximate or inferred values are never recorded as exact; backfilled "
                 "items cite the unit or artifact they were taken from in sources."
             ),
+        },
+        "planning_work": {
+            "manifest_path": managed_join("Planning/Examples/Work/_collection.md"),
+            "manifest_text": planning_text,
+            "semantic_profile": "planning",
+            "route": (
+                "a Planning manifest validates and creates through the Planning operations: "
+                "`plans.validate` on inspect_memory and `plans.create` on manage_memory"
+            ),
+            "append_item": {"title": "Example outcome", "kind": "outcome"},
         },
     }
     if store:
@@ -4296,8 +4364,28 @@ def reference_spelling_refusal(raw: str) -> CollectionError | None:
 
 def _spelling_reference_error(raw: str) -> CollectionError:
     """Judge a reference that never named a vault path, from its spelling alone."""
-    return _non_path_reference_error(raw) or CollectionError(
-        "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
+    return (
+        _non_path_reference_error(raw)
+        or _product_reference_error(raw)
+        or CollectionError(
+            "INVALID_COLLECTION_PATH", "collection path is outside the governed vault"
+        )
+    )
+
+
+def _product_reference_error(raw: str) -> CollectionError | None:
+    """A product reference that selects no collection, such as an item reference, never named a path either.
+
+    `resolve_collection` takes a collection's memory reference before it judges a spelling, so a
+    reference that reaches here is not one: it is malformed or names another kind of thing.
+    """
+    if not memory_refs.names_reference(raw):
+        return None
+    accepted = f"`{memory_refs.REF_PREFIX}<collection-uuid>`, the bare collection UUID or the collection's `_collection.md` manifest path"
+    return CollectionError(
+        "INVALID_COLLECTION_PATH",
+        f"a collection is selected by {accepted}; this reference names something else",
+        {"remediation": f"pass {accepted}"},
     )
 
 
