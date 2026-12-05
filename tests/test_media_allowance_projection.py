@@ -1865,6 +1865,24 @@ def test_the_doctor_names_the_companion_notes_that_block_eviction_by_path(stored
     assert [page["path"] for page in check.details["pages"]] == [rel]
 
 
+@pytest.mark.parametrize(("flagged", "says", "more"), [(5, "5 companion note(s) stop", False),
+                                                       (7, "At least 5 companion note(s) stop", True)])
+def test_the_doctor_does_not_report_the_notes_it_names_as_the_total(stored, flagged, says, more):
+    """Catches a doctor that prints the five notes it names as the count of every note that blocks eviction."""
+    from exomem import doctor
+
+    with closing(media_jobs.MediaJobStore(stored)._connect()) as conn, conn:
+        media_bindings._create_projection_tables(conn)
+        conn.executemany(
+            "INSERT INTO media_reference_rows (companion_rel, counted, flagged, displaced, owned, reason) "
+            "VALUES (?, 0, 1, 0, 0, 'unreadable')", [(f"{NOTES}/note-{number}.bin.md",) for number in range(flagged)])
+
+    check = doctor._check_media_blocking_companions(stored)
+
+    assert check.status == "warn" and says in check.message
+    assert len(check.details["pages"]) == 5 and check.details["more"] is more
+
+
 def test_a_trash_page_without_a_placement_marks_the_reference_unknown(stored, selected_store, store_thread):
     assert media_bindings.recover(stored)
     rel = "Knowledge Base/_trash/unplaced.bin.md"
