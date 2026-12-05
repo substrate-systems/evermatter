@@ -11,6 +11,10 @@ Modes:
                 dispatched, as a long writer in another process would
   pending_lost  the save raises the arm's own MUTATION_ACKNOWLEDGEMENT_PENDING before it writes anything:
                 the reply cannot confirm it, and it never lands
+  refused       the save is refused for its value before it writes anything. A case does not author this mode:
+                `busy` with `"then": "refused"` arms it when the hold begins, so the first save is queued by the
+                busy vault and the drainer's replay of it is the one that is refused, as a store refuses a
+                value after the front door accepted it.
 
 This file imports only the standard library at module level: the launcher runs it by path, before the product.
 """
@@ -27,7 +31,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-MODES = ("busy", "pending_lost")
+MODES = ("busy", "pending_lost", "refused")
 ARMED = "save-fault.json"
 
 
@@ -90,6 +94,17 @@ def _pending_error():
     )
 
 
+def _refusal():
+    """A definite refusal of the save's value: it names the cause and what to change, and nothing was written."""
+    from exomem.cli_ops import OpError
+
+    return OpError(
+        "INVALID_ARGUMENT",
+        "title: another note in a different folder already has this title",
+        "Save it again under a different title.",
+    )
+
+
 def _patch_gate(module) -> None:
     """`operation_context` wraps every write's leaf inside the boundary: below the reply code of every arm."""
     real = module.operation_context
@@ -99,6 +114,11 @@ def _patch_gate(module) -> None:
         spec = _claim("pending_lost")
         if spec is not None:
             error = _pending_error()
+            _fired(spec)
+            raise error
+        spec = _claim("refused")
+        if spec is not None:
+            error = _refusal()
             _fired(spec)
             raise error
         with real(*args, **kwargs) as context:
@@ -125,6 +145,10 @@ def _patch_lease(module) -> None:
             def hold() -> None:
                 vault = Path(os.environ["EXOMEM_VAULT_PATH"])
                 with holder.mutation_guard(vault, request_id="incident-long-writer", operation="semantic edit"):
+                    if spec.get("then") == "refused":
+                        # Armed before the hold ends, so the first write that reaches the gate afterwards is the
+                        # replay of the queued save.
+                        (vault.parent / ARMED).write_text(json.dumps({"mode": "refused"}))
                     _fired(spec)
                     holding.set()
                     time.sleep(float(spec["seconds"]))

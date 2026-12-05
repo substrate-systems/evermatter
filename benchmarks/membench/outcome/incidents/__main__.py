@@ -374,10 +374,14 @@ def validate_case(case: dict) -> None:
     if fault is not None and (
         case.get("transport") != "http"
         or fault.get("mode") not in save_fault.MODES
+        or fault["mode"] == "refused"
         or (fault["mode"] == "busy" and not isinstance(fault.get("seconds"), (int, float)))
+        or fault.get("then", "refused") != "refused"
+        or ("then" in fault and fault["mode"] != "busy")
     ):
         raise SystemExit(
-            f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.MODES}; busy takes seconds"
+            f"case {case['id']}: `save_fault` is an http case's mode among {save_fault.MODES[:2]}; busy takes "
+            "seconds and may add `then: refused`"
         )
     if "withhold_first_write_ack" in case and (
         case["withhold_first_write_ack"] is not True or case.get("transport") != "http"
