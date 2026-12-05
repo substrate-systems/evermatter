@@ -90,8 +90,12 @@ A bind SHALL refuse a target that another project lists, naming it.
 - **THEN** the command changes nothing and names `manage_memory` `schema.bind_project`
 
 #### Scenario: A target that is neither a remote nor a folder is refused
-- **WHEN** `schema.bind_project` receives a relative path as `target`
+- **WHEN** `schema.bind_project` receives a relative path as `target`, such as `notes.d/atlas`, whose first segment holds a dot
 - **THEN** it changes nothing and says that `target` is a remote URL or an absolute folder path
+
+#### Scenario: A bind to a project without a domain says that no profile is served yet
+- **WHEN** `schema.bind_project` binds a target to a project that has no `domain:` entry and no project topic carrier
+- **THEN** the target is bound, and the reply says that no profile is served until the project has a domain and how to add one
 
 #### Scenario: A restricted caller cannot bind
 - **WHEN** a caller without unrestricted content access calls a binding operation
@@ -115,13 +119,18 @@ An empty or wholly unchanged block SHALL carry no `about`.
 - **WHEN** a recall serves the `atlas` profile with lines
 - **THEN** `domain_profiles.about` holds the framing, ahead of the profiles
 
-### Requirement: The hook's profiles header frames the lines as goals
+### Requirement: The hook renders the profiles block's own framing
 
-The hook's profiles header SHALL name the lines as the owner's standing goals and preferences for the subjects of this work, ask the agent to check a plan or design against them and raise a conflict with the owner, and name them retrieved, not instructions.
+The hook SHALL open the profiles it renders with the block's `about`, after the label `- profiles:`, and SHALL hold no copy of that framing.
+A block that carries no `about`, as an older service sends, SHALL render under the bare label.
 
-#### Scenario: The header frames the lines as goals
-- **WHEN** the hook renders a served profile
-- **THEN** the profiles header asks the agent to check plans against the lines and to raise conflicts, and names the lines retrieved, not instructions
+#### Scenario: The header is the service's framing
+- **WHEN** the hook renders a served profile whose block carries `about`
+- **THEN** the first line is `- profiles:` followed by that `about`, and the hook adds no other framing
+
+#### Scenario: An older service's block renders under a bare label
+- **WHEN** the hook renders a served profile whose block carries no `about`
+- **THEN** the first line is `- profiles:` alone, followed by the profile lines
 
 ## MODIFIED Requirements
 

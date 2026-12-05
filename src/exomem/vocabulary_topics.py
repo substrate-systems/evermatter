@@ -640,15 +640,20 @@ def project_topics(
 
     `registry_path` is `project_registry_path(root)`, which the caller has already asked for.
     """
-    from . import project_keys, topic_carriers
+    from . import project_keys
 
     declared = (project_keys.load_project_domains(root, max_bytes=registry.MAX_OVERLAY_BYTES)
                 if registry_path is not None else {})
-    carried = (
-        {item.match: item.topics for item in topic_carriers.load(root).of_kind(topic_carriers.KIND_PROJECT)}
-        if _admitted_spec(root, topic_carriers.SPEC, None) is not None else {}
-    )
-    return declared, carried
+    return declared, project_carried_topics(root)
+
+
+def project_carried_topics(root: Path) -> dict[str, tuple[str, ...]]:
+    """Each project's topics from the project topic carriers the caller may read."""
+    from . import topic_carriers
+
+    if _admitted_spec(root, topic_carriers.SPEC, None) is None:
+        return {}
+    return {item.match: item.topics for item in topic_carriers.load(root).of_kind(topic_carriers.KIND_PROJECT)}
 
 
 def working_subject_topics(root: Path, *, repository: str | None, workspace: str | None) -> tuple[str, ...]:
@@ -664,12 +669,11 @@ def working_subject_topics(root: Path, *, repository: str | None, workspace: str
     registry_path = project_registry_path(root)
     if registry_path is None:
         return ()
-    projects = project_keys.load_project_bindings(
-        root, max_bytes=registry.MAX_OVERLAY_BYTES,
-    ).working_projects(repository=repository, workspace=workspace)
+    bindings = project_keys.load_project_bindings(root, max_bytes=registry.MAX_OVERLAY_BYTES)
+    projects = bindings.working_projects(repository=repository, workspace=workspace)
     if not projects:
         return ()
-    declared, carried = project_topics(root, registry_path)
+    declared, carried = bindings.domains, project_carried_topics(root)  # the registry is read once per request
     return tuple(dict.fromkeys(
         topic for project in projects for topic in (*declared.get(project, ()), *carried.get(project, ()))
     ))

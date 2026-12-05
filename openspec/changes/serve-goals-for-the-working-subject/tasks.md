@@ -2,7 +2,7 @@
 
 ## 1. Subject domains
 
-- [ ] 1.1 `repository_identity`: hold both derivations, `repository_key` and `workspace_key` (with `probe=False` for a service that cannot see the folder). `project_keys`: parse optional `repositories:` and `workspaces:` lists, and expose both with the cached domains. A target listed on two projects matches neither and raises a load finding; it never fails the parse, because a parse failure drops the whole registry to the starter keys.
+- [ ] 1.1 `repository_identity`: hold both derivations, `repository_key` and `workspace_key` (with `probe=False` for a service that cannot see the folder). `project_keys`: parse optional `repositories:` and `workspaces:` lists, and expose both with the cached domains. Read the registry once for each recall, and keep the parsed bindings of a file-mode registry until its bytes change. A target listed on two projects matches neither and raises a load finding; it never fails the parse, because a parse failure drops the whole registry to the starter keys.
 - [ ] 1.2 Accept `repository` on `recall_context` (REST and MCP) as a key or a remote URL, told apart by format. Resolve the subject projects from the repository, from a `workspace` that a project lists, and from a `workspace` that equals a registered key. Resolve each subject project's domains as the vocabulary does: registry `domain:` entries and project topic carriers. Neither the key nor the URL reaches resolution output, the packet or the continuity token.
 - [ ] 1.3 `domain_profiles.read`: touch subject domains in addition to selected ones within `budgets.profile_subject_domains_max`, fitted after the turn's selected domains. An empty turn touches subject domains only and is never `unavailable` for want of a reading. Ship the convention with default 2 and range 0..8.
 - [ ] 1.4 Add `about` framing to a profiles block that holds lines.
@@ -17,7 +17,7 @@
 ## 3. Hook
 
 - [ ] 3.1 Derive `repository` from the `origin` remote in the git config by reading files only, normalise it, hash it and add it to the attribution. The folder key comes from the one shared derivation.
-- [ ] 3.2 Reword the profiles header as the spec says.
+- [ ] 3.2 Render the profiles block's `about` as the hook's header, with the bare label when an older service sends none, and delete the hook's own wording.
 - [ ] 3.3 The native session fetch retries once on HTTP 400, without `repository` and the folder key, within the same wall budget.
 - [ ] 3.4 Regenerate the plugin mirror of the hooks and the tool-surface digests.
 

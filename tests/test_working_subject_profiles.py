@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 import test_domain_profiles
+import yaml
 from test_context_catalogue import _write
 from test_domain_profiles import (
     BOTH_TURN,
@@ -38,7 +39,9 @@ from exomem import (
     project_binding,
     project_keys,
     repository_identity,
+    vocabulary_topics,
 )
+from exomem._hooks import exomem_retrieve_nudge as hook
 from exomem.cli_ops import OpError
 from exomem.governance import principal
 from exomem.writer_lease import invoke_command
@@ -94,13 +97,58 @@ def test_a_bound_repositorys_unrelated_turn_gets_the_projects_profile_with_its_f
     assert _key(clone) not in json.dumps(packet) and "acme/atlas" not in json.dumps(packet).lower()
 
 
+def test_the_hook_renders_the_services_framing_and_a_bare_label_when_an_older_service_sends_none(
+    profiles_vault, tmp_path,
+) -> None:
+    """Defect: the hook held its own copy of the framing, so the two wordings drifted apart. The hook's header is the
+    block's own `about`, and a block from a service that sends none renders under the bare label."""
+    _registry(profiles_vault, ATLAS)
+    block = _activate(profiles_vault, UNRELATED_TURN, repository=_key(_clone(tmp_path / "atlas", ATLAS_SSH)))["domain_profiles"]
+    older = {key: value for key, value in block.items() if key != "about"}
+
+    shown = hook._format_domain_profiles_block(block).splitlines()  # noqa: SLF001 - the hook's one renderer of the block
+    bare = hook._format_domain_profiles_block(older).splitlines()  # noqa: SLF001
+
+    assert shown[0] == f"- profiles: {domain_profiles.ABOUT}"
+    assert bare[0] == "- profiles:" and bare[1:] == shown[1:] and len(shown) > 1
+
+
 def test_the_same_turn_without_a_binding_gets_no_profile(profiles_vault, tmp_path) -> None:
     _registry(profiles_vault, ATLAS)
     other = _clone(tmp_path / "other", "git@github.com:acme/elsewhere.git")
 
     packet = _activate(profiles_vault, UNRELATED_TURN, repository=_key(other))
 
-    assert packet["domain_profiles"] == {"state": "empty", "profiles": [], "omitted": [], "selection": "lexical"}
+    assert packet["domain_profiles"]["state"] == "empty"
+    assert packet["domain_profiles"]["profiles"] == []
+
+
+def test_the_working_subject_reads_the_registry_once_and_not_again_while_it_is_unchanged(
+    profiles_vault, tmp_path, monkeypatch,
+) -> None:
+    """Defect: every hook recall carries a `workspace`, and a file-mode registry was parsed twice to find the
+    subject's domains, at a cost that grows with the number of projects. An edit that keeps the file's size must
+    still be seen."""
+    _registry(profiles_vault, ATLAS.replace("cooking", "games"))
+    key = _key(_clone(tmp_path / "atlas", ATLAS_SSH))
+    parsed: list[str] = []
+    real = yaml.safe_load
+    monkeypatch.setattr(
+        yaml, "safe_load",
+        lambda text, *a, **k: (parsed.append(text) if str(text).startswith("projects:") else None, real(text, *a, **k))[1],
+    )
+
+    first = vocabulary_topics.working_subject_topics(profiles_vault, repository=key, workspace="repo")
+    again = vocabulary_topics.working_subject_topics(profiles_vault, repository=key, workspace="repo")
+
+    assert len(parsed) == 1
+    assert first == again == ("games",)
+
+    _write(profiles_vault, REGISTRY, "projects:\n" + ATLAS.replace("cooking", "music"))
+    edited = vocabulary_topics.working_subject_topics(profiles_vault, repository=key, workspace="repo")
+
+    assert len(parsed) == 2
+    assert edited == ("music",)
 
 
 def test_the_session_start_turn_is_ready_with_the_projects_profile(profiles_vault, tmp_path) -> None:
@@ -224,6 +272,19 @@ def test_a_bind_refuses_a_remote_that_another_project_lists_and_changes_nothing(
     assert (profiles_vault / REGISTRY).read_bytes() == before
 
 
+def test_a_bind_beside_a_block_scalar_that_cannot_be_spliced_is_refused_and_changes_nothing(profiles_vault) -> None:
+    """Defect: an entry that ends in a block scalar and is followed by a top-level key made the splice fail to
+    parse, and the parse error escaped the bind as a traceback instead of the entry-shape refusal."""
+    _registry(profiles_vault, ATLAS + "  beacon:\n    path: Projects/Beacon\n    notes: |\n      Kept by hand.\nowner: me\n")
+    before = (profiles_vault / REGISTRY).read_bytes()
+
+    with pytest.raises(project_binding.ProjectBindingError) as refused:
+        project_binding.plan_bind(profiles_vault, "beacon", BEACON)
+
+    assert refused.value.code == "PROJECT_ENTRY_SHAPE"
+    assert (profiles_vault / REGISTRY).read_bytes() == before
+
+
 def test_a_hand_edited_double_listing_loads_matches_neither_and_reports_a_finding(
     profiles_vault, tmp_path, caplog
 ) -> None:
@@ -325,10 +386,23 @@ def test_the_service_binds_a_remote_by_url_previews_without_writing_and_unbinds(
 
     assert unchanged == before and (preview["changed"], preview["applied"]) == (True, False)
     assert bound["user_summary"].startswith("Bound the repository github.com/acme/atlas to project atlas.")
-    assert bound["applied"]
+    assert bound["applied"] and "No profile is served" not in bound["user_summary"]
     assert list(_served(served)) == ["cooking"]
     assert (again["changed"], again["applied"]) == (False, False)
     assert removed["projects"] == ["atlas"] and (profiles_vault / REGISTRY).read_bytes() == before
+
+
+def test_a_bind_to_a_project_without_a_domain_says_that_no_profile_will_be_served(profiles_vault) -> None:
+    """Defect: the bind reported success for a project that names no domain, so nothing was ever served for it and
+    nothing said why."""
+    _registry(profiles_vault, NO_REPOSITORY.replace("    domain: cooking\n", ""))
+
+    bound = _bind(profiles_vault, "bind-project", project="atlas", target=ATLAS_SSH)
+
+    assert bound["applied"]
+    assert "Bound the repository github.com/acme/atlas to project atlas." in bound["user_summary"]
+    assert "No profile is served for it until project atlas has a domain" in bound["user_summary"]
+    assert "domain: <domain key>" in bound["user_summary"]
 
 
 def test_the_service_binds_a_folder_by_its_path_and_a_session_there_is_served(profiles_vault, tmp_path) -> None:
@@ -355,6 +429,20 @@ def test_the_service_refuses_a_target_that_is_neither_a_remote_nor_an_absolute_f
         _bind(profiles_vault, "bind-project", project="atlas", target="relative/folder")
 
     assert (profiles_vault / REGISTRY).read_bytes() == before
+
+
+def test_a_relative_path_with_a_dotted_first_segment_is_no_remote(profiles_vault) -> None:
+    """Defect: `notes.d/atlas` has the shape of the bare `host/path` spelling, so the bind listed a relative path as
+    if it were a remote."""
+    _registry(profiles_vault, NO_REPOSITORY)
+    before = (profiles_vault / REGISTRY).read_bytes()
+
+    with pytest.raises(OpError, match="TARGET_UNRECOGNISED") as refused:
+        _bind(profiles_vault, "bind-project", project="atlas", target="notes.d/atlas")
+
+    assert "remote URL" in str(refused.value) and "absolute path" in str(refused.value)
+    assert (profiles_vault / REGISTRY).read_bytes() == before
+    assert project_binding.parse_target("github.com/acme/atlas").value == "github.com/acme/atlas"
 
 
 def test_a_caller_who_cannot_see_the_whole_vault_cannot_bind_or_preview(profiles_vault) -> None:

@@ -89,6 +89,7 @@ def main() -> None:
                 repository_identity.repository_key,
                 repository_identity.workspace_root,
                 repository_identity.workspace_key,
+                repository_identity._read_regular,  # noqa: SLF001
                 repository_identity._git_config_path,  # noqa: SLF001
                 repository_identity.origin_remote,
                 repository_identity.repository_key_for,

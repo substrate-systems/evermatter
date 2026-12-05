@@ -308,9 +308,20 @@ def cached_project_domains(root: Path, meta: PageMeta) -> Mapping[str, tuple[str
 
 
 def _cached_bindings(root: Path, meta: PageMeta) -> ProjectBindings | None:
+    return _cached_by_digest(root, meta.path, meta.sha256)
+
+
+def _cached_by_digest(root: Path, relative: str, digest: str) -> ProjectBindings | None:
     with _BINDINGS_CACHE_LOCK:
-        cached = _BINDINGS_CACHE.get((root, meta.path))
-    return cached[1] if cached is not None and cached[0] == meta.sha256 else None
+        cached = _BINDINGS_CACHE.get((root, relative))
+    return cached[1] if cached is not None and cached[0] == digest else None
+
+
+def _remember_bindings(root: Path, relative: str, digest: str, bindings: ProjectBindings) -> None:
+    with _BINDINGS_CACHE_LOCK:
+        if len(_BINDINGS_CACHE) >= _BINDINGS_CACHE_CAP:
+            _BINDINGS_CACHE.pop(next(iter(_BINDINGS_CACHE)))
+        _BINDINGS_CACHE[(root, relative)] = (digest, bindings)
 
 
 def load_project_domains(root: Path, *, max_bytes: int) -> Mapping[str, tuple[str, ...]]:
@@ -337,16 +348,35 @@ def load_project_bindings(root: Path, *, max_bytes: int) -> ProjectBindings:
             return ProjectBindings.of(load_project_registry(root, max_bytes=max_bytes))
         loaded = _load_project_registry(root / relative, lambda: page.body)
         bindings = ProjectBindings.of(loaded)
-        with _BINDINGS_CACHE_LOCK:
-            if len(_BINDINGS_CACHE) >= _BINDINGS_CACHE_CAP:
-                _BINDINGS_CACHE.pop(next(iter(_BINDINGS_CACHE)))
-            _BINDINGS_CACHE[(root, relative)] = (page.meta.sha256, bindings)
+        _remember_bindings(root, relative, page.meta.sha256, bindings)
         return bindings
 
     stored = read.from_store(root, relative, stored_bindings)
     if stored is not None:
         return stored
-    return ProjectBindings.of(load_project_registry(root, max_bytes=max_bytes))
+    return _file_bindings(root, max_bytes)
+
+
+def _file_bindings(root: Path, max_bytes: int) -> ProjectBindings:
+    """The bindings of a registry file, parsed again only when its bytes change.
+
+    The cache key is a hash of the bytes just read, not the file's timestamps: two writes inside one clock tick
+    leave the same mtime and size, and a hash cannot miss an edit. Reading and hashing the file costs a small
+    fraction of parsing it, and every recall that carries a `workspace` pays for it.
+    """
+    relative = registry_relpath(root)
+    try:
+        raw = read_bounded_guarded_bytes(root, relative, limit=max_bytes)[0]
+    except (OSError, PathGuardError):
+        # A missing, oversize or unreadable file answers with the fallback registry and its warning, uncached.
+        return ProjectBindings.of(load_project_registry(root, max_bytes=max_bytes))
+    digest = hashlib.sha256(raw).hexdigest()
+    cached = _cached_by_digest(root, relative, digest)
+    if cached is not None:
+        return cached
+    bindings = ProjectBindings.of(_load_project_registry(Path(root) / relative, lambda: raw))
+    _remember_bindings(root, relative, digest, bindings)
+    return bindings
 
 
 #: The parsed `filename_style` of each registry file, keyed by the file's bytes, so that naming a

@@ -24,6 +24,7 @@ import io
 import json
 import os
 import stat
+import threading
 import time
 from pathlib import Path
 
@@ -2408,6 +2409,41 @@ def test_no_origin_that_names_a_network_repository_sends_no_repository_key(
 
     assert "repository" not in sent
     assert sent["client"] == "claude-code" and "session" in sent
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="a FIFO needs a POSIX host")
+@pytest.mark.parametrize("fifo", ["config", "pointer", "commondir"])
+def test_a_fifo_where_the_hook_reads_a_git_file_does_not_stall_the_prompt(tmp_path: Path, fifo: str) -> None:
+    """Defect: the attribution opened `.git`, `commondir` and `config` on the prompt thread with a plain open, so a
+    FIFO in one of those places, with no writer, blocked the prompt for good."""
+    where = tmp_path / "work"
+    git = where / ".git"
+    if fifo == "pointer":
+        where.mkdir()
+        os.mkfifo(git)
+    elif fifo == "commondir":
+        (git / "worktrees" / "linked").mkdir(parents=True)
+        os.mkfifo(git / "worktrees" / "linked" / "commondir")
+        linked = tmp_path / "linked-worktree"
+        linked.mkdir()
+        (linked / ".git").write_text(f"gitdir: {git / 'worktrees' / 'linked'}\n", encoding="utf-8")
+        where = linked
+    else:
+        git.mkdir(parents=True)
+        os.mkfifo(git / "config")
+    sent: list[dict] = []
+    reader = threading.Thread(target=lambda: sent.append(hook.attribution(SESSION, str(where))), daemon=True)
+
+    reader.start()
+    reader.join(timeout=10)
+    stalled = reader.is_alive()
+    if stalled:  # let the blocked reader finish, so the test leaves no thread behind
+        blocked = {"config": git / "config", "pointer": git}.get(fifo, git / "worktrees" / "linked" / "commondir")
+        os.close(os.open(blocked, os.O_WRONLY))
+        reader.join(timeout=10)
+
+    assert not stalled
+    assert "repository" not in sent[0] and sent[0]["client"] == "claude-code"
 
 
 def _clone(path: Path, url: str) -> Path:

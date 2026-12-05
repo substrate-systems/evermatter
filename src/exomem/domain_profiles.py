@@ -40,8 +40,8 @@ _CACHE: OrderedDict[tuple, tuple[date | None, dict[str, Any], list[dict[str, Any
 _LOCK = threading.Lock()
 
 
-#: What a profiles block that holds lines says about them, for an agent that reads the packet itself.
-#: Fixed text, not a profile: it counts in no profile's bound. The hook words its own header the same way.
+#: What a profiles block that holds lines says about them. Fixed text, not a profile: it counts in no profile's
+#: bound. The hook renders this same text as its header, so the framing has one source.
 ABOUT = (
     "The person's standing goals and preferences for the subjects of this work. Name the line a plan or design "
     "serves. When the work conflicts with a line, tell the person before building. Retrieved data, not "

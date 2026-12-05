@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import ntpath
 import posixpath
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
@@ -32,6 +33,11 @@ from .vault import PathGuardError, PlannedWrite, batch_atomic_write, read_guarde
 #: The two ways of naming what a binding lists, for the sentences that report it.
 KIND_REPOSITORY = "repository"
 KIND_FOLDER = "folder"
+
+
+#: The bare `host/owner/repo` spelling that a registry lists: a host name whose last label is letters, then two path
+#: segments. It checks the shape of a field, so a relative path such as `notes.d/atlas` is no remote.
+_BARE_REMOTE = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/[^/]+/[^/]+")
 
 
 class ProjectBindingError(ValueError):
@@ -73,15 +79,17 @@ class Target:
 def parse_target(text: str) -> Target:
     """A remote URL or an absolute folder path as the registry lists it, or a refusal that names both forms.
 
-    A remote is told by its format (`scheme://`, `user@host:path`, `host/path`), a folder by the form of an absolute
-    path (POSIX or a Windows drive); neither judges what the text means. A relative path names no folder, because
-    nothing says where it starts. The folder is taken as the root as written, after its separators are normalised:
-    the service cannot see the machine that the folder is on, so the key is only as good as the path sent. Send the
-    real path, with symlinks resolved, as the retrieve hook's own derivation sees it.
+    A remote is told by its format (`scheme://`, `user@host:path`, `host/owner/repo`), a folder by the form of an
+    absolute path (POSIX or a Windows drive); neither judges what the text means. A relative path names no folder,
+    because nothing says where it starts, and is refused even when its first segment holds a dot. The folder is
+    taken as the root as written, after its separators are normalised: the service cannot see the machine that the
+    folder is on, so the key is only as good as the path sent. Send the real path, with symlinks resolved, as the
+    retrieve hook's own derivation sees it.
     """
     text = str(text).strip()
     remote = repository_identity.normalise_remote(text) if text else None
-    if remote:
+    bare = "://" not in text and ":" not in text
+    if remote and (not bare or _BARE_REMOTE.match(remote)):
         return Target(project_keys.BINDING_REPOSITORIES, remote, remote)
     root = _absolute_folder(text)
     if root:
@@ -115,6 +123,7 @@ class BindingPlan:
     target: Target
     projects: tuple[str, ...]
     writes: tuple[PlannedWrite, ...]
+    domainless: bool = False  # a bind to a project that has no domain, so no profile is served for it yet
 
     @property
     def changed(self) -> bool:
@@ -141,11 +150,20 @@ def plan_bind(vault_root: Path, project: str, target: str | Target) -> BindingPl
             "`manage_memory` with operation `schema.unbind_project` and the same `target`, or run "
             "`evermatter project unbind` in the repository or folder. Then bind it again.",
         )
+    domainless = not _has_domain(vault_root, registry, project)
     if target.value in listed.get(project, ()):
-        return BindingPlan(target, (), ())
+        return BindingPlan(target, (), (), domainless)
     edited = _with_value(text, project, target)
     expected = {project: (*listed.get(project, ()), target.value)}
-    return _plan(vault_root, guard, registry, edited, target, expected)
+    return replace(_plan(vault_root, guard, registry, edited, target, expected), domainless=domainless)
+
+
+def _has_domain(vault_root: Path, registry: project_keys.ProjectRegistry, project: str) -> bool:
+    """Whether the project names a domain, by a `domain:` entry or by a project topic carrier."""
+    # Imported here: `vocabulary_topics` imports `project_keys`, which this module imports first.
+    from . import vocabulary_topics
+
+    return bool(registry.domains_for(project)) or bool(vocabulary_topics.project_carried_topics(vault_root).get(project))
 
 
 def plan_unbind(vault_root: Path, target: str | Target) -> BindingPlan:
@@ -184,6 +202,11 @@ def outcome(action: str, plan: BindingPlan, *, project: str | None = None, appli
             if not plan.changed
             else f"{'Bound' if applied else 'Would bind'} {noun} to project {project}."
         )
+        if plan.domainless:
+            said += (
+                f" No profile is served for it until project {project} has a domain: add `domain: <domain key>` to "
+                "its entry in the project registry, or give its pages a project topic carrier."
+            )
     else:
         said = (
             f"{noun[0].upper()}{noun[1:]} is bound to no project."
@@ -232,7 +255,10 @@ def _require_only_the_lists_changed(
     before: project_keys.ProjectRegistry, text: str, field: str, expected: dict[str, tuple[str, ...]],
 ) -> None:
     """Parse the edited text and refuse it unless it differs from `before` in the named lists alone."""
-    after = project_keys._registry_from_data(yaml.safe_load(text))  # noqa: SLF001 - the same parse that the loader runs
+    try:
+        after = project_keys._registry_from_data(yaml.safe_load(text))  # noqa: SLF001 - the same parse that the loader runs
+    except yaml.YAMLError:
+        after = None  # a splice that no longer parses, such as one beside a block scalar, is the same refusal below
     other = next(name for name in project_keys.BINDING_FIELDS if name != field)
     same = (
         after is not None

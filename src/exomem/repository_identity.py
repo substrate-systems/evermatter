@@ -8,7 +8,7 @@ session works on without a remote or a path ever travelling.
 The hook runs without the installed package. `scripts/refresh-skill-contract.py` embeds the
 functions of this module that it needs between the `GENERATED REPOSITORY KEY` markers of the hook,
 so this module is the one place the rule lives. Each embedded function therefore uses only the
-standard-library modules that the hook imports at its top (`configparser`, `hashlib`, `os`) and the
+standard-library modules that the hook imports at its top (`configparser`, `hashlib`, `os`, `stat`) and the
 constants below. The cloud build refuses a hook that imports a network module, `urllib` included, so a URL is
 split by its delimiters here, not by `urllib.parse`.
 
@@ -23,6 +23,7 @@ from __future__ import annotations
 import configparser
 import hashlib
 import os
+import stat
 
 #: The label the repository key is derived under. Changing it re-keys every repository, which costs
 #: each bound project its binding until the keys are re-derived.
@@ -119,6 +120,25 @@ def workspace_key(cwd: str, *, probe: bool = True) -> str:
     return hashlib.sha256(material).hexdigest()[:WORKSPACE_KEY_HEX]
 
 
+def _read_regular(path: str, limit: int) -> str | None:
+    """The first `limit` bytes of a regular file as text, else None.
+
+    This runs on the prompt thread, and a FIFO or a device named like a git file would stall it. `O_NONBLOCK` makes
+    the open of a FIFO return, and the opened descriptor's own mode decides, so a swap after the open changes nothing.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read(limit).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
 def _git_config_path(cwd: str) -> str | None:
     """The git config that `cwd`'s repository shares: found by walking up, reading no process.
 
@@ -134,16 +154,14 @@ def _git_config_path(cwd: str) -> str | None:
                 return None
             probe = parent
         git = os.path.join(probe, ".git")
-        if os.path.isfile(git):
-            with open(git, encoding="utf-8") as handle:
-                pointer = handle.read(4096).strip()
+        if not os.path.isdir(git):
+            pointer = (_read_regular(git, 4096) or "").strip()
             if not pointer.startswith("gitdir:"):
                 return None
             git = os.path.join(probe, pointer[len("gitdir:"):].strip())
-            common = os.path.join(git, "commondir")
-            if os.path.isfile(common):
-                with open(common, encoding="utf-8") as handle:
-                    git = os.path.join(git, handle.read(4096).strip())
+            common = _read_regular(os.path.join(git, "commondir"), 4096)
+            if common is not None:
+                git = os.path.join(git, common.strip())
         return os.path.join(git, "config")
     except (OSError, ValueError):
         return None
@@ -153,15 +171,14 @@ def origin_remote(cwd: str) -> str | None:
     """The normalised `origin` remote of the repository that holds `cwd`, or None.
 
     It reads the git config file with a configparser, which understands the format, and never
-    starts a subprocess. A missing repository, a missing `origin`, an unreadable file or a
-    config it cannot parse all give None.
+    starts a subprocess. A missing repository, a missing `origin`, an unreadable or non-regular
+    file or a config it cannot parse all give None.
     """
     path = _git_config_path(cwd)
-    if path is None:
+    text = _read_regular(path, _GIT_CONFIG_MAX_BYTES) if path is not None else None
+    if text is None:
         return None
     try:
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read(_GIT_CONFIG_MAX_BYTES)
         config = configparser.RawConfigParser(
             strict=False,
             interpolation=None,
@@ -171,7 +188,7 @@ def origin_remote(cwd: str) -> str | None:
         )
         config.read_string(text)
         url = config.get('remote "origin"', "url", fallback=None)
-    except (OSError, ValueError, configparser.Error):
+    except (ValueError, configparser.Error):
         return None
     return normalise_remote(url.strip().strip('"')) if url else None
 

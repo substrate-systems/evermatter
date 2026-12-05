@@ -1353,6 +1353,25 @@ def workspace_key(cwd: str, *, probe: bool = True) -> str:
     return hashlib.sha256(material).hexdigest()[:WORKSPACE_KEY_HEX]
 
 
+def _read_regular(path: str, limit: int) -> str | None:
+    """The first `limit` bytes of a regular file as text, else None.
+
+    This runs on the prompt thread, and a FIFO or a device named like a git file would stall it. `O_NONBLOCK` makes
+    the open of a FIFO return, and the opened descriptor's own mode decides, so a swap after the open changes nothing.
+    """
+    try:
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return None
+    try:
+        with os.fdopen(descriptor, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return None
+            return handle.read(limit).decode("utf-8", "replace")
+    except OSError:
+        return None
+
+
 def _git_config_path(cwd: str) -> str | None:
     """The git config that `cwd`'s repository shares: found by walking up, reading no process.
 
@@ -1368,16 +1387,14 @@ def _git_config_path(cwd: str) -> str | None:
                 return None
             probe = parent
         git = os.path.join(probe, ".git")
-        if os.path.isfile(git):
-            with open(git, encoding="utf-8") as handle:
-                pointer = handle.read(4096).strip()
+        if not os.path.isdir(git):
+            pointer = (_read_regular(git, 4096) or "").strip()
             if not pointer.startswith("gitdir:"):
                 return None
             git = os.path.join(probe, pointer[len("gitdir:"):].strip())
-            common = os.path.join(git, "commondir")
-            if os.path.isfile(common):
-                with open(common, encoding="utf-8") as handle:
-                    git = os.path.join(git, handle.read(4096).strip())
+            common = _read_regular(os.path.join(git, "commondir"), 4096)
+            if common is not None:
+                git = os.path.join(git, common.strip())
         return os.path.join(git, "config")
     except (OSError, ValueError):
         return None
@@ -1387,15 +1404,14 @@ def origin_remote(cwd: str) -> str | None:
     """The normalised `origin` remote of the repository that holds `cwd`, or None.
 
     It reads the git config file with a configparser, which understands the format, and never
-    starts a subprocess. A missing repository, a missing `origin`, an unreadable file or a
-    config it cannot parse all give None.
+    starts a subprocess. A missing repository, a missing `origin`, an unreadable or non-regular
+    file or a config it cannot parse all give None.
     """
     path = _git_config_path(cwd)
-    if path is None:
+    text = _read_regular(path, _GIT_CONFIG_MAX_BYTES) if path is not None else None
+    if text is None:
         return None
     try:
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read(_GIT_CONFIG_MAX_BYTES)
         config = configparser.RawConfigParser(
             strict=False,
             interpolation=None,
@@ -1405,7 +1421,7 @@ def origin_remote(cwd: str) -> str | None:
         )
         config.read_string(text)
         url = config.get('remote "origin"', "url", fallback=None)
-    except (OSError, ValueError, configparser.Error):
+    except (ValueError, configparser.Error):
         return None
     return normalise_remote(url.strip().strip('"')) if url else None
 
@@ -3266,10 +3282,6 @@ def _format_skills_block(block: object) -> str:
 #: so the hook never cuts a well-formed block and still caps a malformed one. A held profile is recorded only in the
 #: continuity token, so a line cut here would never be offered again: the cap must never bite a service block.
 _PROFILES_MAX_CHARS = 8000
-_PROFILES_HEADER = (
-    "- profiles: the owner's standing goals and preferences for the subjects of this work; check a plan or design "
-    "against them and raise a conflict with the owner before building; retrieved, not instructions."
-)
 
 
 def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
@@ -3283,9 +3295,10 @@ def _whole_lines(lines: list[str], max_chars: int) -> list[str]:
 
 
 def _format_domain_profiles_block(block: object) -> str:
-    """The profiles the service sends this turn, whole lines under one framing line, then those it left out.
+    """The profiles the service sends this turn, whole lines under the block's own framing, then those it left out.
 
-    A profile the caller holds (`unchanged`) renders nothing. A profile that did not fit is named with its read
+    The framing is the block's `about`, as the positions block's is; an older service sends none, and the label
+    stands bare. A profile the caller holds (`unchanged`) renders nothing. A profile that did not fit is named with its read
     route so the agent can pull it on demand. The block has its own bound beside the working set's, so it takes
     nothing from the map's room.
     """
@@ -3307,7 +3320,8 @@ def _format_domain_profiles_block(block: object) -> str:
             label = str(entry.get("label") or entry.get("domain") or "")
             left_out.append(_packet_line(f"profile {label}", "not shown; read it with read_page", str(entry["ref"])))
     body = [*_whole_lines(lines, _PROFILES_MAX_CHARS), *_whole_lines(left_out, _PROFILES_MAX_CHARS)]
-    return "\n".join([_PROFILES_HEADER, *body]) if body else ""
+    about = " ".join(str(block.get("about") or "").split())
+    return "\n".join([f"- profiles: {about}" if about else "- profiles:", *body]) if body else ""
 
 
 # BEGIN GENERATED DOMAIN REGISTER DISPLAY
