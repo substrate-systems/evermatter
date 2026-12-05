@@ -1829,14 +1829,20 @@ staged changes no name either. The outgoing worker still changes KB names after
 the standby's walk: release publishes the collection replica, the relationship
 projector writes relations files, and governance writes receipts. So each
 advance leaves a record in a change log beside the shared token. The advance
-links the token that it replaced to the new one. A scope that ends normally
-then logs the private names that its owner published. At promotion, under the
+links the token that it replaced to the new one. When the scope ends, it logs
+the private names that its owner published, also when it ends with an error,
+such as a replica copy that retries after a commit landed while it hashed. A
+process keeps its own inventory after such a scope, so the log trusts it to the
+same degree. At promotion, under the
 gate and every owner domain, the worker follows the links from its inventory's
 token to the current one. It reads each logged name again, and every name that
 it carries for an owner that replaced its whole family. It then carries the
 updated inventory, stamped with the current token. A gap in the chain discards
-the inventory: a previous release advances without a record, and a scope that
-fails or crashes logs no names. More than 4,096 names, a logged name that its
+the inventory. A previous release advances without a record. A process that
+dies inside a scope logs nothing. An owner whose failed effect may have changed
+a name that it could not register drops its own process's inventory and logs
+nothing either. A new original's stage is logged by the scope that creates it,
+before the custody step. More than 4,096 names, a logged name that its
 owner cannot hold, or a file that two owners claim also discard it. The log
 restarts after 1 MiB, so a standby stamped before the restart walks again. The
 carry rests on the premise of the in-process publication layer: an owner
@@ -1851,7 +1857,8 @@ move through a hardlink reach a private file that a previous release created
 after the standby's walk. The name rules refuse case and trailing-dot spellings
 without the inventory, so only a hardlink gets through. Only a program with
 filesystem access to the vault can create that hardlink; a tool caller cannot.
-The miss lasts until the proof walk installs, under the bound below. The
+The miss lasts until the proof walk installs. The walk retries until it does,
+and readiness and doctor report the proof while it is owed, as below. The
 standby's own warm-time reads before promotion remain a known residual.
 
 After promotion, the serving worker gives one background task ownership of the
@@ -1948,7 +1955,9 @@ publication keeps at most one workspace. A kept workspace that holds only its
 stage, with or without the stage's SQLite journal, costs at most two copies of
 the store. A workspace with unknown contents holds whatever another program put
 there. The local service log names each kept workspace, and the owner deletes
-it by hand. Until the ready phase records
+it by hand. No cap bounds how many workspaces stay. `doctor` warns while any
+workspace that nothing touched for an hour stays, with the count, each path and
+the bytes each holds. Until the ready phase records
 the stage's digest, the copy retires its own stage when it ends, while it still
 holds the exact allocation and can take the name-change gate. When the gate is
 busy, the process keeps that allocation open, and its next staging recovery
