@@ -1091,9 +1091,9 @@ def compiled_intent(page: SemanticPageState) -> bool:
 # Turning a compiled note into a non-compiled kind fails both ways: the new type
 # is refused in the old folder, and the old type is refused in the new folder.
 _RETYPE_ACROSS_FOLDERS = (
-    "If the new kind of page is not a compiled type (for example an entity), each "
-    "half of the change is refused alone: create the page in the folder for that "
-    "kind and retire this one."
+    "To change the page's kind, change its folder and its fields in one move: "
+    "`manage_memory` operation `files.move` with `fields` that set the new kind, "
+    "such as `type: entity` and `entity_type` for an entity."
 )
 
 
@@ -2575,6 +2575,21 @@ def _resident_corpus_entry(
     ):
         return entry, caption
     return None
+
+
+def corpus_is_resident(vault_root: Path) -> bool:
+    """Whether a corpus context for this vault is already resident, so a build over it refreshes it and starts none.
+
+    It proves the configuration that the context was built under, not that no page changed since.
+    `borrow_published_corpus` proves currency, and needs a live watcher.
+    """
+    root = Path(vault_root)
+    return corpus_context_cache_enabled() and _resident_corpus_entry(
+        root,
+        _corpus_cache_key(root),
+        relation_registry.core_registry(),
+        semantic_language_registry.core_registry(),
+    ) is not None
 
 
 def _published_corpus_entry(
@@ -7665,6 +7680,54 @@ def _sides_outside(
     return outside
 
 
+#: The finding code of an edge outside its relation's declared endpoints.
+ENDPOINT_MISMATCH_CODE = "endpoint_mismatch"
+
+
+class _LazyEntityTypes:
+    """The vault's entity types, read on the first edge that declares endpoints."""
+
+    def __init__(self, vault_root: Path) -> None:
+        self._root = vault_root
+        self._types: Any = None
+
+    def get(self) -> Any:
+        if self._types is None:
+            self._types = entity_type_registry(self._root)
+        return self._types
+
+
+def sides_outside_endpoints(
+    page: SemanticPageState,
+    corpus: SemanticCorpusContext,
+    fact: RelationFact,
+    types: _LazyEntityTypes | None = None,
+) -> list[str]:
+    """The sides of one edge `page` authors that sit outside its relation's declared endpoints.
+
+    An edge whose relation declares none, or whose target this writer cannot resolve, has none.
+    """
+    if (
+        fact.canonical_relation is None
+        or fact.target_status != "resolved"
+        or fact.resolved_target_path is None
+    ):
+        return []
+    registry = corpus.registry_for(fact.authored_path)
+    endpoints = registry.endpoints_of(fact.canonical_relation)
+    if endpoints is None:
+        return []
+    loaded = (types or _LazyEntityTypes(corpus.vault_root)).get()
+    subject, target = fact_endpoints(page, corpus, fact)
+    sides = _sides_outside(endpoints, subject, target, loaded)
+    definition = registry.definition(fact.canonical_relation)
+    # A symmetric relation reads the same either way round, so it fits in either orientation.
+    if sides and definition is not None and definition.direction == "symmetric":
+        if not _sides_outside(endpoints, target, subject, loaded):
+            return []
+    return sides
+
+
 def _endpoint_findings(
     page: SemanticPageState, corpus: SemanticCorpusContext
 ) -> list[ContractFinding]:
@@ -7674,31 +7737,14 @@ def _endpoint_findings(
     question open, is not judged, so a withheld target reads like an absent one.
     """
     findings: list[ContractFinding] = []
-    types: Any = None
+    types = _LazyEntityTypes(corpus.vault_root)
     for fact in writer_authored_facts(page, corpus):
-        if (
-            fact.canonical_relation is None
-            or fact.target_status != "resolved"
-            or fact.resolved_target_path is None
-        ):
-            continue
-        registry = corpus.registry_for(fact.authored_path)
-        endpoints = registry.endpoints_of(fact.canonical_relation)
-        if endpoints is None:
-            continue
-        types = types or entity_type_registry(corpus.vault_root)
-        subject, target = fact_endpoints(page, corpus, fact)
-        sides = _sides_outside(endpoints, subject, target, types)
-        definition = registry.definition(fact.canonical_relation)
-        # A symmetric relation reads the same either way round, so it fits in either orientation.
-        if sides and definition is not None and definition.direction == "symmetric":
-            if not _sides_outside(endpoints, target, subject, types):
-                sides = []
+        sides = sides_outside_endpoints(page, corpus, fact, types)
         if not sides:
             continue
         findings.append(
             ContractFinding(
-                code="endpoint_mismatch",
+                code=ENDPOINT_MISMATCH_CODE,
                 severity="warning",
                 path=page.path,
                 span=None,
@@ -7706,7 +7752,7 @@ def _endpoint_findings(
                     f"relation {fact.canonical_relation!r}: the {' and '.join(sides)} page is "
                     "outside the endpoints the relation declares"
                 ),
-                remediation=relation_quality_advisory("endpoint_mismatch")["remediation"],
+                remediation=relation_quality_advisory(ENDPOINT_MISMATCH_CODE)["remediation"],
                 governed_element_identity=("relations", fact.identity),
                 resolved_rule=("relations", fact.canonical_relation, "endpoints"),
             )

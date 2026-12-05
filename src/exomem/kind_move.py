@@ -1,0 +1,261 @@
+"""The frontmatter change of a move that changes a page's kind, and the new kind's checks.
+
+`files.move` takes `fields`: the frontmatter values that change with the move, a null value
+removing its key. This module plans that change and checks the page it leaves against the new
+kind: the folder the kind decides and, for an entity, the entity writer's own checks (`link`).
+The move applies the change before its lineage entry, records each prior value in that entry,
+and judges the moved page's contract as any move does. A move back that sets the recorded prior
+values and removes the added keys restores the page.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from . import memory_refs, note_types, page_lineage, vault
+
+#: The keys `fields` never sets. The page's identity names it in every link and receipt, and its
+#: lineage is written only by the relocation that records it; a forged value claims another page.
+PROTECTED_FIELDS = frozenset({*memory_refs.IDENTITY_KEYS, *page_lineage.FIELDS})
+
+
+class KindMoveError(ValueError):
+    """A `fields` value, or a page the new kind's checks refuse."""
+
+    def __init__(self, code: str, reason: str) -> None:
+        super().__init__(f"{code}: {reason}")
+        self.code = code
+        self.reason = reason
+
+
+@dataclasses.dataclass(frozen=True)
+class KindChange:
+    """One move's frontmatter change: what it sets and removes, and what the page held before."""
+
+    fields: Mapping[str, Any]
+    #: Each key the move changes or removes, with the value the page held.
+    prior: Mapping[str, Any]
+    #: Each key the move adds to a page that did not hold it.
+    absent: tuple[str, ...]
+    #: The moved page's keys that the new kind does not declare; the move keeps them.
+    undeclared: tuple[str, ...] = ()
+
+    def transform(self, text: str) -> str:
+        from .record_formats import FrontmatterSpliceError, splice_markdown_frontmatter
+
+        changes = {key: value for key, value in self.fields.items() if value is not None}
+        removed = tuple(key for key, value in self.fields.items() if value is None)
+        try:
+            return splice_markdown_frontmatter(text, changes, delete_fields=removed)
+        except FrontmatterSpliceError as error:
+            raise KindMoveError(error.code, error.reason) from error
+
+    def lineage(self) -> dict[str, Any]:
+        """The keys the move's lineage entry adds beside the old path."""
+        entry: dict[str, Any] = {}
+        if self.prior:
+            entry[page_lineage.PRIOR_FIELDS_KEY] = dict(self.prior)
+        if self.absent:
+            entry[page_lineage.ABSENT_FIELDS_KEY] = list(self.absent)
+        return entry
+
+
+def normalize(fields: object) -> dict[str, Any] | None:
+    """The caller's `fields`, checked for shape; None when the move changes no field."""
+    if fields is None:
+        return None
+    if not isinstance(fields, Mapping) or any(
+        not isinstance(key, str) or not key.strip() or key != key.strip() for key in fields
+    ):
+        raise KindMoveError(
+            "INVALID_FIELDS",
+            "`fields` is an object of frontmatter keys and their new values; null removes a key",
+        )
+    protected = sorted(set(fields) & PROTECTED_FIELDS)
+    if protected:
+        raise KindMoveError(
+            "FIELD_PROTECTED",
+            f"`fields` cannot set {', '.join(f'`{key}`' for key in protected)}: the page keeps its "
+            "identity, and the move writes its lineage. Remove those keys from `fields`",
+        )
+    return dict(fields) or None
+
+
+def plan(
+    vault_root: Path, *, old_rel: str, new_rel: str, source: str, fields: Mapping[str, Any]
+) -> KindChange:
+    """The change `fields` makes to the page at `old_rel`, checked against its new kind at `new_rel`."""
+    _refuse_governed(vault_root, fields)
+    front, has_block = page_lineage.read_front(source)
+    if not has_block:
+        raise KindMoveError(
+            "FIELDS_NEED_FRONTMATTER",
+            f"{old_rel} has no frontmatter block, so it has no kind to change; move it without "
+            "`fields`",
+        )
+    prior = {key: front[key] for key, value in fields.items() if key in front and front[key] != value}
+    absent = tuple(key for key, value in fields.items() if key not in front and value is not None)
+    change = KindChange(fields=dict(fields), prior=prior, absent=absent)
+    after, _ = page_lineage.read_front(change.transform(source))
+    undeclared = _check_kind(vault_root, old_rel=old_rel, new_rel=new_rel, front=after)
+    return dataclasses.replace(change, undeclared=undeclared)
+
+
+def _refuse_governed(vault_root: Path, fields: Mapping[str, Any]) -> None:
+    """Refuse a page field that the registry gives a role: its own writer checks what a move cannot.
+
+    A pointer, provenance or identity field changes only through the writer that its role names
+    (`page_fields`), so `fields` never sets one past those checks, such as a sensitivity class.
+    """
+    from . import page_fields, set_frontmatter_field
+
+    governed = sorted(
+        key
+        for role in page_fields.ROLES
+        for key in page_fields.fields_with_role(vault_root, role)
+        if key in fields
+    )
+    if governed:
+        key = governed[0]
+        route = set_frontmatter_field.owned_field_route(vault_root, key)
+        raise KindMoveError(
+            "FIELD_PROTECTED",
+            f"`fields` cannot set `{key}`: a governed page field changes only through its own "
+            f"writer. Remove `{key}` from `fields`." + (f" {route}" if route else ""),
+        )
+
+
+def _check_kind(
+    vault_root: Path, *, old_rel: str, new_rel: str, front: Mapping[str, Any]
+) -> tuple[str, ...]:
+    """Refuse a page its new kind does not take at `new_rel`; the keys the kind does not declare."""
+    value = front.get(vault.TYPE_FIELD)
+    try:
+        note_type = note_types.Basis(vault_root).resolve(value).require()
+    except note_types.NoteTypeUnavailable as error:
+        raise KindMoveError(error.code, error.message) from error
+    if note_type is None:
+        raise KindMoveError(
+            "KIND_UNKNOWN",
+            f"`{vault.TYPE_FIELD}` {value!r} is not a registered note type; set `{vault.TYPE_FIELD}` "
+            "in `fields` to the page's new kind",
+        )
+    if note_types.entity_role(note_type):
+        return _check_entity(vault_root, old_rel=old_rel, new_rel=new_rel, front=front)
+    if note_types.writable(note_type) and note_type.folder:
+        _require_inside(vault_root, new_rel, vault.kb_root(vault_root) / note_type.folder, note_type.key)
+        return ()
+    raise KindMoveError(
+        "KIND_MOVE_UNSUPPORTED",
+        f"a move with `fields` makes an entity or a compiled note, and `{vault.TYPE_FIELD}` "
+        f"{note_type.key!r} is neither",
+    )
+
+
+def _require_inside(vault_root: Path, new_rel: str, folder: Path, kind: str) -> None:
+    folder_parts = tuple(part.casefold() for part in folder.relative_to(vault_root).parts)
+    parts = tuple(part.casefold() for part in PurePosixPath(new_rel).parts)
+    if parts[: len(folder_parts)] != folder_parts or len(parts) <= len(folder_parts):
+        shown = folder.relative_to(vault_root).as_posix()
+        raise KindMoveError(
+            "KIND_FOLDER_MISMATCH",
+            f"a {kind} page belongs under `{shown}/`; choose a `new_path` there",
+        )
+
+
+def _check_entity(
+    vault_root: Path, *, old_rel: str, new_rel: str, front: Mapping[str, Any]
+) -> tuple[str, ...]:
+    """The entity writer's checks on the moved page; the keys the entity type does not declare."""
+    from . import link, page_fields
+
+    title = front.get("title")
+    name = title.strip() if isinstance(title, str) and title.strip() else PurePosixPath(new_rel).stem
+    try:
+        checked = link.check_entity_page(vault_root, front, name=name, exclude_path=old_rel)
+    except link.LinkError as error:
+        raise KindMoveError(error.code, error.reason) from error
+    if isinstance(checked, link.IdentityPreparation):
+        raise KindMoveError(
+            "ENTITY_NAME_SHARED",
+            f"an entity of another type already answers to {name!r}, and a move records no "
+            "decision that the two are distinct; set another `title` in `fields`, or create the "
+            "entity with its `identity_decision` and retire this page",
+        )
+    definition = checked.definition
+    _require_inside(vault_root, new_rel, link.entity_folder(vault_root, definition), definition.id)
+    declared = (
+        checked.declared
+        | page_lineage.FIELDS
+        | frozenset().union(*(page_fields.fields_with_role(vault_root, role) for role in page_fields.ROLES))
+    )
+    return tuple(key for key in front if key not in declared)
+
+
+@dataclasses.dataclass(frozen=True)
+class InboundDebt:
+    """The links to the moved page that its new kind made debt, and the edit that settles them."""
+
+    #: One row per link: the page that holds it, its relation, its refusal code and the ranked options.
+    rows: list[dict[str, Any]]
+    next_action: str | None = None
+
+
+def inbound_debt(
+    before: Any,
+    after: Any,
+    *,
+    old_rel: str,
+    new_rel: str,
+    visible: Callable[[str], bool] | None = None,
+) -> InboundDebt:
+    """Each link another page holds to the moved page that the move turns into debt.
+
+    A link is debt when it would not pass as a new edge between the same pages
+    (`relation_barrier.edge_debt`), and the move made it so: it passed, or failed for another
+    reason, while the page had its old kind. The move commits; the agent settles each one with an
+    edit of the page that holds it. A page that `visible` withholds is never named.
+    """
+    from . import relation_barrier
+
+    earlier = {_edge(fact): code for _page, fact, code in _debts(before, old_rel)}
+    held = [
+        (page, fact, code)
+        for page, fact, code in _debts(after, new_rel)
+        if earlier.get(_edge(fact)) != code and (visible is None or visible(fact.authored_path))
+    ]
+    if not held:
+        return InboundDebt([])
+    edges = relation_barrier.debt_edges(after, before, held)
+    rows = [
+        {
+            "path": fact.authored_path,
+            "relation": fact.canonical_relation or fact.raw_relation,
+            "code": code,
+            "options": edge.as_dict()["options"],
+        }
+        for (_page, fact, code), edge in zip(held, edges, strict=True)
+    ]
+    titles = [page.title or PurePosixPath(page.path).stem for page, _fact, _code in held]
+    return InboundDebt(rows, relation_barrier.debt_next_action(titles, edges))
+
+
+def _edge(fact: Any) -> tuple[str, str, str]:
+    return (fact.authored_path, fact.canonical_relation or fact.raw_relation, fact.origin)
+
+
+def _debts(corpus: Any, target: str) -> Sequence[tuple[Any, Any, str]]:
+    from . import relation_barrier
+
+    found: list[tuple[Any, Any, str]] = []
+    for fact in corpus.inbound.get(target, ()):
+        page = corpus.pages.get(fact.authored_path)
+        if page is None or fact.authored_path == target:
+            continue
+        code = relation_barrier.edge_debt(page, corpus, fact)
+        if code is not None:
+            found.append((page, fact, code))
+    return found
