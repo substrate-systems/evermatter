@@ -576,23 +576,26 @@ def test_a_scope_added_between_the_comparison_and_the_commit_transcribes_the_rec
 
 @needs_decoder
 def test_a_reader_who_may_not_see_a_linked_transcript_sees_the_recording_without_any_link_to_it(vault, speech):
+    import json
+
+    from exomem import commands
     from exomem.governance import egress
-    from exomem.governance.principal import RequestPrincipal, owner_principal
+    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
 
     recording, subtitles, _second = supplied_recording(vault, speech)
     restrict(vault, "**/talk.srt*", ceiling=egress.LEVEL_NONE)
-    fields, body = page(vault, recording)
     rel = Path(recording.sidecar_path).as_posix()
 
-    owner_view = egress.annotate_page(vault, {"path": rel, "body": body, "frontmatter": dict(fields)}, principal=owner_principal())
-    external = RequestPrincipal(audience_id="external", surface="mcp", purpose=None)
-    reader_view = egress.annotate_page(vault, {"path": rel, "body": body, "frontmatter": dict(fields)}, principal=external)
+    with request_scope(owner_principal()):
+        owner = commands.op_get(vault, path=rel, include_raw=True)
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp", purpose=None)):
+        reader = commands.op_get(vault, path=rel, include_raw=True)
 
-    assert owner_view is not None and owner_view["frontmatter"]["text_from"] == link(subtitles)
-    assert reader_view is not None
-    shown = reader_view["frontmatter"]
-    assert "transcripts" not in shown and "transcripts_matched" not in shown and "text_from" not in shown
-    assert speech["talk"][30] in reader_view.get("body", "")  # text already copied stays, as copied text does
+    assert owner["frontmatter"]["text_from"] == link(subtitles)
+    assert owner["content"] == (vault / recording.sidecar_path).read_text(encoding="utf-8")
+    assert not {"transcripts", "transcripts_matched", "text_from"} & set(reader["frontmatter"])
+    assert Path(subtitles.path).as_posix() not in json.dumps(reader, default=str)  # not in the raw text either
+    assert speech["talk"][30] in reader["body"]  # text already copied stays, as copied text does
 
 
 
