@@ -486,7 +486,8 @@ class _Request:
     draft: str | None = None
 
 
-#: The drafts that an import preview may ask for. The request grammar fixes them.
+#: The drafts that an import preview may ask for.
+# nosemgrep: ep-word-set -- The import request grammar fixes these drafts.
 DRAFTS = ("create", "revise")
 
 

@@ -367,6 +367,7 @@ def _counts(writer, collection_ids: list[str], keys: list[str]) -> dict[str, int
 
 def _same(table: _Table, value: Any, stored: Any, field_type: Any) -> bool:
     """Whether a file's value equals a stored one: CSV text is read as the field's type, and a boolean is not a number."""
+    # nosemgrep: ep-word-set -- Item field types that the manifest schema fixes, which CSV text converts to.
     if table.fmt == "csv" and field_type in ("integer", "number", "boolean"):
         value = importer._coerce(value, "number" if field_type == "integer" else field_type)
     return isinstance(value, bool) == isinstance(stored, bool) and value == stored
