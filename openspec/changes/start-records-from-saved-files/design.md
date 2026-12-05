@@ -27,9 +27,9 @@ Non-goals:
 
 A table is an array of two or more objects, at any depth that an import row path can name, or the rows of a CSV or TSV file. The server finds it by structure and never reads a key name or a value as a word.
 
-When a save inspects a JSON, CSV or TSV file, its reply lists at most 20 tables, each with its row path and row count, largest first, and says how many more there are. It uses the parse that the save already makes, with the same limits. For a file over 1 MiB, which the save does not inspect, the reply says so and gives the preview call, because a preview streams the file.
+When a save stores a JSON, CSV or TSV file, through any door, its reply lists at most 20 tables, each with its row path and row count, largest first, and says how many more there are. It uses the parse that the save already makes, with the same limits. A Source save keeps the file without parsing it, so its door reads the stored copy back once, with the same limits. For a file over 1 MiB, which the save does not inspect, the reply says so and gives the preview call, because a preview streams the file.
 
-Each table has the ready preview call where a collection store exists, the format can be imported and the caller may preview. TSV has no importer, so its tables have none.
+Each table has the ready preview call where a collection store exists, the format can be imported and the caller may preview. TSV has no importer, so its tables have none. Where the tables have the call, the reply's text leads with the rule of decision 5 for the vault's capture setting.
 
 An `imports.file` run files text data as Source pages. Its finished reply lists the tables of the files that it filed. It reads the files in filing order until it has read 8 MiB, lists at most 20 files, and gives the number of files that it did not check.
 
@@ -98,7 +98,7 @@ To undo a creation, the agent retires the collection with `records.revise`, as t
 
 ### 5. Teaching it
 
-The served contract and the shipped skill get one rule: after a save whose reply names tables, decide whether the person is likely to ask about the rows or refresh them. If so, under silent capture, preview and create without asking, and tell the person in one sentence. Leave lookup lists alone. Under the other settings, propose it or do nothing, as for every automatic creation.
+The save reply's text carries the rule for the vault's capture setting and leads with it, so an agent without the skill gets it too. Under silent capture: keep each table that the person will likely ask about or refresh, without asking, and say so in one sentence. Leave lookup lists and settings alone. Keep nothing only when the person said not to file or enter anything from the file; a request to keep or save the file is not that. Under advisory capture, propose it. Under off, keep a table only when the person asks. The served contract and the shipped skill point to that text and do not restate the rule, so the three cannot drift apart.
 
 ## What is left out, and what it costs a person
 
@@ -111,7 +111,7 @@ The served contract and the shipped skill get one rule: after a save whose reply
 
 ## Running and maintenance cost
 
-The save reply costs one walk over a document that is already parsed. The `imports.file` reply reads at most 8 MiB more, once per run. A preview keeps its limit of one second for the whole call. `collections` is the new cost: at most 2,500 indexed lookups for each collection with a matching key type, and one read of the stored manifests. It stops at the time limit and says which part it did not check. `records.revise` validates every stored row once under the writer's lock, as it does today.
+The save reply costs one walk over a document that is already parsed, and a Source save one read of its stored copy, at most 1 MiB. The `imports.file` reply reads at most 8 MiB more, once per run. A preview keeps its limit of one second for the whole call. `collections` is the new cost: at most 2,500 indexed lookups for each collection with a matching key type, and one read of the stored manifests. It stops at the time limit and says which part it did not check. `records.revise` validates every stored row once under the writer's lock, as it does today.
 
 The build measures a save with a 1 MiB data file, and a preview in a generated vault with 20,000 pages and 300 collections, before and after on the same instrument. It also runs a drafted revise on a collection of 50,000 rows, to see what the existing operation costs there.
 

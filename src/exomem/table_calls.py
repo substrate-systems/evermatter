@@ -23,6 +23,24 @@ MAX_LISTED = 20
 _UNREAD = frozenset({"byte_limit", "row_limit", "shape_limit"})
 #: Inspected formats that the importer reads. TSV has no importer.
 _IMPORTED = frozenset({"json", "csv"})
+#: Which tables an agent keeps as Records under each `envelope.RANGES["proactive_capture"]` value. The one statement of
+#: the rule: a reply that names tables leads with it, and the import contract and the shipped skill point to it. Keyed
+#: on the closed range the spec fixes (a unit test pins key parity), not on vocabulary.
+KEEP_RULE: dict[str, str] = {
+    "silent": "Capture is silent: keep each table the person will likely ask about or refresh now, without asking, and "
+              "tell them in one sentence. Leave lookup lists and settings alone. Keep no rows only when the person "
+              "said not to file or enter anything from the file; a request to keep or save the file is not that.",
+    "advisory": "Capture is advisory: propose keeping the tables the person will likely ask about or refresh. Leave "
+                "lookup lists and settings alone.",
+    "off": "Capture is off: keep a table as Records only when the person asks.",
+}
+
+
+def keep_rule() -> str:
+    """The rule for keeping tables under the vault's capture setting in force for this request."""
+    from . import envelope
+
+    return KEEP_RULE[envelope.active()["proactive_capture"]]
 
 
 def may_preview(vault_root: Path) -> bool:
@@ -58,8 +76,14 @@ def listing(tables: Iterable[Table], *, source_ref: str | None, limit: int = MAX
     return {"listed": listed, "more": max(0, len(ordered) - limit)}
 
 
-def save_reply(vault_root: Path, *, source_ref: str, inspection: Inspection | None) -> dict[str, Any] | None:
-    """The `tables` section of a save reply, or None for a file that holds no table or is not a data file."""
+def save_reply(
+    vault_root: Path, *, source_ref: str, inspection: Inspection | None, rule: bool = True
+) -> dict[str, Any] | None:
+    """The `tables` section of a save reply, or None for a file that holds no table or is not a data file.
+
+    Where the tables can be kept, the text leads with the rule for keeping them; `rule=False` leaves it to a reply that
+    states it once for several files.
+    """
     if inspection is None or inspection.dataset_format is None:
         return None
     try:
@@ -70,9 +94,11 @@ def save_reply(vault_root: Path, *, source_ref: str, inspection: Inspection | No
                 return None  # the file does not parse, so it holds no table that an import could read
             reply: dict[str, Any] = {
                 "listed": None,
-                "text": "This file is larger than a save reads, so its tables were not listed."
-                + (" Preview the file to list them." if ref is not None else ""),
+                "text": ("This file is larger than a save reads, so its tables were not listed."
+                         + (" Preview the file to list them." if ref is not None else "")),
             }
+            if ref is not None and rule:
+                reply["text"] = f"{keep_rule()} {reply['text']}"
             if ref is not None:
                 reply["preview"] = preview_call(ref, None)
             return reply
@@ -86,6 +112,8 @@ def save_reply(vault_root: Path, *, source_ref: str, inspection: Inspection | No
     text = f"This file holds {count} table{'s' if count != 1 else ''}."
     if ref is not None:
         text += " To keep one as Records, send its preview; the preview drafts the calls that create the collection."
+        if rule:
+            text = f"{keep_rule()} {text}"
     return {"text": text, **found}
 
 
@@ -149,6 +177,7 @@ def filing_reply(vault_root: Path, filed: Iterable[tuple[str, str, str | None]])
     root = Path(vault_root)
     listed: list[dict[str, Any]] = []
     read = checked = unchecked = with_tables = 0
+    keepable = False
     for name, page_path, artifact_path in filed:
         if not is_dataset_name(name):
             continue
@@ -163,10 +192,11 @@ def filing_reply(vault_root: Path, filed: Iterable[tuple[str, str, str | None]])
         checked += 1
         read += 0 if original is None else size
         inspection = inspect_source(io.BytesIO(original or b""), filename=name, size=size)
-        found = save_reply(root, source_ref=page_path, inspection=inspection)
+        found = save_reply(root, source_ref=page_path, inspection=inspection, rule=False)
         if found is None:
             continue
         with_tables += 1
+        keepable = keepable or "preview" in found or any("preview" in row for row in found.get("listed") or ())
         if len(listed) < FILING_FILES:
             listed.append({"path": page_path, "file": name, **found})
     if not (listed or unchecked):
@@ -174,4 +204,6 @@ def filing_reply(vault_root: Path, filed: Iterable[tuple[str, str, str | None]])
     text = f"{with_tables} of the {checked} data files checked hold tables."
     if unchecked:
         text += f" {unchecked} data file{'s were' if unchecked != 1 else ' was'} not checked."
+    if keepable:
+        text = f"{keep_rule()} {text}"
     return {"text": text, "files": listed, "more_files": with_tables - len(listed), "not_checked": unchecked}
