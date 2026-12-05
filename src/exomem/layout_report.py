@@ -155,7 +155,10 @@ def report(vault_root: Path) -> dict[str, Any]:
             f"be read ({code})."
         )
         files = " and ".join(_registry_files(vault_root))
-        unread_remedy = f"Make {files} each a regular, readable file (or remove it), then run status again."
+        unread_remedy = (
+            f"Make {files} each a regular, readable file: replace a link with the file it points to, or fix "
+            "its permissions. Keep the file, which holds your own note types or homes. Then run status again."
+        )
         remedy = unread_remedy if remedy is None else f"{remedy} {unread_remedy}"
     if owned:
         # Resolution accepts such a record (a later release can add the name), so the report is where it shows:
