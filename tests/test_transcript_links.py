@@ -8,6 +8,7 @@ their times, so a recording's samples are what an engine would return. Every tal
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import random
 import sqlite3
@@ -58,6 +59,16 @@ def wav(seconds: float = SECONDS, rate: int = 8000) -> bytes:
         "<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + len(data), b"WAVE", b"fmt ", 16, 1, 1, rate, rate * 2, 2, 16, b"data", len(data)
     )
     return header + data
+
+
+def needs_decoder(test):
+    """For a test that samples a recording: PyAV decodes the windows, and every speech extra brings it.
+
+    CI runs these tests in its frame-codec job (`-m frame_codecs`). Without PyAV they skip, because the comparison
+    that they prove cannot run there, so they would fail, or pass without proving anything.
+    """
+    missing = importlib.util.find_spec("av") is None
+    return pytest.mark.frame_codecs(pytest.mark.skipif(missing, reason="PyAV is not installed")(test))
 
 
 class ScriptedEngine:
@@ -148,6 +159,7 @@ def link(stored) -> str:
     return transcript_links.link_to(Path(stored.sidecar_path).as_posix())
 
 
+@needs_decoder
 def test_subtitles_filed_before_their_recording_give_it_their_text_and_a_visible_link(vault, speech):
     subtitles = file(vault, "talk.srt", srt(speech["talk"]).encode())
     run_worker(vault)
@@ -203,6 +215,7 @@ def unlink(vault: Path, recording, kept: list[str]) -> None:
     )
 
 
+@needs_decoder
 def test_removing_the_link_that_supplied_the_text_transcribes_the_recording_once(vault, speech):
     recording, subtitles, _copy = supplied_recording(vault, speech)
     unlink(vault, recording, [])
@@ -228,6 +241,7 @@ def test_removing_the_link_that_supplied_the_text_transcribes_the_recording_once
     assert Path(recording.sidecar_path).as_posix() not in {inbound.path for inbound in linking}
 
 
+@needs_decoder
 def test_a_recording_that_fails_after_the_undo_is_not_queued_again(vault, speech):
     recording, _subtitles, _copy = supplied_recording(vault, speech)
     speech["fails"] = True
@@ -258,6 +272,7 @@ def test_a_request_to_transcribe_again_queues_no_comparison(vault, speech, monke
     assert len(compared) == 1
 
 
+@needs_decoder
 def test_removing_the_link_in_the_file_itself_queues_the_same_transcription(vault, speech):
     recording, subtitles, _copy = supplied_recording(vault, speech)
     sidecar = vault / recording.sidecar_path
@@ -270,6 +285,7 @@ def test_removing_the_link_in_the_file_itself_queues_the_same_transcription(vaul
     assert queued is not None and queued.do_ocr and queued.reprocess
 
 
+@needs_decoder
 def test_a_transcript_read_again_after_a_person_removed_its_link_does_not_link_again(vault, speech):
     recording, subtitles, second = supplied_recording(vault, speech, second_version=True)
     unlink(vault, recording, [link(subtitles)])
@@ -283,6 +299,7 @@ def test_a_transcript_read_again_after_a_person_removed_its_link_does_not_link_a
     assert page(vault, recording)[0]["transcripts"] == [link(subtitles)]
 
 
+@needs_decoder
 def test_new_bytes_for_a_recording_keep_its_links_and_get_the_speech_engine(vault, speech):
     recording, subtitles, _copy = supplied_recording(vault, speech)
     (vault / recording.path).write_bytes(wav(seconds=290))
@@ -299,6 +316,7 @@ def test_new_bytes_for_a_recording_keep_its_links_and_get_the_speech_engine(vaul
     assert fields["transcripts"] == [link(subtitles)]
 
 
+@needs_decoder
 def test_moving_the_transcript_that_supplied_the_text_queues_nothing(vault, speech):
     from exomem import move_file
 
@@ -315,6 +333,7 @@ def test_moving_the_transcript_that_supplied_the_text_queues_nothing(vault, spee
     assert [fields["text_from"]] == fields["transcripts"] == fields["transcripts_matched"] == [transcript_links.link_to(f"{moved.as_posix()}.md")]
 
 
+@needs_decoder
 def test_removing_another_link_or_deleting_the_transcript_queues_nothing(vault, speech):
     recording, subtitles, second = supplied_recording(vault, speech, second_version=True)
     assert set(page(vault, recording)[0]["transcripts"]) == {link(subtitles), link(second)}
@@ -332,6 +351,7 @@ def test_removing_another_link_or_deleting_the_transcript_queues_nothing(vault, 
 
 
 @pytest.mark.parametrize("recording_first", [True, False], ids=["recording-first", "subtitles-first"])
+@needs_decoder
 def test_one_filing_call_with_both_files_gives_the_recording_the_subtitles_text(vault, speech, tmp_path, monkeypatch, recording_first):
     import hashlib
     import uuid
@@ -369,6 +389,7 @@ def test_one_filing_call_with_both_files_gives_the_recording_the_subtitles_text(
 
 
 @pytest.mark.parametrize("recording_first", [True, False], ids=["recording-first", "subtitles-first"])
+@needs_decoder
 def test_one_source_capture_with_both_files_gives_the_recording_the_subtitles_text(vault, speech, tmp_path, monkeypatch, recording_first, source_schema):
     import hashlib
     import uuid
@@ -482,6 +503,7 @@ def _fresh_governance():
     egress.clear_decision_memo()
 
 
+@needs_decoder
 def test_a_transcript_under_another_policy_is_neither_used_nor_named(vault, speech):
     subtitles = file(vault, "talk.srt", srt(speech["talk"]).encode())
     run_worker(vault)
@@ -495,6 +517,7 @@ def test_a_transcript_under_another_policy_is_neither_used_nor_named(vault, spee
     assert link(subtitles) not in body
 
 
+@needs_decoder
 def test_a_raw_protected_transcript_is_neither_used_nor_named(vault, speech):
     stored = preserve.preserve_bytes(
         vault, scope="Talks", category="audio", filename="talk.srt", data=srt(speech["talk"]).encode(), raw_protection=True
@@ -509,6 +532,7 @@ def test_a_raw_protected_transcript_is_neither_used_nor_named(vault, speech):
     assert "transcripts" not in fields
 
 
+@needs_decoder
 def test_a_scope_added_between_the_comparison_and_the_commit_transcribes_the_recording(vault, speech, monkeypatch):
     subtitles = file(vault, "talk.srt", srt(speech["talk"]).encode())
     run_worker(vault)
@@ -534,6 +558,7 @@ def test_a_scope_added_between_the_comparison_and_the_commit_transcribes_the_rec
     assert link(subtitles) not in (vault / recording.sidecar_path).read_text(encoding="utf-8")
 
 
+@needs_decoder
 def test_a_reader_who_may_not_see_a_linked_transcript_sees_the_recording_without_any_link_to_it(vault, speech):
     from exomem.governance import egress
     from exomem.governance.principal import RequestPrincipal, owner_principal
@@ -565,6 +590,7 @@ def test_a_reader_who_may_not_see_a_linked_transcript_sees_the_recording_without
         pytest.param(lambda talk: "\n".join(block for block in srt(talk).split("\n\n") if not 31 <= int(block.split("\n", 1)[0] or 0) <= 37), id="a-cue-gap"),
     ],
 )
+@needs_decoder
 def test_subtitles_that_cannot_stand_in_for_the_speech_are_linked_and_the_recording_is_transcribed(vault, speech, subtitles):
     transcript = file(vault, "talk.srt", subtitles(speech["talk"]).encode())
     run_worker(vault)
@@ -577,6 +603,7 @@ def test_subtitles_that_cannot_stand_in_for_the_speech_are_linked_and_the_record
 
 
 @pytest.mark.parametrize("asked_by", ["job", "page"])
+@needs_decoder
 def test_a_request_for_speaker_labels_transcribes_the_recording(vault, speech, asked_by):
     file(vault, "talk.srt", srt(speech["talk"]).encode())
     run_worker(vault)
@@ -593,6 +620,7 @@ def test_a_request_for_speaker_labels_transcribes_the_recording(vault, speech, a
     assert "text_from" not in page(vault, recording)[0]
 
 
+@needs_decoder
 def test_a_transcript_that_changed_before_the_commit_is_compared_again(vault, speech):
     subtitles = file(vault, "talk.srt", srt(speech["talk"]).encode())
     run_worker(vault)
@@ -615,6 +643,7 @@ def test_a_transcript_that_changed_before_the_commit_is_compared_again(vault, sp
 
 
 @pytest.mark.parametrize("failure", ["sampling", "search"])
+@needs_decoder
 def test_a_comparison_that_fails_leaves_the_recording_to_the_speech_engine(vault, speech, monkeypatch, failure):
     def fails(*_args, **_kwargs):
         raise RuntimeError("the comparison cannot run")
@@ -635,6 +664,7 @@ def test_a_comparison_that_fails_leaves_the_recording_to_the_speech_engine(vault
     assert fields["extracted_by"] == "scripted-engine" and "text_from" not in fields
 
 
+@needs_decoder
 def test_a_vault_without_subtitles_takes_no_sample(vault, speech):
     file(vault, "notes.txt", "\n".join(speech["talk"]).encode())  # a transcript, but one that cannot supply text
     run_worker(vault)
@@ -643,6 +673,7 @@ def test_a_vault_without_subtitles_takes_no_sample(vault, speech):
     assert speech["sampled"] == [] and speech["transcribed"] == ["talk.wav"]
 
 
+@needs_decoder
 def test_a_vault_whose_subtitles_all_belong_to_recordings_takes_no_sample(vault, speech):
     supplied_recording(vault, speech)
     sampled = list(speech["sampled"])
@@ -651,6 +682,7 @@ def test_a_vault_whose_subtitles_all_belong_to_recordings_takes_no_sample(vault,
     assert speech["sampled"] == sampled and speech["transcribed"] == ["other.wav"]
 
 
+@needs_decoder
 def test_a_resumed_transcription_is_not_sampled_again(vault, speech):
     import json
 
@@ -683,6 +715,7 @@ def test_a_document_that_holds_the_talk_is_linked_to_a_recording_transcribed_bef
     assert media_jobs.MediaJobStore(vault).pending_jobs() == []  # the link write queued no comparison
 
 
+@needs_decoder
 def test_attached_speech_is_compared_with_the_transcripts_already_filed(vault, speech):
     import hashlib
 
@@ -735,6 +768,7 @@ def test_a_comparison_whose_worker_stopped_runs_again(vault, speech):
 # --- The link on the page (D4) ----------------------------------------------------------
 
 
+@needs_decoder
 def test_the_link_reads_as_one_relation_from_both_pages_and_the_page_tells_a_match_from_a_persons_link(vault, speech):
     from exomem import epistemic_graph, set_frontmatter_field
 

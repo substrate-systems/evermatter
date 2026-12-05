@@ -840,12 +840,20 @@ def test_a_commit_on_the_stores_own_thread_never_hops_to_its_own_queue(stored, m
     assert not store_media.off_store_thread(stored)
 
 
-@pytest.mark.parametrize("recording_first", [True, False], ids=["recording-first", "subtitles-first"])
+@pytest.mark.parametrize(
+    "recording_first",
+    [
+        pytest.param(True, id="recording-first"),
+        pytest.param(False, id="subtitles-first", marks=pytest.mark.frame_codecs),
+    ],
+)
 def test_a_recording_and_its_subtitles_link_in_store_mode_and_the_link_comes_undone(
     stored, store_thread, monkeypatch, recording_first
 ):
     """Store mode commits a page only on its store thread: the supplied text and its link arrive in one
     commit there, the link that a later transcript adds too, and removing the link transcribes the recording."""
+    if not recording_first:
+        pytest.importorskip("av")  # subtitles supply the text only after PyAV decodes the recording's samples
     import test_transcript_links as matching
 
     from exomem import set_frontmatter_field, transcript_links

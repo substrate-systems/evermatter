@@ -244,6 +244,7 @@ def _write_steps(path: Path, seconds: int, rate: int = 16000) -> None:
         stream.writeframes(bytes(levels))
 
 
+@pytest.mark.frame_codecs
 def test_samples_come_from_a_third_and_two_thirds_of_the_recording(tmp_path: Path) -> None:
     pytest.importorskip("av")
     recording = tmp_path / "steps.wav"
@@ -265,6 +266,7 @@ def test_samples_come_from_a_third_and_two_thirds_of_the_recording(tmp_path: Pat
     assert second_window[1] == pytest.approx(9 * step, abs=0.01)
 
 
+@pytest.mark.frame_codecs
 def test_a_recording_too_short_for_two_windows_or_unreadable_has_no_samples(tmp_path: Path) -> None:
     pytest.importorskip("av")
     short = tmp_path / "short.wav"
@@ -278,6 +280,7 @@ def test_a_recording_too_short_for_two_windows_or_unreadable_has_no_samples(tmp_
     assert engine.windows == []
 
 
+@pytest.mark.frame_codecs
 def test_a_failing_engine_ends_the_comparison_but_a_busy_one_returns_the_job(
     tmp_path: Path,
 ) -> None:
