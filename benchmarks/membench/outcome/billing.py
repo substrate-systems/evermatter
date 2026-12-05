@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import tempfile
+import threading
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -186,21 +188,47 @@ def launched_turn(argv: Sequence[str], prompt: str, model: str, cwd, env: Mappin
     command = ["harness", "claude-credits", "run", "--account", os.environ.get("EXOMEM_OUTCOME_CREDIT_ACCOUNT", "auto"),
                "--model", model, "--budget", budget, "--reason", "membench incident session", "--cd", str(cwd),
                "--stream-json", "--", *flags]
-    process = subprocess.Popen(command, cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                               stderr=subprocess.PIPE, text=True)
-    message = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}
-    try:
-        process.stdin.write(json.dumps(message) + "\n")
-        process.stdin.flush()
-        lines = []
-        # The launcher keeps the session open for another turn; the turn ends at the CLI's `result` event.
-        for line in process.stdout:
-            lines.append(line)
-            if line.startswith("{") and json.loads(line).get("type") == "result":
-                break
-        process.stdin.close()
-        _, stderr = process.communicate(timeout=timeout)
-    except (subprocess.TimeoutExpired, OSError, ValueError):
-        process.kill()
-        _, stderr = process.communicate()
+    lines: list[str] = []
+    # stderr goes to a file: a pipe nobody reads while stdout streams could fill and stall the CLI.
+    with tempfile.TemporaryFile(mode="w+") as errors:
+        process = subprocess.Popen(command, cwd=cwd, env=dict(env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=errors, text=True)
+        # The stream loop below blocks on each line, so the session deadline ends the process from a timer.
+        # terminate() lets the launcher close its native CLI; kill() follows only if it does not exit.
+        expired = threading.Event()
+
+        def end_session() -> None:
+            expired.set()
+            process.terminate()
+
+        deadline = threading.Timer(timeout, end_session)
+        deadline.start()
+        message = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": prompt}]}}
+        try:
+            process.stdin.write(json.dumps(message) + "\n")
+            process.stdin.flush()
+            # The launcher keeps the session open for another turn; the turn ends at the CLI's `result` event.
+            for line in process.stdout:
+                lines.append(line)
+                if line.startswith("{") and json.loads(line).get("type") == "result":
+                    break
+            process.stdin.close()
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            expired.set()
+            process.terminate()
+        except (OSError, ValueError):
+            process.terminate()
+        finally:
+            deadline.cancel()
+            try:
+                process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        errors.seek(0)
+        stderr = errors.read()
+    if expired.is_set():
+        # The same signal the direct path raises, so the runner scores a stalled session as a harness fault.
+        raise subprocess.TimeoutExpired(command, timeout, output="".join(lines), stderr=stderr)
     return subprocess.CompletedProcess(command, process.returncode, "".join(lines), stderr)

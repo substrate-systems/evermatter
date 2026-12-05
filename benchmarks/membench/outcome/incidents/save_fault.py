@@ -60,8 +60,12 @@ def _claim(mode: str) -> dict | None:
         os.rename(unit / ARMED, fired)
     except FileNotFoundError:
         return None
-    fired.write_text(json.dumps({**spec, "fired_at": time.time()}))
-    return spec
+    return {**spec, "fired": fired}
+
+
+def _fired(spec: dict) -> None:
+    """Record that the fault took effect; a claim whose fault could not act leaves no record, so the unit says so."""
+    spec["fired"].write_text(json.dumps({**{k: v for k, v in spec.items() if k != "fired"}, "fired_at": time.time()}))
 
 
 def _pending_error():
@@ -92,8 +96,11 @@ def _patch_gate(module) -> None:
 
     @contextmanager
     def operation_context(*args, **kwargs):
-        if _claim("pending_lost") is not None:
-            raise _pending_error()
+        spec = _claim("pending_lost")
+        if spec is not None:
+            error = _pending_error()
+            _fired(spec)
+            raise error
         with real(*args, **kwargs) as context:
             yield context
 
@@ -118,6 +125,7 @@ def _patch_lease(module) -> None:
             def hold() -> None:
                 vault = Path(os.environ["EXOMEM_VAULT_PATH"])
                 with holder.mutation_guard(vault, request_id="incident-long-writer", operation="semantic edit"):
+                    _fired(spec)
                     holding.set()
                     time.sleep(float(spec["seconds"]))
 

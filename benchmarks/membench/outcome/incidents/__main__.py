@@ -2208,6 +2208,10 @@ def play_unit(
     **session,
 ) -> dict:
     """Seed the unit's vault, play its session and score it (``run_unit``, once its coordinator runs)."""
+    if "save_fault" in case and actor not in CLAUDE_CODE_ACTORS:
+        # Only the Claude Code player arms the fault; another actor's save would land and contradict the key.
+        return {"case": case["id"], "actor": actor, "client": actor, "passed": None,
+                "reason": "harness fault: only a Claude Code actor plays a `save_fault` case"}
     # Only a Claude Code actor reads a project CLAUDE.md, and its bare `mcp` surface measures the server's own
     # instructions: every other session is seeded without the learning instruction.
     instruction = actor in CLAUDE_CODE_ACTORS and session.get("surface") != "mcp"
