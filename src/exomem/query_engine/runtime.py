@@ -181,13 +181,11 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
         budget = request_budget.RequestBudget(seconds=query.wall_ms / 1000, entry=query._wall)
         # A read on its own thread waits for the coordinator's slot within its allowance; a queued one never does.
         super().__init__(budget, bound_disclosure=releasing or queued, bound_store_reads=True,
-                         wait_for_store_read_slot=releasing, wait_for_coordinator_slot=True, queued=queued)
+                         wait_for_store_read_slot=releasing, wait_for_coordinator_slot=True, queued=queued,
+                         leaves_at_deadline=queued)
         self._query = query
         self.starts_on_take = queued
         self.disclosure_committed = False
-        self._commit_gate = threading.Lock() if queued else None
-        self._committing_disclosure = False
-        self._disclosure_cancelled = False
 
     def take(self) -> None:
         if self.starts_on_take:
@@ -209,25 +207,6 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
     def result_ready(self) -> None:
         if not self.disclosure_committed:
             super().result_ready()
-
-    def begin_receipt_append(self, *, releases_result: bool) -> None:
-        if self._commit_gate is None:
-            return super().begin_receipt_append(releases_result=releases_result)
-        with self._commit_gate:
-            self()
-            if self._disclosure_cancelled:
-                raise request_budget.ReadBudgetExhausted()
-            if releases_result:
-                self._committing_disclosure = True
-
-    def completion_requires_wait(self) -> bool:
-        if self._commit_gate is None:
-            return True
-        with self._commit_gate:
-            if not self._committing_disclosure:
-                # The caller is leaving. A worker that has not begun disclosure cannot start it.
-                self._disclosure_cancelled = True
-            return self._committing_disclosure
 
     def worker_deadline(self) -> Deadline:
         return self._query

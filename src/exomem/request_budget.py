@@ -486,7 +486,7 @@ class ReadCheckpoint:
                  bound_store_reads: bool = False, store_sql_steps: int | None = None,
                  wait_for_store_read_slot: bool = False, wait_for_coordinator_slot: bool | None = None,
                  parent: ReadCheckpoint | None = None, queued: bool = False,
-                 waits_for_store_locks: bool | None = None) -> None:
+                 waits_for_store_locks: bool | None = None, leaves_at_deadline: bool = False) -> None:
         self.budget = budget
         self.bound_disclosure = bound_disclosure
         self.bound_store_reads = bound_store_reads
@@ -511,6 +511,11 @@ class ReadCheckpoint:
         self.queued = queued or parent is not None and parent.queued
         if self.queued:
             self.wait_for_coordinator_slot = False
+        # Whether the caller leaves at the allowance's end while the store thread still runs the read. It then waits
+        # only for a disclosure receipt that the read has begun to commit, and the read begins none once it has left.
+        self._commit_gate = threading.Lock() if leaves_at_deadline else None
+        self._committing_disclosure = False
+        self._disclosure_cancelled = False
 
     def remaining(self) -> float:
         remaining = self.budget.remaining()
@@ -529,16 +534,34 @@ class ReadCheckpoint:
             self._store_sql_steps -= steps
 
     def result_ready(self) -> None:
-        """Check the allowance before returning the completed read."""
-        self()
+        """Check the allowance before returning the completed read, unless the read has begun to commit its disclosure.
+
+        A caller that waited for that commit takes the result that it released.
+        """
+        if not self._committing_disclosure:
+            self()
 
     def begin_receipt_append(self, *, releases_result: bool) -> None:
         """Check the allowance before appending a receipt at the release boundary."""
-        self()
+        if self._commit_gate is None:
+            self()
+            return
+        with self._commit_gate:
+            self()
+            if self._disclosure_cancelled:
+                raise ReadBudgetExhausted()
+            if releases_result:
+                self._committing_disclosure = True
 
     def completion_requires_wait(self) -> bool:
         """Whether a caller must wait for accepted work to unwind at its deadline."""
-        return True
+        if self._commit_gate is None:
+            return True
+        with self._commit_gate:
+            if not self._committing_disclosure:
+                # The caller is leaving. A worker that has not begun disclosure cannot start it.
+                self._disclosure_cancelled = True
+            return self._committing_disclosure
 
     def take(self) -> None:
         """Start an allowance that ``starts_on_take``; the store thread calls this as it takes the read."""

@@ -736,11 +736,8 @@ def governance_store_locked(root, seconds):
         freed.join()
 
 
-def test_an_owner_read_waits_for_the_governance_store_lock_within_its_deadline(service, monkeypatch):
+def test_an_owner_read_waits_for_the_governance_store_lock_within_its_deadline(service):
     """The lock outlasts the time an inspection takes to reach its policy check, and ends well within its budget."""
-    # A views tick's own policy read would hold the store's identity guard through the lock, so the
-    # inspection would wait at that guard, not at the lock.
-    monkeypatch.setattr(runtime._server(service.root), "_views_tick", lambda: 3600.0)
     with governance_store_locked(service.root, 1.0):
         try:
             reply = call(service.root, "record_memory", action="inspect", collection=CID)
@@ -2091,7 +2088,7 @@ def test_a_queued_read_that_meets_the_held_coordinator_slot_gives_the_store_thre
     assert code == "WRITER_COORDINATOR_UNAVAILABLE" and seconds < 0.5, sampled
 
 
-def test_a_queued_read_that_meets_the_governance_store_lock_gives_the_store_thread_back(service, monkeypatch):
+def test_a_queued_read_that_meets_the_governance_store_lock_gives_the_store_thread_back(service):
     """A read queued for the store thread never waits there for another write's lock on the governance store, since
     every write queued behind it would wait too. It refuses at once, as at the coordinator slot."""
     from exomem import request_budget
@@ -2099,8 +2096,6 @@ def test_a_queued_read_that_meets_the_governance_store_lock_gives_the_store_thre
     from exomem.query_engine import runtime as query_runtime
 
     server = runtime._server(service.root)
-    # A views tick's own policy read would hold the store's identity guard through the lock.
-    monkeypatch.setattr(server, "_views_tick", lambda: 3600.0)
     probed = []
 
     def check_the_policy_guard_while_a_write_holds_the_lock():
@@ -2190,8 +2185,6 @@ def test_a_records_read_queued_to_prove_the_release_policy_never_holds_the_store
 
     root, server = service.root, runtime._server(service.root)
     a_release_policy_past_its_bounded_check(root)
-    # A views tick's own policy read would hold the store's identity guard through the lock.
-    monkeypatch.setattr(server, "_views_tick", lambda: 3600.0)
     governance_store.open_connection(root).close()
     probed = []
 
@@ -2249,6 +2242,82 @@ def test_a_records_read_queued_to_prove_the_release_policy_never_holds_the_store
     code, seconds = sampled[0]
     assert code == "WRITER_COORDINATOR_UNAVAILABLE" and seconds < 0.5, sampled
     assert [row["title"] for row in reply["rows"]] == ["Canonical"]
+
+
+def test_a_records_read_queued_to_prove_the_release_policy_never_waits_for_a_reader_that_the_governance_store_lock_keeps_out(
+        service, monkeypatch):
+    """A reader on its own thread waits, within its deadline, for another write's lock on the governance store. It waits
+    outside the store's identity guard, which every reader of the store takes, so a Records read queued for the store
+    thread never waits behind that reader: its own governance read refuses at once at the lock."""
+    from exomem import request_budget
+    from exomem.governance import store as governance_store
+
+    root, server = service.root, runtime._server(service.root)
+    a_release_policy_past_its_bounded_check(root)
+    governance_store.open_connection(root).close()
+    reading, waited, probed = threading.Event(), [], []
+
+    def read_the_policy_guard_within_a_deadline():
+        started = time.monotonic()
+        with request_budget.checking(request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=5.0))):
+            reading.set()
+            governance_store.clear_legacy_policy_guard(root)
+        waited.append(time.monotonic() - started)
+
+    def check_the_policy_guard_while_another_reader_waits_for_the_lock():
+        with governance_store_locked(root, 2.0):
+            reader = threading.Thread(target=read_the_policy_guard_within_a_deadline)
+            reader.start()
+            assert reading.wait(5)
+            time.sleep(0.3)  # the reader now waits for the lock
+            started = time.monotonic()
+            try:
+                governance_store.clear_legacy_policy_guard(root)
+                probed.append(("answered", time.monotonic() - started))
+            except governance_store.GovernanceStoreBusy:
+                probed.append(("refused", time.monotonic() - started))
+        reader.join()
+
+    probe_first_in_the_queued_read(server, monkeypatch, check_the_policy_guard_while_another_reader_waits_for_the_lock)
+    reply, spans = with_spans(lambda: call(root, "record_memory", **QUERY))
+    assert "store.read_exit.release_policy_unproven" in {span["name"].split("@", 1)[0] for span in spans}
+    outcome, seconds = probed[0]
+    assert outcome == "refused" and seconds < 0.5, probed
+    assert waited and waited[0] > 1.0, waited  # the reader waited for the lock, and read once it ended
+    assert [row["title"] for row in reply["rows"]] == ["Canonical"]
+
+
+def test_a_records_read_queued_to_prove_the_release_policy_leaves_at_the_queue_bound_with_the_queues_answer(
+        service, monkeypatch):
+    """A Records read that the snapshot cannot serve waits for the store thread only until the queue's bound, as any
+    unchecked read does. A caller that the store thread has not answered by then leaves with the queue's busy answer,
+    never with a query timeout, which would tell it to narrow a query that only waited."""
+    from exomem import request_budget
+
+    root, server = service.root, runtime._server(service.root)
+    a_release_policy_past_its_bounded_check(root)
+    leave = threading.Event()
+    probe_first_in_the_queued_read(server, monkeypatch, lambda: leave.wait(10))
+
+    def query():
+        try:
+            return call(root, "record_memory", **QUERY)
+        except OpError as error:
+            return {"refused": error.code, "message": str(error)}
+
+    token = request_budget.set_current(request_budget.RequestBudget(
+        seconds=request_budget.DELIVERY_RESERVE_SECONDS + 3.0))
+    started = time.monotonic()
+    try:
+        reply, spans = with_spans(query)
+        waited = time.monotonic() - started
+    finally:
+        request_budget.reset_current(token)
+        leave.set()
+    assert "store.read_exit.release_policy_unproven" in {span["name"].split("@", 1)[0] for span in spans}
+    assert reply.get("refused") == "COLLECTION_STORE_BUSY", reply
+    assert "did not finish this read within its completion deadline" in reply["message"], reply
+    assert waited < 8.0, waited  # the caller left at the bound, while the store thread still ran the read
 
 
 def test_a_read_whose_release_differs_by_row_ends_with_its_page_or_the_allowance_on_a_large_collection(

@@ -2561,15 +2561,27 @@ class StoreServer:
             if records_query and not bounded_records:
                 # The snapshot cannot serve this Records read at all, so the store thread runs it as an ordinary
                 # query, with that query's own deadline and row visits. The queue bounds its wait as it bounds any
-                # unchecked read, and the allowance ends when the caller stops waiting. The allowance is queued, so
-                # the thread never waits for the governance store's lock, and it bounds store reads, so a
-                # coordinator sample takes the passive slot without waiting. The queued Records allowance would
+                # unchecked read. The allowance ends when the caller stops waiting, at that bound, and the caller
+                # leaves with the queue's answer unless the read has begun to commit its disclosure. The allowance
+                # is queued, so the thread never waits for the governance store's lock, and it bounds store reads,
+                # so a coordinator sample takes the passive slot without waiting. The queued Records allowance would
                 # refuse every caller but the owner.
+                from ..governance import store as governance_store
+
                 now = time.monotonic()
                 store_check = request_budget.ReadCheckpoint(
                     request_budget.RequestBudget(seconds=self._deadlines(now, None)[1] - now, entry=now),
-                    bound_store_reads=True, waits_for_store_locks=True, queued=True,
+                    bound_disclosure=True, bound_store_reads=True, waits_for_store_locks=True, queued=True,
+                    leaves_at_deadline=True,
                 )
+                try:
+                    with request_budget.checking(store_check):
+                        return self.call(work, wake_maintenance=False, read_only=True, initial=initial)
+                except request_budget.ReadBudgetExhausted as error:
+                    # The allowance is only the queue's bound, so the read that it ends gets the queue's answer.
+                    if isinstance(error, governance_store.GovernanceStoreBusy) or store_check.remaining() > 0:
+                        raise
+                    raise self.missed_read() from None
             elif records_query:
                 from ..query_engine import runtime as query_runtime
 
