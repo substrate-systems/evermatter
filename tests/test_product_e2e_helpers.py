@@ -34,6 +34,13 @@ def test_successful_installed_journey_preserves_read_recovery_evidence(tmp_path,
             project = tomllib.loads((e2e_product_loop.REPO_ROOT / "pyproject.toml").read_text())["project"]["name"]
             (tmp_path / "dist" / f"{project}-fixture.whl").write_bytes(b"controlled wheel boundary")
         stdout = ""
+        # The installed `init` with no layout makes a root vault, and `status` reports it: the loop checks both.
+        if command[1:2] == ["init"] and "--layout" not in command:
+            record = Path(command[command.index("--vault") + 1]) / "_Schema" / "vault-layout.yaml"
+            record.parent.mkdir(parents=True)
+            record.write_text("layout: root\nunmanaged: []\n", encoding="utf-8")
+        if command[1:2] == ["status"]:
+            stdout = json.dumps({"layout": {"layout": "root"}}) + "\n"
         if any(Path(part).name == "e2e_s1_summary_journey.py" for part in command):
             stdout = "\n".join((first, recovered, summary)) + "\n"
         return subprocess.CompletedProcess(command, 0, stdout=stdout, stderr="")

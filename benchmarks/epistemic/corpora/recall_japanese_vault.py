@@ -191,7 +191,7 @@ def _build_in_process(root: Path) -> dict[str, str]:
     from exomem.init import init_vault
 
     root = Path(root)
-    init_vault(root)
+    init_vault(root, vault_layout="nested")
     key_to_path: dict[str, str] = {}
     for index, note in enumerate((*TARGET_NOTES, *background_notes())):
         key_to_path[note.key] = _compiled_note(

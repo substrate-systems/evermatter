@@ -1,6 +1,6 @@
 """Bulk media back-fill — make pre-existing KB binaries searchable.
 
-`exomem backfill-media` walks the whole `Knowledge Base/` tree (not just
+`exomem backfill-media` walks the whole managed root tree (not just
 `Evidence/`), and for every media file (image/audio/video/pdf):
   1. writes a `.md` sidecar if missing — so `find()` can surface it (a CLIP/text match maps
      to `<file>.md`, which must exist);
@@ -43,7 +43,7 @@ from . import (
     scene_frames,
     semantic_segments,
 )
-from .kbdir import managed_join, managed_root
+from .kbdir import managed_root, managed_root_label, outside_managed_root
 from .vault import (
     FrontmatterError, MISSING_CONTENT_HASH, PathGuard, PathGuardError, PlannedWrite,
     VAULT_SCAN_SKIP_DIRS, in_append_only_tree, post_commit_batch_fanout, read_frontmatter_header,
@@ -59,21 +59,28 @@ _NOT_DONE = {"none", "pending"}
 _REQUEST_LOOKUP_BATCH = 128
 
 
-def iter_kb_files(root: Path):
+def iter_kb_files(root: Path, *, subtree: bool = False):
     """Yield every file under `root`, pruning config/cruft/index dirs.
 
     Replaces a bare `rglob("*")` so a whole-KB walk never descends into
     `.git`, the embedding sqlite dir, `_Schema`, etc. (`VAULT_SCAN_SKIP_DIRS`).
     Shared with the live media worker's KB scans.
+
+    `root` is the managed root unless `subtree` says it is a folder below it. In a `root` vault the
+    managed root's own entries then skip what `kbdir.outside_managed_root` names, so that no scan
+    here, and no sidecar a scan leads to, reaches content outside the managed root.
     """
     stack = [root]
     while stack:
         d = stack.pop()
+        top = d is root and not subtree
         try:
             children = list(d.iterdir())
         except OSError:
             continue
         for child in children:
+            if top and outside_managed_root(child.name):
+                continue
             if child.is_dir():
                 if child.name not in VAULT_SCAN_SKIP_DIRS:
                     stack.append(child)
@@ -319,7 +326,7 @@ def backfill_media(
     dry_run: bool = False,
     log_fn=log.info,
 ) -> BackfillStats:
-    """Back-fill sidecars + text + CLIP for every media file under Knowledge Base/. Idempotent.
+    """Back-fill sidecars + text + CLIP for every media file under <managed root>/. Idempotent.
 
     `rediarize` re-extracts audio/video whose transcript predates diarization (a completed
     ASR engine without `+diarized`) so they gain labeled turns + `speakers:` frontmatter.
@@ -330,7 +337,7 @@ def backfill_media(
     stats = BackfillStats()
     kb = managed_root(vault_root)
     if not kb.is_dir():
-        log_fn(f"no {managed_join('')} directory; nothing to back-fill")
+        log_fn(f"no {managed_root_label()} directory; nothing to back-fill")
         return stats
     # Non-media artifacts first: it is a cheap metadata pass, and it makes them
     # citable even if the expensive extraction below is disabled or fails.
@@ -389,7 +396,7 @@ def backfill_media(
         key=lambda p: (_order.get(extract.media_type_for(p), 9), p.as_posix()),
     )
     stats.scanned = len(files)
-    log_fn(f"scanning {len(files)} media file(s) under {managed_join('')} (dry_run={dry_run})")
+    log_fn(f"scanning {len(files)} media file(s) under {managed_root_label()} (dry_run={dry_run})")
     requests = (media_jobs.MediaJobStore(vault_root, create=False)
                 if do_ocr and media_jobs.job_store_path(vault_root).is_file() else None)
     queued_speech: set[Path] = set()

@@ -40,7 +40,7 @@ def seed_inputs(corpus: ReplayCorpus, root: Path) -> None:
     from exomem import records
     from exomem.init import init_vault
 
-    init_vault(root)
+    init_vault(root, vault_layout="nested")
     if corpus.family_id == "f28":
         events = corpus.expected_records()
         groups = [[row] for row in events] if corpus.expect_candidate else [events]
