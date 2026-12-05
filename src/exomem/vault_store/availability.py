@@ -105,7 +105,7 @@ def require_no_governance_catalog(vault_root: Path) -> None:
     a restricted caller could still find a trashed or newly restricted page. The migration refuses a
     file-mode vault whose owner enrolled a catalog. No command takes a store-mode vault to v4 (the fence
     refuses the offline `governance-schema commit-migration` there), so the start refuses only a vault
-    enrolled outside the commands. Either owner pays one command. Only a readable v4 store refuses: an absent or
+    enrolled outside the commands. Only a readable v4 store refuses: an absent or
     unreadable one reads as None, and the governed reads fail closed on it.
     """
     from ..governance import schema_v4
