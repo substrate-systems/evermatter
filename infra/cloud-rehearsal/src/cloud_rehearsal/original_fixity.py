@@ -1,11 +1,12 @@
 """The original-fixity mode: measure the fixity pass on a Cloud cell, then rehearse the runbook's
-"Restore one original" on it (verify-stored-originals tasks 5.1 and 5.2).
+"Restore one original" on it (verify-stored-originals tasks 5.1 and 5.2, restore-original-from-operator-offer 3.2).
 
 After provisioning, the mode seeds stored originals and plain notes through the cell's own Evermatter.
-It times one table rebuild and two passes inside the runtime pod. It then takes a backup, restores
-it into a scratch namespace, damages one original in place and runs the runbook's two bash blocks
-as written. The receipt holds counts, sizes, timings, hashes and the synthetic fixture's invented
-paths; it never holds file contents.
+It times one table rebuild and two passes inside the runtime pod, takes a backup and shortens the cell's
+fixity pass interval. It then loses three originals one after another: a suffix-less filed original, the
+pool object that two filings share, and a damaged pool object. For each it runs the runbook's two bash
+blocks as written and waits on the cell's own passes. The receipt holds counts, sizes, timings, hashes and
+the synthetic fixture's invented paths; it never holds file contents.
 """
 
 from __future__ import annotations
@@ -31,7 +32,6 @@ from cellctl.manifests import namespace_name
 
 from . import images
 from .report import StepFailure
-from .scenarios import restore_into_scratch
 from .shell import run
 
 if TYPE_CHECKING:
@@ -43,28 +43,31 @@ DEFAULT_NOTES = 2000
 # The cell volume is 10 GiB; the seeded bytes sit on it, on the scratch volume and in the backup.
 MAX_SEED_BYTES = 2 * 1024**3
 SEED_BATCH = 100  # originals per exec, so each stays far inside the 900 s command timeout
-CANDIDATES = 10  # the first seeded originals, from which the rehearsal picks the one it damages
 SERVER_PASS_TIMEOUT = 900
 READINESS_TIMEOUT = 120  # a cached ready answer lives 30 s (server_assets.READINESS_SUCCESS_TTL_SECONDS)
 RUNBOOK = images.REPO_ROOT / "docs/runbooks/cloud-operator-restore.md"
 RUNBOOK_SECTION = "## Restore one original"
-# The lines the runbook's two blocks print when they succeed.
-HASH_MATCHES = "hash matches the binding"
-ORIGINAL_RESTORED = "original restored"
-# The runbook's DIGEST takes the fixity kinds; a preserved original's sidecar binds a `file`.
+# The line that the runbook's first block ends on when the offer Job succeeded, and its second block's last line.
+OFFER_READY = "offer ready"
+READINESS_PREFIX = "originals "
+# The runbook's KIND takes `file` or `blob`; a preserved original's sidecar binds a `file`.
 KIND = "file"
+# The cell's fixity pass interval during the run, so each restore waits seconds, not the default hour.
+PASS_SECONDS = 20
+PASSES_TO_WAIT = 2  # a pass that was already running when the offer landed can miss it
+BLOCK_TIMEOUT = 3900  # above the offer Job's own deadline, which the first block's wait follows
+ROLLOUT_TIMEOUT = 300
+RESTORED_STATES = ("restored", "verified")
 DEVIATIONS = (
-    "the scratch restore renders cellctl's manifests as rehearsal step 11 does, not with "
-    "`cloud_restore_manifests.py scratch`, which gained custodian-key support after this rehearsal "
-    "was written",
-    "the break-glass opening is the disposable cluster's admin kubeconfig, run with the runner's kubectl, "
-    "because that cluster has no connect guard; `opening` and `ADMIN_KUBECONFIG` are set as the import "
-    "runbook's step 5 sets them",
+    "`kubectl` is the runner's, with `KUBECONFIG` and `ADMIN_KUBECONFIG` set to the disposable cluster's admin "
+    "kubeconfig, as the export runbook's setup block defines `kubectl`",
     "the blocks run from the checkout root with `CELLCTL_PYTHON` set to this interpreter, which imports cellctl",
-    "the rehearsal stops between the blocks unless the first exits 0, as the operator stops without "
-    "`hash matches the binding`",
-    "the rehearsal runs a fixity pass in the pod instead of waiting up to an hour for the cell's next one",
-    "`$STAGE` stays in the cell until the cluster is torn down",
+    "the rehearsal runs each block in its own bash and stops after the first unless it exits 0, as the operator stops",
+    f"the rehearsal sets the cell's fixity pass interval to {PASS_SECONDS} s with `kubectl set env` on its "
+    "StatefulSet, which restarts the pod once before the first loss; no block restarts anything",
+    "the rehearsal reads the cell's fixity rows, the bytes a filing reads and the cell's readiness by exec, "
+    "outside the blocks, to judge them",
+    "the rehearsal waits on the cell's own passes between the blocks, which the runbook says to do for up to an hour",
 )
 
 # Runs inside the cell: governed preserves of random bytes with an exponential size distribution.
@@ -137,54 +140,88 @@ print(json.dumps({
 }))
 """
 
-# Runs inside the cell: what the binding expects and what the file holds, for each path.
-FACTS = """
+# Runs inside the cell: the cases' originals. Two filings share their bytes, one has no suffix, one stands alone.
+CASES = """
+import hashlib, io, json, os, sys
+from pathlib import Path
+from exomem.governance.principal import library_scope
+from exomem.preserve import preserve_stream
+vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+size = int(sys.argv[1])
+payloads = {'plain': os.urandom(size), 'shared': os.urandom(size), 'pooled': os.urandom(size)}
+filings = {'plain': ('plain-original', 'plain'), 'shared_a': ('shared-a.bin', 'shared'),
+           'shared_b': ('shared-b.bin', 'shared'), 'pooled': ('pooled-original.bin', 'pooled')}
+paths, digests = {}, {}
+with library_scope():
+    for key, (filename, payload) in filings.items():
+        result = preserve_stream(vault, scope='rehearsal', category='fixity-cases', filename=filename,
+                                 stream=io.BytesIO(payloads[payload]), content_type='application/octet-stream')
+        paths[key] = result.path
+        digests[key] = hashlib.sha256(payloads[payload]).hexdigest()
+print(json.dumps({'paths': paths, 'digests': digests}))
+"""
+
+# Runs inside the cell: the loss. A filed original is deleted, a pool object is deleted, or every byte of a pool
+# object is inverted in place, so its size stays and its hash changes.
+MUTATE = """
+import json, os, stat, sys
+from pathlib import Path
+from exomem import original_pool
+vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+mode, relative, digest = sys.argv[1:4]
+if mode == 'delete-file':
+    (vault / relative).unlink()
+else:
+    target = original_pool.object_path(vault, digest)
+    if mode == 'delete-pool-object':
+        target.unlink()
+    else:
+        permissions = stat.S_IMODE(target.stat().st_mode)
+        os.chmod(target, permissions | stat.S_IWUSR)
+        try:
+            with open(target, 'r+b') as handle:
+                flipped = handle.read().translate(bytes(range(255, -1, -1)))
+                handle.seek(0)
+                handle.write(flipped)
+                handle.flush()
+                os.fsync(handle.fileno())
+        finally:
+            os.chmod(target, permissions)
+print(json.dumps({'mode': mode}))
+"""
+
+# Runs inside the cell: whether each filing reads the shared pool, and the SHA-256 of the bytes it reads.
+READ = """
 import hashlib, json, os, sys
 from pathlib import Path
-from exomem.originals import original_state
+from exomem import originals
 vault = Path(os.environ['EXOMEM_VAULT_PATH'])
-facts = []
+found = {}
 for relative in sys.argv[1:]:
-    snapshot = original_state(vault, relative)
-    found = size = None
+    pooled = originals.pooled(vault, relative)
+    target = pooled.local_path if pooled is not None else vault / relative
+    digest = None
     try:
-        with open(vault / relative, 'rb') as source:
-            digest = hashlib.sha256()
+        hasher = hashlib.sha256()
+        with open(target, 'rb') as source:
             for chunk in iter(lambda: source.read(1 << 20), b''):
-                digest.update(chunk)
-            found, size = digest.hexdigest(), source.tell()
-    except FileNotFoundError:
+                hasher.update(chunk)
+        digest = hasher.hexdigest()
+    except OSError:
         pass
-    facts.append({'path': relative, 'state': snapshot.state, 'binding_sha256': snapshot.binary_sha256,
-                  'file_sha256': found, 'size': size, 'store_copy': snapshot.reference is not None})
-print(json.dumps(facts))
+    found[relative] = {'pooled': pooled is not None, 'sha256': digest}
+print(json.dumps(found))
 """
 
-# Runs inside the cell: invert every byte of one original in place, so its size stays and its hash changes.
-DAMAGE = """
-import hashlib, json, os, stat, sys
+# Runs inside the cell: the fixity state of each path's rows, from the table that the server's own passes keep.
+ROWS = """
+import json, os, sqlite3, sys
 from pathlib import Path
-path = Path(os.environ['EXOMEM_VAULT_PATH']) / sys.argv[1]
-mode = stat.S_IMODE(path.stat().st_mode)
-os.chmod(path, mode | stat.S_IWUSR)
-try:
-    with open(path, 'r+b') as target:
-        flipped = target.read().translate(bytes(range(255, -1, -1)))
-        target.seek(0)
-        target.write(flipped)
-        target.flush()
-        os.fsync(target.fileno())
-finally:
-    os.chmod(path, mode)
-print(json.dumps({'size': len(flipped), 'sha256': hashlib.sha256(flipped).hexdigest()}))
-"""
-
-# Runs inside the cell: what the runbook's second block left in its staging directories.
-STAGED = """
-import glob, hashlib, json, sys
-prior = sorted(glob.glob('/data/.original-restore-*/prior/' + glob.escape(sys.argv[1])))
-print(json.dumps({'prior_sha256': [hashlib.sha256(open(path, 'rb').read()).hexdigest() for path in prior],
-                  'restored_left': len(glob.glob('/data/.original-restore-*/restored'))}))
+from exomem import original_fixity as fixity
+vault = Path(os.environ['EXOMEM_VAULT_PATH'])
+connection = sqlite3.connect(f'file:{fixity.table_path(vault)}?mode=ro', uri=True, timeout=5)
+print(json.dumps({relative: [row[0] for row in connection.execute('SELECT state FROM originals WHERE path = ?', (relative,))]
+                  for relative in sys.argv[1:]}))
 """
 
 # Runs inside the cell: the fixity status, and whether the operator switched fixity off.
@@ -193,19 +230,6 @@ import json, os
 from pathlib import Path
 from exomem import original_fixity as fixity
 print(json.dumps({'off': fixity.disabled(), 'status': fixity.status(Path(os.environ['EXOMEM_VAULT_PATH']))}))
-"""
-
-# Runs inside the cell: one pass with the configured budget and read cap.
-PASS = """
-import json, os
-from pathlib import Path
-from exomem import original_fixity as fixity
-vault = Path(os.environ['EXOMEM_VAULT_PATH'])
-result = fixity.run_pass(vault)
-counts = fixity.status(vault).get('counts') or {}
-print(json.dumps({'outcomes': result.outcomes, 'unreadable': result.unreadable, 'rescheduled': result.rescheduled,
-                  'unresolved_outcomes': sum(result.outcomes.get(state, 0) for state in fixity.UNRESOLVED),
-                  'unresolved_rows': sum(counts.get(state, 0) for state in fixity.UNRESOLVED)}))
 """
 
 # Runs inside the cell: the `originals` block of the readiness answer cellctl reads, and nothing else.
@@ -297,6 +321,52 @@ async def _await_server_pass(ctx: Context, cell_id: str) -> dict:
         await asyncio.sleep(5)
 
 
+_UNSET = object()
+
+
+async def _await_passes(ctx: Context, cell_id: str, count: int = PASSES_TO_WAIT) -> dict:
+    """Wait for the cell's own fixity thread to finish `count` more passes, so one began after the caller's change."""
+
+    deadline = time.monotonic() + SERVER_PASS_TIMEOUT
+    baseline: Any = _UNSET
+    seen: set[str] = set()
+    while True:
+        answer = _in_cell(ctx, cell_id, STATUS, what="the fixity status read")
+        if answer["off"]:
+            raise StepFailure("original fixity is off in the cell")
+        last = answer["status"].get("last_pass_at")
+        if baseline is _UNSET:
+            baseline = last
+        elif last and last != baseline:
+            seen.add(last)
+        if len(seen) >= count:
+            return answer["status"]
+        if time.monotonic() > deadline:
+            raise StepFailure(f"the cell finished {len(seen)} of {count} fixity passes within {SERVER_PASS_TIMEOUT} s")
+        await asyncio.sleep(PASS_SECONDS / 4)
+
+
+def _pod_identity(ctx: Context, cell_id: str) -> dict[str, Any]:
+    """What a restart changes: the pod, the container's start time and its restart count."""
+
+    pod = ctx.runtime_pod(cell_id)
+    if pod is None:
+        raise StepFailure("the runtime is absent")
+    # The runtime container, as Context.exec_in names it.
+    status = next(entry for entry in pod["status"]["containerStatuses"] if entry["name"] == "exomem")
+    return {"uid": pod["metadata"]["uid"], "started_at": status["state"]["running"]["startedAt"],
+            "restart_count": status["restartCount"]}
+
+
+def _shorten_pass_interval(ctx: Context, cell_id: str) -> None:
+    """Set the cell's pass interval on its StatefulSet and wait for the one restart that this causes."""
+
+    namespace = namespace_name(cell_id)
+    ctx.kubectl("set", "env", "statefulset/cell", "--namespace", namespace,
+                f"EXOMEM_ORIGINAL_FIXITY_PASS_SECONDS={PASS_SECONDS}")
+    ctx.kubectl("rollout", "status", "statefulset/cell", "--namespace", namespace, f"--timeout={ROLLOUT_TIMEOUT}s")
+
+
 async def _await_originals(ctx: Context, cell_id: str, unresolved: int) -> dict | None:
     """Read the cell's readiness until its `originals` block counts `unresolved`, or the wait ends."""
 
@@ -323,51 +393,55 @@ def runbook_env(variables: dict[str, str], kubeconfig: Path) -> dict[str, str]:
             "CELLCTL_PYTHON": sys.executable}
 
 
-# The import runbook's step 5 defines `opening`, the exec-only identity. This cluster has no connect guard.
-OPENING = 'opening() { kubectl "$@"; }\n'
+def _run_block(ctx: Context, block: str, variables: dict[str, str]) -> dict:
+    """Run one runbook block in its own bash, as an operator pastes it, and report what it printed."""
 
-
-def runbook_script(blocks: list[str]) -> str:
-    """Both blocks in one bash, stopping between them unless the first exits 0, as the operator stops."""
-
-    return OPENING + blocks[0] + '[ "$?" = 0 ] || exit 3\n' + blocks[1]
-
-
-def _run_runbook(ctx: Context, variables: dict[str, str]) -> dict:
-    """Run the runbook's two blocks in one bash, as an operator pastes them, and report what they printed."""
-
-    blocks = runbook_blocks(RUNBOOK.read_text())
     if shutil.which("kubectl") is None:
         raise StepFailure("the runbook's blocks need kubectl on the runner")
     env = runbook_env(variables, ctx.stack.k3s.kubeconfig)
-    versions = run(["kubectl", "version", "--output=json"], env=env, check=False, timeout=60)
+    result = run(["bash", "-c", block], cwd=images.REPO_ROOT, env=env, check=False, timeout=BLOCK_TIMEOUT)
+    return {"exit_code": result.returncode, "printed": result.stdout.splitlines(),
+            "stderr_last_line": _last_line(result.stderr)}
+
+
+def _printed_originals(printed: list[str]) -> dict | None:
+    """The `originals` block that the runbook's second block prints on its last line, or None."""
+
+    if not printed or not printed[-1].startswith(READINESS_PREFIX):
+        return None
     try:
-        version = json.loads(versions.stdout)
+        return json.loads(printed[-1][len(READINESS_PREFIX):])
     except ValueError:
-        version = {}
-    script = runbook_script(blocks)
-    result = run(["bash", "-c", script], cwd=images.REPO_ROOT, env=env, check=False, timeout=900)
-    printed = result.stdout.splitlines()
-    return {
-        "kubectl_client": (version.get("clientVersion") or {}).get("gitVersion"),
-        "kubernetes_server": (version.get("serverVersion") or {}).get("gitVersion"),
-        "exit_code": result.returncode,
-        "hash_matches_printed": HASH_MATCHES in printed,
-        "original_restored_printed": ORIGINAL_RESTORED in printed,
-        "stderr_last_line": _last_line(result.stderr),
-    }
+        return None
+
+
+@dataclass(frozen=True)
+class Loss:
+    """One loss the rehearsal makes and restores: how it is made, which case's original it names, and what it hits."""
+
+    name: str
+    mode: str
+    asked: str
+    affected: tuple[str, ...]
+
+
+LOSSES = (
+    Loss("suffixless_file_deleted", "delete-file", "plain", ("plain",)),
+    # Both filings read one pool object, so one restore repairs both.
+    Loss("shared_pool_object_deleted", "delete-pool-object", "shared_a", ("shared_a", "shared_b")),
+    Loss("pooled_original_damaged", "damage-pool-object", "pooled", ("pooled",)),
+)
 
 
 async def run_original_fixity(ctx: Context, plan: FixityPlan) -> dict:
-    """Seed, measure, then restore one damaged original by the runbook; the stage fails on any unmet check."""
+    """Seed, measure, then lose three originals and restore each by the runbook; the stage fails on any unmet check."""
 
     owner = ctx.a
     if not owner.cell_id:
         raise StepFailure("the original-fixity mode requires the provisioned synthetic owner")
     cell_id = owner.cell_id
-    scratch = f"exo-scratch-{cell_id}-{ctx.stack.run_id}"
     record: dict[str, Any] = {"state": "RUNNING", "phase": "seed", "cell_id": cell_id, "plan": asdict(plan),
-                              "checks": {}, "runbook_deviations": list(DEVIATIONS)}
+                              "checks": {}, "losses": {}, "runbook_deviations": list(DEVIATIONS)}
     problems: list[str] = []
 
     def save() -> None:
@@ -383,6 +457,7 @@ async def run_original_fixity(ctx: Context, plan: FixityPlan) -> dict:
 
     save()
     try:
+        blocks = runbook_blocks(RUNBOOK.read_text())
         pod = ctx.runtime_pod(cell_id)
         if pod is None:
             raise StepFailure("the synthetic runtime is absent")
@@ -391,14 +466,11 @@ async def run_original_fixity(ctx: Context, plan: FixityPlan) -> dict:
         record["cell_resources"] = container.get("resources")
         began = time.monotonic()
         _in_cell(ctx, cell_id, NOTES, str(plan.notes), f"Fixity {ctx.stack.run_id}", what="the note seed")
-        candidates: list[str] = []
         seeded = seeded_bytes = 0
         for start in range(0, plan.originals, SEED_BATCH):
             stop = min(plan.originals, start + SEED_BATCH)
             batch = _in_cell(ctx, cell_id, SEED, str(start), str(stop), str(plan.mean_bytes),
-                             f"fixity-{start // SEED_BATCH:03d}", str(CANDIDATES - len(candidates)),
-                             what="the original seed")
-            candidates += batch["first"]
+                             f"fixity-{start // SEED_BATCH:03d}", "0", what="the original seed")
             seeded += batch["count"]
             seeded_bytes += batch["bytes"]
         record["fixture"] = {"originals": seeded, "bytes": seeded_bytes, "notes": plan.notes,
@@ -413,62 +485,71 @@ async def run_original_fixity(ctx: Context, plan: FixityPlan) -> dict:
         check("full_pass_verified_every_original",
               record["measurement"]["full_pass_under_read_cap"]["outcomes"] == {"verified": seeded}, blocking=False)
 
+        # The cases' originals join the backup, which the offer Job reads. Each is as large as the mean original.
+        record["phase"] = "cases"
+        cases = _in_cell(ctx, cell_id, CASES, str(plan.mean_bytes), what="the case seed")
+        paths, digests = cases["paths"], cases["digests"]
+        record["cases"] = {"paths": paths, "digests": digests}
+        check("shared_filings_are_two", paths["shared_a"] != paths["shared_b"]
+              and digests["shared_a"] == digests["shared_b"])
+
         record["phase"] = "backup"
         snapshot = await ctx.backup(cell_id)
         check("backup_snapshot_is_64_hex", len(snapshot) == 64)
 
-        record["phase"] = "scratch_restore"
-        restore_into_scratch(ctx, cell_id, snapshot, scratch, label="original fixity")
-        record["scratch_namespace"] = scratch
-
-        record["phase"] = "server_pass"
+        record["phase"] = "pass_interval"
+        _shorten_pass_interval(ctx, cell_id)
         record["status_after_restart"] = await _await_server_pass(ctx, cell_id)
+        await _await_passes(ctx, cell_id)
+        every_path = sorted(paths.values())
+        before = _in_cell(ctx, cell_id, ROWS, *every_path, what="the case rows")
+        check("case_rows_verified_before_any_loss", all(states == ["verified"] for states in before.values()))
+        layout = _in_cell(ctx, cell_id, READ, *every_path, what="the case layout")
+        check("shared_filings_read_the_pool", layout[paths["shared_a"]]["pooled"] and layout[paths["shared_b"]]["pooled"])
+        check("plain_original_is_a_filed_original", not layout[paths["plain"]]["pooled"])
+        pod_before = _pod_identity(ctx, cell_id)
+        record["pod_before"] = pod_before
 
-        record["phase"] = "choose"
-        facts = _in_cell(ctx, cell_id, FACTS, *candidates, what="the candidate facts")
-        intact = [fact for fact in facts if fact["file_sha256"] and fact["file_sha256"] == fact["binding_sha256"]]
-        # Fixity restores an original with a media-store copy itself; the runbook is for one without.
-        without_copy = [fact for fact in intact if not fact["store_copy"]]
-        check("an_intact_candidate_without_a_store_copy", bool(without_copy))
-        chosen = without_copy[0]
-        original, expected = chosen["path"], chosen["binding_sha256"]
-        record["original"] = {"path": original, "kind": KIND, "expected_sha256": expected,
-                              "size": chosen["size"], "state": chosen["state"], "store_copy": chosen["store_copy"]}
+        for loss in LOSSES:
+            record["phase"] = loss.name
+            entry: dict[str, Any] = {}
+            record["losses"][loss.name] = entry
+            hit = [paths[key] for key in loss.affected]
+            digest = digests[loss.asked]
+            variables = {"CELL_ID": cell_id, "SNAPSHOT": snapshot, "ORIGINAL": paths[loss.asked], "KIND": KIND,
+                         "EXPECTED": digest}
+            _in_cell(ctx, cell_id, MUTATE, loss.mode, paths[loss.asked], digest, what=f"the loss {loss.name}")
+            await _await_passes(ctx, cell_id)
+            entry["readiness_after_loss"] = await _await_originals(ctx, cell_id, len(hit))
+            check(f"{loss.name}_readiness_counted_the_loss", entry["readiness_after_loss"]
+                  == {"state": ORIGINALS_MEASURED, "unresolved": len(hit)}, blocking=False)
 
-        record["phase"] = "damage"
-        damaged = _in_cell(ctx, cell_id, DAMAGE, original, what="the damage")
-        [after] = _in_cell(ctx, cell_id, FACTS, original, what="the damaged facts")
-        record["damaged_sha256"] = damaged["sha256"]
-        check("damage_kept_size_and_changed_bytes", after["size"] == chosen["size"]
-              and after["file_sha256"] == damaged["sha256"] != expected)
+            entry["offer"] = _run_block(ctx, blocks[0], variables)
+            save()
+            check(f"{loss.name}_offer_ready", entry["offer"]["exit_code"] == 0
+                  and OFFER_READY in entry["offer"]["printed"])
 
-        record["phase"] = "alert"
-        record["pass_after_damage"] = _in_cell(ctx, cell_id, PASS, what="the pass after the damage")
-        check("pass_counted_the_damage", record["pass_after_damage"]["unresolved_outcomes"] == 1, blocking=False)
-        record["readiness_after_damage"] = await _await_originals(ctx, cell_id, 1)
-        check("readiness_counted_one_unresolved", _verdict(record["readiness_after_damage"]) is True
-              and record["readiness_after_damage"] == {"state": ORIGINALS_MEASURED, "unresolved": 1},
-              blocking=False)
+            await _await_passes(ctx, cell_id)
+            await _await_originals(ctx, cell_id, 0)
+            entry["cleanup"] = _run_block(ctx, blocks[1], variables)
+            save()
+            check(f"{loss.name}_cleanup_block_exit_zero", entry["cleanup"]["exit_code"] == 0)
+            printed = _printed_originals(entry["cleanup"]["printed"])
+            entry["readiness_block"] = printed
+            check(f"{loss.name}_block_read_no_unresolved_original",
+                  printed == {"state": ORIGINALS_MEASURED, "unresolved": 0})
 
-        record["phase"] = "runbook"
-        record["runbook"] = _run_runbook(ctx, {"CELL_ID": cell_id, "SNAPSHOT": snapshot, "SCRATCH": scratch,
-                                               "ORIGINAL": original, "KIND": KIND, "EXPECTED": expected})
-        save()
-        check("runbook_hash_matches_the_binding", record["runbook"]["hash_matches_printed"])
-        check("runbook_original_restored", record["runbook"]["original_restored_printed"])
-        check("runbook_exit_zero", record["runbook"]["exit_code"] == 0, blocking=False)
+            entry["rows"] = _in_cell(ctx, cell_id, ROWS, *hit, what=f"the rows after {loss.name}")
+            check(f"{loss.name}_rows_restored_or_verified",
+                  all(states and all(state in RESTORED_STATES for state in states) for states in entry["rows"].values()))
+            entry["read"] = _in_cell(ctx, cell_id, READ, *hit, what=f"the restored bytes of {loss.name}")
+            check(f"{loss.name}_restored_bytes_hash_to_the_binding",
+                  all(read["sha256"] == digest for read in entry["read"].values()))
 
         record["phase"] = "verify"
-        [restored] = _in_cell(ctx, cell_id, FACTS, original, what="the restored facts")
-        check("restored_bytes_hash_to_the_binding", restored["file_sha256"] == expected)
-        staged = _in_cell(ctx, cell_id, STAGED, Path(original).name, what="the staging read")
-        check("damaged_bytes_kept_in_stage", staged["prior_sha256"] == [damaged["sha256"]], blocking=False)
-        check("no_staged_copy_left", staged["restored_left"] == 0, blocking=False)
-
-        record["phase"] = "pass"
-        record["pass_after_restore"] = _in_cell(ctx, cell_id, PASS, what="the pass after the restore")
-        check("pass_found_nothing_unresolved", record["pass_after_restore"]["unresolved_outcomes"] == 0
-              and record["pass_after_restore"]["unresolved_rows"] == 0)
+        pod_after = _pod_identity(ctx, cell_id)
+        record["pod_after"] = pod_after
+        check("no_restart_across_the_runbook", pod_after == pod_before)
         record["readiness_after_restore"] = await _await_originals(ctx, cell_id, 0)
         check("readiness_counts_zero_unresolved", _verdict(record["readiness_after_restore"]) is False
               and record["readiness_after_restore"] == {"state": ORIGINALS_MEASURED, "unresolved": 0})
@@ -483,6 +564,5 @@ async def run_original_fixity(ctx: Context, plan: FixityPlan) -> dict:
             record["failure"] = str(error)[:400]
         raise StepFailure(f"original fixity stopped during {record['phase']}; inspect the sanitized receipt") from None
     finally:
-        ctx.kubectl("delete", "namespace", scratch, "--ignore-not-found", "--wait=false", check=False)
         save()
     return record

@@ -30,6 +30,8 @@ Subcommands:
   snapshot carries, or an unknown manifest when the census cannot say
 - `cell-media-collect` — Evermatter Cloud backup Job: condemn the released media
   names that no retained snapshot's manifest reaches
+- `cell-original-offer` — Evermatter Cloud operator Job: keep one original from a backup
+  snapshot as the serving cell's fixity kept copy, so the next pass restores it
 - `status` — resource posture/residency diagnostics without loading models
 - `warm` — pre-download/load the search models (bge, reranker, CLIP) so the first
   server start doesn't pay the download in the background; optional `--vault`
@@ -5818,6 +5820,12 @@ def _cell_media_collect_main(argv: list[str]) -> int:
     return collect_main(argv)
 
 
+def _cell_original_offer_main(argv: list[str]) -> int:
+    from .cell_original_offer import main as offer_main
+
+    return offer_main(argv)
+
+
 #: One entry per subcommand that `_dispatch_main` routes before the registry path. `vault_store/cli_fence.py`
 #: declares what each one touches, and its handler refuses a store-mode vault where it resolves the vault.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
@@ -5868,6 +5876,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "cell-media-storage": _cell_media_storage_main,
     "cell-media-manifest": _cell_media_manifest_main,
     "cell-media-collect": _cell_media_collect_main,
+    "cell-original-offer": _cell_original_offer_main,
     # A thin alias over the registry command, so there is exactly one leaf; the long form
     # `exomem activate_context` keeps working.
     "activate": _activate_main,
@@ -5889,6 +5898,7 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "cell-media-storage",
         "cell-media-manifest",
         "cell-media-collect",
+        "cell-original-offer",
         "activate",
         # The process holds a browser login while it runs, so it writes no log file.
         "save",

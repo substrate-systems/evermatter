@@ -172,6 +172,8 @@ ACCESS: dict[str, Declaration] = {
     "cell-media-manifest": _pages(),
     # Takes a snapshot and a manifest path, never a vault: it reads manifests and asks the media edge.
     "cell-media-collect": _NONE,
+    # Writes one kept copy in the cell's machine-local state, from a backup snapshot; it mounts and reads no vault.
+    "cell-original-offer": _NONE,
     # An alias of the registry command `activate_context`.
     "activate": _SELF_FENCED,
 }

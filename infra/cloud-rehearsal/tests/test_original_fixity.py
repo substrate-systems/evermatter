@@ -1,25 +1,42 @@
 """The original-fixity rehearsal runs the restore runbook's blocks as written, so it must find exactly those blocks.
 
-The run itself needs a K3s cell and is exercised by the `original-fixity` workflow mode.
+The run itself needs a K3s cell and is exercised by the `original-fixity` workflow mode. The blocks' own control
+flow runs here against a stub `kubectl` and a stub cellctl interpreter.
 """
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
 from cloud_rehearsal import images, original_fixity
 from cloud_rehearsal.report import StepFailure
 
+CELL_ID = "a" * 16
+VARIABLES = {"CELL_ID": CELL_ID, "SNAPSHOT": "0" * 64, "ORIGINAL": "Evidence/private-name.bin", "KIND": "file",
+             "EXPECTED": "1" * 64}
 
-def test_the_shipped_runbook_yields_the_two_blocks_whose_lines_the_rehearsal_reads():
+
+def test_the_shipped_runbook_yields_the_two_blocks_whose_behaviour_the_rehearsal_reads():
     # A runbook edit that adds, drops or reorders a block would otherwise surface only in a cluster run.
-    check, restore = original_fixity.runbook_blocks(original_fixity.RUNBOOK.read_text())
+    offer, cleanup = original_fixity.runbook_blocks(original_fixity.RUNBOOK.read_text())
 
-    assert original_fixity.HASH_MATCHES in check and original_fixity.ORIGINAL_RESTORED not in check
-    assert original_fixity.ORIGINAL_RESTORED in restore
+    assert "original-offer-job" in offer and "original-offer-job" not in cleanup
+    assert "delete" in cleanup and "get --raw" in cleanup
+
+
+def test_the_runbook_blocks_open_no_exec_session_and_use_no_break_glass_identity():
+    # The offer procedure's point: the cell serves throughout and no operator enters it.
+    blocks = original_fixity.runbook_blocks(original_fixity.RUNBOOK.read_text())
+
+    for block in blocks:
+        words = block.replace("\n", " ").split()
+        assert "exec" not in words and "opening" not in block and "break-glass" not in block
 
 
 def test_a_heading_inside_a_fence_does_not_end_the_section():
@@ -38,21 +55,93 @@ def test_a_section_with_another_block_count_stops_the_rehearsal():
         original_fixity.runbook_blocks(text)
 
 
-def test_the_first_block_reaches_kubectl_with_only_the_variables_the_rehearsal_sets(tmp_path):
-    # A runbook edit that guards a new variable would otherwise fail only after a 90-minute cluster run.
+def _stub_cluster(tmp_path: Path) -> dict[str, str]:
+    """A `kubectl` that answers from the environment and logs each call, and a cellctl interpreter that logs its own."""
     stub = tmp_path / "bin"
     stub.mkdir()
-    (stub / "kubectl").write_text("#!/bin/sh\necho kubectl-reached >&2\nexit 9\n")
+    (stub / "kubectl").write_text(
+        "#!/bin/sh\n"
+        'echo "$*" >> "$KUBECTL_CALLS"\n'
+        'case "$*" in\n'
+        '  *"get job/original-offer"*) printf "%s" "$STUB_JOB_STATE" ;;\n'
+        '  *"logs job/original-offer"*) echo "$STUB_JOB_LOG" ;;\n'
+        '  *"get --raw"*) printf "%s" "$STUB_READINESS" ;;\n'
+        '  *"delete job/original-offer"*) exit "${STUB_DELETE_STATUS:-0}" ;;\n'
+        "esac\n"
+    )
     (stub / "kubectl").chmod(0o755)
-    cell_id = "a" * 16
-    variables = {"CELL_ID": cell_id, "SNAPSHOT": "0" * 64, "SCRATCH": f"exo-scratch-{cell_id}-1",
-                 "ORIGINAL": "Evidence/a.bin", "KIND": "file", "EXPECTED": "1" * 64}
-    env = original_fixity.runbook_env(variables, tmp_path / "kubeconfig")
-    env["PATH"] = f"{stub}{os.pathsep}{env['PATH']}"
-    blocks = original_fixity.runbook_blocks(original_fixity.RUNBOOK.read_text())
+    (tmp_path / "cellctl-python").write_text(
+        "#!/bin/sh\n"
+        'echo "$*" >> "$MANIFEST_CALLS"\n'
+        'echo "path=$OFFER_PATH snapshot=$OFFER_SNAPSHOT kind=$OFFER_KIND sha256=$OFFER_SHA256" >> "$MANIFEST_ENV"\n'
+        'case "$*" in *outside-backup-window*) exit "${STUB_WINDOW_STATUS:-0}" ;; esac\n'
+    )
+    (tmp_path / "cellctl-python").chmod(0o755)
+    return {"PATH": f"{stub}{os.pathsep}{os.environ['PATH']}", "KUBECTL_CALLS": str(tmp_path / "kubectl-calls"),
+            "MANIFEST_CALLS": str(tmp_path / "manifest-calls"), "MANIFEST_ENV": str(tmp_path / "manifest-env")}
 
-    result = subprocess.run(["bash", "-c", original_fixity.runbook_script(blocks)], cwd=images.REPO_ROOT,
-                            env=env, capture_output=True, text=True, timeout=120, check=False)
 
-    assert result.returncode == 3, result.stderr
-    assert "kubectl-reached" in result.stderr
+def _run(block: str, tmp_path: Path, *, python: str | None = None, **stub: str) -> subprocess.CompletedProcess[str]:
+    env = original_fixity.runbook_env(VARIABLES, tmp_path / "kubeconfig")
+    env.update(_stub_cluster(tmp_path))
+    env["CELLCTL_PYTHON"] = python or str(tmp_path / "cellctl-python")
+    env.update(stub)
+    return subprocess.run(["bash", "-c", block], cwd=images.REPO_ROOT, env=env, capture_output=True, text=True,
+                          timeout=120, check=False)
+
+
+def _calls(tmp_path: Path, name: str) -> list[str]:
+    path = tmp_path / name
+    return path.read_text().splitlines() if path.exists() else []
+
+
+def test_the_first_block_passes_the_request_by_environment_and_ends_on_the_jobs_outcome(tmp_path):
+    # A runbook edit that moves the path into an argument would put the original's name in the process list.
+    offer, _ = original_fixity.runbook_blocks(original_fixity.RUNBOOK.read_text())
+
+    result = _run(offer, tmp_path, STUB_JOB_STATE="1/", STUB_JOB_LOG=original_fixity.OFFER_READY)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == original_fixity.OFFER_READY
+    applied = [call for call in _calls(tmp_path, "manifest-calls") if "original-offer-job" in call]
+    assert len(applied) == 1 and VARIABLES["ORIGINAL"] not in applied[0]
+    assert f"path={VARIABLES['ORIGINAL']} snapshot={VARIABLES['SNAPSHOT']} kind=file" in _calls(
+        tmp_path, "manifest-env")[-1]
+
+
+@pytest.mark.parametrize(("stub", "applied"), [
+    ({"STUB_JOB_STATE": "/1", "STUB_JOB_LOG": "offer refused: no_matching_copy"}, True),
+    ({"STUB_WINDOW_STATUS": "1", "STUB_JOB_LOG": ""}, False),
+])
+def test_the_first_block_fails_when_the_job_fails_or_the_backup_window_is_open(tmp_path, stub, applied):
+    offer, _ = original_fixity.runbook_blocks(original_fixity.RUNBOOK.read_text())
+
+    result = _run(offer, tmp_path, **stub)
+
+    assert result.returncode != 0
+    assert original_fixity.OFFER_READY not in result.stdout.splitlines()
+    assert any("original-offer-job" in call for call in _calls(tmp_path, "manifest-calls")) is applied
+    if applied:
+        assert result.stdout.strip() == stub["STUB_JOB_LOG"]
+
+
+def test_the_second_block_removes_the_request_before_it_reads_the_cells_readiness(tmp_path):
+    _, cleanup = original_fixity.runbook_blocks(original_fixity.RUNBOOK.read_text())
+    readiness = json.dumps({"status": "ready", "originals": {"state": "measured", "unresolved": 0}})
+
+    result = _run(cleanup, tmp_path, python=sys.executable, STUB_READINESS=readiness)
+
+    assert result.returncode == 0, result.stderr
+    assert original_fixity._printed_originals(result.stdout.splitlines()) == {"state": "measured", "unresolved": 0}
+    calls = _calls(tmp_path, "kubectl-calls")
+    assert "delete job/original-offer secret/original-offer" in calls[0]
+    assert "pods/cell-0:8766/proxy/health/ready" in calls[1]
+
+
+def test_the_second_block_reads_nothing_when_the_request_could_not_be_removed(tmp_path):
+    _, cleanup = original_fixity.runbook_blocks(original_fixity.RUNBOOK.read_text())
+
+    result = _run(cleanup, tmp_path, python=sys.executable, STUB_DELETE_STATUS="1")
+
+    assert result.returncode != 0 and result.stdout == ""
+    assert not [call for call in _calls(tmp_path, "kubectl-calls") if "get --raw" in call]
