@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +33,7 @@ from exomem import (
     commands,
     import_upload,
     preserve,
+    private_state,
     public_tools,
     server,
     server_transfer,
@@ -368,6 +370,32 @@ def test_a_destination_status_lasts_while_its_parts_arrive(upload_env, monkeypat
 
     with principal.request_scope(who):
         assert upload_handoff.read_status(vault, status)["state"] == "arriving"
+
+
+def test_a_part_extending_a_status_never_writes_back_over_its_saved_outcome(upload_env, monkeypatch):  # noqa: F811
+    """Catches an expiry extension that rewrites a status record which a commit settled while the extension ran."""
+    vault, *_ = upload_env
+    key = "ab" * 32
+    store = private_state.store(vault, upload_handoff.STATUS_STORE_DIRNAME)
+    private_state.write_record(store, upload_handoff.status_name(key),
+                               {"binding": "b", "expires": time.time() + 60, "state": "arriving"}, temp_suffix=".part")
+    write, commits = private_state.write_record, []
+
+    def commit_meanwhile(*args, **kwargs):
+        # The extension has read the record; a commit settles it before the extension writes.
+        if not commits:
+            commits.append(threading.Thread(target=upload_handoff.update_status, args=(vault, key),
+                                            kwargs={"state": "saved"}))
+            commits[0].start()
+            commits[0].join(0.5)
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(private_state, "write_record", commit_meanwhile)
+    upload_handoff.extend_status(vault, key, time.time() + 3600)
+    commits[0].join()
+
+    record = json.loads((store / f"{upload_handoff.status_name(key)}.json").read_text(encoding="utf-8"))
+    assert record["state"] == "saved" and record["expires"] > time.time() + 3000
 
 
 def test_an_import_archive_larger_than_an_import_unpacks_is_refused_at_its_ticket(upload_env, monkeypatch):  # noqa: F811

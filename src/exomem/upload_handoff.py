@@ -146,6 +146,9 @@ def status_name(ticket_key: str) -> str:
     return "upload-" + ticket_key[:16]
 
 
+_STATUS_LOCK_SECONDS = 5
+
+
 def _write_status(vault_root: Path, name: str, record: dict) -> None:
     """Write one status record whole, removing expired ones first. A store write never stops an upload or its send.
 
@@ -165,56 +168,54 @@ def _write_status(vault_root: Path, name: str, record: dict) -> None:
         pass
 
 
+def _change_status(vault_root: Path, name: str, change: Callable[[dict], dict | None]) -> None:
+    """Rewrite one status record with `change(record)` under the status store's lock; `None` keeps it.
+
+    The lock keeps a part's expiry extension from writing back a record that a commit has since
+    settled. A missing record, a busy lock or a store failure skips the write: it never stops an upload.
+    """
+    try:
+        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+        # filelock's Timeout is an OSError, so a busy lock takes the same skip as a failed read.
+        with FileLock(store / ".lock", timeout=_STATUS_LOCK_SECONDS):
+            record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+            if isinstance(record, dict) and (changed := change(record)) is not None:
+                private_state.write_record(store, name, changed, temp_suffix=".part")
+    except (OSError, ValueError, TypeError):
+        pass
+
+
 def update_status(vault_root: Path, ticket_key: str, **fields: object) -> None:
     """Merge fields into the status record a ticket left, when one exists.
 
     Only a personal destination ticket records a status, so the claim, refusal and receipt
     writes all no-op on every other ticket shape.
     """
-    try:
-        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
-        name = status_name(ticket_key)
-        try:
-            record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return
-        if not isinstance(record, dict):
-            return
-        if fields.get("state") == "held":
-            # A held file lasts one hold TTL from its arrival, not from the ticket's issue.
-            fields = {**fields, "hold_expires": _now() + held_uploads.HOLD_TTL_SECONDS}
-        private_state.write_record(store, name, {**record, **fields}, temp_suffix=".part")
-    except OSError:
-        pass
+    if fields.get("state") == "held":
+        # A held file lasts one hold TTL from its arrival, not from the ticket's issue.
+        fields = {**fields, "hold_expires": _now() + held_uploads.HOLD_TTL_SECONDS}
+
+    def merged(record: dict) -> dict | None:
+        # A claim moves only a ticket that has received nothing; a settled upload never reads as arriving again.
+        if fields.get("state") == "arriving" and record.get("state") != "not_received":
+            return None
+        return {**record, **fields}
+
+    _change_status(vault_root, status_name(ticket_key), merged)
 
 
 def extend_status(vault_root: Path, ticket_key: str, until: float) -> None:
     """Keep a ticket's status record to at least `until`: an upload in parts can outlast the ticket's window."""
-    try:
-        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
-        name = status_name(ticket_key)
-        record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
-        if isinstance(record, dict) and float(record.get("expires", 0)) < until:
-            private_state.write_record(store, name, {**record, "expires": until}, temp_suffix=".part")
-    except (OSError, ValueError, TypeError):
-        pass
+    _change_status(vault_root, status_name(ticket_key),
+                   lambda record: {**record, "expires": until} if float(record.get("expires", 0)) < until else None)
 
 
 def mark_kept(vault_root: Path, name: str, ref: str) -> None:
     """Say on a status record that its file is kept with the save `ref`: no hold expiry ends it."""
-    try:
-        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
-        record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
-        if not isinstance(record, dict):
-            return
-        record = {
-            key: value for key, value in record.items() if key not in ("hold_expires", "file")
-        }
-        private_state.write_record(
-            store, name, {**record, "state": "kept", "kept_as": ref}, temp_suffix=".part"
-        )
-    except (OSError, ValueError):
-        pass
+    _change_status(vault_root, name, lambda record: {
+        **{key: value for key, value in record.items() if key not in ("hold_expires", "file")},
+        "state": "kept", "kept_as": ref,
+    })
 
 
 def read_status(vault_root: Path, name: object) -> dict:
