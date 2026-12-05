@@ -2335,6 +2335,29 @@ class _DamagedGraphDestination(NamedTuple):
     epoch: graph_sync.GraphPublicationEpoch
 
 
+def _adopted_checkpoint_current(
+    vault_root: Path, stored: freshness.RecallFreshnessCheckpoint | None
+) -> bool:
+    """Whether a sidecar's foreign checkpoint was adopted here and nothing changed since.
+
+    A restart inherits a sidecar stamped by the previous process. Once this
+    process proved and adopted that checkpoint, an empty complete delta from it
+    to the live position means the sidecar is exactly current. Reading it this
+    way leaves the shared sidecar unwritten, so another process on the same
+    vault keeps its own lineage.
+    """
+    if stored is None or freshness.adopted_recall_origin(vault_root, "vault", stored) is None:
+        return False
+    delta = freshness.recall_delta_since_live(vault_root, "vault", stored)
+    return (
+        delta is not None
+        and delta.complete
+        and not delta.changed
+        and not delta.deleted
+        and not delta.requires_source_proof
+    )
+
+
 @dataclass(frozen=True)
 class CarriedStartupGraph:
     """Sealed topology for the normal watcher's new seed generation."""
@@ -2353,16 +2376,9 @@ class CarriedStartupGraph:
             if not self.observes():
                 _STARTUP_SOURCE_GATES[key] = None
                 return False
-            if not finished:
-                return True
-            del _STARTUP_SOURCE_GATES[key]
-        # The carried graph's seed is now the registry's live position, so the
-        # adopted marker can name this process's checkpoint.
-        try:
-            EpistemicGraphIndex(vault_root)._restamp_adopted_availability_marker()
-        except Exception:  # noqa: BLE001 - a skipped re-stamp never holds admission
-            log.warning("adopted graph marker re-stamp unavailable", exc_info=True)
-        return True
+            if finished:
+                del _STARTUP_SOURCE_GATES[key]
+            return True
 
     def bind(self, vault_root: Path) -> None:
         if self.observes is not None and not self.handoff_current(vault_root):
@@ -4302,7 +4318,6 @@ class EpistemicGraphIndex:
                     with coordinator.try_hold(**boundary) as held:
                         if not held or self._startup_state() != initial:
                             return None
-                        self._restamp_adopted_availability_marker()
                         _admit_startup_source(self.vault_root)
                         return True
                 if not fatal_read:
@@ -4776,8 +4791,13 @@ class EpistemicGraphIndex:
         if current and require_current_projection:
             if bounded_checkpoint is not None:
                 current_checkpoint = bounded_checkpoint
-                # Enrichment trusts only the exact checkpoint this process published.
-                if live_only and stored_checkpoint != bounded_checkpoint:
+                # Enrichment trusts only the exact checkpoint this process published,
+                # or an inherited one it adopted that no change has moved past since.
+                if (
+                    live_only
+                    and stored_checkpoint != bounded_checkpoint
+                    and not _adopted_checkpoint_current(self.vault_root, stored_checkpoint)
+                ):
                     conn.close()
                     return None
                 current_identity = (
@@ -5413,10 +5433,6 @@ class EpistemicGraphIndex:
                 return SnapshotAdoption(
                     False, reason="residue_enqueue_failed", residue=tuple(sorted(residue))
                 )
-        if apply_residue:
-            # The adopted sidecar's marker still names the outgoing process's
-            # checkpoint; a residue apply withdrew it and owes the repair.
-            self._restamp_adopted_availability_marker()
         # Adoption is not finished until the *bounded repair* can run, and that
         # also needs the recall resolver at this exact checkpoint.
         # `recall_resolver_snapshot_at_checkpoint` refuses a cache miss on
@@ -7998,71 +8014,6 @@ class EpistemicGraphIndex:
                 (_GRAPH_SYNC_CHECKPOINT_KEY, checkpoint.render()),
             ),
         )
-
-    def _restamp_adopted_availability_marker(self) -> bool:
-        """Re-ticket a proven sidecar's marker with this process's live checkpoint.
-
-        A managed process that proved and adopted an inherited sidecar owns
-        its availability marker, but the stored `recall_projection_checkpoint`
-        still names the outgoing process's instance, so `live_only` readers
-        refuse it until the next republication. Rewriting that one row -- the
-        reticketable key `_prepare_publication_ticket` may re-ticket on a
-        proven publication -- claims nothing the marker did not already claim,
-        so it runs only while the stored marker names this process's exact
-        projection identity and neither a barrier nor a write landed while
-        the rows were read. The publication meta and saved rows are left
-        alone: they belong to the publication that built them. A withdrawn
-        marker stays withdrawn for the repair that owes it.
-
-        Returns whether the marker was rewritten. A skipped re-stamp defers
-        live reads to the next publication; it must never fail an adoption.
-        """
-        live = freshness.live_recall_checkpoint(self.vault_root, "vault")
-        if live is None or freshness.external_pending(self.vault_root):
-            return False
-        try:
-            with self._canonical_mutation_coordinator().try_hold(
-                operation="epistemic_graph_adopted_restamp",
-                holder_kind="graph",
-            ) as held:
-                if not held:
-                    return False
-                conn = self._connect_existing(readonly=False, timeout=0.0)
-                try:
-                    rows = dict(
-                        conn.execute(
-                            "SELECT key, value FROM graph_meta WHERE key IN (?, ?, ?)",
-                            (
-                                _AVAILABILITY_FRESHNESS_KEY,
-                                _RECALL_CHECKPOINT_KEY,
-                                _READ_BARRIER_KEY,
-                            ),
-                        ).fetchall()
-                    )
-                    identity = (
-                        live.triple,
-                        live.policy_version,
-                        live.access_policy_fingerprint,
-                    )
-                    if (
-                        _READ_BARRIER_KEY in rows
-                        or rows.get(_AVAILABILITY_FRESHNESS_KEY)
-                        != _availability_freshness_value(identity)
-                        or _checkpoint_from_value(rows.get(_RECALL_CHECKPOINT_KEY)) == live
-                        or freshness.live_recall_checkpoint(self.vault_root, "vault") != live
-                        or freshness.external_pending(self.vault_root)
-                    ):
-                        return False
-                    with conn:
-                        conn.execute(
-                            "UPDATE graph_meta SET value = ? WHERE key = ?",
-                            (_checkpoint_value(live), _RECALL_CHECKPOINT_KEY),
-                        )
-                finally:
-                    conn.close()
-                return True
-        except (OSError, OpError, reserved_paths.SqliteIdentityBusyError, sqlite3.Error):
-            return False
 
     def _mark_available(
         self,
