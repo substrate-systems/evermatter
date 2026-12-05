@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import shutil
 import sqlite3
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from membench.outcome.incidents.store import OPERATOR_ENV, store_unit
 from membench.outcome.vault import (
     judge,
     report,
@@ -472,6 +476,113 @@ def test_a_replayed_case_keeps_its_earlier_attempt_and_the_run_total_counts_it(t
     assert built["cost"]["cost_usd"] == 0.41
     assert built["cost"]["replaced_attempts"]["cost_usd"] == 0.83
     assert built["cost"]["total_cost_usd"] == 1.24
+
+
+def test_no_case_plays_while_a_recall_block_answers_unavailable():
+    """Fails when the arm's first session would run on a recall that still reports a block unavailable."""
+    answers = iter(
+        [
+            {"stance": {"state": "unavailable"}, "positions": {"state": "unavailable"}},
+            {"stance": {"state": "ready"}, "positions": {"state": "empty"}},
+        ]
+    )
+
+    async def ask():
+        return next(answers)
+
+    states = asyncio.run(run.wait_until_recall_whole(ask, budget=30, poll=0))
+
+    assert states == {"stance": "ready", "positions": "empty"}
+
+    async def partial():
+        return {"stance": {"state": "unavailable"}}
+
+    with pytest.raises(run.ServeError, match="stance"):
+        asyncio.run(run.wait_until_recall_whole(partial, budget=0, poll=0))
+
+    async def blocked():
+        return {
+            "stance": {"state": "ready"},
+            "positions": {"state": "unavailable"},
+            "domain_profiles": {"state": "unavailable"},
+        }
+
+    with pytest.raises(run.ServeError, match="positions, domain_profiles"):
+        asyncio.run(run.wait_until_recall_whole(blocked, budget=0, poll=0))
+
+
+def test_prepare_moves_the_adopted_copy_into_store_mode_before_keeping_the_golden(
+    tmp_path, monkeypatch
+):
+    """Fails when the golden copy is kept before the copy enters store mode, or the owner's
+    migration runs without the unit's lease and operator credential."""
+    commands, envs = [], {}
+
+    def fake_side(root, command, *args, arm_env):
+        commands.append(command)
+        envs[command] = dict(arm_env or {})
+        (root / "exomem-state").mkdir(exist_ok=True)
+        return {}
+
+    unit = SimpleNamespace(
+        environment=lambda arm_env: dict(arm_env or {}),
+        operator="operator-token",
+        adopt_local=lambda vault, arm_env=None: commands.append("adopt-local") or [],
+    )
+    monkeypatch.setattr(state, "side", fake_side)
+    monkeypatch.setattr(state, "store_unit", lambda *a, **k: contextlib.nullcontext(unit))
+
+    frozen = tmp_path / "frozen"
+    _write(frozen / "Knowledge Base" / "Notes" / "kettle.md", "The kettle is in the shed.\n")
+    made = state.prepare(
+        tmp_path / "arm",
+        {
+            "vault": str(frozen),
+            "records": "unused",
+            "embedding_seed": "unused",
+            "snapshot_sha256": reach.snapshot_digest(frozen),
+        },
+        {},
+    )
+
+    assert commands == ["seed", "warm", "adopt-local", "activate-store"]
+    assert envs["activate-store"][OPERATOR_ENV] == "operator-token"
+    assert "store_mode" in made
+
+
+def test_the_prepared_copy_moves_into_store_mode(tmp_path, monkeypatch):
+    """Fails when a prepared copy still answers in file mode while the live service serves the store."""
+    from membench.outcome.isolation import fresh_vault
+
+    from exomem import epistemic_graph, lexstore, state_migration
+    from exomem.governance.principal import library_scope
+    from exomem.vault_store import mode
+
+    work = tmp_path / "work"
+    vault = fresh_vault(work, state.REPO_ROOT)
+    _write(
+        vault / "Knowledge Base" / "Notes" / "kettle.md",
+        "---\ntitle: Kettle\ntype: note\n---\nThe spare kettle is in the [[shed]].\n",
+    )
+    _write(
+        vault / "Knowledge Base" / "Notes" / "shed.md",
+        "---\ntitle: Shed\ntype: note\n---\nThe shed holds the spare kettle.\n",
+    )
+    with store_unit(work, state.REPO_ROOT) as unit:
+        unit.enrol(vault)
+        env = state.child_env(
+            work, state.REPO_ROOT, {**unit.environment(None), OPERATOR_ENV: unit.operator}
+        )
+        for name, value in env.items():
+            if name.startswith("EXOMEM_") or name == "XDG_STATE_HOME":
+                monkeypatch.setenv(name, value)
+        with library_scope():
+            lexstore.search_bm25(vault, "kettle", 3, scope="kb", repair=True)
+            epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+            state_side.activate_store(vault)
+
+    assert state_migration.vault_store_recorded(vault)
+    assert mode.state(vault) == mode.STORE_MODE
 
 
 def test_a_session_cut_short_counts_at_its_full_cap_in_the_budget_and_the_report(tmp_path: Path):

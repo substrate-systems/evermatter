@@ -25,7 +25,7 @@ import json
 import math
 import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -77,6 +77,12 @@ SEARCH_WARM_SECONDS = 40 * 60
 SEARCH_POLL_SECONDS = 5
 #: Search replies that mean the server is still settling, from ``capture.decode_hits``; any other kind fails the wait.
 SETTLING = ("warming", "degraded", "notice")
+#: The recall blocks a case's answer needs whole; a copy still serving file mode reports each as
+#: ``unavailable``, so ``serve`` waits on their structured ``state`` before its first session.
+SETTLE_BLOCKS = ("stance", "positions", "domain_profiles")
+#: The settle wait's own bound, beside the search wait's: the derivation a store-mode activation leaves
+#: can take as long as a cold search index, and a call that outlasts it plays no case on a partial recall.
+RECALL_SETTLE_SECONDS = 40 * 60
 #: The operational family that would register this suite's scoring for comparative runs. None is registered,
 #: so a run plays one arm: the canonical rule holds comparative execution until a family is released.
 FAMILY: str | None = None
@@ -119,6 +125,49 @@ async def wait_until_search_answers(
         if time.monotonic() - started >= budget:
             raise StillWarming(f"search_memory still answered {said} after {budget:g} s")
         await asyncio.sleep(poll)
+
+
+def settle_block_states(packet: dict) -> dict[str, str | None]:
+    """Each ``SETTLE_BLOCKS`` block's structured ``state`` in an expanded ``recall_context`` packet.
+
+    ``positions`` and ``domain_profiles`` count only when the packet carries them; ``stance`` is recorded
+    always, since every served packet carries it. The block's ``state`` falls back to ``reason``, as the
+    projection reads it — never the ``limits`` sentence.
+    """
+    states: dict[str, str | None] = {}
+    for name in SETTLE_BLOCKS:
+        block = packet.get(name)
+        if isinstance(block, dict):
+            states[name] = block.get("state") or block.get("reason")
+        elif name == "stance":
+            states[name] = None
+    return states
+
+
+async def wait_until_recall_whole(
+    ask: Callable[[], Awaitable[dict]],
+    *,
+    budget: float = RECALL_SETTLE_SECONDS,
+    poll: float = SEARCH_POLL_SECONDS,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+) -> dict[str, str | None]:
+    """Ask ``recall_context`` until no ``SETTLE_BLOCKS`` block answers ``unavailable``; return the settled states.
+
+    Bounded like the search wait: when the bound passes the arm's call stops with ``ServeError`` naming the
+    blocks, so no case plays on a recall that is still converging.
+    """
+    started = clock()
+    while True:
+        states = settle_block_states(await ask())
+        unavailable = [name for name in SETTLE_BLOCKS if states.get(name) == "unavailable"]
+        if not unavailable:
+            return states
+        if clock() - started >= budget:
+            raise ServeError(
+                f"recall still answers {', '.join(unavailable)} as unavailable after {budget:g} s"
+            )
+        await sleep(poll)
 
 
 async def server_tools(config: dict) -> dict[str, list[str]]:
@@ -230,8 +279,8 @@ def _mint(work: Path, arm_env: dict):
 def serve(arm: dict, work: Path, record_: dict) -> Iterator[Serving]:
     """Run the arm's coordinator and server for one call, settled, and yield what its sessions use.
 
-    ``record_`` receives the start's timings, the server's tools and the files the start changed against
-    the prepared copy.
+    ``record_`` receives the start's timings, the recall states the server settled with, the server's
+    tools and the files the start changed against the prepared copy.
     """
     started = time.monotonic()
     with (
@@ -246,6 +295,9 @@ def serve(arm: dict, work: Path, record_: dict) -> Iterator[Serving]:
     ):
         record_["warm_seconds"] = asyncio.run(wait_until_warm(ask_over(config)))
         record_["search_warm_seconds"] = asyncio.run(wait_until_search_answers(config))
+        settle = time.monotonic()
+        record_["recall_states"] = asyncio.run(wait_until_recall_whole(ask_over(config)))
+        record_["recall_settle_seconds"] = round(time.monotonic() - settle, 1)
         tools = asyncio.run(server_tools(config))
         if not tools["read"]:
             raise ServeError("the server lists no read-only tool")
