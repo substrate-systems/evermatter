@@ -255,6 +255,10 @@ def observe_memory(
         code = "STALE_PARENT_HASH" if error.code == "STALE_EDIT" else error.code
         raise ObserveMemoryError(code, error.reason) from error
 
+    if not previewing and (unit is not None or unit_ref is not None or span is not None):
+        from .write_intake_bound_target import remember_hash
+
+        remember_hash(vault_root, editable.rel_path, editable.raw_hash)
     stored_page = store_read.owned_meta(vault_root, editable.rel_path) if store_edges else None
     if expected_revision is not None and (
         stored_page is None

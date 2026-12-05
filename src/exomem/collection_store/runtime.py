@@ -1791,7 +1791,12 @@ class _Call:
                  take_before=None, site=None):
         import contextvars
 
+        from ..writer_lease import active_store_attempt
+
         self.context = contextvars.copy_context()
+        #: The caller's store attempt, which a caller that leaves on `MUTATION_ACKNOWLEDGEMENT_PENDING` marks
+        #: abandoned, so a later refusal of this request keeps its input.
+        self.attempt = active_store_attempt()
         self.work = work
         self.wake_maintenance = wake_maintenance
         self.read_only = read_only
@@ -1808,6 +1813,10 @@ class _Call:
         self.taken = False
         self.done = threading.Event()
         self.result = self.error = None
+        #: The open receipt that settles this request after its caller left (`write_intake.OpenReceipt`).
+        self.receipt = None
+        #: The kept row that this request releases after a different-target redeem's caller leaves.
+        self.redeem_owner = None
 
 
 class StoreServer:
@@ -2045,7 +2054,7 @@ class StoreServer:
         execution="store", site=None, accept_until=None, withdraw_when=None, client_write=False,
         collection=None,
     ):
-        from .. import write_intake
+        from .. import save_answer, write_intake
         from ..cli_ops import OpError
 
         # nosemgrep: ep-word-membership -- These execution modes form the internal request protocol, not caller values.
@@ -2071,6 +2080,9 @@ class StoreServer:
                        else write_intake.busy_wait_cap(initial_attempt=True))
         if take_before is not None:
             deadline = min(deadline, take_before)
+            if (ceiling := save_answer.ceiling_deadline()) is not None:
+                # A save under the answer budget waits for the request it handed over until the ceiling, no longer.
+                completion_deadline = min(completion_deadline, ceiling)
         # The wait ends at the acceptance deadline, which the queue wait below shares.
         self._await_admission(deadline, waiting_check)
         def refuse(error):
@@ -2193,6 +2205,28 @@ class StoreServer:
             if checkpoint is not None:
                 checkpoint.result_ready()
             raise self.missed_read()
+        if not completed:
+            # Receipt first: the open receipt is written before the request is marked abandoned. Then, under the
+            # store's condition, `done` and this mark cannot both be missed: a request that ended after the wait but
+            # before this check is this caller's own outcome, and one that ends after the mark reaches the completion
+            # hook, which settles the receipt, or keeps the input if there is none and the request is refused.
+            from .. import write_intake_redeem
+
+            receipt = write_intake.receipt_before_abandon()
+            with self._condition:
+                completed = request.done.is_set()
+                if not completed:
+                    request.redeem_owner = write_intake_redeem.detach(self.root)
+                    if receipt is not None:
+                        request.receipt = receipt
+                    elif request.attempt is not None:
+                        request.attempt.abandoned = True
+            if completed and receipt is not None:
+                # The request ended while the receipt was written: this caller settles it with that outcome.
+                try:
+                    receipt.settle(request.result, request.error, answered=True)
+                finally:
+                    receipt.release()
         if not completed:
             # Accepted work survives the wait deadline so its outcome and replay remain owned.
             raise refuse(OpError(
@@ -3406,6 +3440,25 @@ class StoreServer:
             logger.info("the vault store's WAL is back under its frame limit")
         self._wal_recorded = now if over else None
 
+    @staticmethod
+    def _after_request(request):
+        """Settle a request's receipt or custody after its caller left."""
+        from ..writer_lease import keep_abandoned_request
+
+        if request.redeem_owner is not None:
+            from .. import write_intake_redeem
+
+            write_intake_redeem.release_detached(request.redeem_owner)
+        if request.receipt is not None:
+            # A late commit settles the receipt as applied. A late refusal that proves nothing committed keeps
+            # nothing: the drainer's replay under the original identity runs the save again.
+            try:
+                request.receipt.settle(request.result, request.error, answered=False)
+            finally:
+                request.receipt.release()
+        elif request.attempt is not None and request.attempt.abandoned:
+            keep_abandoned_request(request.attempt, request.error)
+
     def _start_record_request(self, request):
         """Accepted execution owns its slot and inputs after a caller's acknowledgement deadline."""
         from .source_dependencies import request_execution
@@ -3416,6 +3469,7 @@ class StoreServer:
                 request.error = self.unserved()
                 request.done.set()
                 self._condition.notify_all()
+            self._after_request(request)
             return
 
         def unbound():
@@ -3437,6 +3491,7 @@ class StoreServer:
                         self._views_after, self._views_passes, self._views_owed = None, 0, True
                     request.done.set()
                     self._condition.notify_all()
+                self._after_request(request)
 
         worker = threading.Thread(target=execute, name="exomem-record-acquisition", daemon=True)
         with self._condition:
@@ -3450,6 +3505,7 @@ class StoreServer:
                 request.error = error
                 request.done.set()
                 self._condition.notify_all()
+            self._after_request(request)
 
     @contextmanager
     def _competing_maintenance(self, site, *, deriving=False):
@@ -3581,6 +3637,12 @@ class StoreServer:
                     self._condition.notify_all()
                     continue
                 request.taken = True
+                if not request.read_only:
+                    # A save under the answer budget has started once the store took it: it runs to its end, and
+                    # the budget caps no later wait of its own (`save_answer.note_started`).
+                    from .. import save_answer
+
+                    request.context.run(save_answer.note_started)
                 if request.checkpoint is not None:
                     request.checkpoint.take()
                 self._running = None if request.execution == "record" else request
@@ -3715,6 +3777,7 @@ class StoreServer:
             with self._condition:
                 self._running = None
                 request.done.set()
+            self._after_request(request)
 
     @contextmanager
     def lent(self):

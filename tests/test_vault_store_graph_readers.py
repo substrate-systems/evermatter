@@ -20,6 +20,7 @@ import threading
 from contextlib import closing
 from functools import cache
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 
 import pytest
 from test_connector_boundary import SCOPE
@@ -58,18 +59,21 @@ from exomem import (
     lexstore,
     memory_refs,
     recover_from_trash,
+    request_budget,
     semantic_index,
     semantic_units,
     warmup,
+    working_set,
     writer_lease,
 )
 from exomem import vault as vaults
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview
-from exomem.governance import egress, lifecycle, page_admission, scope_sets
+from exomem.governance import egress, lifecycle, page_admission, scope_sets, trusted_views
 from exomem.governance import policy as policy_module
 from exomem.governance.principal import library_scope, request_scope
 from exomem.vault_store import (
+    derivation,
     mode,
     ownership,
     read,
@@ -470,15 +474,14 @@ def test_a_graph_read_borrows_the_request_snapshot_and_hands_it_back_unchanged(
     with read.request_snapshot(stored):
         before = read.current_revision(stored)
         outer = index._open_read_snapshot()
-        assert outer.execute(
-            "SELECT COUNT(*) FROM graph_nodes WHERE path = ?", (CLAIM,)
-        ).fetchone()[0] >= 1
+        nodes = trusted_views.source(outer, "graph_nodes")
+        assert outer.execute(f"SELECT COUNT(*) FROM {nodes} WHERE path = ?", (CLAIM,)).fetchone()[0] >= 1
         outer.create_function("exomem_probe", 0, lambda: 1)
         outer.set_progress_handler(lambda: 1, 1)  # a deadline that has passed
         inner = index._open_read_snapshot()
         inner.close()
         with pytest.raises(sqlite3.OperationalError):
-            outer.execute("SELECT exomem_probe() FROM graph_nodes").fetchall()
+            outer.execute(f"SELECT exomem_probe() FROM {nodes}").fetchall()
         with pytest.raises(sqlite3.ProgrammingError):
             outer.rollback()
         with pytest.raises(sqlite3.ProgrammingError):
@@ -487,7 +490,9 @@ def test_a_graph_read_borrows_the_request_snapshot_and_hands_it_back_unchanged(
         write.commit(writer, put(EVIDENCE, PAGES[EVIDENCE].encode()))
         with read.snapshot(stored) as view:
             assert view.revision == before
-            assert view.connection.execute("SELECT COUNT(*) FROM graph_nodes").fetchone()
+            assert view.connection.execute(
+                f"SELECT COUNT(*) FROM {trusted_views.source(view.connection, 'graph_nodes')}"
+            ).fetchone()
             # SQLite keeps the name, but the reader's function and what it holds are gone.
             with pytest.raises(sqlite3.OperationalError, match="user-defined function raised"):
                 view.connection.execute("SELECT exomem_probe()")
@@ -584,13 +589,159 @@ def drop_link_tables(root):
 def link_rows(root):
     with closing(connection.open_reader(connection.store_path(root))) as reader:
         return {
-            table: sorted(reader.execute(f"SELECT * FROM {table}").fetchall())
+            table: sorted(reader.execute(f"SELECT * FROM {trusted_views.source(reader, table)}").fetchall())
             for table in ("inbound_links", "inbound_sources")
         }, sorted(
             name for name, in reader.execute(
                 "SELECT name FROM store_mode_objects WHERE name LIKE 'inbound%'"
             )
         )
+
+
+def test_governed_inbound_keeps_unowned_lines_and_basename_competitors(vault):  # noqa: F811
+    """The store keeps unowned sources and counts only released basename competitors."""
+    target = "Knowledge Base/Notes/Beacon.md"
+    source = "Notes/Guide.md"
+    hidden_source = "Knowledge Base/Notes/Withheld.md"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "---\ntitle: Beacon\n---\nThe light marks a safe landing.\n",
+        "Notes/Beacon.md": "---\ntitle: Beacon\ntags: [secret]\n---\nAn older beacon.\n",
+        source: "# Guide\n\nSee [[Knowledge Base/Notes/Beacon]].\nAlso see [[Beacon]].\n",
+        hidden_source: "---\ntitle: Withheld\ntags: [secret]\n---\nSee [[Knowledge Base/Notes/Beacon]].\n",
+    })
+    build_indexes(vault)
+
+    def replies():
+        with library_scope():
+            owner = inbound(vault, target)
+        with request_scope(EXTERNAL):
+            external = inbound(vault, target)
+        return owner, external
+
+    before = replies()
+    assert migrate_apply(vault) == 0
+    owner, external = replies()
+    assert (owner, external) == before
+    assert {path for path, _line, _context, _target in owner[1]} == {source, hidden_source}
+    assert {raw for _path, _line, _context, raw in external[1]} == {"Knowledge Base/Notes/Beacon", "Beacon"}
+    assert {path for path, _line, _context, _target in external[1]} == {source}
+    assert owner[0] == external[0] == 2
+    with request_scope(EXTERNAL):
+        integrity = targets.inbound_links(vault, [target])[target]
+        assert hidden_source in integrity.bound
+    with closing(connection.open_reader(connection.store_path(vault))) as reader:
+        with pytest.raises(sqlite3.DatabaseError, match="is prohibited"):
+            reader.execute("SELECT source_path FROM inbound_links").fetchall()
+
+
+def test_governed_inbound_omits_waiting_pages_and_recovers_failed_sources(vault):  # noqa: F811
+    target = "Knowledge Base/Notes/Beacon.md"
+    waiting = "Knowledge Base/Notes/Waiting.md"
+    failed = "Knowledge Base/Notes/Failed.md"
+    hidden = "Knowledge Base/Notes/Hidden failure.md"
+    link = f"See [[{target[:-3]}]].\n"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "# Beacon\n",
+        waiting: link,
+        failed: link,
+        hidden: f"---\ntags: [secret]\n---\n{link}",
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    with store_writer(vault) as bound, bound.handle.transaction() as tx:
+        derivation.enqueue(tx, [waiting, failed, hidden], [], 1, "2000-01-01T00:00:00Z")
+        for path in (failed, hidden):
+            tx.execute(
+                "UPDATE store_derivation_queue SET attempts = 1, failed_code = ? WHERE path = ?",
+                (derivation.FAILED, path),
+            )
+            tx.execute("DELETE FROM inbound_links WHERE source_path = ?", (path,))
+
+    with request_scope(EXTERNAL):
+        assert [(row[0], row[3]) for row in inbound(vault, target)[1]] == [(failed, target[:-3])]
+    with library_scope():
+        assert {row[0] for row in inbound(vault, target)[1]} == {waiting, failed, hidden}
+
+
+def test_a_restricted_planner_read_keeps_waiting_pages_and_never_decides_an_owned_source(vault):  # noqa: F811
+    """A move or link rewrite plans from this read. It must still list a visible page whose rows wait for
+    the derivation, or the rewrite misses that page's link. It must reach no withheld source."""
+    target = "Knowledge Base/Notes/Beacon.md"
+    seen = "Knowledge Base/Notes/Seen.md"
+    waiting = "Knowledge Base/Notes/Waiting.md"
+    hidden = "Knowledge Base/Notes/Hidden.md"
+    link = f"See [[{target[:-3]}]].\n"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "# Beacon\n", seen: link, waiting: link, hidden: f"---\ntags: [secret]\n---\n{link}",
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    with store_writer(vault) as bound, bound.handle.transaction() as tx:
+        derivation.enqueue(tx, [waiting], [], 1, "2000-01-01T00:00:00Z")
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault):
+        keep = egress.visible_page_filter(vault)
+        decided: list[str] = []
+
+        def visible(path):
+            decided.append(path)
+            return keep(path)
+
+        governed = vaults.find_inbound_wikilinks_many(vault, [target], visible=visible, governed=True)
+        legacy = vaults.find_inbound_wikilinks_many(vault, [target], visible=keep)
+    assert {hit.path for hit in governed[target]} == {seen, waiting}
+    assert governed == legacy
+    assert set(decided) <= {waiting}
+
+
+def test_governed_recursive_walk_stops_at_a_withheld_intermediary(vault):  # noqa: F811
+    start = "Knowledge Base/Notes/Launch.md"
+    middle = "Knowledge Base/Notes/Midpoint.md"
+    end = "Knowledge Base/Notes/Landing.md"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        start: f"# Launch\n\nSee [[{middle[:-3]}]].\n",
+        middle: f"---\ntags: [secret]\n---\nSee [[{end[:-3]}]].\n",
+        end: "# Landing\n",
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    def reachable():
+        with read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+            return {path for (path,) in snapshot.governed().execute("""
+                WITH RECURSIVE walk(node_key) AS (
+                    SELECT node_key FROM released_nodes WHERE path = ?
+                    UNION
+                    SELECT e.dst_key FROM walk JOIN released_edges AS e ON e.src_key = walk.node_key
+                )
+                SELECT n.path FROM walk JOIN released_nodes AS n ON n.node_key = walk.node_key
+            """, (start,))}
+
+    with library_scope():
+        assert reachable() == {start, middle, end}
+    with request_scope(EXTERNAL):
+        assert reachable() == {start}
+
+
+def test_inbound_target_refusal_does_not_depend_on_the_inbound_index(vault):  # noqa: F811
+    """An unavailable inbound index must affect only a target whose links the caller can see."""
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    drop_link_tables(vault)
+
+    with request_scope(EXTERNAL):
+        hidden = commands.op_list_inbound_links(vault, target=SECRET)
+        missing = commands.op_list_inbound_links(vault, target="Knowledge Base/Notes/Missing.md")
+        assert hidden == missing and hidden["inbound"] == [] and hidden["count"] == 0
+        with pytest.raises(OpError) as unavailable:
+            commands.op_list_inbound_links(vault, target=CLAIM)
+    assert unavailable.value.code == read.DERIVED_BEHIND
 
 
 @pytest.mark.timeout(500)
@@ -773,41 +924,42 @@ def test_each_graph_and_link_statement_finds_its_rows_through_an_index(
     if DRILL_REPORT:
         Path(DRILL_REPORT).write_text(json.dumps({"pages": GENERATED, **drill_figures(stored)}))
     find.reset_page_and_result_caches()
-    statements = []
+    from test_vault_store_readers import full_reads
+
+    owned = ("graph_", "inbound_", "page_admission")
+    selects: set[str] = set()
+    scans = {}
+    plans = {}
     real = connection.store_reader
 
     @contextlib.contextmanager
     def tracing(*arguments, **keywords):
         with real(*arguments, **keywords) as reader:
+            statements = []
             reader.set_trace_callback(statements.append)
             try:
                 yield reader
             finally:
                 reader.set_trace_callback(None)
+                # A statement may name this connection's trusted views, which exist on no other connection, so its
+                # plan is read here, on the connection that ran it.
+                for sql in {
+                    sql for sql in statements
+                    if sql.lstrip().upper().startswith(("SELECT", "WITH")) and any(t in sql for t in owned)
+                }:
+                    selects.add(sql)
+                    if found := {t for t in full_reads(reader, sql) if t and t.startswith(owned)}:
+                        scans[sql] = found
+                    if PLAN_REPORT:
+                        plans[sql] = [row[-1] for row in reader.execute(f"EXPLAIN QUERY PLAN {sql}")]
 
     with monkeypatch.context() as patch:
         patch.setattr(connection, "store_reader", tracing)
         graph_and_link_reads(stored)
 
-    owned = ("graph_", "inbound_", "page_admission")
-    selects = sorted({
-        sql for sql in statements
-        if sql.lstrip().upper().startswith(("SELECT", "WITH")) and any(t in sql for t in owned)
-    })
     assert any("inbound_links" in sql for sql in selects) and any("graph_edges" in sql for sql in selects)
-    with closing(connection.open_reader(connection.store_path(stored))) as reader:
-        from test_vault_store_readers import full_reads
-
-        if PLAN_REPORT:
-            plans = {
-                sql: [row[-1] for row in reader.execute(f"EXPLAIN QUERY PLAN {sql}")]
-                for sql in selects
-            }
-            Path(PLAN_REPORT).write_text(json.dumps({"pages": GENERATED, "plans": plans}, indent=1))
-        scans = {
-            sql: found for sql in selects
-            if (found := {t for t in full_reads(reader, sql) if t and t.startswith(owned)})
-        }
+    if PLAN_REPORT:
+        Path(PLAN_REPORT).write_text(json.dumps({"pages": GENERATED, "plans": plans}, indent=1))
     assert scans == {}
 
 
@@ -914,6 +1066,305 @@ def test_an_extensioned_target_counts_every_exact_filename_link(stored, writer):
     assert sorted(
         (row["path"], row["line_number"]) for row in answer["inbound"]
     ) == sorted((row[0], row[1]) for row in expected[:5])
+
+
+@pytest.mark.timeout(500)
+def test_store_unit_parent_seed_filters_owned_twins_before_the_candidate_cap(vault, monkeypatch):  # noqa: F811
+    identity = memory_refs.new_id()
+    visible = "Knowledge Base/Notes/Visible Unit.md"
+    hidden = "Knowledge Base/Notes/Hidden Unit.md"
+    unit_source = (
+        f"---\ntype: insight\nexomem_id: {identity}\n{{tags}}---\n\n"
+        "# Unit\n\n- [finding] An anchored claim. ^witness\n"
+    )
+    write_pages(vault, {
+        visible: unit_source.format(tags=""),
+        hidden: unit_source.format(tags="tags: [secret]\n"),
+    })
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    monkeypatch.setattr(epistemic_graph, "UNIT_PARENT_REF_MAX_CANDIDATES", 1)
+    calls = []
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            answer = commands.op_graph_context(
+                vault, unit_ref=f"{memory_refs.memory_ref(identity)}#witness", depth=0,
+            )
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+    assert answer["unit_status"] == "found"
+    assert {node["path"] for node in answer["seeds"]} == {visible}
+    assert any("FROM released_unit_parents" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_graph_context_counts_only_released_edges_toward_its_inspection_cap(vault, monkeypatch):  # noqa: F811
+    """A hub's withheld rows spend none of the edge inspection cap that a restricted caller can see
+    the effect of: the cap is the caller's own, and the read takes its rows from the released view."""
+    hub = "Knowledge Base/Notes/Hub.md"
+    visible = "Knowledge Base/Notes/Visible Spoke.md"
+    pages = {
+        hub: "---\ntitle: Hub\ntype: note\n---\n# Hub\n\nThe hub.\n",
+        visible: "---\ntitle: Visible Spoke\ntype: note\n---\n# Visible Spoke\n\nCites [[Hub]].\n",
+        **{
+            f"Knowledge Base/Notes/Hidden/Spoke {number}.md": (
+                f"---\ntitle: Hidden Spoke {number}\ntype: note\ntags: [secret]\n---\n"
+                f"# Hidden Spoke {number}\n\nCites [[Hub]].\n"
+            )
+            for number in range(12)
+        },
+    }
+    write_pages(vault, pages)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    monkeypatch.setattr(epistemic_graph, "EDGE_INSPECTION_MULTIPLIER", 1)
+    calls = []
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            answer = commands.op_graph_context(vault, path=hub, max_nodes=2, max_edges=2)
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+    assert {edge["source_path"] for edge in answer["edges"]} == {visible}
+    assert not any("edge inspection capped" in entry for entry in answer["truncation"])
+    assert any("FROM released_edges" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_connections_of_a_restricted_store_caller_read_the_released_edges(vault):  # noqa: F811
+    """The connections that activation serves come from the released edges: a hub's withheld
+    spokes are cut in the statement, before the derived read's page, and the visible spoke is served."""
+    hub = "Knowledge Base/Notes/Hub.md"
+    visible = "Knowledge Base/Notes/Visible Spoke.md"
+    pages = {
+        hub: "---\ntitle: Hub\ntype: note\n---\n# Hub\n\nThe hub.\n",
+        visible: "---\ntitle: Visible Spoke\ntype: note\n---\n# Visible Spoke\n\nCites [[Hub]].\n",
+        "Knowledge Base/Notes/Hidden/Spoke.md": (
+            "---\ntitle: Hidden Spoke\ntype: note\ntags: [secret]\n---\n# Hidden Spoke\n\nCites [[Hub]].\n"
+        ),
+    }
+    write_pages(vault, pages)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    calls = []
+
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            served = working_set.read_connections(
+                vault, [hub], by_path={path: SimpleNamespace(status="active", ref=path, title=path) for path in (hub, visible)},
+                visible=egress.restricted_release_filter(vault), per_seed=5,
+            )
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+    assert {seed: [item.target_path for item in listed] for seed, (listed, _omitted) in served.items()} == {
+        hub: [visible],
+    }
+    assert any("FROM released_edges" in sql for sql in calls)
+
+
+@contextlib.contextmanager
+def traced_sql(vault):  # noqa: F811
+    """The SQL that a restricted caller's read runs on its request's snapshot, in order."""
+    calls = []
+    with request_scope(EXTERNAL), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            yield calls
+        finally:
+            snapshot.connection.set_trace_callback(None)
+
+
+@pytest.mark.timeout(500)
+def test_relation_participants_of_a_restricted_store_caller_read_the_released_edges(vault):  # noqa: F811
+    """The relation filter's candidate edges are cut in the statement: the withheld page that supports
+    the claim is no participant, and the read took its rows from the released edges."""
+    write_pages(vault)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    with traced_sql(vault) as calls:
+        hits = find.find(vault, query="", relation_of=CLAIM, mode="keyword", graph=False)
+
+    assert EVIDENCE in {hit.path for hit in hits}
+    assert SECRET not in {hit.path for hit in hits}
+    assert any("FROM released_edges" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_dimension_edges_of_a_restricted_store_caller_read_the_released_edges(vault):  # noqa: F811
+    """A unit dimension's membership comes from the stored edges that the caller is released, so a
+    withheld page's edges neither give a unit a family nor spend the read."""
+    write_pages(vault, {**PAGES, **UNIT_PAGES})
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    with traced_sql(vault) as calls:
+        answer = dimension_read(vault, "argument")
+
+    assert answer["hits"]
+    assert any("FROM released_edges" in sql for sql in calls)
+
+
+@pytest.mark.timeout(500)
+def test_each_graph_caller_that_serves_a_restricted_store_caller_reads_the_released_edges(vault):  # noqa: F811
+    """Defect: a caller that reaches the graph through its own call, not a tool's entry, reads the whole
+    edge table and leaves the withheld page's edges to Python. Each one binds the caller's views itself."""
+    from exomem import context_pack, memory_context, referent_runtime, review_context
+
+    write_pages(vault)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    anchor = SimpleNamespace(status="resolved", path=CLAIM, neighbourhood=())
+    callers = {
+        "context_pack": lambda: context_pack._graph_enrichment(vault, [SimpleNamespace(rel_path=CLAIM)]),
+        "review_context": lambda: review_context._graph_section(
+            vault, path=CLAIM, ref_resolver=review_context._ReferenceResolver(vault), max_nodes=10, max_edges=10,
+        ),
+        "memory_context": lambda: memory_context.assemble_context(vault, path=CLAIM),
+        "working_set": lambda: working_set._neighbourhood_paths(
+            vault, [anchor], visible=egress.restricted_release_filter(vault),
+        ),
+        "find": lambda: find.find(vault, query="lighthouse lantern", limit=15, graph=True),
+        "referent_runtime": lambda: referent_runtime._edge_facts(
+            vault, anchors=[CLAIM], entity_paths=frozenset({EVIDENCE}), graph=True, anchor_cap=5,
+            keep=egress.edge_view(vault, find.caller_admission(vault)),
+            resolver=find.recall_resolver_snapshot(vault),
+        ),
+    }
+
+    reading_the_table = []
+    for name, call in callers.items():
+        with traced_sql(vault) as calls:
+            call()
+        if not any("FROM released_edges" in sql for sql in calls):
+            reading_the_table.append(name)
+
+    assert reading_the_table == []
+
+
+ENTITY = "Knowledge Base/Entities/Libraries/Flint Registry.md"
+
+
+def mention_pages(hidden):
+    """A library Entity, one visible note that names it, and `hidden` withheld notes that sort ahead of it."""
+    return {
+        ENTITY: (
+            "---\ntitle: Flint Registry\ntype: entity\nentity_type: library\nstatus: active\n---\n"
+        ),
+        "Knowledge Base/Notes/Visible use.md": (
+            "---\ntitle: Visible use\ntype: insight\n---\n\nFlint Registry logged the change.\n"
+        ),
+        **{
+            f"Knowledge Base/Notes/Hidden/Use {number:02d}.md": (
+                f"---\ntitle: Hidden use {number}\ntype: insight\ntags: [secret]\n---\n\n"
+                "Flint Registry logged the change.\n"
+            )
+            for number in range(hidden)
+        },
+    }
+
+
+def commit_mentions(writer, stored, *, hidden):  # noqa: F811
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "mentions", puts=tuple(
+        write.PagePut(rel, text.encode()) for rel, text in mention_pages(hidden).items()
+    )))
+    project(writer, stored)
+
+
+@pytest.mark.timeout(500)
+def test_derived_mentions_of_a_restricted_caller_spend_their_page_on_released_rows(stored, writer):  # noqa: F811
+    """A page of derived mentions counts released rows only: twelve withheld mentions that sort ahead of
+    the visible one cost the read no seek past them, so one statement serves a page of one."""
+    commit_mentions(writer, stored, hidden=12)
+    restrict_external(stored, 'tags: ["secret"]')
+
+    with traced_sql(stored) as calls:
+        mentions = commands.op_list_inbound_links(stored, target=ENTITY, limit=1)["derived_mentions"]
+
+    assert [row["path"] for row in mentions["mentions"]] == ["Knowledge Base/Notes/Visible use.md"]
+    pages = [sql for sql in calls if sql.startswith("SELECT source_path, json_extract(metadata, '$.line') FROM")]
+    assert len(pages) == 1 and "FROM released_edges" in pages[0]
+
+
+@pytest.mark.timeout(500)
+def test_each_released_graph_statement_finds_its_rows_through_an_index(vault):  # noqa: F811
+    """A cut that no index serves would make a restricted caller's read scan the whole edge table: the
+    answers stay right, so only the plan shows it. The census reads the whole vault by design and is left out."""
+    from test_vault_store_readers import full_reads
+
+    from exomem.graph_released import governed_reads
+
+    write_pages(vault, {**PAGES, **UNIT_PAGES, **mention_pages(3)})
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    with traced_sql(vault) as calls:
+        find.find(vault, query="", relation_of=CLAIM, mode="keyword", graph=False)
+        dimension_read(vault, "argument")
+        commands.op_list_inbound_links(vault, target=ENTITY, limit=1)
+        statements = sorted({
+            sql for sql in calls
+            if sql.lstrip().upper().startswith(("SELECT", "WITH")) and "FROM released_" in sql
+        })
+        # A trusted view's name is random for each connection, so the plan is read on the one that ran the
+        # statements: the request's snapshot, which `governed_reads` joins and binds as the readers did.
+        with governed_reads(vault) as governed:
+            assert governed
+            bound = read.lend(vault)
+            try:
+                scans = {
+                    sql: found for sql in statements
+                    if (found := {t for t in full_reads(bound, sql) if t.startswith("graph_")})
+                }
+            finally:
+                bound.close()
+
+    assert len(statements) >= 4
+    assert scans == {}
+
+
+@pytest.mark.timeout(500)
+def test_a_deadline_that_cuts_a_restricted_read_refuses_and_serves_no_page_of_it(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """D10: the deadline stops the derived mentions' seek, and a restricted caller is refused with the retry
+    and the narrowing instead of a page of what the seek reached; the owner's reply is unchanged."""
+    commit_mentions(writer, stored, hidden=12)
+    restrict_external(stored, 'tags: ["secret"]')
+    budget = request_budget.RequestBudget(seconds=30)
+    allowed = epistemic_graph.GraphView.allowed
+
+    def spend_budget(view, path):
+        verdict = allowed(view, path)
+        budget.deadline = 0
+        return verdict
+
+    monkeypatch.setattr(epistemic_graph.GraphView, "allowed", spend_budget)
+
+    with request_budget.checking(request_budget.ReadCheckpoint(budget)), request_scope(EXTERNAL):
+        with pytest.raises(OpError) as refused:
+            commands.op_list_inbound_links(stored, target=ENTITY, limit=1)
+    assert refused.value.code == "GRAPH_READ_DEADLINE_REACHED"
+    assert "Retry once" in refused.value.remediation
+    assert all(word in refused.value.remediation for word in ("limit", "depth", "max_nodes"))
+
+    owner_budget = request_budget.RequestBudget(seconds=30)
+    with request_budget.checking(request_budget.ReadCheckpoint(owner_budget)), library_scope():
+        assert "derived_mentions" in commands.op_list_inbound_links(stored, target=ENTITY, limit=1)
 
 
 @pytest.mark.timeout(500)
@@ -2796,6 +3247,8 @@ def test_a_store_hub_find_gives_every_caller_the_hits_that_reading_the_whole_cat
 
     def check(caller, withheld):
         scope.write_text(scope.read_text().split("tags:")[0] + f"tags: {json.dumps(sorted(withheld))}\n")
+        # A scene frame is absent from the graph's released rows until the scope-set pass reaches it (design D4).
+        timed_scope_pass(stored, writer)
         readable = {rel for rel, tag in tags.items() if caller == "owner" or tag not in withheld}
         # A window below the pool, the whole pool, and two words that the lanes combine differently.
         for query, limit in (("harbour", 5), ("harbour", 100), ("harbour keeper", 100)):
@@ -3015,9 +3468,11 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     while rederive.settle(stored, writer) == rederive.ADVANCED:
         pass
     first_pass = timed_scope_pass(stored, writer)
-    with read.snapshot(stored) as snapshot:
-        report["rows"] = {table: snapshot.connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+    # The drill counts whole tables, which the store guard denies on a request's reader.
+    with closing(connection.open_reader(connection.store_path(stored), governed=False)) as whole:
+        report["rows"] = {table: whole.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                           for table in ("store_pages", "semantic_units", "graph_nodes", "graph_edges")}
+    with read.snapshot(stored) as snapshot:
         if snapshot.connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'page_scope_set'").fetchone():
             report["scope_sets"] = {
                 **scope_sets.census(snapshot.connection, stored, scope_sets.current_basis(stored).epoch),

@@ -47,8 +47,9 @@ class AdmittedViewCallerChanged(AdmittedViewUnbuilt):
 class AdmittedView:
     """One request's admitted view, built lazily on the connection that reads the request's snapshot."""
 
-    def __init__(self, root: Path) -> None:
+    def __init__(self, root: Path, *, caller: RequestPrincipal | None = None) -> None:
         self._root = Path(root)
+        self._expected_caller = caller
         self._lock = threading.RLock()
         self._built = False
         self._epoch = ""
@@ -84,6 +85,8 @@ class AdmittedView:
         with self._lock:
             if self._built:
                 return
+            if self._expected_caller is not None and effective_principal() != self._expected_caller:
+                raise AdmittedViewCallerChanged("the request has no bound admitted view for this caller")
             basis = egress.release_basis(self._root)
             # One policy compile for the levels and the epoch, so a policy edit between two loads cannot mix them.
             current = scope_sets.current_basis(self._root, basis.policy)

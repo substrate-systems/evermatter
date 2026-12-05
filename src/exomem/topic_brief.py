@@ -50,7 +50,8 @@ from . import (
     working_set_currency,
 )
 from .context_views import INDEX_WARMING, READY, UNAVAILABLE
-from .governance import connector_boundary, egress, principal
+from .governance import connector_boundary, egress, principal, trusted_views
+from .graph_released import governed_reads
 from .vocabulary import registry as vocabulary_registry
 
 if TYPE_CHECKING:
@@ -147,10 +148,14 @@ def _chunks(values: Sequence[Any]) -> Iterator[Sequence[Any]]:
 class _Graph:
     """One read snapshot of the graph index, filtered by what the caller may see."""
 
-    def __init__(self, root: Path, caller: context_views.CallerView, conn: Any) -> None:
+    def __init__(self, root: Path, caller: context_views.CallerView, conn: Any, *, governed: bool = False) -> None:
         self.conn = conn
         self.caller = caller
-        self.view = epistemic_graph.GraphView(root, conn, keep=caller.visible, reads_placeholders=False)
+        self.view = epistemic_graph.GraphView(
+            root, conn, keep=caller.visible, reads_placeholders=False, governed=governed,
+        )
+        #: For a restricted store caller, the cut that a read of pages' nodes takes before it counts them.
+        self.released = self.view.released
         relations = relation_registry.load_registry(root)
         self.profile = traversal_profiles.load_profiles(root, registry=relations).resolve(PROFILE)
         self.types = note_types.Basis(root)
@@ -206,10 +211,13 @@ class _Graph:
         found: dict[str, _Node] = {}
         for chunk in _chunks(list(paths)):
             marks = ",".join("?" for _ in chunk)
+            cut = "" if self.released is None else f" AND {self.released.node('graph_nodes.node_key')}"
             # The unary plus keeps `kind` out of index choice: left alone, the planner scans every file node through the `kind` index per chunk.
+            # Whole node rows: the narrow trusted source holds no lifecycle status. `cut` decides a restricted caller's rows.
             rows = self.conn.execute(
                 "SELECT path, exomem_id, title, page_type, lifecycle_status, updated_date, origin_date, source_hash "
-                f"FROM graph_nodes WHERE +kind = 'file' AND path IN ({marks})",
+                f"FROM {trusted_views.source(self.conn, 'graph_node_rows')} AS graph_nodes "
+                f"WHERE +kind = 'file' AND path IN ({marks}){cut}",
                 list(chunk),
             ).fetchall()
             for path, exomem_id, title, page_type, lifecycle, updated, captured, content_hash in rows:
@@ -229,8 +237,10 @@ class _Graph:
         held: dict[str, list[str]] = {}
         for chunk in _chunks(sorted(set(ids.values()))):
             marks = ",".join("?" for _ in chunk)
+            # Keyed by an id the caller named: `sees` decides each path it returns, below.
             for exomem_id, path in self.conn.execute(
-                f"SELECT exomem_id, path FROM graph_nodes WHERE +kind = 'file' AND exomem_id IN ({marks})", list(chunk),
+                f"SELECT exomem_id, path FROM {trusted_views.source(self.conn, 'graph_nodes')} AS graph_nodes "
+                f"WHERE +kind = 'file' AND exomem_id IN ({marks})", list(chunk),
             ):
                 held.setdefault(exomem_id, []).append(path)
         self._decide(path for paths in held.values() for path in paths)
@@ -242,8 +252,10 @@ class _Graph:
         for chunk in _chunks(list(paths)):
             marks = ",".join("?" for _ in chunk)
             where = "kind != 'file' AND " if units_only else ""
+            cut = "" if self.released is None else f" AND {self.released.node('graph_nodes.node_key')}"
             for path, node_key in self.conn.execute(
-                f"SELECT path, node_key FROM graph_nodes WHERE {where}path IN ({marks})", list(chunk),
+                f"SELECT path, node_key FROM {trusted_views.source(self.conn, 'graph_nodes')} AS graph_nodes "
+                f"WHERE {where}path IN ({marks}){cut}", list(chunk),
             ):
                 keys[path].append(node_key)
         return keys
@@ -252,8 +264,10 @@ class _Graph:
         found: dict[str, str] = {}
         for chunk in _chunks(sorted(keys)):
             marks = ",".join("?" for _ in chunk)
+            # Keyed by the ends of edges the walk already took under the caller's cut, so it reads no other node.
             found.update(self.conn.execute(
-                f"SELECT node_key, path FROM graph_nodes WHERE node_key IN ({marks})", list(chunk),
+                f"SELECT node_key, path FROM {trusted_views.source(self.conn, 'graph_nodes')} "
+                f"WHERE node_key IN ({marks})", list(chunk),
             ).fetchall())
         return found
 
@@ -348,7 +362,7 @@ class _Graph:
 
 
 @contextmanager
-def _open_graph(root: Path, caller: context_views.CallerView) -> Iterator[_Graph | None]:
+def _open_graph(root: Path, caller: context_views.CallerView, *, governed: bool = False) -> Iterator[_Graph | None]:
     # A request never waits on the whole-vault cold proof (#1454): `SINGLE_FLIGHT` proves inline in a one-shot process, hands
     # it to the background in a managed service, and the brief then abstains as warming, as the find graph lane does.
     index = epistemic_graph.EpistemicGraphIndex(root, prove_cold_snapshots=epistemic_graph.SINGLE_FLIGHT)
@@ -357,7 +371,7 @@ def _open_graph(root: Path, caller: context_views.CallerView) -> Iterator[_Graph
         yield None
         return
     try:
-        yield _Graph(root, caller, conn)
+        yield _Graph(root, caller, conn, governed=governed)
     finally:
         conn.close()
 
@@ -1033,7 +1047,7 @@ def read_in_scope(
 
 def _serve(root: Path, subject: str, continuation: str | None, purpose: str | None) -> dict[str, Any]:
     caller = context_views.CallerView.current(root, purpose=purpose)
-    with _open_graph(root, caller) as graph:
+    with governed_reads(root, purpose=purpose) as governed, _open_graph(root, caller, governed=governed) as graph:
         if graph is None:
             target = context_views.parse_view_ref(subject)
             named = subject if target is not None and target.kind == context_views.VIEW_BRIEF else None

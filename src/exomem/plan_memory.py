@@ -260,7 +260,8 @@ def _bound_item(
     _require_item_id_alone(action, given)
     bound = collection_refs.bind_item(
         lambda **kw: plan_memory(vault_root, "query", lifecycle="all", **kw),
-        collection=str(collection), item_id=item_id, profile="planning",
+        collection=str(collection), profile="planning",
+        item_id=collection_refs.row_reference(item_id, profile="planning"),
     )
     return {
         "plan_id": bound["item_key"], "expected_item_version": bound["expected_item_version"],
@@ -381,7 +382,13 @@ def value_refusal(
     version (`row_binding.edited_row_values`): the commit finds that item before it judges a value, and a
     store's commit checks its version first too. File-backed saves queue for their own checks at replay.
     A value's refusal is given only where the store route is open and it is the commit's first refusal.
+
+    Where the snapshot checks run (`write_intake_kept.person_parts_on`), the save also gets the
+    writer's own first refusal for an undeclared or missing required field, and an edit by `item_id`
+    gets the binder's refusal of an item the snapshot does not hold or a version it shows changed; a
+    bound item then has its values checked as the edit by plan id and guards it stands for.
     """
+    from . import write_intake_kept
     from .collection_store import preview
 
     action = arguments.get("action")
@@ -394,31 +401,55 @@ def value_refusal(
     collection = arguments.get("collection")
     if not isinstance(values, Mapping) or not values or type(collection) is not str:
         return None
+    snapshot_checks = write_intake_kept.person_parts_on()
+    item_id = arguments.get("item_id")
+    if item_id is not None and (not snapshot_checks or type(item_id) is not str):
+        return None
     root = Path(vault_root)
 
-    def decide(selector: str, manifest: structured_collections.CollectionManifest) -> CollectionError | None:
+    def decide(
+        selector: str, manifest: structured_collections.CollectionManifest,
+    ) -> CollectionError | OpError | None:
         writer = preview.selected_writer(root, manifest)
         if writer is None:
             return None
         planning.require_planning_profile(manifest)
+        call = dict(arguments)
+        del call["action"]
+        call.pop("item_id", None)
+        if item_id is not None:
+            refused, bound = collection_refs.snapshot_row_refusal(
+                root, selector, item_id, profile="planning")
+            if refused is not None or bound is None:
+                return refused
+            call["plan_id"] = bound["item_key"]
+            call["expected_item_version"] = bound["expected_item_version"]
+            call["expected_container_hash"] = bound["expected_container_hash"]
         refusal = planning.supplied_value_refusal(root, manifest, values, adding=action == "add")
         if refusal is not None and action != "add":
-            stored = _edited_item(writer, manifest, arguments)
+            stored = _edited_item(writer, manifest, call)
             refusal = None if stored is None else planning.supplied_value_refusal(
                 root, manifest, values, stored=stored)
-        if refusal is None:
+        if refusal is None and not snapshot_checks:
             return None
-        dispatch_values = {name: value for name, value in arguments.items() if name != "action"}
-        dispatch_values["collection"] = selector
-        first = preview.row_save_refusal(root, "planning", action, dispatch_values, released_manifest=manifest)
-        same = first is not None and (first.code, first.reason) == (refusal.code, refusal.reason)
+        call["collection"] = selector
+        first = preview.row_save_refusal(root, "planning", action, call, released_manifest=manifest)
+        if first is not None and snapshot_checks and first.code in records.DECLARATION_FIELD_CODES:
+            return first
+        same = refusal is not None and first is not None and (
+            (first.code, first.reason) == (refusal.code, refusal.reason))
         return refusal if same else None
 
-    refusal = collection_refs.decide_on_declaration(root, collection, budget, profile="planning", decide=decide)
-    if refusal is None:
-        return None
+    refusal = collection_refs.decide_on_declaration(
+        root, collection, budget, profile="planning", decide=decide)
+    if refusal is None or isinstance(refusal, OpError):
+        return refusal
     code = _public_error_code(refusal)
-    return OpError(code, _public_error_message(refusal, code), collection_refs.RESEND_WITH_A_DECLARED_VALUE)
+    remediation = (
+        collection_remediation(refusal) if refusal.code in records.DECLARATION_FIELD_CODES
+        else collection_refs.RESEND_WITH_A_DECLARED_VALUE
+    )
+    return OpError(code, _public_error_message(refusal, code), remediation)
 
 
 def _edited_item(
@@ -427,8 +458,8 @@ def _edited_item(
     """The values of the item that an update or a triage names by its plan id and both guards, where the store that
     owns the collection reads it by its key at that version; None otherwise.
 
-    An `item_id` answers None: only the store thread's head map binds one without a collection scan, and the commit
-    refuses a stale or ambiguous one before it judges a value, so its save queues."""
+    An edit by `item_id` reaches here as the plan id and guards that the served snapshot's binder
+    gave it (`value_refusal`)."""
     from .collection_store import row_binding
 
     plan_id, version, container = (

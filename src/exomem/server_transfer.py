@@ -1028,6 +1028,9 @@ def _record_send_outcome(vault_root: Path, ticket: dict, status: int, body: dict
     key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
     if status != 201:
         upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"))
+    elif (body.get("save") or {}).get("state") == "kept":
+        upload_handoff.update_status(vault_root, key, state="kept", code=body["save"].get("code"),
+                                     kept_as=body["save"].get("kept_as"))
     elif body.get("save") is not None:
         # A save whose outcome is unknown may have kept the file, so its status never reads "held".
         state = "unknown" if body["save"].get("state") == "unknown" else "held"
@@ -1093,6 +1096,14 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                     content_type=upload.content_type, max_bytes=maximum,
                     expected_sha256=ticket["expected_sha256"],
                     import_key=ticket.get("import_key"),
+                    # A kept save of the held file says so on the ticket's status record.
+                    status=(
+                        upload_handoff.status_name(
+                            hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
+                        )
+                        if "destination" in ticket
+                        else None
+                    ),
                     # An import upload is named again by `imports.file` from the ticket token alone.
                     secret=(upload_handoff.hold_secret(ticket["nonce"])
                             if ticket["lane"] == held_uploads.IMPORT_LANE else None),
@@ -1207,6 +1218,11 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
             )
             return dict(result["files"][0])
         except OpError as exc:
+            kept = getattr(exc, "kept", None)
+            if isinstance(kept, dict) and kept.get("ref"):
+                # The save's kept row holds the file now, as a pinned file: its hold is gone.
+                return {"state": "kept", "code": exc.code, "reason": exc.message[:300],
+                        "kept_as": kept["ref"]}
             state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
             return {"state": state, "code": exc.code, "reason": exc.message[:300]}
         except (ValueError, OSError) as exc:
@@ -1223,6 +1239,13 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
         # Phones name many photos alike (`image.jpg`); other bytes under the same name get the digest in theirs.
         name = Path(str(held["file"]["file_name"]))
         row = save({**held["file"], "file_name": f"{name.stem}-{held['hash'][:12]}{name.suffix}"})
+    if row.get("state") == "kept":
+        return {
+            "lane": held["lane"],
+            "save": {key: row.get(key) for key in ("state", "code", "reason", "kept_as")},
+            "next": f"the file is kept with {row['kept_as']}: "
+                    "send it with manage_memory operation review.redeem_save",
+        }
     if row.get("state") not in ("stored", "already_stored"):
         return {**held, "save": {key: row.get(key) for key in ("state", "code", "reason")},
                 "next": "save_evidence with this `file` in `files` keeps it before the hold expires"}

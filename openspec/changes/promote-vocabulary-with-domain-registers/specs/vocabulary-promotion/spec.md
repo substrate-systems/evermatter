@@ -125,6 +125,27 @@ A topic that names no registered domain SHALL produce a finding and SHALL NOT re
 - **WHEN** an agent ties the kind `protocol` to `health`
 - **THEN** the semantic-language registry hash is unchanged and no page is re-parsed
 
+### Requirement: A promotion names the tie step
+
+When a `save`, `save-relations` or `save-entity-types` call registers a key in a registry other than `vocabulary-topics` and the domain registry, its response SHALL carry `next_action` naming the `vocabulary-topics` save that ties the key to a domain, with the key filled in.
+A key that replaces a key deprecated in the same save SHALL NOT be offered, because the replaced key's ties already reach it.
+The receipt lines SHALL be unchanged.
+
+#### Scenario: A promoted relation names its tie
+
+- **WHEN** an agent saves the new relation `x.soothes` through `save-relations`
+- **THEN** the response's `next_action` names a `vocabulary-topics` save whose tie attributes carry `registry: relations` and `key: x.soothes`
+
+#### Scenario: A tie save offers no tie
+
+- **WHEN** an agent saves a tie in `vocabulary-topics`
+- **THEN** its response carries no tie step
+
+#### Scenario: A rename offers no tie
+
+- **WHEN** an agent saves `x.calms` and deprecates `x.soothes` in favour of `x.calms` in one save
+- **THEN** the response carries no tie step
+
 ### Requirement: A tie follows its entry
 
 A tie to a key that its registry no longer holds SHALL produce a finding and SHALL be ignored.
