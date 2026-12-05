@@ -19417,10 +19417,11 @@ def _frontmatter_source_candidates(page) -> list[dict[str, Any]]:
 
 
 def named_in_field(vault_root: Path, field: str, rel_paths: Iterable[str]) -> set[str] | None:
-    """The pages among `rel_paths` that some page names in its frontmatter `field`; None while the graph cannot say.
+    """The pages among `rel_paths` that some page names in its frontmatter `field`.
 
-    The core pack binds the field to a relation and a direction, so the named page is one end of each edge that
-    the field projects (`_page_level_edges`). Only that field's edges count, whatever else links the pages.
+    None while the graph cannot say. The core pack binds the field to a relation and a
+    direction, so the named page is one end of each edge that the field projects
+    (`_page_level_edges`). Only that field's edges count, whatever else links the pages.
     """
     binding = relation_registry.core_registry().frontmatter_fields().get(field)
     if binding is None:
@@ -19439,7 +19440,8 @@ def named_in_field(vault_root: Path, field: str, rel_paths: Iterable[str]) -> se
             found.update(
                 keys[str(row[0])]
                 for row in conn.execute(
-                    f"SELECT DISTINCT {named_end} FROM {edges} WHERE {named_end} IN ({_marks(batch)}) "  # noqa: S608
+                    f"SELECT DISTINCT {named_end} FROM {edges} "  # noqa: S608
+                    f"WHERE {named_end} IN ({_marks(batch)}) "
                     "AND origin = 'frontmatter' AND source_anchor = ?",
                     (*batch, field),
                 )
