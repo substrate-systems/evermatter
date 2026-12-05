@@ -746,6 +746,19 @@ def test_a_vault_without_recordings_says_so_from_an_index(vault, monkeypatch):
     assert all("file_type=?" in plan for plan in plans), plans
 
 
+def test_a_build_without_phrase_search_queues_no_comparison_and_ends_one_already_queued(vault, monkeypatch):
+    """A search that is switched off never answers. Queueing a comparison it can never finish, or returning the
+    stage for a retry, would retry the stage without end."""
+    from exomem import lexstore, media_types
+
+    monkeypatch.setattr(lexstore, "pages_of_types", lambda *_args, **_kwargs: ["Notes/talk.wav.md"])  # a recording
+    talk = "\n".join(invented_talk(1))
+    assert transcript_links.worth_comparing(vault, media_types.SUBTITLES, talk) is True
+    monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
+    assert transcript_links.worth_comparing(vault, media_types.SUBTITLES, talk) is False
+    assert transcript_links.compare_published(vault, "Notes/talk.srt.md") == []  # ended with no link, not retried
+
+
 @needs_decoder
 def test_a_vault_whose_subtitles_all_belong_to_recordings_takes_no_sample(vault, speech):
     supplied_recording(vault, speech)

@@ -326,7 +326,12 @@ def disclosure_of(
     try:
         scopes = egress.file_scopes(vault_root, rel_path, policy_module.load(vault_root))[0]
         tier = access.access_tier(vault_root, rel_path)
-        container = document_containers.parent_for_path(vault_root, rel_path)
+        try:
+            container = document_containers.parent_for_path(vault_root, rel_path)
+        except ValueError as error:
+            # A container whose binding no longer holds is refused by egress too: its readers cannot be named.
+            log.warning("transcript comparison: the container of %s cannot be read, so it is not used (%s)", rel_path, error)
+            return None
     except (*UNREADABLE, MembershipUnresolved, reserved_paths.ReservedPathLeafError) as error:
         # A store that cannot answer for a container is no answer, as egress treats it.
         log.warning("transcript comparison: the readers of %s cannot be named, so it is not used (%s)", rel_path, error)
@@ -538,7 +543,7 @@ def worth_comparing(vault_root: Path, media_type: str, text: str) -> bool:
     """
     from . import lexstore
 
-    if len(text) > READ_CHARACTERS or not can_hold_samples(text):
+    if len(text) > READ_CHARACTERS or not lexstore.phrase_search_enabled() or not can_hold_samples(text):
         # Text over the cap is never read for a comparison (`_read`), so it is not queued for one.
         return False
     return media_type in media_engines.SPEECH_KINDS or lexstore.pages_of_types(
@@ -548,7 +553,14 @@ def worth_comparing(vault_root: Path, media_type: str, text: str) -> bool:
 
 def can_hold_samples(text: str) -> bool:
     """Whether published text is long enough for a comparison: two samples of at least the word minimum."""
-    return _holds_samples(_words(text))
+    # Two samples need only their words, so a long text is counted from its start first.
+    head = text[:_COUNT_PREFIX]
+    if _holds_samples(_words(head)):
+        return True
+    return len(head) < len(text) and _holds_samples(_words(text))
+
+
+_COUNT_PREFIX = 64 * 1024
 
 
 def _holds_samples(words: list[str]) -> bool:
@@ -574,6 +586,10 @@ def compare_published(vault_root: Path, rel: str) -> list[tuple[str, tuple[str, 
     gains nothing. A comparison that runs past `COMPARISON_SECONDS` adds the links it has found. None when the
     index could not answer, so the stage is retried (D7).
     """
+    from . import lexstore
+
+    if not lexstore.phrase_search_enabled():
+        return []  # a search that is switched off or missing from this build never answers, so nothing waits on it
     started = time.monotonic()
     page = _read(vault_root, rel)
     if page is None:

@@ -4123,6 +4123,14 @@ def _usable() -> bool:
     return backend() != "python" and fts5_available()
 
 
+def phrase_search_enabled() -> bool:
+    """Whether `phrase_candidates` can ever answer in this process: the build has FTS5 and the switch allows it.
+
+    False means it never will, unlike a None from a catalogue that cannot answer now.
+    """
+    return _usable()
+
+
 def maintained_content_index_enabled() -> bool:
     """Whether ordinary BM25/substring recall is assigned to the sidecar."""
     return _usable()
