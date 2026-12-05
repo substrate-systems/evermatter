@@ -464,6 +464,10 @@ def run_arm(
         )
         return records
     if not prepared.exists():
+        # ``prepare.json`` is written only once preparation finished, so a copy without it is what a killed
+        # preparation left: no case ran on it, and preparing again replaces it.
+        for name in ("work", "golden"):
+            shutil.rmtree(arm_dir / name, ignore_errors=True)
         print(f"arm {arm['code']}: preparing the working copy", flush=True)
         made = state.prepare(arm_dir, inputs, arm["env"])
         made["work_bytes"] = state.disk_bytes(arm_dir / "work")

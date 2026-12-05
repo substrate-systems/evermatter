@@ -645,3 +645,31 @@ def test_a_page_the_agent_read_that_links_to_a_reference_marks_that_step(tmp_pat
     found = trace.marks(steps, _case("c1", ["Knowledge Base/Notes/shed-key.md"]), vault)
 
     assert found == {"Knowledge Base/Notes/shed-key.md": {"seen": 1, "opened": None}}
+
+
+def test_a_rerun_after_a_killed_preparation_prepares_again(tmp_path: Path, monkeypatch):
+    """Fails when a copy that a killed preparation left half built makes the rerun of the same run id refuse."""
+    run_dir = tmp_path / "run"
+    arm_dir = run_dir / "arms" / "S"
+    _write(arm_dir / "work" / "vault" / "half-copied.md", "partial")
+    _write(arm_dir / "golden" / "vault" / "half-copied.md", "partial")
+    seen = {}
+
+    def prepare(root: Path, inputs, arm_env):
+        seen["left over"] = (root / "work").exists() or (root / "golden").exists()
+        raise state.RestoreError("stop after the check")
+
+    monkeypatch.setattr(state, "prepare", prepare)
+    the_suite = type("FakeSuite", (), {"inputs": {"snapshot": {}}})()
+
+    with pytest.raises(state.RestoreError, match="stop after the check"):
+        run.run_arm(
+            run_dir,
+            {"code": "S", "inputs": "snapshot", "env": {}},
+            [_case("c1", ["Notes/Shed key.md"])],
+            the_suite,
+            run.Budget(total_usd=5, spent_usd=0),
+            budget_usd=1,
+        )
+
+    assert seen == {"left over": False}
