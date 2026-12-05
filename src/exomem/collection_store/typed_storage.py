@@ -489,8 +489,25 @@ def selected_current_values(conn, layout: Layout, row_id: int, selection, *, max
 
         return native_rows.selected_current_values(conn, layout, row_id, selection, max_bytes=max_bytes,
                                                    check=check, database=layout.database)
-    with closing(selected_page_values(conn, layout, [row_id], selection, max_bytes=max_bytes, check=check)) as rows:
-        return next(rows)[1]
+    # One row keeps its point lookup: the page reader's statement costs more per call than it saves here.
+    selected, residual, columns = _legacy_columns(layout, selection)
+    values = conn.execute(
+        f"SELECT i.row_version,t.row_version{',' if columns else ''}{','.join(columns)} FROM {layout.items} i "
+        f"LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id WHERE i.row_id=? AND i.collection_id=?",
+        (row_id, layout.collection_id),
+    ).fetchone()
+    if values is None or values[0] != values[1]:
+        raise TypedStorageError("typed current row is missing or stale")
+    return _decode_selected_legacy(values, selected, residual, selection, max_bytes=max_bytes, check=check)
+
+
+def _legacy_columns(layout, selection):
+    selected = [(ordinal, name) for ordinal, name in enumerate(layout.fields) if name in selection]
+    columns = [f"t.{part}{ordinal}" for ordinal, _ in selected for part in "tvk"]
+    residual = {name: tree for name, tree in selection.items() if name not in layout.fields}
+    if residual:
+        columns.append("t.r")
+    return selected, residual, columns
 
 
 def selected_page_values(conn, layout, row_ids, selection, *, max_bytes, check):
@@ -509,11 +526,7 @@ def selected_page_values(conn, layout, row_ids, selection, *, max_bytes, check):
         yield from native_rows.selected_page_values(conn, layout, row_ids, selection, max_bytes=max_bytes,
                                                     check=check, database=layout.database)
         return
-    selected = [(ordinal, name) for ordinal, name in enumerate(layout.fields) if name in selection]
-    columns = [f"t.{part}{ordinal}" for ordinal, _ in selected for part in "tvk"]
-    residual = {name: tree for name, tree in selection.items() if name not in layout.fields}
-    if residual:
-        columns.append("t.r")
+    selected, residual, columns = _legacy_columns(layout, selection)
     extra = "," + ",".join(columns) if columns else ""
     with closing(conn.execute(
         f"SELECT i.row_id,i.row_version,t.row_version{extra} FROM json_each(?) p CROSS JOIN {layout.items} i "

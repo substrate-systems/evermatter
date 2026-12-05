@@ -449,26 +449,44 @@ def selected_current_values(connection, layout: NativeLayout, row_id: int, selec
         result = decode(physical)
         if result is not None:
             return result
-    with closing(selected_page_values(connection, layout, [row_id], selection, max_bytes=max_bytes,
-                                     check=check, database=database)) as rows:
-        return next(rows)[1]
+    # One row keeps its point lookup: the page reader's statement costs more per call than it saves here.
+    selected, masks, residual, columns = _selected_columns(layout, selection, cap=None)
+    check()
+    row = connection.execute(
+        f"SELECT i.row_version,t.row_version,{','.join(columns)} "
+        f"FROM {layout.items} i LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id "
+        "WHERE i.row_id=? AND i.collection_id=?", (row_id, layout.collection_id),
+    ).fetchone()
+    check()
+    if row is None or row[0] != row[1]:
+        raise TypedStorageError("native current row is missing or stale")
+    metadata = {ordinal: FieldMetadata(connection, layout.collection_id, layout.generation, ordinal, database)
+                for ordinal, _ in selected}
+    return _decode_selected_current(connection, layout, row_id, selection, row, selected, masks, residual,
+                                    metadata, max_bytes=max_bytes, check=check, database=database)
 
 
-def selected_page_values(connection, layout: NativeLayout, row_ids, selection, *, max_bytes: int, check,
-                         database: str = "main"):
-    """Read the selected physical cells of a fixed page in one statement."""
+def _selected_columns(layout, selection, *, cap):
+    """The physical columns that hold ``selection``; ``cap`` leaves out a text cell longer than it."""
     selected = [(ordinal, name) for ordinal, name in enumerate(layout.fields) if name in selection]
     masks = tuple(sorted({ordinal // MASK_BITS for ordinal, _ in selected}))
     columns = ["t.values_bytes", *(f"t.m{ordinal}" for ordinal in masks)]
     for ordinal, _ in selected:
         # Closed SQLite storage types discriminate scalar cells from streamed containers.
+        bound = "" if cap is None else f" AND length(CAST(t.v{ordinal} AS BLOB))<={int(cap)}"
         cell = "NULL" if layout.codecs[ordinal] is Codec.JSON else (
-            f"CASE WHEN typeof(t.v{ordinal})<>'blob' "
-            f"AND length(CAST(t.v{ordinal} AS BLOB))<={int(max_bytes)} THEN t.v{ordinal} END")
+            f"CASE WHEN typeof(t.v{ordinal})<>'blob'{bound} THEN t.v{ordinal} END")
         columns.extend((cell, f"typeof(t.v{ordinal})"))
     residual = {name: tree for name, tree in selection.items() if name not in layout.fields}
     if residual:
         columns.append("typeof(t.r)")
+    return selected, masks, residual, columns
+
+
+def selected_page_values(connection, layout: NativeLayout, row_ids, selection, *, max_bytes: int, check,
+                         database: str = "main"):
+    """Read the selected physical cells of a fixed page in one statement."""
+    selected, masks, residual, columns = _selected_columns(layout, selection, cap=max_bytes)
     metadata = snapshot_fields(connection, layout.collection_id, layout.generation,
                                (ordinal for ordinal, _ in selected), database=database)
     check()
