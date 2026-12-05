@@ -469,7 +469,7 @@ def _menu_metadata(root: Path, overlays: Iterable[str]) -> Mapping[str, PageMeta
     from . import document_containers, project_keys
     from .vault_store import read
 
-    paths = (*overlays, project_keys.registry_relpath())
+    paths = (*overlays, project_keys.registry_relpath(root))
     candidates = (*paths, *(document_containers.claim_page_path(path) for path in paths))
     owned = read.owned_as_pages(root, candidates)
     with read.snapshot(root) as view:
@@ -580,7 +580,7 @@ class PageTieSelection:
 
         visible = egress.restricted_release_filter(self._root)
         if project_keys.registry_admitted(self._root, unrestricted=visible is None):
-            return project_keys.registry_relpath()
+            return project_keys.registry_relpath(self._root)
         return None
 
     @cached_property

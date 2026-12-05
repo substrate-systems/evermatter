@@ -18,6 +18,7 @@ code fixed before the registry existed:
 - H, raw and append-only pages: `raw`.
 - I, captured Sources whose compilation the attention queue tracks: `captured_source`.
 - J, pages whose file name follows their frontmatter title: `titled_name`.
+- K, entity pages: `entity`.
 - L, a collection's manifest page, a relation target only where the relation names collections:
   `collection_manifest`.
 
@@ -32,14 +33,16 @@ from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from . import capabilities
+from . import capabilities, kbdir
 from .cli_ops import OpError
-from .vault import kb_root
 from .vocabulary import registry
+
+if TYPE_CHECKING:
+    from .layout import Managed
 
 PACK = "note-types.yaml"
 # nosemgrep: ep-word-set -- The note-type registry schema fixes these five closed roles.
@@ -53,7 +56,7 @@ SOURCES_VALUES = frozenset({"required", "optional"})
 PARTITIONS = frozenset({"project", "domain", "medium", "none"})
 # nosemgrep: ep-word-set -- The typed writer implements these stem kinds; a pack entry picks one.
 STEMS = frozenset({"slug", "dated", "started"})
-#: The one parent folder a compiled type's folder sits in.
+#: The parent folder that a compiled area sits in under the `nested` layout.
 NOTES_FOLDER = "Notes"
 # nosemgrep: ep-word-set -- The typed writer renders these project shapes; a pack entry picks one.
 PROJECT_FIELDS = frozenset({"single", "list"})
@@ -83,8 +86,35 @@ def default_statuses() -> tuple[str, ...]:
     return tuple(yaml.safe_load(registry.pack_text(PACK))["default_statuses"])
 
 
+def folder_below_notes(folder: str) -> tuple[str, ...]:
+    """The segments of a type or home `folder` below the `Notes/` parent.
+
+    A folder value names its area with or without the parent: `Notes/Insights` and `Insights`
+    read the same. The parent belongs to the `nested` layout, so a reader that needs a layout's
+    path takes the area from here and adds the parent itself (`layout.area_folder`).
+    """
+    parts = PurePosixPath(folder).parts
+    return parts[1:] if parts[:1] == (NOTES_FOLDER,) else parts
+
+
+def compiled_parent(layout: kbdir.Layout | str | None = None) -> tuple[str, ...]:
+    """The folders that hold the compiled areas, below the managed root: the `Notes/` parent in `nested`, none in `root`.
+
+    Without `layout` it reads the managed root that the process is bound to.
+    """
+    chosen = kbdir.bound().layout if layout is None else kbdir.Layout(layout)
+    return (NOTES_FOLDER,) if chosen is kbdir.Layout.NESTED else ()
+
+
+def nested_folder(folder: str) -> str:
+    """`folder` as the `nested` layout spells it, below the `Notes/` parent."""
+    return "/".join((NOTES_FOLDER, *folder_below_notes(folder)))
+
+
 def registry_path(root: Path) -> Path:
-    return kb_root(root) / "_Schema" / "note-types.yaml"
+    from . import layout  # imported here: `layout` imports this module
+
+    return Path(root) / layout.schema_relpath(root, PACK)
 
 
 def overlay_path(root: Path) -> Path:
@@ -269,6 +299,11 @@ def profile(note_type: NoteType) -> bool:
     return note_type.profile
 
 
+def entity(note_type: NoteType) -> bool:
+    """Set L: entity pages, whose type groups live below the entity area."""
+    return note_type.role == "entity"
+
+
 def sink_exempt(note_type: NoteType) -> bool:
     """Pages that gather many candidates by design, so the episode sink report skips them."""
     return note_type.sink_exempt
@@ -308,16 +343,20 @@ class NoteTypeRegistry:
     types: Mapping[str, NoteType] = field(default_factory=dict)
     #: Each compiled folder's casefolded name, mapped to the type that owns it.
     folders: Mapping[str, str] = field(default_factory=dict)
+    #: The casefolded name of each area that a source, evidence or entity type declares.
+    held: frozenset[str] = frozenset()
 
 
 def _folder_name(folder: object, key: str) -> str:
-    """The one `Notes/<Name>` segment a compiled folder declares."""
-    parts = PurePosixPath(folder).parts if isinstance(folder, str) else ()
-    if len(parts) != 2 or parts[0] != NOTES_FOLDER or parts[1] in {".", ".."}:
+    """The casefolded area name that a type's `folder` declares, with or without its `Notes/` parent."""
+    below = folder_below_notes(folder) if isinstance(folder, str) else ()
+    # `.` and `..` are the relative-path tokens the filesystem fixes, not vocabulary.
+    if len(below) != 1 or below[0] in {".", ".."}:
         raise registry.RegistryError(
-            f"INVALID_NOTE_TYPE_FOLDER: {key} needs one {NOTES_FOLDER}/<Name> folder"
+            f"INVALID_NOTE_TYPE_FOLDER: {key} needs a single area name as its folder "
+            f"({NOTES_FOLDER}/<Name> or <Name>)"
         )
-    return parts[1].casefold()
+    return below[0].casefold()
 
 
 def _check_attributes(entry: registry.Entry, *, shipped: bool = False) -> None:
@@ -356,10 +395,14 @@ def _check_attributes(entry: registry.Entry, *, shipped: bool = False) -> None:
         raise registry.RegistryError(
             f"INVALID_NOTE_TYPE_ATTRIBUTE: {entry.key} index_row must be a token"
         )
-    if (role == "compiled") != ("folder" in attributes):
+    # Only a compiled type must name its area. A source, evidence or entity type may name an area,
+    # and a type with no role has no area that anything reads.
+    if (role == "compiled" and "folder" not in attributes) or (
+        role is None and "folder" in attributes
+    ):
         raise registry.RegistryError(
-            f"INVALID_NOTE_TYPE_FOLDER: {entry.key} declares a folder exactly when its "
-            "note-type role is compiled"
+            f"INVALID_NOTE_TYPE_FOLDER: {entry.key} must declare a folder when its note-type role "
+            "is compiled, and may declare a folder only with a note-type role"
         )
 
 
@@ -405,7 +448,8 @@ def _check_routable(entry: registry.Entry) -> None:
     from .semantic_contract import compiled_route_exempt
 
     folder = entry.attributes.get("folder")
-    if isinstance(folder, str) and compiled_route_exempt(folder):
+    # The router selects compiled pages only, so a source, evidence or entity area is never routed.
+    if entry.attributes.get("role") == "compiled" and isinstance(folder, str) and compiled_route_exempt(folder):
         raise registry.RegistryError(
             f"NOTE_TYPE_FOLDER_RESERVED: the write gate never routes {folder}, so no "
             f"{entry.key} page could be written there"
@@ -432,20 +476,27 @@ def _resolved_entry(
     return replace(entry, attributes={**inherited, **entry.attributes})
 
 
-def _index(entries: Mapping[str, registry.Entry]) -> tuple[dict[str, NoteType], dict[str, str]]:
+def _index(
+    entries: Mapping[str, registry.Entry],
+) -> tuple[dict[str, NoteType], dict[str, str], frozenset[str]]:
     types: dict[str, NoteType] = {}
     folders: dict[str, str] = {}
+    held: set[str] = set()
     for key, entry in entries.items():
         note_type = _note_type(entry)
         types[key] = note_type
+        if note_type.folder is None:
+            continue
+        name = _folder_name(note_type.folder, key)
         if note_type.role == "compiled":
-            name = _folder_name(note_type.folder, key)
             if name in folders:
                 raise registry.RegistryError(
                     f"NOTE_TYPE_FOLDER_TAKEN: {note_type.folder} already belongs to {folders[name]}"
                 )
             folders[name] = key
-    return types, folders
+        else:
+            held.add(name)
+    return types, folders, frozenset(held)
 
 
 def _registry(
@@ -458,12 +509,13 @@ def _registry(
     `entries` stays as the overlay wrote it, so a later save patches the vault's own row and
     never writes an inherited pack-only attribute back.
     """
-    types, folders = _index(entries if resolved is None else resolved)
+    types, folders, held = _index(entries if resolved is None else resolved)
     return NoteTypeRegistry(
         MappingProxyType(dict(entries)),
         findings,
         MappingProxyType(types),
         MappingProxyType(folders),
+        held,
     )
 
 
@@ -560,6 +612,38 @@ class _Adapter:
 
     def findings(self, typed: NoteTypeRegistry) -> tuple[Mapping[str, Any], ...]:
         return typed.findings
+
+    def admission(
+        self, vault_root: Path, candidate: NoteTypeRegistry, touched: Mapping[str, registry.Entry]
+    ) -> list[dict[str, str]]:
+        """Refuse an area that another role holds in a `root` vault, for the types a save touches.
+
+        The refusal needs the vault's layout, which the pack grammar cannot see, and it holds only
+        for a touched type: a type that already sits there stays usable until someone edits it.
+        """
+        from . import layout  # imported here: `layout` imports this module
+
+        findings: list[dict[str, str]] = []
+        for key in touched:
+            note_type = candidate.types.get(key)
+            if note_type is None or note_type.folder is None or candidate.entries[key].status != "active":
+                continue
+            area = PurePosixPath(str(layout.area_folder(note_type, layout.Layout.ROOT))).parts[0]
+            holder = layout.area_holder(
+                vault_root, area, types=candidate.types, own_key=key, role=note_type.role
+            )
+            if holder is not None:
+                findings.append({
+                    "code": "NOTE_TYPE_AREA_COLLIDES",
+                    "path": f"entries.{key}",
+                    "severity": "error",
+                    "detail": (
+                        f"{key} files its pages in {area}/, which is {holder}, and a root vault "
+                        "has a single folder namespace. Change `attributes.folder` of "
+                        f"{key} to a name that no other role uses."
+                    ),
+                })
+        return findings
 
     def put(
         self, document: dict[str, Any], key: str, entry: registry.Entry, *, existing: bool
@@ -712,6 +796,21 @@ class Basis:
     _snapshot: registry.Snapshot | None = field(default=None, init=False, repr=False)
     _attempted: bool = field(default=False, init=False, repr=False)
     _selection_error: registry.RegistryError | None = field(default=None, init=False, repr=False)
+    _managed: Managed | None = field(default=None, init=False, repr=False)
+
+    def managed(self) -> Managed | None:
+        """The `layout.Managed` of this basis's vault, read once; None for a basis bound to no vault.
+
+        The write gate asks which layout routes a page, and it judges a supplied page state
+        without reading the vault. Enrichment, which does read, asks first and keeps the answer here.
+        """
+        if self.root is None:
+            return None
+        if self._managed is None:
+            from . import layout  # imported here: `layout` imports this module
+
+            self._managed = layout.managed_of(self.root)
+        return self._managed
 
     def _load(self) -> None:
         self._attempted = True
@@ -751,7 +850,9 @@ class Basis:
 
     def reading(self) -> Basis:
         """This basis for a page the operation only reads or rewrites links in."""
-        return replace(self, refuses=False)
+        reading = replace(self, refuses=False)
+        reading._managed = self._managed
+        return reading
 
     def _withheld(self) -> Resolution:
         from .governance.principal import current_principal
@@ -793,6 +894,13 @@ class Basis:
             return self._withheld()
         key = extension.folders.get(name)
         return Resolution(extension.types[key]) if key is not None else _UNREGISTERED
+
+    def holds_area(self, name: str) -> bool:
+        """Whether a source, evidence or entity type declares the area `name` (casefolded).
+
+        An overlay that cannot be admitted leaves the shipped areas only, as `keys` does.
+        """
+        return name in (self._extension() or shipped_registry()).held
 
     def keys(self, predicate: Predicate) -> tuple[str, ...]:
         """Every type key the predicate selects, for a query over stored type keys.

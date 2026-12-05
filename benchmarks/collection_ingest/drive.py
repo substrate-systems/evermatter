@@ -113,7 +113,7 @@ def init_vault(python: Path, env: dict[str, str], vault: Path, state: Path) -> d
     """Scaffold the Knowledge Base through the public CLI: the server refuses to boot without it."""
     started = time.perf_counter()
     done = subprocess.run(
-        [str(python), "-m", "exomem", "init", "--vault", str(vault)],
+        [str(python), "-m", "exomem", "init", "--vault", str(vault), "--layout", "nested"],
         env=env, cwd=str(state), capture_output=True, text=True, check=False, timeout=600,
     )
     return {

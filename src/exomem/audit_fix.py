@@ -71,6 +71,7 @@ from . import (
 )
 from . import audit as audit_module
 from . import find as find_module
+from .kbdir import managed_join
 from .vault import (
     PathGuardError,
     PlannedWrite,
@@ -91,7 +92,7 @@ from .vault import (
 log = logging.getLogger(__name__)
 
 
-# Sub-folders within Knowledge Base that are append-only or infra and should
+# Sub-folders within the managed root that are append-only or infra and should
 # be skipped during the canonicalization sweep.
 _SKIP_KB_SUBDIRS = frozenset({
     "Sources", "Evidence", "_Schema", "_trash", "_archive", "_attachments",
@@ -165,7 +166,7 @@ def _normalize_frontmatter_wikilinks(
         if warning:
             warnings.append(warning)
             continue
-        rendered = render_wikilink_target(canonical, vault_root)
+        rendered = render_wikilink_target(canonical, vault_root, resolver=resolver)
         if rendered == target and not alias:
             continue
         replacement = f"[[{rendered}{alias}]]" if alias else f"[[{rendered}]]"
@@ -186,7 +187,7 @@ def _walk_compiled_pages(vault_root: Path, kb: Path):
     if not mode.store_mode_for_reads(root):
         yield from _walk_compiled(kb)
         return
-    prefix = kb.relative_to(root).as_posix() + "/"
+    prefix = managed_join("")
     with read.snapshot(root) as view:
         stored = [
             root / meta.path for meta in view.pages(prefix)
@@ -745,7 +746,8 @@ def _apply_whole(vault_root: Path, kb: Path, rewrites: list[_Rewrite], report: A
     index_pages = {
         _page_key(vault_root, kb / "index.md"),
         _page_key(vault_root, kb / "Sources" / "index.md"),
-        _page_key(vault_root, kb / "Notes" / "index.md"),
+        # The Notes hub exists only below the `Notes/` parent of a `nested` vault; in `root` this is the top index.
+        _page_key(vault_root, kb.joinpath(*note_types.compiled_parent(), "index.md")),
         _page_key(vault_root, kb / "Entities" / "index.md"),
     }
     planned_index_writes = {

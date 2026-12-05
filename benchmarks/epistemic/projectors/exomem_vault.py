@@ -80,19 +80,19 @@ TYPE_TO_KIND: Mapping[str, str] = {
 #: fairness evidence, not an extension point for a scenario or provider run.
 KIND_MAPPING_EVIDENCE: Mapping[str, tuple[str, ...]] = MappingProxyType(
     {
-        "source": ("src/exomem/_scaffold/_Schema/references/page-types.md:115",),
-        "research-note": ("src/exomem/_scaffold/_Schema/references/page-types.md:157",),
-        "insight": ("src/exomem/_scaffold/_Schema/references/page-types.md:201",),
-        "pattern": ("src/exomem/_scaffold/_Schema/references/page-types.md:277",),
-        "failure": ("src/exomem/_scaffold/_Schema/references/page-types.md:239",),
-        "experiment": ("src/exomem/_scaffold/_Schema/references/page-types.md:373",),
-        "production-log": ("src/exomem/_scaffold/_Schema/references/page-types.md:508",),
-        "entity": ("src/exomem/_scaffold/_Schema/references/page-types.md:567",),
+        "source": ("src/exomem/_scaffold/_Schema/references/page-types.md:117",),
+        "research-note": ("src/exomem/_scaffold/_Schema/references/page-types.md:159",),
+        "insight": ("src/exomem/_scaffold/_Schema/references/page-types.md:203",),
+        "pattern": ("src/exomem/_scaffold/_Schema/references/page-types.md:279",),
+        "failure": ("src/exomem/_scaffold/_Schema/references/page-types.md:241",),
+        "experiment": ("src/exomem/_scaffold/_Schema/references/page-types.md:375",),
+        "production-log": ("src/exomem/_scaffold/_Schema/references/page-types.md:510",),
+        "entity": ("src/exomem/_scaffold/_Schema/references/page-types.md:569",),
         "entity:decision": (
-            "src/exomem/_scaffold/_Schema/references/page-types.md:567",
-            "src/exomem/_scaffold/_Schema/references/page-types.md:637",
+            "src/exomem/_scaffold/_Schema/references/page-types.md:569",
+            "src/exomem/_scaffold/_Schema/references/page-types.md:639",
         ),
-        "sources_fallback": ("src/exomem/_scaffold/_Schema/references/page-types.md:117",),
+        "sources_fallback": ("src/exomem/_scaffold/_Schema/references/page-types.md:119",),
     }
 )
 
@@ -150,22 +150,22 @@ FIELD_DECLARATIONS: tuple[FieldDeclaration, ...] = (
     FieldDeclaration(
         field="current",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:31",
+        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:33",
     ),
     FieldDeclaration(
         field="revision_of",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:36",
+        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:38",
     ),
     FieldDeclaration(
         field="prior_revision",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:36",
+        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:38",
     ),
     FieldDeclaration(
         field="cites",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:34",
+        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:36",
     ),
     FieldDeclaration(
         field="contradicts",
@@ -180,7 +180,7 @@ FIELD_DECLARATIONS: tuple[FieldDeclaration, ...] = (
     FieldDeclaration(
         field="authored_by",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:128",
+        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:130",
     ),
     FieldDeclaration(
         field="locator",
@@ -190,7 +190,7 @@ FIELD_DECLARATIONS: tuple[FieldDeclaration, ...] = (
     FieldDeclaration(
         field="open_question",
         status="declared",
-        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:190",
+        evidence="src/exomem/_scaffold/_Schema/references/page-types.md:192",
     ),
     FieldDeclaration(
         field="uncertainty",

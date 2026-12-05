@@ -33,7 +33,7 @@ RECHECK_SECONDS = 10.0
 # shipped Records deadline. A new borrow or pin waits for it within its own read's deadline.
 SETTLE_DRAIN_SECONDS = 1.0
 ATTENTION_SECONDS = 15 * 60.0
-REMEDY = ("wait for vault sync to deliver Knowledge Base/_Collections/collections.sqlite, or "
+REMEDY = ("wait for vault sync to deliver _Collections/collections.sqlite in the managed root, or "
           "continue from this host's copy with adopt-local: maintain_memory(mode=\"collections-store-adopt-local\") "
           "while the service runs, `evermatter collections adopt-local` once it is stopped")
 SYNC_PENDING = "COLLECTION_STORE_SYNC_PENDING"

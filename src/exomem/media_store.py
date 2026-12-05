@@ -1103,13 +1103,14 @@ def bound_originals(
     from .backfill import iter_kb_files
     from .vault import parse_frontmatter
 
+    subtree = root is not None  # a caller's own folder is below the managed root, not the managed root
     root = root if root is not None else managed_root(vault)
     if not root.is_dir():
         return
     from .vault_store import read as store_read
 
     archive = originals.ArchiveReads(vault)
-    for sidecar in iter_kb_files(root):
+    for sidecar in iter_kb_files(root, subtree=subtree):
         if sidecar.suffix.lower() != ".md":
             continue
         rel = sidecar.relative_to(vault).as_posix()
@@ -3876,12 +3877,15 @@ def local_originals(vault: Path, paths: tuple[str | Path, ...], *, read: bool = 
         if not target.is_absolute():
             target = root / target
         relative = target.relative_to(root).as_posix()
+        # The vault root itself (the managed root of a `root` vault) spells "."; every entry is below it.
+        if relative == ".":
+            relative = ""
         prefixes.append(relative)
         if originals.is_note_path(relative):
             prefixes.append(relative[:-3])
     folders = {prefix for prefix in prefixes if (root / prefix).is_dir()}
     def selected(relative: str) -> bool:
-        return any(relative == prefix or relative.startswith(prefix + "/") for prefix in prefixes)
+        return any(not prefix or relative == prefix or relative.startswith(prefix + "/") for prefix in prefixes)
 
     seen: set[Path] = set()
     with ExitStack() as stack:
@@ -5356,7 +5360,7 @@ def _eviction_pass(
 # the cell can make that count final: the backup does not stop it, so a zero latches eviction off.
 
 # A complete census repeats at most this often; an unknown one waits as long. One hour keeps a walk of the
-# Knowledge Base rare while a restore that brings back evicted originals is seen within the hour.
+# the managed root rare while a restore that brings back evicted originals is seen within the hour.
 CENSUS_INTERVAL_SECONDS = 3600
 # The drain wire protocol counts physical objects, independent of logical filing count.
 DRAIN_UNIT = "physical_objects"

@@ -425,7 +425,10 @@ class _Publisher:
             raise _Retry("publication intent changed")
         for parent in (self.kb_parent, self.parent, self.workspace):
             if parent is not None:
-                self.filesystem.validate_directory(parent).require()
+                # The vault root of a `root` vault has no name in a parent to check.
+                self.filesystem.validate_directory(
+                    parent, require_name=bool(getattr(parent, "named", False))
+                ).require()
 
     def validate_head(self, value):
         if not isinstance(value, dict):
@@ -1403,7 +1406,7 @@ def publish_replica(
     a random name, permissions or the lease alone cannot establish custody.
     Disposable isolated callers supply their own custody. No replica is ever
     opened by SQLite for writing; this foundation proves no live sync configuration.
-    The vault's ordinary Knowledge Base directory must already exist.
+    The vault's ordinary managed root directory must already exist.
     """
     return _run(vault_root, writer, authority_check, deadline, cancelled, stage_new=True, force=force)
 
