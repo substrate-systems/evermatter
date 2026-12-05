@@ -78,6 +78,17 @@ resource "b2_bucket" "cell_staging" {
     }
   }
 
+  dynamic "cors_rules" {
+    for_each = length(var.staging_export_allowed_origins) == 0 ? [] : [var.staging_export_allowed_origins]
+    content {
+      cors_rule_name  = "browser-vault-export"
+      allowed_origins = cors_rules.value
+      # Home reads ciphertext from a signed GET URL. B2 authorizes the URL independently of CORS.
+      allowed_operations = ["s3_get"]
+      max_age_seconds    = 0
+    }
+  }
+
   lifecycle {
     prevent_destroy = true
   }
