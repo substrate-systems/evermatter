@@ -1049,7 +1049,7 @@ def title_key_from_bytes(raw: bytes, path: Path | str) -> str | None:
     return title_key(title) if title else None
 
 
-def _free_name_key(name: str) -> str:
+def free_name_key(name: str) -> str:
     """The key under which two file names count as one in a folder.
 
     NFKC, not the vault's NFC `vault_name_key`: every door opens a path through its NFKC spelling and
@@ -1109,9 +1109,9 @@ def unique_path(
     if excluding is not None and vault_root is not None:
         own = PurePosixPath(excluding)
         if own.parent.as_posix() == relative_posix(directory, vault_root):
-            own_key, taken_elsewhere = _free_name_key(own.name), name_taken
+            own_key, taken_elsewhere = free_name_key(own.name), name_taken
             name_taken = lambda name: (  # noqa: E731
-                _free_name_key(name) != own_key and taken_elsewhere(name)
+                free_name_key(name) != own_key and taken_elsewhere(name)
             )
     return directory / _first_free_name(stem, suffix, name_taken, title_held)
 
@@ -1124,7 +1124,7 @@ def _names_taken(directory: Path, name: str, vault_root: Path | None) -> Callabl
 
         # The claims hold NFC keys; fold them onto the key that `candidate` is tested by.
         reserved = frozenset(
-            _free_name_key(key)
+            free_name_key(key)
             for key in prior_claims.reserved_names(
                 vault_root, directory.relative_to(vault_root).as_posix()
             )
@@ -1132,9 +1132,9 @@ def _names_taken(directory: Path, name: str, vault_root: Path | None) -> Callabl
         stored = _stored_folder_keys(vault_root, directory, name)
         if stored is not None:
             held = stored | reserved
-            return lambda candidate: _free_name_key(candidate) in held
+            return lambda candidate: free_name_key(candidate) in held
     try:
-        taken = {_free_name_key(entry.name) for entry in directory.iterdir()} | reserved
+        taken = {free_name_key(entry.name) for entry in directory.iterdir()} | reserved
     except OSError:
         # Unlistable, most often because it does not exist yet. `exists()` is
         # the weaker test -- case-sensitive on Linux -- but it is the only one
@@ -1142,9 +1142,9 @@ def _names_taken(directory: Path, name: str, vault_root: Path | None) -> Callabl
         # assumed to pass, or an unlistable-but-populated directory would hand
         # back a path that already holds another note.
         return lambda candidate: (
-            (directory / candidate).exists() or _free_name_key(candidate) in reserved
+            (directory / candidate).exists() or free_name_key(candidate) in reserved
         )
-    return lambda candidate: _free_name_key(candidate) in taken
+    return lambda candidate: free_name_key(candidate) in taken
 
 
 def numbered_stem(stem: str, number: int, suffix: str = ".md") -> str:
@@ -1187,7 +1187,7 @@ def _stored_folder_keys(vault_root: Path, directory: Path, name: str) -> set[str
     if not read.serves(root, f"{folder}/{name}" if folder else name):
         return None
     with read.snapshot(root) as view:
-        return {_free_name_key(child.name) for child in view.children(folder)}
+        return {free_name_key(child.name) for child in view.children(folder)}
 
 
 @dataclass

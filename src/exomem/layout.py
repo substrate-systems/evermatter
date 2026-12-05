@@ -33,7 +33,7 @@ import yaml
 from . import collection_profiles, extraction_parts, homes, kbdir, note_types, vault
 from .cli_ops import OpError
 from .held_fs import vault_name_key
-from .vault import corrected_title_name, fit_filename
+from .vault import corrected_title_name, fit_filename, free_name_key
 
 
 class Layout(StrEnum):
@@ -555,8 +555,8 @@ def _join(new_dir: str, filename: str) -> str:
 def allocate(placements: Iterable[Placement]) -> Allocations:
     """Give every page a final path, with derived names unique across the vault.
 
-    Names compare under `vault_name_key`. Pages that hold a name, fixed and derived alike,
-    share a single namespace. A fixed name never changes, so a derived name that equals it takes a
+    Names compare under `free_name_key` (NFKC, then casefold), the key by which a path finds its page.
+    Pages that hold a name, fixed and derived alike, share a single namespace. A fixed name never changes, so a derived name that equals it takes a
     suffix whatever the order. Among derived names that collide, the first by current path
     keeps the plain name, and each later page takes the lowest ` (n)` that no page holds, from
     ` (2)`. A page that keeps its plain name is never pushed off it by another page's suffix.
@@ -565,7 +565,7 @@ def allocate(placements: Iterable[Placement]) -> Allocations:
     """
     ordered = sorted(placements, key=lambda placement: placement.current_path)
     taken = {
-        vault_name_key(placement.stem)
+        free_name_key(placement.stem)
         for placement in ordered
         if placement.name_class is NameClass.FIXED and placement.holds_name
     }
@@ -588,7 +588,7 @@ def allocate(placements: Iterable[Placement]) -> Allocations:
         if fitted is None:
             unmappable.append(Unmappable(placement.current_path, UNMAPPABLE_NO_NAME_FITS))
             continue
-        key = vault_name_key(fitted[0])
+        key = free_name_key(fitted[0])
         if key in taken or key in plain_names:
             later.append((placement, key))
             continue
@@ -614,8 +614,8 @@ def allocate(placements: Iterable[Placement]) -> Allocations:
             if fitted is None:
                 unmappable.append(Unmappable(placement.current_path, UNMAPPABLE_NO_NAME_FITS))
                 break
-            if vault_name_key(fitted[0]) not in taken:
-                taken.add(vault_name_key(fitted[0]))
+            if free_name_key(fitted[0]) not in taken:
+                taken.add(free_name_key(fitted[0]))
                 next_number[key] = number + 1
                 chosen[placement.current_path] = Allocation(
                     placement.current_path,
@@ -627,7 +627,7 @@ def allocate(placements: Iterable[Placement]) -> Allocations:
             number += 1
     by_path: dict[str, list[str]] = {}
     for allocation in chosen.values():
-        by_path.setdefault(vault_name_key(allocation.new_path), []).append(allocation.current_path)
+        by_path.setdefault(free_name_key(allocation.new_path), []).append(allocation.current_path)
     for group in by_path.values():
         if len(group) > 1:
             unmappable.extend(

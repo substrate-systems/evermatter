@@ -103,7 +103,7 @@ value, when set, applies without reading the file.
 
 ### Requirement: Filesystem-Safe Title Names
 
-Under `title` style, a derived filename SHALL be safe on Windows, macOS and Linux alike, and safe as a wikilink target, by applying the union of their restrictions everywhere. Exomem SHALL remove or replace each character that those restrictions forbid, fall back to the slug style for a title with no usable name, cut the name under the filename byte cap, and normalise the result to NFKC.
+Under `title` style, a derived filename SHALL be safe on Windows, macOS and Linux alike, and safe as a wikilink target, by applying the union of their restrictions everywhere. Exomem SHALL remove the characters `< > : " / \ | ? *`, control characters and trailing dots or spaces, replace each of `# [ ] ^ |` with a space, fall back to the slug style for a title with no usable name, cut the name under the filename byte cap, and normalise the result to NFKC.
 
 #### Scenario: Reserved characters are removed, not transliterated
 
@@ -148,7 +148,7 @@ Under `title` style, a derived filename SHALL be safe on Windows, macOS and Linu
 
 - **GIVEN** a vault configured with filename style `title`
 - **WHEN** a note titled `検索の失敗：再現（２回目）！` is written
-- **THEN** the filename is `検索の失敗再現(2回目)!.md` or another name that NFKC leaves unchanged
+- **THEN** the filename is `検索の失敗 再現(2回目)!.md`, a name that NFKC leaves unchanged
 - **AND** the stored title is `検索の失敗：再現（２回目）！`
 
 ### Requirement: A Changed Filename Is Reported

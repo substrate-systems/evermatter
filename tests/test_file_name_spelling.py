@@ -190,3 +190,5 @@ def test_one_unreadable_entry_does_not_hide_the_rest_of_its_folder(vault: Path) 
     assert "locked-note.md" not in names
     assert [item["name"] for item in listed["diagnostics"]["skipped_entries"]] == ["locked-note.md"]
     assert listed["outcome"].startswith("This listing is partial")
+    # The line is for the person, so it leaves the field name to the diagnostics.
+    assert "skipped_entries" not in listed["outcome"]

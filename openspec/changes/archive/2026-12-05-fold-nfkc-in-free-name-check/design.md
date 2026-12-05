@@ -2,7 +2,7 @@
 
 ## Decision
 
-The free-name check keys a name by `vault_name_key(name, form="NFKC")`, in one helper (`vault._free_name_key`) that the disk listing, the store listing, the claimed prior names and the rename's own-name test all use.
+The free-name check keys a name by `vault_name_key(name, form="NFKC")`, in one helper (`vault.free_name_key`) that the disk listing, the store listing, the claimed prior names and the rename's own-name test all use.
 A candidate and every taken name fold to the same key, so a name that NFKC folds onto a taken one counts as taken and takes the collision number.
 
 Why NFKC and not the vault's NFC key: every door opens a path through its NFKC spelling and requires exactly one on-disk name with that spelling.
