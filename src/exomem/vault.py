@@ -10721,16 +10721,19 @@ def _machinery_index(vault_root: Path) -> Mapping[str, list[str]]:
 class _LinkNames:
     """Obsidian's link index of a single resolver state: the pages it holds, the rule over them, and the machinery files.
 
-    The machinery files are read when a writer first asks for a short link, which only a `root` vault does.
+    The page index is the resolver's own (`WikilinkResolver.link_index`), which every patch keeps in step,
+    so this object builds nothing from the pages. The rule caches what it reads of a basename group, so a
+    patch drops this object and the next asker gets a rule over the patched index. The machinery files are
+    read when a writer first asks for a short link, which only a `root` vault does.
     """
 
     __slots__ = ("_machinery", "_vault_root", "index", "rule")
 
-    def __init__(self, vault_root: Path, paths: Iterable[str]) -> None:
+    def __init__(self, vault_root: Path, index: obsidian_links.Index) -> None:
         self._vault_root = vault_root
         self._machinery: Mapping[str, list[str]] | None = None
-        self.index = obsidian_links.build_index(paths)
-        self.rule = obsidian_links.IndexResolver(self.index)
+        self.index = index
+        self.rule = obsidian_links.IndexResolver(index)
 
     @property
     def machinery(self) -> Mapping[str, list[str]]:
@@ -10785,9 +10788,9 @@ class WikilinkResolver:
     #: The token of the resident publication whose maps these are, so a reader may keep what it
     #: derives from them beside that token. Every patch drops it; only the publisher sets it.
     publication: object | None = None
-    #: Obsidian's link index of the pages this resolver holds. Built on the first step-6 lookup or short-form
-    #: request, and dropped by every patch, so a copy made by `from_maps` starts with none. The machinery
-    #: folders' files are kept apart (`_MACHINERY_ON_DISK`), so a patch does not drop them.
+    #: The rule and the machinery files over `link_index`, made on the first step-6 lookup or short-form request
+    #: and dropped by every patch. The machinery folders' files are kept apart (`_MACHINERY_ON_DISK`), so a
+    #: patch does not drop them.
     _link_names: _LinkNames | None = None
     #: The prior-path claims read for these maps (`prior_claims`); every patch drops them.
     _prior_claims: Any = None
@@ -10804,6 +10807,11 @@ class WikilinkResolver:
         self.stems: dict[str, tuple[str, ...]] = {}
         self.titles: dict[str, tuple[str, ...]] = {}
         self.candidates_by_key: dict[str, tuple[WikilinkCandidate, ...]] = {}
+        # Obsidian's link index of the pages above (`obsidian_links.build_index`): the basename key of each
+        # visible Markdown page, mapped to the sorted paths that hold it. Every patch keeps it in step, as it
+        # keeps `stems`, and it persists the same way: a bucket is replaced and never edited, so a fork's copy
+        # of the dict is independent.
+        self.link_index: dict[str, tuple[str, ...]] = {}
         self._build()
 
     @classmethod
@@ -10814,7 +10822,13 @@ class WikilinkResolver:
     ) -> WikilinkResolver:
         """Build resolver maps from already-read paths/titles without I/O."""
         resolver = cls.from_maps(
-            vault_root, full_paths=(), kb_stripped=(), stems={}, titles={}, candidates_by_key={}
+            vault_root,
+            full_paths=(),
+            kb_stripped=(),
+            stems={},
+            titles={},
+            candidates_by_key={},
+            link_index={},
         )
         normalized = sorted(
             (str(rel_path).replace("\\", "/").lstrip("/"), *_keyed_title(title))
@@ -10867,11 +10881,14 @@ class WikilinkResolver:
         stems: Mapping[str, tuple[str, ...]],
         titles: Mapping[str, tuple[str, ...]],
         candidates_by_key: Mapping[str, tuple[WikilinkCandidate, ...]],
+        link_index: Mapping[str, tuple[str, ...]] | None = None,
     ) -> WikilinkResolver:
         """A resolver over copies of another resolver's maps, without I/O.
 
         The buckets are tuples that no patch edits, so copying each map is
-        enough: patching the result never changes the maps it came from.
+        enough: patching the result never changes the maps it came from. A caller that holds the
+        `link_index` of the resolver it copies passes it, and the copy keeps it in step from there.
+        Without it the index is built from `candidates_by_key`, which reads every page's path.
         """
         resolver = cls.__new__(cls)
         resolver.vault_root = Path(vault_root)
@@ -10880,6 +10897,16 @@ class WikilinkResolver:
         resolver.stems = dict(stems)
         resolver.titles = dict(titles)
         resolver.candidates_by_key = dict(candidates_by_key)
+        resolver.link_index = (
+            dict(link_index)
+            if link_index is not None
+            else {
+                key: tuple(sorted(group))
+                for key, group in obsidian_links.build_index(
+                    candidate.path for group in candidates_by_key.values() for candidate in group
+                ).items()
+            }
+        )
         return resolver
 
     def fork(self) -> WikilinkResolver:
@@ -10895,6 +10922,7 @@ class WikilinkResolver:
             stems=self.stems,
             titles=self.titles,
             candidates_by_key=self.candidates_by_key,
+            link_index=self.link_index,
         )
         copy.publication = self.publication
         copy._prior_claims = self._prior_claims
@@ -10929,17 +10957,15 @@ class WikilinkResolver:
         return None
 
     def link_names(self) -> _LinkNames:
-        """Obsidian's link index of the pages this resolver holds.
+        """Obsidian's link index of the pages this resolver holds, with the rule over it.
 
         The resolver's corpus skips the machinery folders, so those files are not in the index and a link into
-        them stays unresolved. The index is built once per resolver state: every patch drops it.
+        them stays unresolved. The index is `link_index`, which no lookup builds: the rule over it is made
+        once per resolver state, and every patch drops it.
         """
         names = self._link_names
         if names is None:
-            names = self._link_names = _LinkNames(
-                self.vault_root,
-                (candidate.path for group in self.candidates_by_key.values() for candidate in group),
-            )
+            names = self._link_names = _LinkNames(self.vault_root, self.link_index)
         return names
 
     def obsidian_match(
@@ -11004,6 +11030,8 @@ class WikilinkResolver:
         self.full_paths.add(no_ext)
         self.kb_stripped.add(managed_relative(no_ext))
         _insert_into_bucket(self.stems, wikilink_keys(rel_path, None)[1], no_ext)
+        if obsidian_links.visible(rel_path):
+            _insert_into_bucket(self.link_index, obsidian_links.basename_key(rel_path), rel_path)
         if title_lower:
             _insert_into_bucket(self.titles, title_lower, no_ext)
 
@@ -11016,6 +11044,7 @@ class WikilinkResolver:
         self.publication = None
         self._link_names = None
         self._prior_claims = None
+        _discard_from_bucket(self.link_index, obsidian_links.basename_key(rel_path), rel_path)
         remaining = tuple(candidate for candidate in previous if candidate.path != rel_path)
         if remaining:
             self.candidates_by_key[no_ext] = remaining

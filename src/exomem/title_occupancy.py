@@ -41,7 +41,8 @@ def name_holder(
 ) -> Callable[[str], bool]:
     """For one write, the question whether an owned page anywhere in the vault has a file name, under `vault_name_key`.
 
-    A file-mode vault answers from the link index of the resolver that `resolver` returns. A store-mode
+    A file-mode vault answers from the link index that the resolver which `resolver` returns keeps in step
+    with its pages (`WikilinkResolver.link_index`), so a write builds none. A store-mode
     vault answers from the name index that this process keeps for the store (`read.page_names`), which its
     own commits move, so a create reads no page list. Neither reads the vault's folders. Every page counts,
     whatever the writer may see: a name that a withheld page holds would make a bare link ambiguous for its
@@ -58,7 +59,7 @@ def name_holder(
                     taken = page_names(vault_root, view)
             return any(not in_excluded_scan_dir(path) for path in taken.get(key, ()))
         answerer = resolver()
-        return answerer is not None and bool(answerer.link_names().index.get(key))
+        return answerer is not None and bool(answerer.link_index.get(key))
 
     return held
 

@@ -1306,7 +1306,11 @@ class SemanticCorpusContext:
     identity_census: StableIdentityCensus
     registry: relation_registry.RelationRegistry = field(repr=False, compare=False)
     writer_visibility: Any = field(default=_DECIDE, repr=False, compare=False)
-    #: Obsidian's rule over this snapshot's pages, built on the first link that no earlier step resolves.
+    #: Obsidian's link index of this snapshot's pages (`WikilinkResolver.link_index`), carried from the resolver
+    #: that the snapshot was built or patched from, as the other resolver maps are. None for a snapshot built
+    #: without it: the rule then reads the pages' paths.
+    resolver_link_index: Mapping[str, tuple[str, ...]] | None = field(default=None, repr=False, compare=False)
+    #: Obsidian's rule over this snapshot's pages, made on the first link that no earlier step resolves.
     obsidian_rule: list = field(default_factory=list, init=False, repr=False, compare=False)
     #: The prior-path claims its links resolved against when those are not the index's current
     #: ones: a move's after corpus binds the claims its commit leaves (`PriorClaims.with_pages`).
@@ -1335,6 +1339,8 @@ class SemanticCorpusContext:
         object.__setattr__(self, "resolver_kb_stripped", frozenset(self.resolver_kb_stripped))
         object.__setattr__(self, "resolver_stems", _frozen_buckets(self.resolver_stems))
         object.__setattr__(self, "resolver_titles", _frozen_buckets(self.resolver_titles))
+        if self.resolver_link_index is not None:
+            object.__setattr__(self, "resolver_link_index", _frozen_buckets(self.resolver_link_index))
         object.__setattr__(
             self,
             "raw_target_dependencies",
@@ -1399,6 +1405,7 @@ class SemanticCorpusContext:
             stems=self.resolver_stems,
             titles=self.resolver_titles,
             candidates_by_key=self.resolver_candidates_by_key,
+            link_index=self.resolver_link_index,
             rule_cache=self.obsidian_rule,
             bound_claims=self.prior_claims,
         )
@@ -2388,6 +2395,7 @@ def current_store_writer_resolver(vault_root: Path) -> vault.WikilinkResolver | 
         stems=context.resolver_stems,
         titles=context.resolver_titles,
         candidates_by_key=context.resolver_candidates_by_key,
+        link_index=context.resolver_link_index,
     )
     resolver.on_entries_changed(context.unparsed_titles.items(), ())
     return resolver
@@ -2548,7 +2556,9 @@ def _obsidian_reference(
 ) -> ReferenceWikilinkResolution:
     """Step 6 of the resolver's order for a link that no earlier step resolved: the writer's last step."""
     found = vault.obsidian_candidate(
-        _obsidian_rule(context.obsidian_rule, context.resolver_candidates_by_key),
+        _obsidian_rule(
+            context.obsidian_rule, context.resolver_candidates_by_key, context.resolver_link_index
+        ),
         context.resolver_candidates_by_key,
         cleaned,
         visible=visible,
@@ -2912,6 +2922,7 @@ def _link_snapshot(
             stems=context.resolver_stems,
             titles=context.resolver_titles,
             candidates_by_key=context.resolver_candidates_by_key,
+            link_index=context.resolver_link_index,
             rule_cache=context.obsidian_rule,
         ),
         reference_owners,
@@ -5365,6 +5376,7 @@ def build_corpus_context_with_census(
             stems=context.resolver_stems,
             titles=context.resolver_titles,
             candidates_by_key=context.resolver_candidates_by_key,
+            link_index=context.resolver_link_index,
             rule_cache=context.obsidian_rule,
         )
         facts = _derive_relation_facts(root, page_states, resolver, corpus_registry)  # type: ignore[arg-type]
@@ -6340,6 +6352,7 @@ def _context_with_page_delta(
             stems=resolver_source.resolver_stems,
             titles=resolver_source.resolver_titles,
             candidates_by_key=resolver_source.resolver_candidates_by_key,
+            link_index=resolver_source.resolver_link_index,
             rule_cache=resolver_source.obsidian_rule,
             bound_claims=prior_claims,
         )
@@ -6358,6 +6371,7 @@ def _context_with_page_delta(
             stems=base.resolver_stems,
             titles=base.resolver_titles,
             candidates_by_key=base.resolver_candidates_by_key,
+            link_index=base.resolver_link_index,
         )
         resolver.on_entries_changed(updated.items(), removed)
         resolver.bound_claims = prior_claims
@@ -6369,6 +6383,7 @@ def _context_with_page_delta(
             stems=base.resolver_stems,
             titles=base.resolver_titles,
             candidates_by_key=base.resolver_candidates_by_key,
+            link_index=base.resolver_link_index,
             rule_cache=base.obsidian_rule,
             bound_claims=prior_claims,
         )
@@ -6503,6 +6518,7 @@ def _context_from_resolved_state(
         resolver_stems=resolver.stems,
         resolver_titles=resolver.titles,
         resolver_candidates_by_key=resolver.candidates_by_key,
+        resolver_link_index=resolver.link_index,
         raw_target_dependencies=_mapping_of_tuples(
             {key: tuple(sorted(values)) for key, values in dependencies.items()}
         ),
@@ -7124,7 +7140,9 @@ class _WikilinkResolverView:
     stems: Mapping[str, tuple[str, ...]]
     titles: Mapping[str, tuple[str, ...]]
     candidates_by_key: Mapping[str, tuple[vault.WikilinkCandidate, ...]]
-    #: The snapshot's `obsidian_rule`, shared by every view of that snapshot so its index is built once.
+    #: The snapshot's link index (`SemanticCorpusContext.resolver_link_index`), or None when it holds none.
+    link_index: Mapping[str, tuple[str, ...]] | None = None
+    #: The snapshot's `obsidian_rule`, shared by every view of that snapshot so its rule is made once.
     rule_cache: list = field(default_factory=list, repr=False, compare=False)
     #: The corpus's own prior-path claims, when it binds any (`SemanticCorpusContext.prior_claims`).
     bound_claims: Any = None
@@ -7134,7 +7152,7 @@ class _WikilinkResolverView:
     ) -> vault.WikilinkCandidate | None:
         """Step 6 of the resolver chain, over the pages this snapshot holds: what a writer resolves, the guard does too."""
         return vault.obsidian_candidate(
-            _obsidian_rule(self.rule_cache, self.candidates_by_key),
+            _obsidian_rule(self.rule_cache, self.candidates_by_key, self.link_index),
             self.candidates_by_key,
             page,
             visible=visible,
@@ -7142,15 +7160,22 @@ class _WikilinkResolverView:
 
 
 def _obsidian_rule(
-    cache: list, candidates_by_key: Mapping[str, tuple[vault.WikilinkCandidate, ...]]
+    cache: list,
+    candidates_by_key: Mapping[str, tuple[vault.WikilinkCandidate, ...]],
+    link_index: Mapping[str, tuple[str, ...]] | None,
 ) -> obsidian_links.IndexResolver:
-    """Obsidian's rule over every page of a snapshot, built from the paths it holds the first time it is asked.
+    """Obsidian's rule over every page of a snapshot, made the first time it is asked.
 
-    Callers that race to build it each build the same index, and every caller then reads the first entry.
+    The rule reads the snapshot's `link_index`, which the resolver keeps in step with its pages. A snapshot
+    built with none reads every page's path instead. Callers that race to make it each make the same rule,
+    and every caller then reads the first entry.
     """
     if not cache:
-        paths = (candidate.path for group in candidates_by_key.values() for candidate in group)
-        cache.append(obsidian_links.IndexResolver(obsidian_links.build_index(paths)))
+        index = link_index
+        if index is None:
+            paths = (candidate.path for group in candidates_by_key.values() for candidate in group)
+            index = obsidian_links.build_index(paths)
+        cache.append(obsidian_links.IndexResolver(index))
     return cache[0]
 
 
