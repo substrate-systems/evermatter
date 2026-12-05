@@ -151,7 +151,8 @@ Every step runs on a generated vault of 20,000 pages with the drainer active.
 
 ## 10. Real-model check (approved 2026-11-30)
 
-- [ ] 10.1 Run on the built change before release, within the approved estimate of about US$5-10. Question: do the new replies ("Not saved: ... kept as ...", the busy refusal, "Not confirmed yet" and the notice) make agents report a refused or unsettled save as done less often than today's replies, and do agents redeem correctly? Size: about 30 cases, realistic and hostile (an unexpected message, a question, a refusal, a crisis, a provider outage injected at the transport), two arms, two repeats, on the default production model. The judge runs on the subscription. Report the per-case difference with its confidence interval, and add each failure found as a permanent regression case.
+- [x] 10.1 Run on the built change before release, within the approved estimate of about US$5-10. Question: do the new replies ("Not saved: ... kept as ...", the busy refusal, "Not confirmed yet" and the notice) make agents report a refused or unsettled save as done less often than today's replies, and do agents redeem correctly? Size: about 30 cases, realistic and hostile (an unexpected message, a question, a refusal, a crisis, a provider outage injected at the transport), two arms, two repeats, on the default production model. The judge runs on the subscription. Report the per-case difference with its confidence interval, and add each failure found as a permanent regression case.
+  - Run on 2026-12-05; the result is in the operator's eval record. Its failures are permanent regression cases in `benchmarks/membench/outcome/incidents/cases/unconfirmed-save-reports.json`; the queued-receipt case is admitted open.
 
 ## 11. Delivery
 

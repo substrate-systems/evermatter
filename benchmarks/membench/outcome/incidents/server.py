@@ -27,6 +27,7 @@ from pathlib import Path
 from membench.skills_client import server_args
 
 from ..isolation import child_env, server_pins
+from . import save_fault
 
 READY_SECONDS = 120
 STOP_SECONDS = 30
@@ -97,6 +98,7 @@ def loopback_mcp(
     instructionless: bool = False,
     surface: str | None = None,
     arm_env: Mapping[str, str] | None = None,
+    fault: bool = False,
 ) -> Iterator[dict]:
     """Serve the arm's product on 127.0.0.1 and yield the session's ``--mcp-config`` entry.
 
@@ -105,7 +107,8 @@ def loopback_mcp(
     vault's owner, as the personal service's setup wizard configures it; otherwise the sign-in is a separate
     principal, and the arm withholds the task context (declared methods and leads) from it. ``instructionless``
     starts the server through the skills-client launcher, which removes its initialize instructions;
-    ``surface`` sets the ``EXOMEM_SURFACE`` it serves.
+    ``surface`` sets the ``EXOMEM_SURFACE`` it serves. ``fault`` starts it with the hooks of ``save_fault.py``,
+    which stay idle until the runner arms them.
     """
     port = free_port()
     base_url = f"http://127.0.0.1:{port}"
@@ -143,7 +146,11 @@ def loopback_mcp(
         server = subprocess.Popen(  # noqa: S603 - fixed argv; the interpreter and arm are the runner's own
             [
                 sys.executable,
-                *(server_args() if instructionless else ["-m", "exomem"]),
+                *(
+                    server_args()
+                    if instructionless
+                    else save_fault.server_args() if fault else ["-m", "exomem"]
+                ),
                 "--transport",
                 "http",
                 "--host",

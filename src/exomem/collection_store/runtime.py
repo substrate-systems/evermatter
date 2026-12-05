@@ -1390,16 +1390,18 @@ def writer_admitted(vault_root):
     return token is not None and handle is not None and not handle._closed and server.runtime._writer_token == token
 
 
-def read_served(vault_root, work):
+def read_served(vault_root, work, *, queue=False):
     """Run read-only ``work`` over the store this process serves for the vault, from a thread no request binds.
 
     A background pass, such as the service's activation index build, otherwise reads every store
     collection as unserved and leaves it out. The work reads one snapshot of the store's last commit
-    beside the store thread (``StoreServer.read_beside``), so keep it short. It never queues on the
-    store thread: where no admitted writer is open, as while the store opens or after it released its
-    lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). A call that a request already
-    binds, a vault whose store owns nothing, a process that serves no store for it and a rolled-back
-    store run ``work`` as it is.
+    beside the store thread (``StoreServer.read_beside``), so keep it short. By default it never
+    queues on the store thread: where no admitted writer is open, as while the store opens or after
+    it released its lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). Work that this
+    process owes to its own commits, such as a round of the due-state projection queue, passes
+    ``queue`` True: there it runs on the store thread, whose checkout opens a writer. A call that a
+    request already binds, a vault whose store owns nothing, a process that serves no store for it
+    and a rolled-back store run ``work`` as it is.
     """
     from . import capability
 
@@ -1408,7 +1410,7 @@ def read_served(vault_root, work):
     if served is None or capability.records_summary_disabled(root):
         return work()
     server, proof = served
-    return server.read_beside(work, initial=proof, progress=False, queue=False)
+    return server.read_beside(work, initial=proof, progress=False, queue=queue)
 
 
 def _store_mode_server(root):
@@ -1665,9 +1667,10 @@ _WORKER_WRITES: bool | None = None
 
 
 def worker_writes_enabled() -> bool:
-    """Whether this process runs the S1 path of ``keep-saves-off-the-store-thread``; off by default.
+    """Whether this process runs the S1 path of ``keep-saves-off-the-store-thread``; on by default.
 
     The first call reads ``EXOMEM_STORE_WRITE_WORKER`` and pins the answer for the process's life.
+    Setting it to ``0`` or ``false`` is the rollback.
     In a service that call is the store's start, which starts the background builder on the S1 arm.
     One process holds one resident corpus, one builder and one queue, so it cannot serve both arms.
     On, a store-mode save runs only its leaf on the store thread and filters its reply on the
@@ -1677,8 +1680,9 @@ def worker_writes_enabled() -> bool:
     global _WORKER_WRITES
     pinned = _WORKER_WRITES
     if pinned is None:
-        value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "")
-        pinned = _WORKER_WRITES = value.strip().lower() in ("1", "true", "yes", "on")
+        value = os.environ.get("EXOMEM_STORE_WRITE_WORKER", "1")
+        # The switch's closed off spellings, as the other default-on switches read them.
+        pinned = _WORKER_WRITES = value.strip().lower() not in ("0", "false", "no", "off")
     return pinned
 
 
@@ -3766,9 +3770,17 @@ class StoreServer:
         # A start retries the intents that the last run left, before it takes any request.
         derivation.owe(self.root)
         if worker_writes_enabled():
+            from .. import due_state_queue
             from ..find import schedule_store_corpus_warm
+            from ..vault_store import mode as vault_store_mode
 
             schedule_store_corpus_warm(self.root, stop=self.manager._stop)
+            try:
+                if vault_store_mode.store_mode_active(self.root):
+                    # Due-state deltas apply off the store thread, in commit order (design D8).
+                    due_state_queue.start(self.root)
+            except Exception:  # noqa: BLE001 - without the queue, deltas apply inline as before the change
+                logger.warning("the due-state projection queue could not start", exc_info=True)
 
     def unserved(self):
         """The refusal for a request that arrives while this vault's store is not open."""
@@ -4526,8 +4538,11 @@ class StoreServer:
         return found
 
     def _close(self):
+        from .. import due_state_queue
         from ..vault_store.unit_anchors import record_dropped
 
+        # Drain and save the projection while the store still serves its snapshots.
+        due_state_queue.stop(self.root)
         record_dropped(self.root, self._anchor_inbox.close())
         with self._condition:
             self._closed = True
