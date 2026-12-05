@@ -1,0 +1,155 @@
+"""The tables that a save reply names, each with the call that looks at it (start-records-from-saved-files D1).
+
+A save already parses a JSON, CSV or TSV file for its card (`source_inspection`). Its reply goes only to the caller that
+sent the file, so it may name the file's tables; the card, which a reader who may not read the file can find, does not.
+A table carries the ready import preview when the vault has a collection store, the importer reads the format and the
+caller may preview, which is owner-only.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any
+
+from .source_inspection import Inspection, Table
+
+log = logging.getLogger(__name__)
+
+#: Most tables that one reply lists, largest first.
+MAX_LISTED = 20
+#: Inspection statuses of a file that the save did not read whole, which a preview, streaming it, still reads.
+_UNREAD = frozenset({"byte_limit", "row_limit", "shape_limit"})
+#: Inspected formats that the importer reads. TSV has no importer.
+_IMPORTED = frozenset({"json", "csv"})
+
+
+def may_preview(vault_root: Path) -> bool:
+    """Whether the caller could send an import preview here: a collection store exists and the caller owns the vault."""
+    from .collection_store import ownership, preview
+    from .governance import principal, raw_protection
+
+    root = Path(vault_root)
+    # A vault that enrolled a store, or a call that a store serves: either way the importer can run here.
+    store = not ownership.file_only(root) or preview.bound_writer(root) is not None
+    return store and raw_protection.has_unrestricted_access(root, principal.effective_principal())
+
+
+def preview_call(source_ref: str, rows_path: str | None) -> dict[str, Any]:
+    """The ready preview of one table, or of the whole file when `rows_path` is None, spelled for the serving surface."""
+    from . import capabilities
+
+    request: dict[str, Any] = {"mode": "preview", "source_ref": source_ref}
+    if rows_path is not None:
+        request["mapping"] = {"rows": rows_path}
+    return capabilities.active_call_route("record_memory", {"action": "import", "import_request": request})
+
+
+def listing(tables: Iterable[Table], *, source_ref: str | None, limit: int = MAX_LISTED) -> dict[str, Any]:
+    """At most `limit` tables, largest first, each with its preview call when `source_ref` is given."""
+    ordered = sorted(tables, key=lambda table: -table.rows)
+    listed = []
+    for table in ordered[:limit]:
+        row: dict[str, Any] = {"rows_path": table.rows_path, "rows": table.rows}
+        if source_ref is not None:
+            row["preview"] = preview_call(source_ref, table.rows_path)
+        listed.append(row)
+    return {"listed": listed, "more": max(0, len(ordered) - limit)}
+
+
+def save_reply(vault_root: Path, *, source_ref: str, inspection: Inspection | None) -> dict[str, Any] | None:
+    """The `tables` section of a save reply, or None for a file that holds no table or is not a data file."""
+    if inspection is None or inspection.dataset_format is None:
+        return None
+    try:
+        callable_here = inspection.dataset_format in _IMPORTED and may_preview(vault_root)
+        ref = source_ref if callable_here else None
+        if inspection.tables is None:
+            if inspection.status not in _UNREAD:
+                return None  # the file does not parse, so it holds no table that an import could read
+            reply: dict[str, Any] = {
+                "listed": None,
+                "text": "This file is larger than a save reads, so its tables were not listed."
+                + (" Preview the file to list them." if ref is not None else ""),
+            }
+            if ref is not None:
+                reply["preview"] = preview_call(ref, None)
+            return reply
+        if not inspection.tables:
+            return None
+        found = listing(inspection.tables, source_ref=ref)
+    except Exception:  # noqa: BLE001 -- a hint about the rows never fails the save that kept the file
+        log.warning("listing the tables of a saved file failed", exc_info=True)
+        return {"listed": None, "text": "The tables of this file could not be listed."}
+    count = len(inspection.tables)
+    text = f"This file holds {count} table{'s' if count != 1 else ''}."
+    if ref is not None:
+        text += " To keep one as Records, send its preview; the preview drafts the calls that create the collection."
+    return {"text": text, **found}
+
+
+#: Most bytes that a finished filing reply reads to name the tables of the files it filed, and most files it lists.
+FILING_READ_BYTES = 8 << 20
+FILING_FILES = 20
+
+
+def _filed_original(root: Path, page_path: str, artifact_path: str | None) -> tuple[bytes | None, int]:
+    """A filed data file's original and its size: the stored copy, else the text its Source page fences.
+
+    The bytes are None when the save would not read them either, because the file is over the inspection limit.
+    """
+    from . import vault
+    from .source_coverage import fenced_capture
+    from .source_inspection import DATASET_PREVIEW_BYTES
+
+    if artifact_path is not None:
+        size = (root / artifact_path).stat().st_size
+        return (None if size > DATASET_PREVIEW_BYTES else vault.read_guarded_bytes(root, root / artifact_path)[0]), size
+    page = vault.read_guarded_bytes(root, root / page_path)[0]
+    text = fenced_capture(page.decode("utf-8"))
+    if text is None:
+        raise ValueError("the Source page fences no original")
+    original = text.encode("utf-8")
+    return (None if len(original) > DATASET_PREVIEW_BYTES else original), len(original)
+
+
+def filing_reply(vault_root: Path, filed: Iterable[tuple[str, str, str | None]]) -> dict[str, Any] | None:
+    """The `tables` section of a finished `imports.file` reply, or None when it filed no data file.
+
+    `filed` holds `(original name, Source page path, stored original path or None)` for each filed file, in filing order.
+    The read stops after `FILING_READ_BYTES`, and the files after it count as not checked.
+    """
+    import io
+
+    from .source_inspection import inspect_source, is_dataset_name
+
+    root = Path(vault_root)
+    listed: list[dict[str, Any]] = []
+    read = checked = unchecked = with_tables = 0
+    for name, page_path, artifact_path in filed:
+        if not is_dataset_name(name):
+            continue
+        if read >= FILING_READ_BYTES:
+            unchecked += 1
+            continue
+        try:
+            original, size = _filed_original(root, page_path, artifact_path)
+        except (OSError, ValueError, UnicodeDecodeError):
+            unchecked += 1
+            continue
+        checked += 1
+        read += 0 if original is None else size
+        inspection = inspect_source(io.BytesIO(original or b""), filename=name, size=size)
+        found = save_reply(root, source_ref=page_path, inspection=inspection)
+        if found is None:
+            continue
+        with_tables += 1
+        if len(listed) < FILING_FILES:
+            listed.append({"path": page_path, "file": name, **found})
+    if not (listed or unchecked):
+        return None
+    text = f"{with_tables} of the {checked} data files checked hold tables."
+    if unchecked:
+        text += f" {unchecked} data file{'s were' if unchecked != 1 else ' was'} not checked."
+    return {"text": text, "files": listed, "more_files": with_tables - len(listed), "not_checked": unchecked}

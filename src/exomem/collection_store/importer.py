@@ -89,6 +89,7 @@ from . import (
 from .import_modes import (  # noqa: F401 - MODES, READ_ONLY_MODES: public names
     HEADER_FORMATS,
     MODES,
+    PATH_BYTES,
     READ_ONLY_MODES,
 )
 from .import_modes import MODE_FIELDS as _MODE_FIELDS
@@ -132,7 +133,7 @@ JSON_TYPES = ("number", "string", "boolean", "null", "object", "array")
 _CHUNK = 1 << 16
 _LISTED = 20
 _PREVIEW_PATHS = 64
-_PATH_BYTES = 256
+_PATH_BYTES = PATH_BYTES
 _JOB_PREFIX = "import-job:"
 _JOB_TOKEN = re.compile(r"import-job:([0-9a-f]{32})")
 _BOM = b"\xef\xbb\xbf"
