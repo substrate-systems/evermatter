@@ -25,12 +25,13 @@ import json
 import math
 import shutil
 import time
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from epistemic.journeys.f27_replay import PLUGIN_DIR, actor_surface_flags, refuse_unsafe_out_dir
 
+from exomem import recall_summary
 from exomem.client_config import place_learning_instruction
 from exomem.prominence import LEARNING_INSTRUCTION
 
@@ -77,9 +78,6 @@ SEARCH_WARM_SECONDS = 40 * 60
 SEARCH_POLL_SECONDS = 5
 #: Search replies that mean the server is still settling, from ``capture.decode_hits``; any other kind fails the wait.
 SETTLING = ("warming", "degraded", "notice")
-#: The recall blocks a case's answer needs whole; a copy still serving file mode reports each as
-#: ``unavailable``, so ``serve`` waits on their structured ``state`` before its first session.
-SETTLE_BLOCKS = ("stance", "positions", "domain_profiles")
 #: The settle wait's own bound, beside the search wait's: the derivation a store-mode activation leaves
 #: can take as long as a cold search index, and a call that outlasts it plays no case on a partial recall.
 RECALL_SETTLE_SECONDS = 40 * 60
@@ -128,19 +126,20 @@ async def wait_until_search_answers(
 
 
 def settle_block_states(packet: dict) -> dict[str, str | None]:
-    """Each ``SETTLE_BLOCKS`` block's structured ``state`` in an expanded ``recall_context`` packet.
+    """Every top-level block's structured ``state`` in an expanded ``recall_context`` packet.
 
-    ``positions`` and ``domain_profiles`` count only when the packet carries them; ``stance`` is recorded
-    always, since every served packet carries it. The block's ``state`` falls back to ``reason``, as the
-    projection reads it — never the ``limits`` sentence.
+    The walk covers whatever mapping blocks the packet carries, so a block the product adds later is
+    gated too. A block's ``state`` falls back to ``reason``, as the projection reads it — never the
+    ``limits`` sentence. ``generation.collection_store`` counts as its own entry: its ``unavailable``
+    means the store's pages were withheld.
     """
     states: dict[str, str | None] = {}
-    for name in SETTLE_BLOCKS:
-        block = packet.get(name)
-        if isinstance(block, dict):
+    for name, block in packet.items():
+        if isinstance(block, Mapping):
             states[name] = block.get("state") or block.get("reason")
-        elif name == "stance":
-            states[name] = None
+    generation = packet.get("generation")
+    if isinstance(generation, Mapping):
+        states["generation.collection_store"] = generation.get("collection_store")
     return states
 
 
@@ -152,21 +151,33 @@ async def wait_until_recall_whole(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> dict[str, str | None]:
-    """Ask ``recall_context`` until no ``SETTLE_BLOCKS`` block answers ``unavailable``; return the settled states.
+    """Ask ``recall_context`` until the expanded packet is whole; return every block's settled state.
 
-    Bounded like the search wait: when the bound passes the arm's call stops with ``ServeError`` naming the
-    blocks, so no case plays on a recall that is still converging.
+    Whole means no block reports ``unavailable`` (``recall_summary``'s closed state value) and the packet
+    does not abstain. Bounded like the search wait: when the bound passes the arm's call stops with
+    ``ServeError`` naming what was still withheld, so no case plays on a recall that is still converging.
     """
     started = clock()
     while True:
-        states = settle_block_states(await ask())
-        unavailable = [name for name in SETTLE_BLOCKS if states.get(name) == "unavailable"]
-        if not unavailable:
+        packet = await ask()
+        states = settle_block_states(packet)
+        unavailable = [
+            name for name, settled in states.items() if settled == recall_summary._UNAVAILABLE
+        ]
+        abstained = bool(packet.get("abstained"))
+        if abstained:
+            # The abstains clause names the abstention's reason; naming the block too says it twice.
+            unavailable = [name for name in unavailable if name != "abstention"]
+        if not unavailable and not abstained:
             return states
         if clock() - started >= budget:
-            raise ServeError(
-                f"recall still answers {', '.join(unavailable)} as unavailable after {budget:g} s"
-            )
+            waiting = []
+            if unavailable:
+                waiting.append(f"answers {', '.join(unavailable)} as unavailable")
+            if abstained:
+                reason = states.get("abstention")
+                waiting.append(f"abstains{f' ({reason})' if reason else ''}")
+            raise ServeError(f"recall still {' and '.join(waiting)} after {budget:g} s")
         await sleep(poll)
 
 

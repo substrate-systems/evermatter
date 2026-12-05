@@ -3,9 +3,8 @@
 Runs as the arm's own product code under the working copy's pins (``state.side``), so every location it
 writes is the copy's. It prints one JSON line. ``seed`` lays the Records store and the semantic index from
 their frozen sources; ``warm`` builds the derived state that a running service would hold, once, so the
-arm's server starts from it; ``activate-store`` moves the copy into store mode through the product's own
-migration, as the live service's vault ran it; ``build-seed`` brings a semantic index up to date with the
-copy's vault and writes it out as a seed (``seed.build``).
+arm's server starts from it; ``build-seed`` brings a semantic index up to date with the copy's vault and
+writes it out as a seed (``seed.build``).
 """
 
 from __future__ import annotations
@@ -121,34 +120,6 @@ def warm(vault: Path) -> dict:
     }
 
 
-def activate_store(vault: Path) -> dict:
-    """Move the copy into store mode through the owner's migration, as the live service's vault entered it.
-
-    ``state.prepare`` invokes this after adopt-local admitted the copied store, under the arm's lease
-    coordinator, so the command's environment already carries the lease settings and the operator
-    credential the offline owner's route needs. The migration stages the pages, verifies the staged rows
-    against the files and the warm-up's sidecars, and installs them under the writer lease, recording
-    ``vault-store-v1`` in the state manifest itself. A refusal leaves file mode as it was and fails the
-    preparation: the suite never serves a copy in a mode the live service does not run.
-    """
-    from exomem.governance.principal import library_scope
-    from exomem.vault_store import migrate, mode
-
-    started = time.monotonic()
-    with library_scope():
-        result = migrate.apply_route(
-            vault,
-            why="serve the outcome suite's working copy in store mode, as the live service does",
-        )
-    return {
-        "status": result["status"],
-        "mode": mode.state(vault),
-        "revision": result["revision"],
-        "pages": result["pages"],
-        "seconds": round(time.monotonic() - started, 1),
-    }
-
-
 def write_seed(vault: Path, out: Path) -> dict:
     """Copy the copy's serving semantic index and its active pointer into ``out/state/<dir>/``, as a seed reads it."""
     from exomem import index_paths, state_paths
@@ -209,8 +180,6 @@ def main(argv: list[str]) -> dict:
         return seed(vault_path, Path(rest[0]), Path(rest[1]))
     if command == "warm":
         return warm(vault_path)
-    if command == "activate-store":
-        return activate_store(vault_path)
     if command == "build-seed":
         earlier, out = rest
         return build_seed(vault_path, Path(earlier) if earlier else None, Path(out))

@@ -39,7 +39,7 @@ from exomem import (
 )
 from exomem import vault as product_vault
 
-from ..incidents.store import OPERATOR_ENV, store_unit
+from ..incidents.store import store_unit
 from ..isolation import REPO_ROOT, child_env, server_alive
 
 SIDE_MODULE = "membench.outcome.vault.state_side"
@@ -443,12 +443,7 @@ def prepare(root: Path, inputs: Mapping[str, str], arm_env: Mapping[str, str] | 
         # The live service serves store mode, and the copy serves as it does: the owner's migration runs
         # once the store is admitted, under the unit's lease and operator credential, and before the
         # golden copy is kept, so the golden copy and every restore are in store mode.
-        store_mode = side(
-            work,
-            "activate-store",
-            str(work / "vault"),
-            arm_env={**unit.environment(arm_env), OPERATOR_ENV: unit.operator},
-        )
+        store_mode = unit.activate_store(work / "vault", arm_env)
     state = work / "exomem-state"
     shutil.copytree(work / "vault", golden / "vault", copy_function=shutil.copy2)
     prepared_vault, frozen_tree = tree(golden / "vault"), tree(frozen_vault)

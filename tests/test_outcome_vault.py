@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import shutil
 import sqlite3
 from pathlib import Path
@@ -511,26 +512,111 @@ def test_no_case_plays_while_a_recall_block_answers_unavailable():
         asyncio.run(run.wait_until_recall_whole(blocked, budget=0, poll=0))
 
 
+@pytest.mark.parametrize(
+    ("packet", "withheld"),
+    [
+        # The Records collections list could not be loaded.
+        ({"skills": {"state": "unavailable"}}, "skills"),
+        # The leads for this message could not be read: one block by `state`, one by `reason`,
+        # as the producers write it.
+        (
+            {
+                "task_context": {"state": "unavailable"},
+                "turn_slice": {"reason": "unavailable"},
+            },
+            "task_context, turn_slice",
+        ),
+        ({"domain_registers": {"state": "unavailable"}}, "domain_registers"),
+        # The store's pages are withheld.
+        ({"generation": {"collection_store": "unavailable"}}, "generation.collection_store"),
+        ({"abstained": True, "abstention": {"reason": "unavailable"}}, "abstains (unavailable)"),
+    ],
+)
+def test_no_case_plays_while_recall_withholds(packet, withheld):
+    """Fails when the arm's first session would run on a recall that is still missing a block, the
+    store's pages, or its whole answer."""
+
+    async def ask():
+        return packet
+
+    with pytest.raises(run.ServeError, match=re.escape(withheld)):
+        asyncio.run(run.wait_until_recall_whole(ask, budget=0, poll=0))
+
+
+def test_a_recall_with_every_block_settled_passes_the_gate_with_their_states():
+    """Fails when a whole recall packet still makes the settle gate wait, or the record drops a
+    block's settled state."""
+
+    async def ask():
+        return {
+            "stance": {"state": "ready"},
+            "skills": {"state": "ready"},
+            "task_context": {"state": "empty"},
+            "positions": {"state": "empty"},
+            "domain_profiles": {"state": "ready"},
+            "domain_registers": {"state": "empty"},
+            "next_action": {"say": "Open a lead."},
+            "generation": {"collection_store": "served", "index_stale": False},
+        }
+
+    states = asyncio.run(run.wait_until_recall_whole(ask, budget=0, poll=0))
+
+    assert states == {
+        "stance": "ready",
+        "skills": "ready",
+        "task_context": "empty",
+        "positions": "empty",
+        "domain_profiles": "ready",
+        "domain_registers": "empty",
+        "next_action": None,
+        "generation": None,
+        "generation.collection_store": "served",
+    }
+
+
 def test_prepare_moves_the_adopted_copy_into_store_mode_before_keeping_the_golden(
     tmp_path, monkeypatch
 ):
     """Fails when the golden copy is kept before the copy enters store mode, or the owner's
-    migration runs without the unit's lease and operator credential."""
-    commands, envs = [], {}
+    migration runs outside the unit's coordinator."""
+    commands, events = [], []
+    coordinator_up = {"up": False}
 
     def fake_side(root, command, *args, arm_env):
         commands.append(command)
-        envs[command] = dict(arm_env or {})
         (root / "exomem-state").mkdir(exist_ok=True)
         return {}
+
+    def activate_store(vault, arm_env=None):
+        commands.append("activate-store")
+        events.append(("activate-store", coordinator_up["up"]))
+        return {"status": "migrated"}
 
     unit = SimpleNamespace(
         environment=lambda arm_env: dict(arm_env or {}),
         operator="operator-token",
         adopt_local=lambda vault, arm_env=None: commands.append("adopt-local") or [],
+        activate_store=activate_store,
     )
+
+    @contextlib.contextmanager
+    def fake_store_unit(*args, **kwargs):
+        coordinator_up["up"] = True
+        try:
+            yield unit
+        finally:
+            coordinator_up["up"] = False
+
+    real_copytree = shutil.copytree
+
+    def copytree_watched(src, dst, *args, **kwargs):
+        if Path(dst).parent.name == "golden":
+            events.append(f"golden copy {Path(dst).name}")
+        return real_copytree(src, dst, *args, **kwargs)
+
     monkeypatch.setattr(state, "side", fake_side)
-    monkeypatch.setattr(state, "store_unit", lambda *a, **k: contextlib.nullcontext(unit))
+    monkeypatch.setattr(state, "store_unit", fake_store_unit)
+    monkeypatch.setattr(shutil, "copytree", copytree_watched)
 
     frozen = tmp_path / "frozen"
     _write(frozen / "Knowledge Base" / "Notes" / "kettle.md", "The kettle is in the shed.\n")
@@ -546,7 +632,8 @@ def test_prepare_moves_the_adopted_copy_into_store_mode_before_keeping_the_golde
     )
 
     assert commands == ["seed", "warm", "adopt-local", "activate-store"]
-    assert envs["activate-store"][OPERATOR_ENV] == "operator-token"
+    # The unit's coordinator was up for the migration, and the golden copy was kept after it.
+    assert events[:2] == [("activate-store", True), "golden copy vault"]
     assert "store_mode" in made
 
 
@@ -579,7 +666,7 @@ def test_the_prepared_copy_moves_into_store_mode(tmp_path, monkeypatch):
         with library_scope():
             lexstore.search_bm25(vault, "kettle", 3, scope="kb", repair=True)
             epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
-            state_side.activate_store(vault)
+        unit.activate_store(vault)
 
     assert state_migration.vault_store_recorded(vault)
     assert mode.state(vault) == mode.STORE_MODE
@@ -653,6 +740,43 @@ def test_the_report_names_the_cases_that_saw_a_link_graph_that_moved(tmp_path: P
     text = report.markdown(built)
     assert "link graph changed after the server settled for 1 cases (c2)" in text
     assert "1 sessions recorded no link graph signature" in text
+
+
+def test_the_report_line_for_a_server_start_carries_the_recall_settle(tmp_path: Path):
+    """Fails when the start line drops the recall settle's seconds or the states it settled with."""
+    run_dir = tmp_path / "run"
+    _outcome(run_dir, ["S"], ["c1"])
+    _session(run_dir, "c1", "S", "The kettle is in the shed.")
+    _write(
+        run_dir / "arms" / "S" / "serving.jsonl",
+        json.dumps(
+            {
+                "start_seconds": 30.0,
+                "warm_seconds": 10.0,
+                "search_warm_seconds": 12.0,
+                "recall_settle_seconds": 5.0,
+                "recall_states": {"stance": "ready", "positions": "empty"},
+                "start_changed": ["state/logs/exomem.log"],
+                "fault": None,
+            }
+        )
+        + "\n",
+    )
+
+    built = report.build(run_dir, {"c1": _case("c1", ["Notes/a.md"])})
+
+    assert built["servings"]["S"] == [
+        {
+            "start_seconds": 30.0,
+            "warm_seconds": 10.0,
+            "search_warm_seconds": 12.0,
+            "recall_settle_seconds": 5.0,
+            "recall_states": {"stance": "ready", "positions": "empty"},
+            "start_changed_files": 1,
+            "fault": None,
+        }
+    ]
+    assert "then recall blocks 5.0 s as stance ready, positions empty" in report.markdown(built)
 
 
 def test_the_headline_is_the_cases_that_need_two_or_more_references(tmp_path: Path):
