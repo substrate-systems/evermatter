@@ -339,7 +339,7 @@ def record_memory(
             if action == "import" and collection is None:
                 raise CollectionError(
                     "IMPORT_UNAVAILABLE", "an import preview without a collection needs a collection store, and "
-                    "this vault has none: create the collection, then preview the file into it"
+                    "none serves this vault: create the collection, then preview the file into it"
                 )
             assert collection is not None
             record_governance.resolve_collection(vault_root, collection)
