@@ -303,8 +303,11 @@ def fresh_slot(slot: Slot, spec: ArmSpec) -> None:
         [
             sys.executable,
             "-c",
-            "import pathlib, sys; from exomem.init import init_vault; "
-            "init_vault(pathlib.Path(sys.argv[1]), vault_layout=sys.argv[2])",
+            # An arm older than the `root` layout takes no layout and makes a `nested` vault by default.
+            "import inspect, pathlib, sys; from exomem.init import init_vault; "
+            "layout = {'vault_layout': sys.argv[2]} "
+            "if 'vault_layout' in inspect.signature(init_vault).parameters else {}; "
+            "init_vault(pathlib.Path(sys.argv[1]), **layout)",
             str(slot.vault),
             # SCHEMA.md spells every home and answer-key folder as `Notes/<Name>`, the `nested` layout.
             "nested",
