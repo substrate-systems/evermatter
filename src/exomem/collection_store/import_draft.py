@@ -480,8 +480,9 @@ def _key_choice(table: _Table, natural_key: Any) -> tuple[_Column | None, list[_
         return chosen, [column for column in candidates if column is not chosen], None
     if not candidates:
         return None, [], "no field can be the key: every field repeats a value or is empty in some row"
-    integers = [column for column in candidates if _key_type(table, column) == "integer"]
-    chosen = (integers or [column for column in candidates if not column.spaced] or candidates)[0]
+    # Column order, because in a short table a later field is often unique by accident and a key never changes; a
+    # text with spaces, such as a title, is passed over while another candidate exists.
+    chosen = ([column for column in candidates if not column.spaced] or candidates)[0]
     return chosen, [column for column in candidates if column is not chosen], None
 
 

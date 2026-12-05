@@ -202,8 +202,8 @@ def test_a_newer_export_that_leaves_out_an_empty_field_names_it_absent_without_a
 
 
 def test_another_file_in_the_same_format_row_path_and_id_offers_both_calls(store):
-    # In two rows `credits` is unique by accident, and an integer, so the agent names the key it means.
-    keep(store, save(store, "modules.csv", "id,name,credits\nm1,Soil,3\nm2,Animals,5\n"), natural_key="id")
+    # In two rows the integer `credits` is unique by accident; the key is the first candidate in column order.
+    keep(store, save(store, "modules.csv", "id,name,credits\nm1,Soil,3\nm2,Animals,5\n"))
     reply = preview(store, save(store, "plan.csv", "id,name,kind,hours\nm1,Soil,core,40\nm2,Animals,trip,8\n"))
     [match] = reply["collections"]["listed"]
     assert [entry["absent"] for entry in match["refresh"]] == [["credits"]]
@@ -223,7 +223,7 @@ def drafted(store, rows, name="export.json", **request):
     return preview(store, save(store, name, rows), **request)["draft"]
 
 
-def test_the_key_is_the_first_integer_and_a_title_unique_by_accident_is_only_listed(store):
+def test_the_key_passes_over_a_title_unique_by_accident_and_lists_it(store):
     notices = [{"title": f"Notice {n}", "score": n + 0.5, "id": n} for n in range(9)]
     draft = drafted(store, notices)
     assert draft["key"]["field"] == "id" and draft["key"]["other_candidates"] == ["title"]
