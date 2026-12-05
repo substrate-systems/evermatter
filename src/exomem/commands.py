@@ -16580,6 +16580,15 @@ def invocation_writes_outside_writer(command: Command, kwargs: dict[str, Any]) -
     return command.name == "transfer_artifact" and kwargs.get("operation") == "cancel"
 
 
+def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:
+    """Whether the call only issues an upload ticket, whose row lives in session-private state.
+
+    It stays a write for the tool's effect and the read-only cell, but it commits no page: the file it
+    announces reaches the store on its own send. So it never waits for the store thread.
+    """
+    return command.name == "transfer_artifact" and kwargs.get("operation", "upload") == "upload"
+
+
 def invocation_dispatches_write(command: Command, kwargs: dict[str, Any]) -> bool:
     """Whether a write writes only through one call that it dispatches as its own keyed save.
 

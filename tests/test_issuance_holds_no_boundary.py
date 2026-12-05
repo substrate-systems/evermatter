@@ -20,6 +20,10 @@ from test_authorization_session_wire_reconnect import (
     _reset_writer_state,  # noqa: F401  (autouse fixture)
 )
 
+from exomem import writer_lease
+from exomem.collection_store import connection
+from exomem.collection_store import runtime as store_runtime
+
 _SESSION = {"operation": "session", "ttl_seconds": 600}
 
 
@@ -48,6 +52,34 @@ def test_upload_issues_while_another_writer_holds_the_boundary(
             upload = _call(client, 1, {"lane": "source"}, tool_name="upload_files")
 
     assert upload["upload_url"] == "https://exomem.example/upload"
+
+
+@pytest.mark.usefixtures("custody")
+def test_upload_issues_while_the_collection_store_refuses_its_writes(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store-mode vault runs every write on its store thread, so a busy thread refuses the write.
+
+    A ticket changes nothing the store owns (its row lives in private state), so it never takes that route.
+    """
+    store_thread = object()
+    busy_calls: list[str] = []
+    routed = store_runtime.route
+
+    def route(command, vault_root, arguments, *, write=False):
+        return store_thread if write else routed(command, vault_root, arguments, write=write)
+
+    def busy(_manager, _func, command, *_arguments, **_keywords):
+        busy_calls.append(command.name)
+        raise connection.busy("the store thread is still serving earlier writes")
+
+    monkeypatch.setattr(store_runtime, "route", route)
+    monkeypatch.setattr(writer_lease.LeaseManager, "_attempt_store_write", busy)
+    with TestClient(_build_replica(vault, monkeypatch)) as client:
+        upload = _call(client, 1, {"lane": "source"}, tool_name="upload_files")
+
+    assert upload.get("upload_url") == "https://exomem.example/upload", upload
+    assert busy_calls == []
 
 
 @pytest.mark.usefixtures("custody")

@@ -10531,6 +10531,13 @@ def _collection_store_thread(func):
                 # thread it would wait behind a hold of the job that it stops.
                 return func(command, *injected, **kwargs)
 
+            from .commands import invocation_issues_ticket
+
+            if invocation_issues_ticket(command, kwargs):
+                # A ticket's row is private state and no page is written, so the store thread's queue
+                # (a busy store answers COLLECTION_STORE_BUSY) has nothing to serialise for it.
+                return func(command, *injected, **kwargs)
+
             import_request = kwargs.get("import_request")
             # Import status is a read-only protocol mode; polling must preserve maintenance backoff.
             import_status = (command.name == "record_memory" and kwargs.get("action") == "import"
