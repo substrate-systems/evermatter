@@ -334,6 +334,13 @@ def record_memory(
             # Resolve under the caller's authority first: an absent or withheld selector
             # answers exactly as a sealed store-routed collection does, so the refusal
             # below never confirms that a collection exists.
+            if action == "import" and collection is None:
+                # A file collection refuses an import as well, so the refusal sends the agent to no second one.
+                raise CollectionError(
+                    "IMPORT_UNAVAILABLE", "an import needs a collection store, and none serves this vault, so no file "
+                    "imports here, with or without a collection: the saved file stays kept, and a row can still be "
+                    "added one at a time"
+                )
             assert collection is not None
             record_governance.resolve_collection(vault_root, collection)
             if action == "import":
@@ -728,7 +735,7 @@ def _with_new_fields(
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
     if added:
         try:
-            automatic_collection.require_field_bounds(vault_root, manifest, added, store_created=store_created)
+            automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
         except CollectionError as refusal:
             raise CollectionError(
                 refusal.code, refusal.reason,
@@ -766,7 +773,7 @@ def _unknown_field_route(
         manifest, text, store_created = _current_manifest(vault_root, values["collection"])
         added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
         try:
-            automatic_collection.require_field_bounds(vault_root, manifest, added, store_created=store_created)
+            automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
             # A layout that `new_fields` cannot extend in place refuses that retry too, so it is not offered.
             automatic_collection.with_added_fields(text, added)
         except CollectionError as refusal:
