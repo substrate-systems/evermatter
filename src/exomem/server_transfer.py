@@ -325,9 +325,10 @@ def _capture_source_under_guard(
     A person may post from the upload form with no agent to ask, so a missing
     kind is recorded as `unclassified` rather than refused.
     """
-    from . import writer_lease
+    from . import table_calls, writer_lease
 
     source_type = add_module.capture_kind(vault_root, source_type, unattended=True)
+    inspected: list[Any] = [None]
 
     def attempt() -> Any:
         with upload_stage.stage(
@@ -335,6 +336,8 @@ def _capture_source_under_guard(
             too_large=lambda: ValueError("TOO_LARGE: upload exceeds the configured limit"),
             pooled=_source_pools_original(add_module, vault_root, filename),
         ) as staged:
+            # Before the commit, which installs the stage where the file lives, and outside its boundary.
+            inspected[0] = table_calls.file_inspection(staged.path, filename)
             return _commit_on_writer(vault_root, writer_lease.UPLOAD_CAPTURE, lambda: add_module.add(
                 vault_root,
                 source_schema,
@@ -355,7 +358,7 @@ def _capture_source_under_guard(
 
     with writer_lease.fanout_after_release(vault_root) as fanout:
         result = _restaged_once(attempt, stream)
-    return {**_source_upload_receipt(vault_root, result), "derived_sync": fanout.derived_sync}
+    return {**_source_upload_receipt(vault_root, result, inspected[0]), "derived_sync": fanout.derived_sync}
 
 
 def _source_pools_original(add_module: Any, vault_root: Path, filename: str) -> bool:
@@ -396,8 +399,11 @@ def _source_session_destination(vault_root: Path, target: dict, *, size: int, sh
     return folder.relative_to(vault_root).as_posix()
 
 
-def _source_upload_receipt(vault_root: Path, result: dict) -> dict:
-    """Return custody without exposing the canonical writer's corpus advisories."""
+def _source_upload_receipt(vault_root: Path, result: dict, inspection: Any = None) -> dict:
+    """Return custody without exposing the canonical writer's corpus advisories.
+
+    `inspection` is the staged file's (`table_calls.file_inspection`), from which the receipt names a data file's tables.
+    """
     from . import source_coverage, table_calls
 
     # These fields are the closed upload protocol; corpus advisories require governed command release.
@@ -405,7 +411,7 @@ def _source_upload_receipt(vault_root: Path, result: dict) -> dict:
                if key in result}
     receipt["semantic_compilation"] = source_coverage.compilation_guidance(vault_root, [result["path"]])
     if isinstance(artifact := result.get("artifact_path"), str) and (
-        tables := table_calls.stored_reply(vault_root, source_ref=artifact, artifact_path=artifact)
+        tables := table_calls.save_reply(vault_root, source_ref=artifact, inspection=inspection)
     ) is not None:
         receipt["tables"] = tables
     return receipt
@@ -486,6 +492,10 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
 
     if (recovered := recovered_receipt()) is not None:
         return recovered
+    from . import table_calls
+
+    # The held part stays until the session settles, so the tables are read from it outside the boundary.
+    inspection = table_calls.file_inspection(part, record["target"]["filename"])
     # The session's bytes are copied into a private stage before `invoke_command` takes the boundary, so the
     # commit plans and installs without moving them. A replay that finds its result stored discards the stage.
     try:
@@ -519,7 +529,7 @@ def _commit_source_session(vault_root: Path, part: Path, record: dict) -> dict:
             return recovered
         raise _source_outcome_unknown()
     # Also project older cached results before they leave the transfer principal's scope.
-    return {**_source_upload_receipt(vault_root, result), "derived_sync": fanout.derived_sync}
+    return {**_source_upload_receipt(vault_root, result, inspection), "derived_sync": fanout.derived_sync}
 
 
 def _require_source_origin(vault_root: Path, record: dict) -> principal_module.RequestPrincipal:

@@ -35,10 +35,10 @@ def call(mcp, tool: str, arguments: dict) -> dict:
     return result.structured_content or json.loads(result.content[0].text)
 
 
-def held(vault, lane: str, name: str) -> dict:
+def held(vault, lane: str, name: str, data: bytes = EXPORT) -> dict:
     """An uploaded export held for the save that names it, as `upload_files` with `hold` leaves one."""
     with _local_session("session-a"):
-        return held_uploads.hold(vault, io.BytesIO(EXPORT), lane=lane, filename=name, content_type="text/csv",
+        return held_uploads.hold(vault, io.BytesIO(data), lane=lane, filename=name, content_type="text/csv",
                                  max_bytes=1024 * 1024)["file"]
 
 
@@ -52,6 +52,22 @@ def test_a_source_saved_from_a_held_file_names_its_table(vault, mcp):
                                       "files": [held(vault, "source", "loans.csv")], "why": "the person's export"})
     [row] = reply["files"]
     assert one_table(row["tables"]) == (None, 12)
+
+
+def test_a_source_whose_original_is_pooled_names_its_table(vault, mcp, monkeypatch):
+    """A vault that keeps originals in its shared pool holds no file at the Source's path, so the door reads the stage."""
+    import os
+
+    from exomem import artifact_lifecycle, original_pool
+
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    original_pool.enable(vault)
+    loans = json.dumps({"loans": [{"id": n, "title": f"Book {n}"} for n in range(12)]}).encode()
+    reply = call(mcp, "save_source", {"title": "Loans export", "source_kind": "dataset",
+                                      "files": [held(vault, "source", "loans.json", loans)], "why": "the person's export"})
+    [row] = reply["files"]
+    assert not os.path.lexists(vault / row["stored_path"])
+    assert one_table(row["tables"]) == ("loans[]", 12)
 
 
 def test_evidence_saved_from_a_held_file_names_its_table(vault, mcp):

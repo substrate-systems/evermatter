@@ -27,7 +27,7 @@ Non-goals:
 
 A table is an array of two or more objects, at any depth that an import row path can name, or the rows of a CSV or TSV file. The server finds it by structure and never reads a key name or a value as a word.
 
-When a save stores a JSON, CSV or TSV file, through any door, its reply lists at most 20 tables, each with its row path and row count, largest first, and says how many more there are. It uses the parse that the save already makes, with the same limits. A Source save keeps the file without parsing it, so its door reads the stored copy back once, with the same limits. For a file over 1 MiB, which the save does not inspect, the reply says so and gives the preview call, because a preview streams the file.
+When a save stores a JSON, CSV or TSV file, through any door, its reply lists at most 20 tables, each with its row path and row count, largest first, and says how many more there are. It uses the parse that the save already makes, with the same limits. A Source save keeps the file without parsing it, so its door inspects the staged copy once, before the save installs it, with the same limits. For a file over 1 MiB, which the save does not inspect, the reply says so and gives the preview call, because a preview streams the file.
 
 Each table has the ready preview call where a collection store exists, the format can be imported and the caller may preview. TSV has no importer, so its tables have none. Where the tables have the call, the reply's text leads with the rule of decision 5 for the vault's capture setting.
 
@@ -111,7 +111,7 @@ The save reply's text carries the rule for the vault's capture setting and leads
 
 ## Running and maintenance cost
 
-The save reply costs one walk over a document that is already parsed, and a Source save one read of its stored copy, at most 1 MiB. The `imports.file` reply reads at most 8 MiB more, once per run. A preview keeps its limit of one second for the whole call, except that the lookup keeps its own half second when resolving the file used the second. `collections` is the new cost: at most 2,500 indexed lookups for each collection with a matching key type, and one read of the stored manifests. It stops at the time limit and says which part it did not check. `records.revise` validates every stored row once under the writer's lock, as it does today.
+The save reply costs one walk over a document that is already parsed, and a Source save one read of its staged copy, at most 1 MiB. The `imports.file` reply reads at most 8 MiB more, once per run. A preview keeps its limit of one second for the whole call, except that the lookup keeps its own half second when resolving the file used the second. `collections` is the new cost: at most 2,500 indexed lookups for each collection with a matching key type, and one read of the stored manifests. It stops at the time limit and says which part it did not check. `records.revise` validates every stored row once under the writer's lock, as it does today.
 
 The build measures a save with a 1 MiB data file, and a preview in a generated vault with 20,000 pages and 300 collections, before and after on the same instrument. It also runs a drafted revise on a collection of 50,000 rows, to see what the existing operation costs there.
 

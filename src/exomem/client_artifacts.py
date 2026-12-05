@@ -2210,9 +2210,10 @@ def _commit_staged_sources(
                 }
                 if transcript:
                     outcomes[index]["transcription"] = {"state": "recorded", "page": payload["path"]}
-                if isinstance(stored_path, str) and (
-                    tables := table_calls.stored_reply(vault_root, source_ref=stored_path, artifact_path=stored_path)
-                ) is not None:
+                if isinstance(stored_path, str) and (tables := table_calls.save_reply(
+                    vault_root, source_ref=stored_path,
+                    inspection=table_calls.file_inspection(artifact.path, artifact.filename),
+                )) is not None:
                     outcomes[index]["tables"] = tables
                 if isinstance(payload.get("document_container"), Mapping):
                     outcomes[index]["document_container"] = dict(payload["document_container"])

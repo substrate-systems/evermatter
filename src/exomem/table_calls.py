@@ -89,6 +89,8 @@ def save_reply(
     try:
         callable_here = inspection.dataset_format in _IMPORTED and may_preview(vault_root)
         ref = source_ref if callable_here else None
+        if inspection.status == UNREADABLE:
+            return {"listed": None, "text": "The tables of this file could not be listed."}
         if inspection.tables is None:
             if inspection.status not in _UNREAD:
                 return None  # the file does not parse, so it holds no table that an import could read
@@ -142,26 +144,29 @@ def _filed_original(root: Path, page_path: str, artifact_path: str | None) -> tu
     return (None if len(original) > DATASET_PREVIEW_BYTES else original), len(original)
 
 
-def stored_reply(vault_root: Path, *, source_ref: str, artifact_path: str) -> dict[str, Any] | None:
-    """The `tables` section for a save door that stored a data file at `artifact_path` without inspecting it.
+#: The inspection status of a staged data file that could not be read, which `save_reply` reports as unlisted.
+UNREADABLE = "unreadable"
 
-    `preserve` inspects the file it stores and builds this section itself; a Source save stores the file as it came, so
-    its door reads the stored copy back here, after its commit and outside the mutation boundary.
+
+def file_inspection(path: Path, filename: str) -> Inspection | None:
+    """The save's inspection of a data file staged at `path`, for a door that stores the file without inspecting it.
+
+    `preserve` inspects the file it stores; a Source save keeps the file as it came, so its door inspects the staged
+    copy, outside the mutation boundary, before the stage is installed or released. None is a file that is not a data
+    file; a stage that cannot be read inspects as `UNREADABLE`.
     """
-    import io
+    import os
 
     from .source_inspection import inspect_source, is_dataset_name
 
-    if not is_dataset_name(artifact_path):
+    if not is_dataset_name(filename):
         return None
-    root = Path(vault_root)
     try:
-        original, size = _filed_original(root, source_ref, artifact_path)
+        with Path(path).open("rb") as stream:
+            return inspect_source(stream, filename=filename, size=os.fstat(stream.fileno()).st_size)
     except OSError:  # the file is kept; only the hint about its rows is lost
-        log.warning("reading back a saved data file for its tables failed", exc_info=True)
-        return {"listed": None, "text": "The tables of this file could not be listed."}
-    inspection = inspect_source(io.BytesIO(original or b""), filename=Path(artifact_path).name, size=size)
-    return save_reply(root, source_ref=source_ref, inspection=inspection)
+        log.warning("inspecting a staged data file for its tables failed", exc_info=True)
+        return Inspection(UNREADABLE, "", dataset_format=Path(filename).suffix[1:].lower())
 
 
 def filing_reply(vault_root: Path, filed: Iterable[tuple[str, str, str | None]]) -> dict[str, Any] | None:
