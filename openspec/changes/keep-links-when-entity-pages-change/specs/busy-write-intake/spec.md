@@ -4,7 +4,7 @@
 
 Before a `create_note` or `edit_note` save queues, the intake SHALL refuse a plain link or generic relation it adds to a target that resolves, with its commit's code and options.
 It SHALL judge from a warm corpus and link resolver within the declared check's budget.
-An unresolved target, a cold index, a spent budget, or any open save that may change a page SHALL leave the save queued.
+An unresolved target, a cold index, a spent budget, or an open save that may set a page's frontmatter SHALL leave the save queued.
 
 #### Scenario: A busy save's plain link to an existing page is refused
 - **WHEN** a busy `create_note` adds `- links_to [[Hub]]` under `## Relations` and the page Hub exists
@@ -17,6 +17,10 @@ An unresolved target, a cold index, a spent budget, or any open save that may ch
 #### Scenario: An edit that keeps an existing plain link queues
 - **WHEN** a busy `edit_note` changes a page that already holds a plain link and adds none
 - **THEN** the save queues
+
+#### Scenario: A queued supersede is not counted
+- **WHEN** a supersede of the page is queued ahead and a later busy `edit_note` adds a plain link on it
+- **THEN** the later save may be refused at call time, and a resend after the supersede commits judges the retired page
 
 #### Scenario: A save queued ahead leaves the link to the replay
 - **WHEN** a queued `edit_note` changes a page and a later busy `edit_note` adds a plain link on that page
