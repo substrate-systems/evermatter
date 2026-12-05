@@ -564,8 +564,14 @@ async def _import(source: Path, config: CloudImportClientConfig, checkpoint: Pat
 
     async def call(method, url, **kwargs):
         response = await api.request(method, url, **kwargs)
-        response.raise_for_status()
-        return response.json()["import"]
+        if response.is_success:
+            item = response.json()["import"]
+            if item is None or item.get("error_code") != "IMPORT_STORAGE_CHANGED":
+                return item
+        elif response.status_code != 409 or server_code(response) != "IMPORT_STORAGE_CHANGED":
+            response.raise_for_status()
+        raise _abandoned(record, ciphertext, state["import_id"], "IMPORT_STORAGE_CHANGED",
+                         "the storage for this import changed", phase=where.phase)
 
     async def wait_for(predicate):
         deadline = time.monotonic() + 7200

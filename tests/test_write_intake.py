@@ -3777,7 +3777,7 @@ def test_a_protocol_step_keeps_the_busy_refusal_while_a_save_of_the_same_command
             identity = {"system": "notes-app", "record_id": "r-1", "revision": "1"}
             _send(_command("capture_source"), vault, {
                 "title": "Reserved capture", "content": "Text held under a reservation.",
-                "source_identity": identity,
+                "source_kind": "article", "source_identity": identity,
                 "capture_reservation": {
                     "protocol_version": 1, "ticket": "t" * 32, "source_identity": identity,
                     "request_sha256": "0" * 64, "admission_expires_at": time.time() + 600,

@@ -10395,6 +10395,18 @@ def _collection_store_thread(func):
                         postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
                     raise
                 write = not (read_only or import_status)
+                if write:
+                    from .commands import refusal_before_store_queue
+
+                    try:
+                        refusal_before_store_queue(command, Path(injected[0]), kwargs)
+                    except Exception as error:
+                        _record_store_queue_refusal(command, kwargs, Path(injected[0]).resolve(), error,
+                                                    time.monotonic() - entry)
+                        from .governance.egress import postfilter_error
+
+                        postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
+                        raise
                 routing = None
                 if write and store_runtime.worker_writes_enabled():
                     routing = store_runtime.route_with_proof(
