@@ -65,9 +65,9 @@ Call `query_plan_items(collection=..., limit=..., current={"date_column": ..., "
 Supply absolute dates. Recheck a known item with its collection reference and `current={"plan_id": ...}`.
 Base the first answer on the current item's values and body. Preserve the order and uncertainty in the body.
 A date alone gives a day. Leave details from older notes out of the answer unless the person asks about changes.
-State the collection scope. Treat a partial, unavailable or timed-out result as incomplete.
-
-For general browsing or an authorised edit, use the ordinary query.
+State the collection scope. A partial result or a refusal is incomplete: say so, and follow the change that a
+refusal names. Edit a returned item with its row `id` when it has one. Use the ordinary query to browse, count or filter by other
+fields. A large collection answers a date read only with an index on `lifecycle`, then its scheduling field.
 
 1. Call `query_plan_items()` to list the admitted collections.
 2. Copy the chosen `manifest_path` into `collection`. If collection titles repeat, use their separate manifest

@@ -633,8 +633,12 @@ def query(
     lifecycle: str = "active",
     include_agent_history: bool = False,
     authorize_path: Callable[[str], bool] | None = None,
+    bodies: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Run the shared bounded query evaluator over current Planning files."""
+    """Run the shared bounded query evaluator over current Planning files.
+
+    ``bodies``, when given, receives the body of each returned file item by plan id, from the same snapshot.
+    """
     from .collection_store.preview import selected_writer
 
     writer = selected_writer(vault_root, collection)
@@ -648,7 +652,7 @@ def query(
                 output_format=output_format, view=view, hierarchy_mode=hierarchy_mode,
                 hierarchy_depth=hierarchy_depth, hierarchy_limit=hierarchy_limit,
                 lifecycle=lifecycle, include_agent_history=include_agent_history,
-                authorize_path=authorize_path,
+                authorize_path=authorize_path, bodies=bodies,
             )
     # Share ownership through validation, evaluation and projection before the receipt.
     with egress.disclosure_boundary(vault_root, QUERY_RECEIPT_BOUNDARY, join_existing=True) as collector:
@@ -730,6 +734,11 @@ def query(
                     view=view,
                     authorize_path=authorize_path,
                 )
+            if bodies is not None and writer is None:
+                returned = {row.get("plan_id") for row in result.rows}
+                # The generated presentation repeats the fields; the body is what the person wrote.
+                bodies.update((record.identity.key, record_formats.remove_item_presentation(record.body).strip())
+                              for record in authorized if record.identity.key in returned)
             hierarchy = _hierarchy(
                 authorized,
                 result.rows,

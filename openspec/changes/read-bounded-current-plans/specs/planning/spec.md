@@ -54,7 +54,7 @@ Newly scaffolded manifests SHALL declare `inbox`, `week`, `month`, `quarter`, `y
 
 ### Requirement: Ordinary Planning responses retain their query envelope
 
-An ordinary response SHALL contain exactly `collection_id`, `snapshot`, `rows`, `returned`, `total_matched`, `truncated`, `continuation`, `derived`, `generated_at`, `rendered`, `output_format`, `aggregate`, `query`, `source_versions`, `view`, `hierarchy`, `agent_history`, and `unresolved_links`. Absent optional values SHALL be null.
+An ordinary response SHALL contain exactly `collection_id`, `snapshot`, `rows`, `returned`, `total_matched`, `truncated`, `continuation`, `derived`, `generated_at`, `rendered`, `output_format`, `aggregate`, `query`, `source_versions`, `view`, `hierarchy`, `agent_history`, `unresolved_links`, and `links_without_page`. Absent optional values SHALL be null.
 
 #### Scenario: An ordinary response omits no optional key
 
@@ -99,35 +99,35 @@ Hierarchy SHALL be null for `none` or exactly `{mode, roots, nodes, edges, max_d
 
 ### Requirement: Planning reads one bounded page within an admitted scope
 
-The Planning query SHALL accept one collection and either an inclusive absolute date window over an admitted date field or a stable `plan_id`. A window SHALL prove uniform admission before reading active items and SHALL default and cap its page at 100. An identity lookup SHALL admit the named row under current policy and return at most one item. The response SHALL omit collection-wide totals and cursors.
+The Planning query SHALL accept one collection and either an inclusive absolute date window over an admitted date field or a stable `plan_id`. A window SHALL default and cap its page at 100. An identity lookup SHALL admit the named row under current policy and return at most one item. The response SHALL omit collection-wide totals and cursors. A window over a store collection SHALL seek a ready index when one proves the interval and every row has the same release.
 
 #### Scenario: An authorised date window returns the current plan
 
 - **WHEN** a caller supplies a date window for an authorised Planning collection with a ready index that proves the bounded interval
 - **THEN** the query reads one bounded page with no collection-wide scan
 
-### Requirement: Small stored Planning collections can answer before index setup
+### Requirement: A current read that no seek serves uses the ordinary query
 
-When no index proves the interval, the query SHALL probe an index of current collection keys under a fixed row cap plus one sentinel. It SHALL read date and lifecycle values only when the complete current set fits the cap. It SHALL retain the window's admission and order. A set larger than the cap SHALL report unavailable.
+When no ready index proves a window, when release varies by row, or when the collection keeps its items in files, the current read SHALL answer the same scope through the ordinary bounded Planning query, with the same page shape and the authorised bodies from the same snapshot. Where that query refuses, the current read SHALL return its refusal, which names what to change.
 
-#### Scenario: An unindexed date field is usable in a small collection
+#### Scenario: A collection without a matching index answers
 
-- **WHEN** the current set of a uniformly admitted stored Planning collection fits the fixed cap
-- **THEN** the query can answer a window over its admitted date and lifecycle fields before a date index exists
+- **WHEN** a stored Planning collection has no index on lifecycle, then the date field
+- **THEN** the current read answers the window through the ordinary query, and archived items do not count against it
 
-#### Scenario: An unindexed large collection does not load row values
+#### Scenario: A file collection answers
 
-- **WHEN** the collection key probe finds one current row more than its cap
-- **THEN** the query reports unavailable before reading any row values
+- **WHEN** a Planning collection keeps its items in Markdown files
+- **THEN** the current read answers a window and a `plan_id` with each item's authored body
 
-#### Scenario: Retracted rows cannot extend the key probe
+#### Scenario: A large collection without an index is refused with the remedy
 
-- **WHEN** a collection has a small current set and many retracted rows
-- **THEN** the probe visits only entries from the current set
+- **WHEN** the ordinary query refuses a window of a stored collection for its cost
+- **THEN** the refusal names an index on lifecycle, then the date field, and one release for every item
 
 ### Requirement: Planning returns the current version and authorised detail
 
-Each returned item SHALL carry its stable identity, current `item_version`, admitted fields and authorised body from the same read snapshot. The canonical version SHALL appear only when the field plan allows it. A stable identity lookup SHALL include its current lifecycle.
+Each returned item SHALL carry its stable identity, current `item_version`, admitted fields and authorised body from the same read snapshot. The canonical version SHALL appear only when the field plan allows it, with the row `id` that an edit takes. A stable identity lookup SHALL include its current lifecycle.
 
 #### Scenario: A moved item keeps its read identity
 
@@ -136,12 +136,12 @@ Each returned item SHALL carry its stable identity, current `item_version`, admi
 
 ### Requirement: Planning reports the outcome of a bounded read
 
-Within 64 KiB, a response SHALL include a `user_summary`, the admitted collection and window or plan ID, current row versions, ISO-8601 UTC generation time and `derived: true`. The summary SHALL state whether the read completed. The state SHALL be `items`, `none`, `partial`, `unavailable` or `timed_out`. Truncation or omitted authorised detail SHALL be partial. An unproven bound SHALL be unavailable. Withheld and absent scopes or fields SHALL have the same result.
+Within 64 KiB, a response SHALL include a `user_summary`, the admitted collection and window or plan ID, current row versions, ISO-8601 UTC generation time and `derived: true`. The summary SHALL state whether the read completed. The state SHALL be `items`, `none` or `partial`. Truncation or omitted authorised detail SHALL be partial. A read that cannot complete SHALL refuse with a code and the change that would let it succeed. Withheld and absent scopes or fields SHALL have the same result.
 
 #### Scenario: Date-window row admission varies across the collection
 
-- **WHEN** a date window cannot prove uniform admission
-- **THEN** it reports unavailable before visiting item rows
+- **WHEN** release varies across the rows of a date window
+- **THEN** the read answers through the ordinary query with only the items the caller may read
 
 #### Scenario: Identity admission can vary from row to row
 
@@ -155,13 +155,13 @@ Within 64 KiB, a response SHALL include a `user_summary`, the admitted collectio
 
 #### Scenario: A bounded response distinguishes no items from an incomplete read
 
-- **WHEN** the scope has no current item, the page is truncated, neither bounded path qualifies or the deadline expires
-- **THEN** the response reports the corresponding state without treating an incomplete read as absence
+- **WHEN** the scope has no current item, the page is truncated or the read cannot complete
+- **THEN** the response reports `none`, `partial` or a refusal, and never treats an incomplete read as absence
 
 #### Scenario: Protected fields cannot be tested through a query
 
 - **WHEN** a caller selects a date field it cannot read
-- **THEN** the query behaves as it does for a missing field and reads no item rows
+- **THEN** the refusal is the same as for a missing field, and lists only the readable fields
 
 ### Requirement: A qualified client reads the current plan before its first answer
 

@@ -7,7 +7,7 @@
 - [x] 1.3 Add the bounded option to the Planning query and route it through existing store admission.
 - [x] 1.4 Project the authorised page and its current versions through Planning's response gate.
 - [x] 1.5 Verify the public query across two date windows and a rescheduled item.
-- [x] 1.6 Verify the unindexed path, a large retained history and refusal before payload reads past the cap.
+- [x] 1.6 Verify the ordinary-query path for file, unindexed, archived and row-specific collections, and that a ready index answers without it.
 
 ## 2. First-answer evidence
 

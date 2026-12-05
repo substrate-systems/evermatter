@@ -1165,11 +1165,11 @@ class QueryPlanItems(Wire):
     more: str | None = Field(default=None, description="Continuation token.")
     current: PlanDateWindow | PlanItemIdentity | None = Field(
         default=None,
-        description="Give local YYYY-MM-DD bounds or a stable plan_id. Report incomplete reads. "
+        description="Local YYYY-MM-DD bounds or a stable plan_id. Say when a read is incomplete. "
         "Leave out superseded details unless asked.",
     )
     options: dict[str, Any] | None = Field(
-        default=None, description="Ordinary queries only.")
+        default=None, description="Rare settings: lifecycle, hierarchy_mode, aggregate, view, output_format.")
 
 
 def _query_plan_items(wire: dict[str, Any], ctx: Context) -> Translated:
@@ -1487,7 +1487,7 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("record_memory", "update"),),
           captures=True),
     _tool("query_plan_items", "Query plan items",
-          "Read current plans before answering. If no single collection is clear, ask which to use.",
+          "Read the person's plans: tasks, goals and intentions. Use current before answering about a date or one plan.",
           QueryPlanItems, "read", _query_plan_items,
           [Route("plan_memory", when={"action": "query", "bounded": True}, reverse=_spell_current_plans),
            Route("plan_memory", when={"action": "query"}, inverse={"continuation": "more"}, bag="options"),

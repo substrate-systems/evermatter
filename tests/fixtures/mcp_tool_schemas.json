@@ -1012,7 +1012,7 @@
     }
   },
   "query_plan_items": {
-    "description": "Read current plans before answering. If no single collection is clear, ask which to use.",
+    "description": "Read the person's plans: tasks, goals and intentions. Use current before answering about a date or one plan.",
     "inputSchema": {
       "properties": {
         "collection": {
@@ -1109,11 +1109,11 @@
               "type": "object"
             }
           ],
-          "description": "Give local YYYY-MM-DD bounds or a stable plan_id. Report incomplete reads. Leave out superseded details unless asked."
+          "description": "Local YYYY-MM-DD bounds or a stable plan_id. Say when a read is incomplete. Leave out superseded details unless asked."
         },
         "options": {
           "type": "object",
-          "description": "Ordinary queries only."
+          "description": "Rare settings: lifecycle, hierarchy_mode, aggregate, view, output_format."
         }
       },
       "type": "object"
