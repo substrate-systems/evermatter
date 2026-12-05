@@ -16965,16 +16965,24 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
 
 
 def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
-    """The refusal that a save's arguments alone are certain to get, or None.
+    """The refusal that a busy save's arguments alone are certain to get, or None.
 
-    A write that waits, in the intake queue or behind a long write on the store thread, reaches a
-    caller whose wait ran out as an unknown outcome; a replay that the arguments already condemn would
-    fail only later. So the intake and the store-thread hop both ask here first. Each check decides
-    from the arguments alone, so a save that depends on an earlier queued save is never refused for
-    what that save has not written yet.
+    A queued receipt promises a save, and a replay that the arguments already condemn would fail only
+    later. A reserved path comes first, as `invoke_command` checks it first.
     """
     if reserved := reserved_paths_module.reserved_preflight(command, arguments):
         return reserved_paths_module.mutation_refusal(reserved)
+    return refusal_before_waiting(command, vault_root, arguments)
+
+
+def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The refusal that a write's own arguments are certain to get, or None.
+
+    A write that waits, in the intake queue or behind a long write on the store thread, reaches a
+    caller whose wait ran out as an unknown outcome. So the intake and the store-thread hop both ask
+    here first. Each check decides from the arguments alone, so a save that depends on an earlier
+    queued save is never refused for what that save has not written yet.
+    """
     # The tool's own presentation arguments (`response_detail`) sit beside the leaf's arguments on the wire, and
     # the leaf never sees them, so no early check may read them as a leaf argument.
     presentation = {name for rendering in _renderings_for(command.name) for name in rendering.tool_arguments}

@@ -10399,10 +10399,11 @@ def _collection_store_thread(func):
 
                 # The intake's own replay or redeem answered its caller already, so nothing waits on it.
                 if write and not write_intake.intake_call_running():
-                    from .commands import refusal_before_queueing
+                    # A reserved path needs no check here: `invoke_command` refuses it before any dispatch.
+                    from .commands import refusal_before_waiting
 
                     control = invoke_control_arguments()
-                    refusal = refusal_before_queueing(
+                    refusal = refusal_before_waiting(
                         command, Path(injected[0]), {key: value for key, value in kwargs.items() if key not in control}
                     )
                     if refusal is not None:
