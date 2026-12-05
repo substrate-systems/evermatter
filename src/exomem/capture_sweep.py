@@ -414,7 +414,7 @@ def entity_candidate(
         candidates = list(
             _unpaged_links(
                 links, corpus, visible, registry,
-                previous=_linked_identities(previous_page_state),
+                previous=_linked_identities(previous_page_state, Path(vault_root)),
             )
         )
         dismissed = _dismissed_referents(Path(vault_root), [name for name, _link in candidates])
@@ -495,7 +495,7 @@ def _unpaged_links(
 
     seen: set[str] = set()
     for raw_target, _line in links:
-        link = entity_recurrence.parse_link(raw_target)
+        link = entity_recurrence.parse_link(raw_target, getattr(corpus, "vault_root", None))
         if link is None or not 0 < len(link.name) <= MAX_MENTION_CHARS:
             continue
         identity = entity_recurrence.identity_key(link.name)
@@ -596,7 +596,7 @@ def undeclared_referents(
             (identity, link)
             for identity, link in _unpaged_links(
                 links, corpus, visible, registry,
-                previous=_linked_identities(previous_page_state),
+                previous=_linked_identities(previous_page_state, root),
             )
             if identity not in covered
         ]
@@ -685,7 +685,7 @@ def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any]
     return {"names": entries[:MAX_UNDECLARED_REFERENTS], "guidance": REFERENTS_GUIDANCE}
 
 
-def _linked_identities(page_state: Any) -> frozenset[str]:
+def _linked_identities(page_state: Any, vault_root: Path | None = None) -> frozenset[str]:
     """The `identity_key` of every bare wikilink one page state's body carries.
 
     Used to tell "this write's link is new" from "this page already linked
@@ -700,7 +700,7 @@ def _linked_identities(page_state: Any) -> frozenset[str]:
     links = getattr(page_state, "body_wikilinks", ()) or ()
     found: set[str] = set()
     for raw_target, _line in links:
-        link = entity_recurrence.parse_link(raw_target)
+        link = entity_recurrence.parse_link(raw_target, vault_root)
         if link is None:
             continue
         identity = entity_recurrence.identity_key(link.name)

@@ -181,7 +181,9 @@ def test_reference_snapshot_wikilink_resolution_is_unicode_exact_and_io_free(
         ("[[unique-stem]]", "resolved", stem_path),
         (f"[[{explicit_path.removesuffix('.md')}]]", "resolved", explicit_path),
         ("[[ambiguous]]", "ambiguous", None),
-        ("[[collision]]", "ambiguous", None),
+        # The stage list gives the stem precedence over the title: `collision` resolves to
+        # `Area-A/collision.md`, and `Area-B/title-collision.md`'s title is never consulted.
+        ("[[collision]]", "resolved", f"{prefix}/Area-A/collision.md"),
         ("[[Twin Title]]", "ambiguous", None),
         ("[[ÄLPHA COLLISION]]", "ambiguous", None),
         ("[[missing target]]", "unresolved", None),
@@ -2883,3 +2885,23 @@ def test_a_hidden_vault_root_path_link_resolves_as_if_the_page_were_absent(
     ]
 
     assert [(result.status, result.path) for result in results] == [("unresolved", None)] * 2
+
+
+def test_a_slashed_title_resolves_through_the_context_maps(tmp_path: Path) -> None:
+    """`normalize_wikilink` resolves `[[Garden / greenhouse plan]]` by title after every
+    path step; this copy reads the same stage list, so it resolves too."""
+    root = tmp_path / "vault"
+    page = root / "Knowledge Base" / "Notes" / "Ideas" / "garden-greenhouse-plan.md"
+    page.parent.mkdir(parents=True)
+    page.write_text(
+        '---\ntype: idea\ntitle: "Garden / greenhouse plan"\n---\n# Plan\n', encoding="utf-8"
+    )
+    context = semantic_contract.build_corpus_context(root)
+
+    result = semantic_contract._resolve_reference_wikilink_from_context(
+        context, "[[Garden / greenhouse plan]]"
+    )
+
+    assert (result.status, result.path) == (
+        "resolved", "Knowledge Base/Notes/Ideas/garden-greenhouse-plan.md"
+    )

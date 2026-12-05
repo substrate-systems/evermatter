@@ -2437,53 +2437,35 @@ def _resolve_reference_wikilink_from_context(
     raw_target: str,
     visible: Callable[[str], bool] | None = None,
 ) -> ReferenceWikilinkResolution:
-    """Resolve against immutable context maps, preserving union ambiguity.
+    """Resolve against immutable context maps, in `normalize_wikilink`'s stage order.
+
+    The stages are the resolver's own list (`vault.wikilink_lookup_stages`): the
+    path as written, its Knowledge-Base-relative form, the stem of a bare name,
+    and the title last — so a slashed name that no path owns still reaches a
+    page titled exactly that way. Each stage decides alone: two admitted
+    matches are ambiguous, one resolves, and only an empty one falls through.
 
     `visible` restricts every match to the pages it admits (a writer's own
     view, see `vault.writer_link_visibility`); `None` matches every page.
     """
 
-    cleaned = str(raw_target or "").strip()
-    if cleaned.startswith("[[") and cleaned[-2:] == "]]":
-        cleaned = cleaned[2:-2].strip()
-    cleaned = cleaned.split("|", 1)[0].split("#", 1)[0]
-    cleaned = cleaned.removesuffix(".md").strip().strip("/")
-    if not cleaned:
-        return ReferenceWikilinkResolution("unresolved")
-
-    if "/" in cleaned:
-        for key in (cleaned, managed_join(cleaned)):
-            matches = vault.wikilink_candidates(
-                context.resolver_candidates_by_key, (key,), visible=visible
-            )
-            if len(matches) > 1:
-                return ReferenceWikilinkResolution("ambiguous")
-            if matches:
-                return ReferenceWikilinkResolution("resolved", matches[0].path)
-        # No Knowledge-Base-relative step follows: `normalize_wikilink` matches that form
-        # by `managed_join(cleaned)` in `full_paths`, which the second candidate above
-        # already tried. Testing `kb_stripped` instead would let a hidden vault-root page
-        # with the same name decide the result.
-        return ReferenceWikilinkResolution("unresolved")
-
-    matches = {
-        candidate.path for candidate in vault.wikilink_candidates(
-            context.resolver_candidates_by_key,
-            context.resolver_stems.get(cleaned, ()), visible=visible,
+    for axis, key in vault.wikilink_lookup_stages(raw_target):
+        keys: Iterable[str] = (
+            (key,)
+            if axis == "path"
+            else context.resolver_stems.get(key, ())
+            if axis == "stem"
+            else context.resolver_titles.get(key, ())
         )
-    }
-    matches.update(
-        candidate.path for candidate in vault.wikilink_candidates(
-            context.resolver_candidates_by_key,
-            context.resolver_titles.get(vault.title_key(cleaned), ()),
-            title_key=vault.title_key(cleaned), visible=visible,
+        matches = vault.wikilink_candidates(
+            context.resolver_candidates_by_key, keys,
+            title_key=key if axis == "title" else None, visible=visible,
         )
-    )
-    if len(matches) > 1:
-        return ReferenceWikilinkResolution("ambiguous")
-    if not matches:
-        return ReferenceWikilinkResolution("unresolved")
-    return ReferenceWikilinkResolution("resolved", next(iter(matches)))
+        if len(matches) > 1:
+            return ReferenceWikilinkResolution("ambiguous")
+        if matches:
+            return ReferenceWikilinkResolution("resolved", matches[0].path)
+    return ReferenceWikilinkResolution("unresolved")
 
 
 def resolve_reference_wikilink(

@@ -523,7 +523,7 @@ def _extract(
                     _row(entry, digest, verified_at, _UNPARSEABLE, cue_key, None, None)
                 )
             continue
-        evidence = entity_recurrence.page_evidence(page, cues=cues)
+        evidence = entity_recurrence.page_evidence(page, cues=cues, vault_root=vault_root)
         entry.evidence, entry.live = evidence, True
         # A row is keyed by the walked path, so a page that names another path never takes one.
         if entry.path_volatile or evidence.path != entry.rel:

@@ -207,6 +207,32 @@ def test_unresolved_kb_relative_promotes_to_full(vault: Path) -> None:
     assert canonical == "Knowledge Base/Notes/Patterns/missing"
 
 
+def test_unresolved_slashed_title_keeps_its_spelling(vault: Path) -> None:
+    """`Tidal / Ledger Works` has no `Knowledge Base/Tidal` folder, so it is a forward
+    reference to a TITLE, kept as written — the same way a bare name is — and a page
+    later created under that title resolves it."""
+    canonical, warning = normalize_wikilink("Tidal / Ledger Works", vault)
+    assert warning is not None
+    assert canonical == "Tidal / Ledger Works"
+
+    _write_page(
+        vault, "Knowledge Base/Entities/Organizations/tidal-ledger-works.md",
+        "Tidal / Ledger Works",
+    )
+    canonical, warning = normalize_wikilink("Tidal / Ledger Works", vault)
+    assert warning is None
+    assert canonical == "Knowledge Base/Entities/Organizations/tidal-ledger-works"
+
+
+def test_unresolved_slashed_name_under_a_real_folder_still_promotes(vault: Path) -> None:
+    """`Projects/` exists under Knowledge Base, so `Projects/new-plan` is a forward
+    reference to a path under it, not to a title."""
+    (vault / "Knowledge Base" / "Projects").mkdir()
+    canonical, warning = normalize_wikilink("Projects/new-plan", vault)
+    assert warning is not None
+    assert canonical == "Knowledge Base/Projects/new-plan"
+
+
 def test_strict_mode_raises_on_unresolved(vault: Path) -> None:
     with pytest.raises(UnresolvedWikilinkError):
         normalize_wikilink("nonexistent-page-no-stems", vault, strict=True)
@@ -380,7 +406,7 @@ def test_retitle_and_delete_preserve_the_other_owner_of_a_colliding_extension_ke
         )
 
 
-def test_normalizer_keeps_stem_priority_while_semantic_references_union_title_matches(
+def test_normalizer_and_semantic_references_share_the_one_stage_order(
     tmp_path: Path,
 ) -> None:
     from exomem import semantic_contract
@@ -391,9 +417,11 @@ def test_normalizer_keeps_stem_priority_while_semantic_references_union_title_ma
     corpus = semantic_contract.build_corpus_context(tmp_path)
 
     assert normalize_wikilink("topic", tmp_path, resolver=resolver) == ("topic", None)
+    # The same stage list decides both: the stem `topic` owns `topic.md` before the title
+    # `topic` on `other.md` is ever consulted.
     assert semantic_contract._resolve_reference_wikilink_from_context(
         corpus, "topic"
-    ).status == "ambiguous"
+    ).status == "resolved"
 
 
 def test_on_files_changed_same_rel_in_both_lists_retains_live_file(vault: Path) -> None:

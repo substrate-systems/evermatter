@@ -20,6 +20,7 @@ from test_relation_endpoints import _page_path
 from test_vocabulary_registries import _served
 
 from exomem import (
+    audit,
     capture_sweep,
     due_state,
     envelope,
@@ -446,3 +447,31 @@ def test_a_withheld_origin_and_a_missing_one_give_a_restricted_caller_the_same_r
 
     assert answers["Alpha Ledger"] == answers["Beta Ledger"]
     assert withheld not in answers["Alpha Ledger"]
+
+
+def test_a_slashed_title_connection_is_offered_whole_and_written_as_linked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`Tidal / Ledger Works` names no folder: the referent keeps the whole name — no split
+    at the slash and no leading space — and the page links the title as written, so the
+    organisation's own page resolves it the moment it exists."""
+    vault, call = _served(tmp_path, monkeypatch)
+    _as(monkeypatch, "session-a")
+    made = call("connect_memory", {
+        "operation": "create-entity", "entity_type": "person", "name": "Ines Roth",
+        "summary": "A synthetic person.", "connections": ["Tidal / Ledger Works"],
+        "response_detail": "full",
+    })
+    assert "error" not in made, made
+
+    assert _listed(made) == ["Tidal / Ledger Works"]
+    body = (vault / _page_path(made)).read_text(encoding="utf-8")
+    assert "- [[Tidal / Ledger Works]]" in body
+
+    org = call("connect_memory", {
+        "operation": "create-entity", "entity_type": "organization",
+        "name": "Tidal / Ledger Works", "summary": "A synthetic organisation.",
+    })
+    assert "error" not in org, org
+    report = audit.audit(vault, categories=["forward_reference"])
+    assert not [f for f in report.findings if "Ledger Works" in f.detail]

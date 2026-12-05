@@ -121,18 +121,18 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `query_records.options` names `detail`, and `more` tells callers to resend the same query.
 # Each fragment reply explains how to reassemble the row.
 # `create_note.content` and `add_observation.text` carry the one sentence that tells a client with no skill to wikilink
-# each identity a text names and to create the Entity of the one it is about, 208 B each (teach-linking-on-public-writes):
-# the wire measures 36,624 B, and the total, `create_note` and `add_observation` round their measurement up to 10.
-TOTAL_BUDGET = 36_630
+# each identity a text names and to create the Entity of the one it is about, 194 B each (teach-linking-on-public-writes):
+# the wire measures 36,598 B, and the total, `create_note` and `add_observation` round their measurement up to 10.
+TOTAL_BUDGET = 36_600
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2000,
+    "add_observation": 1980,
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     "add_record": 1500,
     "cancel_uploads": 600,
-    "create_note": 2230,
+    "create_note": 2220,
     "decide_review_item": 1030,
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24

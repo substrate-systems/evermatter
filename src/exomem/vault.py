@@ -8614,6 +8614,31 @@ def _is_curated_top_level(vault_root: Path, head: str) -> bool:
         return False
 
 
+def slashed_target_is_path(vault_root: Path, cleaned: str) -> bool:
+    """Whether a slashed wikilink page part reads as a path under a folder the vault holds.
+
+    `cleaned` is the link's page part (`wikilink_page_key`). A target written under the
+    managed root (``Knowledge Base/People/x``) is a path. Otherwise its first segment decides:
+    one that names a folder under ``Knowledge Base/`` or a curated sibling tree makes
+    ``Projects/new-plan`` a path; anything else is a title that happens to hold a slash, like
+    ``Tidal / Ledger Works``. The check is one directory probe or one stored folder listing — never a vault
+    walk — so it is the same datum `_normalize_wikilink`'s fallback and `parse_link`'s name
+    can both read.
+    """
+    below = managed_split(cleaned)
+    if below is not None:
+        # Written under the managed root, the link is a path whether or not its folder exists yet.
+        return True
+    head = cleaned.split("/", 1)[0]
+    if not head:
+        return False
+    if _is_curated_top_level(vault_root, head):
+        return True
+    from .vault_store import directory
+
+    return directory.is_dir(vault_root, managed_join(head))
+
+
 def in_append_only_tree(rel_path: str) -> str | None:
     """Return the canonical subpath name ("Sources" or "Evidence") if matched.
 
@@ -11426,8 +11451,9 @@ def _normalize_wikilink(
     # directly without prefix manipulation:
     # - already starts with `Knowledge Base/` → keep
     # - already starts with a read-only sibling tree (per _access.yaml) → keep
-    # - has a path separator → promote to `Knowledge Base/<rest>`
-    # - bare name → leave as-is (audit's bare-name lookup will try later)
+    # - a path under a folder the vault holds → promote to `Knowledge Base/<rest>`
+    # - otherwise (a bare name, or a title that holds a slash) → leave as-is: it is a
+    #   forward reference to a title, which the title lookup tries later
     if strict:
         raise UnresolvedWikilinkError(
             f"wikilink {target!r} does not resolve to any file in the vault"
@@ -11436,7 +11462,7 @@ def _normalize_wikilink(
         fallback = cleaned
     elif "/" in cleaned and _is_curated_top_level(vault_root, cleaned.split("/", 1)[0]):
         fallback = cleaned
-    elif "/" in cleaned:
+    elif "/" in cleaned and slashed_target_is_path(vault_root, cleaned):
         fallback = managed_join(cleaned)
     else:
         fallback = cleaned
