@@ -783,8 +783,10 @@ def test_a_hook_service_run_lets_the_native_activation_hook_reach_the_arms_own_s
     session_close.seed_vault(probe_case, arm, tmp_path, env)
     service = session_close.HookService.plan()
     files = session_close.stage_agent_files(arm, tmp_path, env, "plugin", service)
-    # The actor joins the same server, so one process holds the vault.
-    assert json.loads(files["mcp"].read_text())["mcpServers"][checks.SERVER] == {"type": "http", "url": service.url + "/mcp"}
+    # The actor joins the same server, so one process holds the vault, and it presents the run's key: without it every tool call is refused.
+    assert json.loads(files["mcp"].read_text())["mcpServers"][checks.SERVER] == {
+        "type": "http", "url": service.url + "/mcp", "headers": {"Authorization": f"Bearer {service.key}"},
+    }
     hook = session_close.agent_env(tmp_path, probe_case, "mcp", env, service)
     assert hook["EXOMEM_REST_PORT"] == str(service.port) and hook["EXOMEM_REST_API_KEY"] == service.key
     with session_close.serving(service, env, tmp_path / "logs" / "hook-service.log"):

@@ -521,7 +521,7 @@ def stage_agent_files(arm: Arm, work: Path, env: dict[str, str], client_mode: st
     server = ["-c", INSTRUCTIONLESS_SERVER] if client_mode in SKILL_CLIENT_MODES else ["-m", "exomem"]
     # A skills-only mode stands in for claude.ai, so the server serves that surface, not the claude-code actor.
     served = env | {"EXOMEM_SURFACE": "claude-ai"} if client_mode in SKILL_CLIENT_MODES else env
-    entry = {"type": "http", "url": service.url + "/mcp"} if service else {
+    entry = {"type": "http", "url": service.url + "/mcp", "headers": {"Authorization": f"Bearer {service.key}"}} if service else {
         "command": sys.executable, "args": [*server, "--transport", "stdio"], "env": served,
     }
     mcp.write_text(json.dumps({"mcpServers": {checks.SERVER: entry}}), encoding="utf-8")
