@@ -459,7 +459,7 @@ def test_a_re_rendered_sidecar_does_not_turn_the_withheld_words_into_searchable_
     )
 
     rendered = media_processing._render_pending_sidecar(
-        binary=binary, media_type="image", provenance=provenance, original=sidecar.read_text(encoding="utf-8")
+        vault=vault, binary=binary, media_type="image", provenance=provenance, original=sidecar.read_text(encoding="utf-8")
     )
 
     frontmatter, body, _marker = parse_frontmatter(rendered)

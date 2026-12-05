@@ -169,14 +169,20 @@ def with_fields(content: str, fields: Mapping[str, Any]) -> str:
     return splice_markdown_frontmatter(content, {name: fields[name] for name in _WRITTEN if name in fields})
 
 
-def with_kept_links(rendered: str, original: str) -> str:
+def with_kept_links(vault_root: Path, rendered: str, original: str, *, new_bytes: bool) -> str:
     """`rendered`, a page drawn again from its facts, with the links that `original` held.
 
     The links are no extraction fact: a person's choice stands through a repair, so a link that a person
-    removed does not return. `text_from` goes, because the page drawn again holds no published text.
+    removed does not return. New bytes keep only the links that a person added, because the automatic ones
+    described the old bytes; when none remain, the field goes and the new bytes are compared again (D4).
+    `text_from` goes, because the page drawn again holds no published text.
     """
     held = parse_frontmatter(original)[0]
     kept = {name: held[name] for name in (TRANSCRIPTS, MATCHED, MATCHED_AT) if name in held}
+    automatic = {link_key(vault_root, link) for link in links_in(held.get(MATCHED))}
+    if new_bytes and automatic:
+        added = [link for link in links_in(held.get(TRANSCRIPTS)) if link_key(vault_root, link) not in automatic]
+        kept = {TRANSCRIPTS: added} if added else {}
     return with_fields(rendered, kept) if kept else rendered
 
 

@@ -8,7 +8,7 @@
 
 ## 2. Link and text
 
-- [x] 2.1 Add `transcript_of` and the pointer field `transcripts`. Verify that the relation reads from both pages, that an agent can remove one of two links, that neither step adds to a page that has the field, and that the page tells an automatic match from a person's link.
+- [x] 2.1 Add `transcript_of` and the pointer field `transcripts`. Verify that the relation reads from both pages, that an agent can remove one of two links, that neither step adds to a page that has the field, that the page tells an automatic match from a person's link, and that new bytes keep only a person's links.
 - [x] 2.2 Compare before speech recognition, and carry the text, the link and the transcript's hash through the extraction result. Verify in file mode and store mode: timed subtitles are used; a cue gap, an offset, a speaker request on the job or the page, or a transcript that changed before the commit gives speech recognition; a vault without unlinked subtitles takes no sample; a resumed recording is not sampled again.
 - [x] 2.3 Hold speech claims while subtitles are being read. Verify both files in one filing call, in both orders, and that a blocked subtitles job, a failed one and a result that never publishes do not stop speech.
 - [x] 2.4 Add the ledger stage after published text. Verify the transcript arriving later, a document as a transcript, attached and adopted text, two recordings of one talk, a worker that stops during the stage, and that neither a link write nor a request to transcribe again queues it.
