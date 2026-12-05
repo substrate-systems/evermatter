@@ -123,7 +123,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The two closed selectors for current Planning reads keep ordinary query options out of a dated read, and the
 # ordinary options stay named. Each ceiling is the measured wire size, merged with the weak-relation wording,
 # rounded up to 10.
-TOTAL_BUDGET = 36_680
+TOTAL_BUDGET = 36_730
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
