@@ -126,10 +126,11 @@ REGISTRY: dict[str, Mapped | Excluded] = {
 }
 
 PROTECTED = frozenset(name for name, entry in REGISTRY.items() if isinstance(entry, Mapped) and entry.protected)
-#: The protected tables whose reads outside a governed view are refused, not only recorded: the inbound index and the
-#: graph, unit and relationship tables of batch 4, whose readers all read through a governed or a trusted source.
+#: The protected tables whose reads outside a governed view are refused, not only recorded: the inbound index, the
+#: graph, unit and relationship tables of batch 4 and the lexical catalogue of batch 5, whose readers all read through
+#: a governed or a trusted source.
 DENIED = frozenset(
-    _INBOUND_TABLES + _UNIT_TABLES + _EDGE_TABLES + _NODE_TABLES + _PARENT_TABLES + _LINK_TABLES
+    _INBOUND_TABLES + _UNIT_TABLES + _EDGE_TABLES + _NODE_TABLES + _PARENT_TABLES + _LINK_TABLES + _LEXICAL_TABLES
 )
 
 # nosemgrep: ep-word-set -- SQLite's FTS5 documentation fixes these shadow-table suffixes; no vocabulary of ours.

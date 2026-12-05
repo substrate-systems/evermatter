@@ -165,8 +165,8 @@ def test_a_denied_table_refuses_a_direct_read_and_the_views_still_read_it(stored
 
 
 def test_each_denied_family_refuses_a_direct_read_and_its_trusted_source_reads(stored, writer):  # noqa: F811
-    """Defect: a graph, unit or relationship table that a restricted caller's request reads outside a governed view or a
-    trusted source, or a trusted source that cannot read the table it stands for."""
+    """Defect: a graph, unit, relationship or lexical table that a restricted caller's request reads outside a governed
+    view or a trusted source, or a trusted source that cannot read the table it stands for."""
     commit(writer, {OPEN: page("title: Open\ntype: note\n")})
     settle(stored, writer)
 
