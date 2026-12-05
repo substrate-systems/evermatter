@@ -474,11 +474,16 @@ def _touched_since(
         # Cards that file mode read carry no audit point, so they are all read again.
         if known.audit is None:
             return None
-        from .vault_store import read
+        from .vault_store import ownership, read
 
         with read.snapshot(vault_root) as view:
             named = view.pages_changed_since(known.audit)
-        return None if named is None else named[1]
+        if named is None:
+            return None
+        # The audit trail names only the pages the store owns. A card outside them stays a file that an edit on
+        # disk changes with no audit row, so it is read again; such cards are few.
+        unowned = ownership.classify_many(known.paths)
+        return named[1] | frozenset(path for path, kind in unowned.items() if kind is not ownership.Ownership.PAGE)
     if known.audit is not None:
         return None  # cards that the store served, now in file mode: no registry history reaches them
     delta = freshness.recall_delta_since_live(vault_root, scope, known.checkpoint)

@@ -15,7 +15,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import put
 
-from exomem import dataset_values, find, freshness, lexstore
+from exomem import commands, dataset_values, find, freshness, lexstore
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
 from exomem.vault_store import write
@@ -61,6 +61,35 @@ def test_a_store_commit_to_another_page_makes_the_next_search_read_no_dataset_ca
         write.commit(writer, put(card, changed))
     assert first.path not in _paths(_find(vault, ACCOUNT))
     assert card_reads == [card]
+
+
+def test_an_edit_on_disk_to_a_card_that_the_store_does_not_own_reaches_the_next_search(vault):  # noqa: F811
+    """The store's audit trail names only the pages it owns. A dataset card outside them changes on disk with no
+    audit row, so a search that rereads only the audited cards serves the card it read before."""
+    first = _preserve(vault, "supplier-profile.json", PROFILE)
+    outside = "Exports/supplier-profile.json"
+    (vault / "Exports").mkdir()
+    (vault / outside).write_bytes((vault / first.path).read_bytes())
+    card = (vault / first.sidecar_path).read_bytes().replace(first.path.encode(), outside.encode())
+    (vault / f"{outside}.md").write_bytes(card)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    find.clear_cache()
+
+    def found():
+        hits = commands.op_find(vault, query=ACCOUNT, mode="keyword", graph=False, limit=15, scope="vault")
+        return _paths(hits["hits"] if isinstance(hits, dict) else hits)
+
+    assert outside in found()
+    changed = card.replace(b"inspection_status: ready", b"inspection_status: invalid_data")
+    assert changed != card
+    (vault / f"{outside}.md").write_bytes(changed)
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        write.commit(CollectionWriter(vault, handle), put(
+            "Knowledge Base/Notes/Insights/Unrelated.md",
+            b"---\ntype: insight\n---\n\nAn unrelated insight.\n",
+        ))
+    assert outside not in found()
 
 
 def test_a_store_mode_vault_with_no_seeded_registry_still_counts_its_page_domains(vault):  # noqa: F811
