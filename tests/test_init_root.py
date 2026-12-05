@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -16,7 +17,7 @@ import pytest
 import yaml
 
 from exomem import cell_init, commands, init, layout, note_types
-from exomem.__main__ import _init_main
+from exomem.__main__ import _COMMANDS, _init_main
 from exomem.governance.principal import library_scope
 from exomem.layout import Layout, LayoutError
 from exomem.vault import WikilinkResolver
@@ -135,6 +136,26 @@ def test_init_never_converts_a_vault(tmp_path: Path) -> None:
         assert conflict.value.code == "LAYOUT_CONFLICT"
         assert layout.of(vault).value == existing
         assert (vault / KB).exists() is (existing == "nested")
+
+
+def test_each_command_that_an_init_refusal_names_is_one_the_cli_parses(tmp_path: Path) -> None:
+    """A remedy that names a command which does not exist sends the person to a usage error."""
+    clash = tmp_path / "clash"
+    (clash / "insights").mkdir(parents=True)
+    wrapped = tmp_path / "wrapped"
+    init.init_vault(wrapped, initialize_state=False, vault_layout="nested")
+    with pytest.raises(LayoutError) as taken:
+        init.init_vault(clash, initialize_state=False, vault_layout="root")
+    with pytest.raises(LayoutError) as conflict:
+        init.init_vault(wrapped, initialize_state=False, vault_layout="root")
+
+    for remedy in (taken.value.remediation, conflict.value.remediation):
+        named = re.search(r"`evermatter ([^`]+)`", remedy)
+        assert named is not None, remedy
+        command, *arguments = named.group(1).split()
+        with pytest.raises(SystemExit) as parsed:
+            _COMMANDS[command]([*arguments, "--help"])
+        assert parsed.value.code == 0, named.group(0)
 
 
 def test_a_schema_folder_at_the_root_without_a_record_is_a_vault_whose_layout_init_cannot_read(tmp_path: Path) -> None:

@@ -420,7 +420,7 @@ def _unmanaged_entries(vault_root: Path) -> list[str]:
             "INIT_NAME_TAKEN",
             f"{vault_root} holds {', '.join(taken)}, and a new root vault creates a folder or file "
             "of that name.",
-            f"Move {', '.join(taken)} out of {vault_root}, or run `exomem init --layout nested` to "
+            f"Move {', '.join(taken)} out of {vault_root}, or run `evermatter init --layout nested` to "
             f"keep it beside the {managed_root_rel(layout=Layout.NESTED)} folder.",
         )
     return held
@@ -456,8 +456,8 @@ def init_vault(
         raise layout.LayoutError(
             "LAYOUT_CONFLICT",
             f"{vault_root} is a {existing.value} vault, and init never changes a vault's layout.",
-            f"Leave out the layout to keep it as {existing.value}, or run `exomem relayout --plan` "
-            "to see how a move would go.",
+            f"Leave out the layout to keep it as {existing.value}, or run "
+            "`evermatter store-mode relayout --plan` to see how a move would go.",
         )
     chosen = NEW_VAULT_LAYOUT if existing is None and wanted is None else existing or wanted
     if force and _store_mode(vault_root):
