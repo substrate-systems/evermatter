@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import io
 import json
 import os
@@ -303,6 +304,34 @@ def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str
     print(f"review: independent cell image qualification is installed at floor {record['spec']['floor']}")
 
 
+def review_cellctl_seccomp_node(runner: Runner, manifest: str, checkout: Path) -> None:
+    """With cellctl on the Localhost profile, a Ready amd64 node must hold the file the Pod names.
+
+    The k3s role labels a node once it has installed the profile; without a labelled node the
+    Recreate rollout removes the running cellctl and leaves its replacement Pending."""
+    step = "cellctl-seccomp"
+    deployment = manifest_objects(manifest).get(("Deployment", CLOUD_NAMESPACE, "cellctl"), {})
+    profile = ((pod_template(deployment) or {}).get("securityContext") or {}).get("seccompProfile") or {}
+    if profile.get("type") != "Localhost":
+        return
+    # The chart names the label by the sha256 of this file's bytes; the k3s role does the same.
+    digest = hashlib.sha256((helm_chart(checkout) / "files/seccomp/cellctl.json").read_bytes()).hexdigest()[:12]
+    label = f"node-restriction.kubernetes.io/exomem-seccomp-cellctl-{digest}"
+    listed = run(runner, step, ["kubectl", "get", "nodes", "-l", f"{label}=installed,kubernetes.io/arch=amd64",
+                                "-o", "json", "--request-timeout=5s"]).stdout
+    try:
+        nodes = json.loads(listed)["items"]
+        ready = [node for node in nodes if any(
+            condition.get("type") == "Ready" and condition.get("status") == "True"
+            for condition in node["status"]["conditions"])]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop(step, "the node list is incomplete; run `kubectl get nodes` again") from error
+    if not ready:
+        raise Stop(step, f"cellctl.seccompProfile is Localhost but no Ready amd64 node carries {label}=installed; "
+                         "run the k3s role with --tags cellctl_seccomp, then rerun the upgrade")
+    print(f"review: cellctl's seccomp profile is installed on {len(ready)} Ready amd64 node(s)")
+
+
 def live_release_tag(runner: Runner) -> str | None | bool:
     """The tag this command last upgraded to, from the release description.
 
@@ -504,6 +533,7 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
         review_cell_image_qualification(runner, checkout, minimum)
     elif live_exists and configured_cell_image_floor(manifest.stdout):
         raise Stop("cell-image-qualification", "Keep independent cell image qualification in the rendered release.")
+    review_cellctl_seccomp_node(runner, new_manifest, checkout)
     print("review: server-side dry run")
     dry_run = run(runner, "dry-run",
                   ["helm", "upgrade", "--install", *helm_args(settings, checkout),
