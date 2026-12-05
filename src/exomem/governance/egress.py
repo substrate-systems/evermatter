@@ -9905,11 +9905,14 @@ class ReaderView:
         principal: RequestPrincipal | None,
         purpose: str | None,
         unit_identity_only: bool = False,
+        requests_own: bool = False,
     ) -> None:
         self._root = Path(vault_root)
         self._pages = pages
         self._principal = principal
         self._purpose = purpose
+        # Set only by `reader_view` for a view over the request's bound principal and its own release decision.
+        self._requests_own = requests_own
         # Profiles admit a unit by its own source and ref; mentions cannot change their view.
         self._unit_identity_only = unit_identity_only
         self._verdicts: dict[str, str] = {}
@@ -9921,6 +9924,21 @@ class ReaderView:
         if verdict is None:
             verdict = self._page_verdicts[rel_path] = bool(self._pages(rel_path))
         return verdict
+
+    @property
+    def purpose(self) -> str | None:
+        """The purpose that this view's page decisions were built for."""
+        return self._purpose
+
+    def decides_as_request_caller(self) -> bool:
+        """Whether this view decides pages exactly as the request's bound caller does, so that caller's page cut
+        (`vault_store.read.page_cut`) may decide the pages the store owns in its place.
+
+        True for a view that `reader_view` built over the principal bound at that time, with its own release decision
+        and no explicit withheld set, while that principal is still the one bound. A view for another caller, one
+        built over a decision that a request handed in (`keep`), or one with its own withheld set decides differently.
+        """
+        return self._requests_own and self._principal == effective_principal()
 
     @property
     def admission(self) -> Admission | None:
@@ -10007,6 +10025,7 @@ def reader_view(
     return ReaderView(
         vault_root, pages, principal=who if who is not None else effective_principal(),
         purpose=purpose, unit_identity_only=unit_identity_only,
+        requests_own=principal is None and withheld is None and keep is None,
     )
 
 

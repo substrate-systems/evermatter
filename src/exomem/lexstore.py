@@ -1959,14 +1959,14 @@ def _require_current_parser(conn: sqlite3.Connection) -> None:
         raise CatalogUnavailable(CatalogReadiness("stale", False, backend()))
 
 
-def _released_cut(vault_root: Path) -> PageCut | None:
+def _released_cut(vault_root: Path, purpose: str | None = None) -> PageCut | None:
     """The request caller's `released_pages` cut, which serves unit text and ranks units (D9), or None when the
     reader keeps its own release check: outside a store request, for an unfiltered caller, and while the store's
     admission rows are behind.
     """
     from .vault_store import read as store_read
 
-    return store_read.page_cut(vault_root, "released_pages")
+    return store_read.page_cut(vault_root, "released_pages", purpose=purpose)
 
 
 class _SelectedUnits:
@@ -4819,6 +4819,8 @@ class RequestQueryContext:
     #: Whether `visible` is the request caller's own release check, so that caller's `released_pages` cut may
     #: decide the pages that the store owns in its place (D9).
     caller_release: bool = False
+    #: The purpose that the caller's view was built for, when `caller_release` names a view instead of the walk filter.
+    release_purpose: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -13335,7 +13337,7 @@ class LexicalStore:
             candidates = rows.carry_candidates
             admission = admission_of(context.visible)
             identity = admission.identity() if admission is not None else None
-            cut = _released_cut(self.vault_root) if context.caller_release else None
+            cut = _released_cut(self.vault_root, context.release_purpose) if context.caller_release else None
             if cut is not None:
                 from .vault_store import read as store_read
 

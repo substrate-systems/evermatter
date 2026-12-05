@@ -4224,6 +4224,26 @@ def _search_semantic_units_ending_at_deadline(vault_root: Path, query: str, **kw
         _raise_catalog_outcome(unavailable.readiness, "semantic_units")
 
 
+def _released_parents(
+    vault_root: Path, snapshot: FreshnessSnapshot, scope: str, keep: Callable[[str], bool] | None, parents: set[str],
+) -> set[str] | None:
+    """The parents that the caller's release admits for unit ranking, or None to decide each one.
+
+    Units serve text, so the caller's `released_pages` cut decides each parent that the store owns, in one
+    statement, and `keep` only a parent that it does not own (OpenSpec join-page-visibility-in-the-store, D9). With no
+    cut (an unfiltered caller, no store request, admission rows behind) the checkpoint's published verdicts decide:
+    ranking reuses checkpoint-proved release, while selected hydration decides afresh.
+    """
+    if keep is None:
+        return parents
+    from .vault_store import read as store_read
+
+    cut = store_read.page_cut(vault_root, "released_pages")
+    if cut is None:
+        return snapshot._published_admitted_paths(scope, keep, parents)
+    return store_read.cut_admitted(vault_root, cut, parents, keep)
+
+
 def _find_semantic_units(
     vault_root: Path,
     *,
@@ -4377,10 +4397,7 @@ def _find_semantic_units(
     if allowed_parent_paths is not None:
         parents.intersection_update(allowed_parent_paths)
     keep = egress.page_release_filter(vault_root, pages=parents)
-    # Ranking reuses checkpoint-proved release, while selected hydration decides afresh.
-    released_parent_paths = (
-        parents if keep is None else snapshot._published_admitted_paths(scope, keep, parents)
-    )
+    released_parent_paths = _released_parents(vault_root, snapshot, scope, keep, parents)
     indexed_dimensions = bool(plan.index_dimensions)
     dnf_clauses = algebra.clauses if algebra.status == "complete" else None
     requested_limit = 20 if limit is None else max(1, limit)

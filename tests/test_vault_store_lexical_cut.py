@@ -16,8 +16,15 @@ from test_vault_store_migration import build_indexes, migrate_apply, vault  # no
 from test_vault_store_read_surface import clear_reader_caches
 from test_vault_store_readers import EXTERNAL, full_reads, restrict_external
 from test_vault_store_visibility_parity import delete_pages
+from test_working_set_carry import (  # noqa: F401
+    CARRY_PAGE,
+    CARRY_TURN,
+    _seed_carry_pages,
+    budget_free,
+)
 
-from exomem import bm25, find, lexstore, working_set_runtime
+from exomem import bm25, commands, find, lexstore, working_set, working_set_runtime
+from exomem.governance import egress
 from exomem.governance.principal import request_scope
 from exomem.vault_store import read
 
@@ -177,3 +184,103 @@ def test_a_restricted_carry_admission_decides_no_stored_page_on_its_own(vault, m
 
     assert present == absent
     assert [path for path in decided if path.startswith("Knowledge Base/Notes/")] == []
+
+
+def decisions_of(monkeypatch):
+    """Each path that the release plane decides, in order: one at a time
+    (`egress._decide_path`), or in a set that its scope classes decide
+    (`egress._stored_admission_many`, which a catalogue's published verdicts call for
+    each page whose row changed)."""
+    decided = []
+    decide = egress._decide_path
+    decide_many = egress._stored_admission_many
+
+    def deciding(vault_root, rel_path, **keywords):
+        decided.append(str(rel_path))
+        return decide(vault_root, rel_path, **keywords)
+
+    def deciding_many(root, paths, publish, **keywords):
+        decided.extend(map(str, paths))
+        return decide_many(root, paths, publish, **keywords)
+
+    monkeypatch.setattr(egress, "_decide_path", deciding)
+    monkeypatch.setattr(egress, "_stored_admission_many", deciding_many)
+    return decided
+
+
+def test_a_restricted_find_ranks_units_without_deciding_each_named_parent(vault, monkeypatch):
+    """The unit lane of a restricted `find` reads the parents that its caller is released.
+    The caller may see the noticed pages' names, so `find` admits them, but not their
+    text, so their units must not rank. Decided one by one through the catalogue's
+    published verdicts, each noticed parent cost a release decision; the caller's cut
+    names the released parents in one statement, and the hits are the ones that a vault
+    without the noticed pages gives."""
+    released = {
+        f"Knowledge Base/Notes/Grove/Grove {n:02d}.md":
+        unit_page(f"Grove {n:02d}", f"Orchard pruning note {n}. ^g")
+        for n in range(6)
+    }
+    noticed = {
+        f"Knowledge Base/Notes/Shed/Shears {n:02d}.md":
+        unit_page(f"Shears {n:02d}", f"Orchard pruning shears {n}. ^s", SECRET_TAG)
+        for n in range(12)
+    }
+    write_pages(vault, {**released, **noticed})
+    restrict_external(vault, 'tags: ["secret"]')
+    # Level 1 (a notice) names the page to the external caller and releases none of its text.
+    rule = vault / "Knowledge Base" / "_Governance" / "rules" / "secret-external.yaml"
+    rule.write_text(rule.read_text().replace("ceiling: 0", "ceiling: 1"))
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    def unit_find():
+        clear_reader_caches(vault)
+        with request_scope(EXTERNAL):
+            return commands.op_find(
+                vault, query="orchard pruning", mode="keyword", result_level="unit", limit=3,
+            )
+
+    decided = decisions_of(monkeypatch)
+    present = unit_find()
+    asked = set(decided)
+    delete_pages(vault, noticed)
+    absent = unit_find()
+
+    assert present and {hit["parent_path"] for hit in present} <= released.keys()
+    assert present == absent
+    assert asked & noticed.keys() == set()
+
+
+def test_a_restricted_activation_carry_decides_no_stored_page_on_its_own(
+    vault, budget_free, monkeypatch,
+):
+    """The carry of a turn that names no page counts and ranks the pages that its caller is
+    released. The caller's own view of the request takes the caller's cut for the pages
+    that the store holds; decided through the catalogue's published verdicts, each stored
+    page cost a release decision, withheld pages included."""
+    _seed_carry_pages(vault)
+    withheld = {
+        f"Knowledge Base/Notes/Shed/Quillon Log {n:02d}.md":
+        unit_page(f"Quillon Log {n:02d}", f"Quillon vantry window log {n}. ^l", SECRET_TAG)
+        for n in range(12)
+    }
+    write_pages(vault, withheld)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    def carried():
+        clear_reader_caches(vault)
+        with request_scope(EXTERNAL), read.request_snapshot(vault):
+            packet = working_set.compile_packet(vault, turn=CARRY_TURN, max_chars=4000)
+        return packet["abstained"], [unit["provenance"]["path"] for unit in packet["units"]]
+
+    decided = decisions_of(monkeypatch)
+    present = carried()
+    asked = set(decided)
+    delete_pages(vault, withheld)
+    absent = carried()
+
+    assert not present[0] and CARRY_PAGE in present[1]
+    assert present == absent
+    assert asked & withheld.keys() == set()
