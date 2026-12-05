@@ -42,8 +42,9 @@ ROUND_ITEMS = 64
 ROUND_SECONDS = 0.05
 #: The longest wait before a refused round, or a refused rebuild, tries again.
 RETRY_SECONDS = 1.0
-#: The least time between the start of one rebuild that failed applies asked for and the next.
-#: Until it passes, readers are told that the projection may be stale. An allowance.
+#: The least time between the end of one rebuild that failed applies asked for and the start of
+#: the next. Until it passes, readers are told that the projection may be stale. An allowance.
+#: Counting from the end keeps the bound when a rebuild itself takes longer than this.
 FAILED_APPLY_REBUILD_SECONDS = 60.0
 #: The least time between the end of one save and the start of the next. An allowance.
 SAVE_INTERVAL_SECONDS = 10.0
@@ -429,7 +430,8 @@ class _Projection:
         self.rebuilding = False
         #: Set when an item failed to apply, until a build starts that reads its commit.
         self.failed_apply = False
-        #: When the last build that answered a failed apply started (``_hold_off``).
+        #: When the last build that answered a failed apply ended, or infinity while one runs
+        #: (``_hold_off``).
         self.failed_rebuild_at: float | None = None
         #: Builds that run and have not been handed to the drainer: items are kept while any runs.
         self.building = 0
@@ -747,11 +749,12 @@ class _Projection:
 
     def _hold_off(self) -> None:
         """Start a rebuild that a failed apply asked for no sooner than ``FAILED_APPLY_REBUILD_SECONDS``
-        after the last one.
+        after the last such rebuild ended.
 
-        A delta that fails on every apply would otherwise rebuild the whole projection after each
-        save. The lost update stays marked while the rebuild waits, and the rebuild then reads every
-        commit up to its snapshot, so the wait costs staleness that readers are told of, not an update.
+        A delta that fails on every apply would otherwise keep rebuilds of the whole projection
+        running back to back while saves land. The lost update stays marked while the rebuild
+        waits, and the rebuild then reads every commit up to its snapshot, so the wait costs
+        staleness that readers are told of, not an update.
         """
         with self.lock:
             while not self.stopping and self.failed_apply and self.failed_rebuild_at is not None:
@@ -800,17 +803,25 @@ class _Projection:
             self.building += 1
             lost_count = self.lost_count
             publishes = self.publishes
-            if self.failed_apply:
-                # This build reads every commit whose apply failed, so it answers them all.
-                self.failed_apply, self.failed_rebuild_at = False, time.monotonic()
+            answers_failed = self.failed_apply
+            if answers_failed:
+                # This build reads every commit whose apply failed, so it answers them all. The
+                # next rebuild that a failure asks for waits from this one's end.
+                self.failed_apply, self.failed_rebuild_at = False, float("inf")
         try:
             points, payload = self._build_served(build)
         except BaseException:
             with self.lock:
                 self.building -= 1
+                if answers_failed:
+                    # Not answered: the retry rebuilds for these failures without a wait.
+                    self.failed_apply, self.failed_rebuild_at = True, None
+                    self.lock.notify_all()
             raise
         with self.lock:
             self.building -= 1
+            if answers_failed:
+                self.failed_rebuild_at = time.monotonic()
             self.handed = (payload, points, lost_count)
             self.lock.notify_all()
             deadline = time.monotonic() + (wait if wait is not None else 1e9)
