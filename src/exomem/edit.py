@@ -514,16 +514,13 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str]:
         if refusal.code == "NOT_FOUND":
             raise _missing_page_error(vault_root, path, rel) from None
         raise EditError(code=refusal.code, missing=[], reason=refusal.reason) from None
-    # The literal (NFKC) spelling may be absent because the on-disk name is a
-    # different Unicode normalization -- a macOS-origin NFD name on a
-    # byte-exact filesystem (Linux ext4) -- or it may sit beside such a twin.
-    # Resolving never renames: see `reserved_paths.physical_spelling_refusal`.
-    # A collision is refused even when the NFKC spelling exists, so reads and
-    # writes agree on the path; a non-canonical name only when the NFKC
-    # spelling does not open, because a normalization-insensitive filesystem
-    # (APFS) opens it through the NFD name and that edit always worked.
-    refusal = reserved_paths.physical_spelling_refusal(vault_root, rel)
-    if refusal is not None and (refusal[0] == "AMBIGUOUS_PATH" or not candidate.exists()):
+    # The page may be stored under a spelling that NFKC changes: a full-width bracket, or a
+    # decomposed accent copied from a Mac, which a byte-exact filesystem (Linux ext4) keeps as
+    # a different name from the composed one. Open the name found on disk, as `get_page` does,
+    # so the edit lands in that file and never in a twin. A collision between two spellings
+    # is refused even when the NFKC spelling exists, so reads and writes agree on the path.
+    physical, refusal = reserved_paths.physical_spelling(vault_root, rel)
+    if refusal is not None:
         from .get_page import path_withheld
 
         if path_withheld(vault_root, rel):
@@ -534,6 +531,8 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str]:
                 reason=f"file does not exist: {rel}",
             )
         raise EditError(code=refusal[0], missing=["path"], reason=refusal[1])
+    if physical is not None:
+        candidate, rel = Path(vault_root) / physical, physical
     try:
         resolved = candidate.resolve()
         kb_relative = resolved.relative_to(kb_root(vault_root).resolve())
@@ -623,7 +622,8 @@ def load_editable(
                 missing=["path"],
                 reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
             )
-        snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path)
+        # `rel_path` is the spelling found on disk, so it opens as found (see `_resolve`).
+        snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path, physical=True)
     except OpError as error:
         if error.code == "MUTATION_WARMING" and error.details.get("warming_component") == reserved_paths.IDENTITY_WARMING_COMPONENT:
             # The edit has only read its inputs. Intake can retain the original request safely.

@@ -1,0 +1,202 @@
+"""A note whose file name holds a character that NFKC changes behaves like any other note.
+
+Full-width brackets and punctuation (`（RRF）`), and a decomposed (NFD) name copied from a Mac,
+stay in a file name as they were typed. Every door that opens a page by its path used to turn
+the name into its NFKC form first, so a note named that way read fine but could not take an
+edit or an observation, and one such file made its whole folder fail to list.
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import unicodedata
+from pathlib import Path
+
+import pytest
+
+from exomem import commands
+from exomem import vault as vault_module
+
+INSIGHTS = "Knowledge Base/Notes/Insights"
+FAILURES = "Knowledge Base/Notes/Failures"
+SEED_PAGE = "rrf-fusion-beats-score-normalization.md"
+FULLWIDTH_BRACKETS = "検索の気づき（RRF）.md"
+FAILURE_BODY = (
+    "## Observations\n\n- [finding] The cold start stampedes the cache.\n\n"
+    "## Relations\n\n- supports [[Knowledge Base/Notes/Failures/cache-stampede-on-cold-start]]\n"
+)
+DECOMPOSED_KANA = unicodedata.normalize("NFD", "データ品質の失敗.md")
+
+
+def _copy_page_as(vault: Path, folder: str, name: str) -> str:
+    """Copy a fixture note under `name` and return its vault-relative path."""
+    shutil.copyfile(vault / INSIGHTS / SEED_PAGE, vault / folder / name)
+    return f"{folder}/{name}"
+
+
+def _decomposed_page(vault: Path) -> str:
+    rel = _copy_page_as(vault, FAILURES, DECOMPOSED_KANA)
+    composed = vault / FAILURES / unicodedata.normalize("NFC", DECOMPOSED_KANA)
+    if composed.exists():
+        pytest.skip("requires a Unicode-normalization-sensitive filesystem")
+    return rel
+
+
+def _names(directory: Path) -> list[str]:
+    return sorted(entry.name for entry in directory.iterdir())
+
+
+def test_a_note_named_with_fullwidth_brackets_takes_an_observation(vault: Path) -> None:
+    rel = _copy_page_as(vault, INSIGHTS, FULLWIDTH_BRACKETS)
+
+    commands.op_observe_memory(
+        vault, path=rel, category="finding", content="The fused rank held on a second corpus."
+    )
+
+    assert "The fused rank held on a second corpus." in (vault / rel).read_text(encoding="utf-8")
+    assert unicodedata.normalize("NFKC", FULLWIDTH_BRACKETS) not in _names(vault / INSIGHTS)
+
+
+def test_a_note_named_with_fullwidth_brackets_takes_a_section_edit(vault: Path) -> None:
+    rel = _copy_page_as(vault, INSIGHTS, FULLWIDTH_BRACKETS)
+
+    commands.op_edit_memory(
+        vault,
+        path=rel,
+        why="record a follow-up",
+        operation={
+            "kind": "edit_section",
+            "heading": "Follow-up",
+            "new_string": "Checked again on a second corpus.",
+            "create_missing": True,
+        },
+    )
+
+    assert "Checked again on a second corpus." in (vault / rel).read_text(encoding="utf-8")
+    assert unicodedata.normalize("NFKC", FULLWIDTH_BRACKETS) not in _names(vault / INSIGHTS)
+
+
+def test_a_folder_lists_a_note_named_with_fullwidth_brackets(vault: Path) -> None:
+    _copy_page_as(vault, INSIGHTS, FULLWIDTH_BRACKETS)
+
+    listed = commands.op_list_directory(vault, path=INSIGHTS)
+
+    names = [entry["name"] for entry in listed["entries"]]
+    assert FULLWIDTH_BRACKETS in names
+    assert SEED_PAGE in names
+
+
+def test_a_decomposed_name_takes_a_write_at_the_path_that_read_returned(vault: Path) -> None:
+    rel = _decomposed_page(vault)
+    composed_rel = unicodedata.normalize("NFC", rel)
+    read_path = commands.op_read_memory(vault, path=composed_rel)["path"]
+
+    commands.op_observe_memory(
+        vault, path=read_path, category="finding", content="The decomposed name kept its spelling."
+    )
+
+    assert _names(vault / FAILURES).count(DECOMPOSED_KANA) == 1
+    assert unicodedata.normalize("NFC", DECOMPOSED_KANA) not in _names(vault / FAILURES)
+    assert "The decomposed name kept its spelling." in (vault / rel).read_text(encoding="utf-8")
+
+
+def test_moving_a_fullwidth_named_note_onto_its_own_path_renames_it_to_the_nfkc_spelling(vault: Path) -> None:
+    rel = _copy_page_as(vault, INSIGHTS, FULLWIDTH_BRACKETS)
+
+    moved = commands.op_move_file(vault, old_path=rel, new_path=rel)
+
+    nfkc_name = unicodedata.normalize("NFKC", FULLWIDTH_BRACKETS)
+    assert moved["new_path"] == f"{INSIGHTS}/{nfkc_name}"
+    assert nfkc_name in _names(vault / INSIGHTS)
+    assert FULLWIDTH_BRACKETS not in _names(vault / INSIGHTS)
+
+
+def test_a_title_with_fullwidth_punctuation_gets_a_name_that_nfkc_leaves_alone(vault: Path) -> None:
+    title = "検索の失敗：再現（２回目）！"
+
+    created = commands.op_remember(
+        vault, title=title, content=FAILURE_BODY, note_type="failure", suggestions=False
+    )
+
+    rel = created["path"]
+    name = rel.rsplit("/", 1)[-1]
+    assert unicodedata.normalize("NFKC", name) == name
+    assert (vault / rel).is_file()
+    assert commands.op_read_memory(vault, path=rel)["frontmatter"]["title"] == title
+    commands.op_observe_memory(
+        vault, path=rel, category="finding", content="A second look found the same stampede."
+    )
+    assert name in [entry["name"] for entry in commands.op_list_directory(vault, path=FAILURES)["entries"]]
+
+
+def test_a_second_save_of_a_title_is_numbered_beside_an_older_file_named_with_fullwidth_brackets(
+    vault: Path,
+) -> None:
+    # An earlier build named the first note by the title as typed, full-width brackets included.
+    older = _copy_page_as(vault, FAILURES, "検索の失敗（再現）.md")
+
+    created = commands.op_remember(
+        vault, title="検索の失敗（再現）", content=FAILURE_BODY, note_type="failure", suggestions=False
+    )
+
+    # Two names with one NFKC form in a folder make both notes answer AMBIGUOUS_PATH.
+    assert created["path"] == f"{FAILURES}/検索の失敗(再現)-2.md"
+    assert commands.op_read_memory(vault, path=older)["path"] == older
+    assert commands.op_read_memory(vault, path=created["path"])["path"] == created["path"]
+
+
+def test_a_move_to_a_name_whose_nfkc_form_adds_a_folder_is_refused(vault: Path) -> None:
+    rel = f"{INSIGHTS}/{SEED_PAGE}"
+
+    with pytest.raises(ValueError, match="INVALID_PATH"):
+        commands.op_move_file(vault, old_path=rel, new_path=f"{INSIGHTS}/A／B.md")
+
+    assert (vault / rel).is_file()
+    assert not (vault / INSIGHTS / "A").exists()
+
+
+def test_a_filename_from_a_title_turns_fullwidth_punctuation_into_its_nfkc_form() -> None:
+    # The full-width colon becomes the reserved colon, which the sanitiser then removes.
+    assert vault_module.sanitize_title_filename("検索の気づき：再現（RRF）") == "検索の気づき 再現(RRF)"
+
+
+def test_a_project_folder_named_with_fullwidth_brackets_is_refused_with_the_spelling_to_use() -> None:
+    from exomem.project_keys import InvalidProjectFolderError, require_portable_folder
+
+    with pytest.raises(InvalidProjectFolderError) as refused:
+        require_portable_folder("研究（2026）")
+    assert "'研究(2026)'" in str(refused.value)
+
+
+def test_a_filename_from_a_title_that_nfkc_leaves_alone_is_unchanged() -> None:
+    assert vault_module.sanitize_title_filename("データ品質の失敗 Café") == "データ品質の失敗 Café"
+
+
+def test_a_filename_stays_nfkc_stable_when_a_dropped_character_joins_a_mark_to_its_base() -> None:
+    # U+200B sits between "e" and the combining acute accent; dropping it lets the two compose.
+    name = vault_module.sanitize_title_filename("cafe​́ notes")
+
+    assert unicodedata.normalize("NFKC", name) == name
+
+
+@pytest.mark.skipif(
+    os.name != "posix" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="requires unprivileged POSIX permissions",
+)
+def test_one_unreadable_entry_does_not_hide_the_rest_of_its_folder(vault: Path) -> None:
+    locked = vault / INSIGHTS / "locked-note.md"
+    locked.write_text("---\ntype: insight\n---\n\nbody\n", encoding="utf-8")
+    locked.chmod(0)
+    try:
+        listed = commands.op_list_directory(vault, path=INSIGHTS)
+    finally:
+        locked.chmod(0o644)
+
+    names = [entry["name"] for entry in listed["entries"]]
+    assert SEED_PAGE in names
+    assert "locked-note.md" not in names
+    assert [item["name"] for item in listed["diagnostics"]["skipped_entries"]] == ["locked-note.md"]
+    assert listed["outcome"].startswith("This listing is partial")
+    # The line is for the person, so it leaves the field name to the diagnostics.
+    assert "skipped_entries" not in listed["outcome"]

@@ -501,6 +501,20 @@ def test_homonyms_compare_under_case_and_unicode_form():
     assert _names(result)["b.md"] == f"Failures/{decomposed} (2).md"
 
 
+def test_a_derived_name_yields_to_a_fixed_name_that_only_nfkc_tells_apart(registry):
+    """Every door opens `A（B）.md` as `A(B).md`, so two such names in one folder make both pages unreadable."""
+    title = "検索の気づき（RRF）"
+    derived = _place(registry, f"{KB}/Notes/Insights/a.md", title=title)
+    fixed = _fixed("z/last.md", title, new_dir="Insights")
+
+    result = layout.allocate([derived, fixed])
+
+    assert _names(result) == {
+        f"{KB}/Notes/Insights/a.md": "Insights/検索の気づき(RRF) (2).md",
+        "z/last.md": f"Insights/{title}.md",
+    }
+
+
 def test_derived_name_yields_to_a_fixed_name_whatever_the_path_order():
     """A fixed name cannot change, so the derived page must take the suffix even if it sorts first."""
     result = layout.allocate(
