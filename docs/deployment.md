@@ -165,9 +165,10 @@ outside search, and `ocr_confidence` stays Tesseract's. The engine label then re
 hit a limit.
 
 1. Install the extra. In a checkout, keep the extras the install already has:
-   `uv sync --extra embeddings --extra media --extra ocr-second-reader`. In the venv of a managed service,
-   which holds a PyPI release and not the checkout, add only the extra, at the release the service runs:
-   `uv pip install --python <service venv python> "evermatter[ocr-second-reader]==<installed release>"`.
+   `uv sync --extra embeddings --extra media --extra ocr-second-reader`. In the venv of a service that
+   `install-service` or `upgrade` manages, which holds a PyPI release and not the checkout, add only the
+   extra, at the release the service runs. Name the `exomem` distribution, as those scripts do:
+   `uv pip install --python <service venv python> "exomem[ocr-second-reader]==<installed release>"`.
 2. Set `EVERMATTER_OCR_SECOND_READER=on` for every script the install ships, or a comma list such as
    `cyrillic` for some of them. Unset or `off` keeps the reader off.
 3. Restart the service.
