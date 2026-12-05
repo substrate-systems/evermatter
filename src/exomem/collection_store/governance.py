@@ -1068,8 +1068,9 @@ class ReleaseCache:
         #: decision reads the store, those bytes and those inputs alone, and the store rows it reads are its
         #: owner's. So it holds until the store may have changed: a write of this connection except a
         #: collection-free one (`begin`) drops them all, but for a commit that recorded every change and
-        #: named the collections it wrote, which drops only those collections' decisions and the unowned
-        #: ones (`finish`). A commit of another connection moves the versions a decision holds.
+        #: named the collections it wrote (`touch`, `wrote_views`), which drops only those collections'
+        #: decisions and the unowned ones (`finish`). A commit of another connection moves the versions a
+        #: decision holds.
         self.projections = OrderedDict()
         #: What the corpus admission logs (`semantic_contract`): views decided afresh, kept ones served,
         #: why the kept decisions were last dropped, and a digest of the key inputs they were kept under
@@ -1077,6 +1078,9 @@ class ReleaseCache:
         self.view_decisions = self.view_hits = 0
         self.last_drop = self.kept_key_digest = None
         self.pending = None
+        #: The collections whose view rows (projection state, holds) the open transaction wrote, which no
+        #: collection state, row decision or membership reads; `wrote_views` fills it, `begin` empties it.
+        self.views_written = set()
         self.replacements = {}
         self.observed = self._stamp()
         self.accounted = conn.total_changes
@@ -1211,6 +1215,7 @@ class ReleaseCache:
         """
         self.check()
         self.pending = {}
+        self.views_written = set()
         self.unmanaged = False
         self.free = collection_free
         self.replacements = {}
@@ -1234,6 +1239,16 @@ class ReleaseCache:
         if self.pending is not None:
             self.pending.setdefault(cid, set()).add(identity)
 
+    def wrote_views(self, cid):
+        """Name a collection whose view rows (projection state, holds) this transaction may write.
+
+        It is `touch` for the kept view decisions alone. A view write moves no collection state, row
+        decision or membership, so naming it with `touch` would also rebuild that collection's state at
+        `finish`. A superset of the written collections is safe; a missing one keeps a stale decision.
+        """
+        if self.pending is not None:
+            self.views_written.add(cid)
+
     def prepare(self):
         self.check()
         if not self.unmanaged and self.conn.total_changes == self.accounted:
@@ -1246,12 +1261,13 @@ class ReleaseCache:
 
     def finish(self, committed):
         changed = self.conn.total_changes != self.observed[0]
-        free = (committed and self.free and not self.pending and not self.unmanaged
-                and self.conn.total_changes == self.accounted)
+        free = (committed and self.free and not self.pending and not self.views_written
+                and not self.unmanaged and self.conn.total_changes == self.accounted)
         recorded = committed and not self.unmanaged and self.conn.total_changes == self.accounted
+        named = set(self.pending or ()) | self.views_written
         if (changed or self.unmanaged) and not free:
-            if recorded and self.pending:
-                self._drop_views(set(self.pending))
+            if recorded and named:
+                self._drop_views(named, "collection write" if self.pending else "view write")
             else:
                 self.projections.clear()
                 self.last_drop = ("rollback" if not committed else "unrecorded write" if not recorded
@@ -1312,6 +1328,7 @@ class ReleaseCache:
         self.history_queue_next = {}
         self._charge_history()
         self.pending = None
+        self.views_written = set()
         self.replacements = {}
         self.prepared = {}
         # A rollback keeps the observed data and schema versions: a commit of another connection in the
@@ -1320,18 +1337,19 @@ class ReleaseCache:
         self.unmanaged = False
         self.free = False
 
-    def _drop_views(self, written):
+    def _drop_views(self, written, reason):
         """Drop the kept view decisions that a commit of the collections ``written`` can move.
 
-        A recorded commit names every collection it wrote, and a view's decision reads its own collection's
-        rows alone (relationship labels, which read others, are never kept). The decisions of the collections
-        that it did not write stay, and so does each withhold of a stale, edited or retired view among them.
+        A recorded commit names every collection it wrote (`touch`, or `wrote_views` for view rows alone), and
+        a view's decision reads its own collection's rows alone (relationship labels, which read others, are
+        never kept). The decisions of the collections that it did not write stay, and so does each withhold
+        of a stale, edited or retired view among them.
         A decision with no owning collection is dropped, since a written collection may start to own its path.
         """
         for key, (_decision, _versions, owner) in tuple(self.projections.items()):
             if owner is None or owner in written:
                 del self.projections[key]
-        self.last_drop = "collection write " + ",".join(sorted(cid[:8] for cid in written))
+        self.last_drop = f"{reason} " + ",".join(sorted(cid[:8] for cid in written))
 
     @staticmethod
     def _remember(cache, key, value, maximum):
