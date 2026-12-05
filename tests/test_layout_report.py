@@ -128,7 +128,7 @@ def test_an_unsafe_registry_leaves_the_unmanaged_check_unknown_and_the_remedy_na
     assert status["owned_unmanaged"] is None
     assert "not checked" in status["outcome"]
     assert status["diagnostics"]["code"] in status["outcome"]
-    assert "`_Schema/homes.yaml`" in status["remedy"]
+    assert "`_Schema/homes.yaml`" in status["remedy"] and "note-types" not in status["remedy"]
     assert check.status == "warn"
 
 

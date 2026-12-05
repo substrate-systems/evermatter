@@ -154,23 +154,25 @@ def report(vault_root: Path) -> dict[str, Any]:
             f" Whether an `unmanaged` entry holds a name Evermatter keeps was not checked: its registries could not "
             f"be read ({code})."
         )
-        files = " and ".join(_registry_files(vault_root))
-        unread_remedy = (
-            f"Make {files} each a regular, readable file: replace a link with the file it points to, or fix "
-            "its permissions. Keep the file, which holds your own note types or homes. Then run status again."
-        )
+        # A registry read that failed names its own files; any other failed read names its own fix.
+        named = unchecked if isinstance(unchecked, layout.LayoutError) else layout.registry_read_error(vault_root)
+        unread_remedy = f"{named.remediation} Then run status again."
         remedy = unread_remedy if remedy is None else f"{remedy} {unread_remedy}"
     if owned:
         # Resolution accepts such a record (a later release can add the name), so the report is where it shows:
         # the trash and the collection writers would write into the entry or refuse their own feature there.
         names = ", ".join(repr(entry) for entry in owned)
-        outcome += (
-            f" The record lists {names} under `unmanaged`, and Evermatter keeps its own files under each of those names."
-        )
-        owned_remedy = (
-            f"For each of {names}: move your own files out of it, then remove it from `unmanaged` in {record.path}, "
-            "so that Evermatter manages it."
-        )
+        if len(owned) == 1:
+            outcome += f" The record lists {names} under `unmanaged`, and Evermatter keeps its own files under that name."
+            owned_remedy = f"Move your own files out of {names}, then remove it from `unmanaged` in {record.path}"
+        else:
+            outcome += (
+                f" The record lists {names} under `unmanaged`, and Evermatter keeps its own files under each of those names."
+            )
+            owned_remedy = (
+                f"For each of {names}: move your own files out of it, then remove it from `unmanaged` in {record.path}"
+            )
+        owned_remedy += ", so that Evermatter manages it."
         remedy = owned_remedy if remedy is None else f"{remedy} {owned_remedy}"
     return {
         "outcome": outcome,
@@ -185,22 +187,6 @@ def report(vault_root: Path) -> dict[str, Any]:
         "remedy": remedy,
         "diagnostics": diagnostics,
     }
-
-
-def _registry_files(vault_root: Path) -> list[str]:
-    """The vault-relative registry files that the product names are read from, as the registries spell them."""
-    from . import homes, note_types
-
-    files = []
-    for name, located in (
-        (note_types.PACK, lambda: note_types.overlay_path(vault_root)),
-        (homes.PACK, lambda: homes.registry_path(vault_root)),
-    ):
-        try:
-            files.append(f"`{located().relative_to(vault_root).as_posix()}`")
-        except Exception:  # noqa: BLE001 - the remedy still names the file when its own lookup fails
-            files.append(f"the schema folder's `{name}`")
-    return files
 
 
 def _owned_unmanaged(
