@@ -63,6 +63,8 @@ on Evermatter Cloud.
    from the file into a shell variable, such as
    `TOKEN=$(python3 -c 'import json; print(json.load(open("handoff.json"))["token"])')`.
    Add no other field: the service refuses it, and a refused send uses up the token.
+   A file larger than one request gets `open`, `send` and `check` steps instead, which send it in
+   parts: run their `shell` lines in order. The committed `receipt` stands for the send reply.
 6. Check that the send reply says `held`, with the digest and size of the file. Then pass its `file`
    object unchanged, in the same session and within the hour:
    `save_source(title="<title>", source_kind="<kind>", files=[file], options={"expected_sha256": "<digest>"})`,
