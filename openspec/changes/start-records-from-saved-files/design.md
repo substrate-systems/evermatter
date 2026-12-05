@@ -60,7 +60,7 @@ Two files about the same rows can share a format, a row path and an id. So the s
 The draft is the next call, ready to send.
 
 - **Without `collection`**, it is `records.create` with `automatic: true`, a manifest path, a manifest text and a `why` that names the file.
-- **With an existing store collection and an unsaved mapping**, it is `records.revise` with the current guards and the manifest with the new fields and the new saved import. Every other byte of the manifest stays, by the rule that `new_fields` uses.
+- **With an existing store collection, an unsaved mapping and `draft: "revise"`**, which the extension preview of decision 2 carries, it is `records.revise` with the current guards and the manifest with the new fields and the new saved import. Every other byte of the manifest stays, by the rule that `new_fields` uses. No other preview of a collection drafts, so a refresh through a saved import and an agent's check of its own mapping stay as they are today.
 
 The server drafts from every row that it reads within the preview's time limit. The reply says whether that was the whole table, and if not, whether the time limit or a row that does not parse stopped the read. The rules:
 
@@ -111,7 +111,7 @@ The save reply's text carries the rule for the vault's capture setting and leads
 
 ## Running and maintenance cost
 
-The save reply costs one walk over a document that is already parsed, and a Source save one read of its staged copy, at most 1 MiB. The `imports.file` reply reads at most 8 MiB more, once per run. A preview keeps its limit of one second for the whole call, except that the lookup keeps its own half second when resolving the file used the second. `collections` is the new cost: at most 2,500 indexed lookups for each collection with a matching key type, and one read of the stored manifests. It stops at the time limit and says which part it did not check. `records.revise` validates every stored row once under the writer's lock, as it does today.
+The save reply costs one walk over a document that is already parsed, and a Source save one read of its staged copy, at most 1 MiB. The `imports.file` reply reads at most 8 MiB more, once per run. A preview keeps its limit of one second for the whole call, except that the lookup keeps its own half second when resolving the file used the second. An extension draft reads after the survey, so it keeps the same half second for its first 500 rows. `collections` is the new cost: at most 2,500 indexed lookups for each collection with a matching key type, and one read of the stored manifests. It stops at the time limit and says which part it did not check. `records.revise` validates every stored row once under the writer's lock, as it does today.
 
 The build measures a save with a 1 MiB data file, and a preview in a generated vault with 20,000 pages and 300 collections, before and after on the same instrument. It also runs a drafted revise on a collection of 50,000 rows, to see what the existing operation costs there.
 

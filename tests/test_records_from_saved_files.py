@@ -312,7 +312,7 @@ def collection(store, title, fields, natural_key, *, layout="block"):
 
 def extend(store, cid, path, mapping):
     return send(store, {"tool": "record_memory", "args": {"action": "import", "collection": cid, "import_request": {
-        "mode": "preview", "source_ref": path, "mapping": mapping}}})["draft"]
+        "mode": "preview", "source_ref": path, "mapping": mapping, "draft": "revise"}}})["draft"]
 
 
 def test_a_key_of_several_fields_drafts_no_extension(store):
@@ -406,3 +406,17 @@ def test_a_draft_whose_read_a_row_that_does_not_parse_stopped_says_so(store):
     rows = ",".join(json.dumps({"id": n, "name": f"Member {n}"}) for n in range(150))
     reply = preview(store, save(store, "members.json", f"[{rows} oops]"), mapping={"rows": "[]"})
     assert reply["draft"]["from"] == "the first 150 rows: the next row does not parse (IMPORT_SOURCE_MALFORMED)"
+
+
+def test_a_preview_that_does_not_ask_for_the_extension_drafts_no_revise(store):
+    """Defect: every mapping object drafted a revise, so a refresh drafted a second copy of its saved import, and an
+    agent checking a mapping of 2 of 6 columns got a revise that added the other 4."""
+    cid, _ = keep(store, save(store, "loans-1.csv", "id,title,due,shelf,fine,note\n1,Atlas,2026-12-01,A,0,x\n"
+                                                    "2,Herbal,2026-12-03,B,1,y\n"))
+    newer = save(store, "loans-2.csv", "id,title,due,shelf,fine,note\n1,Atlas,2026-12-08,A,0,x\n2,Herbal,2026-12-03,B,1,y\n")
+    [refresh] = preview(store, newer)["collections"]["listed"][0]["refresh"]
+    assert "draft" not in send(store, refresh["preview"])
+    checked = send(store, {"tool": "record_memory", "args": {"action": "import", "collection": cid, "import_request": {
+        "mode": "preview", "source_ref": newer, "mapping": {"fields": {"id": {"from": "id", "type": "integer"},
+                                                                       "title": "title"}}}}})
+    assert "draft" not in checked

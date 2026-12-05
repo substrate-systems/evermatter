@@ -723,8 +723,8 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
         mapping = {"rows": rows.text} if rows is not None else {}
         mapping["fields"] = {key_name: _source(table, column, stored.manifest.schema.fields[key_name].type)}
         entry["extension"] = {"new_paths": new, "preview": _route({
-            "action": "import", "collection": stored.collection_id,
-            "import_request": {"mode": "preview", "source_ref": source_ref, "format": fmt, "mapping": mapping}})}
+            "action": "import", "collection": stored.collection_id, "import_request": {
+                "mode": "preview", "source_ref": source_ref, "format": fmt, "mapping": mapping, "draft": "revise"}})}
     return entry
 
 
@@ -797,8 +797,9 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
     if request.format == "json-document" and rows is None:
         return {"none": "name the table's row path in mapping.rows"}
     sample = importer._Sample(None, None)
+    # The survey reads first; the draft's own read keeps the lookup's time, as a preview without a collection does.
     table, complete, _rejected, stopped = _rows_read(root, source, size, request.format, rows, deadline, sample,
-                                                     lambda table, until: None)
+                                                     lambda table, until: None, lookup_seconds=LOOKUP_SECONDS)
     [key_name] = manifest.schema.natural_key
     named = dict(mapping.get("fields") or {}) if isinstance(mapping.get("fields"), Mapping) else {}
     stored = _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(manifest_text_, strict=True)[0])
