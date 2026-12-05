@@ -22,7 +22,7 @@ Each of the two fixes alone turns the red test green. Both stay: the type fixes 
 
 ### Repeat the lookup, not the allowance
 
-One round keeps its 0.95 s cutoff. A round that ends unverified starts the whole lookup again, with the same cutoff for every kind of reference, until `min(20 s, request budget - delivery reserve)` from entry. With the default 50 s request budget and 5 s reserve, the total is 20 s.
+One round lasts 6.2 s: its three issuer checks each get the 2 s that a save's own login check gets, plus 0.2 s for the rest of the lookup. A round that ends unverified starts the whole lookup again, with the same cutoff for every kind of reference, until `min(20 s, request budget - delivery reserve)` from entry. With the default 50 s request budget and 5 s reserve, the total is 20 s.
 
 A late allowance for a lookup that had read its row let the foreign and the missing reference differ in the work after the cutoff. Equal rounds remove that difference, so the answer and the timing stay alike. The cost is that a lookup which always takes longer than one round never verifies. It answers `QUEUED_WRITE_STATUS_UNAVAILABLE` at the total, which is retryable and true.
 
@@ -65,7 +65,7 @@ A named failure takes the same final login check as the `unsettled_writes` block
 ## Risks / Trade-offs
 
 - A name shows a note's title to a login of the sender's own registration. The stored-details basis, which every stored-save disclosure already uses, gates it.
-- A lookup that is slower than one round never completes. The rounds are equal on purpose; a longer round would widen the window in which a foreign reference can be told from a missing one.
+- A lookup that is slower than one round never completes. The rounds are equal on purpose; a longer round would widen the window in which a foreign reference can be told from a missing one. A round now lasts 6.2 s, so a refused or missing reference waits that long, and a lookup that cannot verify repeats up to three rounds inside the 20 s total.
 - A wire call that never translated names its tool, and the collection only when its custody parses.
 - The notice shows the listed tool name, not the wire tool.
 - A full intake or store contention can still leave a bare `MUTATION_ACKNOWLEDGEMENT_PENDING`: no receipt row could be written, so no reference exists to name.

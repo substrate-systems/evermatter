@@ -4078,6 +4078,8 @@ def test_a_senders_lookup_whose_issuer_check_times_out_retries(vault, monkeypatc
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", login_state)
     monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0)
     monkeypatch.setattr(write_intake_access, "_ISSUER_RELEASE_SECONDS", 0.05)
+    # An exact read has the allowance of a save's login check; shrink it so 0.3 s is an overrun.
+    monkeypatch.setattr(write_intake_access, "_ISSUER_ADMISSION_SECONDS", 0.05)
     key = "a" * 32
     with write_intake._write(vault, create=True) as database:
         assert write_intake_access.ensure_index(database)
@@ -4096,6 +4098,70 @@ def test_a_senders_lookup_whose_issuer_check_times_out_retries(vault, monkeypatc
     with pytest.raises(OpError) as unchecked:
         write_intake.read(vault, ref=ref, principal=sender)
     assert unchecked.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+
+
+def test_a_senders_exact_read_of_its_receipt_survives_a_login_check_slower_than_the_short_read_allowance(
+    vault, monkeypatch,
+):
+    """Defect: on a loaded host a login check over 0.25 s let a save queue, then refused its sender's exact read of
+    the receipt as unavailable every time. The read gets the allowance of the save's own login check."""
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    # An unreserved check may also wait for its login's slot, which the short allowance counts in its total.
+    short_total = write_intake_access._ISSUER_SLOT_WAIT_SECONDS + write_intake_access._ISSUER_RELEASE_SECONDS
+    check_seconds = 0.6
+    assert short_total < check_seconds < write_intake_access._ISSUER_ADMISSION_SECONDS
+
+    def slow_login_state(_who, **_kwargs):
+        time.sleep(check_seconds)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", slow_login_state)
+    key = "a" * 32
+    with write_intake._write(vault, create=True) as database:
+        assert write_intake_access.ensure_index(database)
+        database.execute(
+            "INSERT INTO intake (id, command, principal, arguments, state, accepted_at, "
+            "updated_at, next_attempt_at) VALUES (?, 'remember', ?, '{}', 'queued', 1, 1, 1)",
+            (key, json.dumps(write_intake.principal_record(sender))),
+        )
+    ref = write_intake.ref_for(key)
+
+    assert write_intake.read(vault, ref=ref, principal=sender)["queued_write"]["ref"] == ref
+
+
+@pytest.mark.anyio
+async def test_an_exact_lookup_round_holds_every_issuer_check_at_the_save_allowance(monkeypatch):
+    """The round that serves an exact receipt read cuts off at one fixed time, so it must fit each of its issuer
+    checks at the allowance a save's login check gets, or a slow login check fails every round."""
+    import anyio
+
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    check_seconds = 0.4
+    assert write_intake_access._ISSUER_RELEASE_SECONDS < check_seconds < write_intake_access._ISSUER_ADMISSION_SECONDS
+
+    def slow_login_state(_who, **_kwargs):
+        time.sleep(check_seconds)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", slow_login_state)
+    # One round per lookup: the round's own length is under test, not the repeat.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
+
+    def three_checks():
+        # The lookup's issuer checks: before the store read, after it, and the transport's final check.
+        for _ in range(3):
+            if write_intake_access.release_state(sender, exact=True) is not auth_sessions.OriginLogin.VALID:
+                raise write_intake_access.StatusUnavailable
+
+    async def released():
+        await anyio.to_thread.run_sync(three_checks)
+        return "released"
+
+    assert await write_intake_access.bounded_reference_response(sender, released) == "released"
 
 
 @pytest.mark.parametrize("store_exists", [True, False])
@@ -5082,6 +5148,8 @@ def test_stalled_exact_issuer_checks_do_not_take_other_logins_or_clients_receipt
 
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", check)
     monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0.02)
+    # A stalled check must end inside the test's wait: give it the short allowance.
+    monkeypatch.setattr(write_intake_access, "_ISSUER_ADMISSION_SECONDS", write_intake_access._ISSUER_RELEASE_SECONDS)
 
     def exact_check(principal):
         return write_intake_access.can_release(principal, exact=True)
@@ -5400,6 +5468,9 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
     monkeypatch.setattr(connector_boundary, "release_view", host_identity)
     # One round per lookup: the answers for an unverifiable login are under test. One block below repeats.
     monkeypatch.setattr(write_intake_access, "_REFERENCE_REPEAT_SECONDS", 0)
+    # Every refusal below waits its whole round, and these checks answer at once: a short round keeps the test inside
+    # its time limit. The round tests pin the real length.
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.95)
     lookup_sequence = write_intake._exact_reference_sequence
     render_receipt = write_intake._view
 

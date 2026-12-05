@@ -6,6 +6,7 @@
 
 - [x] 2.1 Repeat the whole bounded lookup in equal rounds for `min(20 s, request budget - delivery reserve)` from entry. Remove the 2 s late allowance and its tests. Evidence: the first-round, unexpected-error and never-verifies tests in `tests/test_write_intake.py`, red on `origin/main`.
 - [x] 2.2 Count any error that is not a typed refusal as not verified and log its class at warning. Keep a foreign and a missing reference alike. Evidence: the same tests, and the foreign-versus-missing cases that already ran.
+- [x] 2.3 Give each issuer check of an exact receipt read the allowance a save's own login check gets, so a login check slower than the short read allowance no longer refuses the sender's read of a save that queued. Evidence: `tests/test_write_intake.py::test_a_senders_exact_read_of_its_receipt_survives_a_login_check_slower_than_the_short_read_allowance` and `test_an_exact_lookup_round_holds_every_issuer_check_at_the_save_allowance`.
 
 ## 3. Observation suffix
 

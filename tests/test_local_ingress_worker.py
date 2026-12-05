@@ -123,6 +123,18 @@ def _oauth(public: SessionAuthority, local: SessionAuthority | None) -> ExomemSe
     )
 
 
+@pytest.fixture(autouse=True)
+def short_exact_lookup_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Time the transport around an exact lookup with a short round.
+
+    Every refusal waits its whole round and these checks answer at once, so the real round would only push the
+    tests past their own waits. `tests/test_write_intake.py` pins the real round.
+    """
+    from exomem import write_intake_access
+
+    monkeypatch.setattr(write_intake_access, "_REFERENCE_RESPONSE_SECONDS", 0.95)
+
+
 @pytest.fixture
 def managed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> pytest.MonkeyPatch:
     """A worker whose manager gave it the proof, claimed as the worker entry does."""

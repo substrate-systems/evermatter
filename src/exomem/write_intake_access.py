@@ -49,6 +49,9 @@ _UNRESOLVED_ORIGIN_PREDICATE = "origin IS NOT NULL AND expires_at = 1e999"
 _ISSUER_RELEASE_SECONDS = 0.25
 # A check can first wait this long for an earlier check from the same login or client.
 _ISSUER_SLOT_WAIT_SECONDS = 0.25
+# One issuer check of an exact receipt read gets this long: a busy host must not let a save queue that its sender
+# then cannot read. A save's own login check has the same allowance; a list read keeps the short one.
+_ISSUER_ADMISSION_SECONDS = 2.0
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_ADMISSION_CAPACITY = 2
@@ -56,9 +59,13 @@ _ISSUER_RELEASE_CONDITION = threading.Condition()
 _ACTIVE_RELEASE_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _ACTIVE_ADMISSION_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
-# Covers the usual exact lookup: two snapshots, three issuer reads, the reply and the host check.
-# A slower round ends unverified, and the next round starts the lookup again.
-_REFERENCE_RESPONSE_SECONDS = 0.95
+# One exact lookup runs this many issuer checks: before its store read, after it, and the transport's final check.
+_EXACT_LOOKUP_ISSUER_CHECKS = 3
+# The rest of one exact lookup: two snapshots, the reply and the host check.
+_EXACT_LOOKUP_WORK_SECONDS = 0.2
+# Every round of an exact lookup lasts this long for every reference: each issuer check at the allowance of a save's
+# own login check, plus the lookup's work. A slower round ends unverified, and the next round starts the lookup again.
+_REFERENCE_RESPONSE_SECONDS = _EXACT_LOOKUP_ISSUER_CHECKS * _ISSUER_ADMISSION_SECONDS + _EXACT_LOOKUP_WORK_SECONDS
 # A lookup repeats its rounds for this long at most, and never past the request budget less its delivery reserve.
 _REFERENCE_REPEAT_SECONDS = 20.0
 _REFERENCE_SLOT_POLL_SECONDS = 0.01
@@ -214,9 +221,12 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
     if reservation is not None and reservation.slot.login != login:
         return auth_sessions.OriginLogin.NOT_VALID
     slot = reservation if reservation is not None else _IssuerReleaseSlot(login, admission=admission, exact=exact)
+    # An exact read names a save its sender made, so it gets the allowance that save's own login check had.
+    exact_read = exact or reservation is not None and reservation.slot.exact
+    check = _ISSUER_ADMISSION_SECONDS if exact_read else _ISSUER_RELEASE_SECONDS
     # A reservation already belongs to this request, so only a check without one waits for a slot.
     wait = 0.0 if reservation is not None else _ISSUER_SLOT_WAIT_SECONDS
-    seconds = wait + _ISSUER_RELEASE_SECONDS
+    seconds = wait + check
     if (budget := request_budget.current()) is not None:
         seconds = min(seconds, budget.remaining())
     started = time.monotonic()
@@ -274,7 +284,8 @@ async def bounded_reference_response(
     Return None to refuse the receipt as missing. Raise `StatusUnavailable` when no round could verify the
     login and the store before the total ends: `_REFERENCE_REPEAT_SECONDS` from `entered`, or the request
     budget less its delivery reserve when that is shorter. Every round runs the whole lookup again and lasts
-    the same time for every reference, so a foreign, a missing and an unverifiable reference stay alike.
+    the same time for every reference (`_REFERENCE_RESPONSE_SECONDS`, which fits each issuer check at its
+    allowance), so a foreign, a missing and an unverifiable reference stay alike.
     """
     began = time.monotonic() if entered is None else entered
     budget_end = request_budget.budget_seconds() - request_budget.DELIVERY_RESERVE_SECONDS
@@ -282,7 +293,10 @@ async def bounded_reference_response(
     round_entered = entered
     while True:
         try:
-            return await _reference_round(principal, prepare, entered=round_entered)
+            # A round is as long as the request budget leaves room for, the same for every reference.
+            return await _reference_round(
+                principal, prepare, entered=round_entered, budget_left=began + max(0.0, budget_end) - time.monotonic(),
+            )
         except StatusUnavailable as unchecked:
             if time.monotonic() + _REFERENCE_RESPONSE_SECONDS > last_end:
                 if unchecked.__cause__ is not None:
@@ -293,9 +307,12 @@ async def bounded_reference_response(
 
 
 async def _reference_round(
-    principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]], *, entered: float | None,
+    principal: RequestPrincipal, prepare: Callable[[], Awaitable[Any]], *, entered: float | None, budget_left: float,
 ) -> Any:
     """One round of an exact lookup: release its receipt, or hold every refusal to the same cutoff.
+
+    The cutoff is `_REFERENCE_RESPONSE_SECONDS` from the round's start, shortened only when the request budget
+    (`budget_left` seconds, less its delivery reserve) leaves less room; the budget never depends on the reference.
 
     `prepare` returns None for a typed refusal. Any error it raises, and a round that ends before it
     answers, leave the outcome unknown: the round raises `StatusUnavailable`, never a missing receipt.
@@ -304,7 +321,7 @@ async def _reference_round(
 
     loop = asyncio.get_running_loop()
     elapsed = 0.0 if entered is None else max(0.0, time.monotonic() - entered)
-    deadline = loop.time() + _REFERENCE_RESPONSE_SECONDS - elapsed
+    deadline = loop.time() + min(_REFERENCE_RESPONSE_SECONDS - elapsed, max(0.0, budget_left))
     login = _release_login(principal)
     slot = _IssuerReleaseSlot(login, exact=True) if login is not None else None
     # A partially bound login can never release a receipt. Any other login can retry.
