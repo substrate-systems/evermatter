@@ -1830,10 +1830,9 @@ the standby's walk: release publishes the collection replica, the relationship
 projector writes relations files, and governance writes receipts. So each
 advance leaves a record in a change log beside the shared token. The advance
 links the token that it replaced to the new one. When the scope ends, it logs
-the private names that its owner published, also when it ends with an error,
-such as a replica copy that retries after a commit landed while it hashed. A
-process keeps its own inventory after such a scope, so the log trusts it to the
-same degree. At promotion, under the
+the private names that its owner published, also when its owner's step fails
+after the advance. A process keeps its own inventory after such a scope, so the
+log trusts it to the same degree. At promotion, under the
 gate and every owner domain, the worker follows the links from its inventory's
 token to the current one. It reads each logged name again, and every name that
 it carries for an owner that replaced its whole family. It then carries the
@@ -2008,7 +2007,13 @@ and a client that resends it can save it twice. When the gate fires wrongly,
 on a write whose reply would not need the inventory, the write waits up to its
 budget or lands later from the queue. The person who saves pays that delay, and
 only while the inventory is cold: at a cold start, after promotion rejects
-the carried inventory, or after a failed owner effect drops it. Keep each alias and release check on its own path.
+the carried inventory, or after a failed owner effect drops it. A scratch
+measurement ran note saves, relationship projection and replica publications
+while a standby walked, then promoted it. Every promotion carried the
+inventory, so the first write waited only for the promotion check. Without the
+change log, every promotion in the same run walked the vault again. The run
+held both workers in one process and did not exercise an owner that fails
+after its advance. Keep each alias and release check on its own path.
 
 Use the store-mode drill's published load and latency targets in
 [Observability](../../../docs/observability.md). Store-backed calls that need no
