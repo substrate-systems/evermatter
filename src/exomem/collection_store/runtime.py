@@ -46,6 +46,8 @@ DRAIN_SHARE = 0.5
 #: The `_Collections/` watch (A4): stat the replica every tick; hash it only when that changes.
 WATCH_SECONDS = 1.0
 _BUSY_RETRY_SECONDS = 0.05
+#: While kept staging entries hold publication, the log repeats its warning this often, so the owner still finds it.
+HELD_REMINDER_SECONDS = 60 * 60.0
 #: Windows refuses to open the replica while a rename replaces it. The swap ends within milliseconds,
 #: so the watch opens it again this many times, pausing a little longer each time, before it fails.
 _SWAP_OPEN_ATTEMPTS = 4
@@ -150,6 +152,8 @@ class _Publisher:
         # The pause after a failed tick and the failure it last logged; both clear once nothing is pending.
         self.pause = None
         self.failure = None
+        # The hold reason last warned about and when, until publication succeeds again.
+        self.held = None
         threading.Thread(target=self.run, name="exomem-collection-replica", daemon=True).start()
 
     def note_commit(self):
@@ -157,6 +161,15 @@ class _Publisher:
             now = time.monotonic()
             self.dirty = (now if self.dirty is None else self.dirty[0], now)
             self.condition.notify()
+
+    def report_held(self, reason):
+        """Warn when a hold starts or names other entries, and again each reminder interval while it lasts."""
+        with self.condition:
+            now = time.monotonic()
+            if self.held is not None and self.held[0] == reason and now - self.held[1] < HELD_REMINDER_SECONDS:
+                return
+            self.held = (reason, now)
+        logger.warning("collection store replica %s; saves continue in the live store meanwhile", reason)
 
     def due(self, now):
         due = None
@@ -193,11 +206,11 @@ class _Publisher:
                     self.pause = WATCH_SECONDS if self.pause is None else min(
                         PUBLISH_INTERVAL_SECONDS, self.pause * 2)
                     pause, repeated, self.failure = self.pause, self.failure == failure, failure
-                if repeated:
-                    logger.debug("collection store replica publication remains pending", exc_info=True)
-                elif failure[1] == "COLLECTION_STORE_PUBLICATION_HELD":
+                if failure[1] == replica.HELD_CODE:
                     # Saves continue into the live store; only the vault copy waits for the owner.
-                    logger.warning("collection store replica %s", error.reason)
+                    self.report_held(error.reason)
+                elif repeated:
+                    logger.debug("collection store replica publication remains pending", exc_info=True)
                 else:
                     logger.warning("collection store replica publication remains pending", exc_info=True)
                 # Commit notifications must not bypass the delay after a failed observation.
@@ -208,7 +221,7 @@ class _Publisher:
                 if self.dirty is None and not self.foreign:
                     if self.failure is not None:
                         logger.info("collection store replica publication is no longer pending")
-                    self.pause = self.failure = None
+                    self.pause = self.failure = self.held = None
 
     def tick(self):
         runtime, manager = self.runtime, self.runtime.manager
@@ -534,6 +547,11 @@ class CollectionStoreRuntime:
         self._handed_off = False
         if self._publisher is None:
             self._publisher = _Publisher(self)
+
+    def publication_held(self, reason):
+        """An admission whose publication kept entries hold: the replica stays pending and the publisher retries."""
+        self._publisher.report_held(reason)
+        self._publisher.note_commit()
 
     def reader_pool(self, path=None):
         """The cached writer's reader pool when it is open on ``path`` (this runtime's store by default), else None."""
@@ -1017,7 +1035,7 @@ class CollectionStoreRuntime:
         if not stage_new and result.status == "retry_pending":
             return None
         if result.status == "held":
-            raise connection.CollectionStoreError("COLLECTION_STORE_PUBLICATION_HELD", result.reason)
+            raise connection.CollectionStoreError(replica.HELD_CODE, result.reason)
         if result.status != "published":
             raise connection.CollectionStoreError(
                 "COLLECTION_STORE_FLUSH_PENDING", result.reason or result.status
