@@ -485,10 +485,29 @@ def _key_choice(table: _Table, natural_key: Any) -> tuple[_Column | None, list[_
     return chosen, [column for column in candidates if column is not chosen], None
 
 
-def _title(source_ref: str, rows: _Rows | None, tables: tuple, requested: Any) -> str:
+def _original_name(root: Path, source: importer.Source) -> str | None:
+    """The name the saved file had when it was handed over, from the page that describes it, or None.
+
+    A save keeps a Source's file under a dated slug and records the name it came with as `original_filename`, on the page
+    beside the file or, for a file that adoption filed, on the page that fences it.
+    """
+    try:
+        if source.ref.endswith(".md"):
+            with importer._open_source(source) as stream:
+                header = vault.read_frontmatter_header(stream, 64 * 1024)
+        else:
+            header = vault.read_guarded_bytes(root, root / f"{source.ref}.md")[0]
+        front = vault.parse_frontmatter(header.decode("utf-8"), strict=True)[0]
+    except (OSError, UnicodeDecodeError, ValueError, vault.FrontmatterError):
+        return None  # no page, or one that does not read: the draft is titled from the stored name instead
+    name = front.get("original_filename")
+    return name.strip() if isinstance(name, str) and name.strip() else None
+
+
+def _title(source_ref: str, rows: _Rows | None, tables: tuple, requested: Any, original: str | None = None) -> str:
     if isinstance(requested, str) and requested.strip():
         return requested.strip()
-    stem = Path(source_ref).stem
+    stem = Path(original or source_ref).stem
     if rows is None or len(tables) < 2:
         return stem
     names = [part.rstrip("[]") for part in rows.text.split(".") if part.rstrip("[]")]
@@ -623,7 +642,7 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         }
         return reply
     reply["draft"] = _create_draft(root, writer, request, table, complete, rows, tables, fmt, source.ref, mapping,
-                                   found.get("inventory"))
+                                   found.get("inventory"), None if request.title else _original_name(root, source))
     return reply
 
 
@@ -701,7 +720,7 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
 
 def _create_draft(root: Path, writer, request, table: _Table, complete: bool, rows: _Rows | None, tables: tuple,
                   fmt: str, source_ref: str, mapping: Mapping[str, Any],
-                  found_inventory: _Inventory | None = None) -> dict[str, Any]:
+                  found_inventory: _Inventory | None = None, original: str | None = None) -> dict[str, Any]:
     named = mapping.get("fields") if isinstance(mapping.get("fields"), Mapping) else {}
     key, others, reason = _key_choice(table, request.natural_key)
     if key is None:
@@ -718,7 +737,7 @@ def _create_draft(root: Path, writer, request, table: _Table, complete: bool, ro
     if inventory is None:
         with writer.read_snapshot():
             inventory = _inventory(writer)
-    title, renamed = _unused_title(inventory, _title(source_ref, rows, tables, request.title))
+    title, renamed = _unused_title(inventory, _title(source_ref, rows, tables, request.title, original))
     saved = _saved_name(source_ref, {})
     import_mapping: dict[str, Any] = {**({"rows": rows.text} if rows is not None else {}), "fields": fields.mapping,
                                       **({"time": mapping["time"]} if "time" in mapping else {}), "on_invalid": "skip"}
