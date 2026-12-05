@@ -150,7 +150,9 @@ def read_live(unit_file: Path) -> Live:
         elif key == "EnvironmentFile":
             env_files.append(Path(value.strip().removeprefix("-")).expanduser())
     marker = ["-m", "exomem.service_manager", "serve"]
-    if len(exec_args) < 4 or exec_args[1:4] != marker:
+    # The shipped unit runs its launcher in isolated mode; a unit installed before that has no `-I`.
+    module_arg = 2 if exec_args[1:2] == ["-I"] else 1
+    if exec_args[module_arg:module_arg + 3] != marker:
         raise Refusal(
             f"{unit_file} is not a managed unit: its ExecStart is not `-m exomem.service_manager serve`."
         )

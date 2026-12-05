@@ -32,14 +32,15 @@ NOT_READY = (
     "linked pictures were not all checked because the index is not ready, so this list may be short or empty; "
     "read this page again shortly"
 )
+#: What a read says when a check failed or the page catalogue is switched off: no later read cures it, so it advises none.
 FAILED = "linked pictures could not be checked, so this list may be short or empty"
 TOO_MANY_LINKS = f"this page links more than {READ_BUDGET.links} pages, and the pictures past the first {READ_BUDGET.links} links were not checked"
 
 
 class Pointed(NamedTuple):
     """What one group of linked pages kept: the released pointers, whether the budget cut its pictures,
-    why the pointers may be short (None when nothing is in doubt), and how many links name more than
-    one picture page and so point at none."""
+    why the pointers may be short (None when nothing is in doubt), and how many links name several pages
+    the reader may see, at least one of them a picture, and so point at none."""
 
     pictures: list[dict[str, str]]
     truncated: bool
@@ -91,7 +92,9 @@ def attach(vault_root: Path, hits: Sequence[Any], *, purpose: str | None = None)
         for hit, owner, links in linking
         if (resolved := _resolved(root, owner, links, resolver=resolver, visible=visible)).paths
     ]
-    kept = _released(root, [resolved for _hit, resolved in resolved_by_hit], purpose=purpose, budget=SEARCH_BUDGET)
+    kept = _released(
+        root, [resolved for _hit, resolved in resolved_by_hit], purpose=purpose, budget=SEARCH_BUDGET, diagnose=False,
+    )
     for (hit, _resolved_links), found in zip(resolved_by_hit, kept, strict=True):
         hit.pictures = found.pictures or None
         hit.pictures_truncated = found.truncated
@@ -107,36 +110,50 @@ def for_note(vault_root: Path, note: str, body: str, *, purpose: str | None = No
     from .governance import egress, principal
 
     root = Path(vault_root)
-    with principal.declared_purpose_scope(purpose):
-        if note not in egress.full_release_among(root, [note], require_unstripped=True):
-            return Pointed([], False, None, 0)
-    links, cut = _released_links(root, body, note, READ_BUDGET)
+
+    def whole() -> bool:
+        with principal.declared_purpose_scope(purpose):
+            return note in egress.full_release_among(root, [note], require_unstripped=True)
+
+    try:
+        links, cut = _released_links(root, body, note, READ_BUDGET)
+    except Exception:
+        # The caller tells a failure as "could not be checked"; a reader without the whole note learns nothing of its links.
+        if whole():
+            raise
+        return Pointed([], False, None, 0)
+    if not links and not cut:
+        return Pointed([], False, None, 0)  # nothing is linked, so no release decision is owed
+    if not whole():
+        return Pointed([], False, None, 0)
     pointed = Pointed([], False, None, 0)
     if links:
         visible = egress.reader_view(root, purpose=purpose)
         resolver = find.borrow_query_resolver(root, visible)
         if resolver is None:
-            return Pointed([], False, NOT_READY, 0)
-        resolved = _resolved(root, note, links, resolver=resolver, visible=visible)
-        pointed = _released(root, [resolved], purpose=purpose, budget=READ_BUDGET)[0]
-    reasons = [reason for reason in (pointed.unchecked, TOO_MANY_LINKS if cut else None) if reason]
+            pointed = Pointed([], False, NOT_READY, 0)
+        else:
+            resolved = _resolved(root, note, links, resolver=resolver, visible=visible)
+            pointed = _released(root, [resolved], purpose=purpose, budget=READ_BUDGET, diagnose=True)[0]
+    # Every cause that holds is told, the lasting one first: a note past the link budget stays short on every read.
+    reasons = [reason for reason in (TOO_MANY_LINKS if cut else None, pointed.unchecked) if reason]
     return pointed._replace(unchecked="; ".join(reasons) or None)
 
 
 def _released(
-    root: Path, groups: Sequence[Resolved], *, purpose: str | None, budget: Budget,
+    root: Path, groups: Sequence[Resolved], *, purpose: str | None, budget: Budget, diagnose: bool,
 ) -> list[Pointed]:
     """The pointers each group of resolved pages keeps, one budget shared in order, and what is in doubt.
 
-    Pages come from the page cache's memory where it holds them, and one catalogue lookup serves the rest;
-    a held row needs no read, and the release check re-reads a governed page against its pin.
+    The page cache's memory and one catalogue lookup tell which linked pages are pictures; each picture that
+    spends a slot is then read stat-checked, and the release check re-reads a governed page against its pin. `diagnose` is
+    for the surface that tells its reader what is in doubt: it also looks up the pages that ambiguous links
+    name and checks each page the catalogue lacks, and a surface that does not asks for none of that.
     """
     from . import find_corpus, lexstore, picture_terms
     from .governance import egress
 
-    named = list(dict.fromkeys(
-        path for group in groups for path in (*group.paths, *(name for names in group.ambiguous for name in names))
-    ))
+    named = list(dict.fromkeys(path for group in groups for path in (_named(group) if diagnose else group.paths)))
     if not named:
         return [Pointed([], False, None, 0) for _ in groups]
     held = {path: page for path in named if (page := find_corpus.CACHE.resident(root, path)) is not None}
@@ -156,7 +173,10 @@ def _released(
                 break
             if not _candidate(path, held, file_types):
                 continue
-            picture = held.get(path) or find_corpus.CACHE.get(root / path, root)
+            # The file-checked read, never the memory copy: a page edited outside Evermatter is read as it is now,
+            # so its pin matches its bytes and the release check below can pass. Only links the cache or the
+            # catalogue marks as pictures are read, and the reads stop when the slots run out.
+            picture = find_corpus.CACHE.get(root / path, root)
             if picture is None or not picture_terms.is_picture(picture.frontmatter) or not picture.media_file:
                 continue
             # A refused picture spends its slot too: the slot bounds the decisions, not the pointers kept.
@@ -169,15 +189,30 @@ def _released(
             if label := picture.picture_label:
                 pointer["label"] = label
             pointers.append(pointer)
-        # A catalogue row that is owed and missing leaves the page's kind unknown. Pages the catalogue
-        # never holds (a suppressed Record, a reserved directory) are known not to be pictures.
-        unknown = any(
-            path not in held and path not in file_types and lexstore.owes_custody_row(root, path)
-            for path in (*group.paths, *(name for names in group.ambiguous for name in names))
-        )
-        ambiguous = sum(1 for names in group.ambiguous if any(_candidate(name, held, file_types) for name in names))
-        out.append(Pointed(pointers, truncated, NOT_READY if unknown else None, ambiguous))
+        unchecked, ambiguous = _in_doubt(root, group, held, file_types) if diagnose else (None, 0)
+        out.append(Pointed(pointers, truncated, unchecked, ambiguous))
     return out
+
+
+def _named(group: Resolved) -> list[str]:
+    """Every page a group's links name, the pages that an ambiguous link names included."""
+    return [*group.paths, *(name for names in group.ambiguous for name in names)]
+
+
+def _in_doubt(root: Path, group: Resolved, held: dict[str, Any], file_types: dict[str, str]) -> tuple[str | None, int]:
+    """Why a group's pointers may be short (None when nothing is in doubt), and how many of its links name several
+    pages the reader may see, at least one of them a picture."""
+    from . import lexstore
+
+    # A catalogue row that is owed and missing leaves the page's kind unknown. Pages the catalogue
+    # never holds (a suppressed Record, a reserved directory) are known not to be pictures.
+    unknown = any(
+        path not in held and path not in file_types and lexstore.owes_custody_row(root, path) for path in _named(group)
+    )
+    ambiguous = sum(1 for names in group.ambiguous if any(_candidate(name, held, file_types) for name in names))
+    # Only a configuration change brings back a switched-off catalogue, so then the read advises no retry.
+    cause = NOT_READY if lexstore.page_catalogue_kept() else FAILED
+    return (cause if unknown else None), ambiguous
 
 
 def _candidate(path: str, held: dict[str, Any], file_types: dict[str, str]) -> bool:

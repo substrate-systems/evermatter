@@ -134,7 +134,9 @@ def test_accepting_without_naming_a_relation_is_refused_and_writes_nothing(
     # No pair takes a plain link: the agent reads the top five options and no plain link.
     assert "plain_link" not in item
     assert refused["error"]["candidates"] == [o["key"] for o in item["options"][:5]]
-    assert refused["error"]["message"].endswith("Nothing was saved.")
+    # The refused accept is kept for a later redeem, so the reply says where the input is, not that nothing was kept.
+    assert refused["error"]["message"].startswith("Not saved:")
+    assert "Your input is kept as exomem://queued-write/" in refused["error"]["message"]
     assert (vault / person).read_bytes() == before
 
 

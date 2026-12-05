@@ -12013,7 +12013,14 @@ class EpistemicGraphIndex:
         """
         from types import SimpleNamespace
 
-        from . import activation, context_refs, relation_queue, review_state, semantic_contract
+        from . import (
+            activation,
+            context_refs,
+            relation_queue,
+            review_state,
+            semantic_contract,
+            vocabulary_topics,
+        )
 
         status_basis = status_basis or lifecycle_statuses.Basis(self.vault_root)
         type_basis = note_types.Basis(self.vault_root)
@@ -12053,7 +12060,18 @@ class EpistemicGraphIndex:
                 ),
                 0,
             )
-            view = GraphView(self.vault_root, conn)
+            def prepare_menu_scope(scope: str | None) -> None:
+                vocabulary_topics.prime_menu_metadata(
+                    self.vault_root, relation_registry.SPEC.name, scope,
+                    semantic_index.INTERPRETATION_SUBJECTS,
+                )
+
+            view = GraphView(
+                self.vault_root, conn,
+                interpretations=semantic_index.Interpretations(
+                    self.vault_root, prepare_scope=prepare_menu_scope
+                ),
+            )
             source_rows: list[tuple[Any, ...]] = []
             # This owner read serves its pages after the caller's aggregate admission, so it reads
             # each stored row.
@@ -14301,9 +14319,12 @@ def suggest_relations(
     limit: int = 10,
 ) -> dict[str, Any]:
     """Return proposed relation candidates without mutating files or sidecars."""
+    from . import relation_queue
+
     candidates: list[dict[str, Any]] = []
     warnings: list[str] = []
     page = None
+    fit = relation_queue.RelationFit(vault_root)
     # A draft has no page instance yet; its wikilink candidates read as core meanings.
     registry = relation_registry.core_registry()
     if path:
@@ -14314,7 +14335,7 @@ def suggest_relations(
             else None
         )
         if page is not None:
-            registry = relation_registry.load_for_page(vault_root, rel, page.frontmatter)
+            registry = fit.registry(page)
             # Structural candidates go FIRST, ahead of the unbounded wikilink
             # generator. The truncation below is at `limit` (10 by default in
             # the acceptance queue), so ordering is a budget, not a cosmetic:
@@ -14346,11 +14367,8 @@ def suggest_relations(
         candidates = _without_settled_generics(vault_root, _page_rel(path), registry, candidates)
     if include_model_suggestions:
         warnings.append("model-backed graph relation suggestions unavailable")
-    from . import relation_queue
-
     # A generic proposal names no relation: it carries the ranked specific relations, so the agent
     # chooses one instead of taking the generic as the answer.
-    fit = relation_queue.RelationFit(vault_root)
     proposed = _dedupe_candidates(candidates)[: max(0, limit)]
     from .vault_store import read as store_read
 

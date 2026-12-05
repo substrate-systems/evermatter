@@ -34,6 +34,7 @@ from . import (
     relation_registry,
     semantic_language_registry,
     semantic_units,
+    vocabulary_topics,
 )
 from . import epistemic_graph as epistemic_graph_module
 from . import find as find_module
@@ -44,6 +45,7 @@ from . import vault as vault_module
 from .cli_ops import OpError
 from .kbdir import managed_join
 from .vault import kb_root
+from .vocabulary.registry import RegistryError
 
 RELATION_REVIEW_NAMESPACE = "review/relation/"
 RELATION_REVIEW_PREFIX = f"{context_refs.SCHEME}://{RELATION_REVIEW_NAMESPACE}"
@@ -229,7 +231,7 @@ class RelationFit:
     to write: it carries the ranked specific relations that join those pages, and the agent
     chooses one (`relation_options.ranked_options` is the one producer). Page lookups are held
     for one read, so a page that many candidates name is read once. The same holds for a page's
-    registry and parsed relation bullets, which a run of candidates from one page asks for each.
+    registry, domain ties and parsed relation bullets, which a run of candidates from one page asks for each.
     A graph read can supply `page_lookup` from its snapshot; missing pages never fall back to disk.
     """
 
@@ -240,7 +242,9 @@ class RelationFit:
         self._root = Path(vault_root)
         self._page_lookup = page_lookup
         self._pages: dict[str, Any | None] = {}
-        self._registries: dict[str, relation_registry.RelationRegistry] = {}
+        self._registries: dict[str | None, relation_registry.RelationRegistry] = {}
+        self._vocabulary = vocabulary_topics.PageTieSelection(self._root, relation_registry.SPEC.name)
+        self._ties: dict[str, frozenset[str]] = {}
         self._bullets: dict[str, tuple[Any, ...]] = {}
         self._menus: dict[tuple[Any, ...], tuple[relation_registry.RelationRegistry, tuple[dict[str, Any], ...]]] = {}
         self._basis = basis or note_types.Basis(self._root)
@@ -265,12 +269,21 @@ class RelationFit:
         return self._pages[rel]
 
     def registry(self, page: Any) -> relation_registry.RelationRegistry:
-        """The registry that the page's instance defines, loaded once per page."""
-        if page.rel_path not in self._registries:
-            self._registries[page.rel_path] = relation_registry.load_for_page(
-                self._root, page.rel_path, page.frontmatter
-            )
-        return self._registries[page.rel_path]
+        """Read the relation registry once per admitted instance."""
+        try:
+            scope = self._vocabulary.scope(page.rel_path, page.frontmatter)
+        except RegistryError:
+            return relation_registry.core_registry()
+        if scope not in self._registries:
+            self._registries[scope] = relation_registry.load_admitted(self._root, scope) or relation_registry.core_registry()
+        return self._registries[scope]
+
+    def ties(self, page: Any) -> frozenset[str]:
+        """The page's tied relation keys from the request's admitted vocabulary."""
+        if page.rel_path not in self._ties:
+            with self._vocabulary.menu_read(page.rel_path, page.frontmatter):
+                self._ties[page.rel_path] = self._vocabulary.keys(page.rel_path, page.frontmatter)
+        return self._ties[page.rel_path]
 
     def note_relations(self, page: Any) -> tuple[Any, ...]:
         """The canonical `## Relations` bullets of the page's current Markdown, parsed once."""
@@ -311,36 +324,39 @@ class RelationFit:
 
         `relation` is the one under judgement: the candidate's own, unless an agent asked for another.
         """
-        page = source_page
-        if registry is None:
-            page = page or self._page(str(candidate.get("from") or ""))
-            if page is None:
-                return []
-            registry = self.registry(page)
         # Generic is a registry attribute (`generic`); no relation key is compared here.
-        if not registry.is_generic(str(relation or candidate.get("relation_type") or "")):
+        proposed = str(relation or candidate.get("relation_type") or "")
+        if registry is not None and not registry.is_generic(proposed):
             return []
-        page = page or self._page(str(candidate.get("from") or ""))
-        target = target_page or self._page(str(candidate.get("to") or ""))
-        if page is None or target is None:
+        page = source_page or self._page(str(candidate.get("from") or ""))
+        if page is None:
             return []
         # A menu depends only on the source page, the target's kind, type and project: a source that
         # links many pages of one kind computes it once. The registry rides in the value so its id
         # cannot be reused while the entry lives.
-        target_project = target.frontmatter.get("project")
-        memo = (
-            page.rel_path, id(registry), self._kind(target), target.page_type,
-            target_project if isinstance(target_project, str) else None,
-        )
-        if memo not in self._menus:
-            ranked = relation_options.ranked_options(
-                registry,
-                self._kind(page),
-                self._kind(target),
-                self._types(),
-                accepts=lambda relation: _usable_relation(registry, relation, page, target) is not None,
+        with self._vocabulary.menu_read(page.rel_path, page.frontmatter, entity_types_needed=True):
+            if registry is None:
+                registry = self.registry(page)
+                if not registry.is_generic(proposed):
+                    return []
+            target = target_page or self._page(str(candidate.get("to") or ""))
+            if target is None:
+                return []
+            target_project = target.frontmatter.get("project")
+            memo = (
+                page.rel_path, id(registry), self._kind(target), target.page_type,
+                target_project if isinstance(target_project, str) else None,
             )
-            self._menus[memo] = (registry, tuple(ranked))
+            if memo not in self._menus:
+                ranked = relation_options.ranked_options(
+                    registry,
+                    self._kind(page),
+                    self._kind(target),
+                    self._types(),
+                    accepts=lambda relation: _usable_relation(registry, relation, page, target) is not None,
+                    tied=self.ties(page),
+                )
+                self._menus[memo] = (registry, tuple(ranked))
         return [dict(option) for option in self._menus[memo][1]]
 
 
@@ -419,8 +435,8 @@ def require_relation_choice(
     page = page or _page_for(vault_root, str(candidate.get("from") or ""))
     if page is None:
         return
-    registry = relation_registry.load_for_page(vault_root, page.rel_path, page.frontmatter)
     fit = fit or RelationFit(vault_root)
+    registry = fit.registry(page)
     relation = str(candidate.get("relation_type") or "")
     if requested_relation is not None:
         chosen = selected_relation(vault_root, candidate, requested_relation, source_page=page)

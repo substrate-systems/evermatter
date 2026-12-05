@@ -121,8 +121,9 @@ def is_overlay_source(
 
     The schema overlay is the one folder that ownership gives to the store as pages, and the access
     policy is one file beside it; both come from the loaders' own paths, so a new registry file
-    needs no entry here. Two kinds of overlay file are not inputs. The loaders read the live overlay
-    files, and only the registry tools read a kept version under the history folder, at request
+    needs no entry here. Three kinds of overlay file are not inputs. A registry may declare that
+    no page's rows read it (`RegistrySpec.page_input`), as the domain ties do. The loaders read the
+    live overlay files, and only the registry tools read a kept version under the history folder, at request
     time. A door's record of its own work (a relation review; `policy.is_workflow_state_path`) is
     compiled by no loader, and every create and edit writes one; a registry overlay that a binding
     places in such a folder is still an input. ``overlays`` gives the bound overlay paths
@@ -137,10 +138,20 @@ def is_overlay_source(
         return True
     if not rel.startswith(schema_folder) or rel.startswith(history):
         return False
+    if _feeds_no_page(root, rel):
+        return False
     if not governance_policy.is_workflow_state_path(rel):
         return True
     bound = configured_overlays(root) if overlays is None else overlays()
     return bound is None or rel in bound
+
+
+def _feeds_no_page(root: Path, rel: str) -> bool:
+    """A domain tie ranks its entry at request time and derives no page again."""
+    from ..vocabulary import registry_specs
+
+    overlays = configured_overlays(root, (spec for spec in registry_specs().values() if not spec.page_input))
+    return overlays is not None and rel in overlays
 
 
 def configured_overlays(root: Path, specs: Iterable[object] | None = None) -> frozenset[str] | None:

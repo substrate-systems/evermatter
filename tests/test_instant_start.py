@@ -655,6 +655,7 @@ def test_eager_managed_retrieval_warm_waits_for_the_single_repair_owner(
         "request_lag_repair",
         lambda _root: calls.append("repair"),
     )
+    monkeypatch.setattr(lexstore, "retry_pending_repair", lambda _root: calls.append("admit"))
     monkeypatch.setattr(
         lexstore,
         "await_repairs_idle",
@@ -669,7 +670,7 @@ def test_eager_managed_retrieval_warm_waits_for_the_single_repair_owner(
     )
 
     assert warmup.warm_retrieval_catalog(tmp_path) is True
-    assert calls == ["proof:True", "repair", "wait", "proof:True"]
+    assert calls == ["proof:True", "repair", "admit", "wait", "proof:True"]
 
 
 def test_eager_managed_warm_publishes_the_successful_retry_generation(

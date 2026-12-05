@@ -1472,15 +1472,15 @@ def _save_png_for_ocr(image, target: Path, dpi: int | None = None) -> None:
     image.save(target, format="PNG", **({"dpi": (dpi, dpi)} if dpi else {}))
 
 
-def _ocr_png(source: Path) -> OcrReading:
-    """OCR a PNG through the script-first router (`ocr_models`)."""
+def _ocr_png(source: Path, *, combined: bool = True) -> OcrReading:
+    """OCR a PNG through the script-first router (`ocr_models`); `combined` allows the always-read pass."""
     from . import ocr_models
 
     cmd = resolve_tesseract_cmd()
     if cmd is None:
         raise ExtractionUnavailable("Tesseract binary not found")
     try:
-        return ocr_models.read_image(cmd, source)
+        return ocr_models.read_image(cmd, source, combined=combined)
     except ocr_models.OcrUnavailable as e:
         raise ExtractionUnavailable(str(e)) from e
 
@@ -1927,4 +1927,6 @@ def _ocr_pdf_page(page) -> str:
         # each process has its own VmData limit, so holding them would let one job take two
         # budgets of the cell.
         page.close()
-        return _ocr_png(source).text
+        # PDF page text keeps no confidence floor, so the always-read pass, measured with the floor
+        # on pictures, stays off here: a scanned page keeps routing by its detected script.
+        return _ocr_png(source, combined=False).text

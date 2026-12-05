@@ -265,7 +265,10 @@ def test_a_home_saves_announces_and_restores_through_schema_memory(vault: Path) 
     assert overlay["entries"]["equipment"]["attributes"]["folder"] == "Notes/Equipment"
     with library_scope():
         announced = commands.op_bootstrap(vault, section="vocabulary")["vocabulary"]
-        assert announced["homes"] == {"new": ["equipment"]}
+        assert announced["homes"] == {
+            "new": ["equipment"],
+            "new_descriptions": {"equipment": EQUIPMENT["description"]},
+        }
 
         history = commands.op_schema_memory(vault, subject="homes", operation="history")
         restored = commands.op_schema_memory(

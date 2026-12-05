@@ -491,6 +491,27 @@ def test_a_kind_save_starts_no_pass_and_keeps_the_rows_a_cold_derivation_gives(
     assert_cold_derivation(stored, tmp_path)
 
 
+def test_a_domain_tie_commit_derives_no_page_again_and_reads_at_once(stored, writer):  # noqa: F811
+    """A whole-vault pass for each tie save, though a tie only ranks its entry at request time."""
+    from exomem import vocabulary_topics
+    from exomem.governance.principal import library_scope
+
+    tie = vocabulary_topics.registry_path(stored).relative_to(stored).as_posix()
+    body = (
+        b"schema_version: 1\nentries:\n  supports-health:\n    description: Support claims come from care\n"
+        b"    attributes: {registry: relations, key: supports, topics: [health]}\n"
+    )
+    write.commit(
+        writer, write.StoreChange(write.Origin.GOVERNED, "tie", puts=(write.PagePut(tie, body),))
+    )
+
+    assert mode.status(stored)["registry"] == rederive.CURRENT
+    assert rederive.settle(stored, writer) == rederive.IDLE
+    with library_scope():
+        ties = vocabulary_topics.registers(stored, ["health"])["health"].ties
+    assert [(t.registry, t.key) for t in ties] == [("relations", "supports")]
+
+
 def test_a_registry_overlay_that_a_binding_puts_in_the_review_folder_is_an_overlay_change(
     stored, writer  # noqa: F811
 ):

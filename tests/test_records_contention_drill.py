@@ -251,8 +251,9 @@ class Cell:
             self.stop.wait(self.seconds / 2)
             if self.contended:
                 # A policy change lands mid-cell: an Access exclusion that names nothing the reads touch.
-                access.access_config_path(self.root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
+                # Mark the change first, so no read counted before it can have seen the exclusion.
                 self.policy_changed_at = time.monotonic()
+                access.access_config_path(self.root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
             self.stop.wait(self.seconds / 2)
         finally:
             self.stopped_at = time.monotonic()
@@ -281,10 +282,21 @@ class Cell:
                 } for collection in (CID, LINKED)},
             }
 
+        def routes_by_client(reads):
+            """Count the reads of each client by route."""
+            return {client: dict(Counter(read["route"] for read in reads
+                                         if read["client"] == client))
+                    for client in sorted({read["client"] for read in reads})}
+
         save_rates = {"cell": save_rate(self.started_at, self.stopped_at)}
+        routes = {"cell": routes_by_client(self.reads)}
         if self.policy_changed_at is not None:
             save_rates["before_policy_change"] = save_rate(self.started_at, self.policy_changed_at)
             save_rates["after_policy_change"] = save_rate(self.policy_changed_at, self.stopped_at)
+            routes["before_policy_change"] = routes_by_client(
+                [read for read in self.reads if not read["after_policy_change"]])
+            routes["after_policy_change"] = routes_by_client(
+                [read for read in self.reads if read["after_policy_change"]])
         exits = Counter(exit for read in self.reads if read["route"] == "queue" for exit in read["exits"] or ["none"])
         return {
             "rows": self.rows, "cell": "contended" if self.contended else "idle",
@@ -293,6 +305,10 @@ class Cell:
             # The refusal-code bar includes every observed route.
             "reads_refused_collection_store_busy": sum(read["outcome"] == "COLLECTION_STORE_BUSY" for read in self.reads),
             "reads_by_route": dict(Counter(read["route"] for read in self.reads)),
+            # Task 2.4 reads the owner's row before the policy change. From the change on, the
+            # Access exclusion sends every read to the queue route, the owner's included, until
+            # task 4.2.
+            "reads_by_client_and_route": routes,
             "queued_reads_by_exit_reason": dict(exits),
             "queued_reads_by_exit_reason_after_policy_change": dict(Counter(
                 exit for read in self.reads if read["route"] == "queue" and read["after_policy_change"]

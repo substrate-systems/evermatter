@@ -212,6 +212,9 @@ def move(
         except edit.EditError as error:
             raise OpError(error.code, error.reason) from error
         destination = target.rel_path
+        from .write_intake_bound_target import remember_hash
+
+        remember_hash(root, destination, target.raw_hash)
         if home == destination:
             raise OpError("UNIT_ALREADY_HOME", "the unit already lives on the destination page")
         destination_expect = _revision(snapshot, destination, target.raw_hash, expected_revision)

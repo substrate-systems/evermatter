@@ -17,7 +17,7 @@ Dependency: tasks 3.6 and 4.3 and the `heard_of` scenario need `name-every-relat
 - [x] 1.9 Align statuses with the note-type admission rule: a caller who cannot admit the status overlay classifies against the shipped pack. Check: the denied-caller indistinguishability tests.
 - [x] 1.11 Unify note-type normalisation: every site case-folds and strips before the lookup. Check: `type: Insight ` resolves as `insight` at every predicate site.
 - [x] 1.12 A promoted type inherits every parent attribute except `folder`, `index_row` and `profile`. Check: a child of `research-note` counts in its own index row, not in `research`; a child of `profile` is not a profile.
-- [ ] 1.10 Turn 1.1 green and run the full suite.
+- [x] 1.10 Turn 1.1 green and run the full suite.
 
 ## 2. Entity-type behaviour as registry data
 
@@ -42,11 +42,12 @@ Dependency: tasks 3.6 and 4.3 and the `heard_of` scenario need `name-every-relat
 
 ## 5. Teaching and domain registers
 
-- [ ] 5.1 Carry descriptions on bootstrap's list of new keys. Add new keys with 120-character descriptions in every listed registry to the populated-vault fixture. Check: a promoted relation shows its description in the next session; the vocabulary section stays within its bound on that fixture.
-- [ ] 5.2 Add the `vocabulary-topics` registry with inspect, save, history, restore, promotion record and a domain filter; count ties when a domain is removed; ignore a tie to a missing key with a finding; serve a tie only to a caller who can admit its entry. Check: inheritance from a parent domain; an unknown topic saves with a finding; a tie leaves every other registry hash unchanged; a restricted caller does not see a tie to a private key.
-- [ ] 5.3 Rank tied relations after tier and before usage in the relation menu, from the subject page's own `topics`, the domains its project keys map to, and their ancestors. Check: the dentistry scenario.
-- [ ] 5.4 Add `domain_registers` to the maps response, with its own budget `budgets.domain_registers_max_chars`, continuity-token generations and start-of-turn hook rendering. Check: a turn that serves the dentistry profile carries the inherited `health` keys; a new tie reaches the next response; a repeated turn marks the register `unchanged`; the turn's `budget.used_chars` is the same with and without registers; the hook renders the register whole under a tight render ceiling.
-- [ ] 5.5 Teach agents in the skill scaffold to tie a promoted entry to its domain when the evidence comes from one domain. Regenerate every generated copy. Check: the scaffold leak test and generated-copy checks pass.
+- [x] 5.1 Carry descriptions on bootstrap's list of new keys. Add new keys with 120-character descriptions in every listed registry to the populated-vault fixture. Check: a promoted relation shows its description in the next session; the vocabulary section stays within its bound on that fixture.
+- [x] 5.2 Add the `vocabulary-topics` registry with inspect, save, history, restore, promotion record and a domain filter; count ties when a domain is removed; ignore a tie to a missing key with a finding; serve a tie only to a caller who can admit its entry. Check: inheritance from a parent domain; an unknown topic saves with a finding; a tie leaves every other registry hash unchanged; a restricted caller does not see a tie to a private key.
+- [x] 5.3 Rank tied relations after tier and before usage in the relation menu, from the subject page's own `topics`, the domains its project keys map to, and their ancestors. Check: the dentistry scenario.
+- [x] 5.4 Add `domain_registers` to the maps response, with its own budget `budgets.domain_registers_max_chars`, continuity-token generations and start-of-turn hook rendering. Check: a turn that serves the dentistry profile carries the inherited `health` keys; a new tie reaches the next response; a repeated turn marks the register `unchanged`; the turn's `budget.used_chars` is the same with and without registers; the hook renders the register whole under a tight render ceiling.
+- [x] 5.5 Teach agents in the skill scaffold to tie a promoted entry to its domain when the evidence comes from one domain. Regenerate every generated copy. Check: the scaffold leak test and generated-copy checks pass.
+- [x] 5.6 Return the tie step as `next_action` from every `save`, `save-relations` and `save-entity-types` call that registers a key, through the receipt builder those saves share. Check: a `save-relations` promotion's `next_action` names the `vocabulary-topics` save for the new key; a tie save and a rename carry no step; an entity-type promotion carries the step on the served surface.
 
 ## 6. Proof
 

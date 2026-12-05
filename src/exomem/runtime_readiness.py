@@ -475,7 +475,7 @@ def build_runtime_readiness(
     shared storage, and names the action. It never gates ``status`` either: the
     archive serves from ordinary storage meanwhile.
 
-    ``matrix_warm`` is where the embedding matrix warm stands (`running`, `finished`, `skipped` or `failed`);
+    ``matrix_warm`` is where the embedding matrix warm stands (`running`, `deferred`, `finished`, `skipped` or `failed`);
     it is absent before the runtime began activating. It never gates ``status``: recall serves while it runs.
 
     ``cutover`` is the standby/promotion component set (`seamless-managed-worker-handoff`

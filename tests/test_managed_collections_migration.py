@@ -49,8 +49,10 @@ from test_service_manager import _Ingress, _release_of
 
 from exomem import __main__ as cli
 from exomem import (
+    managed_stop,
     record_formats,
     records,
+    server_runtime,
     service_manager,
     service_standby,
     state_migration,
@@ -178,6 +180,7 @@ class Handoff(Launcher):
     """The launcher's runtime, with both worker trees simulated and the migrator child real.
 
     ``served`` is what the serving worker does after the standby pre-imported, before its stop.
+    This process stands in for both workers, so the stop reservation a worker registers names it.
     """
 
     def __init__(self, tmp_path, root, served=None):
@@ -185,10 +188,15 @@ class Handoff(Launcher):
         self.root = root
         self.served = served
         self.serving = True
+        self.managed = tmp_path / "managed"
 
     @property
     def pid(self):
-        return 100 if self.serving else super().pid
+        return os.getpid() if self.serving else super().pid
+
+    @property
+    def standby_pid(self):
+        return os.getpid()
 
     @property
     def standby_alive(self):
@@ -205,6 +213,12 @@ class Handoff(Launcher):
         with pytest.MonkeyPatch.context() as standby:
             for name, value in self.standby_environment(target).items():
                 standby.setenv(name, value)
+            if target.get("stop_reservation_protocol") == managed_stop.PROTOCOL:
+                # A release with stop reservation registers each worker at startup with its placement.
+                # These cases reach no lexical repair, so the worker has no repair to preserve.
+                placement = managed_stop.worker_placement(*server_runtime.resolve_managed_placement())
+                managed_stop.register_worker(
+                    self.managed / managed_stop.STANDBY_SOCKET_NAME, repair_key="", placement=placement)
             service_standby.prepare_collections_migration(self.root)
         if self.served is not None:
             self.served()
