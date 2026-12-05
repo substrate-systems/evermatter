@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from test_collection_store_importer import ndjson, write_source
+from test_collection_store_migration import env as env  # noqa: F401  (the pytest fixture)
 from test_collection_store_s1_gate import _until
 from test_collection_store_service import CID, MAPPING, OWNER, SOURCE, call, imported, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
@@ -28,6 +29,15 @@ from exomem.cli_ops import OpError
 from exomem.governance.principal import local_owner_principal, request_scope
 
 QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
+
+
+@pytest.fixture(autouse=True)
+def two_store_read_slots_and_a_reserve(monkeypatch):
+    """These tests fill the reader gate by hand, two clients' reads at a time: size it for two store reads and
+    the reserve, whatever the default bound holds."""
+    from exomem import runtime_resources
+
+    monkeypatch.setenv(runtime_resources.STORE_READ_MEMORY_ENV, str(3 * runtime_resources.STORE_READ_SLOT_BYTES))
 
 
 @contextmanager
@@ -231,6 +241,48 @@ def test_a_restricted_read_answers_while_a_job_holds_the_store_thread_and_an_exp
         assert normalised(held[name][0]) == normalised(idle[name][0]), name
         assert held[name][1] == idle[name][1], f"the {name}'s disclosure receipt committed before its read returned"
     assert idle["guest"][1] == [[]]
+
+
+def test_a_read_whose_access_rule_withholds_a_row_answers_while_a_job_holds_the_store_thread(env, capsys, monkeypatch):
+    """The restricted half of the acceptance test, for the rows that an Access rule withholds one by one: a
+    collection migrated from Markdown items keeps a file for each row, which an exclusion can name. The owner under
+    an exclusion of one row's file gets the other rows and the count of an idle store while a job holds the store
+    thread, and its disclosure receipt commits before the read returns."""
+    from test_collection_store_file_writers import ORIGINAL_ITEM, migrated
+    from test_collection_store_migration import WORK, legacy_vault
+    from test_records_read_routes_agree import disclosure_outcomes, normalised
+
+    from exomem import access
+
+    root = legacy_vault(env)
+    service = migrated(root, capsys)
+    try:
+        server = runtime._server(root)
+        call(root, "record_memory", action="append", collection=WORK, why="a row that the rule leaves shown",
+             item={"title": "Shown", "count": 1})
+        query = dict(action="query", collection=WORK, columns=["title"], limit=10)
+        assert sorted(row["title"] for row in call(root, "record_memory", **query)["rows"]) == ["One", "Shown"]
+        access.access_config_path(root).write_text(f"excluded: ['{ORIGINAL_ITEM}']\n", encoding="utf-8")
+
+        def disclosed():
+            start, _ = disclosure_outcomes(root, 0)
+            reply = call(root, "record_memory", **query)
+            return reply, disclosure_outcomes(root, start)[1]
+
+        idle = disclosed()
+        assert [row["title"] for row in idle[0]["rows"]] == ["Shown"] and idle[0]["total_matched"] == 1
+        with monkeypatch.context() as short, store_thread_held(server) as (holder, _release):
+            short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
+            started = time.monotonic()
+            held, spans = with_spans(disclosed)
+            assert time.monotonic() - started < 3, "the read waited for the store thread"
+            names = {span["name"].split("@", 1)[0]: span for span in spans}
+            assert names["store.read_beside"]["fields"]["served"] == 1 and "store.call" not in names
+            assert not holder.done(), "the hold still runs when the read returns"
+        assert normalised(held[0]) == normalised(idle[0])
+        assert held[1] == idle[1], "the read's disclosure receipt committed before it returned"
+    finally:
+        service.stop()
 
 
 def test_a_held_row_whose_metadata_cannot_be_read_refuses_the_read_instead_of_failing(service):
@@ -1987,8 +2039,10 @@ def test_a_records_deadline_charges_row_visits_on_the_snapshot_route():
 
 def test_a_queued_read_that_meets_the_held_coordinator_slot_gives_the_store_thread_back(service):
     """A read queued for the store thread never waits there for the sole passive coordinator slot, since every write
-    queued behind it would wait too. Its coordinator sample refuses at once; a read on its caller's thread waits."""
+    queued behind it would wait too. Its coordinator sample refuses at once; a read on its caller's thread waits.
+    A title lookup that meets the refusal names the coordinator, not a generic failure to check Records."""
     from exomem import request_budget
+    from exomem.collection_store import title_lookup
     from exomem.query_engine import runtime as query_runtime
 
     server, slot = runtime._server(service.root), writer_lease._PASSIVE_COORDINATOR_READ
@@ -2001,6 +2055,7 @@ def test_a_queued_read_that_meets_the_held_coordinator_slot_gives_the_store_thre
             sampled.append(("answered", time.monotonic() - started))
         except OpError as error:
             sampled.append((error.code, time.monotonic() - started))
+            sampled.append(title_lookup.unavailable(error.code)["summary"])
 
     assert slot.acquire(timeout=5)
     freed = threading.Timer(2.0, slot.release)  # another read's coordinator call
@@ -2013,6 +2068,7 @@ def test_a_queued_read_that_meets_the_held_coordinator_slot_gives_the_store_thre
         freed.join()
     code, seconds = sampled[0]
     assert code == "WRITER_COORDINATOR_UNAVAILABLE" and seconds < 0.5, sampled
+    assert "writer coordinator" in sampled[1], "the title lookup's answer names what it waited for"
 
 
 @pytest.mark.timeout(180)  # it seeds 100,000 rows, and the stop copies them to the replica
@@ -3225,6 +3281,35 @@ def test_an_internal_reader_without_time_left_cannot_take_a_reserve():
     gate = reader_gate.ReaderGate(slots=1, reserve=1)
     assert gate.take_reserve(until=time.monotonic()) is None
     assert gate.open_slots() == 0
+
+
+def test_a_gate_that_two_closers_overlap_stays_closed_until_the_last_one_leaves():
+    """Defect: an adoption that settles on a request thread (a file-page vault's local route) while the store
+    thread's WAL copy has the gate closed reopened the gate when it left, in the middle of the copy, and replaced
+    the copy's refusal with its own (design D7)."""
+    from exomem.collection_store import reader_gate
+
+    class CopyRunning(Exception):
+        pass
+
+    class AdoptionSettling(Exception):
+        pass
+
+    def settle_the_adoption():
+        with gate.closed_for_copy(0, refusal=AdoptionSettling):
+            pass
+
+    gate = reader_gate.ReaderGate(slots=1, reserve=1)
+    with gate.closed_for_copy(0, refusal=CopyRunning):
+        with ThreadPoolExecutor(max_workers=1) as request_thread:
+            request_thread.submit(settle_the_adoption).result(timeout=5)
+
+        assert gate.take_reserve() is None, "the gate reopened while the copy still ran"
+        with pytest.raises(CopyRunning):
+            gate.take_store_read(client=None, until=time.monotonic() + 0.05)
+    reader = gate.take_reserve()
+    assert reader is not None, "the gate stayed closed after its last closer left"
+    reader.release()
 
 
 def test_a_truncating_attempt_that_leaves_frames_is_not_retried_before_a_lifetime_and_a_backoff(service, monkeypatch):

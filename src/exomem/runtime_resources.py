@@ -46,6 +46,19 @@ _MODEL_WORK: ContextVar[tuple[str, threading.Event | None]] = ContextVar(
 SEMANTIC_PREPARATION_BYTES = 64 * 1024 * 1024
 SEMANTIC_SMALL_RESERVE_BYTES = 4 * 1024 * 1024
 SEMANTIC_SOURCE_MAX_BYTES = 16 * 1024 * 1024
+_MIB = 1024 * 1024
+#: The temporary allowance of one Records query session (`query_engine.runtime.PROFILES["records"]`).
+RECORDS_TEMP_BYTES = 64 * _MIB
+#: The page cache of the reader that a store read opens (`collection_store.connection.open_query_reader`).
+QUERY_READER_CACHE_BYTES = 8 * _MIB
+#: What one slot of a store's reader gate can hold: its outer reader's cache and one Records temporary
+#: allowance, because the query sessions of one read run one after another (design D6).
+STORE_READ_SLOT_BYTES = QUERY_READER_CACHE_BYTES + RECORDS_TEMP_BYTES
+#: The memory that one store's reader gate may hold, store reads and reserve together. The default is a
+#: sixth of the cell's default 3 GiB memory limit, the share that the cell gives passage search too;
+#: change it with that limit.
+STORE_READ_MEMORY_ENV = "EXOMEM_STORE_READ_MEMORY_BYTES"
+_STORE_READ_MEMORY_DEFAULT = 512 * _MIB
 _preparation_lock = threading.Lock()
 _preparation_bytes = 0
 _preparation_peak = 0
@@ -53,6 +66,7 @@ _RESOURCE_POLICY_ENV = (
     CPU_THREADS_ENV,
     SYNC_WORKERS_ENV,
     ALLOW_NATIVE_OVERRIDES_ENV,
+    STORE_READ_MEMORY_ENV,
 )
 
 
@@ -65,10 +79,12 @@ class ComputePolicy:
     model_admission: int
     native_overrides_unsafe: bool
     #: Readers one store opens at once for its own reads, and the readers kept for the short internal
-    #: readers beside them (``collection_store.reader_gate``). Each holds a WAL snapshot and up to the
-    #: Records temporary allowance, so both grow with the sync workers, which the cell profile bounds.
+    #: readers beside them (``collection_store.reader_gate``). Each slot holds a WAL snapshot and up to
+    #: ``STORE_READ_SLOT_BYTES``, so the slots and the reserve together fit ``store_read_memory``, and a
+    #: sync worker, so they leave one worker for other requests.
     store_read_slots: int
     store_read_reserve: int
+    store_read_memory: int
 
 
 def _positive_env(name: str, default: int, *, minimum: int) -> tuple[int, str]:
@@ -91,6 +107,17 @@ def resolve_policy() -> ComputePolicy:
     cloud_cell.resource_policy()
     cpu_threads, cpu_source = _positive_env(CPU_THREADS_ENV, 1, minimum=1)
     sync_workers, sync_source = _positive_env(SYNC_WORKERS_ENV, 8, minimum=2)
+    store_read_reserve = max(1, sync_workers // 8)
+    # Room for the reserve and at least one store read. A bound that the operator sets below it fails closed;
+    # the default grows to it, so raising the sync workers alone never leaves store reads without a slot.
+    least_store_read_memory = (store_read_reserve + 1) * STORE_READ_SLOT_BYTES
+    store_read_memory, _ = _positive_env(STORE_READ_MEMORY_ENV,
+                                         max(_STORE_READ_MEMORY_DEFAULT, least_store_read_memory),
+                                         minimum=least_store_read_memory)
+    # A store read holds a sync worker for its whole life, so the slots leave one worker beside them and the
+    # reserve for saves and other requests, where there are workers enough for that.
+    store_read_slots = min(store_read_memory // STORE_READ_SLOT_BYTES - store_read_reserve,
+                           max(1, sync_workers - store_read_reserve - 1))
     return ComputePolicy(
         cpu_threads=cpu_threads,
         cpu_source=cpu_source,
@@ -98,8 +125,9 @@ def resolve_policy() -> ComputePolicy:
         sync_source=sync_source,
         model_admission=min(4, sync_workers // 2),
         native_overrides_unsafe=os.environ.get(ALLOW_NATIVE_OVERRIDES_ENV) == "1",
-        store_read_slots=max(2, sync_workers // 4),
-        store_read_reserve=max(1, sync_workers // 8),
+        store_read_slots=store_read_slots,
+        store_read_reserve=store_read_reserve,
+        store_read_memory=store_read_memory,
     )
 
 

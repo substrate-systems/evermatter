@@ -188,7 +188,8 @@ class Cell:
                 code = outcome(error)
             finished = time.monotonic()
             with self.lock:
-                self.saves.append({"ms": (finished - started) * 1000, "outcome": code, "finished_at": finished})
+                self.saves.append({"ms": (finished - started) * 1000, "outcome": code, "finished_at": finished,
+                                   "collection": LINKED})
                 self.wal_frames_held = max(self.wal_frames_held, self.server._wal_pending)
             next_at += interval
             self.stop.wait(max(0.0, next_at - time.monotonic()))
@@ -269,11 +270,19 @@ class Cell:
                     "max": max(times, default=None), "samples": len(times)}
 
         def save_rate(start, end):
-            """Count saves acknowledged as committed during this window."""
+            """Count saves acknowledged as committed during this window, in all and per collection. The paged
+            collection takes no saves, so its rate is zero by construction; it stays in the report beside the
+            linked collection's, so each read kind's refusals read against the rate on its own collection."""
             seconds = end - start
-            committed = sum(save["outcome"] == "committed" and start <= save["finished_at"] < end
-                            for save in self.saves)
-            return {"seconds": seconds, "committed": committed, "committed_per_second": committed / seconds}
+            committed = Counter(save["collection"] for save in self.saves
+                                if save["outcome"] == "committed" and start <= save["finished_at"] < end)
+            return {
+                "seconds": seconds, "committed": committed.total(),
+                "committed_per_second": committed.total() / seconds,
+                "by_collection": {collection: {
+                    "committed": committed[collection], "committed_per_second": committed[collection] / seconds,
+                } for collection in (CID, LINKED)},
+            }
 
         def routes_by_client(reads):
             """Count the reads of each client by route."""

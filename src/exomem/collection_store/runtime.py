@@ -2616,6 +2616,14 @@ class StoreServer:
                 if records_query and (empty_policy is False or access_state[1]["excluded"]
                                       or not self.permits_records_snapshot()
                                       or wire is not None and not wire.before[1]):
+                    # Derived and typed-v1 collections queue for every caller until S3 moves them (design D5).
+                    # The read's slot covers this one-row lookup.
+                    entry = None if initial is None or collection is None else initial.selected(self.root, collection)
+                    if entry is not None:
+                        with connection.store_reader(runtime.path) as probe:
+                            off_route = connection.records_snapshot_exit(probe, entry["collection_id"])
+                        if off_route is not None and not off_route.beside:
+                            return ordinary(scope, off_route.reason, bounded_records=True)
                     return read_inside(scope, "restricted_release")
                 scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if snapshot_release:

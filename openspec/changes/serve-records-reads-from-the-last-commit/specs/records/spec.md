@@ -160,7 +160,7 @@ A store read SHALL read one commit through each reader that its body opens besid
 
 ### Requirement: A Store Read Refuses With Its Own Codes
 
-A read the snapshot route serves SHALL answer `COLLECTION_STORE_BUSY` only for a create still publishing, no writer when it never queues, or past its deadline a lease move, a held lease lock, no writer after its units or a takeover's settlement. A release, rules or collection that kept changing answer `QUERY_RELEASE_CHANGED`; no free reader, a locked release read or its connection's late save `QUERY_BUSY`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
+A snapshot read SHALL answer `COLLECTION_STORE_BUSY` only for an unpublished create, no writer if never queued, or past its deadline a lease move or lock, no writer after its units or a takeover settling. Changing releases, rules or collections answer `QUERY_RELEASE_CHANGED`; no free reader, its caller's late save or a release or governance lock `QUERY_BUSY`; a silent coordinator `WRITER_COORDINATOR_UNAVAILABLE`; a spent allowance `QUERY_TIMEOUT` or `QUERY_COST_LIMIT`. Each names the next step.
 
 #### Scenario: An interim exit queues a read
 

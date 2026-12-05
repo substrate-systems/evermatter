@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from .. import request_budget
+from .. import request_budget, runtime_resources
 from . import schema
 
 if TYPE_CHECKING:
@@ -1406,7 +1406,7 @@ def open_query_reader(path: Path, *, busy_timeout_ms: int = 200) -> sqlite3.Conn
     conn = open_reader(path, busy_timeout_ms=busy_timeout_ms, governed=False)
     try:
         conn.execute("PRAGMA query_only=OFF")
-        conn.execute("PRAGMA cache_size=-8192")
+        conn.execute(f"PRAGMA cache_size=-{runtime_resources.QUERY_READER_CACHE_BYTES // 1024}")
         conn.execute("PRAGMA mmap_size=0")
         conn.execute("PRAGMA temp_store=FILE")
         conn.execute("PRAGMA temp.cache_size=-1024")

@@ -36,12 +36,11 @@ from test_collection_store_file_writers import (
 )
 from test_collection_store_migration import WORK, X3_ID, legacy_vault
 from test_collection_store_migration import env as env  # noqa: F401  (the pytest fixture)
-from test_collection_store_service import CID, call, runtime
+from test_collection_store_service import CID, ON, call, runtime
 from test_collection_store_service import service as service  # noqa: F401  (the pytest fixture)
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import manifest_path, manifest_text
 from test_records_reads_last_commit import (
-    a_client,
     hold_a_candidate,
     read_as,
     store_read_slots_held,
@@ -281,6 +280,46 @@ def test_a_restricted_read_answers_the_same_on_both_routes(service, monkeypatch,
     assert taken_route(spans) == ("snapshot", []), f"{shape.name} left the snapshot route"
     assert normalised(beside) == normalised(queued)
     assert snapshot_disclosures == queue_disclosures
+
+
+@pytest.fixture
+def off_the_route(request, monkeypatch):
+    """Which collection the snapshot route leaves to the queue until S3: the service's store collection kept in
+    the older typed-v1 encoding when its rows migrate, or a derived collection that the test creates."""
+    if request.param == "typed-v1":
+        from exomem.collection_store import typed_storage
+
+        migrate = typed_storage.migrate_batch
+
+        def older_encoding(writer, collection_id, fields, **options):
+            options["encoding"] = typed_storage.TYPED_V1
+            return migrate(writer, collection_id, fields, **options)
+
+        monkeypatch.setattr(typed_storage, "migrate_batch", older_encoding)
+    return request.param
+
+
+@pytest.mark.parametrize("off_the_route", ["typed-v1", "derived"], indirect=True)
+def test_a_restricted_query_of_a_collection_off_the_route_queues_as_the_owners_does(
+        off_the_route, service, monkeypatch):
+    """Defect: a restricted caller's Records query of a typed-v1 or derived collection read on its own snapshot,
+    ahead of S3, which moves those collections. It queues and names the exit that the owner's query names."""
+    from test_collection_store_derived import DERIVED, PATH, TEXT
+
+    from exomem.collection_store import capability
+
+    root = service.root
+    query = QUERY
+    if off_the_route == "derived":
+        monkeypatch.setattr(capability, "RELEASED", ON)
+        call(root, "record_memory", action="create", manifest_path=PATH, manifest_text=TEXT, why="derived samples")
+        query = {"action": "query", "collection": DERIVED, "limit": 10}
+    _, owner_spans = with_spans(reply_or_refusal(lambda: call(root, "record_memory", **query)))
+    who = a_source_restricted_owner(root, monkeypatch)
+    _, restricted_spans = with_spans(reply_or_refusal(lambda: as_caller(root, who, "record_memory", query)))
+
+    assert taken_route(owner_spans) == ("queue", ["collection_not_served"])
+    assert taken_route(restricted_spans) == ("queue", ["collection_not_served"])
 
 
 @pytest.mark.parametrize("files_present", [False, True], ids=["metadata-only", "files-present"])
@@ -722,7 +761,8 @@ def fill_the_gate_but_one_slot(root, held):
     from exomem.collection_store import connection, reader_gate
 
     gate = reader_gate.gate_for(connection.store_path(root))
-    keys = [a_client(f"holder-{number}")[1] for number in range(gate.slots - 1)]
+    # One client holds at most half of the slots, so each holder is a client of its own.
+    keys = [("another client", number) for number in range(gate.slots - 1)]
     held.enter_context(store_read_slots_held(root, keys))
     for _ in range(gate.reserve):
         held.enter_context(gate.take_reserve())
