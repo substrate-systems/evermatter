@@ -1,10 +1,11 @@
 """log.md size-triggered rotation: capped live log, byte-exact archives.
 
 Every write op reads + rewrites log.md whole, so an unbounded activity log
-makes every write O(log size). Rotation moves the tail beyond the newest
-`LOG_ROTATE_KEEP_ENTRIES` entries into `Knowledge Base/_archive/logs/`
-(excluded from find/index walks AND the incremental index paths) — append-only
-history is preserved byte-exact, just relocated.
+makes every write O(log size). Rotation moves every entry older than the
+newest ones that fit in half the threshold (at least `LOG_ROTATE_KEEP_ENTRIES`)
+into `Knowledge Base/_archive/logs/` (excluded from find/index walks AND the
+incremental index paths) — append-only history is preserved byte-exact, just
+relocated.
 """
 
 from __future__ import annotations
@@ -129,6 +130,25 @@ def test_a_source_save_rotates_a_log_past_the_threshold(
     assert "Tide tables" in live  # the new entry stays live
     (archive,) = (vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md")
     assert archive.read_text(encoding="utf-8").endswith(seeded[seeded.index(_entry(LOG_ROTATE_KEEP_ENTRIES - 1)):])
+
+
+def test_a_busy_log_rotates_once_and_then_waits_for_new_activity(
+    vault: Path, source_schema: schema_module.SourceSchema, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: rotation kept a fixed count of entries, so a log of ordinary entries stayed past the threshold
+    after rotating, and every later save rotated again and wrote one more archive."""
+    monkeypatch.delenv("EXOMEM_LOG_ROTATE_BYTES", raising=False)
+    log_file = vault / "Knowledge Base" / "log.md"
+    entries = "".join(f"## [2026-01-01] note | Notes/probe-{i:04d}\n\n{'Entry body. ' * 54}\n\n" for i in range(201))
+    log_file.write_bytes((HEADER + entries).encode("utf-8"))
+    assert log_file.stat().st_size > vault_module.LOG_ROTATE_BYTES_DEFAULT
+
+    for n in range(6):
+        add_module.add(vault, source_schema, content=f"Tide table notes {n}.", source_type="session", title=f"Tide {n}")
+
+    assert len(list((vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md"))) == 1
+    assert log_file.stat().st_size < vault_module.LOG_ROTATE_BYTES_DEFAULT
+    assert "Tide 5" in log_file.read_text(encoding="utf-8")
 
 
 def test_an_evidence_capture_rotates_a_log_past_the_threshold(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2103,11 +2103,8 @@ def _derived_index_writes(
     ]
     if effect_admitted(kb / "log.md"):
         # The log write carries its rotation, as every other log writer's does, so saves keep the live log
-        # bounded. The final text names the archive: a retry of the same write plans the same archive.
-        log_plan = plan_log_content(
-            vault_root, log_text=update.log_content, live_guard=update.log_guard,
-            operation_token="source-log:" + hashlib.sha256(update.log_content.encode("utf-8")).hexdigest(),
-        )
+        # bounded.
+        log_plan = plan_log_content(vault_root, log_text=update.log_content, live_guard=update.log_guard)
         derived.extend(("operation-log", write) for write in log_plan.writes)
     return derived
 

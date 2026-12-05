@@ -1067,12 +1067,8 @@ def preserve(
                 rel_path=rel_artifact,
                 body=log_body,
             )
-            # The log write carries its rotation, as every other log writer's does. The final text names the
-            # archive, so a retry of the same write plans the same archive.
-            writes.extend(plan_log_content(
-                vault_root, log_text=new_log, live_guard=live_guard,
-                operation_token="preserve-log:" + hashlib.sha256(new_log.encode("utf-8")).hexdigest(),
-            ).writes)
+            # The log write carries its rotation, as every other log writer's does.
+            writes.extend(plan_log_content(vault_root, log_text=new_log, live_guard=live_guard).writes)
         elif not raw_protection and not log_held:
             warnings.append(f"{managed_join('log.md')} missing; skipped log entry")
 

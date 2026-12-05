@@ -11953,7 +11953,9 @@ def prepend_log_entry(
 # Rotate when the live log exceeds 128 KiB. Every write rewrites the whole live log, and a save that arrives
 # meanwhile waits for that rewrite, so the live log stays small.
 LOG_ROTATE_BYTES_DEFAULT = 128 * 1024
-LOG_ROTATE_KEEP_ENTRIES = 200  # newest entries kept live (>= index.md's cap-50)
+# A rotation keeps the newest entries that fit in half the threshold, so the next one waits for that much new
+# activity, and never fewer than this many, which index.md's recent-activity list reads.
+LOG_ROTATE_KEEP_ENTRIES = 50
 
 _LOG_ENTRY_START_RE = re.compile(r"^## \[", re.MULTILINE)
 
@@ -11984,14 +11986,18 @@ def plan_log_content(
     *,
     log_text: str,
     live_guard: PathGuard,
-    operation_token: str,
+    operation_token: str | None = None,
 ) -> LogWritePlan:
     """Plan writing already-final live-log bytes, with the deterministic rotation that their size calls for.
 
     A writer of the live log plans through here, so its write rotates a log that has passed the threshold.
+    Without `operation_token` the final text names the archive, so a retry of the same write plans the same
+    archive.
     """
     root = Path(vault_root)
     log_file = kb_root(root) / "log.md"
+    if operation_token is None:
+        operation_token = "log-content:" + hashlib.sha256(log_text.encode("utf-8")).hexdigest()
     token_hash = hashlib.sha256(operation_token.encode("utf-8")).hexdigest()
     archive_path = kb_root(root) / "_archive" / "logs" / f"log-{token_hash[:20]}.md"
     archive_rel = archive_path.relative_to(root).as_posix()
@@ -12003,19 +12009,28 @@ def plan_log_content(
         archive_guard = PathGuard.capture(root, archive_rel, leaf_policy="absent")
         existing_archive = False
 
-    rotate = len(log_text.encode("utf-8")) > _log_rotate_bytes()
+    threshold = _log_rotate_bytes()
+    rotate = len(log_text.encode("utf-8")) > threshold
     sep_idx, separator = _find_log_separator(log_text)
+    keep = 0
     starts: list[int] = []
     if rotate and sep_idx != -1:
         head_end = sep_idx + len(separator)
-        starts = [match.start() for match in _LOG_ENTRY_START_RE.finditer(log_text[head_end:])]
-    if rotate and sep_idx != -1 and len(starts) > LOG_ROTATE_KEEP_ENTRIES:
-        head_end = sep_idx + len(separator)
         entries_text = log_text[head_end:]
-        cut = starts[LOG_ROTATE_KEEP_ENTRIES]
+        starts = [match.start() for match in _LOG_ENTRY_START_RE.finditer(entries_text)]
+        if starts:
+            kept_bytes = len(log_text[: head_end + starts[0]].encode("utf-8"))
+            for start, end in zip(starts, [*starts[1:], len(entries_text)], strict=True):
+                kept_bytes += len(entries_text[start:end].encode("utf-8"))
+                if kept_bytes > threshold // 2:
+                    break
+                keep += 1
+        keep = max(keep, LOG_ROTATE_KEEP_ENTRIES)
+    if rotate and sep_idx != -1 and len(starts) > keep:
+        cut = starts[keep]
         live_text = log_text[:head_end] + entries_text[:cut]
         tail = entries_text[cut:]
-        moved = len(starts) - LOG_ROTATE_KEEP_ENTRIES
+        moved = len(starts) - keep
         newline = document_newline(log_text)
         archive_text = (
             f"# log.md archive segment ({token_hash}){newline}{newline}"
@@ -12326,14 +12341,13 @@ def rotate_log_if_needed(vault_root: Path) -> str | None:
 
     Every write op reads + rewrites log.md WHOLE (append-only feed, newest
     first), so an unbounded log makes every write O(log size). Past
-    `EXOMEM_LOG_ROTATE_BYTES` (default `LOG_ROTATE_BYTES_DEFAULT`) the tail beyond the newest
-    `LOG_ROTATE_KEEP_ENTRIES` entries moves — byte-exact — to
-    `Knowledge Base/_archive/logs/log-<utc-stamp>.md`. `_archive/` is excluded
+    `EXOMEM_LOG_ROTATE_BYTES` (default `LOG_ROTATE_BYTES_DEFAULT`) every entry older than the
+    newest ones that fit in half the threshold, keeping at least `LOG_ROTATE_KEEP_ENTRIES`, moves
+    — byte-exact — to `Knowledge Base/_archive/logs/log-<token-hash>.md`. `_archive/` is excluded
     from find/index walks AND from every incremental index path (the
     exclusion-parity guard), so archives are inert; nothing is ever deleted.
-    Keeping the newest 200 entries preserves index.md's cap-50
-    Recent-activity derivation and recent `get(include_history)` reads; older
-    history lives on in the archive files.
+    The kept entries preserve index.md's cap-50 Recent-activity derivation and
+    recent `get(include_history)` reads; older history lives on in the archive files.
 
     Returns a one-line note when rotation ran (callers may surface it), None
     otherwise. Best-effort by contract: any failure logs and leaves log.md
@@ -12344,13 +12358,7 @@ def rotate_log_if_needed(vault_root: Path) -> str | None:
         if not log_file.exists() or log_file.stat().st_size <= _log_rotate_bytes():
             return None
         text, live_guard = read_guarded_text(vault_root, log_file)
-        plan = plan_log_content(
-            vault_root,
-            log_text=text,
-            live_guard=live_guard,
-            operation_token="standalone-rotation:"
-            + hashlib.sha256(text.encode("utf-8")).hexdigest(),
-        )
+        plan = plan_log_content(vault_root, log_text=text, live_guard=live_guard)
         if plan.rotation_note is None:
             return None
         batch_atomic_write(plan.writes, vault_root=vault_root)

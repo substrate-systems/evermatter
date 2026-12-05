@@ -342,12 +342,8 @@ def _add_manifest_index_writes(
             rel_path_no_ext=rel_no_ext,
             body="Saved existing-vault adoption manifest. Originals remain untouched.",
         )
-        # The log write carries its rotation, as every other log writer's does. The final text names the
-        # archive, so a retry of the same write plans the same archive.
-        writes.extend(plan_log_content(
-            root, log_text=new_log, live_guard=live_guard,
-            operation_token="adopt-log:" + hashlib.sha256(new_log.encode("utf-8")).hexdigest(),
-        ).writes)
+        # The log write carries its rotation, as every other log writer's does.
+        writes.extend(plan_log_content(root, log_text=new_log, live_guard=live_guard).writes)
     else:
         warnings.append(f"{managed_join('log.md')} missing; skipped log entry")
     return warnings
