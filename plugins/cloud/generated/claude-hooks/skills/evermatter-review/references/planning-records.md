@@ -100,11 +100,10 @@ name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. C
 relation that may target a collection. A plain link or another relation to a collection is not the page's typed
 relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
 
-**A saved file that holds tables.** When a save reply lists `tables`, decide whether the person is likely to ask
-about those rows or refresh them from a newer file. If so, under `silent` send the table's `preview`, then its
-drafted `create` and `start` unchanged, and tell the person in one sentence. Leave lookup lists alone. Under
-`advisory` propose it; under `off` do nothing unless asked. When the preview names a collection that holds the same
-ids, send its refresh or extension call instead.
+**A saved file that holds tables.** When a save reply lists `tables`, the section's `text` leads with which
+tables to keep under the vault's capture setting: follow it. To keep one, send the table's `preview`, then its
+drafted `create` and `start` unchanged. When the preview names a collection that holds the same ids, send its
+refresh or extension call instead.
 
 **Migrating a Markdown table into Records.** A page that holds a table of past entries, such as a ledger,
 imports as rows without retyping a cell. `read_instructions(topic="records.import")` gives the full contract.

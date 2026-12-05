@@ -12,7 +12,7 @@ import json
 import pytest
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
 
-from exomem import preserve
+from exomem import envelope, preserve, table_calls
 from exomem.collection_store.preview import preview_store
 from exomem.governance.principal import owner_principal, request_scope
 
@@ -97,3 +97,37 @@ def test_csv_rows_are_one_table_and_tsv_has_no_importer(store):
     tsv_result, _ = save(store.root, "loans.tsv", b"id\ttitle\n1\tAtlas\n2\tHerbal\n", bound=store)
     [tsv_table] = tsv_result.as_dict()["tables"]["listed"]
     assert tsv_table["rows"] == 2 and "preview" not in tsv_table
+
+
+#: What the lead of the text lets the agent do under each capture setting; a setting added to the range needs its own.
+KEEPS = {
+    "silent": ("without asking", "a request to keep or save the file is not that"),
+    "advisory": ("propose keeping",),
+    "off": ("only when the person asks",),
+}
+
+
+@pytest.mark.parametrize("setting", envelope.RANGES["proactive_capture"])
+def test_the_text_leads_with_what_the_capture_setting_lets_the_agent_keep(store, setting, tmp_path, monkeypatch):
+    """Defect: an agent without the skill saw the tables and the way to keep them, but never when to keep them."""
+    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
+    envelope.set_disposition("proactive_capture", setting)
+    result, _ = save(store.root, "loans.csv", b"id,title\n1,Atlas\n2,Herbal\n3,Maps\n", bound=store)
+    lead, _, rest = result.as_dict()["tables"]["text"].partition(" This file holds 1 table.")
+    assert lead.startswith(f"Capture is {setting}:") and all(words in lead for words in KEEPS[setting])
+    assert rest.startswith(" To keep one as Records, send its preview")
+
+
+def test_a_filing_reply_states_the_rule_once_for_all_its_files(store, tmp_path, monkeypatch):
+    monkeypatch.setenv("EXOMEM_CONFIG_PATH", str(tmp_path / "config.json"))
+    envelope.set_disposition("proactive_capture", "silent")
+    filed = []
+    for name in ("loans.csv", "members.csv"):
+        path = f"Knowledge Base/Evidence/club/{name}"
+        (store.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (store.root / path).write_bytes(b"id,title\n1,Atlas\n2,Herbal\n")
+        filed.append((name, path, path))
+    with request_scope(OWNER), preview_store(store.root, store.handle):
+        tables = table_calls.filing_reply(store.root, filed)
+    assert tables["text"].startswith("Capture is silent:") and tables["text"].count("Capture is") == 1
+    assert [entry["text"].startswith("This file holds 1 table.") for entry in tables["files"]] == [True, True]
