@@ -81,6 +81,22 @@ def motivation_is_governed(manifest: collections.CollectionManifest) -> bool:
     return field is not None and field.type == "array"
 
 
+def coerce_supplied(
+    manifest: collections.CollectionManifest, values: Mapping[str, Any]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """`records.coerce_supplied` for a Planning write, with a governed `motivation` left as sent.
+
+    Planning refuses a non-list motivation before the generic schema check reads it, so the
+    shared scalar-to-array repair must not turn one reference into a list of one.
+    """
+    if not isinstance(values, Mapping) or not motivation_is_governed(manifest):
+        return records.coerce_supplied(manifest, values)
+    rest = dict(values)
+    rest.pop("motivation", None)
+    converted, coerced = records.coerce_supplied(manifest, rest)
+    return {**values, **converted}, coerced
+
+
 def _is_area(item: Mapping[str, Any]) -> bool:
     """Whether a Planning item is an area, which may carry no delivery state or hierarchy."""
     return item.get("kind") == "area"  # nosemgrep: ep-word-literal -- mirrors the commit's area rule; the Planning pack declares no area attribute to branch on (old debt, C4)
@@ -480,6 +496,7 @@ def add(
     record_governance.require_mutation_visibility(vault_root, manifest)
     _validate_public_text(why, "why")
     _validate_public_text(body, "body")
+    item, coerced = coerce_supplied(manifest, item)
     values = normalize_item(
         item, vault_root=vault_root, validate_motivation=motivation_is_governed(manifest)
     )
@@ -490,7 +507,7 @@ def add(
         authorize_path=record_governance.full_release_filter(vault_root),
     ).read()
     _validate_relationships(vault_root, manifest, snapshot.records, plan_id or "__new__", values)
-    return records.append_record(
+    return records.with_coerced(records.append_record(
         vault_root,
         manifest,
         item=values,
@@ -502,7 +519,7 @@ def add(
         hold=_prepare is None,
         _prepare=_prepare,
         _validate_inputs=_validate_inputs,
-    )
+    ), coerced)
 
 
 def prepare(vault_root: Path, action: str, args: Mapping[str, Any], *, _validate_inputs=None) -> dict[str, Any]:
@@ -1610,6 +1627,7 @@ def update(
         if matches:
             raise CollectionError("AMBIGUOUS_RECORD", "plan identity is ambiguous")
         raise CollectionError("PLAN_NOT_FOUND", "plan was not found")
+    changes, coerced = coerce_supplied(manifest, changes)
     changed, deleted = _normalize_changes(manifest, changes)
     final = dict(matches[0].values)
     for name in deleted:
@@ -1643,6 +1661,7 @@ def update(
         _validate_inputs=_validate_inputs,
         _history_binding=_history_binding,
     )
+    result = records.with_coerced(result, coerced)
     return _with_completion_advisory(result, vault_root, manifest, matches[0].values, final)
 
 
@@ -1680,6 +1699,7 @@ def triage(
         raise CollectionError("INVALID_PLAN", "triage requires an active deliverable plan")
     if any(value is None and name not in {"area", "parent"} for name, value in transition.items()):
         raise CollectionError("INVALID_PLAN_ARGUMENTS", "triage transition is invalid")
+    transition, coerced = coerce_supplied(manifest, transition)
     final = dict(matches[0].values)
     for name, value in transition.items():
         if value is None:
@@ -1714,6 +1734,7 @@ def triage(
         _validate_inputs=_validate_inputs,
         _history_binding=_history_binding,
     )
+    result = records.with_coerced(result, coerced)
     return _with_completion_advisory(result, vault_root, manifest, matches[0].values, final)
 
 

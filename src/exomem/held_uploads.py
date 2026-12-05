@@ -257,10 +257,13 @@ def hold(
     expected_sha256: str | None = None,
     secret: str | None = None,
     import_key: str | None = None,
+    status: str | None = None,
 ) -> dict:
     """Hold one upload for the verified session and return its file handle.
 
     A caller that can name the hold again without the reply passes its own `secret`; otherwise one is drawn.
+    `status` names the upload status record of the ticket that sent the bytes, which a kept save
+    updates.
     """
     binding = _binding()
     if binding is None:
@@ -320,6 +323,7 @@ def hold(
                 "filename": name,
                 "expires": now + HOLD_TTL_SECONDS,
                 **({"import_key": import_key} if import_key is not None else {}),
+                **({"status": status} if status is not None else {}),
             }
             _write_record(store, key, record)
         except BaseException:

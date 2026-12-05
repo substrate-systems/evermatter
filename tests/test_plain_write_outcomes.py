@@ -248,7 +248,8 @@ def test_a_review_error_through_the_tool_names_the_field_and_never_an_empty_list
     assert refused["error"]["code"] == "INVALID_RELATION_REVIEW"
     assert "relation_review_hash" in refused["error"]["message"]
     assert "(missing: [])" not in refused["error"]["message"]
-    assert refused["error"]["message"].endswith("Nothing was saved.")
+    assert refused["error"]["message"].startswith("Not saved:")
+    assert refused["error"]["message"].endswith(f"Your input is kept as {refused['error']['kept']['ref']}.")
 
 
 def test_the_public_tool_asks_for_a_reason_when_a_page_stands_alone(

@@ -69,15 +69,22 @@ _SOURCE_ATTEMPT: contextvars.ContextVar[tuple[Path, Mapping[str, Any] | Borrowed
 
 def fetched_source_request(arguments: Mapping[str, Any]) -> bool:
     """The first producer owns fetched originals for ordinary Source creation."""
-    from .held_uploads import is_held_reference
-
     files = arguments.get("files")
     # capture_source's own fields, fixed by its schema, that select another execution protocol or input kind;
     # only a plain fetched capture keeps its originals with the receipt, so each of these stays out.
     specialized = ("adoption", "source_identity", "correction", "passages", "capture_reservation", "import_identity")
     return bool(isinstance(files, list) and 1 <= len(files) <= MAX_FILES and not arguments.get("content")
                 and all(arguments.get(field) is None for field in specialized)
-                and all(isinstance(file, Mapping) and not is_held_reference(file.get("download_url")) for file in files))
+                and all(isinstance(file, Mapping) and _fetched(file.get("download_url"))
+                        for file in files))
+
+
+def _fetched(reference: object) -> bool:
+    """A file the call fetches: neither a held upload nor a kept save's pinned file."""
+    from . import write_intake_pins
+    from .held_uploads import is_held_reference
+
+    return not is_held_reference(reference) and not write_intake_pins.is_handle(reference)
 
 
 def source_replay(arguments: Mapping[str, Any], manifest: Mapping[str, Any]) -> SourceReplay:
