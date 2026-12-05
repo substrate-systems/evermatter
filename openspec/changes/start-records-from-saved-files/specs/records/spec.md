@@ -124,7 +124,7 @@ A drafted manifest SHALL declare one field for each path outside nested arrays t
 
 ### Requirement: A drafted collection has a key from the rows
 
-A key candidate SHALL be an integer or text field that every row read fills with a different value. A date or a date-time SHALL NOT be one. The draft SHALL take the `natural_key` that the preview names, else the first candidate in column order without spaces in its values, else the first candidate. The reply SHALL list the other candidates and say that a key cannot change later. When there is no candidate, the reply SHALL say so and draft nothing.
+A key candidate SHALL be an integer or text field, other than a date or a date-time, that every row read fills with a different value. The draft SHALL take the `natural_key` that the preview names, else the first candidate in column order without spaces in its values, else the first candidate. It SHALL list the other candidates, and its `next` SHALL say that the key cannot change and ask to check it in the file before the create. Without a candidate, it SHALL say so and draft nothing.
 
 #### Scenario: A title is unique by accident
 
@@ -135,6 +135,11 @@ A key candidate SHALL be an integer or text field that every row read fills with
 
 - **WHEN** 2 modules have the codes `m1` and `m2` under `id` and the integers 3 and 5 under a later `credits`
 - **THEN** the draft's key is `id`
+
+#### Scenario: An id with spaces
+
+- **WHEN** 3 books have call numbers such as `QA 76` under `call_no` and one-word titles under `title`
+- **THEN** the draft's `next` names `call_no` and `title` and asks to check the key in the file before it asks for the create
 
 #### Scenario: No field can be the key
 

@@ -246,6 +246,15 @@ def test_the_key_passes_over_a_title_unique_by_accident_and_lists_it(store):
     assert "can never change" in draft["key"]["note"]
 
 
+def test_a_draft_with_another_key_candidate_asks_to_check_the_key_in_the_file_before_the_create(store):
+    """Defect: one-word titles, unique by accident, took the key from call numbers with spaces, and the draft's next
+    asked for no review although a key can never change."""
+    draft = drafted(store, "call_no,title,shelf\nQA 76,Dune,A\nPR 6019,Emma,A\nPS 3545,Ulysses,B\n", "catalogue.csv")
+    assert {draft["key"]["path"], *draft["key"]["other_candidates"]} == {"call_no", "title"}
+    check, send_create = draft["next"].index("natural_key"), draft["next"].index("send the create call")
+    assert "call_no" in draft["next"][:check] and "title" in draft["next"][:check] and check < send_create
+
+
 def test_no_field_that_can_be_the_key_drafts_nothing(store):
     draft = drafted(store, [{"team": "A", "points": 3}, {"team": "A", "points": 3}, {"points": 2}])
     assert "no field can be the key" in draft["none"] and "create" not in draft

@@ -553,8 +553,9 @@ def _key_choice(table: _Table, natural_key: Any) -> tuple[_Column | None, list[_
         return chosen, [column for column in candidates if column is not chosen], None
     if not candidates:
         return None, [], "no field can be the key: every field repeats a value or is empty in some row"
-    # Column order, because in a short table a later field is often unique by accident and a key never changes; a
-    # text with spaces, such as a title, is passed over while another candidate exists.
+    # Column order, because in a short table a later field is often unique by accident. A text with spaces, such as a
+    # title or a name, is passed over while another candidate exists; an id with spaces looks the same, so the draft's
+    # `next` asks the agent to check the key in the file whenever there is another candidate.
     chosen = ([column for column in candidates if not column.spaced] or candidates)[0]
     return chosen, [column for column in candidates if column is not chosen], None
 
@@ -877,6 +878,10 @@ def _create_draft(root: Path, writer, request, table: _Table, read_from: str, ro
     except collections.CollectionError as error:
         return {"none": f"the drafted manifest is not valid: {error.reason}", "candidates": []}
     start = {"mode": "start", "source_ref": source_ref, "mapping": saved}
+    # Only the values' shape chose the key, and it can never change: the agent checks it in the file it can read.
+    check = (f"Check the key in the file first, because it can never change: it is {key.path}, and "
+             f"{', '.join(column.path for column in others)} could also be. If one of those identifies a row instead, "
+             "preview again with natural_key. ") if others and request.natural_key is None else ""
     return {
         "operation": "create",
         "from": read_from,
@@ -888,7 +893,7 @@ def _create_draft(root: Path, writer, request, table: _Table, read_from: str, ro
                    for name, spec in fields.types.items()},
         "left_out": {"mixed_types": fields.mixed, "always_empty": fields.empty, "beyond_64": fields.beyond,
                      "nested_tables": sorted(table.nested)},
-        **_capture("To keep this table, send the create call, then the start call."),
+        **_capture(f"{check}To keep this table, send the create call, then the start call."),
         "create": _route({"action": "create", "manifest_path": path, "manifest_text": text,
                           "why": f"Records from the saved file {Path(source_ref).name}", "automatic": True}),
         "start": _route({"action": "import", "collection": cid, "import_request": start}),
