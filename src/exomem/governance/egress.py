@@ -6785,6 +6785,10 @@ def _released_listing_page(
 ) -> tuple[str, str | None, str] | None:
     """A generated listing's body, raw text and the hash of that text as `who` may read them; None for any other page
     and for a caller who reads every page (`release_generated_listing`)."""
+    from .. import indexes
+
+    if indexes.generated_listing_kind(Path(vault_root), rel_path) is None:
+        return None
     raw = bytes(snapshot_content).decode("utf-8") if isinstance(snapshot_content, (bytes, bytearray)) else snapshot_content
     body = str(page.get("body") or "") if raw is None else vault.parse_frontmatter(raw)[1]
     released = release_generated_listing(vault_root, rel_path, body, principal=who, purpose=purpose)
@@ -9199,6 +9203,9 @@ def release_generated_listing(
     """
     from .. import indexes
 
+    # Most reads are of other pages: they build no release filter and no cut here.
+    if indexes.generated_listing_kind(Path(vault_root), rel_path) is None:
+        return None
     keep = release_walk_filter(vault_root, principal=principal, purpose=purpose)
     if keep is None:
         return None

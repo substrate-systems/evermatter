@@ -1302,6 +1302,18 @@ def _replace_section(
 # ---------------- a restricted reader's view of the generated listings ----------------
 
 
+def generated_listing_kind(vault_root: Path, rel_path: str) -> str | None:
+    """Which generated listing ``rel_path`` is (`log`, `top`, `sources`, `notes`, `entities`), or None."""
+    kb_rel = kb_root(vault_root).relative_to(vault_root).as_posix()
+    return {
+        f"{kb_rel}/log.md": "log",
+        f"{kb_rel}/index.md": "top",
+        f"{kb_rel}/Sources/index.md": "sources",
+        f"{kb_rel}/Notes/index.md": "notes",
+        f"{kb_rel}/Entities/index.md": "entities",
+    }.get(rel_path)
+
+
 def released_listing(
     vault_root: Path,
     rel_path: str,
@@ -1326,14 +1338,7 @@ def released_listing(
     from .vault_store import mode
 
     kb = kb_root(vault_root)
-    kb_rel = kb.relative_to(vault_root).as_posix()
-    kind = {
-        f"{kb_rel}/log.md": "log",
-        f"{kb_rel}/index.md": "top",
-        f"{kb_rel}/Sources/index.md": "sources",
-        f"{kb_rel}/Notes/index.md": "notes",
-        f"{kb_rel}/Entities/index.md": "entities",
-    }.get(rel_path)
+    kind = generated_listing_kind(vault_root, rel_path)
     if kind is None or not mode.store_mode_for_reads(vault_root):
         return None
     if kind == "log":
