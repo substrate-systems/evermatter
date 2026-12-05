@@ -535,7 +535,7 @@ def test_edit_resolve_does_not_launder_a_symlink(tmp_path: Path) -> None:
     _seed_symlinked_note(tmp_path, link="link.md", target="shared.md")
     requested = "Knowledge Base/Notes/link.md"
 
-    _candidate, rel = edit_module._resolve(tmp_path, requested)
+    _candidate, rel, _found = edit_module._resolve(tmp_path, requested)
 
     assert rel == requested
     assert rel.casefold() == requested.casefold()
