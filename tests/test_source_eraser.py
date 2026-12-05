@@ -23,6 +23,7 @@ from exomem import (
     held_fs,
     memory_refs,
     privacy_log,
+    reserved_paths,
     source_custody,
     writer_lease,
 )
@@ -189,9 +190,17 @@ def test_complete_leaves_no_row_or_file_that_names_or_holds_the_source(vault, at
     """The birth claim: after complete, no live store under the vault or its state names the page or holds its text."""
     from exomem import state_paths
 
-    _manager, call = attempts
+    manager, call = attempts
     path, reference, source_hash = capture(vault, call)
     call("ask_memory", query="café dawn")
+    # Registering a relations file beside the page puts the page's name in the private-identity change log.
+    relations = reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+    with (
+        manager.mutation_guard(vault),
+        reserved_paths._subsystem_authority_scope("vault_store.relationships"),
+        reserved_paths._identity_coordination_scope(vault, descriptor_ids=(relations,)),
+    ):
+        reserved_paths._note_identity_changes(vault, relations, [path + reserved_paths.RELATIONS_FILE_SUFFIX])
     roots = [vault, state_paths.state_store_root(), tmp_path / "attempt-state"]
     needles = [path, path.rsplit("/", 1)[-1].removesuffix(".md"), "opens at dawn"]
     assert _holders(roots, needles)  # The sweep sees the Source while it exists.

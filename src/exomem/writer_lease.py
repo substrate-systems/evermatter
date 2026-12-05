@@ -47,6 +47,7 @@ from . import (
     call_spans,
     context_refs,
     durable_write,
+    identity_change_log,
     mutation_journal,
     mutation_lock,
     request_budget,
@@ -9718,62 +9719,6 @@ def _read_reserved_identity_generation(
     return value
 
 
-#: The change log restarts past this size, so a standby stamped before then walks again at promotion.
-_RESERVED_IDENTITY_LOG_LIMIT = 1 << 20
-
-
-def _reserved_identity_log_path(state_dir: Path, vault_or_cell: os.PathLike[str] | str) -> Path:
-    # Tenant state beside the token, like the inventory it carries, not a log or journal: a cloud cell
-    # keeps request content out of its log files, and this file holds only private names.
-    return _reserved_identity_generation_path(state_dir, vault_or_cell).with_suffix(".changes")
-
-
-def _append_reserved_identity_log(
-    state_dir: Path, vault_or_cell: os.PathLike[str] | str, record: Mapping[str, object], *, restart: bool = False,
-) -> None:
-    """Append one record to the token's change log; a lost record only costs a promotion its carry.
-
-    ``restart`` empties a full log; only a caller holding the identity gate passes it.
-    """
-
-    path = _reserved_identity_log_path(state_dir, vault_or_cell)
-    line = (json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
-    try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            if restart and os.fstat(descriptor).st_size > _RESERVED_IDENTITY_LOG_LIMIT:
-                os.ftruncate(descriptor, 0)
-            os.write(descriptor, line)
-        finally:
-            os.close(descriptor)
-    except OSError as error:
-        logger.warning("reserved identity change log could not record: %s", type(error).__name__)
-
-
-def _read_reserved_identity_log(
-    state_dir: Path, vault_or_cell: os.PathLike[str] | str
-) -> list[dict[str, object]] | None:
-    """Every whole record in the change log, or None when it cannot be read."""
-
-    path = _reserved_identity_log_path(state_dir, vault_or_cell)
-    try:
-        with path.open("rb") as log:
-            data = log.read(2 * _RESERVED_IDENTITY_LOG_LIMIT)
-    except FileNotFoundError:
-        return []
-    except OSError:
-        return None
-    records = []
-    for line in data.splitlines():
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue  # A record torn by a crash proves nothing.
-        if isinstance(record, dict):
-            records.append(record)
-    return records
-
-
 def _bump_reserved_identity_generation(
     state_dir: Path, vault_or_cell: os.PathLike[str] | str
 ) -> str:
@@ -9800,7 +9745,7 @@ def _bump_reserved_identity_generation(
         except OSError:
             pass
         raise RuntimeError("reserved identity generation could not advance") from error
-    _append_reserved_identity_log(state_dir, vault_or_cell, {"from": previous, "to": token}, restart=True)
+    identity_change_log.append_link(path, previous, token)
     return token
 
 

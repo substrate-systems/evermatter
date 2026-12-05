@@ -1840,16 +1840,19 @@ updated inventory, stamped with the current token. A gap in the chain discards
 the inventory. A previous release advances without a record. A process that
 dies inside a scope logs nothing. An owner whose failed effect may have changed
 a name that it could not register drops its own process's inventory and logs
-nothing either: the four owners that hold a name change, and a byte publication
-or move whose filesystem call reported success. A filesystem call that reports
-failure after it changed the name, and other owners that register after their
-effect, trust their own process's inventory as above, and the proof walk
-bounds the miss. A new original's stage is logged by the scope that creates it,
+nothing either: the four owners that hold a name change, and a byte
+publication, move, stage creation, view publication or policy mirror whose
+filesystem call reported success. External-state owners never enter the
+inventory. A filesystem call that reports failure after it changed the name
+trusts its own process's inventory as above, and the proof walk bounds the
+miss. A new original's stage is logged by the scope that creates it,
 before the custody step. More than 4,096 names, a logged name that its
-owner cannot hold, or a file that two owners claim also discard it. The log
-restarts after 1 MiB, so a standby stamped before the restart walks again. The
-change log is tenant state beside the token, like the inventory that it
-carries. It holds private names and no request content, so it is not a log or
+owner cannot hold, or a file that two owners claim also discard it. Each
+installed proof drops the records before its token, and the log restarts after
+1 MiB, so a standby stamped before either walks again. A captured-Source
+erasure empties the log, because a logged name can be that note's relations
+file. The change log is tenant state beside the token, like the inventory that
+it carries. It names only the tenant's own notes, so it is not a log or
 journal file under the cloud cell's logging rule, and its name says so. The
 carry rests on the premise of the in-process publication layer: an owner
 publishes every name that it changes before it releases its domain. The first
