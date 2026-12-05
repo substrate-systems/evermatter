@@ -252,7 +252,7 @@ def _legacy_replace(
     )
     if log_write is not None:
         log_body_parts = [
-            f"Supersedes `{rel_old_no_ext}` via exomem."
+            f"Supersedes `{rel_old_no_ext}` via evermatter."
         ]
         if reason and reason.strip():
             log_body_parts.append(reason.strip())
@@ -702,7 +702,7 @@ def replace(
 
     auxiliary = list(prepared.auxiliary_writes)
     log_file = managed_root(root) / "log.md"
-    replacement_body = f"Supersedes `{rel_old_no_ext}` via exomem."
+    replacement_body = f"Supersedes `{rel_old_no_ext}` via evermatter."
     if reason and reason.strip():
         replacement_body += " " + reason.strip()
     log_archive_dir = managed_root(root) / "_archive" / "logs"

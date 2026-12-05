@@ -1123,7 +1123,7 @@ def _destination_exists(restore_rel: str) -> RecoverError:
 def _log_body(trash_rel: str, restore_rel: str, trash_kind: str, curated: str | None) -> str:
     """The activity log's sentence for a recovery; ``curated`` is the tree an override let it into."""
     log_body = (
-        f"Recovered {trash_rel!r} → {restore_rel!r} via exomem Tier 2. "
+        f"Recovered {trash_rel!r} → {restore_rel!r} via evermatter Tier 2. "
         f"kind={trash_kind}."
     )
     if curated:

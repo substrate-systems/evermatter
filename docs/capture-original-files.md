@@ -34,7 +34,7 @@ After an upload loses its reply, obtain a fresh handoff; the unused hold expires
 
 ## Sandbox clients
 
-A chat client with a code sandbox and no local `exomem` install can use the same handoff on a personal server or on Evermatter Cloud.
+A chat client with a code sandbox and no local `evermatter` install can use the same handoff on a personal server or on Evermatter Cloud.
 This covers claude.ai, Claude desktop chat and Cowork. It needs the user's opt-in: code execution on, and the Evermatter host allowed for network access.
 It needs no user token.
 

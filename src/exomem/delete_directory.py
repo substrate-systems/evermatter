@@ -225,7 +225,7 @@ def _log_body(
 ) -> str:
     """The log entry of a folder trash; ``curated`` is the curated tree it was allowed in."""
     log_body = (
-        f"Trashed directory {rel_path!r} → {trash_rel!r} via exomem Tier 2. "
+        f"Trashed directory {rel_path!r} → {trash_rel!r} via evermatter Tier 2. "
         f"files={files}, md_files={md_files}, "
         f"inbound_links_at_trash={inbound}."
     )

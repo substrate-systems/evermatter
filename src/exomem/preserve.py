@@ -1007,10 +1007,10 @@ def preserve(
         rel_artifact_for_summary = managed_relative(rel_artifact)
         activity_summary = (
             f"`{rel_artifact_for_summary}` (evidence, {folder.parent.name}/{folder.name}, "
-            f"mobile via exomem)"
+            f"mobile via evermatter)"
         )
         log_body = (
-            f"Mobile preserve via exomem. scope={folder.parent.name}, "
+            f"Mobile preserve via evermatter. scope={folder.parent.name}, "
             f"category={folder.name}, filename={filename_safe}."
         )
         if description and description.strip():

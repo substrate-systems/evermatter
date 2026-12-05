@@ -1778,7 +1778,7 @@ def run(
         require_auth = transport != "stdio" and not local_http_allowed(resolved_host)
         if transport != "stdio" and not require_auth:
             log.warning(
-                "exomem starting LOOPBACK-ONLY on %s: GitHub OAuth is skipped because "
+                "evermatter starting LOOPBACK-ONLY on %s: GitHub OAuth is skipped because "
                 "the bind host is loopback, EXOMEM_BASE_URL is unset, and "
                 "EXOMEM_REST_API_KEY is set. /api/* still requires that bearer key. "
                 "The MCP endpoints are reachable by any local process — the same "
@@ -1803,11 +1803,11 @@ def run(
         gc.freeze()
 
         if transport == "stdio":
-            log.info("exomem starting on stdio")
+            log.info("evermatter starting on stdio")
             mcp.run(transport="stdio")
         else:
             host = resolved_host
-            log.info("exomem starting on %s host=%s port=%s", transport, host, port)
+            log.info("evermatter starting on %s host=%s port=%s", transport, host, port)
             # A managed worker binds privately, but its authentication decision
             # above must still use the public bind intent. UDS is not permission
             # to turn a remote endpoint into unauthenticated local MCP.

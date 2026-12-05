@@ -114,7 +114,7 @@ def process_rows() -> list[ProcessRow]:
 
 def _is_server(row: ProcessRow) -> bool:
     command = row.command.lower()
-    return "exomem" in command and "--transport" in command and "media_worker_child" not in command
+    return ("exomem" in command or "evermatter" in command) and "--transport" in command and "media_worker_child" not in command
 
 
 def _is_media_worker(row: ProcessRow) -> bool:
