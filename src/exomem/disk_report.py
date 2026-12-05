@@ -408,7 +408,7 @@ def warning(vault: Path) -> str | None:
 
 
 def _gb(size: int) -> str:
-    return f"{size / 1024**3:.0f} GB" if size >= 10 * 1024**3 else f"{size / 1024**3:.1f} GB"
+    return f"{size / 1024**3:.0f} GiB" if size >= 10 * 1024**3 else f"{size / 1024**3:.1f} GiB"
 
 
 def describe(figures: dict[str, object]) -> str:

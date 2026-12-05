@@ -160,7 +160,7 @@ def test_the_owner_is_warned_before_writes_are_refused_and_not_before(vault, mon
     personal_vault_with_floor(vault, monkeypatch, free=25 * GiB)  # above the 10 GiB floor, below twice it and 3 %
     line = disk_report.warning(vault)
 
-    assert line == "Evermatter's disk has 25 GB free; saves stop at 10 GB."
+    assert line == "Evermatter's disk has 25 GiB free; saves stop at 10 GiB."
 
 
 def test_a_vault_with_no_upload_floor_is_warned_from_the_volume_sized_floor(
@@ -174,7 +174,7 @@ def test_a_vault_with_no_upload_floor_is_warned_from_the_volume_sized_floor(
 
     line = disk_report.warning(vault)
 
-    assert line == "Evermatter's disk has 1.0 GB free; saves stop at 10 GB."
+    assert line == "Evermatter's disk has 1.0 GiB free; saves stop at 10 GiB."
     monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=200 * GiB, total=TOTAL, used=0))
     assert disk_report.warning(vault) is None
 
@@ -234,7 +234,7 @@ def test_evicted_originals_are_said_to_stay_away_while_space_is_below_the_upload
     personal_vault_with_floor(vault, monkeypatch, free=40 * GiB)  # below the upload floor, above the warning line
     recorded(monkeypatch, originals_bytes=GiB, evicted=3)
 
-    assert disk_report.warning(vault) == "Files that Evermatter moved off this disk cannot come back until 50 GB is free."
+    assert disk_report.warning(vault) == "Files that Evermatter moved off this disk cannot come back until 50 GiB is free."
 
     recorded(monkeypatch, originals_bytes=GiB, evicted=0)
     assert disk_report.warning(vault) is None

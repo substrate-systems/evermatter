@@ -25,7 +25,7 @@ def test_the_owner_is_told_the_disk_is_near_the_floor_before_any_save_is_refused
 
     for name, arguments in (("read_instructions", {}), ("recall_context", {"turn": "anything"})):
         reply = owner_reply(monkeypatch, name, arguments)
-        assert reply["disk_warning"] == "Evermatter's disk has 25 GB free; saves stop at 10 GB.", name
+        assert reply["disk_warning"] == "Evermatter's disk has 25 GiB free; saves stop at 10 GiB.", name
 
 
 def test_a_disk_with_room_adds_nothing_to_the_reply(vault, monkeypatch):
