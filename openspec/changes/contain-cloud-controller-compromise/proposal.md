@@ -26,8 +26,9 @@ The source code is public. The design must therefore hold against an attacker wh
 
   Backup and restore move from joined shell strings onto `exomem cell-backup` and `exomem cell-restore`.
 - **Data moves only to destinations that a signed grant names.** Substrate signs a grant when it creates an export or import request. The grant binds the tenant, the cell, the operation, its ID, the object key, and for an import the size and SHA-256. The cell verifies the grant. It then checks that each presigned URL points at the pinned endpoint and bucket, under the object key that the grant names. A backup goes only to the cell's own repository, which the cell derives from its own cell ID and the pinned endpoint.
+  - An authenticated operator confirms a manual restore's exact source and target. Automatic rollback and relocation require independent authority tied to their own attempt.
 - **Owner exports and import uploads are encrypted to recipients that `cellctl` cannot replace.**
-  - An export is encrypted to a recipient that the tenant's browser generates, and the signed grant names it.
+  - An export is encrypted to a recipient that the tenant's client generates, and the signed grant names it. If the client loses its key, the owner can request a fresh export with a new key.
   - An import uses the cell's recipient. The gateway fetches it from the cell, on a path that excludes `cellctl`.
 - **The controller cannot decrypt backups.** Each cell generates its own backup repository password, keeps it on its encrypted volume, and writes an escrow copy. `cellctl` then holds no key that decrypts a backup.
   - **Standard mode:** the escrow copy opens only with the operator's presence-gated key.

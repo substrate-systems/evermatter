@@ -33,6 +33,7 @@ from typing import TextIO
 
 from epistemic.journeys.f27_replay import (
     REPO_ROOT,
+    actor_surface_flags,
     count_hook_activity,
     discover_agent_envelope,
     environment_floor,
@@ -41,16 +42,23 @@ from epistemic.journeys.f27_replay import (
 )
 from epistemic.journeys.f33_referent_replay import _lines as stream_events
 from epistemic.journeys.f33_referent_replay import tool_calls
-from membench.trackc.witness_join import parse_stream_json_transcript
-
-from exomem import activation_result, context_fit, memory_refs, note_types, prominence, source_closure
-
+from membench.outcome.billing import credit_launcher_argv
 from membench.skills_client import (
     CLIENT_TOOLS,
     INSTRUCTIONLESS_SERVER,
     SKILL_CLIENT_MODES,
     stage_skills,
     start_problem,
+)
+from membench.trackc.witness_join import parse_stream_json_transcript
+
+from exomem import (
+    activation_result,
+    context_fit,
+    memory_refs,
+    note_types,
+    prominence,
+    source_closure,
 )
 
 from . import checks
@@ -438,26 +446,21 @@ def stage_agent_files(arm: Arm, work: Path, env: dict[str, str], client_mode: st
 
 def agent_argv(executable: Path, files: dict[str, Path], model: str, credits: CreditsRun | None = None, client_mode: str = DEFAULT_CLIENT_MODE) -> list[str]:
     shared = [
-        "--include-hook-events",
-        "--strict-mcp-config",
-        "--mcp-config",
-        str(files["mcp"]),
+        *actor_surface_flags(
+            mcp_config=files["mcp"],
+            allowed_tools=",".join(filter(None, (f"mcp__{checks.SERVER}", CLIENT_TOOLS.get(client_mode, "")))),
+            tools=CLIENT_TOOLS.get(client_mode, ""),
+            append_system_prompt_file=files.get("skill"),
+        ),
         "--settings",
         str(files["settings"]),
-        "--setting-sources",
-        "project",
-        "--allowedTools",
-        ",".join(filter(None, (f"mcp__{checks.SERVER}", CLIENT_TOOLS.get(client_mode, "")))),
-        "--tools",
-        CLIENT_TOOLS.get(client_mode, ""),
         "--max-turns",
         "40",
-    ] + (["--append-system-prompt-file", str(files["skill"])] if "skill" in files else [])
+    ]
     if credits:
         # The maintained duplex protocol owns print, framing, model and session flags before `--`.
-        return [str(executable), "claude-credits", "run", "--account", credits.account,
-                "--model", model, "--budget", str(credits.budget_usd), "--reason", credits.reason,
-                "--stream-json", "--", *shared]
+        return [*credit_launcher_argv(model=model, budget_usd=credits.budget_usd, reason=credits.reason,
+                                      account=credits.account, executable=executable), *shared]
     return [str(executable), "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
             *shared, "--model", model, "--no-session-persistence"]
 

@@ -251,7 +251,8 @@ class ClaudeSession:
             start_new_session=True,
         )
         self._lines: queue.Queue[str | None] = queue.Queue()
-        threading.Thread(target=self._pump, daemon=True).start()
+        self._pump_thread = threading.Thread(target=self._pump, daemon=True)
+        self._pump_thread.start()
 
     def _pump(self) -> None:
         assert self._proc.stdout
@@ -358,6 +359,8 @@ class ClaudeSession:
         except subprocess.TimeoutExpired:
             os.killpg(self._proc.pid, 9)
             self._proc.wait()
+        # A launcher prints its run summary as it exits; the pump must write it before the file closes.
+        self._pump_thread.join(timeout=10)
         self._transcript.close()
 
 

@@ -621,11 +621,13 @@ def evaluate_rows(
     provenance: dict[str, Any] | None = None,
     string_columns: frozenset[str] = frozenset(),
     project_values: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+    bound_response: bool = True,
 ) -> QueryDataResult:
     """Apply the dataset query contract to already-loaded adapter rows.
 
     `string_columns` names the columns a manifest declares strings; their filters compare as strings.
     `project_values` is a trusted field-independent projector. Its caller proves selection is invariant.
+    `bound_response` is False only for a caller that bounds the page itself, by the bytes of its final reply.
     """
     cols = list(columns_available or _infer_columns(rows, project_values))
     warnings = list(warnings or ())
@@ -685,7 +687,7 @@ def evaluate_rows(
         matched[offset : offset + limit], path=path, format=format, total_rows=total_rows,
         total_matched=total_matched, offset=offset, columns=columns, available=cols, warnings=warnings,
         provenance=provenance, overhead=overhead, provenance_truncated=provenance_truncated,
-        project_values=project_values,
+        project_values=project_values, bound_response=bound_response,
     )
 
 
@@ -740,8 +742,12 @@ def present_rows(
     overhead: int = 0,
     provenance_truncated: bool = False,
     project_values: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+    bound_response: bool = True,
 ) -> QueryDataResult:
-    """The bounded result of one page: ``window`` holds its ``(row index, row)`` pairs in answer order."""
+    """The bounded result of one page: ``window`` holds its ``(row index, row)`` pairs in answer order.
+
+    `bound_response` is False only for a caller that bounds the page itself, by the bytes of its final reply.
+    """
     truncated = (offset + len(window)) < total_matched
 
     if columns:
@@ -759,9 +765,11 @@ def present_rows(
         out_rows = [r for _, r in window]
         out_cols = available
     row_indices = [i for i, _ in window] if provenance is not None else None
-    out_rows, response_truncated = _bounded_response_rows(
-        out_rows, overhead=overhead, row_indices=row_indices,
-    )
+    response_truncated = False
+    if bound_response:
+        out_rows, response_truncated = _bounded_response_rows(
+            out_rows, overhead=overhead, row_indices=row_indices,
+        )
     if provenance is not None:
         provenance["row_indices"] = row_indices[:len(out_rows)]
     if response_truncated:

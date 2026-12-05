@@ -214,7 +214,7 @@ class CollectionWriter:
             raise
 
     @contextmanager
-    def _mutation(self, *, reconcile=False, stop=None, _prepare=None):
+    def _mutation(self, *, reconcile=False, stop=None, _prepare=None, defer_physical=False):
         batch = None
         recovery_only = False
         preparation = {}
@@ -229,7 +229,7 @@ class CollectionWriter:
                     raise connection.CollectionStoreError(
                         "COLLECTION_STORE_DIVERGED", "collection store requires reconciliation"
                     )
-                batch = self._publication = views.PublicationBatch(self, stop=stop)
+                batch = self._publication = views.PublicationBatch(self, stop=stop, defer_physical=defer_physical)
                 self._row_counts = {}
                 if self._view_edit is not None and not self._view_edit.get("partial_log"):
                     # The edited bytes become canonical here, so displacing them loses nothing.
@@ -1723,7 +1723,7 @@ class CollectionWriter:
         return preserved
 
     def reconcile_views(self, *, limit=64, after=None, pending_only=False, paths=None, missing_ready=None,
-                        stop: Callable[[], bool] | None = None):
+                        stop: Callable[[], bool] | None = None, defer_physical=False):
         """Recover one path window; inspect never writes or invokes this path.
 
         The window does not bound file bytes, preserved inputs or directory enumeration.
@@ -1732,6 +1732,8 @@ class CollectionWriter:
         edit-back, which waits for the edit to settle.
         ``paths`` maps each view edit-back settled to its observation; only those are visited,
         and only while their bytes are still the observed ones.
+        ``defer_physical`` keeps observed corrections and their publication intents in SQL
+        while the promotion inventory pauses filesystem changes.
         ``stop`` leaves further optional work pending between complete recovery and publication units;
         filesystem calls and transaction finalization still finish.
         """
@@ -1739,6 +1741,8 @@ class CollectionWriter:
             raise ValueError("reconcile limit must be between 1 and 1024")
         if after is not None and not isinstance(after, str):
             raise ValueError("reconcile continuation must be a path")
+        if defer_physical and paths is None:
+            raise ValueError("deferred view correction requires an observation")
         result = {"examined": 0, "warnings": [], "next_path": after or ""}
         if stop is not None and stop():
             result["warnings"].append("projection_pending")
@@ -1750,7 +1754,7 @@ class CollectionWriter:
             return (projection["kind"] == "item" and missing_ready is not None
                     and not missing_ready(projection["collection_id"]) and views.may_have_reached_path(projection))
 
-        with self._mutation(reconcile=True, stop=stop):
+        with self._mutation(reconcile=True, stop=stop, defer_physical=defer_physical):
             batch = self._publication
             batch.bind(result)
             batch.observed = paths if paths is not None else {} if pending_only and batch.edit_back else None
@@ -1839,7 +1843,7 @@ class CollectionWriter:
                             batch.pending = True
                             continue
                     parent_path = Path(projection["path"]).parent
-                    if parent_path not in visited_parents:
+                    if not defer_physical and parent_path not in visited_parents:
                         batch._parent(projection["path"], create=True)
                         batch.recover_orphans(projection["path"], limit=limit)
                         visited_parents.add(parent_path)
@@ -1925,6 +1929,9 @@ class CollectionWriter:
                             self._execute("UPDATE projection_state SET state='pending',install_json=? WHERE path=?",
                                           (_json(descriptor), projection["path"]))
                             continue
+                    if defer_physical:
+                        # Keep the original install intent until its staged files can be settled.
+                        continue
                     if projection["path"] in batch.kept:
                         # O2: the owner's held bytes stay in place until the hold is resolved.
                         self._execute("UPDATE projection_state SET state='held',stat_identity=? WHERE path=?",
@@ -3379,11 +3386,11 @@ class CollectionWriter:
                     self._insert_txn(txn, result)
         if isinstance(result, collections.CollectionError):
             raise result
-        return self._with_sensitivity(
+        return records.with_coerced(self._with_sensitivity(
             self._item_carriers(result, manifest, key=key, values=values, link_notes=candidate.link_notes,
                                 related_notes=candidate.related_notes,
                                 path=result["affected_paths"][0] if manifest.view_mode == "items" else manifest.path),
-            manifest, key, values)
+            manifest, key, values), candidate.coerced)
 
     def _with_sensitivity(self, result, manifest, key, values):
         """``result`` with the `sensitivity` its row carries, the way a page capture reports it.
@@ -3526,8 +3533,10 @@ class CollectionWriter:
                 self._insert_txn(txn, result)
         if isinstance(result, collections.CollectionError):
             raise result
-        return self._item_carriers(result, manifest, path=row_source(manifest, before), key=key, values=final,
-                                   previous=old_values, link_notes=candidate.link_notes)
+        carried = self._item_carriers(
+            result, manifest, path=row_source(manifest, before), key=key, values=final,
+            previous=old_values, link_notes=candidate.link_notes)
+        return records.with_coerced(carried, candidate.coerced)
 
     def retract_record(self, collection, *, item_key, expected_container_hash, expected_item_version, why,
                        request_id=None):

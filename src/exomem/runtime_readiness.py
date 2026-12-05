@@ -891,7 +891,7 @@ def runtime_readiness(
             else get_silent_traffic_monitor().snapshot()
         ),
         retrieval=retrieval,
-        cutover=service_standby.readiness_payload(),
+        cutover=service_standby.readiness_payload(configured_vault),
         originals=_measure_originals(configured_vault),
         original_storage=original_pool.held_activation(),
         matrix_warm=readiness.matrix_warm_state(),

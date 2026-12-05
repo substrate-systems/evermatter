@@ -367,8 +367,10 @@ def page_facts(graph: sqlite3.Connection, rel_path: str, view: Any) -> PageFacts
     """
     from . import epistemic_graph
 
+    node_rows = epistemic_graph.trusted_source(graph, "graph_node_rows")
+    edges = epistemic_graph.trusted_source(graph, "graph_edges")
     node = graph.execute(
-        "SELECT origin_date, updated_date, lifecycle_status, source_hash FROM graph_nodes "
+        f"SELECT origin_date, updated_date, lifecycle_status, source_hash FROM {node_rows} "
         "WHERE path=? AND kind='file'",
         (rel_path,),
     ).fetchone()
@@ -379,7 +381,7 @@ def page_facts(graph: sqlite3.Connection, rel_path: str, view: Any) -> PageFacts
     scope = sensing.QUESTIONS[sensing.PAIR_RELATION].unit_scope
     units: dict[str, Unit] = {}
     for row in graph.execute(
-        f"{epistemic_graph.NODE_SELECT} WHERE path=? AND kind=?",
+        f"{epistemic_graph.node_select(graph)} WHERE path=? AND kind=?",
         (rel_path, epistemic_graph.CANDIDATE_KIND),
     ):
         unit = view.node_row(row)
@@ -399,8 +401,8 @@ def page_facts(graph: sqlite3.Connection, rel_path: str, view: Any) -> PageFacts
     neighbours: set[str] = set()
     supersession: set[str] = set()
     for other, *edge_row in graph.execute(
-        f"SELECT n.path, {epistemic_graph.EDGE_COLUMNS} FROM graph_edges e "
-        "JOIN graph_nodes n ON n.node_key = e.dst_page_key "
+        f"SELECT n.path, {epistemic_graph.EDGE_COLUMNS} FROM {edges} e "
+        f"JOIN {epistemic_graph.trusted_source(graph, 'graph_nodes')} n ON n.node_key = e.dst_page_key "
         f"WHERE e.source_path = ? AND n.kind = 'file' AND NOT {epistemic_graph.derived_edge_sql('e')}",
         (rel_path,),
     ):
@@ -411,11 +413,12 @@ def page_facts(graph: sqlite3.Connection, rel_path: str, view: Any) -> PageFacts
             if _replaces(view, edge):
                 supersession.add(other)
     file_key = graph.execute(
-        "SELECT node_key FROM graph_nodes WHERE path=? AND kind='file'", (rel_path,)
+        f"SELECT node_key FROM {epistemic_graph.trusted_source(graph, 'graph_nodes')} "
+        "WHERE path=? AND kind='file'", (rel_path,)
     ).fetchone()
     if file_key is not None:
         for edge_row in graph.execute(
-            f"SELECT {epistemic_graph.EDGE_COLUMNS} FROM graph_edges e WHERE e.dst_page_key = ? "
+            f"SELECT {epistemic_graph.EDGE_COLUMNS} FROM {edges} e WHERE e.dst_page_key = ? "
             f"AND NOT {epistemic_graph.derived_edge_sql('e')}",
             (file_key[0],),
         ):
@@ -428,7 +431,8 @@ def page_facts(graph: sqlite3.Connection, rel_path: str, view: Any) -> PageFacts
     link_keys = {
         _link_key(raw)
         for key, raw in graph.execute(
-            "SELECT lookup_key, raw_target FROM graph_dependencies WHERE source_path=?", (rel_path,)
+            f"SELECT lookup_key, raw_target FROM {epistemic_graph.trusted_source(graph, 'graph_dependencies')} "
+            "WHERE source_path=?", (rel_path,)
         )
         if not epistemic_graph.is_name_mention_dependency(str(key), str(raw))
     }

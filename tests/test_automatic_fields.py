@@ -154,7 +154,8 @@ def test_an_undeclared_field_under_advisory_capture_is_refused_with_the_confirme
 
 
 def test_an_unknown_field_next_to_another_refusal_carries_no_new_fields_retry(build):
-    refusal, = add_record(build, {"item": {**CLAIM, "title": 7}})
+    # A boolean has no exact text form, so the title stays refused beside the unknown field.
+    refusal, = add_record(build, {"item": {**CLAIM, "title": True}})
 
     assert "new_fields" not in str(refusal["error"].get("retry"))
 
@@ -281,7 +282,7 @@ def test_a_declared_field_adds_nothing_and_its_value_is_judged_by_the_row(file_v
     # A date-shaped string for a string field is a valid row, whatever type the value would have given a new field.
     again = append(file_vault, item={"title": "second", "f1": "2026-11-20"}, new_fields=["f1"])
     with pytest.raises(OpError) as refused:
-        append(file_vault, item={"title": "third", "f1": 5}, new_fields=["f1"])
+        append(file_vault, item={"title": "third", "f1": True}, new_fields=["f1"])
 
     assert again["operation"] == "append" and "added_fields" not in again and "automatic" not in again
     # The row's own validation refuses a value the declared type does not take, and the field stays as declared.

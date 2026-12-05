@@ -1085,7 +1085,11 @@ def bind_vault(
                     write=gateway_write,
                     default_detail=getattr(command, "response_detail", None),
                 )
-            from .commands import invocation_is_read_only, invocation_writes_outside_writer
+            from .commands import (
+                invocation_dispatches_write,
+                invocation_is_read_only,
+                invocation_writes_outside_writer,
+            )
             from .governance.egress import SelectorCoverageError
             from .writer_lease import invoke_command
 
@@ -1193,8 +1197,9 @@ def bind_vault(
                         # The structured reply already carries the released rows. An explicit
                         # export keeps its rendering, as do calls through the grouped command.
                         result = {key: value for key, value in result.items() if key != "rendered"}
-                    # The leaves author a route as a grouped call; the host calls the tool its surface lists.
-                    result = capabilities.project_call_routes(result, strict=False)
+                    if not (serves_no_rendered() and "projection" in result):
+                        # A flat Records page holds exact values. A stored object can look like an authored route.
+                        result = capabilities.project_call_routes(result, strict=False)
                 if getattr(command, "names_pages", False) and isinstance(result, dict):
                     from . import page_names
 
@@ -1260,7 +1265,8 @@ def bind_vault(
                     command.name,
                     set_arguments(kwargs),
                     (p.name for p in visible),
-                    write=not invocation_read_only,
+                    # A redeem's refusal is its dispatched save's, kept reference included.
+                    write=not invocation_read_only or invocation_dispatches_write(command, kwargs),
                     default_detail=getattr(command, "response_detail", None),
                 )
 

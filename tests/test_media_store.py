@@ -121,6 +121,34 @@ def test_real_age_offload_and_verified_hydration_preserve_the_sidecar(vault: Pat
     assert not media_jobs.MediaJobStore(vault).has_binary(path)
 
 
+def test_an_offloaded_original_captured_before_its_extension_had_a_reader_is_read_once(
+    vault: Path, selected_store, monkeypatch,
+):
+    from exomem import media_jobs, media_processing, media_store, media_types, preserve
+    from exomem.governance import companions
+
+    with monkeypatch.context() as earlier, library_scope():
+        earlier.delitem(media_types._KIND_BY_EXT, ".srt")
+        captured = preserve.preserve(vault, scope="Test", category="samples", filename="walk.srt",
+                                     content="1\n00:00:01,000 --> 00:00:02,000\nWater the beans\n",
+                                     description="A walk around the beds")
+        path, sidecar = vault / captured.path, vault / captured.sidecar_path
+        _offload(vault, path)
+        assert media_store.evict(vault, path)
+
+    assert media_processing.reconcile_media(vault, path, explicit=False).state == "pending"
+
+    assert companions.classify(vault, captured.path).stored_originals
+    with library_scope():
+        preserve.update_sidecar_extraction(vault, sidecar, text="[0:01] Water the beans", engine="subtitles")
+    media_jobs.MediaJobStore(vault).retire_ocr(path, "subtitles")
+    published = sidecar.read_bytes()
+    assert b"A walk around the beds" in published
+    assert media_processing.reconcile_media(vault, path, explicit=False).state == "completed"
+    assert sidecar.read_bytes() == published
+    assert not media_jobs.MediaJobStore(vault).has_binary(path)
+
+
 def _versions(selected_store, name: str) -> list[str]:
     folder = Path(selected_store[0]["root"]) / name
     return sorted(entry.name for entry in folder.iterdir()) if folder.exists() else []

@@ -42,6 +42,7 @@ from . import (
     note_types,
     temporal,
 )
+from .governance import trusted_views
 from .vocabulary_fold import fold_term
 
 #: Every served item says this, the vocabulary advisory's exact phrase.
@@ -83,6 +84,34 @@ DEFERRAL_REASONS = frozenset(
 )
 #: The reasons that hold every page, not just the one that met them.
 VAULT_WIDE_DEFERRALS = frozenset({"graph_unavailable"})
+
+
+@dataclass(frozen=True, slots=True)
+class _GraphTables:
+    """What a dreamer statement names the graph tables by.
+
+    The dreamer is an owner producer: it reads the stored rows whole, and what it serves passes the caller's
+    release filter afterwards (D9). On a store connection each name is the connection's trusted source, so no
+    statement reads a protected table bare; a sidecar connection has no views, and the name is the table itself.
+    """
+
+    #: Whole node rows: the dreamer reads their text and metadata, which the trusted `graph_nodes` omits.
+    nodes: str
+    edges: str
+    dependencies: str
+
+    @classmethod
+    def of(cls, graph: sqlite3.Connection) -> _GraphTables:
+        return cls(
+            nodes=trusted_views.source(graph, "graph_node_rows"),
+            edges=trusted_views.source(graph, "graph_edges"),
+            dependencies=trusted_views.source(graph, "graph_dependencies"),
+        )
+
+    @property
+    def fields(self) -> dict[str, str]:
+        """The `{nodes}`, `{edges}` and `{dependencies}` fields of a statement template."""
+        return {"nodes": self.nodes, "edges": self.edges, "dependencies": self.dependencies}
 
 
 @dataclass
@@ -134,6 +163,10 @@ class Context:
                 raise Deferred("graph_unavailable")
             self._graph.append(conn)
         return self._graph[0]
+
+    def tables(self) -> _GraphTables:
+        """The names that this page's graph statements read the graph tables by."""
+        return _GraphTables.of(self.graph())
 
     def graph_view(self) -> Any:
         """This page's admitted reading of the snapshot: units and relations
@@ -202,7 +235,7 @@ class Context:
 
             rows = (
                 self.graph()
-                .execute("SELECT path, title FROM graph_nodes WHERE kind = 'file'")
+                .execute(f"SELECT path, title FROM {self.tables().nodes} WHERE kind = 'file'")
                 .fetchall()
             )
             self._resolver.append(
@@ -488,7 +521,7 @@ def _link_proposals(ctx: Context, rel_path: str) -> dict[str, dict[str, Any]]:
             shared_rel = epistemic_graph._page_rel(shared)
             # A Source is raw material: its title comes from the graph, unparsed.
             node = snapshot.execute(
-                "SELECT title FROM graph_nodes WHERE node_key = ? AND kind = 'file'",
+                f"SELECT title FROM {_GraphTables.of(snapshot).nodes} WHERE node_key = ? AND kind = 'file'",
                 (f"file:{shared_rel}",),
             ).fetchone()
             evidence.append(
@@ -641,11 +674,11 @@ _HYDRATION_ROUTE_PAGES = 7
 _HYDRATION_UNITS_PER_PAGE = 8
 
 
-def _entity_targets_sql(edge: str, derived: str, type_count: int) -> str:
+def _entity_targets_sql(edge: str, derived: str, type_count: int, tables: _GraphTables) -> str:
     """Entity hubs this page links, whose page type is one of `type_count` bound type keys."""
     marks = ", ".join("?" for _ in range(type_count))
     return (
-        f"SELECT d.path, {edge} FROM graph_edges e JOIN graph_nodes d "
+        f"SELECT d.path, {edge} FROM {tables.edges} e JOIN {tables.nodes} d "
         "ON d.node_key = e.dst_page_key "
         f"WHERE e.source_path = ? AND d.page_type IN ({marks}) AND d.path <> ? AND NOT {derived} "
         "ORDER BY d.path"
@@ -665,17 +698,18 @@ def _contributors_sql(type_count: int) -> str:
     note-type role into keys. Only compiled conclusions count as facts about
     an entity; Sources and Evidence are compile material, not hydration. The
     `{edge}` placeholder takes the edge columns that the graph view reads, and `{derived}` the
-    test for an edge derived from Entity names, which no page wrote.
+    test for an edge derived from Entity names, which no page wrote. `_GraphTables.fields` fills the
+    table names.
     """
     return (
         "SELECT e.source_path, e.src_key, f.updated_date, f.origin_date, f.exomem_id, "
         "f.title, f.lifecycle_status, {edge} "
-        "FROM graph_edges e JOIN graph_nodes f "
+        "FROM {edges} e JOIN {nodes} f "
         "ON f.node_key = ('file:' || e.source_path) AND f.kind = 'file' "
         "WHERE e.dst_page_key = ? AND e.source_path <> ? AND NOT {derived} "
         f"AND {_NEWER_THAN} "
         f"AND f.page_type IN ({','.join('?' for _ in range(type_count))}) "
-        "AND NOT EXISTS (SELECT 1 FROM graph_edges b WHERE b.source_path = ? "
+        "AND NOT EXISTS (SELECT 1 FROM {edges} b WHERE b.source_path = ? "
         "AND b.dst_page_key = ('file:' || e.source_path)) "
         "ORDER BY e.source_path, e.src_key, e.rowid"
     )
@@ -721,16 +755,17 @@ def _hydration_entities(ctx: Context, rel_path: str) -> list[str]:
     from . import epistemic_graph
 
     graph = ctx.graph()
+    tables = ctx.tables()
     view = ctx.graph_view()
     own = graph.execute(
-        "SELECT page_type FROM graph_nodes WHERE node_key = ? AND kind = 'file'",
+        f"SELECT page_type FROM {tables.nodes} WHERE node_key = ? AND kind = 'file'",
         (f"file:{rel_path}",),
     ).fetchone()
     linked: list[str] = []
     hub_keys = note_types.entity_hub_keys()
     for path, *edge_row in graph.execute(
         _entity_targets_sql(
-            epistemic_graph.EDGE_COLUMNS, epistemic_graph.derived_edge_sql("e"), len(hub_keys),
+            epistemic_graph.EDGE_COLUMNS, epistemic_graph.derived_edge_sql("e"), len(hub_keys), tables,
         ),
         (rel_path, *hub_keys, rel_path),
     ):
@@ -763,7 +798,7 @@ def _declared_sources(
     field, relation = epistemic_graph.declared_sources_binding()
     marks = ",".join("?" for _ in paths)
     for src_key, source_key in graph.execute(
-        f"SELECT src_key, dst_page_key FROM graph_edges WHERE src_key IN ({marks}) "
+        f"SELECT src_key, dst_page_key FROM {_GraphTables.of(graph).edges} WHERE src_key IN ({marks}) "
         "AND origin = 'frontmatter' AND source_anchor = ? AND relation_type = ?",
         [*(f"file:{path}" for path in paths), field, relation],
     ):
@@ -785,9 +820,10 @@ def _hydration_detect(ctx: Context, entity: str, keep=None) -> dict[str, Any] | 
     if not _visible(keep, entity):
         return None
     graph = ctx.graph()
+    tables = ctx.tables()
     node = graph.execute(
         "SELECT page_type, lifecycle_status, updated_date, origin_date, exomem_id, title "
-        "FROM graph_nodes WHERE node_key = ? AND kind = 'file'",
+        f"FROM {tables.nodes} WHERE node_key = ? AND kind = 'file'",
         (f"file:{entity}",),
     ).fetchone()
     if node is None or not note_types.entity_hub(node[0]):
@@ -801,7 +837,7 @@ def _hydration_detect(ctx: Context, entity: str, keep=None) -> dict[str, Any] | 
     hydration_types = ctx.type_basis.keys(note_types.compiled)
     rows = graph.execute(
         _contributors_sql(len(hydration_types)).format(
-            edge=epistemic_graph.EDGE_COLUMNS, derived=epistemic_graph.derived_edge_sql("e"),
+            edge=epistemic_graph.EDGE_COLUMNS, derived=epistemic_graph.derived_edge_sql("e"), **tables.fields,
         ),
         (
             f"file:{entity}",
@@ -1136,7 +1172,7 @@ def _page_refs(ctx: Context, rel_path: str) -> list[tuple[str, str, str]]:
 
     out: list[tuple[str, str, str]] = []
     for key, raw in ctx.graph().execute(
-        "SELECT lookup_key, raw_target FROM graph_dependencies WHERE source_path = ? "
+        f"SELECT lookup_key, raw_target FROM {ctx.tables().dependencies} WHERE source_path = ? "
         "ORDER BY raw_target",
         (rel_path,),
     ):
@@ -1628,7 +1664,7 @@ def _page_labels(ctx: Context, rel_path: str) -> list[str]:
     view = ctx.graph_view()
     labels: list[str] = []
     for row in ctx.graph().execute(
-        f"{epistemic_graph.NODE_SELECT} WHERE path = ? AND kind = ? "
+        f"SELECT {epistemic_graph.NODE_COLUMNS} FROM {ctx.tables().nodes} WHERE path = ? AND kind = ? "
         "ORDER BY line_start, node_key",
         (rel_path, epistemic_graph.CANDIDATE_KIND),
     ):
@@ -1821,7 +1857,7 @@ def _authored_link(alias: str) -> str:
 
 
 _LINKED_SUBJECTS_SQL = (
-    "SELECT DISTINCT d.path FROM graph_edges e JOIN graph_nodes d "
+    "SELECT DISTINCT d.path FROM {edges} e JOIN {nodes} d "
     "ON d.node_key = e.dst_page_key AND d.kind = 'file' "
     "WHERE e.source_path = ? AND d.path <> ? "
     "AND {link} "
@@ -1832,19 +1868,19 @@ _LINKED_SUBJECTS_SQL = (
 #: and that it neither links nor cites.
 _RECAPS_SQL = (
     "SELECT DISTINCT e.source_path, f.updated_date, f.origin_date, f.lifecycle_status "
-    "FROM graph_edges e JOIN graph_nodes f "
+    "FROM {edges} e JOIN {nodes} f "
     "ON f.node_key = ('file:' || e.source_path) AND f.kind = 'file' "
     "WHERE e.dst_page_key = ? AND ({folders}) "
     "AND {link} "
     f"AND {_NEWER_THAN} "
-    "AND NOT EXISTS (SELECT 1 FROM graph_edges b WHERE b.source_path = ? "
+    "AND NOT EXISTS (SELECT 1 FROM {edges} b WHERE b.source_path = ? "
     "AND b.dst_page_key = ('file:' || e.source_path) AND {back}) "
     "ORDER BY e.source_path"
 )
 
 #: Active governed pages that link the subject.
 _REFERRERS_SQL = (
-    "SELECT DISTINCT e.source_path FROM graph_edges e JOIN graph_nodes f "
+    "SELECT DISTINCT e.source_path FROM {edges} e JOIN {nodes} f "
     "ON f.node_key = ('file:' || e.source_path) AND f.kind = 'file' "
     "WHERE e.dst_page_key = ? AND e.source_path <> ? "
     "AND {link} "
@@ -1872,7 +1908,7 @@ def _subject_node(ctx: Context, subject: str, keep) -> tuple[Any, ...] | None:
         ctx.graph()
         .execute(
             "SELECT path, updated_date, origin_date, exomem_id, title "
-            "FROM graph_nodes WHERE node_key = ? AND kind = 'file'",
+            f"FROM {ctx.tables().nodes} WHERE node_key = ? AND kind = 'file'",
             (f"file:{subject}",),
         )
         .fetchone()
@@ -1900,10 +1936,11 @@ def subject_rows_touched(ctx: Context, paths: list[str]) -> set[str]:
         marks = ",".join("?" for _ in paths)
         try:
             ctx.graph_view()
+            tables = ctx.tables()
             linked = {
                 str(row[0])
                 for row in ctx.graph().execute(
-                    "SELECT DISTINCT d.path FROM graph_edges e JOIN graph_nodes d "
+                    f"SELECT DISTINCT d.path FROM {tables.edges} e JOIN {tables.nodes} d "
                     "ON d.node_key = e.dst_page_key AND d.kind = 'file' "
                     f"WHERE e.source_path IN ({marks}) "
                     f"AND {_live_edge('e')}",
@@ -1935,7 +1972,7 @@ def _linked_subjects(ctx: Context, rel_path: str) -> list[str]:
     linked = []
     ctx.graph_view()
     for (path,) in ctx.graph().execute(
-        _LINKED_SUBJECTS_SQL.format(link=_authored_link("e")), (rel_path, rel_path)
+        _LINKED_SUBJECTS_SQL.format(link=_authored_link("e"), **ctx.tables().fields), (rel_path, rel_path)
     ):
         if _governed(ctx, str(path)) is not None:
             linked.append(str(path))
@@ -1965,6 +2002,7 @@ def _fold_view(ctx: Context, subject: str, *, keep) -> dict[str, Any] | None:
                     folders=" OR ".join("substr(e.source_path, 1, ?) = ?" for _ in prefixes),
                     link=_authored_link("e"),
                     back=_live_edge("b"),
+                    **ctx.tables().fields,
                 ),
                 (
                     f"file:{subject}",
@@ -2063,7 +2101,8 @@ def _profile_view(ctx: Context, subject: str, *, keep) -> dict[str, Any] | None:
             (
                 row
                 for row in graph.execute(
-                    _REFERRERS_SQL.format(link=_authored_link("e")), (f"file:{subject}", subject)
+                    _REFERRERS_SQL.format(link=_authored_link("e"), **ctx.tables().fields),
+                    (f"file:{subject}", subject),
                 )
                 if _governed(ctx, str(row[0]), keep) is not None
             ),
@@ -2208,17 +2247,17 @@ _CURATION_RELATION_ROWS = 64
 _CURATION_DAY_META = "curation_day"
 
 _CURATION_PROFILES_SQL = (
-    "SELECT path FROM graph_nodes WHERE kind = 'file' AND page_type IN ({marks}) ORDER BY path"
+    "SELECT path FROM {nodes} WHERE kind = 'file' AND page_type IN ({marks}) ORDER BY path"
 )
 
 #: Of the candidate evidence pages, those that hold a unit with one of the role labels and were updated on or after
 #: the profile's day, with their dates. The labels only propose candidates; the page's own interpretation decides each unit.
 _CURATION_UNIT_PAGES_SQL = (
-    "SELECT f.path, f.updated_date, f.origin_date, f.lifecycle_status FROM graph_nodes f "
+    "SELECT f.path, f.updated_date, f.origin_date, f.lifecycle_status FROM {nodes} f "
     "WHERE f.node_key IN ({keys}) AND f.kind = 'file' "
     # From the day before the profile's: `_not_before` then decides each page before any read.
     "AND substr(COALESCE(NULLIF(f.updated_date, ''), NULLIF(f.origin_date, ''), ''), 1, 10) >= ? "
-    "AND EXISTS (SELECT 1 FROM graph_nodes u WHERE u.path = f.path AND u.kind = ? AND {labels})"
+    "AND EXISTS (SELECT 1 FROM {nodes} u WHERE u.path = f.path AND u.kind = ? AND {labels})"
 )
 
 #: Live typed relations that supersede or oppose a unit on the profile page. The first branch has the profile unit
@@ -2226,12 +2265,12 @@ _CURATION_UNIT_PAGES_SQL = (
 _CURATION_RELATIONS_SQL = (
     "SELECT 'target', e.dst_key, e.source_path, "
     "exomem_edge_behaves({columns}, 'replaces'), exomem_edge_behaves({columns}, 'opposes') "
-    "FROM graph_nodes u JOIN graph_edges e ON e.dst_key = u.node_key "
+    "FROM {nodes} u JOIN {edges} e ON e.dst_key = u.node_key "
     "WHERE u.path = ? AND u.kind <> 'file' AND e.origin <> 'wikilink' AND e.src_key <> e.dst_key AND {live} "
     "UNION ALL "
     "SELECT 'source', e.src_key, e.dst_page_key, "
     "exomem_edge_behaves({columns}, 'replaces'), exomem_edge_behaves({columns}, 'opposes') "
-    "FROM graph_nodes u JOIN graph_edges e ON e.src_key = u.node_key "
+    "FROM {nodes} u JOIN {edges} e ON e.src_key = u.node_key "
     "WHERE u.path = ? AND u.kind <> 'file' AND e.origin <> 'wikilink' AND e.src_key <> e.dst_key AND {live} "
     "ORDER BY 1, 2, 3"
 )
@@ -2316,7 +2355,9 @@ def _profile_paths(ctx: Context) -> list[str]:
         keys = ctx.type_basis.keys(note_types.profile)
         ctx.shared["curation_profiles"] = [
             str(row[0])
-            for row in ctx.graph().execute(_CURATION_PROFILES_SQL.format(marks=",".join("?" for _ in keys)), keys)
+            for row in ctx.graph().execute(
+                _CURATION_PROFILES_SQL.format(marks=",".join("?" for _ in keys), **ctx.tables().fields), keys,
+            )
         ] if keys else []
     return ctx.shared["curation_profiles"]
 
@@ -2369,7 +2410,7 @@ def _curation_scope(ctx: Context, subject: str, scope: Any, taxonomy: Any) -> _C
         linked = frozenset(
             str(row[0])
             for row in ctx.graph().execute(
-                _LINKED_SUBJECTS_SQL.format(link=_authored_link("e")), (subject, subject)
+                _LINKED_SUBJECTS_SQL.format(link=_authored_link("e"), **ctx.tables().fields), (subject, subject)
             )
         )
         members: frozenset[str] | None = frozenset()
@@ -2405,7 +2446,9 @@ def _curation_candidates(
     # The chunks follow the sorted candidates, so sorting each chunk's rows keeps the whole walk in path order.
     for start in range(0, len(candidates), context_catalogue.SQL_VARIABLE_CHUNK):
         chunk = candidates[start : start + context_catalogue.SQL_VARIABLE_CHUNK]
-        sql = _CURATION_UNIT_PAGES_SQL.format(keys=",".join("?" for _ in chunk), labels=labels)
+        sql = _CURATION_UNIT_PAGES_SQL.format(
+            keys=",".join("?" for _ in chunk), labels=labels, **ctx.tables().fields,
+        )
         keys = [f"file:{path}" for path in chunk]
         rows = graph.execute(sql, (*keys, floor, epistemic_graph.CANDIDATE_KIND, *params))
         yield from sorted(
@@ -2501,7 +2544,9 @@ def _stale_lines(
 
     graph = ctx.graph()
     view = ctx.graph_view()
-    sql = _CURATION_RELATIONS_SQL.format(columns=epistemic_graph.edge_columns("e"), live=_live_edge("e"))
+    sql = _CURATION_RELATIONS_SQL.format(
+        columns=epistemic_graph.edge_columns("e"), live=_live_edge("e"), **ctx.tables().fields,
+    )
     lines: set[tuple[str, str, str]] = set()
     others: dict[str, str] = {}
     counted = 0
@@ -2618,7 +2663,7 @@ def _curation_subjects(ctx: Context, rel_path: str) -> list[str]:
     linking = {
         str(row[0])
         for row in graph.execute(
-            f"SELECT DISTINCT e.source_path FROM graph_edges e WHERE e.dst_page_key = ? "
+            f"SELECT DISTINCT e.source_path FROM {ctx.tables().edges} e WHERE e.dst_page_key = ? "
             f"AND e.source_path IN ({marks}) AND {_live_edge('e')}",
             (f"file:{rel_path}", *profiles),
         )
@@ -2895,7 +2940,7 @@ def _queue_changed_rows(ctx: Context) -> None:
                 queue.update(
                     str(row[0])
                     for row in ctx.graph().execute(
-                        "SELECT path FROM graph_nodes WHERE kind='file' "
+                        f"SELECT path FROM {ctx.tables().nodes} WHERE kind='file' "
                         "AND exomem_id IN (SELECT value FROM json_each(?))",
                         (json.dumps(identities),),
                     )

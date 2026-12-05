@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import threading
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -772,6 +774,42 @@ def test_a_withheld_spoke_leaves_the_row_bound_where_a_vault_without_it_would(tm
 
     assert served == _read(without_pages, f"{NOTES}/hub.md", _external())
     assert len([item for item in served["items"] if item["kind"] == "note"]) == 6  # the hub and its five visible spokes
+    assert served["missing"] == []
+
+
+def test_an_edge_that_a_withheld_page_authored_cannot_crowd_the_row_bound(tmp_path, monkeypatch) -> None:
+    """A row counts only when its authoring page is released too, even when both its ends are visible."""
+    monkeypatch.setattr(topic_brief, "STEP_ROWS", 6, raising=False)
+    monkeypatch.setattr(topic_brief, "PAGE_ROWS_FLOOR", 1, raising=False)
+
+    def world(name: str, *, withheld_author: bool) -> Path:
+        vault = _vault(tmp_path, monkeypatch, name)
+        _note(vault, "hub", "Spokes: " + " ".join(f"[[spoke-{n}]]" for n in range(5)) + "\n")
+        for n in range(5):
+            _note(vault, f"spoke-{n}", f"Spoke {n} is a short one.\n", updated=f"2026-09-{n + 1:02d}")
+        if withheld_author:
+            _note(vault, "classified", "Links: " + " ".join(f"[[spoke-{n}]]" for n in range(5)) + "\n")
+            _withhold(vault, f"{NOTES}/classified.md", ceiling=0)
+        _index(vault)
+        if withheld_author:
+            # The withheld page's edges are re-pointed to start at the hub: both ends visible, author withheld.
+            with closing(sqlite3.connect(epistemic_graph.sidecar_path(vault))) as conn, conn:
+                (hub,) = conn.execute(
+                    "SELECT DISTINCT src_key FROM graph_edges WHERE source_path = ?", (f"{NOTES}/hub.md",),
+                ).fetchone()
+                moved = conn.execute(
+                    "UPDATE graph_edges SET src_key = ? WHERE source_path = ?", (hub, f"{NOTES}/classified.md"),
+                ).rowcount
+                assert moved == 5
+            topic_brief._CACHE.clear()
+        _reset_caches()
+        return vault
+
+    with_author, without_author = world("with", withheld_author=True), world("without", withheld_author=False)
+
+    served = _read(with_author, f"{NOTES}/hub.md", _external())
+
+    assert served == _read(without_author, f"{NOTES}/hub.md", _external())
     assert served["missing"] == []
 
 

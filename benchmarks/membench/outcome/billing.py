@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Mapping
+from pathlib import Path
 
 #: The variable that makes the CLI bill API credits instead of the login.
 KEY_VARIABLE = "ANTHROPIC_API_KEY"
@@ -29,6 +30,54 @@ KEY_SOURCES = {"subscription": "none", "credits": KEY_VARIABLE}
 DEFAULT = "subscription"
 #: What a source outside the set, or none at all, is called in a record.
 UNKNOWN = "unknown"
+
+
+#: The operator's launcher for sessions on API credits (``harness claude-credits run``). It picks the
+#: enrolled account, supplies that account's key, caps the session's spend, and stops a session whose
+#: ``apiKeySource`` is not the key. It owns print mode, the output format, the model, the budget and the
+#: session id; ``--stream-json`` keeps the CLI's stdin protocol, so the caller writes its turns as before.
+CREDIT_LAUNCHER = ("harness", "claude-credits", "run", "--account", "auto")
+
+
+def credit_launcher_argv(
+    *,
+    model: str,
+    budget_usd: float,
+    reason: str,
+    cwd: Path | None = None,
+    account: str = CREDIT_LAUNCHER[4],
+    executable: str | Path = CREDIT_LAUNCHER[0],
+) -> list[str]:
+    """The launcher's part of a credits session's command, up to ``--``; the caller appends its own CLI flags.
+
+    ``account`` defaults to the launcher's own pick by pace; ``executable`` is the ``harness`` command.
+    """
+    return [
+        str(executable),
+        *CREDIT_LAUNCHER[1:4],
+        account,
+        "--model",
+        model,
+        "--budget",
+        f"{budget_usd:g}",
+        "--reason",
+        reason,
+        *(["--cd", str(cwd)] if cwd is not None else []),
+        "--stream-json",
+        "--",
+    ]
+
+
+def declare_credit_launcher() -> None:
+    """Declare for this process that its sessions bill API credits through ``CREDIT_LAUNCHER``.
+
+    A suite whose sessions always run on credits calls this before its first session. An explicit
+    declaration of another source or transport refuses, because the run would bill one way and record another.
+    """
+    for name, value in ((ENV_VAR, "credits"), (CREDIT_AUTH_ENV_VAR, "launcher")):
+        if os.environ.get(name, value) != value:
+            raise SystemExit(f"this suite's sessions run on credits through the launcher; unset {name}")
+        os.environ[name] = value
 
 
 def declared(env: Mapping[str, str] | None = None) -> str:
