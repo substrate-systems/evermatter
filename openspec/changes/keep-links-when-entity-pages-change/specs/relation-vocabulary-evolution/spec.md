@@ -65,11 +65,14 @@ With the generic-relation scope and exemptions, governed live writes SHALL refus
 
 #### Scenario: A plain link between two people is refused
 - **WHEN** an edit adds `- links_to [[Other Person]]` under `## Relations` of a person entity, and the target is a person entity
-- **AND** entity creation leaves such an edge out instead, under "Entity creation leaves out a refused edge"
 - **THEN** the write is refused with `UNTYPED_ENTITY_RELATION_REFUSED` and the page is unchanged
 
+#### Scenario: Entity creation leaves the plain link out
+- **WHEN** an entity is created with a `links_to` relation item that names another person entity
+- **THEN** the entity exists without that edge, as markdown-relations "Entity creation leaves out a refused edge" requires
+
 #### Scenario: A plain link between any two entities is refused
-- **WHEN** a write adds a plain link from a person entity to an organization entity, or between two concept entities
+- **WHEN** an edit adds a plain link from a person entity to an organization entity, or between two concept entities
 - **THEN** the write is refused with `UNTYPED_ENTITY_RELATION_REFUSED`, its routes are the specific and propose routes, and its remediation says to leave the edge out when the evidence does not say how the two relate
 
 #### Scenario: A draft and a bulk import stay writable
