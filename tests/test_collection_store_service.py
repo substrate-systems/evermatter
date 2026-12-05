@@ -2657,9 +2657,10 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
             assert refresh_timeouts == [0]
         elif refresh == "authority_changed":
             # A caller that the Records snapshot proof no longer covers rereads by the ordinary release path, on the
-            # read's one fresh snapshot (task 4.2), on its own thread, not the store thread's.
+            # read's one fresh snapshot (task 4.2), on its own thread. The fresh try opens two query readers: the
+            # snapshot of its admission and collection check, then the ordinary read's query session (design D5).
             fresh = reading.result(timeout=5)
-            assert [row["title"] for row in fresh["rows"]] == ["Replacement"] and refresh_timeouts
+            assert [row["title"] for row in fresh["rows"]] == ["Replacement"] and len(refresh_timeouts) == 2
         else:
             with pytest.raises(OpError) as stopped:
                 reading.result(timeout=5)

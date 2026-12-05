@@ -171,6 +171,14 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
 
         return real_append(root, **{**event, "on_commit": close_after_commit})
 
+    read_inside_reasons = []
+    note_read_inside = runtime.connection.note_read_inside
+
+    def record_read_inside(reason):
+        read_inside_reasons.append(reason)
+        note_read_inside(reason)
+
+    monkeypatch.setattr(runtime.connection, "note_read_inside", record_read_inside)
     monkeypatch.setattr(auth_sessions, "origin_session_active", live_origin)
     monkeypatch.setattr(receipts, "append_event", append)
     monkeypatch.setattr(receipts, "_receipt_append_target", prepare)
@@ -388,7 +396,9 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
             elif cut in {"access-after-store-read", "access-during-origin"}:
                 # The exclusion lands after the page's proof, so the page is withheld. Under the exclusion the
                 # read's one fresh snapshot reads by the ordinary release path, beside the held store thread and
-                # never waiting for the lease (task 4.2, design D8). The exclusion names none of the page's rows.
+                # never waiting for the lease (task 4.2, design D8). The exclusion names none of the page's rows, so
+                # only the read's path shows that the fresh try read as the restricted caller.
+                assert read_inside_reasons == ["restricted_release"]
                 assert source_proof_attempts == 1 and not holding.done()
                 assert response.status_code == 200
                 assert "Witnessed row" in response.text and "QUERY_RELEASE_CHANGED" not in response.text
