@@ -37,7 +37,13 @@ from types import MappingProxyType
 from urllib.parse import unquote
 
 from .. import context_refs, foreground_priority, held_fs, originals, request_budget, vault
-from ..kbdir import managed_join, managed_root_rel, managed_split, managed_splitter
+from ..kbdir import (
+    managed_join,
+    managed_root_key,
+    managed_root_rel,
+    managed_split,
+    managed_splitter,
+)
 
 #: A literal alias starts and ends where the text does not continue a path.
 _NOT_PATH_CHARACTER = re.compile(r"[^\w./-]")
@@ -511,11 +517,11 @@ _LISTINGS: OrderedDict[tuple[tuple[str, str], str], Mapping[str, _Listing]] = Or
 
 
 def vault_listing(vault_root: Path, directory: str | None = None) -> VaultListing:
-    """The listings under a vault directory (the Knowledge Base unless named), read again only where one changed.
+    """The listings under a vault directory (the managed root unless named), read again only where one changed.
 
     `directory` is vault-relative with forward slashes; each directory walked keeps its own listings.
     """
-    directory = managed_root_rel() if directory is None else directory
+    directory = managed_root_key() if directory is None else directory
     key = (_vault_key(vault_root), directory)
     with _CENSUS_LOCK:
         previous = _LISTINGS.get(key, {})

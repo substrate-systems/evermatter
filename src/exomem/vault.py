@@ -45,6 +45,8 @@ from . import (
     call_spans,
     freshness,
     held_fs,
+    kbdir,
+    obsidian_links,
     privacy_log,
     request_budget,
     reserved_paths,
@@ -53,20 +55,30 @@ from . import (
 )
 from .held_fs import vault_name_key
 from .kbdir import (
+    IMPORT_STAGE_DIRNAME,
+    Layout,
+    bound,
+    holds_managed_path,
     is_managed_root_name,
     managed_form,
     managed_join,
     managed_relative,
     managed_respell,
     managed_root,
-    managed_root_rel,
+    managed_root_key,
+    managed_root_label,
     managed_split,
     managed_split_parts,
+    managed_state,
 )
 from .log_events import log_event
 
 if TYPE_CHECKING:
+    from rpds import HashTrieSet
+
     from .graph_sync import GraphSyncCheckpoint
+    from .vault_store.kept import Kept
+    from .vault_store.read import StoreSnapshot
     from .vault_store.relationships import Change as RelationshipChange
     from .vault_store.unit_anchors import AnchorLanding
     from .vault_store.write import Expect as StoreExpectation
@@ -138,7 +150,7 @@ class UnparseableFilenameStyleError(InvalidSlugError):
 
 
 # Legacy hardcoded curated-tree list — now EMPTY by default. Curated /
-# read-only protection is governed per-subtree by `Knowledge Base/_access.yaml`
+# read-only protection is governed per-subtree by `<managed root>/_access.yaml`
 # (`readonly:` / `excluded:`), not by a hardcoded folder list: mark any subtree
 # read-only there and the write guards (see `access.writable_reason`) refuse
 # writes to it. Kept as an extension point — populate it to hard-code extra
@@ -311,21 +323,18 @@ def governed_frontmatter_reason(
 #:
 #: Per-vault configuration -- the YAML registries, `contracts/`,
 #: `relation-reviews/`, `private-skills/`, the activation manifest -- deliberately
-#: stays under `Knowledge Base/_Schema/`. It belongs to the user, it is small, and
+#: stays under `<managed root>/_Schema/`. It belongs to the user, it is small, and
 #: it is not markdown, so it is not what pollutes a note index.
 SHIPPED_SCHEMA_DIRNAME = ".exomem"
-#: The per-vault overlay under the Knowledge Base: YAML registries, contracts and private skills.
+#: The per-vault overlay under the managed root: YAML registries, contracts and private skills.
 #: Store mode owns it as pages (`vault_store.ownership`).
 SCHEMA_OVERLAY_DIRNAME = "_Schema"
 _SHIPPED_SCHEMA_SUBDIR = "schema"
 _SCHEMA_SENTINEL = "SKILL.md"
 
 
-# The vault folder that holds staged imports, one `<import_id>` folder each.
-IMPORT_STAGE_DIRNAME = "_Imports"
-
 # Machinery and operational-state folders that no content walk enters, in the vault or in the
-# Knowledge Base corpus.
+# managed root corpus.
 #
 # `_Governance` and `_Adoption` are operational state, not knowledge: they name
 # items whose own disclosure decisions may be restrictive, so surfacing them as
@@ -369,7 +378,7 @@ def is_scan_skipped_runtime_name(name: str) -> bool:
 
     Batch workspaces, and the entries a held-filesystem capability probe briefly
     creates (symlink aliases included) in a root it tests, which can lie inside the
-    Knowledge Base. `reserved_paths` refuses writes under the probe's names.
+    managed root. `reserved_paths` refuses writes under the probe's names.
     """
     return name.startswith(VAULT_SCAN_SKIP_DIR_PREFIXES) or held_fs.is_probe_entry(name)
 _GRAPH_RESET_RUNTIME_DIR_NAME = re.compile(r"^\.graph-reset-[0-9a-f]{24}$", re.ASCII)
@@ -457,7 +466,7 @@ def is_import_id(value: object) -> bool:
 def in_import_stage(rel_path: str) -> bool:
     """True when a vault-relative path is, or lies inside, a staged import `_Imports/<import_id>`.
 
-    A stage is transient input that adoption files into the Knowledge Base and then discards;
+    A stage is transient input that adoption files into the managed root and then discards;
     indexing it doubles every filed note and, after a large import lands offline, makes readiness
     wait on a whole-catalogue rebuild over the stage. Only the vault root holds stages, each under
     an import id, so a person's own `_Imports` folder elsewhere, or a named one at the root, stays
@@ -473,7 +482,7 @@ def in_excluded_scan_dir(rel_path: str) -> bool:
     The incremental-path counterpart of the exclusion every FULL walk applies
     (walk_vault_md, find's walker, the inbound scan): event-driven patchers
     must not index a path their index's full rebuild would skip. The concrete
-    bug this guards: `delete_file` moves a note into `Knowledge Base/_trash/`,
+    bug this guards: `delete_file` moves a note into `<managed root>/_trash/`,
     the watcher sees that as a fresh markdown file, and the trashed content
     gets re-embedded under its trash path — invisible to find (walks exclude
     `_trash/`) but not to the corpus-aware near-dup sweep, which reads the raw
@@ -552,18 +561,19 @@ _HELD_LOCKS = threading.local()
 
 
 def resolve_vault(env_var: str = "EXOMEM_VAULT_PATH") -> Path:
-    """Return the Obsidian vault root that contains Knowledge Base/.
+    """Return the Obsidian vault root that contains the managed root.
 
     Resolved from the ``{env_var}`` environment variable — the vault *root*, i.e.
-    the folder that contains ``Knowledge Base/``. Raises if it is unset or does
-    not point at a vault. (This is cross-platform: there are no machine-specific
+    the folder that contains the managed root. Raises if it is unset or does
+    not point at a vault, or if the vault cannot say its layout (`layout.LayoutError`, which
+    names the record to write). (This is cross-platform: there are no machine-specific
     fallback paths — every host sets the env var to its own vault.)
     """
     override = os.environ.get(env_var)
     if not override:
         raise RuntimeError(
             f"{env_var} is not set. Point it at your vault root — the folder "
-            f"that contains '{managed_join('')}'. For example:\n"
+            "that holds your notes. For example:\n"
             f'  macOS/Linux:  export {env_var}="/path/to/your/Obsidian"\n'
             f'  Windows:      setx {env_var} "C:/path/to/your/Obsidian"'
         )
@@ -573,6 +583,11 @@ def resolve_vault(env_var: str = "EXOMEM_VAULT_PATH") -> Path:
             f"{env_var}={override!r} does not look like a vault "
             f"(no schema contract in .exomem/schema/ or {managed_join('_Schema/')})"
         )
+    from . import layout  # imported here: `layout` imports this module
+
+    # Refuses a vault whose layout the record and folders cannot say, never while a record exists.
+    # It also binds the layout as the managed root of this process, which serves a single vault (the last resolved wins).
+    layout.bind(path)
     return path
 
 
@@ -607,7 +622,8 @@ def shipped_schema_target(vault_root: Path) -> Path:
 
 def legacy_shipped_schema_root(vault_root: Path) -> Path:
     """The pre-#488 location, still read and still valid."""
-    return managed_root(Path(vault_root)) / "_Schema"
+    # The pre-#488 location sat inside the wrapper folder, so it is `nested` whatever the vault's layout.
+    return managed_root(Path(vault_root), layout=Layout.NESTED) / "_Schema"
 
 
 def shipped_schema_root(vault_root: Path) -> Path:
@@ -631,8 +647,9 @@ def _is_vault(path: Path) -> bool:
     at all, so a vault has to stay a vault across the move in both directions --
     one that has migrated, and one that never will.
     """
+    # Detection runs before the layout is known, on any directory, so the legacy sentinel is the wrapper's: `nested`.
     if (
-        (managed_root(path) / "_Schema" / _SCHEMA_SENTINEL).exists()
+        (managed_root(path, layout=Layout.NESTED) / "_Schema" / _SCHEMA_SENTINEL).exists()
         or (shipped_schema_target(path) / _SCHEMA_SENTINEL).exists()
     ):
         return True
@@ -641,7 +658,7 @@ def _is_vault(path: Path) -> bool:
     from .vault_store import read
 
     try:
-        return read.page_exists(path, managed_join(f"_Schema/{_SCHEMA_SENTINEL}"))
+        return read.page_exists(path, managed_join(f"_Schema/{_SCHEMA_SENTINEL}", layout=Layout.NESTED))
     except (ValueError, OSError, state_migration.StateMigrationManifestError):
         # Callers probe every ancestor of a path. One that holds its own state root (the filesystem
         # root, say) is refused placement, and a broken state root cannot prove a vault: both mean
@@ -901,8 +918,9 @@ def filename_adjusted_warning(
         else:
             reasons.append("characters that a file name or a link cannot hold were changed")
     numbered = final != planned
-    # `unique_path` shortens the stem when its number would pass the byte cap.
-    shortened_for_number = numbered and not final.startswith(f"{planned}-")
+    # A number takes `-<n>` after the planned stem in `nested` and ` (<n>)` in a `root` vault. Both
+    # forms leave the planned stem whole, so neither is a cut; `unique_path` shortens the stem when its number would pass the byte cap.
+    shortened_for_number = numbered and not final.startswith((f"{planned}-", f"{planned} ("))
     if cut or shortened_for_number:
         reasons.append("the name was shortened to fit the length limit")
     if numbered:
@@ -950,8 +968,7 @@ def resolve_filename_slug(
     style, style_warning = derived_filename_style(vault_root, dated=dated)
     style_warnings = [style_warning] if style_warning else []
     if style == "title":
-        corrected = corrected_title_name(title)
-        fitted = fit_filename(corrected.name, date_prefix=date_prefix) if corrected.name else None
+        fitted = title_filename(title, date_prefix)
         if fitted is not None:
             # No transliteration warning here: nothing was transliterated. That
             # warning exists because the slug path is lossy for non-ASCII text,
@@ -1125,6 +1142,54 @@ def _names_taken(directory: Path, name: str, vault_root: Path | None) -> Callabl
             (directory / candidate).exists() or vault_name_key(candidate) in reserved
         )
     return lambda candidate: vault_name_key(candidate) in taken
+
+
+def title_filename(title: str, date_prefix: str = "") -> tuple[str, bool] | None:
+    """The file stem that `title` names under the byte cap, and whether it was cut, or None.
+
+    None for a title with no readable name (reserved characters only) and for a title with no room beside
+    the prefix: the page then takes a slug name, which keeps the per-folder `-2` collision rule.
+    """
+    corrected = corrected_title_name(title)
+    return fit_filename(corrected.name, date_prefix=date_prefix) if corrected.name else None
+
+
+def unique_vault_path(
+    directory: Path,
+    stem: str,
+    suffix: str = ".md",
+    *,
+    vault_root: Path,
+    date_prefix: str = "",
+    name_held: Callable[[str], bool],
+    title_held: Callable[[str], bool] | None = None,
+) -> Path:
+    """The path for a derived name in a `root` vault: a name no owned page holds anywhere in the vault.
+
+    Only a `root` vault calls this, for a name derived under `title` style, whether `stem` is the plain
+    name or the plain name with a number a plan froze. On a collision it appends ` (2)`, ` (3)` and so
+    on, taking the lowest number that no page holds. The number counts toward the 200-byte cap, so the
+    title part shrinks first (`fit_filename`). `name_held` says whether any owned page in the vault has
+    a file name, under `vault_name_key`. The folder rules of `unique_path` still apply: a file on the
+    folder's listing, a name that a live page's lineage claims (`prior_claims`), and `title_held`, which
+    says whether a stem is another live page's title.
+    """
+    if not stem.startswith(date_prefix):
+        date_prefix = ""
+    title = stem.removeprefix(date_prefix)
+    number = 1
+    while True:
+        fitted = fit_filename(title, date_prefix=date_prefix, number=number, extension=suffix)
+        # No title text fits beside the number: the `-<number>` form keeps the byte cap, as `unique_path` does.
+        candidate = fitted[0] if fitted else numbered_stem(stem, number, suffix)
+        name = f"{candidate}{suffix}"
+        if (
+            not name_held(name)
+            and unique_path(directory, candidate, suffix, vault_root=vault_root).name == name
+            and not (title_held is not None and title_held(candidate))
+        ):
+            return directory / name
+        number += 1
 
 
 def numbered_stem(stem: str, number: int, suffix: str = ".md") -> str:
@@ -4508,13 +4573,13 @@ def read_disk_bytes_without_pinning(path: Path) -> bytes:
 
 def _is_registered_internal_state_artifact(relative: str) -> bool:
     """Whether one full vault-relative entry is private Evermatter state."""
-    return _classified_reserved(relative, managed_root_rel(), id(reserved_paths._REGISTRY))
+    return _classified_reserved(relative, managed_state(), id(reserved_paths._REGISTRY))
 
 
 @functools.lru_cache(maxsize=65_536)
-def _classified_reserved(relative: str, _kb: str, _registry_id: int) -> bool:
+def _classified_reserved(relative: str, _managed: tuple[str, tuple[str, ...]], _registry_id: int) -> bool:
     """Memoised on the whole input the classifier reads, so a changed registry or
-    knowledge-base directory name is a different key rather than a stale answer.
+    managed root (its name or its unmanaged entries) is a different key rather than a stale answer.
 
     Every directory census classifies every entry, and a census runs about twenty
     times per Records append; uncached that was 600k pattern matches at 1,000 items.
@@ -6881,7 +6946,7 @@ def _batch_atomic_write_locked(
     # still strictly before any canonical byte is replaced.
     #
     # Earlier is wrong even though the debt is known earlier. Opening the queue
-    # database creates `Knowledge Base/` when it does not exist, and a batch
+    # database creates the managed root when it does not exist, and a batch
     # that is creating that directory has already captured it as a *missing*
     # parent it will create itself, in order. Creating it first fails the
     # guard's own recheck with `missing guard ancestor appeared`, surfaced to
@@ -7860,7 +7925,7 @@ def canonical_vault_rel(vault_root: Path, rel: str, *, resolved_root: Path | Non
     `O_NOFOLLOW` guard in `hosted_transfer_routes._open_bounded_vault_file`.
     So the resolved form is adopted only when `is_casing_only_rewrite` says the
     sole difference from the caller's path is casing; otherwise `rel` comes
-    back untouched. A consequence: `Knowledge Base/../Knowledge Base/x.md` is
+    back untouched. A consequence: `<managed root>/../<managed root>/x.md` is
     no longer incidentally collapsed. That is intended — vault-escape is
     checked separately in `resolve_under_vault`, against the *resolved* path,
     and is unaffected.
@@ -7940,8 +8005,8 @@ def separator_rule_applies(parent: str) -> bool:
     """
     from .source_taxonomy import SOURCES_ROOT
 
-    root = managed_root_rel()
-    sources = f"{root}/{SOURCES_ROOT}"
+    root = managed_root_key()
+    sources = managed_join(SOURCES_ROOT)
     return parent not in {"", root} and parent != sources and not parent.startswith(f"{sources}/")
 
 
@@ -8056,14 +8121,14 @@ def canonical_variant(
     folder with the most entries, which a merge into it only grows, and last code-point order.
 
     At the top of the vault or of the managed root, code reads folders that no registry declares
-    (such as the Evidence tree), so a split there with no declared spelling has no canonical one:
+    (such as the Records tree), so a split there with no declared spelling has no canonical one:
     a count could send a whole tree into a spelling that code never reads.
     """
     counts = {name: len(found) for name in spellings if (found := entries(name)) is not None}
     if not counts:
         return None
     declared, registered = _exact_spellings(vault_root)
-    if parent in {"", managed_root_rel()} and not any(
+    if parent in {"", managed_root_key()} and not any(
         (f"{parent}/{name}" if parent else name) in declared for name in counts
     ):
         return None
@@ -8168,7 +8233,7 @@ def _steered_folder(
     from . import project_keys
 
     declared, registered = _exact_spellings(vault_root)
-    if f"{prefix}/{part}" in declared or (part in registered and prefix == project_keys.research_parent_rel()):
+    if f"{prefix}/{part}" in declared or (part in registered and prefix == project_keys.project_parent_rel(vault_root)):
         return None
     return targets[0] if len(targets) == 1 else canonical_variant(vault_root, prefix, targets, entries)
 
@@ -8433,9 +8498,9 @@ def resolve_under_vault(
     its store key; details retain both the caller's spelling and that key.
 
     `must_be_under_kb` additionally refuses any target that resolves OUTSIDE
-    `Knowledge Base/` (checked on the resolved path, so `Knowledge Base/../x`
+    the managed root (checked on the resolved path, so `<managed root>/../x`
     can't sneak a write to a vault-root sibling of KB). Governed content writers
-    (`create`/`append`) set it — exomem only ever authors under `Knowledge Base/`.
+    (`create`/`append`) set it — exomem only ever authors under the managed root.
 
     `refuse_withheld` is for write doors. A restricted writer's target is decided
     first, from scope sets alone, so a withheld, an absent and a read-only target
@@ -8464,11 +8529,11 @@ def resolve_under_vault(
 
     if must_be_under_kb:
         # Governed writes are KB-relative: a bare `Reference/x.md` means
-        # `Knowledge Base/Reference/x.md` (matching how access tiers are keyed),
+        # `<managed root>/Reference/x.md` (matching how access tiers are keyed),
         # so root it under KB unless it already is (any case) or leads with `..`
         # (left for the escape guards below to reject). This makes bare and
         # prefixed paths resolve to the SAME governed location instead of a bare
-        # path silently writing to a vault-root sibling of Knowledge Base/.
+        # path silently writing to a vault-root sibling of <managed root>/.
         first = rel.split("/", 1)[0]
         if not is_managed_root_name(first, key=str.casefold) and first != "..":
             rel = managed_join(rel)
@@ -8506,18 +8571,21 @@ def resolve_under_vault(
     if not stored:
         candidate = vault_root / rel
 
-    if must_be_under_kb:
-        kb_resolved = managed_root(vault_root).resolve()
-        try:
-            resolved.relative_to(kb_resolved)
-        except ValueError:
-            raise VaultPathError(
-                code="INVALID_PATH",
-                reason=(
-                    f"path is outside Knowledge Base/: {raw!r} — Evermatter only "
-                    "writes governed content under Knowledge Base/"
-                ),
-            ) from None
+    if must_be_under_kb and not holds_managed_path(vault_root, resolved):
+        if bound().layout is Layout.ROOT:
+            # A `root` vault has no outer folder to name: the path sits in an entry the product leaves alone.
+            reason = (
+                f"path is in an entry that Evermatter does not manage: {raw!r} — Evermatter reads dot-named "
+                f"entries, the import staging folder and the entries that `{SCHEMA_OVERLAY_DIRNAME}/{reserved_paths.LAYOUT_RECORD_NAME}` lists as "
+                "`unmanaged`, and never writes them. Write the page in another folder, or remove its top-level "
+                "entry from `unmanaged:` to let Evermatter manage it"
+            )
+        else:
+            reason = (
+                f"path is outside {managed_root_label()}: {raw!r} — Evermatter only "
+                f"writes governed content under {managed_root_label()}"
+            )
+        raise VaultPathError(code="INVALID_PATH", reason=reason)
 
     if refuse_withheld:
         admit_write_target(vault_root, rel, resolved)
@@ -8597,8 +8665,8 @@ def _is_curated_top_level(vault_root: Path, head: str) -> bool:
 
     Used so an unresolved wikilink into such a folder (a forward reference to a
     file that doesn't exist yet) is kept vault-relative rather than promoted
-    under ``Knowledge Base/``. Curated/read-only status is sourced from
-    ``Knowledge Base/_access.yaml`` (``readonly:`` / ``excluded:``); the legacy
+    under the managed root. Curated/read-only status is sourced from
+    ``<managed root>/_access.yaml`` (``readonly:`` / ``excluded:``); the legacy
     ``CURATED_TREES`` tuple (empty by default) is also honored.
     """
     if head in CURATED_TREES:
@@ -8617,7 +8685,7 @@ def _is_curated_top_level(vault_root: Path, head: str) -> bool:
 def in_append_only_tree(rel_path: str) -> str | None:
     """Return the canonical subpath name ("Sources" or "Evidence") if matched.
 
-    Matches both `Knowledge Base/Sources/...` and bare `Sources/...` —
+    Matches both `<managed root>/Sources/...` and bare `Sources/...` —
     callers may pass either form. Matching is case-insensitive (see below).
     """
     parts = rel_path.replace("\\", "/").split("/")
@@ -8957,7 +9025,7 @@ def relative_posix(path: Path, anchor: Path) -> str:
 def walk_vault_md(vault_root: Path, *, skip: Callable[[Path], bool] | None = None):
     """Yield every .md path under vault_root, skipping config/cruft dirs.
 
-    Walks the FULL vault, not just Knowledge Base/. Used by Tier 2 inbound-
+    Walks the FULL vault, not just <managed root>/. Used by Tier 2 inbound-
     wikilink scans and move/delete safety checks. ``skip`` is asked about each
     Markdown-named entry before the walk stats it, and an entry that it takes is
     dropped unstatted.
@@ -9000,7 +9068,9 @@ def walk_vault_md_with_subtree(vault_root: Path, subtree: Path):
     from .find_corpus import _classify_walk_entry
 
     anchor = Path(subtree)
-    subtree_entered = False
+    # In a `root` vault the managed root is the vault root, so the walk of the vault is also the walk of the subtree.
+    subtree_is_vault = anchor == Path(vault_root)
+    subtree_entered = subtree_is_vault
 
     def walk(d: Path, in_vault: bool, in_subtree: bool):
         nonlocal subtree_entered
@@ -9025,7 +9095,7 @@ def walk_vault_md_with_subtree(vault_root: Path, subtree: Path):
             if vault_kind == "md" or subtree_kind == "md":
                 yield child, vault_kind == "md", subtree_kind == "md"
 
-    yield from walk(Path(vault_root), True, False)
+    yield from walk(Path(vault_root), True, subtree_is_vault)
     if not subtree_entered and anchor.is_dir():
         # The vault walk pruned the subtree folder or never reached it.
         yield from walk(anchor, False, True)
@@ -10143,7 +10213,7 @@ def find_inbound_wikilinks(
 
     `target_rel_path` is vault-relative POSIX, with or without `.md`. Matches
     three forms:
-    - full path with leading `Knowledge Base/`: `[[Knowledge Base/Notes/Insights/foo]]`
+    - full path with leading `<managed root>/`: `[[<managed root>/Notes/Insights/foo]]`
     - KB-stripped path: `[[Notes/Insights/foo]]`
     - bare basename (only if unambiguous in the vault): `[[foo]]`
 
@@ -10619,6 +10689,192 @@ def _keyed_title(title: object) -> tuple[str | None, str | None]:
     return title_key(str(title)), str(title).strip()
 
 
+#: The folders that Obsidian shows and the resolver's corpus skips: a name of `CORPUS_EXCLUDED_DIR_NAMES` with
+#: no leading dot, because Obsidian hides a dot-named folder.
+_MACHINERY_FOLDER_NAMES = tuple(
+    sorted(name for name in CORPUS_EXCLUDED_DIR_NAMES if not name.startswith("."))
+)
+#: The basename index of the machinery folders' loose Markdown files, by vault root. A walk of a trash or archive
+#: folder grows with use, so a writer reads it once and keeps it. Managed-page patches never change it, because a
+#: patch adds or drops a page of the corpus, which skips these folders. It is dropped when a resolver is built from
+#: disk, when an Exomem writer places or removes a file below such a folder (`machinery_changed`, called by
+#: the lifecycle move and the generic file writer in `reserved_paths` and by `find.on_resolver_files_changed`), and
+#: on an event gap. An edit made outside Exomem below such a folder is seen at the next such drop only: the
+#: file watcher passes the resolver no event for these folders. The cost of the delay is a short link that Obsidian
+#: may resolve to the trashed file, while Exomem resolves the same link to the managed page.
+_MACHINERY_ON_DISK: dict[Path, dict[str, list[str]]] = {}
+
+
+def machinery_changed(vault_root: Path, rels: Iterable[str] | None = None) -> None:
+    """Drop the kept listing of the machinery folders of `vault_root`.
+
+    With `rels`, the vault-relative paths a writer placed or removed, the listing is dropped only when any of them
+    lies below a machinery folder of the managed root; without `rels` it is dropped unconditionally.
+    """
+    root = Path(vault_root)
+    if rels is not None and not any(_below_machinery(rel) for rel in rels):
+        return
+    _MACHINERY_ON_DISK.pop(root, None)
+
+
+def _below_machinery(rel: str) -> bool:
+    below = managed_split_parts(str(rel).replace("\\", "/").split("/"))
+    return bool(below) and below[0] in _MACHINERY_FOLDER_NAMES
+
+
+def _machinery_prefixes() -> tuple[str, ...]:
+    """The stored-path prefix of each machinery folder of the managed root."""
+    key = managed_root_key()
+    return tuple(f"{key}/{name}/" if key else f"{name}/" for name in _MACHINERY_FOLDER_NAMES)
+
+
+def _is_stored_machinery(path: str) -> bool:
+    """Whether a stored path is a Markdown page below a machinery folder."""
+    return path.lower().endswith(obsidian_links.MARKDOWN_SUFFIX) and path.startswith(_machinery_prefixes())
+
+
+@functools.cache
+def _stored_machinery() -> Kept[HashTrieSet[str]]:
+    """The machinery pages that a store-mode vault holds, kept by this process between writes (`vault_store.kept`).
+
+    A trash or archive folder grows with use, so reading it from the store on each short-link render cost
+    more as the vault grew. The kept set moves with this process's commits and is rebuilt after any other.
+    Made on first use: the store modules import this module.
+    """
+    from rpds import HashTrieSet
+
+    from .vault_store import kept
+
+    def build(view: StoreSnapshot) -> HashTrieSet[str]:
+        return HashTrieSet(
+            meta.path for prefix in _machinery_prefixes() for meta in view.pages(prefix) if _is_stored_machinery(meta.path)
+        )
+
+    def step(pages: HashTrieSet[str], delta: kept.PathDelta) -> HashTrieSet[str]:
+        for path in delta.removed:
+            if path in pages:
+                pages = pages.remove(path)
+        for path in delta.added:
+            if _is_stored_machinery(path):
+                pages = pages.insert(path)
+        return pages
+
+    return kept.Kept(build, step)
+
+
+def _machinery_stored(vault_root: Path) -> list[str]:
+    """The Markdown pages that a store-mode vault holds below a machinery folder, from the store's path index."""
+    from . import find_corpus
+
+    if not find_corpus.store_serves(vault_root):
+        return []
+    from .vault_store import read
+
+    with read.snapshot(vault_root) as view:
+        return sorted(_stored_machinery().at(Path(vault_root), view))
+
+
+def _machinery_markdown(vault_root: Path) -> list[str]:
+    """The Markdown files on disk below a machinery folder of the managed root, which Obsidian shows.
+
+    A machinery folder below a content folder is not read: finding it would take a walk of every folder.
+    """
+    from . import find_corpus
+
+    root = Path(vault_root)
+    base = managed_root(root)
+    found: list[str] = []
+    pending = [
+        base / name
+        for name in _MACHINERY_FOLDER_NAMES
+        if (base / name).is_dir() and not (base / name).is_symlink()
+    ]
+    while pending:
+        folder = pending.pop()
+        try:
+            with os.scandir(folder) as entries:
+                children = sorted(entries, key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in children:
+            # Obsidian's documented behaviour: it hides a file or folder whose name starts with a dot.
+            if entry.name.startswith(".") or entry.is_symlink():
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                pending.append(Path(entry.path))
+            elif (
+                entry.name.lower().endswith(obsidian_links.MARKDOWN_SUFFIX)
+                and not find_corpus.is_sync_conflict_copy(entry.name)
+            ):
+                found.append(relative_posix(Path(entry.path), root))
+    return found
+
+
+def _machinery_index(vault_root: Path) -> Mapping[str, list[str]]:
+    """The basename index of every Markdown file below a machinery folder: the kept listing of the disk, and in a
+    store-mode vault the stored pages too, read from the store's path index each time because a store commit
+    changes them with no writer hook. Obsidian lists a stored page's file as well, so the two lists are joined."""
+    root = Path(vault_root)
+    on_disk = _MACHINERY_ON_DISK.get(root)
+    if on_disk is None:
+        on_disk = _MACHINERY_ON_DISK[root] = obsidian_links.build_index(_machinery_markdown(root))
+    stored = _machinery_stored(root)
+    if not stored:
+        return on_disk
+    merged = {key: list(paths) for key, paths in on_disk.items()}
+    for key, paths in obsidian_links.build_index(stored).items():
+        merged[key] = list(dict.fromkeys([*merged.get(key, ()), *paths]))
+    return merged
+
+
+class _LinkNames:
+    """Obsidian's link index of a single resolver state: the pages it holds, the rule over them, and the machinery files.
+
+    The page index is the resolver's own (`WikilinkResolver.link_index`), which every patch keeps in step,
+    so this object builds nothing from the pages. The rule caches what it reads of a basename group, so a
+    patch drops this object and the next asker gets a rule over the patched index. The machinery files are
+    read when a writer first asks for a short link, which only a `root` vault does.
+    """
+
+    __slots__ = ("_machinery", "_vault_root", "index", "rule")
+
+    def __init__(self, vault_root: Path, index: obsidian_links.Index) -> None:
+        self._vault_root = vault_root
+        self._machinery: Mapping[str, list[str]] | None = None
+        self.index = index
+        self.rule = obsidian_links.IndexResolver(index)
+
+    @property
+    def machinery(self) -> Mapping[str, list[str]]:
+        """The basename index of the machinery folders' Markdown files, outside the resolver's corpus."""
+        found = self._machinery
+        if found is None:
+            found = self._machinery = _machinery_index(self._vault_root)
+        return found
+
+
+def obsidian_candidate(
+    rule: obsidian_links.IndexResolver,
+    candidates_by_key: Mapping[str, tuple[WikilinkCandidate, ...]],
+    page: str,
+    *,
+    visible: Callable[[str], bool] | None = None,
+) -> WikilinkCandidate | None:
+    """The single page that Obsidian's rule over `rule`'s index names for the page part of a link, or None.
+
+    The rule is closed, because Obsidian's behaviour fixes it (`obsidian_links`). A text that two files satisfy
+    names none. `visible` limits the files to those a writer may see, as the earlier steps of the resolver do.
+    The resolver and the semantic contract's snapshot call this, so a writer and a guard agree on what resolves.
+    """
+    paths = [path for path in rule.resolve(page).paths if visible is None or visible(path)]
+    if len(paths) != 1:
+        return None
+    for candidate in candidates_by_key.get(_wikilink_path_key(paths[0]), ()):
+        if candidate.path == paths[0]:
+            return candidate
+    return None
+
+
 class WikilinkResolver:
     """In-memory index of vault paths + frontmatter titles for wikilink resolution.
 
@@ -10628,8 +10884,8 @@ class WikilinkResolver:
 
     The resolver knows three keying strategies:
     - `full_paths`: vault-relative POSIX without `.md` (e.g.
-      `Knowledge Base/Entities/Concepts/Profile`).
-    - `kb_stripped`: same with the leading `Knowledge Base/` removed.
+      `<managed root>/Entities/Concepts/Profile`).
+    - `kb_stripped`: same with the leading `<managed root>/` removed.
     - `stems`: filename stem (no path) → sorted full paths (multi-match if
       the basename collides across folders).
     - `titles`: frontmatter `title:` lower-cased → sorted full paths. This
@@ -10641,6 +10897,10 @@ class WikilinkResolver:
     #: The token of the resident publication whose maps these are, so a reader may keep what it
     #: derives from them beside that token. Every patch drops it; only the publisher sets it.
     publication: object | None = None
+    #: The rule and the machinery files over `link_index`, made on the first step-6 lookup or short-form request
+    #: and dropped by every patch. The machinery folders' files are kept apart (`_MACHINERY_ON_DISK`), so a
+    #: patch does not drop them.
+    _link_names: _LinkNames | None = None
     #: The prior-path claims read for these maps (`prior_claims`); every patch drops them.
     _prior_claims: Any = None
     #: Claims a derivation binds for the state it derives, such as a store commit's own
@@ -10656,6 +10916,11 @@ class WikilinkResolver:
         self.stems: dict[str, tuple[str, ...]] = {}
         self.titles: dict[str, tuple[str, ...]] = {}
         self.candidates_by_key: dict[str, tuple[WikilinkCandidate, ...]] = {}
+        # Obsidian's link index of the pages above (`obsidian_links.build_index`): the basename key of each
+        # visible Markdown page, mapped to the sorted paths that hold it. Every patch keeps it in step, as it
+        # keeps `stems`, and it persists the same way: a bucket is replaced and never edited, so a fork's copy
+        # of the dict is independent.
+        self.link_index: dict[str, tuple[str, ...]] = {}
         self._build()
 
     @classmethod
@@ -10666,7 +10931,13 @@ class WikilinkResolver:
     ) -> WikilinkResolver:
         """Build resolver maps from already-read paths/titles without I/O."""
         resolver = cls.from_maps(
-            vault_root, full_paths=(), kb_stripped=(), stems={}, titles={}, candidates_by_key={}
+            vault_root,
+            full_paths=(),
+            kb_stripped=(),
+            stems={},
+            titles={},
+            candidates_by_key={},
+            link_index={},
         )
         normalized = sorted(
             (str(rel_path).replace("\\", "/").lstrip("/"), *_keyed_title(title))
@@ -10682,6 +10953,7 @@ class WikilinkResolver:
         from .vault_store import ownership, read
 
         root = self.vault_root
+        machinery_changed(root)
         # A store-mode vault's corpus holds the store's pages and the files that it does not own.
         corpus = find_corpus.corpus_paths(
             root, "vault", lambda **walk: walk_vault_md(root, **walk)
@@ -10718,11 +10990,14 @@ class WikilinkResolver:
         stems: Mapping[str, tuple[str, ...]],
         titles: Mapping[str, tuple[str, ...]],
         candidates_by_key: Mapping[str, tuple[WikilinkCandidate, ...]],
+        link_index: Mapping[str, tuple[str, ...]] | None = None,
     ) -> WikilinkResolver:
         """A resolver over copies of another resolver's maps, without I/O.
 
         The buckets are tuples that no patch edits, so copying each map is
-        enough: patching the result never changes the maps it came from.
+        enough: patching the result never changes the maps it came from. A caller that holds the
+        `link_index` of the resolver it copies passes it, and the copy keeps it in step from there.
+        Without it the index is built from `candidates_by_key`, which reads every page's path.
         """
         resolver = cls.__new__(cls)
         resolver.vault_root = Path(vault_root)
@@ -10731,6 +11006,16 @@ class WikilinkResolver:
         resolver.stems = dict(stems)
         resolver.titles = dict(titles)
         resolver.candidates_by_key = dict(candidates_by_key)
+        resolver.link_index = (
+            dict(link_index)
+            if link_index is not None
+            else {
+                key: tuple(sorted(group))
+                for key, group in obsidian_links.build_index(
+                    candidate.path for group in candidates_by_key.values() for candidate in group
+                ).items()
+            }
+        )
         return resolver
 
     def fork(self) -> WikilinkResolver:
@@ -10746,6 +11031,7 @@ class WikilinkResolver:
             stems=self.stems,
             titles=self.titles,
             candidates_by_key=self.candidates_by_key,
+            link_index=self.link_index,
         )
         copy.publication = self.publication
         copy._prior_claims = self._prior_claims
@@ -10779,6 +11065,47 @@ class WikilinkResolver:
                 return candidate.title_key
         return None
 
+    def link_names(self) -> _LinkNames:
+        """Obsidian's link index of the pages this resolver holds, with the rule over it.
+
+        The resolver's corpus skips the machinery folders, so those files are not in the index and a link into
+        them stays unresolved. The index is `link_index`, which no lookup builds: the rule over it is made
+        once per resolver state, and every patch drops it.
+        """
+        names = self._link_names
+        if names is None:
+            names = self._link_names = _LinkNames(self.vault_root, self.link_index)
+        return names
+
+    def obsidian_match(
+        self, page: str, *, visible: Callable[[str], bool] | None = None
+    ) -> WikilinkCandidate | None:
+        """The single page that Obsidian's rule names for the page part of a link, or None.
+
+        Step 6 of the resolver's order, which only a link that no earlier step resolved reaches.
+        """
+        return obsidian_candidate(
+            self.link_names().rule, self.candidates_by_key, page, visible=visible
+        )
+
+    def short_link(self, page: str) -> str | None:
+        """The shortest link text that names the page at `page` (no `.md`) alone, for a writer in a `root` vault.
+
+        `Name` when no other file Obsidian shows has that basename, else the shortest trailing path that no
+        other file ends with, else the full vault path (`obsidian_links.link_form`). The files counted are every
+        Markdown file Obsidian shows: the indexed pages and the machinery folders, which the index leaves out.
+        None for a text that names no page this resolver holds: a stale link, a link that is short already, or
+        a page that the writer has not registered with `add_pending`. The writer keeps the text it has.
+        """
+        held = self.candidates_by_key.get(page)
+        if not held:
+            return None
+        names = self.link_names()
+        target = held[0].path
+        key = obsidian_links.basename_key(target)
+        group = list(dict.fromkeys([*names.index.get(key, ()), *names.machinery.get(key, ())]))
+        return obsidian_links.link_form(target, {key: group}).text
+
     # ---- shared add/remove primitives -------------------------------------
     # The full build AND the incremental patch both go through these, so a
     # patched resolver's maps are byte-identical to a fresh rebuild's for the
@@ -10798,6 +11125,7 @@ class WikilinkResolver:
         no_ext = _wikilink_path_key(rel_path)
         self._remove_entry(rel_path)
         self.publication = None
+        self._link_names = None
         self._prior_claims = None
         self.candidates_by_key[no_ext] = tuple(
             sorted(
@@ -10811,6 +11139,8 @@ class WikilinkResolver:
         self.full_paths.add(no_ext)
         self.kb_stripped.add(managed_relative(no_ext))
         _insert_into_bucket(self.stems, wikilink_keys(rel_path, None)[1], no_ext)
+        if obsidian_links.visible(rel_path):
+            _insert_into_bucket(self.link_index, obsidian_links.basename_key(rel_path), rel_path)
         if title_lower:
             _insert_into_bucket(self.titles, title_lower, no_ext)
 
@@ -10821,7 +11151,9 @@ class WikilinkResolver:
         if not any(candidate.path == rel_path for candidate in previous):
             return
         self.publication = None
+        self._link_names = None
         self._prior_claims = None
+        _discard_from_bucket(self.link_index, obsidian_links.basename_key(rel_path), rel_path)
         remaining = tuple(candidate for candidate in previous if candidate.path != rel_path)
         if remaining:
             self.candidates_by_key[no_ext] = remaining
@@ -10972,33 +11304,80 @@ def split_wikilink_target(target: str) -> tuple[str, str]:
 def obsidian_uses_kb_root(vault_root: Path) -> bool:
     """Whether Obsidian opens the managed KB directory as its vault root.
 
-    Evermatter's API paths stay vault-rooted (``Knowledge Base/...``). Markdown
+    Evermatter's API paths stay vault-rooted (``<managed root>/...``). Markdown
     targets must instead be relative to the directory containing ``.obsidian``
     or Obsidian interprets the KB prefix as a nested folder.
     """
     return (kb_root(vault_root) / ".obsidian").is_dir()
 
 
-def render_wikilink_target(target: str, vault_root: Path) -> str:
-    """Render a canonical target for the detected Obsidian vault root."""
+def _names_a_page(target: str) -> bool:
+    """Whether a canonical target has a page part to shorten: a folder hub or an anchor alone names no page."""
+    page = target.partition("#")[0]
+    return bool(page) and not page.endswith("/")
+
+
+def render_wikilink_target(
+    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None
+) -> str:
+    """Render a canonical target for the detected Obsidian vault root.
+
+    A `root` vault gets the shortest text that names the page alone (`WikilinkResolver.short_link`); a
+    `nested` vault keeps its vault-rooted or KB-relative form. `resolver` is the writer's own, which holds the
+    pages it is about to write; a `root` vault without it reads the process-shared resolver.
+    """
+    if kbdir.bound().layout is Layout.ROOT:
+        if not _names_a_page(target):
+            return target
+        page, separator, anchor = target.partition("#")
+        if resolver is None:
+            from . import find
+
+            resolver = find.shared_resolver(vault_root)
+        short = resolver.short_link(page)
+        return target if short is None else short + separator + anchor
     if obsidian_uses_kb_root(vault_root) and managed_split(target) is not None:
         return managed_relative(target)
     return target
 
 
-def render_wikilinks_for_vault(text: str, vault_root: Path) -> str:
+def written_link_target(
+    target: str, vault_root: Path, *, resolver: WikilinkResolver | None = None
+) -> str:
+    """The text a writer puts in a link: the shortest unique form in a `root` vault, the canonical target in a `nested` vault.
+
+    `render_wikilink_target` also rewrites to the KB-relative display form of a `nested` vault; a writer that
+    never did that keeps its output by calling this instead.
+    """
+    if kbdir.bound().layout is not Layout.ROOT:
+        return target
+    return render_wikilink_target(target, vault_root, resolver=resolver)
+
+
+def render_wikilinks_for_vault(
+    text: str, vault_root: Path, *, resolver: WikilinkResolver | None = None
+) -> str:
     """Render canonical wikilinks in generated Markdown for this vault root.
 
-    Unlike :func:`normalize_body_wikilinks`, this does not resolve targets. It
-    only converts already-canonical ``Knowledge Base/...`` targets to their
-    KB-relative display form when Obsidian opens the managed directory itself.
+    Unlike :func:`normalize_body_wikilinks`, this does not resolve targets. It only rewrites a target that is
+    already canonical (`render_wikilink_target`): to its KB-relative display form when Obsidian opens the managed
+    directory itself, and to its shortest unique text in a `root` vault, where the shared resolver is read once
+    for the text, and only when a link names a page.
     """
     new_text = text
     for match in reversed(_rewritable_wikilinks(text)):
         full = match.group(0)
         inner = full[2:-2]
         target, separator, alias = inner.partition("|")
-        rendered = render_wikilink_target(target.strip(), vault_root)
+        if (
+            resolver is None
+            and kbdir.bound().layout is Layout.ROOT
+            and _names_a_page(target.strip())
+        ):
+            from . import find
+
+            resolver = find.shared_resolver(vault_root)
+        rendered = render_wikilink_target(target.strip(), vault_root, resolver=resolver)
         if rendered == target.strip():
             continue
         replacement = f"[[{rendered}|{alias}]]" if separator else f"[[{rendered}]]"
@@ -11039,7 +11418,7 @@ def normalize_wikilink(
     Accepts any input form: bare, KB-relative, full vault-rooted, with or
     without `.md`, with or without `[[ ]]` wrappers, with or without
     `|alias`, with optional `#anchor`. The returned form is always
-    `Knowledge Base/<rest>` (or a read-only sibling tree like `Reference/<rest>`)
+    `<managed root>/<rest>` (or a read-only sibling tree like `Reference/<rest>`)
     with `.md` stripped and `#anchor` preserved.
 
     Returns `(canonical, warning_or_none)`. On unresolvable target:
@@ -11163,7 +11542,7 @@ def _prior_path_claimants(
     targeted: bool,
     visible: Callable[[str], bool] | None,
 ) -> list[WikilinkCandidate]:
-    """The visible live pages that left the path `cleaned`, as written or under Knowledge Base."""
+    """The visible live pages that left the path `cleaned`, as written or under the managed root."""
     claims = _current_claims(resolver, vault_root)
     for key in (cleaned, managed_join(cleaned)):
         claimed = _live_claimants(
@@ -11313,8 +11692,8 @@ def _normalize_wikilink(
             raise UnresolvedWikilinkError(f"empty wikilink target: {target!r}")
         return "", f"empty wikilink target: {target!r}", None
 
-    # Folder-hub link (e.g. `[[Knowledge Base/Notes/Patterns/]]`): we never
-    # canonicalize beyond ensuring the Knowledge Base/ prefix.
+    # Folder-hub link (e.g. `[[<managed root>/Notes/Patterns/]]`): we never
+    # canonicalize beyond ensuring the managed root prefix.
     if cleaned.endswith("/"):
         canonical = managed_form(cleaned)
         return canonical + anchor, None, None
@@ -11403,12 +11782,20 @@ def _normalize_wikilink(
         if bare_matches:
             return _selected(bare_matches, kind)
 
+    # 6. Obsidian's rule over the link index: the case-insensitive basename or the trailing path, when a
+    # single file satisfies it. It runs last, so only a link that resolves nowhere else changes. A targeted
+    # caller asked for no resolver, and its explicit path stays a namespace question.
+    if resolver is not None:
+        found_candidate = resolver.obsidian_match(cleaned, visible=visible)
+        if found_candidate is not None:
+            return _selected([found_candidate], "obsidian rule")
+
     # Unresolvable — forward reference or genuinely missing target. Return
     # a sensible fallback canonical form so callers can use the result
     # directly without prefix manipulation:
-    # - already starts with `Knowledge Base/` → keep
+    # - already starts with the managed root → keep
     # - already starts with a read-only sibling tree (per _access.yaml) → keep
-    # - has a path separator → promote to `Knowledge Base/<rest>`
+    # - has a path separator → promote to `<managed root>/<rest>`
     # - bare name → leave as-is (audit's bare-name lookup will try later)
     if strict:
         raise UnresolvedWikilinkError(
@@ -11526,7 +11913,7 @@ def normalize_body_wikilinks(
 
     Preserves `[[X|alias]]` aliases. Skips matches inside fenced code blocks,
     inline code spans and origin carriers. Internal resolution remains canonical vault-rooted;
-    emitted Markdown is KB-relative when ``Knowledge Base/.obsidian`` marks the
+    emitted Markdown is KB-relative when ``<managed root>/.obsidian`` marks the
     managed directory as the Obsidian vault root. Returns `(new_body, warnings)`.
     Unresolvable links are left as-is with a warning — forward references are
     intentional. The writer's links resolve over the pages it may see
@@ -11560,7 +11947,7 @@ def normalize_body_wikilinks(
         if warning:
             warnings.append(warning)
             continue
-        rendered = render_wikilink_target(canonical, vault_root)
+        rendered = render_wikilink_target(canonical, vault_root, resolver=resolver)
         if rendered == target_only:
             continue  # already canonical
         replacement = f"[[{rendered}|{alias}]]" if alias is not None else f"[[{rendered}]]"
@@ -11915,7 +12302,7 @@ def prepend_log_entry(
     """Insert a `## [date] <op> | <rel>` block after the log's `---` separator.
 
     `rel_path_no_ext` is vault-relative POSIX without `.md`. The leading
-    `Knowledge Base/` is stripped from the title for compactness (matches
+    the managed root is stripped from the title for compactness (matches
     the existing add/edit/preserve log style); paths outside KB keep the
     full vault-relative form so curated-tree writes stay traceable.
     """
@@ -12317,13 +12704,13 @@ def plan_log_writes_many(
 
 
 def rotate_log_if_needed(vault_root: Path) -> str | None:
-    """Size-triggered rotation of `Knowledge Base/log.md`.
+    """Size-triggered rotation of `<managed root>/log.md`.
 
     Every write op reads + rewrites log.md WHOLE (append-only feed, newest
     first), so an unbounded log makes every write O(log size). Past
     `EXOMEM_LOG_ROTATE_BYTES` (default 2MB) the tail beyond the newest
     `LOG_ROTATE_KEEP_ENTRIES` entries moves — byte-exact — to
-    `Knowledge Base/_archive/logs/log-<utc-stamp>.md`. `_archive/` is excluded
+    `<managed root>/_archive/logs/log-<utc-stamp>.md`. `_archive/` is excluded
     from find/index walks AND from every incremental index path (the
     exclusion-parity guard), so archives are inert; nothing is ever deleted.
     Keeping the newest 200 entries preserves index.md's cap-50
@@ -12436,7 +12823,7 @@ def read_log_entries(vault_root: Path, rel_path_no_ext: str) -> list[dict[str, s
     The inverse of `prepend_log_entry`: it parses the append-only activity log
     and returns the `why`/rationale history for a single page so a reader can
     verify *why* a note changed. Title matching mirrors how writers record the
-    entry (`prepend_log_entry`): a leading `Knowledge Base/` is stripped and the
+    entry (`prepend_log_entry`): a leading `<managed root>/` is stripped and the
     `.md` extension dropped. Entries are stored newest-first (prepended), so file
     order is preserved.
 

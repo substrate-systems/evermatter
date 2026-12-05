@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Literal
 from . import __version__, cuda_containment, install_info, media_types, process_memory
 from .cli_ops import OpError
 from .collection_store.ownership import reader as ownership_reader
-from .kbdir import managed_join, managed_root, managed_root_rel
+from .kbdir import managed_join, managed_root, managed_root_label
 
 if TYPE_CHECKING:
     from .writer_lease import LeaseConfig
@@ -481,7 +481,7 @@ def _resolve_vault(vault: str | None) -> tuple[Path | None, DoctorCheck]:
             "fail",
             f"{path} contains no Evermatter schema contract "
             f"(looked in .exomem/schema/ and {managed_join('_Schema/')}).",
-            f"Pass the vault root, not the {managed_root_rel()} folder. For a new vault, run "
+            f"Pass the vault root, not the {managed_root_label()} folder. For a new vault, run "
             "`uv run python -m exomem init --vault <path>`.",
         )
     return path, _check("vault.path", "pass", f"Vault found at {path}.")
@@ -626,15 +626,28 @@ def _check_schema_files(vault_root: Path | None) -> list[DoctorCheck]:
     return checks
 
 
-def _check_vault_layout(vault_root: Path | None) -> list[DoctorCheck]:
+def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> list[DoctorCheck]:
     """Report the vault's layout, and warn on whatever leaves it unsettled; it never refuses.
 
-    A vault-root schema folder with no layout record is a warning that names the record to
-    write: no other code reads the layout yet, so nothing here may fail on it. A remedy means a
-    person should act, so it is the single test between a pass and a warning.
+    The layout is read from a vault, so a failed `vault.path` check leaves nothing to read: the
+    check then warns that no layout was read, and never reports `nested` for a folder that is
+    no vault. Otherwise the warning follows the layout's state (`layout_report.settled`): an
+    unresolved or unknown layout, a second schema folder (beside the record, or beside the
+    wrapper's when there is no record), or an `unmanaged` entry that holds a product name (or a
+    check of it that could not run) is not settled, whether or not the report found a remedy to name.
     """
     if vault_root is None:
         return []
+    if vault_check.status != "pass":
+        return [
+            _check(
+                "vault.layout",
+                "warn",
+                f"The layout was not read: the {vault_check.id} check did not pass, so there is no vault to read.",
+                f"Fix {vault_check.id} first; the layout is checked once it passes.",
+                details={"layout": None, "depends_on": vault_check.id},
+            )
+        ]
     from . import layout_report
 
     found = layout_report.report(vault_root)
@@ -644,7 +657,7 @@ def _check_vault_layout(vault_root: Path | None) -> list[DoctorCheck]:
     return [
         _check(
             "vault.layout",
-            "warn" if remedy else "pass",
+            "pass" if layout_report.settled(found) else "warn",
             outcome,
             remedy,
             details=facts,
@@ -661,6 +674,7 @@ def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
     """
     if vault_root is None:
         return []
+    from .layout import LayoutError
     from .vault import (
         FILENAME_STYLES,
         InvalidSlugError,
@@ -670,6 +684,17 @@ def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
 
     try:
         style, source = filename_style_source(vault_root)
+    except LayoutError:
+        # The registry that holds the style sits in the schema folder, which an unsettled layout cannot locate.
+        return [
+            _check(
+                "vault.filename_style",
+                "warn",
+                "The filename style was not read: the vault layout is not resolved, so the registry that holds it cannot be found.",
+                "Fix vault.layout first; the style is checked once the layout resolves.",
+                details={"style": None, "depends_on": "vault.layout"},
+            )
+        ]
     except UnparseableFilenameStyleError as error:
         return [
             _check(
@@ -4725,7 +4750,7 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
         _check_package_import(),
         vault_check,
         *_check_schema_files(vault_root),
-        *_check_vault_layout(vault_root),
+        *_check_vault_layout(vault_root, vault_check),
         *_check_filename_style(vault_root),
         _check_repo_env(),
         _check_registry(),

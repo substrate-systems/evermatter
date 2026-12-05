@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import find_corpus, state_paths
+from .. import find_corpus, layout, state_paths
 from ..find_types import ParsedPage
 from . import connector_boundary, membership, page_admission, policy, raw_protection, trusted_views
 
@@ -102,9 +102,14 @@ def current_basis(root: Path, compiled: policy.Policy | None = None) -> Basis | 
     except connector_boundary.BoundaryUnavailable:
         return None
     epoch = hashlib.sha256(json.dumps(
-        [__version__, VERSION, page_admission.FACTS_VERSION, list(inputs)],
+        [__version__, VERSION, page_admission.FACTS_VERSION, [_digestible(part) for part in inputs]],
     ).encode()).hexdigest()
     return Basis(compiled, epoch)
+
+
+def _digestible(part: object) -> object:
+    """An input of the epoch as JSON: the areas that a `root` vault reads its path selectors with are their sorted names."""
+    return sorted(part.names) if isinstance(part, layout.Areas) else part
 
 
 def _set_id(scope_ids: frozenset[str]) -> tuple[str, str]:

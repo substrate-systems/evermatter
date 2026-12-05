@@ -2,7 +2,7 @@
 
 `add` calls into here to compute the new contents of:
 - `Sources/index.md` (bump By-type count + prepend Recent-captures bullet)
-- `Knowledge Base/index.md` (prepend Recent-activity cap-50 + bump Counts line)
+- `<managed root>/index.md` (prepend Recent-activity cap-50 + bump Counts line)
 - `log.md` (prepend most-recent-first entry)
 
 Each function returns a PlannedWrite-ready string; nothing is written here.
@@ -18,9 +18,9 @@ import stat
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
-from . import call_spans, homes, markdown_relations, note_types
+from . import call_spans, homes, kbdir, markdown_relations, note_types
 from .entity_types import EntityTypeRegistry, core_registry, load_entity_types
 from .kbdir import is_managed_root_name, managed_join, managed_relative
 from .vault import (
@@ -93,13 +93,27 @@ def read_guarded_universal_text(vault_root: Path, path: Path) -> tuple[str, Path
     return text.replace("\r\n", "\n").replace("\r", "\n"), guard
 
 
+def _landing_resolver(vault_root: Path, landing: str):
+    """A writer's resolver that holds the page about to land, so a `root` vault links it in its shortest form.
+
+    A `nested` vault renders no shorter form and needs none.
+    """
+    if kbdir.bound().layout is not kbdir.Layout.ROOT:
+        return None
+    from . import find
+
+    resolver = find.writer_resolver_snapshot(vault_root)
+    resolver.add_pending(landing)
+    return resolver
+
+
 def compute_updates(
     vault_root: Path,
     *,
     source_type: str,
     folder_title: str,  # e.g., "Articles", "Papers"
     folder_description: str,  # e.g., "captured web/PDF content"
-    rel_source_path: str,  # vault-relative, e.g. "Knowledge Base/Sources/Papers/2026-05-18-foo"
+    rel_source_path: str,  # vault-relative, e.g. "<managed root>/Sources/Papers/2026-05-18-foo"
     date_iso: str,
     activity_summary: str,
     log_entry_body: str,
@@ -134,7 +148,7 @@ def compute_updates(
         if not store_read.page_exists(vault_root, page.relative_to(vault_root).as_posix()):
             raise FileNotFoundError(f"{label} missing: {page}")
 
-    counts = _count_sources(sources_dir) if source_counts is None else dict(source_counts)
+    counts = _count_sources(sources_dir, vault_root=vault_root) if source_counts is None else dict(source_counts)
     sources_index_text, sources_index_guard = read_guarded_universal_text(vault_root, sources_index)
     top_index_text, top_index_guard = read_guarded_universal_text(vault_root, top_index)
     log_text, log_guard = read_guarded_universal_text(vault_root, log_file)
@@ -164,10 +178,11 @@ def compute_updates(
         + (f"\n\n{trim_note}" if trim_note else ""),
     )
 
+    resolver = _landing_resolver(vault_root, rel_source_path)
     return IndexUpdate(
-        sources_index_content=render_wikilinks_for_vault(sources_index_new, vault_root),
-        top_index_content=render_wikilinks_for_vault(top_index_new, vault_root),
-        log_content=render_wikilinks_for_vault(log_new, vault_root),
+        sources_index_content=render_wikilinks_for_vault(sources_index_new, vault_root, resolver=resolver),
+        top_index_content=render_wikilinks_for_vault(top_index_new, vault_root, resolver=resolver),
+        log_content=render_wikilinks_for_vault(log_new, vault_root, resolver=resolver),
         trim_note=trim_note,
         sources_index_guard=sources_index_guard,
         top_index_guard=top_index_guard,
@@ -218,51 +233,84 @@ def _count_markdown_pages(
 
 
 def _stored_index_folders(
-    *directories: Path, on_error: Callable[[OSError], None] | None = None
+    *directories: Path,
+    on_error: Callable[[OSError], None] | None = None,
+    vault_root: Path | None = None,
+    only: Mapping[Path, tuple[str, ...]] | None = None,
 ) -> dict[Path, dict[str, int]] | None:
-    """Direct page counts by folder, combining store rows with the loose disk entries."""
+    """Direct page counts by folder, combining store rows with the loose disk entries.
+
+    ``vault_root`` is the vault that holds the directories. A caller that has no vault leaves it out, and
+    a `nested` layout then finds it from the path: the first directory sits in the wrapper folder. A `root`
+    layout has no wrapper to find it by, so such a caller reads files.
+
+    ``only`` narrows a directory to those folders of it (names relative to it). A caller whose directory
+    is the managed root of a `root` vault, which holds every area, asks for its own.
+    """
     from .vault_store import mode, read
 
-    if not is_managed_root_name(directories[0].parent.name):
-        return None  # Standalone directory counters have no vault whose mode they can inspect.
-    root = directories[0].parents[1]
+    if vault_root is None:
+        if not is_managed_root_name(directories[0].parent.name):
+            return None  # Standalone directory counters have no vault whose mode they can inspect.
+        vault_root = directories[0].parents[1]
+    root = vault_root
     if not mode.store_mode_for_reads(root):
         return None
-    by_prefix = {
-        directory.relative_to(root).as_posix() + "/": directory for directory in directories
-    }
+    only = only or {}
     counts: dict[Path, dict[str, int]] = {directory: {} for directory in directories}
-    loose_pages: set[str] = set()
-    for prefix, directory in by_prefix.items():
-        folders, pages = _loose_index_entries(directory, prefix, on_error)
-        counts[directory].update(dict.fromkeys(folders, 0))
-        loose_pages.update(prefix + page for page in pages)
-
-    area_paths = tuple(prefix[:-1] for prefix in by_prefix)
-    with read.snapshot(root) as view:
-        for prefix, parent, count in view.index_folder_counts(area_paths):
-            counts[by_prefix[prefix]][parent[len(prefix):].removesuffix("/")] = count
-        for prefix, directory in by_prefix.items():
+    # Each slice is a folder the store is asked about: a whole directory, or one of its `only` folders.
+    slices: list[tuple[Path, str, Path]] = []
+    loose_pages: dict[Path, set[str]] = {directory: set() for directory in directories}
+    for directory in directories:
+        below = directory.relative_to(root).as_posix()
+        base = "" if below == "." else below + "/"
+        for name in only.get(directory) or ("",):
+            slice_dir = directory / name if name else directory
+            prefix = base + (name + "/" if name else "")
+            slices.append((directory, name, slice_dir))
+            folders, pages = _loose_index_entries(slice_dir, prefix, on_error)
+            head = name + "/" if name else ""
             direct = counts[directory]
+            direct.update(dict.fromkeys((head + folder for folder in folders), 0))
+            if name and slice_dir.is_dir():
+                # The scan reports what the folder holds, not the folder: an existing folder is a folder.
+                direct[name] = 0
+            loose_pages[directory].update(base + head + page for page in pages)
+
+    area_paths = tuple(
+        slice_dir.relative_to(root).as_posix() for _, _, slice_dir in slices
+    )
+    with read.snapshot(root) as view:
+        by_prefix = {path + "/": (directory, name) for path, (directory, name, _) in zip(area_paths, slices, strict=True)}
+        for prefix, parent, count in view.index_folder_counts(area_paths):
+            directory, name = by_prefix[prefix]
+            relative = parent[len(prefix):].removesuffix("/")
+            counts[directory][f"{name}/{relative}".strip("/") if name else relative] = count
+        for directory in directories:
+            direct = counts[directory]
+            below = directory.relative_to(root).as_posix()
+            base = "" if below == "." else below + "/"
             for folder in tuple(direct):
                 parent = folder.rpartition("/")[0]
                 while parent and parent not in direct:
                     direct[parent] = 0
                     parent = parent.rpartition("/")[0]
             # The index also counts folders named like pages, including those only in the store.
-            loose_pages.update(
-                prefix + folder for folder in direct
+            loose_pages[directory].update(
+                base + folder for folder in direct
                 if folder.endswith(".md") and folder.rsplit("/", 1)[-1] != "index.md"
             )
         # Counts used to be over the union of stored and loose paths. Count a loose path only
         # once when it matches a stored page, for example a directory named like that page.
-        unmatched = loose_pages - view.held_pages(loose_pages) if loose_pages else loose_pages
-    for prefix, directory in by_prefix.items():
+        everything = set().union(*loose_pages.values())
+        held = view.held_pages(everything) if everything else set()
+    for directory in directories:
+        below = directory.relative_to(root).as_posix()
+        base = "" if below == "." else below + "/"
         direct = counts[directory]
-        for page in unmatched:
-            if page.startswith(prefix):
-                parent = page[len(prefix):].rpartition("/")[0]
-                direct[parent] = direct.get(parent, 0) + 1
+        for page in loose_pages[directory] - held:
+            parent = page[len(base):].rpartition("/")[0]
+            direct[parent] = direct.get(parent, 0) + 1
     return counts
 
 
@@ -299,12 +347,15 @@ def _loose_index_entries(
 
 
 def _count_sources(
-    sources_dir: Path, *, on_error: Callable[[OSError], None] | None = None,
+    sources_dir: Path,
+    *,
+    on_error: Callable[[OSError], None] | None = None,
     stored_folders: Mapping[str, int] | None = None,
+    vault_root: Path | None = None,
 ) -> dict[str, int]:
     """Per top-level source-type count, including themed nested folders."""
     if stored_folders is None:
-        stored = _stored_index_folders(sources_dir, on_error=on_error)
+        stored = _stored_index_folders(sources_dir, on_error=on_error, vault_root=vault_root)
         if stored is not None:
             stored_folders = stored[sources_dir]
     if stored_folders is not None:
@@ -372,9 +423,9 @@ def _notes_owners(
     """The shipped and promoted compiled types' folders, then the vault's homes."""
     owners = [
         _NotesOwner(
-            PurePosixPath(str(note_type.folder)).parts[1:],
+            note_types.folder_below_notes(str(note_type.folder)),
             note_type.index_row or note_type.key,
-            (PurePosixPath(str(note_type.folder)).name,),
+            (note_types.folder_below_notes(str(note_type.folder))[-1],),
         )
         for note_type in note_types.shipped(note_types.compiled)
     ]
@@ -391,9 +442,9 @@ def _notes_owners(
                 continue
             owners.append(
                 _NotesOwner(
-                    PurePosixPath(resolved.folder).parts[1:],
+                    note_types.folder_below_notes(resolved.folder),
                     resolved.index_row or key,
-                    (PurePosixPath(resolved.folder).name,),
+                    (note_types.folder_below_notes(resolved.folder)[-1],),
                     # A promoted type's folder gets its own section, as a home does.
                     description=resolved.description,
                 )
@@ -409,6 +460,20 @@ def _notes_owners(
     return tuple(owners)
 
 
+def compiled_area_folders(vault_root: Path) -> tuple[str, ...]:
+    """The outermost folder of each compiled area, relative to the managed root.
+
+    These are the shipped compiled types' areas and the vault's homes, each below the compiled parent
+    of the layout (`Notes/` in `nested`, none in `root`). A caller that counts or lists the compiled
+    pages of a vault reads them here instead of spelling a parent folder.
+    """
+    parent = note_types.compiled_parent()
+    return tuple(dict.fromkeys(
+        "/".join((*parent, owner.parts[0]))
+        for owner in _notes_owners(homes.load(vault_root), vault_root)
+    ))
+
+
 def _owner_of(owners: tuple[_NotesOwner, ...], parts: tuple[str, ...]) -> _NotesOwner | None:
     """The deepest owner whose folder holds `parts`, so a nested home counts its own pages."""
     folded = tuple(part.casefold() for part in parts)
@@ -418,6 +483,17 @@ def _owner_of(owners: tuple[_NotesOwner, ...], parts: tuple[str, ...]) -> _Notes
         if folded[: len(own)] == own and (best is None or len(own) > len(best.parts)):
             best = owner
     return best
+
+
+def _compiled_areas_only(owners: tuple[_NotesOwner, ...]) -> tuple[str, ...] | None:
+    """The folders of the managed root that hold compiled areas, or None when the compiled parent holds them.
+
+    A layout with no compiled parent (`root`) counts from the managed root, which holds every area,
+    so a stored listing is narrowed to these folders.
+    """
+    if note_types.compiled_parent():
+        return None
+    return tuple(dict.fromkeys(owner.parts[0] for owner in owners))
 
 
 def _count_notes(
@@ -431,9 +507,17 @@ def _count_notes(
     row for a shipped type folder (e.g. "research", "insight", "production-log") and the
     home's key for a home. A page counts once, under the deepest folder that owns it.
     Excludes index.md files and any folder starting with "_".
+
+    ``notes_dir`` is the compiled parent. A layout with no compiled parent (`root`) passes the managed
+    root, which holds every area, so the stored listing is narrowed to the compiled areas.
     """
-    if stored_folders is None and (stored := _stored_index_folders(notes_dir)) is not None:
-        stored_folders = stored[notes_dir]
+    if stored_folders is None:
+        only = _compiled_areas_only(_notes_owners(home_set, vault_root))
+        stored = _stored_index_folders(
+            notes_dir, vault_root=vault_root, only=None if only is None else {notes_dir: only}
+        )
+        if stored is not None:
+            stored_folders = stored[notes_dir]
     if stored_folders is not None:
         owners = tuple(
             owner for owner in _notes_owners(home_set, vault_root)
@@ -677,16 +761,20 @@ def _count_entities(
     *,
     registry: EntityTypeRegistry | None = None,
     stored_folders: Mapping[str, int] | None = None,
+    vault_root: Path | None = None,
 ) -> dict[str, int]:
     """Per-entity-type count, mirrors `_count_sources` shape.
 
     Returns a dict keyed by registered entity-type ID. Excludes index.md and
-    `_*` folders.
+    `_*` folders. ``vault_root`` is the vault that holds ``entities_dir``; without it a `nested`
+    vault is found from the path.
     """
-    if stored_folders is None and (stored := _stored_index_folders(entities_dir)) is not None:
-        stored_folders = stored[entities_dir]
+    if stored_folders is None:
+        stored = _stored_index_folders(entities_dir, vault_root=vault_root)
+        if stored is not None:
+            stored_folders = stored[entities_dir]
     if stored_folders is not None:
-        registry = registry or load_entity_types(entities_dir.parents[1])
+        registry = registry or load_entity_types(vault_root or entities_dir.parents[1])
         out = {}
         for folder, count in stored_folders.items():
             first, separator, _ = folder.partition("/")
@@ -699,7 +787,7 @@ def _count_entities(
     out: dict[str, int] = {}
     if not entities_dir.is_dir():
         return out
-    registry = registry or load_entity_types(entities_dir.parents[1])
+    registry = registry or load_entity_types(vault_root or entities_dir.parents[1])
     for sub in entities_dir.iterdir():
         if not sub.is_dir() or sub.name.startswith("_"):
             continue
@@ -799,6 +887,8 @@ _NOTES_H3_COUNT = re.compile(
 
 # Subfolder bullet in Notes/index.md:
 # `- [[<KB>/Notes/Research/Project Alpha/|Project Alpha]] (2) — desc`
+# Only the `nested` hub has a `Notes/index.md` (`refresh_subindexes` builds it behind `has_notes_hub`), so
+# the `Notes/` in this pattern is that hub's parent folder and a `root` vault never reaches it.
 @cache
 def _notes_subfolder_bullet_re(kb_prefix_str: str) -> re.Pattern[str]:
     return re.compile(
@@ -1097,32 +1187,42 @@ def compute_subindex_writes(
     }
 
     sources_dir = kb / "Sources"
-    notes_dir = kb / "Notes"
+    compiled_parent = note_types.compiled_parent()
+    notes_dir = kb.joinpath(*compiled_parent)
+    # The Notes hub (`Notes/index.md` and its per-folder sections) exists only below the `Notes/` parent of a
+    # `nested` vault. In `root` the compiled areas sit at the managed root, beside the top index.
+    has_notes_hub = bool(compiled_parent)
     entities_dir = kb / "Entities"
     entity_registry = load_entity_types(vault_root)
+    home_set = homes.load(vault_root)
+    notes_owners = _notes_owners(home_set, vault_root)
     count_dirs: tuple[Path, ...] = (notes_dir, entities_dir)
     if sources_counts is None:
         count_dirs = (sources_dir, *count_dirs)
+    only = _compiled_areas_only(notes_owners)
     with call_spans.span("indexes.stored_folder_counts"):
-        stored_folders = _stored_index_folders(*count_dirs) or {}
+        stored_folders = _stored_index_folders(
+            *count_dirs, vault_root=vault_root, only=None if only is None else {notes_dir: only}
+        ) or {}
 
     if sources_counts is None:
         with call_spans.span("indexes.source_census"):
             sources_counts = _count_sources(
-                sources_dir, stored_folders=stored_folders.get(sources_dir)
+                sources_dir, stored_folders=stored_folders.get(sources_dir), vault_root=vault_root
             )
     else:
         sources_counts = dict(sources_counts)
-    home_set = homes.load(vault_root)
-    notes_owners = _notes_owners(home_set, vault_root)
     notes_folders = stored_folders.get(notes_dir)
     notes_counts = _count_notes(
         notes_dir, home_set=home_set, stored_folders=notes_folders, vault_root=vault_root
     )
     entities_counts = _count_entities(
-        entities_dir, registry=entity_registry, stored_folders=stored_folders.get(entities_dir)
+        entities_dir, registry=entity_registry,
+        stored_folders=stored_folders.get(entities_dir), vault_root=vault_root,
     )
-    notes_by_subfolder = _count_notes_by_subfolder(notes_dir, stored_folders=notes_folders)
+    notes_by_subfolder = (
+        _count_notes_by_subfolder(notes_dir, stored_folders=notes_folders) if has_notes_hub else {}
+    )
 
     # Virtually count each pending path so the index shows post-write state.
     for raw_path in pending_paths or []:
@@ -1136,20 +1236,21 @@ def compute_subindex_writes(
             source_folder = parts[1]
             if not source_folder.startswith("_"):
                 sources_counts[source_folder] = sources_counts.get(source_folder, 0) + 1
-        elif head == "Notes" and len(parts) >= 3:
-            type_folder = parts[1]
-            owner = _owner_of(notes_owners, tuple(parts[1:-1]))
-            if owner is not None:
-                notes_counts[owner.token] = notes_counts.get(owner.token, 0) + 1
-            # A folder with sub-folders counts a page under its own; a flat one under "".
-            inner = notes_by_subfolder.setdefault(type_folder, {})
-            sub = parts[2] if len(parts) >= 4 else ""
-            inner[sub] = inner.get(sub, 0) + 1
         elif head == "Entities" and len(parts) >= 3:
             ent_folder = parts[1]
             definition = entity_registry.by_folder.get(ent_folder.casefold())
             if definition is not None:
                 entities_counts[definition.id] = entities_counts.get(definition.id, 0) + 1
+        elif tuple(parts[: len(compiled_parent)]) == compiled_parent and len(parts) >= len(compiled_parent) + 2:
+            below = parts[len(compiled_parent):]
+            owner = _owner_of(notes_owners, tuple(below[:-1]))
+            if owner is not None:
+                notes_counts[owner.token] = notes_counts.get(owner.token, 0) + 1
+            if has_notes_hub:
+                # A folder with sub-folders counts a page under its own; a flat folder under "".
+                inner = notes_by_subfolder.setdefault(below[0], {})
+                sub = below[1] if len(below) >= 3 else ""
+                inner[sub] = inner.get(sub, 0) + 1
 
     # Top index counts refresh (Sources + Notes + Entities rows).
     new_top_text: str | None = None
@@ -1197,7 +1298,11 @@ def compute_subindex_writes(
 
     # Notes/index.md refresh.
     notes_index = notes_dir / "index.md"
-    if store_read.page_exists(vault_root, notes_index.relative_to(vault_root).as_posix()) and admitted(notes_index):
+    if (
+        has_notes_hub
+        and store_read.page_exists(vault_root, notes_index.relative_to(vault_root).as_posix())
+        and admitted(notes_index)
+    ):
         try:
             current, guard = read_guarded_text(vault_root, notes_index)
         except OSError:

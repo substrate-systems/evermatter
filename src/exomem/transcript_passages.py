@@ -194,10 +194,11 @@ def preferred_position(order: Sequence[str], source: str, cites: Callable[[str],
     return next((index for index, path in enumerate(order[:position]) if cites(path)), position)
 
 
-def cites_path(links: Sequence[str], source: str, *, kb_name: str) -> bool:
-    # Authored Source links can be relative to the vault or to the Knowledge Base.
+def cites_path(links: Sequence[str], source: str) -> bool:
+    # Authored Source links can be relative to the vault or to the managed root.
+    from .kbdir import managed_split
     from .vault import wikilink_page_key
 
     key = wikilink_page_key(source)
-    names = {key, key.removeprefix(f"{kb_name}/")}
+    names = {key, managed_split(key) or key}
     return any(wikilink_page_key(link) in names for link in links)

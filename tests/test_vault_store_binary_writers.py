@@ -49,6 +49,7 @@ from exomem import vault as vault_module
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
 from exomem.governance.principal import most_restrictive_principal, request_scope
+from exomem.kbdir import Layout
 from exomem.vault_store import batch, importer, ownership, projector, read, write
 
 # The fixtures of the suites that build this vault, re-exported by assignment: a test that takes one
@@ -782,7 +783,7 @@ def test_an_offline_overlay_and_schema_reclaim_commit_to_the_store_and_write_no_
         preview = init_module.reclaim_legacy_shipped_schema(stored)
         applied = init_module.reclaim_legacy_shipped_schema(stored, apply=True)
 
-    scaffold_index = (init_module._SCAFFOLD / "index.md").read_bytes()
+    scaffold_index = init_module.scaffold_markdown(init_module._SCAFFOLD / "index.md", Layout.NESTED).encode("utf-8")
     assert read.owned_bytes(stored, "Knowledge Base/index.md") == scaffold_index
     assert "Knowledge Base/index.md" in overlay["created"]
     assert relative in preview["removed"]

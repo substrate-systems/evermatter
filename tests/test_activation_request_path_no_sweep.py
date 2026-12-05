@@ -42,6 +42,7 @@ from test_working_set_index import _seed_planning, _seed_structure
 
 from exomem import (
     commands,
+    layout,
     reserved_paths,
     state_paths,
     structured_collections,
@@ -371,6 +372,21 @@ def _no_background_walks(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         lambda root: scheduled.append("identity"),
     )
     return scheduled
+
+
+@pytest.fixture
+def warm_managed_cell(warm_managed_cell):
+    """The shared warm-up, plus the binding that the live cell takes when an operation resolves the vault it serves.
+
+    The cell binds that vault on every operation (`product_invoke.resolve_vault_for`), and a measured
+    request is one such operation, so it reads the served vault's layout from the binding.
+    """
+
+    def _warm(vault: Path, **options: object) -> None:
+        warm_managed_cell(vault, **options)
+        layout.bind(vault)
+
+    return _warm
 
 
 def _warm_activation(vault: Path, warm_managed_cell) -> None:

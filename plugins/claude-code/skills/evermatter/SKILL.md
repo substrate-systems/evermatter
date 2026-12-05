@@ -2,7 +2,7 @@
 name: evermatter
 description: 'The user''s long-term memory (Evermatter, formerly Exomem). Use it whenever a turn touches the user''s own life or work: people they know, their health, home, equipment and purchases, accounts, money, travel, plans, projects and past decisions, including when such a subject comes up mid-conversation or is asked in general terms. Before you recommend, ask the user for a fact, or write about one of these, load the memory tools and call recall_context with the user''s request (or search_memory for a named thing); never write "unknown" for what memory may hold. The engagement level that read_instructions or a tool reports wins: at off, search memory only when the user asks. Also engage for KB, vault, Obsidian or notes, including save, log, compile, "interesting, save it" and "what did I conclude", and capture as the engagement level allows. A general question about nothing of the user''s own needs no recall. A practical question about a job, purchase or booking under way for them is their own case.'
 metadata:
-  skill_contract: 24862f6c3f526159ae37eaba9d2f063a5e8b6edf4c85a6c86afc438136e4b0e7
+  skill_contract: 9d322963f3e6087e502a930f07e41cb6cb2d7e9478cf51db7167575017f8c77b
   version: "0.32.0"
 ---
 
@@ -17,8 +17,11 @@ shares (a label, receipt, invoice or warranty) as Evidence in the turn it arrive
 itself, never only a transcription. With no file handle, call
 `upload_files(lane="evidence", scope=..., category=...)` and give the user its `page` link.
 
-Evermatter is the connector/MCP; the Knowledge Base is the governed layer inside a
-markdown vault (Obsidian optional). Keep temporary working context in the current
+Evermatter is the connector/MCP; the managed root is the governed layer of a
+markdown vault (Obsidian optional). Paths in this skill and its references are relative
+to the managed root. In a `nested` vault that root is a folder inside the vault; in a
+`root` vault it is the vault root, and compiled areas sit at the top level instead of
+below `Notes/`. Keep temporary working context in the current
 conversation. Evermatter holds durable preferences, feedback, personal baselines,
 project knowledge, sourced conclusions, decisions, failures, and proof-bearing records.
 Capture follows the live engagement policy. Use native assistant memory only as
@@ -29,7 +32,7 @@ Raw inputs go to `Sources/`; proof-bearing artifacts to `Evidence/`; conclusions
 to `Notes/`; stable reusable identities to `Entities/`. Sources/Evidence are
 append-only: their content never changes, and their links and registered pointer
 fields such as `project` change only through governed moves and pointer
-corrections. Vault content outside `Knowledge Base/` is read-only input, and
+corrections. Vault content outside the managed root is read-only input, and
 in-vault readonly/excluded paths remain protected. Ordinary workspace files
 are not the vault: write them with your own file tools. Prefer supersession over
 removal; never invent IDs, sources, relations, or numeric confidence scores.
@@ -88,7 +91,7 @@ If a required reference cannot be read, obtain the portable contract through
 | Save intent or observed events; interpret an ambiguous action | `query_plan_items`, `add_plan_item`, `edit_plan_item`, `query_records`, `add_record`, `edit_record`, `inspect_memory` | [Planning and Records](references/planning-records.md); [mutation results](references/mutation-results.md) before any mutation |
 | Record what a conversation worked on, decided and left open | `save_episode`, `inspect_memory` (`episodes.*`) | [engagement](references/engagement.md); [mutation results](references/mutation-results.md) before any mutation |
 | Learn from a context miss or source-backed feedback | Existing recall and governed write tools | [context learning](references/context-learning.md) |
-| Bring a folder, ZIP or notes export into the Knowledge Base | `inspect_memory` and `manage_memory` (`imports.*`); on Cloud also `observe_transfer` and `transfer_memory` | [importing](references/importing.md); [mutation results](references/mutation-results.md) before any mutation |
+| Bring a folder, ZIP or notes export into the managed root | `inspect_memory` and `manage_memory` (`imports.*`); on Cloud also `observe_transfer` and `transfer_memory` | [importing](references/importing.md); [mutation results](references/mutation-results.md) before any mutation |
 | Review, adopt, audit, restructure, or maintain a vault | `list_review_items`, `decide_review_item`, `inspect_memory` and `manage_memory` (`review.*`, `curation.*`, `imports.*`, `maintenance.*`) | [vault care](references/vault-care.md); [mutation results](references/mutation-results.md) before any mutation |
 | Infer/change vocabulary or schema | `inspect_memory` and `manage_memory` (`schema.*`) | [vocabulary](references/vocabulary.md), [writing](references/writing.md); [mutation results](references/mutation-results.md) before any mutation |
 | Give maps topics, or file unfiled pages under topics | `list_review_items(queue="vocabulary")` topic-carrier items, then `manage_memory` (`schema.*`) with `subject="topic-carriers"` | [vocabulary](references/vocabulary.md), section "Topic carriers"; never edit pages one by one for this |
@@ -121,7 +124,7 @@ capture, installation and missing hooks use the existing preference; none author
 changing it.
 
 Sources/Evidence content is immutable; their pointers change only through governed
-moves and pointer corrections. Vault content outside the managed Knowledge Base is
+moves and pointer corrections. Vault content outside the managed root is
 read-only; ordinary workspace files are not the vault, so write them with your own
 file tools. Before a compiled write: reuse current relevant search/read results,
 check for duplicates, and include known source references and reviewed connections
@@ -204,8 +207,8 @@ when you offer it after they repeat one:
 
 1. Look for an owner skill that already covers it, in `skills` or with `search_memory`; revise that one instead of adding a second.
 2. Write the body: what the method is for, when it applies, its steps in the owner's terms, and each destination by name. Name the workflow it builds on ("Builds on evermatter-ingest") instead of restating calls or rules. Link a skill the method reuses in the step that uses it, with a wiki link to its page path, as in "Run [[Skills/check-against-earlier-notes/SKILL]] on the result"; never copy its steps, because the link always reads the linked skill's current text. End the body with its done check: what must be true when the method has run.
-3. Save it with `manage_memory(operation="files.create", arguments={"path": "Knowledge Base/Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in plain words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
-4. Revise it later with `edit_note(note="Knowledge Base/Skills/<name>/SKILL.md", action="replace_text", old_text=..., new_text=..., why=...)`.
+3. Save it with `manage_memory(operation="files.create", arguments={"path": "Skills/<name>/SKILL.md", "frontmatter": {"name": "<name>", "description": "<when it applies, in plain words>"}, "content": "<body>"})`. The description decides when the skill is picked, so say when, not only what.
+4. Revise it later with `edit_note(note="Skills/<name>/SKILL.md", action="replace_text", old_text=..., new_text=..., why=...)`.
 
 The next `recall_context` lists the new skill.
 

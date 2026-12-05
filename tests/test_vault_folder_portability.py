@@ -261,18 +261,21 @@ def test_a_stray_folder_does_not_take_the_writes_of_a_declared_one(vault: Path) 
 
 
 def test_a_stray_top_level_folder_never_takes_an_undeclared_tree(vault: Path) -> None:
-    """Defect: a stray `evidence/` with more entries takes the Evidence tree, and the merge moves it there one-way."""
+    """Defect: a stray `evidence/` with more entries took the Evidence tree, and the merge moved it there one-way.
+
+    The evidence type now declares its area, so the Records tree stands in: code reads it and no registry declares it.
+    """
     from exomem import path_variants
 
     kb = vault / "Knowledge Base"
-    preserve_module.preserve(vault, scope="garden", category="shared", filename="seed.txt", content="tomato")
+    _page(kb / "Records" / "Depot" / "seed.md")
     for name in ("a", "b", "c"):
-        _page(kb / "evidence" / f"{name}.md")
+        _page(kb / "records" / f"{name}.md")
 
-    later = preserve_module.preserve(vault, scope="garden", category="shared", filename="later.txt", content="x")
+    later = vault_module.respell_new_path(vault, "Knowledge Base/Records/Depot/later.md")
     preview = path_variants.preview(vault)
 
-    assert later.path.startswith("Knowledge Base/Evidence/garden/shared/")
+    assert later == "Knowledge Base/Records/Depot/later.md"
     [split] = [row for row in preview["splits"] if row["parent"] == "Knowledge Base"]
     assert split["mergeable"] is False and preview["move_count"] == 0 and preview["folders"] == []
 

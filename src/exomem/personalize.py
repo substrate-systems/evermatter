@@ -1,9 +1,9 @@
 """`exomem personalize` — turn a vault scan into a starter access policy.
 
-Per-vault behavior is governed by ``Knowledge Base/_access.yaml`` (``readonly:`` /
+Per-vault behavior is governed by ``<managed root>/_access.yaml`` (``readonly:`` /
 ``excluded:`` subtree lists, read by ``access.py``). Users shouldn't have to hand-write
 that YAML: this scans the vault with the existing ``overview`` and proposes a policy for
-the top-level folders that sit *beside* ``Knowledge Base/``, then merges it in
+the top-level folders that sit *beside* the managed root, then merges it in
 non-destructively.
 
 No model, no network — just the bounded ``overview`` walk. It only ever ADDS the entries
@@ -25,7 +25,7 @@ import yaml
 
 from . import access as access_module
 from . import overview as overview_module
-from .kbdir import is_managed_root_name, managed_join, managed_root
+from .kbdir import is_in_managed_root, managed_join, managed_root, managed_root_label
 from .vault_store import cli_fence
 
 # Classification of a top-level sibling folder.
@@ -105,7 +105,7 @@ class PersonalizeReport:
 def _sibling_signals(scan: dict) -> dict[str, dict]:
     """Top-level folder name -> ``{files, markdown, binary, junk}``.
 
-    Reads depth-1 ``tree`` entries (excluding ``Knowledge Base``) and attributes junk
+    Reads depth-1 ``tree`` entries (excluding the managed root) and attributes junk
     (sync-conflicts + zero-byte files) to a folder by path prefix. ``overview`` has
     already dropped ``.git``/``node_modules``/dot-dirs, so those never appear here.
     """
@@ -116,7 +116,9 @@ def _sibling_signals(scan: dict) -> dict[str, dict]:
         if entry.get("depth") != 1:
             continue
         name = entry.get("path", "")
-        if not name or is_managed_root_name(name):
+        # A sibling sits beside the managed root: in `root` that is an entry the layout record lists as
+        # unmanaged, never an area, which a policy would write-protect.
+        if not name or is_in_managed_root(name):
             continue
         junk_count = sum(1 for jp in junk_paths if jp == name or jp.startswith(name + "/"))
         signals[name] = {
@@ -196,11 +198,11 @@ def _vault_default() -> str | None:
 
 
 def scan_and_classify(vault: str | Path, *, overview_fn=overview_module.overview) -> PersonalizeReport:
-    """Scan and classify — never writes. Requires an initialized ``Knowledge Base/``
+    """Scan and classify — never writes. Requires an initialized managed root
     (that's where ``_access.yaml`` lives), else raises ``PersonalizeError('NO_KB')``."""
     vault_path = Path(vault).expanduser()
     if not managed_root(vault_path).is_dir():
-        raise PersonalizeError("NO_KB", f"no {managed_join('')} under {vault_path} - run `evermatter init` first")
+        raise PersonalizeError("NO_KB", f"no {managed_root_label()} under {vault_path} - run `evermatter init` first")
     scan = overview_fn(vault_path)
     existing = access_module._load_config(vault_path)
     proposals = classify_siblings(scan, existing)
