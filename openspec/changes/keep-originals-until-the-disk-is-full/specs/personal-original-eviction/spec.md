@@ -138,12 +138,45 @@ A one-shot send that is refused with no byte kept SHALL leave the ticket usable 
 
 ### Requirement: A description is accepted on every upload lane
 
-`upload_files` SHALL accept `description` on every lane. A ticket that saves on arrival SHALL store it with the file. Any other ticket SHALL store none, and the reply SHALL say which save takes it.
+`upload_files` SHALL accept `description` on every lane. A ticket that saves on arrival SHALL store it with the file. Any other ticket SHALL store none, and the reply SHALL say which save field takes it, or that the save has no such field and which field keeps free text.
 
 #### Scenario: A description on a held Source upload
 
 - **WHEN** `upload_files` is called with lane `source`, `expected_sha256` and a `description`
-- **THEN** the ticket is issued and the reply says that the description goes on `save_source`
+- **THEN** the ticket is issued and the reply says that no description is stored and names the `save_source` field for free text
+
+### Requirement: Several files take one upload call
+
+`upload_files` SHALL take up to eight files in `uploads`, each with `filename`, `size_bytes` and optional `expected_sha256` and `description`, and share the lane, scope and category. It SHALL check room, size and the hold quota for the files together before it issues anything, and SHALL issue one ticket per file in the given order, or none and say why. A top-level `filename` or `size_bytes` with `uploads` SHALL be refused by name.
+
+#### Scenario: Four files in one call
+
+- **WHEN** `upload_files` is called with four items in `uploads`
+- **THEN** the reply lists four tickets in the given order and one send line that sends all four files
+
+#### Scenario: A batch that fits only file by file
+
+- **WHEN** each file fits above the hard floor but the four together do not
+- **THEN** `upload_files` refuses with `MEDIA_SPACE_BUSY` naming the four files and issues no ticket
+
+#### Scenario: One ticket of a batch
+
+- **WHEN** a person sends the second file with its own ticket
+- **THEN** the file is held and the other tickets stay usable
+
+#### Scenario: A top-level file field with `uploads`
+
+- **WHEN** `upload_files` is called with `uploads` and a top-level `filename`
+- **THEN** it refuses and says to give `filename` inside each item
+
+### Requirement: `evermatter attach` shows why a send was refused
+
+`evermatter attach` SHALL print the refusal's reason line after its status and code, and SHALL take one file per ticket of a batch handoff in the order of its tickets.
+
+#### Scenario: A refusal for room
+
+- **WHEN** a send is refused with `MEDIA_SPACE_BUSY`
+- **THEN** `evermatter attach` prints the floor and whether the upload still works
 
 ### Requirement: The owner can read the disk use by category
 

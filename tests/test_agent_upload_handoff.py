@@ -1743,7 +1743,9 @@ def test_a_description_on_a_held_source_upload_is_accepted_and_says_where_it_goe
 
     reply = asyncio.run(run())
     assert reply["token"] and "description" not in reply.get("saves_to", {})
-    assert any("save_source" in warning and "not stored" in warning for warning in reply["warnings"])
+    # save_source has no description field, so the reply must name the field that does take free text.
+    assert any("not stored" in warning and "save_source has no `description` field" in warning and "`why`" in warning
+               for warning in reply["warnings"])
 
 
 def test_a_busy_second_file_after_a_stored_one_claims_no_loss(upload_env, tmp_path, monkeypatch):
@@ -2196,3 +2198,179 @@ def test_a_cancelled_resumable_ticket_stays_spent(upload_env, monkeypatch):
     assert cancelled.status_code == 204
 
     assert create().status_code == 401
+
+
+def _files(count, *, size=3):
+    """``count`` small invented files as (name, bytes) pairs."""
+    return [(f"scan-{number}.txt", bytes([65 + number]) * size) for number in range(count)]
+
+
+def _batch_call(files, **fields):
+    return {"lane": "source", **fields, "uploads": [
+        {"filename": name, "size_bytes": len(data), "expected_sha256": hashlib.sha256(data).hexdigest()}
+        for name, data in files]}
+
+
+def _upload_files(upload_env, monkeypatch, tmp_path, arguments):
+    client = _mcp_client(upload_env, monkeypatch, tmp_path)
+
+    async def run():
+        async with client:
+            return await _reply(client, "upload_files", arguments)
+
+    reply = asyncio.run(run())
+    # A refused call comes back as an `error` body, not always as a protocol error.
+    return {**reply, "is_error": reply["is_error"] or "error" in reply}
+
+
+def test_four_files_get_four_tickets_and_one_send_line_in_one_call(upload_env, monkeypatch, tmp_path):
+    # Catches an agent that must call upload_files once per file and so stops after the first or second.
+    files = _files(4)
+
+    reply = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(files))
+
+    assert not reply["is_error"], reply["text"]
+    assert [ticket["filename"] for ticket in reply["tickets"]] == [name for name, _ in files]
+    assert len({ticket["token"] for ticket in reply["tickets"]}) == 4
+    [send] = [step for step in reply["next"] if step["step"] == "send"]
+    assert send["shell"].count("curl ") == 4
+    assert all(f"<token {number}>" in send["shell"] and f"<file {number}>" in send["shell"] for number in range(1, 5))
+    assert send["cli"].startswith("evermatter attach <file 1> <file 2> <file 3> <file 4> --handoff-file")
+
+
+def test_a_batch_the_disk_floor_would_stop_is_refused_whole_with_no_ticket(upload_env, monkeypatch, tmp_path):
+    # Catches a batch ticketed one file at a time: each file fits alone, the sum does not, and three tickets
+    # would be issued before the fourth is refused.
+    from exomem import private_state, upload_handoff
+
+    vault = upload_env[0]
+    _disk(vault, monkeypatch, free=[_HARD_FLOOR + 5 * 1024**2])
+    files = _files(4, size=3 * 1024**2)
+
+    refused = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(files))
+
+    assert refused["is_error"]
+    assert "MEDIA_SPACE_BUSY" in refused["text"] and "4 files" in refused["text"]
+    assert not list(private_state.store(vault, upload_handoff.STORE_DIRNAME).glob("*.json"))
+    one = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(files[:1]))
+    assert not one["is_error"], one["text"]
+
+
+def test_a_batch_the_hold_quota_has_no_room_for_is_refused_whole(upload_env, monkeypatch, tmp_path):
+    # Catches a quota that counts one file: three of four tickets would work and the fourth send would be refused.
+    from exomem import private_state, upload_handoff
+
+    monkeypatch.setattr(held_uploads, "HOLD_MAX_COUNT", 3)
+
+    refused = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(_files(4)))
+
+    assert refused["is_error"] and "HELD_UPLOAD_QUOTA" in refused["text"]
+    assert not list(private_state.store(upload_env[0], upload_handoff.STORE_DIRNAME).glob("*.json"))
+
+
+def test_a_file_the_batch_cannot_ticket_takes_back_the_tickets_issued_before_it(upload_env, monkeypatch, tmp_path):
+    # Catches a half-issued batch: the third file's name is refused, and the two earlier tickets would stay live.
+    from exomem import private_state, upload_handoff
+
+    arguments = _batch_call(_files(3))
+    arguments["uploads"][2]["filename"] = "folder/escape.txt"
+
+    refused = _upload_files(upload_env, monkeypatch, tmp_path, arguments)
+
+    assert refused["is_error"]
+    assert "uploads[2]" in refused["text"] and "no ticket was issued" in refused["text"].lower()
+    assert not list(private_state.store(upload_env[0], upload_handoff.STORE_DIRNAME).glob("*.json"))
+
+
+def test_each_ticket_of_a_batch_sends_on_its_own(upload_env, monkeypatch, tmp_path):
+    # Catches tickets tied to each other: the second file's send must neither need the others nor spend them.
+    files = _files(3)
+    reply = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(files))
+    tickets = reply["tickets"]
+
+    middle = _post(upload_env, tickets[1], files[1][1], filename=files[1][0])
+    assert middle.status_code == 201
+    assert middle.json()["hash"] == hashlib.sha256(files[1][1]).hexdigest()
+    assert _post(upload_env, tickets[1], files[1][1], filename=files[1][0]).status_code == 401
+    for index in (2, 0):
+        sent = _post(upload_env, tickets[index], files[index][1], filename=files[index][0])
+        assert sent.status_code == 201
+        assert sent.json()["hash"] == hashlib.sha256(files[index][1]).hexdigest()
+
+
+def test_evermatter_attach_sends_every_file_of_a_batch_in_the_order_given(upload_env, monkeypatch, tmp_path, capsys):
+    # Catches a CLI that takes one file: a batch reply saved as handoff.json must send all its files.
+    files = _files(3)
+    reply = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(files))
+    handoff = tmp_path / "handoff.json"
+    handoff.write_text(json.dumps({key: value for key, value in reply.items() if key not in ("is_error", "text")}))
+    paths = []
+    for name, data in files:
+        (tmp_path / name).write_bytes(data)
+        paths.append(str(tmp_path / name))
+
+    code = _attach_main(["--handoff-file", str(handoff), "--root", str(tmp_path), *paths],
+                        transport=_ASGISyncTransport(upload_env[-1]))
+
+    assert code == 0
+    receipts = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [receipt["hash"] for receipt in receipts] == [hashlib.sha256(data).hexdigest() for _, data in files]
+
+
+def test_evermatter_attach_names_the_batch_when_the_file_count_differs(upload_env, monkeypatch, tmp_path, capsys):
+    # Catches files paired with the wrong tickets: two files for three tickets must send nothing.
+    files = _files(3)
+    reply = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(files))
+    handoff = tmp_path / "handoff.json"
+    handoff.write_text(json.dumps({key: value for key, value in reply.items() if key not in ("is_error", "text")}))
+    for name, data in files[:2]:
+        (tmp_path / name).write_bytes(data)
+
+    code = _attach_main(["--handoff-file", str(handoff), "--root", str(tmp_path),
+                         *[str(tmp_path / name) for name, _ in files[:2]]],
+                        transport=_ASGISyncTransport(upload_env[-1]))
+
+    assert code == 2
+    assert "3 files" in capsys.readouterr().err
+
+
+def test_evermatter_attach_prints_the_reason_of_a_refused_send(upload_env, monkeypatch, tmp_path, capsys):
+    # Catches a refusal that shows only a status and a code, so the agent cannot tell what to change.
+    original = _TWO_MIB
+    free = [_ROOMY]
+    _disk(upload_env[0], monkeypatch, free=free)
+    descriptor = _prepare(upload_env, original)
+    handoff = tmp_path / "handoff.json"
+    handoff.write_text(json.dumps(descriptor))
+    source = tmp_path / "original.txt"
+    source.write_bytes(original)
+    free[0] = _HARD_FLOOR - _GiB
+
+    code = _attach_main(["--handoff-file", str(handoff), "--root", str(tmp_path), str(source)],
+                        transport=_ASGISyncTransport(upload_env[-1]))
+
+    assert code == 1
+    error = capsys.readouterr().err
+    assert "MEDIA_SPACE_BUSY" in error and "floor" in error and "still works" in error
+
+
+@pytest.mark.parametrize("field", ["filename", "size_bytes"])
+def test_a_batch_with_a_top_level_file_field_names_what_to_change(upload_env, field):
+    from exomem import public_tools
+
+    wire = public_tools.UploadFiles(
+        lane="source", uploads=[{"filename": "a.txt", "size_bytes": 1, "expected_sha256": "0" * 64}],
+        **{field: "a.txt" if field == "filename" else 1})
+    with pytest.raises(public_tools.Refusal) as refused:
+        public_tools._upload_files(wire.model_dump(exclude_none=True), None)
+    assert f"`{field}`" in str(refused.value) and "uploads" in str(refused.value)
+
+
+def test_a_batch_holds_at_most_eight_files(upload_env):
+    from pydantic import ValidationError
+
+    from exomem import public_tools
+
+    with pytest.raises(ValidationError):
+        public_tools.UploadFiles(lane="source", uploads=[
+            {"filename": f"{number}.txt", "size_bytes": 1} for number in range(9)])

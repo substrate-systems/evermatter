@@ -684,7 +684,10 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
             "client token, or use --handoff-file from an MCP session, and print the returned handle."
         ),
     )
-    parser.add_argument("file", help="file whose bytes to send")
+    parser.add_argument(
+        "file", nargs="+",
+        help="file whose bytes to send; with a batch --handoff-file, one file per ticket in the order of its tickets",
+    )
     parser.add_argument("--scope", default="", help="evidence scope, e.g. a project")
     parser.add_argument("--category", default="", help="evidence category within the scope")
     parser.add_argument("--description", default="", help="optional description")
@@ -733,10 +736,14 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
     if args.handoff_file:
         if (args.scope or args.category or args.description or args.raw_protection or args.diarize is not None
                 or args.archive or args.resumable or args.token_file or args.port):
-            parser.error("--handoff-file accepts a file, --root, --filename and its bound --lane")
-        return _attach_handoff(args, transport=transport)
+            parser.error("--handoff-file accepts files, --root, --filename and its bound --lane")
+        return _attach_files(args, transport=transport)
     if args.root:
         parser.error("--root requires --handoff-file")
+    if len(args.file) > 1:
+        parser.error("several files need the handoff of an upload_files call with `uploads`: add --handoff-file, "
+                     "or send one file per command")
+    args.file = args.file[0]
     args.lane = args.lane or "evidence"
 
     from .local_transfer_client import LocalListenerUnset, local_listener
@@ -840,10 +847,55 @@ def _print_receipt(receipt: dict) -> None:
     print(json.dumps(receipt, ensure_ascii=False))
 
 
-def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
+def _read_handoff(path: str) -> object:
+    """The JSON of a handoff file, bounded; a malformed or oversized file raises `ValueError` or `OSError`."""
+    with Path(path).expanduser().open("rb") as descriptor_file:
+        serialized = descriptor_file.read(16 * 1024 + 1)
+    if len(serialized) > 16 * 1024:
+        raise ValueError("handoff descriptor is too large")
+    return json.loads(serialized)
+
+
+def _attach_files(args, *, transport=None) -> int:
+    """Send each file to its own ticket: the tickets of a batch handoff in order, or the one ticket of a single handoff.
+
+    A file that fails leaves the others to send; the exit code is the first failure's.
+    """
+    from types import SimpleNamespace
+
+    try:
+        descriptor = _read_handoff(args.handoff_file)
+    except (OSError, ValueError):
+        print("attach: invalid handoff or file; use a regular file within --root with the expected SHA-256", file=sys.stderr)
+        return 2
+    tickets = descriptor.get("tickets") if isinstance(descriptor, dict) else None
+    if tickets is None:
+        if len(args.file) != 1:
+            print(f"attach: this handoff holds one upload; give one file, not {len(args.file)}", file=sys.stderr)
+            return 2
+        return _attach_handoff(SimpleNamespace(**{**vars(args), "file": args.file[0]}),
+                               transport=transport, descriptor=descriptor)
+    if not isinstance(tickets, list) or len(tickets) != len(args.file):
+        count = len(tickets) if isinstance(tickets, list) else 0
+        print(f"attach: this handoff holds {count} files; give {count} files in the order of its tickets, "
+              f"not {len(args.file)}", file=sys.stderr)
+        return 2
+    shared = {key: value for key, value in descriptor.items() if key != "tickets"}
+    status = 0
+    for number, (ticket, file) in enumerate(zip(tickets, args.file, strict=True), start=1):
+        code = _attach_handoff(SimpleNamespace(**{**vars(args), "file": file}), transport=transport,
+                               descriptor={**shared, **ticket} if isinstance(ticket, dict) else None)
+        if code:
+            print(f"attach: file {number} of {len(args.file)} ({file}) was not sent", file=sys.stderr)
+            status = status or code
+    return status
+
+
+def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt, descriptor=None) -> int:
     """Read local bytes through retained handles and spend one MCP upload ticket.
 
     The receipt goes to `on_receipt`, which prints it for `attach`; `evermatter save` passes its own to take the held handle.
+    ``descriptor`` is the ticket already read from the handoff file, when the caller read it.
     """
     import hashlib
     import mimetypes
@@ -854,12 +906,8 @@ def _attach_handoff(args, *, transport=None, on_receipt=_print_receipt) -> int:
     from .source_capture import validate_sha256
 
     try:
-        descriptor_path = Path(args.handoff_file).expanduser()
-        with descriptor_path.open("rb") as descriptor_file:
-            serialized = descriptor_file.read(16 * 1024 + 1)
-        if len(serialized) > 16 * 1024:
-            raise ValueError("handoff descriptor is too large")
-        descriptor = json.loads(serialized)
+        if descriptor is None:
+            descriptor = _read_handoff(args.handoff_file)
         # These are the fields of the upload handoff protocol, not caller-defined vocabulary.
         # Only they are read: after an earlier write, the result also carries `graph_sync`.
         fields = {"token", "upload_url", "ttl_seconds", "hold", "lane", "expected_sha256",
@@ -994,13 +1042,17 @@ def _attach_refused(response, payload: object, *, retained_source: bool = False)
               "Check Source custody before starting another upload", file=sys.stderr)
         return 1
     code = payload.get("code") or payload.get("error") if isinstance(payload, dict) else None
+    reason = payload.get("reason") if isinstance(payload, dict) else None
+    # A refusal's reason already says whether the upload still works; without one, a spent handoff says to ask again.
     next_step = ". Request a new handoff before trying again" if (
-        isinstance(payload, dict) and payload.get("handoff_spent") is True
+        isinstance(payload, dict) and payload.get("handoff_spent") is True and not reason
     ) else ""
     print(
         f"attach: upload refused (HTTP {response.status_code}{f', {code}' if code else ''}){next_step}",
         file=sys.stderr,
     )
+    if isinstance(reason, str) and reason:
+        print(f"attach: {reason}", file=sys.stderr)
     return 1
 
 

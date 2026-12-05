@@ -1036,7 +1036,7 @@ _REMAINING = {
         # Protocol steps: every reply names the caller's next step, so none may queue behind a busy
         # boundary. Cancel releases session-private bytes, so the lease classifies it as a read.
         _row("upload", "upload_memory", ("lane", "expected_sha256", "hold", "import_identity",
-                                         "size_bytes", "filename", "scope", "category", "description"),
+                                         "size_bytes", "filename", "scope", "category", "description", "batch"),
              verb="updated", queues_when_busy=False),
         _row("download", "read_upload", ("artifact", "artifacts", "expected_sha256"),
              queues_when_busy=False),

@@ -24,7 +24,9 @@ media volume can cause.
 - `upload_files` checks room, the size limit and the hold quota before it issues a ticket, and a ticket send that is
   refused with nothing kept leaves the ticket usable, up to five sends.
 - `upload_files` accepts `description` on every lane. A ticket without a save destination stores none and says
-  which save takes it.
+  which save field takes it.
+- `upload_files` takes up to eight files in `uploads`: it admits them together, then issues one ticket per file or
+  none, and `evermatter attach` sends one file per ticket and prints a refusal's reason.
 - One function reports free space and bytes by category: originals, cached media, state, backups and other use.
   `evermatter doctor` prints it and `media.status` carries it. An unknown figure is null.
 - `read_instructions` and `recall_context` carry one owner-only line when free space nears the floor or a queued

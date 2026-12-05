@@ -17,6 +17,9 @@
 - [x] 3.3 Restore a resumable ticket after a typed refusal before any session record; update the ticket reply text.
 - [x] 3.4 Accept `description` on every lane and say where a ticket that stores none sends it.
 
+- [x] 3.5 Add failing tests: four files in one call, a batch refused whole by the floor and by the quota, a ticket sent alone, `attach` with several files and with a refusal.
+- [x] 3.6 Add `uploads` to `upload_files`, admit the files together, issue every ticket or none, and let `evermatter attach` take one file per ticket and print the reason.
+
 ## 4. Disk report and warning
 
 - [x] 4.1 Add one function for free space and bytes by category; print it in `evermatter doctor` and carry it in `media.status`.

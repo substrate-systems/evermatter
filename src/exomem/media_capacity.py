@@ -114,23 +114,28 @@ class UploadRoom:
                 (str(database), target_bytes),
             )
 
-    def _require_physical(self, physical: int, size: int | None, *, hydration: bool = False) -> None:
+    def _require_physical(self, physical: int, size: int | None, *, hydration: bool = False, files: int = 1) -> None:
         floor = self.floor_for(hydration=hydration)
         if physical > 0 and self.free - self.reserved - physical < floor:
             from .disk_report import SpaceRefusal
 
             raise SpaceRefusal(self.vault, free=self.free, floor=floor, size=size, needed=physical,
-                               reserved=self.reserved, hydration=hydration)
+                               reserved=self.reserved, hydration=hydration, files=files)
 
 
-def require_room(vault: Path, size: int | None) -> None:
+def require_room(vault: Path, size: int | None, *, more: tuple[int, ...] = ()) -> None:
     """Refuse with `MEDIA_SPACE_BUSY` an upload of ``size`` bytes that the hard floor would stop; reserve nothing.
 
-    Without a size, the floor alone decides: refuse when not even one allocation unit is free above it.
+    Without a size, the floor alone decides: refuse when not even one allocation unit is free above it. ``more``
+    holds the sizes of the other files of one batch, which the floor must hold together with the first.
     """
     with upload_room(vault) as room:
         if room is not None:
-            room._require_physical(room.allocation_unit if size is None else room.allocated(size), size)
+            if size is None:
+                room._require_physical(room.allocation_unit, size)
+            else:
+                room._require_physical(sum(room.allocated(each) for each in (size, *more)), size + sum(more),
+                                       files=1 + len(more))
 
 
 def upload_floor(vault: Path) -> int | None:

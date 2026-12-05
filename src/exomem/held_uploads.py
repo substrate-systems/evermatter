@@ -59,6 +59,8 @@ LANE_COMMANDS = {
 STORE_DIRNAME = "held-uploads"
 #: Live holds one local session may keep: two full file-handle batches.
 HOLD_MAX_COUNT = 16
+#: The files one `upload_files` call takes tickets for.
+UPLOAD_BATCH_MAX = 8
 
 _SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 _CHUNK = 1024 * 1024
@@ -218,14 +220,14 @@ def pending_count(store: Path, binding: str) -> tuple[int, int]:
         return _usage(store, binding)
 
 
-def quota_refusal(vault_root: Path, binding: str, size: int, limit: int) -> HeldUploadError | None:
-    """The refusal that `hold` would give a ``size``-byte file from this binding's live holds, or None when it fits.
+def quota_refusal(vault_root: Path, binding: str, size: int, limit: int, *, count: int = 1) -> HeldUploadError | None:
+    """The refusal that `hold` would give ``count`` files of ``size`` bytes together, or None when they fit.
 
     A ticket checks it at issue and before its claim, so that a send the hold would refuse leaves the ticket usable.
     ``limit`` is the ticket's per-file limit, which the session's held total shares.
     """
     held_count, held_bytes = pending_count(_store(vault_root), binding)
-    if held_count >= HOLD_MAX_COUNT or held_bytes + size > limit:
+    if held_count + count > HOLD_MAX_COUNT or held_bytes + size > limit:
         return _quota()
     return None
 

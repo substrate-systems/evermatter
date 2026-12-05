@@ -51,11 +51,11 @@ class SpaceRefusal(OpError):
     """
 
     def __init__(self, vault: Path | None, *, free: int, floor: int, size: int | None, needed: int | None,
-                 reserved: int, hydration: bool) -> None:
+                 reserved: int, hydration: bool, files: int = 1) -> None:
         self.vault = vault
         self.explained = False
         self._figures = {"free": free, "floor": floor, "size": size, "needed": needed, "reserved": reserved,
-                         "hydration": hydration}
+                         "hydration": hydration, "files": files}
         super().__init__(media_capacity.UPLOAD_SPACE_BUSY, "", details={})
         self._say(None)
 
@@ -72,9 +72,11 @@ class SpaceRefusal(OpError):
         held = f" Other uploads have reserved {figures['reserved']:,} bytes." if figures["reserved"] else ""
         used = "" if facts is None or facts.evermatter_bytes is None else (
             f" Evermatter's originals and state use {facts.evermatter_bytes:,} bytes.")
-        allocation = "" if needed is None else f" and needs {needed:,} bytes of allocation"
+        files = figures["files"]
+        allocation = "" if needed is None else f" {'needs' if files == 1 else 'need'} {needed:,} bytes of allocation"
         what = ("The hydration" if figures["hydration"]
-                else "An upload" if size is None else f"The {size:,}-byte original")
+                else "An upload" if size is None else f"The {size:,}-byte original" if files == 1
+                else f"The {files} files, {size:,} bytes together,")
         waiting = facts is not None and facts.waiting_can_help
         if facts is None:
             advice = "Free disk space on the vault's volume, or lower the floor."
@@ -84,7 +86,8 @@ class SpaceRefusal(OpError):
             advice = "No stored original can be evicted to free space; free disk space on the vault's volume, or lower the floor."
         self.message = (f"Not kept: the vault has {free:,} bytes free and keeps a {floor:,}-byte floor.{held}{used} "
                         f"{what}{allocation}. {advice}")
-        self.remediation = advice
+        # The advice is the message's last sentence; a second copy would be rendered after it.
+        self.remediation = None
         self.details = {"free_bytes": free, "floor_bytes": floor, "size_bytes": size,
                         "evermatter_bytes": None if facts is None else facts.evermatter_bytes,
                         "waiting_can_help": waiting}

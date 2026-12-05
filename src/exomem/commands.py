@@ -10836,6 +10836,7 @@ def op_transfer_artifact(
     description: str | None = None,
     filename: str | None = None,
     status: str | None = None,
+    batch: list[dict] | None = None,
 ) -> dict:
     """Prepare a file transfer, cancel owned waiting uploads or read one ticket's status.
 
@@ -10861,6 +10862,8 @@ def op_transfer_artifact(
         category: Evidence upload only: with scope, the send saves the file there on arrival.
         description: One caption. Evidence with scope and category saves it with the file; other uploads keep none.
         status: Status read only: the `upload-` name a destination ticket's reply carried.
+        batch: Upload only: up to 8 files, each {filename, size_bytes, expected_sha256, description}, one ticket
+            each. Lane, scope and category are shared; give no top-level filename, size_bytes or digest with it.
     """
     from . import cloud_cell
     from .cli_ops import OpError
@@ -10883,6 +10886,21 @@ def op_transfer_artifact(
 
     if status is not None:
         raise ValueError(f"INVALID_MODE: `status` belongs to uploads.status; remove it for {operation}")
+
+    if batch is not None:
+        stray = next(
+            (name for name, value in (
+                ("artifact", artifact), ("artifacts", artifacts), ("uploads", uploads),
+                ("expected_sha256", expected_sha256), ("import_identity", import_identity),
+                ("size_bytes", size_bytes), ("filename", filename), ("description", description),
+            ) if value is not None),
+            None,
+        )
+        if operation != "upload" or stray is not None:
+            raise ValueError(
+                "INVALID_MODE: `batch` takes only an upload's lane, scope and category"
+                + ("" if stray is None else f"; remove `{stray}` and give it inside each item of `batch`")
+            )
 
     if import_identity is not None and (
         operation != "upload" or lane != "source" or expected_sha256 is None
@@ -10915,6 +10933,11 @@ def op_transfer_artifact(
         # An upload of any lane takes a description; only a save on arrival stores it, and the reply says where else it goes.
         raise ValueError("INVALID_MODE: `description` belongs to an upload; remove it")
 
+    if batch is not None:
+        from . import upload_handoff
+
+        return upload_handoff.prepare_batch(
+            vault_root, batch, lane=lane, scope=scope, category=category, held_only=hold)
     if operation == "cancel":
         from . import held_uploads
 

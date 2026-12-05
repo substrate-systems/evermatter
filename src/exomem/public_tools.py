@@ -24,7 +24,7 @@ from pydantic_core import PydanticCustomError
 
 from . import prominence
 from .context_refs import parse_ref
-from .held_uploads import HOLD_MAX_COUNT
+from .held_uploads import HOLD_MAX_COUNT, UPLOAD_BATCH_MAX
 from .query_compat import public_filter_annotation
 from .speech_tracks import MAX_TRACKS
 
@@ -892,6 +892,14 @@ def _save_episode(wire: dict[str, Any], ctx: Context) -> Translated:
     return "episode_memory", {"action": "record", **leaf}
 
 
+class UploadItem(Wire):
+    # No docstring or field text: each name is plain, and the wire bytes are budgeted (test_tool_schema_budget).
+    filename: str
+    size_bytes: int = Field(strict=True, ge=0)
+    expected_sha256: str | None = None
+    description: str | None = None
+
+
 class UploadFiles(Wire):
     lane: Literal["source", "evidence", "import"] = Field(
         description="source, evidence or import.")
@@ -904,6 +912,10 @@ class UploadFiles(Wire):
     category: str | None = None
     description: str | None = None
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
+    uploads: list[UploadItem] | None = Field(
+        default=None, max_length=UPLOAD_BATCH_MAX,
+        description="Several files on disk, up to eight, each with filename, size_bytes and expected_sha256, "
+                    "instead of those three above. Lane, scope and category apply to all.")
     detail: Detail | None = _DETAIL
 
 
@@ -911,6 +923,8 @@ def _upload_files(wire: dict[str, Any], ctx: Context) -> Translated:
     # An empty `files` list carries no attachment (a client may fill a declared file param with none), so it asks for a ticket.
     if wire.get("files"):
         return _upload_attachments(wire, ctx)
+    if wire.get("uploads"):
+        return _upload_batch(wire)
     # An import archive is only ever held for `imports.file`, so that lane implies the hold.
     held = True if wire["lane"] == "import" else wire.get("hold")
     return "transfer_artifact", {"operation": "upload", **_given({
@@ -921,6 +935,25 @@ def _upload_files(wire: dict[str, Any], ctx: Context) -> Translated:
         "response_detail": wire.get("detail")})}
 
 
+def _upload_batch(wire: dict[str, Any]) -> Translated:
+    """One ticket per file of `uploads`, issued together or not at all; each file names its own details."""
+    for argument in ("filename", "size_bytes", "expected_sha256", "description", "import_identity"):
+        if wire.get(argument) is not None:
+            raise Refusal(
+                "UPLOAD_FILES_BATCH",
+                f"upload_files takes no top-level `{argument}` with `uploads`. Remove it"
+                + ("" if argument == "import_identity" else
+                   f" and give each file's `{argument}` inside its item of `uploads`")
+                + (". An imported Source takes its own call with one file." if argument == "import_identity" else "."),
+            )
+    if wire["lane"] == "import":
+        raise Refusal("UPLOAD_FILES_BATCH", "upload_files takes `uploads` with lane source or evidence. "
+                      "An import archive is one file: call without `uploads`.")
+    return "transfer_artifact", {"operation": "upload", **_given({
+        "lane": wire["lane"], "hold": wire.get("hold"), "scope": wire.get("scope"),
+        "category": wire.get("category"), "batch": wire["uploads"], "response_detail": wire.get("detail")})}
+
+
 def _upload_attachments(wire: dict[str, Any], ctx: Context) -> Translated:
     """Route an attachment handle to the save that keeps it, or refuse it before any fetch.
 
@@ -928,7 +961,7 @@ def _upload_attachments(wire: dict[str, Any], ctx: Context) -> Translated:
     save_evidence. The one case this call may fold in is an evidence destination, which reuses the
     save_evidence translator whole, so its receipt, replay and custody come from that route.
     """
-    for argument in ("expected_sha256", "size_bytes", "filename", "import_identity", "hold"):
+    for argument in ("expected_sha256", "size_bytes", "filename", "import_identity", "hold", "uploads"):
         if wire.get(argument) is not None:
             raise Refusal(
                 "UPLOAD_FILES_USE_SAVE",
@@ -1412,7 +1445,8 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           "Follow the reply to send it. Attached evidence with scope and category saves on arrival. "
           "Use save_source or save_evidence for other attachments.",
           UploadFiles, "write", _upload_files,
-          [Route("transfer_artifact", when={"operation": "upload"}, inverse={"response_detail": "detail"}),
+          [Route("transfer_artifact", when={"operation": "upload"},
+                 inverse={"response_detail": "detail", "batch": "uploads"}),
            Route("preserve_artifacts", inverse={"response_detail": "detail"})],
           meta=_FILES_META,
           claims=(("transfer_artifact", "upload"),),
