@@ -114,6 +114,7 @@ def test_a_session_write_to_the_served_copy_is_a_case_change_and_the_servers_own
         "{}\n{}\n",
     )
     _write(vault_state / "collections.sqlite-shm", "read marks")
+    _write(vault_state / f".lexical.sqlite.rebuild-{'a' * 32}.tmp", "a search index being rebuilt")
     assert state.case_changes(settled, state.snapshot(work)) == []
 
     _write(
