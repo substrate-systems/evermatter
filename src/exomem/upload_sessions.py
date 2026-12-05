@@ -794,11 +794,15 @@ def _vault_upload_room(vault_root: Path, *, reserve: bool = False):
 
 
 def commit_copy_count(vault_root: Path, target: dict) -> int:
-    """Count the stages that coexist on the vault volume before a normal session installs."""
+    """Count the stages that coexist on the vault volume before a session's commit installs."""
     from . import add, preserve, vault
 
     if target.get("archive") is not None:
         # A member upload meters the actual compressed output and can reuse existing blobs.
+        return 0
+    if target.get("hold") and "destination" not in target:
+        # The commit links the part into the hold store and copies nothing; a hold that must copy instead,
+        # across volumes, checks its own room first, and the later save checks the room for the vault's copy.
         return 0
     if target.get("lane") == "source":
         pooled = add.pools_named_original(vault_root, f"artifact{add.source_artifact_suffix(target['filename'])}")

@@ -630,7 +630,8 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     A repeated commit finds its hold already named, so the quota counts the bytes once. The hold's limit is the
     session maximum: a session's held total may not pass its largest single hold, so one session-sized file fits.
     A ticket that names its destination then saves the hold there, as its one-shot send does, and an import
-    ticket's hold takes the name that `imports.file` derives from the ticket token.
+    ticket's hold takes the name that `imports.file` derives from the ticket token. The hold links the verified
+    part rather than copying it, so the file stays one copy on disk until a save makes the vault's copy.
     """
     from . import held_uploads
 
@@ -641,13 +642,12 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
     handle = held_uploads.existing(vault_root, secret)
     try:
         if handle is None:
-            with part.open("rb") as stream:
-                handle = held_uploads.hold(
-                    vault_root, stream, lane=target["lane"], filename=target["filename"],
-                    content_type=target.get("content_type"), max_bytes=upload_sessions.max_bytes_from_env(),
-                    expected_sha256=record["sha256"], secret=secret, import_key=target.get("import_key"),
-                    status=status,
-                )
+            # The session verified the part against its digest before this commit, and writes it no more.
+            handle = held_uploads.hold_verified_file(
+                vault_root, part, sha256=record["sha256"], lane=target["lane"], filename=target["filename"],
+                content_type=target.get("content_type"), max_bytes=upload_sessions.max_bytes_from_env(),
+                secret=secret, import_key=target.get("import_key"), status=status,
+            )
     except held_uploads.HeldUploadError as exc:
         # A quota or space refusal passes when the person's other holds are redeemed or expire; a mismatch does not.
         retryable = exc.code not in ("SOURCE_HASH_MISMATCH", "TOO_LARGE", "INVALID_UPLOAD")

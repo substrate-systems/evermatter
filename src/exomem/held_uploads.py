@@ -265,6 +265,59 @@ def hold(
     `status` names the upload status record of the ticket that sent the bytes, which a kept save
     updates.
     """
+    return _hold(vault_root, stream, None, lane=lane, filename=filename, content_type=content_type,
+                 max_bytes=max_bytes, expected_sha256=expected_sha256, secret=secret, import_key=import_key,
+                 status=status)
+
+
+def hold_verified_file(
+    vault_root: Path,
+    path: Path,
+    *,
+    sha256: str,
+    lane: str,
+    filename: str,
+    content_type: str | None,
+    max_bytes: int,
+    secret: str,
+    import_key: str | None = None,
+    status: str | None = None,
+) -> dict:
+    """Hold a file that the caller verified against `sha256` and writes no more, without a second copy.
+
+    The store links the file under its own name, so the hold and the caller's name share one copy, and
+    redeeming the hold hashes the bytes again. Where the store cannot link it, on another volume or one
+    without links, the hold copies the file and first checks the room for that copy, as `hold` does.
+    """
+    with path.open("rb") as stream:
+        return _hold(vault_root, stream, path, lane=lane, filename=filename, content_type=content_type,
+                     max_bytes=max_bytes, expected_sha256=sha256, secret=secret, import_key=import_key,
+                     status=status)
+
+
+def _linked(source: Path, target: Path) -> bool:
+    """Give `source` the new name `target`; False where the volume cannot, so the caller copies instead."""
+    try:
+        os.link(source, target)
+    except OSError:
+        return False
+    return True
+
+
+def _hold(
+    vault_root: Path,
+    stream: BinaryIO,
+    verified: Path | None,
+    *,
+    lane: str,
+    filename: str,
+    content_type: str | None,
+    max_bytes: int,
+    expected_sha256: str | None,
+    secret: str | None,
+    import_key: str | None,
+    status: str | None,
+) -> dict:
     binding = _binding()
     if binding is None:
         raise HeldUploadError(
@@ -286,38 +339,47 @@ def hold(
         start = stream.tell()
         length = stream.seek(0, os.SEEK_END) - start
         stream.seek(start)
-        if room is not None:
-            room.require(length)
-        if length > shutil.disk_usage(store).free:
-            raise HeldUploadError("HELD_UPLOAD_NO_SPACE", "not enough free disk space to hold this upload")
         secret = secret if secret is not None else secrets.token_urlsafe(32)
         if _SECRET.fullmatch(secret) is None:
             raise HeldUploadError("INVALID_UPLOAD", "a hold secret is 43 URL-safe characters")
         key = _key(secret)
         if (store / f"{key}{_CANCELLING_SUFFIX}").exists():
             raise _unavailable()  # A committed cancellation still owns this payload identity.
-        fd, raw = tempfile.mkstemp(prefix=f"{key}.", suffix=".part", dir=store)
-        part = Path(raw)
-        digest = hashlib.sha256()
-        size = 0
+        part = store / f"{key}.{secrets.token_hex(8)}.part"
         try:
-            with os.fdopen(fd, "wb") as sink:
-                while chunk := stream.read(_CHUNK):
-                    size += len(chunk)
-                    if size > max_bytes:
-                        raise HeldUploadError("TOO_LARGE", "upload exceeds the configured limit")
-                    # The session's held total is the largest single hold, so one such hold always fits.
-                    if held_bytes + size > max_bytes:
-                        raise _quota()
-                    digest.update(chunk)
-                    sink.write(chunk)
-            if expected_sha256 is not None and not hmac.compare_digest(digest.hexdigest(), expected_sha256):
-                raise HeldUploadError("SOURCE_HASH_MISMATCH", "upload bytes do not match expected_sha256")
+            if verified is not None and _linked(verified, part):
+                if length > max_bytes:
+                    raise HeldUploadError("TOO_LARGE", "upload exceeds the configured limit")
+                if held_bytes + length > max_bytes:
+                    raise _quota()
+                size, sha256 = length, expected_sha256
+            else:
+                if room is not None:
+                    room.require(length)
+                if length > shutil.disk_usage(store).free:
+                    raise HeldUploadError("HELD_UPLOAD_NO_SPACE", "not enough free disk space to hold this upload")
+                fd, raw = tempfile.mkstemp(prefix=f"{key}.", suffix=".part", dir=store)
+                part = Path(raw)
+                digest = hashlib.sha256()
+                size = 0
+                with os.fdopen(fd, "wb") as sink:
+                    while chunk := stream.read(_CHUNK):
+                        size += len(chunk)
+                        if size > max_bytes:
+                            raise HeldUploadError("TOO_LARGE", "upload exceeds the configured limit")
+                        # The session's held total is the largest single hold, so one such hold always fits.
+                        if held_bytes + size > max_bytes:
+                            raise _quota()
+                        digest.update(chunk)
+                        sink.write(chunk)
+                sha256 = digest.hexdigest()
+                if expected_sha256 is not None and not hmac.compare_digest(sha256, expected_sha256):
+                    raise HeldUploadError("SOURCE_HASH_MISMATCH", "upload bytes do not match expected_sha256")
             os.replace(part, store / f"{key}.bin")
             record = {
                 "binding": binding,
                 "lane": lane,
-                "sha256": digest.hexdigest(),
+                "sha256": sha256,
                 "size": size,
                 "content_type": kind,
                 "filename": name,

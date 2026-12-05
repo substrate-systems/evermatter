@@ -37,6 +37,7 @@ from exomem import (
     upload_sessions,
 )
 from exomem.governance import principal
+from exomem.state_paths import vault_state_dir
 
 needs_shell = pytest.mark.skipif(
     sys.platform == "win32" or shutil.which("sh") is None or shutil.which("curl") is None,
@@ -247,6 +248,33 @@ def test_a_file_declared_above_the_old_2_gib_session_limit_gets_a_session(upload
     opened = asyncio.run(open_session())
     assert opened.status_code == 201, opened.text
     assert opened.headers["location"].startswith(upload_sessions.SESSIONS_PATH + "/")
+
+
+@needs_shell
+def test_a_file_saved_on_arrival_keeps_one_copy_outside_the_vault(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a held commit that copies the session's part into the hold, so saving it needs three copies of the file."""
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    save, copies = server_transfer._save_on_arrival, []
+
+    def counting(vault_root, held, destination):
+        # The session's part keeps its name until the session finishes, so the commit's peak is here.
+        inodes = set()
+        for entry in vault_state_dir(vault_root).rglob("*"):
+            try:
+                info = entry.stat()
+            except FileNotFoundError:
+                continue
+            if entry.is_file() and info.st_size == len(_DATA):
+                inodes.add((info.st_dev, info.st_ino))
+        copies.append(len(inodes))
+        return save(vault_root, held, destination)
+
+    monkeypatch.setattr(server_transfer, "_save_on_arrival", counting)
+    _, _, receipt = _send_in_parts(
+        upload_env, monkeypatch, original, {"lane": "evidence", "scope": "Case", "category": "Recordings"})
+
+    assert receipt["state"] == "stored" and copies == [1]
 
 
 def test_an_import_archive_larger_than_an_import_unpacks_is_refused_at_its_ticket(upload_env, monkeypatch):  # noqa: F811
