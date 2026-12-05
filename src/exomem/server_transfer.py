@@ -1206,15 +1206,6 @@ SEND_PAGE_HEADERS = {
 }
 
 
-def _same_bytes(path: Path, sha256: str) -> bool:
-    """Whether the file already at `path` holds these bytes, so a resend is a repeat, not a second photo."""
-    try:
-        with path.open("rb") as handle:
-            return hashlib.file_digest(handle, "sha256").hexdigest() == sha256
-    except OSError:
-        return False
-
-
 def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
     """Save a just-held evidence upload where its ticket says, with the same command `save_evidence` runs.
 
@@ -1251,17 +1242,30 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
         except (ValueError, OSError) as exc:
             return {"state": "failed", "code": type(exc).__name__, "reason": str(exc)[:300]}
 
-    row = save(held["file"])
-    from . import preserve as preserve_module
+    def stored(filename: str) -> dict | None:
+        # A repeat of a save that landed, as after a crash, finds its file by its bytes, pooled or not, even
+        # where the duplicate index cannot answer.
+        from . import client_artifacts
+        from . import preserve as preserve_module
 
-    name, _protected = preserve_module._artifact_name(
-        vault_root, destination["scope"], destination["category"], str(held["file"]["file_name"]), raw_protection=False,
-    )
-    taken = preserve_module.evidence_folder(vault_root, destination["scope"], destination["category"]) / name
-    if row.get("code") == "ARTIFACT_EXISTS" and not _same_bytes(taken, held["hash"]):
-        # Phones name many photos alike (`image.jpg`); other bytes under the same name get the digest in theirs.
-        name = Path(str(held["file"]["file_name"]))
-        row = save({**held["file"], "file_name": f"{name.stem}-{held['hash'][:12]}{name.suffix}"})
+        found = preserve_module.stored_artifact(
+            vault_root, scope=destination["scope"], category=destination["category"], filename=filename,
+            sha256=held["hash"],
+        )
+        if found is None:
+            return None
+        row = found.receipt(size=held["size"], content_type=held["content_type"])
+        client_artifacts._add_citation(row, found.sidecar_path)
+        return row
+
+    name = Path(str(held["file"]["file_name"]))
+    # Phones name many photos alike (`image.jpg`); other bytes under the same name get the digest in theirs.
+    renamed = f"{name.stem}-{held['hash'][:12]}{name.suffix}"
+    row = save(held["file"])
+    if row.get("code") == "ARTIFACT_EXISTS":
+        row = stored(str(name)) or save({**held["file"], "file_name": renamed})
+    if row.get("code") == "ARTIFACT_EXISTS":
+        row = stored(renamed) or row
     if row.get("state") == "kept":
         return {
             "lane": held["lane"],

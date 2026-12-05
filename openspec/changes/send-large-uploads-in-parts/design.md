@@ -66,7 +66,7 @@ Where the link fails, because the stores sit on different volumes or the volume 
 
 ## Risks and trade-offs
 
-- A crash after a save on arrival and before the session records its commit can repeat the save when the session recovers. The save finds the earlier file by its bytes, so the result is one stored file and an `already_stored` row.
+- A crash after a save on arrival and before the session records its commit can repeat the save when the session recovers. The save reads the file that the destination already holds and compares its hash, so the result is one stored file and an `already_stored` row even when the duplicate index cannot answer.
 - A large upload of any lane now needs the owner's unrestricted login. A restricted login is refused for a file above one request, as a large Source was before, and its refusal now names the cause and the remedy.
 - The hold shares the part's file. The session writes no more to a verified part, and redeeming the hold hashes the bytes again, so a changed file is refused.
 - An uncompressed tar of many small members can be a little larger than what it unpacks to. Near the import cap, the ticket can refuse such an archive; compressing it or raising the setting sends it.

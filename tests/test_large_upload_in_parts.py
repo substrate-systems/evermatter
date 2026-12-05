@@ -32,6 +32,7 @@ from test_upload_sessions import _listening
 from exomem import (
     client_artifacts,
     commands,
+    duplicates,
     held_uploads,
     import_upload,
     preserve,
@@ -174,6 +175,24 @@ def test_evidence_sent_in_parts_to_its_destination_is_saved_on_arrival(upload_en
     with principal.request_scope(who):
         status = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
     assert status["state"] == "saved" and status["receipt"]["hash"] == receipt["hash"]
+
+
+@needs_shell
+def test_a_repeated_save_on_arrival_finds_the_stored_file_without_the_duplicate_index(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a repeat of a landed save, as after a crash, that fails or stores a second copy when the index is down."""
+    vault, *_ = upload_env
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    monkeypatch.setattr(duplicates, "find_duplicate", lambda *args, **kwargs: duplicates.DuplicateLookup(available=False))
+    destination = {"lane": "evidence", "scope": "Case", "category": "Recordings"}
+
+    _, _, first = _send_in_parts(upload_env, monkeypatch, original, destination)
+    _, _, repeated = _send_in_parts(upload_env, monkeypatch, original, destination)
+
+    assert first["state"] == "stored" and repeated["state"] == "already_stored"
+    assert repeated["stored_path"] == first["stored_path"] and repeated["ref"] == first["ref"]
+    assert repeated["cite"] == first["cite"]
+    assert [path.name for path in (vault / first["stored_path"]).parent.iterdir() if path.suffix == ".bin"] == ["recording.bin"]
 
 
 @needs_shell
