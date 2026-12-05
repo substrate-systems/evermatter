@@ -11,7 +11,7 @@ People save exports as files: a library's loan list, a club's fixtures, the noti
 ## What Changes
 
 - **The save reply names the tables.** For a JSON, CSV or TSV file it gives each table's path and row count, with the ready preview call.
-- **A preview drafts the calls.** `records.import` `preview` works without a collection. For a table it returns a ready `records.create` call, with the fields typed from the rows, a key and a saved import. When collections already hold some of the file's ids, it names them and drafts no create unless the agent asks for one. For such a collection it returns the ready `records.revise` call that adds the fields the collection lacks, and says how many rows would match. The agent reviews the draft and sends it. Then it starts the import by the saved name.
+- **A preview drafts the calls.** `records.import` `preview` works without a collection. For a table it returns a ready `records.create` call, with the fields typed from the rows, a key and a saved import. When collections already hold some of the file's ids, it names them. When their rows also agree on a field that identifies a row, it drafts no create unless the agent asks for one. For such a collection it returns the ready `records.revise` call that adds the fields the collection lacks, and says how many rows would match. The agent reviews the draft and sends it. Then it starts the import by the saved name.
 - **The automatic limits leave room for real rows.** A field that a saved import fills does not count toward the 12 fields, the manifest may hold `imports`, and the daily limit becomes 10.
 
 Creating, revising, importing and retiring stay the calls that they are today, with their authority, history and retries. This change adds no new way to write.
@@ -20,7 +20,7 @@ It builds on `keep-fields-an-import-does-not-name`: a second file's import fills
 
 ## What a person gets
 
-An agent that saves an export sees its tables in the reply. A table that stands on its own takes three calls: preview, create and start. A file that shares its ids with a collection takes four: the same preview, a preview against that collection, revise and start. A table whose rows need a value from a third file, or whose rows are spread over one file each, still needs the agent's own work.
+An agent that saves an export sees its tables in the reply. A table that stands on its own takes three calls: preview, create and start. A file that shares its rows with a collection takes four: the same preview, a preview against that collection, revise and start. A table whose rows need a value from a third file, or whose rows are spread over one file each, still needs the agent's own work.
 
 ## Capabilities
 
