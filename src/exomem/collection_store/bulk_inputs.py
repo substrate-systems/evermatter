@@ -275,11 +275,11 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
         candidate.derived = derived is not None
     _current(writer, manifest.collection_id, candidates)
     if settlement is not None:
-        _keep_unnamed(writer.root, manifest, candidates, unnamed)
+        _keep_unnamed(writer.root, manifest, candidates, unnamed, links)
     return candidates
 
 
-def _keep_unnamed(root, manifest, candidates, unnamed):
+def _keep_unnamed(root, manifest, candidates, unnamed, links):
     """An import changes only the fields its mapping names (OpenSpec keep-fields-an-import-does-not-name).
 
     A current row keeps each field in ``unnamed``, and a named field the file row lacks stays cleared. When that
@@ -287,9 +287,9 @@ def _keep_unnamed(root, manifest, candidates, unnamed):
     Preparation let a required field in ``unnamed`` be absent, so the merged row takes that check, and a row that
     matches no current row must supply it as any new row does. A retracted row has no ``before``, so its revival takes
     the file's row alone. The merge follows the import's own preparation, so an export member's log still hashes the
-    file's row. A direct bulk upsert passes no settlement and keeps its wholesale replacement.
+    file's row. A direct bulk upsert passes no settlement, and it and a derived collection replace rows wholesale.
     """
-    if not unnamed:
+    if manifest.derived:
         return
     fields = manifest.schema.fields
     has_sources = records._bulk_sources_field(manifest)
@@ -312,7 +312,7 @@ def _keep_unnamed(root, manifest, candidates, unnamed):
                 if not _same_instant(merged.get(instant), stored.get(instant)):
                     merged.pop(offset, None)
             if has_sources and isinstance(stored.get("sources"), list):
-                own = records._bulk_source_link(candidate.source.path)
+                [own] = links.apply({"sources": [records._bulk_source_link(candidate.source.path)]})["sources"]
                 new = [link for link in supplied.get("sources") or () if link not in stored["sources"]]
                 merged["sources"] = stored["sources"]
                 if merged != stored or any(link != own for link in new):  # a mapping may state links of its own

@@ -8,6 +8,7 @@ modules by id.
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 
 import pytest
@@ -274,10 +275,33 @@ def test_restating_the_same_rows_writes_nothing_and_counts_each_as_restated(stor
     assert rows(store)[key_of(store, "m1")]["note"] == "bring boots"
 
 
-def test_a_link_that_the_file_states_is_added_though_nothing_else_changed(store):
-    """The file's own link alone rewrites no row, but a check on it alone would drop a link that the file states."""
+def test_restating_rows_from_another_saved_page_writes_nothing(store):
+    """A row links a page by its identity, not by its path, so a comparison by path would rewrite every row."""
     create_modules(store)
-    mapping = {"rows": "modules[]", "fields": {"module_id": "id", "name": "name", "sources": "links"}}
+    mapping = {"fields": {"module_id": "id", "name": "name"}}
+
+    def refresh(day, identity, name):
+        page = f"Knowledge Base/Sources/modules-{day}.md"
+        target = Path(store.root) / page
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(f"---\ntype: source\nexomem_id: {identity}\ntitle: Modules {day}\n---\n\n"
+                          f"| id | name |\n| --- | --- |\n| m1 | {name} |\n", encoding="utf-8")
+        done = import_with(store, mapping, page, format="markdown-table")
+        return done["rows"]["updated"], rows(store)[key_of(store, "m1")]["sources"]
+
+    monday, tuesday, friday = (str(uuid.UUID(int=number, version=4)) for number in (1, 2, 3))
+    refresh("monday", monday, "Soil basics")
+
+    assert refresh("tuesday", tuesday, "Soil basics") == (0, [f"exomem://memory/{monday}"])
+    assert refresh("friday", friday, "Soil") == (1, [f"exomem://memory/{monday}", f"exomem://memory/{friday}"])
+
+
+def test_a_link_that_the_file_states_is_added_though_nothing_else_changed(store):
+    """The file's own link alone rewrites no row, but a check on it alone would drop a link that the file states. The
+    mapping names every field, where a merge of the unnamed fields alone would replace the stored links."""
+    create_modules(store)
+    named = {name: name for name in ("name", "credits", "kind", "hours", "note")}
+    mapping = {"rows": "modules[]", "fields": {"module_id": "id", "sources": "links", **named}}
 
     def refresh(name, links):
         source = save_export(store, name, {"modules": [{"id": "m1", "name": "Soil basics", "links": links}]})
