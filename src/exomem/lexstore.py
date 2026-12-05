@@ -6139,14 +6139,15 @@ def browse_window_result(
             listed = f"AND {own} "
             params.extend(plan_params)
         params.append(size)
+        children = lexical_source(conn, "pages_children")
         return _browse_rows(
             conn.execute(
                 f"SELECT r.path, r.updated, r.emitted_parent_path, r.{col}, "
                 f"r.eligibility_view_json IS NOT NULL, {own}, {via}, "
-                f"EXISTS (SELECT 1 FROM {lexical_source(conn, 'pages')} c WHERE c.emitted_parent_path = r.path AND c.{col} = 1) "
+                f"EXISTS (SELECT 1 FROM {children} c WHERE c.emitted_parent_path = r.path AND c.{col} = 1) "
                 f"FROM {lexical_source(conn, 'pages')} r WHERE r.in_vault = 1 {keyset}{listed}"
                 f"AND (r.{col} = 1 OR (r.eligibility_view_json IS NOT NULL AND EXISTS ("
-                f"SELECT 1 FROM {lexical_source(conn, 'pages')} c WHERE c.emitted_parent_path = r.path AND c.{col} = 1))) "
+                f"SELECT 1 FROM {children} c WHERE c.emitted_parent_path = r.path AND c.{col} = 1))) "
                 "ORDER BY r.updated DESC, r.path DESC LIMIT ?",
                 params,
             ).fetchall()
@@ -6571,12 +6572,12 @@ _SOURCE_URL_PATHS_SQL = "SELECT path FROM {pages} WHERE source_url = ? ORDER BY 
 #: The same two columns as groups: every value that more than one page holds, with the pages that hold it.
 _PAYLOAD_GROUPS_SQL = (
     "SELECT payload_hash, path FROM {pages} WHERE payload_hash IN "
-    "(SELECT payload_hash FROM {pages} WHERE payload_hash IS NOT NULL GROUP BY payload_hash HAVING COUNT(*) > 1) "
+    "(SELECT payload_hash FROM {payload_hashes} GROUP BY payload_hash HAVING COUNT(*) > 1) "
     "ORDER BY payload_hash, mtime_ns, path"
 )
 _SOURCE_URL_GROUPS_SQL = (
     "SELECT source_url, path FROM {pages} WHERE source_url IN "
-    "(SELECT source_url FROM {pages} WHERE source_url IS NOT NULL GROUP BY source_url HAVING COUNT(*) > 1) "
+    "(SELECT source_url FROM {source_urls} GROUP BY source_url HAVING COUNT(*) > 1) "
     "ORDER BY source_url, mtime_ns, path"
 )
 
@@ -13251,7 +13252,9 @@ class LexicalStore:
         )
         if pages_in_scope is None:
             total = conn.execute(
-                f"SELECT COUNT(*) FROM {lexical_source(conn, 'pages')} p WHERE p.{col} = 1" + raw_clause,
+                # Only a scope count reads the scope's covering index; a raw-material cut reads `path`, so it keeps the rows.
+                f"SELECT COUNT(*) FROM {lexical_source(conn, 'pages' if raw_clause else 'pages_scopes')} p "
+                f"WHERE p.{col} = 1" + raw_clause,
                 raw_params,
             ).fetchone()
             pages_in_scope = int(total[0]) if total else 0
@@ -14639,7 +14642,12 @@ class LexicalStore:
                 if not self._schema_is_current(conn):
                     return None
                 grouped: dict[str, list[str]] = {}
-                for value, path in conn.execute(sql.format(pages=lexical_source(conn, "pages"))):
+                sources = {
+                    "pages": lexical_source(conn, "pages"),
+                    "payload_hashes": lexical_source(conn, "pages_payload_hashes"),
+                    "source_urls": lexical_source(conn, "pages_source_urls"),
+                }
+                for value, path in conn.execute(sql.format(**sources)):
                     grouped.setdefault(value, []).append(path)
                 return {value: tuple(paths) for value, paths in grouped.items()}
         except sqlite3.Error as error:

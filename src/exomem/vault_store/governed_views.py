@@ -150,6 +150,13 @@ TRUSTED_SOURCES = {
     # A scope's page count (`read.recall_checkpoint`). Its filter names a column that both scope indexes hold, so each
     # count reads its scope's covering index; the whole-row source above reads every page row to test `path`.
     "pages_scopes": "SELECT in_kb, in_vault FROM pages WHERE mtime_ns = mtime_ns",
+    # A child-existence probe (`emitted_parent_path = ? AND in_kb = 1`) holds in `pages_emitted_parent`, whose three
+    # columns this source reads and filters on; with `path` in the filter the probe left its covering index.
+    "pages_children": "SELECT emitted_parent_path, in_kb, in_vault FROM pages WHERE in_kb = in_kb",
+    # The duplicate-group subqueries count a derived value in its own partial index, so each source filters on the
+    # indexed value itself (a page with no value is no group member).
+    "pages_payload_hashes": "SELECT payload_hash FROM pages WHERE payload_hash = payload_hash",
+    "pages_source_urls": "SELECT source_url FROM pages WHERE source_url = source_url",
     # A bounded scan by row id, which the `(in_kb, mtime_ns)` index would sort whole.
     "pages_by_rowid": "SELECT rowid AS rowid, * FROM pages NOT INDEXED WHERE path = path",
     # An unranked unit read for a short list of parents, which reads each parent's units from the parent index.
@@ -172,6 +179,9 @@ UNGUARDED_SOURCES = {
         "(SELECT rowid AS rowid, * FROM graph_edges INDEXED BY idx_graph_name_mentions)"
     ),
     "pages_scopes": "pages",
+    "pages_children": "pages",
+    "pages_payload_hashes": "pages",
+    "pages_source_urls": "pages",
     "pages_by_rowid": "(SELECT rowid AS rowid, * FROM pages NOT INDEXED)",
     "semantic_units_by_parent": "(SELECT rowid AS rowid, * FROM semantic_units INDEXED BY semantic_units_parent)",
 }
