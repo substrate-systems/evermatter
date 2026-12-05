@@ -27,7 +27,8 @@ S0 lands and its "before" is recorded before S1 merges, so the before and the af
   - the share of saves whose filter or advice used the store-thread fallback, and of saves whose advice was marked unavailable, by reason;
   - the share of cut replies (a committed save whose filter could not run), by reason: zero in each cell of the drill;
   - after S2: the share of saves that ran whole, by reason.
-- [ ] 1.7 Run the harness on main with the new instrument and keep the result as the drill's artefact. Report each comparison as the per-case difference between paired arms with its bootstrap confidence interval. Name both runners for any comparison across dispatches, and claim no same host.
+- [x] 1.7 Run the harness on main with the new instrument and keep the result as the drill's artefact. Report each comparison as the per-case difference between paired arms with its bootstrap confidence interval. Name both runners for any comparison across dispatches, and claim no same host.
+  - Done: store load drill run 47537102229 on main keeps the `served-write-load` artefact. Each cell reports the per-case S1 minus baseline difference with a percentile bootstrap interval, both arms on one runner in one job.
 - [ ] 1.8 Declare the projection saver's bar of D6 (step 10) as a new row in `request_latency_contract.json`: its CPU per wall-clock second at or under 0.05 in the contended cell. Make the row for CPU off the store thread count the drainer's CPU per save with the request workers'. A run above 0.6 process CPU while the saver is above its bar has a saver-caused saturation (D7).
 
 ## 2. S1: make each phase cost O(delta) on the store thread, with no new concurrency model for the commit (D1, D2, D3, D8)
