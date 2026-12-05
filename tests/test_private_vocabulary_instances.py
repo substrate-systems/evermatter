@@ -2424,7 +2424,9 @@ def test_a_limited_client_resolves_and_observes_the_bound_public_registries(
             vault, "resolve-entity", name="Harbour Hall", entity_type="venue"
         )
         hashes = vocabulary_review.registry_hashes(vault)
-    assert relation == relation_for_full
+    # Relation recurrence is served to the owner only, so the limited answer differs there alone.
+    assert relation["exact_matches"] == relation_for_full["exact_matches"]
+    assert (relation["recurrence_available"], relation_for_full["recurrence_available"]) == (False, True)
     assert [match["canonical"] for match in relation["exact_matches"]] == ["vault.hosts"]
     assert entity["status"] == "match"
     assert entity["candidates"][0]["path"] == created["path"]

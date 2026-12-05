@@ -2,7 +2,9 @@
 
 ## Purpose
 Define the experiment page type's lifecycle and outcome fields: a `concluded` status and a closed categorical `outcome` enum. The frontmatter contract continues to exclude any numeric confidence, credence, probability or certainty field.
+
 ## Requirements
+
 ### Requirement: Experiments Carry A Concluded Lifecycle Status
 The experiment page type's status enum SHALL be `active`, `draft`, `archived`, or `concluded`. `concluded` SHALL mean the experiment finished and its result stands; it SHALL NOT imply archival, and archival SHALL remain the separate act of stepping a page out of active rotation. A status outside that enum SHALL still be refused for an experiment.
 
@@ -19,7 +21,7 @@ The experiment page type's status enum SHALL be `active`, `draft`, `archived`, o
 - **THEN** the page is not treated as archived
 
 ### Requirement: Experiment Outcome Is A Closed Categorical Enum
-An experiment page MAY carry an `outcome:` frontmatter field whose value is exactly one of `abandoned`, `confirmed`, `inconclusive`, `qualified`, or `refuted` — the same vocabulary as a semantic unit's `verdict`. A frontmatter write that sets `outcome` to any other value SHALL be refused, and a frontmatter write that sets `outcome` on a page that is not an experiment SHALL be refused. The field SHALL remain optional: a concluded experiment without a recorded outcome SHALL NOT be rejected by the write path.
+A page MAY carry `outcome:` when its note type declares the typed field `outcome`, as `experiment` and its promoted children do; its values are the verdict registry's keys. A frontmatter write that sets `outcome` to any other value SHALL be refused, and a frontmatter write that sets `outcome` on a page whose note type does not declare the field SHALL be refused. The field SHALL remain optional: a concluded experiment without a recorded outcome SHALL NOT be rejected by the write path.
 
 #### Scenario: A valid outcome is accepted
 - **WHEN** a caller patches an experiment page's frontmatter with `outcome` set to `refuted`
@@ -35,7 +37,11 @@ An experiment page MAY carry an `outcome:` frontmatter field whose value is exac
 
 #### Scenario: Outcome belongs only to experiments
 - **WHEN** a caller patches an insight page's frontmatter with `outcome` set to `confirmed`
-- **THEN** the write is refused because the field is experiment-only
+- **THEN** the write is refused because the `insight` type does not declare the field
+
+#### Scenario: A promoted child of experiment takes an outcome
+- **WHEN** a vault promotes `field-trial` under `experiment`, and a caller patches a `field-trial` page's frontmatter with `outcome` set to `confirmed`
+- **THEN** the write succeeds and the field is recorded
 
 #### Scenario: Outcome shares the unit verdict vocabulary
 - **WHEN** the accepted experiment outcome values and the accepted unit verdict values are compared

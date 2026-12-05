@@ -14,7 +14,7 @@ Each one is stored in users' notes, on their machines or in live Cloud resources
 ## What Changes
 
 - **Protocol constants stay.** Salts, token tags, audiences, the issuer, hash domains, stored fences and schema ids keep their bytes, because stored data depends on them. The in-vault `.exomem` directory also keeps its name.
-- **Note identity.** Readers accept `evermatter_id` and `exomem_id` behind one accessor, and writers emit `evermatter_id`. A governed maintenance job then renames the key in a vault's notes when its owner asks. It skips any note edited since its plan, and its rollback is the same rename in reverse.
+- **Note identity.** Readers accept `evermatter_id` and `exomem_id` behind one accessor, and writers emit `evermatter_id`. A governed maintenance job then renames the key in a vault's notes when its owner asks, or on Cloud when the operator runs it per cell after a notice. It skips any note edited since its plan, and its rollback is the same rename in reverse.
 - **Reference scheme.** New references and MCP resources use `evermatter://`. Every `exomem://` reference keeps resolving forever.
 - **Python package.** The import package becomes `evermatter`. An `exomem` alias package keeps the same module objects and `python -m exomem` working through the compatibility window.
 - **Machine-local state.** An explicit command renames the state directory, the mode config and the import journals. Readers fall back to the old paths until then.

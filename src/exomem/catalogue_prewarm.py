@@ -55,7 +55,7 @@ def _catalog_valid(
     try:
         with reserved_paths._subsystem_authority_scope("lexstore"):
             with reserved_paths._identity_coordination_scope(
-                store.vault_root, descriptor_ids=(owner,), identity_may_change=False
+                store.vault_root, descriptor_ids=(owner,)
             ):
                 with reserved_paths._sqlite_owner_target_scope(
                     store.vault_root, path, owner, create=False

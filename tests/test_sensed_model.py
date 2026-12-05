@@ -12,6 +12,7 @@ import pytest
 import sensing_fixture as sf
 
 from exomem import (
+    context_refs,
     dreamer,
     dreamer_store,
     freshness,
@@ -520,6 +521,23 @@ def _vector_table(vault: Path, paths: list[str], vectors: list) -> dict:
         (unit,) = [node for node in index.nodes(path=path) if node["metadata"].get("unit_ref")]
         out[path] = {sensing.text_sha256(sensing.extract_text(unit["text"])): vec}
     return out
+
+
+def test_sensed_rows_keep_the_stored_spelling_of_unit_refs(tmp_path: Path, monkeypatch) -> None:
+    """A pair keyed on the emitted spelling is orphaned when that spelling changes, so an upgrade
+    or a rollback would sense every pair again."""
+    vault, paths = _cosine_vault(tmp_path, 2)
+    same = np.array([1.0, 0.0], dtype=np.float32)
+    sf.enable(monkeypatch, vectors=_vector_table(vault, paths, [same, same]))
+    sf.settle(vault)
+    conn = sensed_model.open_readonly(vault)
+    pairs = conn.execute("SELECT unit_a, unit_b FROM pairs").fetchall()
+    units = conn.execute("SELECT unit_ref FROM units").fetchall()
+    conn.close()
+
+    refs = {ref for row in (*pairs, *units) for ref in row}
+    assert pairs and units
+    assert {context_refs.stored(ref) for ref in refs} == refs
 
 
 def test_the_cosine_predicate_compares_the_rounded_cosine(tmp_path: Path, monkeypatch) -> None:

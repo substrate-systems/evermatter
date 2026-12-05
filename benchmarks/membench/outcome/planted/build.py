@@ -29,6 +29,7 @@ from pathlib import Path
 
 from collection_ingest.mcp_session import McpSession
 
+from exomem import memory_refs
 from exomem.vault import parse_frontmatter
 
 from ..isolation import child_env, copy_state, fresh_vault
@@ -234,7 +235,7 @@ async def build(cases: list[dict], distractors: list[dict], arm: str, out: Path)
 # --------------------------------------------------------------------------
 
 #: Frontmatter that differs between any two builds of the same text: identity and write times.
-BUILD_KEYS = frozenset({"exomem_id", "created", "updated", "captured"})
+BUILD_KEYS = frozenset({*memory_refs.IDENTITY_KEYS, "created", "updated", "captured"})
 #: What ``supersede_note`` adds: the stale page's status and pointer, the replacement's back-pointer.
 SUPERSESSION_KEYS = {"stale": ("status", "superseded_by"), "correction": ("supersedes",)}
 

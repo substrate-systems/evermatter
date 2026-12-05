@@ -10,7 +10,7 @@ from record_fixtures import (
     copy_x3_fixture,
 )
 
-from exomem import record_formats
+from exomem import memory_refs, record_formats
 from exomem import structured_collections as collections
 
 
@@ -241,7 +241,8 @@ def test_a_record_item_stamped_with_its_note_identity_stays_readable(tmp_path: P
 
     assert inspected.diagnostics == ()
     assert len(parsed.records) == 3
-    assert all("exomem_id" not in record.values for record in parsed.records)
+    keys = memory_refs.IDENTITY_KEYS
+    assert not any(key in record.values for record in parsed.records for key in keys)
 
 
 def test_markdown_log_inspection_rejects_undeclared_descriptor_default(tmp_path: Path) -> None:

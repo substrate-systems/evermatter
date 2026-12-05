@@ -32,7 +32,7 @@ import sqlite3
 import stat
 import time
 from collections.abc import Callable, Iterator, Mapping
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -621,7 +621,16 @@ def mirror_authoring_workspace(
         root,
         descriptor_ids=("governance-tree",),
         identity_may_change=True,
-    ):
+    ), ExitStack() as exits:
+        unregistered = reserved_paths._FileEffect()
+
+        @exits.callback
+        def _drop_unregistered() -> None:
+            # A failure here returns rather than raises, so `reserved_paths._effect_registered_or_dropped`
+            # cannot see it: a file changed and left unregistered drops the warm inventory on any exit.
+            if unregistered.done:
+                reserved_paths.invalidate_identity_catalogue(root)
+
         current = observe_authoring_snapshot(root)
         if current is None:
             return "diverged"
@@ -689,6 +698,7 @@ def mirror_authoring_workspace(
                                 removed = filesystem.unlink(existing)
                                 if not removed.ok:
                                     return _workspace_mirror_failure(removed.error)
+                                unregistered.done = True
                             flushed = filesystem.flush_directory(parent)
                             if not flushed.ok:
                                 return _workspace_mirror_failure(flushed.error)
@@ -712,6 +722,7 @@ def mirror_authoring_workspace(
                             )
                             if not published.ok:
                                 return _workspace_mirror_failure(published.error)
+                            unregistered.done = True
                             flushed = filesystem.flush_directory(parent)
                             if not flushed.ok:
                                 return _workspace_mirror_failure(flushed.error)
@@ -748,6 +759,7 @@ def mirror_authoring_workspace(
             "governance-tree",
             publications,
         )
+        unregistered.done = False
     return "complete"
 
 

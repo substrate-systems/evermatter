@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import held_fs, procedure_approval, reserved_paths, state_migration
+from exomem import held_fs, memory_refs, procedure_approval, reserved_paths, state_migration
 from exomem.append_to_file import AppendError, append_to_file
 from exomem.create_file import CreateFileError, create_file
 from exomem.delete_file import DeleteFileError, delete_file
@@ -29,16 +29,16 @@ from exomem.recover_from_trash import RecoverError, recover_from_trash
 KB = "Knowledge Base"
 INSIGHTS = f"{KB}/Notes/Insights"
 REF_ID = "6b1f2c3e-0d4a-4e5f-8a9b-1c2d3e4f5a6b"
-REF = f"exomem://memory/{REF_ID}"
+REF = memory_refs.memory_ref(REF_ID)
 OTHER_ID = "0c7d1a52-93be-4f1e-b2a6-7d5e8f9a0b1c"
-OTHER_REF = f"exomem://memory/{OTHER_ID}"
+OTHER_REF = memory_refs.memory_ref(OTHER_ID)
 METHOD = "- [technique] Tag the release from a clean checkout ^tag\n"
 
 
 def write_page(
     vault: Path,
     name: str,
-    exomem_id: str | None = REF_ID,
+    identity: str | None = REF_ID,
     *,
     body: str = METHOD,
     status: str = "active",
@@ -46,8 +46,8 @@ def write_page(
     folder: str = INSIGHTS,
 ) -> str:
     frontmatter = f"type: {note_type}\nstatus: {status}\n"
-    if exomem_id:
-        frontmatter += f"exomem_id: {exomem_id}\n"
+    if identity:
+        frontmatter += f"{memory_refs.ID_FIELD}: {identity}\n"
     path = vault / folder / f"{name}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(f"---\n{frontmatter}---\n\n# {name}\n\n{body}", encoding="utf-8")
@@ -140,7 +140,7 @@ def test_a_live_compiled_page_with_a_method_unit_and_one_stable_id_is_eligible(v
         (procedure_approval.NOT_LIVE, {"status": "superseded"}),
         (procedure_approval.NOT_LIVE, {"status": "archived"}),
         (procedure_approval.NO_METHOD_UNIT, {"body": "Tag the release from a clean checkout.\n"}),
-        (procedure_approval.NO_STABLE_ID, {"exomem_id": None}),
+        (procedure_approval.NO_STABLE_ID, {"identity": None}),
     ],
 )
 def test_a_page_that_fails_one_eligibility_test_names_that_test(

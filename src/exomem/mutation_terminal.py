@@ -20,6 +20,7 @@ from . import (
     page_ids,
     relation_registry,
     source_result_attribution,
+    write_advice,
 )
 from . import curation as curation_module
 from .kbdir import managed_join, managed_split
@@ -76,6 +77,8 @@ _RECORD_RECEIPT_FIELDS = (
     # The write's own recurrence advisory (`due_state.recurrence_advisory`), which
     # only a committed record mutation can carry.
     "recurrence",
+    # Each supplied value that the write stored in its field's type (`records.with_coerced`).
+    "coerced",
 )
 _RECORD_RECEIPT_MARKER = "exomem.records-mutation"
 _RECORD_RECEIPT_VERSION = 1
@@ -122,6 +125,8 @@ _PLAN_RECEIPT_FIELDS = (
     "payload_hash",
     "outcome",
     "audit_correlation",
+    # Each supplied value that the write stored in its field's type (`records.with_coerced`).
+    "coerced",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and
@@ -703,13 +708,14 @@ def settled_media_terminal(
     return terminal
 
 
+def matched_earlier_capture(result: Any) -> bool:
+    """Whether a capture or file hand-over matched an earlier copy (`capture_outcome` is a closed protocol value)."""
+    return isinstance(result, Mapping) and result.get("capture_outcome") == "reused"
+
+
 def is_reused_capture(leaf_result: Any) -> bool:
-    """Whether a capture or file hand-over matched an earlier copy and wrote nothing (`capture_outcome` is a closed protocol value)."""
-    return (
-        isinstance(leaf_result, Mapping)
-        and leaf_result.get("mutated") is False
-        and leaf_result.get("capture_outcome") == "reused"
-    )
+    """Whether a capture or file hand-over matched an earlier copy and wrote nothing."""
+    return matched_earlier_capture(leaf_result) and leaf_result.get("mutated") is False
 
 
 def as_reused(result: Mapping[str, Any]) -> dict[str, Any]:
@@ -1206,10 +1212,15 @@ def _review_identity(value: Mapping[str, Any]) -> tuple[str, str] | None:
     """The validated `(ref, fingerprint)` of the review item a suggestion names, or None."""
     from . import review_state
 
+    given = str(value.get("ref") or "").strip()
     try:
-        ref = review_state.review_ref(review_state.parse_review_ref(str(value.get("ref") or "")))
+        ref = review_state.review_ref(review_state.parse_review_ref(given))
     except ValueError:
         return None
+    # A suggestion that names its review item in the stored spelling keeps it; the writer
+    # switch moves this replay to the emitter (rename-stored-identifiers task 4.1).
+    if context_refs.stored(given) == given:
+        ref = context_refs.stored(ref)
     fingerprint = value.get("fingerprint")
     if (
         not isinstance(fingerprint, str)
@@ -2280,6 +2291,15 @@ def as_replay(stored: Any) -> Any:
     return source_result_attribution.carry(stored, {**stored, "replayed": True})
 
 
+def with_unavailable_worker_advice(terminal: Mapping[str, Any], reason: str) -> Mapping[str, Any]:
+    """Keep why a save's advice is missing with the canonical terminal, until it is projected."""
+    if not is_canonical_terminal(terminal):
+        return terminal
+    return source_result_attribution.carry(
+        terminal, {**terminal, "_worker_advice_unavailable": reason}
+    )
+
+
 def replayed_terminal(
     leaf_result: Any,
     *,
@@ -2677,7 +2697,8 @@ def project_terminal(
         raise ValueError("response_detail must be one of: compact, full, legacy")
     if not is_canonical_terminal(result):
         return result
-    raw_leaf = result["leaf_result"]
+    # A stored outcome whose advice its request worker never attached keeps its slots: drop them.
+    raw_leaf = write_advice.fill(result["leaf_result"], {})
     capture_sweep = _capture_sweep_projection(raw_leaf)
     undeclared_referents = _undeclared_referents_projection(raw_leaf)
     relation_advisory = (
@@ -2693,9 +2714,19 @@ def project_terminal(
             "undeclared_referents",
         )
     )
+    advice_reason = result.get("_worker_advice_unavailable")
+    advice_sync = (
+        {"state": "unavailable", "reason": advice_reason}
+        if isinstance(advice_reason, str)
+        else None
+    )
     if detail == "legacy":
+        if advice_sync is not None and isinstance(leaf, Mapping):
+            return source_result_attribution.carry(leaf, {**leaf, "sync": advice_sync})
         return leaf
     compact: dict[str, Any] = {}
+    if advice_sync is not None:
+        compact["sync"] = advice_sync
     # Leaf result fields that share a name with an operational key: the leaf's value is its own
     # data (an episode pass reports its `status`), so the agent keeps it and the terminal's own
     # value goes to `diagnostics.operational`.

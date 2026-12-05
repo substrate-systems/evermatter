@@ -1855,6 +1855,41 @@ def _is_root(parent: str | None) -> bool:
     return not parent or core_registry().is_generic(parent)
 
 
+def inherited_direction_findings(
+    before: Mapping[str, vocabulary_registry.Entry],
+    after: Mapping[str, vocabulary_registry.Entry],
+    unstated: Iterable[str],
+    field: str,
+) -> list[dict[str, str]]:
+    """A notice for each new relation in `unstated` that gave no direction and took its parent's.
+
+    `field` is where the calling save takes a direction, so the notice names the field to set.
+
+    A saved relation's direction cannot change, so a symmetric relation that one side acts on can
+    only be replaced. The notice names the direction as the saved entry carries it. An inherited
+    `directed` is the direction the notice recommends, so it needs none.
+    """
+    out: list[dict[str, str]] = []
+    for key in unstated:
+        entry = after.get(key)
+        if key in before or entry is None or not entry.parent:
+            continue
+        direction = str(entry.attributes["direction"])
+        if direction == "directed":
+            continue
+        out.append({
+            "code": "RELATION_DIRECTION_INHERITED",
+            "path": f"entries.{key}",
+            "severity": "warning",
+            "detail": (
+                f"{key} is {direction}, inherited from {entry.parent}; if one side acts on the "
+                f"other, revert this save and save it again with `{field}: directed` "
+                "(a saved relation keeps its direction)"
+            ),
+        })
+    return out
+
+
 class _Adapter:
     """`_Schema/relation-registry.yaml` in its own grammar, as generic entries."""
 
@@ -2007,6 +2042,18 @@ class _Adapter:
         self, vault_root: Path, candidate: RelationRegistry, touched: Mapping[str, Any]
     ) -> list[dict[str, str]]:
         return endpoint_findings(vault_root, candidate, touched)
+
+    def save_findings(
+        self, vault_root: Path, spec: vocabulary_registry.RegistrySpec, candidate: RelationRegistry,
+        touched: Mapping[str, vocabulary_registry.Entry],
+    ) -> list[dict[str, str]]:
+        """Notices on the relations a save or proposal touches; none refuses it."""
+        # `touched` holds each entry as the proposal sent it: a missing `direction` went unstated.
+        unstated = [key for key, entry in touched.items() if "direction" not in entry.attributes]
+        return inherited_direction_findings(
+            vocabulary_registry.load(spec, vault_root).entries, self.entries(candidate), unstated,
+            "attributes.direction",
+        )
 
 
 def _usage(vault_root: Path, snapshot: vocabulary_registry.Snapshot) -> Any:

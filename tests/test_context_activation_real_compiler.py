@@ -556,7 +556,7 @@ def test_trusted_refs_are_the_producers_own_spelling(run: Run) -> None:
         frontmatter, _body, _marker = vault.parse_frontmatter(
             (tree.root / path).read_text(encoding="utf-8")
         )
-        assert refs[key] == memory_refs.memory_ref(str(frontmatter["exomem_id"]))
+        assert refs[key] == memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id)
     for key in ("c5_resource_profile", "c1_subscriptions_collection", "c8_active_head"):
         assert refs[key] == tree.corpus.key_to_path[key]
 

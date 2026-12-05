@@ -52,6 +52,20 @@ def _excluded(reason: str, *tables: str) -> dict[str, Excluded]:
     return dict.fromkeys(tables, Excluded(reason))
 
 
+#: The inbound index's two tables. Its owned readers use governed views and its integrity checks use trusted views.
+_INBOUND_TABLES = ("inbound_links", "inbound_sources")
+#: The tables of the units, the typed relationships, the graph and its link rows, read through a governed view or a
+#: trusted source (`governance.trusted_views`). Their registry entries below say which.
+_UNIT_TABLES = ("store_unit_ids", "store_unit_block_names", "store_unit_block_conflicts")
+_EDGE_TABLES = (
+    "store_relationships", "store_relationship_history", "store_unit_referrer_reviews", "graph_edges",
+    "graph_unit_links",
+)
+_NODE_TABLES = ("graph_nodes",)
+_PARENT_TABLES = ("graph_parent_refs",)
+_LINK_TABLES = ("graph_dependencies", "graph_dependency_coverage")
+
+
 #: Every table of the store file. A mapped table becomes protected with the batch that converts its readers (D9).
 REGISTRY: dict[str, Mapped | Excluded] = {
     # Batch 2: the page views and the scope-set proof that their inner views read.
@@ -61,16 +75,19 @@ REGISTRY: dict[str, Mapped | Excluded] = {
               protected=True),
     **_mapped("the inner views of the page views", "page_scope_set", "scope_set", "scope_set_queue", protected=True),
     # Batch 4: units, edges, the graph and the inbound index.
-    **_mapped(
-        "released_units", "store_unit_ids", "store_unit_block_names", "store_unit_block_conflicts", "graph_parent_refs",
-    ),
-    **_mapped(
-        "released_edges", "store_relationships", "store_relationship_history", "store_unit_referrer_reviews",
-        "graph_edges", "graph_unit_links",
-    ),
-    **_mapped("released_nodes", "graph_nodes"),
-    **_mapped("released_links", "graph_dependencies", "graph_dependency_coverage"),
-    **_mapped("released_inbound", "inbound_links", "inbound_sources"),
+    **_mapped("released_units", "store_unit_ids", protected=True),
+    **_mapped("no governed view: the owner's review and the writers read the trusted source",
+              "store_unit_block_names", "store_unit_block_conflicts", protected=True),
+    **_mapped("no governed view: a restricted reader reads the trusted source and checks each row's pages before it "
+              "counts (unit_edges, referrer_review.pages)",
+              "store_relationships", "store_relationship_history", "store_unit_referrer_reviews", protected=True),
+    **_mapped("released_edges", "graph_edges", protected=True),
+    **_mapped("the trusted source, cut to released authors by graph_released.Released", "graph_unit_links",
+              protected=True),
+    **_mapped("released_nodes", *_NODE_TABLES, protected=True),
+    **_mapped("released_unit_parents", *_PARENT_TABLES, protected=True),
+    **_mapped("released_links", *_LINK_TABLES, protected=True),
+    **_mapped("released_inbound", *_INBOUND_TABLES, protected=True),
     # Batch 5: the lexical catalogue.
     **_mapped("named_pages and released_pages", "pages"),
     **_mapped("released_links", "wikilink_keys"),
@@ -82,8 +99,10 @@ REGISTRY: dict[str, Mapped | Excluded] = {
                 "store_binaries", "store_manifest"),
     **_excluded("holds the body of an outside edit; held-edit code reads it on trusted views", "store_held"),
     **_excluded("builder and writer bookkeeping that holds a path or operation and no text",
-                "store_audit", "store_projection_queue", "store_derivation_queue", "graph_dependency_pass",
-                "catalogue_changes"),
+                "store_audit", "store_projection_queue", "graph_dependency_pass", "catalogue_changes"),
+    **_excluded("derivation bookkeeping that holds a path, an operation and the id that the waiting page claims, and "
+                "no text; the id only picks the pages whose bytes a trusted view gives, and a caller's identity "
+                "resolution filters their owners in egress, as for identities", "store_derivation_queue"),
     **_excluded("holds indexed text, and FTS5's own shadow reads look like direct reads to an authorizer",
                 "fts", "title_fts", "tri", "unit_fts", "name_mention_fts"),
     **_excluded("a name walk's bookkeeping: name keys, spellings and Entity paths; the builder reads it, and a status "
@@ -103,8 +122,11 @@ REGISTRY: dict[str, Mapped | Excluded] = {
 }
 
 PROTECTED = frozenset(name for name, entry in REGISTRY.items() if isinstance(entry, Mapped) and entry.protected)
-#: The protected tables whose reads outside a governed view are refused, not only recorded.
-DENIED: frozenset[str] = frozenset()
+#: The protected tables whose reads outside a governed view are refused, not only recorded: the inbound index and the
+#: graph, unit and relationship tables of batch 4, whose readers all read through a governed or a trusted source.
+DENIED = frozenset(
+    _INBOUND_TABLES + _UNIT_TABLES + _EDGE_TABLES + _NODE_TABLES + _PARENT_TABLES + _LINK_TABLES
+)
 
 # nosemgrep: ep-word-set -- SQLite's FTS5 documentation fixes these shadow-table suffixes; no vocabulary of ours.
 _FTS5_SHADOW_SUFFIXES = ("data", "idx", "content", "docsize", "config")
@@ -182,7 +204,8 @@ def _authorizer(inner_sources: frozenset[str], public: frozenset[str]) -> Callab
 def install(conn: sqlite3.Connection) -> None:
     """Guard a connection that has its governed views. Call it last: the rules refuse the statements that opening needs."""
     slot = conn.governed_slot  # type: ignore[attr-defined] - set by governed_views.install
-    callback = _authorizer(frozenset({slot.inner, *slot.trusted.values()}), governed_views.PUBLIC_VIEWS)
+    sources = frozenset({slot.inner, *slot.derived.values(), *slot.trusted.values()})
+    callback = _authorizer(sources, governed_views.PUBLIC_VIEWS)
     conn.set_authorizer(callback)
     _GUARDED[conn] = callback
 

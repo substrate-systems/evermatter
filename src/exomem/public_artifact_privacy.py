@@ -209,6 +209,9 @@ _TEXT_BASENAMES = frozenset(
         ".gitkeep",
         "Dockerfile",
         "env.example",
+        # Go dependency manifests are text. Match their exact names.
+        "go.mod",
+        "go.sum",
         ".openspec-target",
         "LICENSE",
         "METADATA",
@@ -299,6 +302,7 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
             "sample.pdf",
             "sample.pptx",
             "sample.rtf",
+            "sample.srt",
             "sample.xlsx",
         )
     ),

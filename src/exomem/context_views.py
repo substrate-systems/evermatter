@@ -52,6 +52,7 @@ from . import (
     foreground_priority,
     homes,
     lifecycle_statuses,
+    plan_row_release,
     profile_selection,
     project_keys,
     published_admission,
@@ -308,6 +309,8 @@ class CallerView:
         # The purpose the release decision itself takes, so the filter and the binding agree.
         declared = egress._declared_purpose(root, who, purpose)  # noqa: SLF001
         visible = egress.restricted_release_filter(root, principal=principal, purpose=declared)
+        if visible is not None:
+            visible = plan_row_release.PagesWithPlanRows(visible, plan_row_release.PlanRowRelease(root, who))
         binding = _digest(json.dumps([who.audience_id, who.authorization_session_id, declared]))
         # The project registry is a vault file like any other: a restricted caller reads it only at full release.
         projects_admitted = project_keys.registry_admitted(
