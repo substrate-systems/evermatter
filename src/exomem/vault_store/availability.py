@@ -30,6 +30,7 @@ WRITER_UNROUTED = "VAULT_STORE_WRITER_UNROUTED"
 FOLDER_UNSETTLED = "VAULT_STORE_FOLDER_UNSETTLED"
 PATH_UNOWNED = "VAULT_STORE_PATH_UNOWNED"
 KIND_CHANGE = "VAULT_STORE_KIND_CHANGE"
+GOVERNANCE_CATALOG = "VAULT_STORE_GOVERNANCE_CATALOG"
 
 ROLLBACK = "`evermatter store-mode rollback`"
 ROLLBACK_HELD = (
@@ -96,6 +97,30 @@ def require_supported_lease(config) -> None:
             f"EXOMEM_WRITER_LEASE_URL, or run {ROLLBACK} to return the pages to files")
 
 
+def require_no_governance_catalog(vault_root: Path) -> None:
+    """Refuse a vault whose governance store is at schema v4, the schema that holds an enrolled catalog.
+
+    A store-mode write commits its pages first and publishes the catalog after the commit. Nothing
+    repairs a publication that fails or is killed there, so the catalog would stay behind the store:
+    a restricted caller could still find a trashed or newly restricted page. The migration refuses a
+    file-mode vault whose owner enrolled a catalog. No supported command takes a store-mode vault to v4
+    (the offline `governance-schema commit-migration` refuses one), so the start refuses only a vault
+    changed by hand. Either owner pays one command. Only a readable v4 store refuses: an absent or
+    unreadable one reads as None, and the governed reads fail closed on it.
+    """
+    from ..governance import schema_v4
+    from ..governance import store as governance_store
+
+    version = governance_store.authorization_session_schema_version_if_readable(vault_root)
+    if version is not None and version >= schema_v4.SCHEMA_USER_VERSION:
+        raise connection.CollectionStoreError(
+            GOVERNANCE_CATALOG,
+            "this vault's governance store is at schema v4, whose enrolled catalog store mode does not keep "
+            "in step with its pages: run `evermatter governance-schema status`, then "
+            "`evermatter governance-schema downmigrate` with the activation state digest it shows, to return "
+            f"governance to schema v3, or keep the pages in files ({ROLLBACK} on a store-mode vault)")
+
+
 def require_servable(vault_root: Path) -> None:
     """Admit a store-mode vault on a supported build with a single-host writer lease.
 
@@ -118,6 +143,7 @@ def require_servable(vault_root: Path) -> None:
             f"this vault's pages live in the collection store and this build cannot serve them: run {ROLLBACK} "
             "to return them to files, or start a build that serves store mode")
     require_claim_standing(vault_root)
+    require_no_governance_catalog(vault_root)
 
 
 def require_claim_standing(vault_root: Path) -> None:

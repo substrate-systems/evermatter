@@ -6,11 +6,13 @@ import hashlib
 import json
 import logging
 import sqlite3
+import time
 import uuid
 from contextlib import closing, contextmanager
 from types import SimpleNamespace
 
 import pytest
+import test_governance_active_tuple as active
 
 from exomem import __main__ as cli
 from exomem import commands, doctor, server_runtime, state_migration, state_paths
@@ -115,6 +117,30 @@ def test_startup_on_a_build_with_store_mode_disabled_names_the_rollback(store_mo
     with pytest.raises(CollectionStoreError) as refused:
         server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
     assert refused.value.code == availability.NOT_SERVED
+    assert "evermatter store-mode rollback" in refused.value.reason
+
+
+def test_a_store_mode_vault_with_an_enrolled_governance_catalog_is_not_served(
+        store_mode_vault, monkeypatch, tmp_path):
+    """Defect: a store-mode service starts on a vault whose governance store holds an enrolled catalog,
+    and a catalog publication that fails after a commit leaves that catalog behind the store for good."""
+    now = int(time.time())
+    active._write_workspace(store_mode_vault, active._documents(ceiling=2))
+    enrolled = active._migrate_with_projection_items(store_mode_vault, items=(), now=now)
+    active._configure_custody(
+        monkeypatch,
+        tmp_path / "custody",
+        activation_epoch=1,
+        activation_state_digest=enrolled.activation_state_digest,
+        now=now,
+    )
+    _coordinator(monkeypatch, "http://127.0.0.1:8799", topology="single-host")
+
+    with pytest.raises(CollectionStoreError) as refused:
+        server_runtime.initialize_runtime(load_dotenv_func=lambda **_kwargs: None)
+
+    assert refused.value.code == availability.GOVERNANCE_CATALOG
+    assert "governance-schema downmigrate" in refused.value.reason
     assert "evermatter store-mode rollback" in refused.value.reason
 
 
