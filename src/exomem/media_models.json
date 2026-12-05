@@ -601,7 +601,7 @@
       "quantization": "fp32",
       "file_format": "onnx",
       "digest": "63cd630d14203cdbbcac62ee4e888ca640ae8df210d364e2069fea7d89805cdf",
-      "asset_digest": null,
+      "asset_digest": "a64faff9613e261aa3d53d4c975e593519e8b074dd88c003900b2947133187d9",
       "files": [
         "cyrillic.onnx",
         "cyrillic_dict.txt",

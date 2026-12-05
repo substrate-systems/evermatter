@@ -70,12 +70,13 @@ The tasks run in this order. No task reads a held-out page before task 1 records
 
 ## 4. Load proof
 
-- [ ] 4.1 Run the load budget in the design on a read-only copy of a real picture set, with the local artifact, the values from task 1 and the scripts that passed task 3. Record the peak resident memory after each model load and after the detector and each recogniser read a picture. Reuse the labels of task 1.2, and have the vision-model agent lane label any replaced picture that they do not cover. When rule 1, 2, 3 or 4 fails, drop the script that the design names for that rule, and run task 4 again. When rule 3 fails and the detector set the peak, stop: the reader fails as a whole. Record the verdict here. Record the numbers privately: the added time, the latency ratio interval, the peak memory by stage, the stops by cause, the Latin replacements and the gate and replace rates.
-  Outcome: (record pass or fail for rules 1 to 4 and any script that left the entry. Keep the numbers, the stage that set the memory peak and the Latin replay in the private record.)
+- [x] 4.1 Run the load budget in the design on a read-only copy of a real picture set, with the local artifact, the values from task 1 and the scripts that passed task 3. Record the peak resident memory after each model load and after the detector and each recogniser read a picture. Reuse the labels of task 1.2, and have the vision-model agent lane label any replaced picture that they do not cover. When rule 1, 2, 3 or 4 fails, drop the script that the design names for that rule, and run task 4 again. When rule 3 fails and the detector set the peak, stop: the reader fails as a whole. Record the verdict here. Record the numbers privately: the added time, the latency ratio interval, the peak memory by stage, the stops by cause, the Latin replacements and the gate and replace rates.
+  Outcome: with japanese and cyrillic enabled, rules 1, 2, 3 and 4 pass. No script left the entry, so task 4 ran once. No picture of the copy was replaced, so no label was needed.
 
 ## 5. Publish the served artifact
 
-- [ ] 5.1 When Cyrillic passed tasks 3 and 4, publish the Cyrillic artifact that they measured on the served-models release, and pin its digest and asset digest. Verify that `media_models.check_entry` passes and that an empty artifact directory acquires the artifact through `media_models.ensure_media_model`. When Cyrillic did not pass, remove the artifact from the entry.
+- [x] 5.1 When Cyrillic passed tasks 3 and 4, publish the Cyrillic artifact that they measured on the served-models release, and pin its digest and asset digest. Verify that `media_models.check_entry` passes and that an empty artifact directory acquires the artifact through `media_models.ensure_media_model`. When Cyrillic did not pass, remove the artifact from the entry.
+  Outcome: Cyrillic passed tasks 3 and 4. The measured artifact is published on the served-models release with its asset digest pinned. `check_entry` passes, and an empty artifact directory acquires the artifact and verifies its digest. The drift test of the unpublished pin is removed, because the asset digest now vouches for the bytes.
 
 The pull request merges only after tasks 3, 4 and 5 are done.
 

@@ -1,9 +1,7 @@
 """New media artifacts fetch complete pins and never build on a serving host."""
 
-import hashlib
 import json
 from dataclasses import replace
-from pathlib import Path
 
 import pytest
 
@@ -78,18 +76,3 @@ def test_a_face_model_entry_that_drops_its_licence_sources_is_refused():
 
     with pytest.raises(ValueError, match="names no licence source"):
         media_models.check_entry("face-embed", entry)
-
-
-def test_an_unpublished_second_reader_pin_still_matches_the_build_script_that_made_it():
-    """The build script's own SHA-256 lands in the artifact's source.json, so any edit of the script changes the digest."""
-    from exomem import media_models
-
-    entry = media_models.model_spec("ocr-second-reader")
-    if entry["artifact"]["asset_digest"] is not None:
-        pytest.skip("published: the asset's digest vouches for its bytes, and a later edit of the script drifts nothing")
-    script = Path(__file__).resolve().parents[1] / entry["recipe"]["script"]
-
-    assert hashlib.sha256(script.read_bytes()).hexdigest() == entry["recipe"]["script_sha256"], (
-        f"{entry['recipe']['script']} changed after the ocr-second-reader pin was built: rebuild the artifact "
-        "from the pinned sources, then pin the new artifact.digest and recipe.script_sha256 in media_models.json"
-    )
