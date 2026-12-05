@@ -3472,3 +3472,19 @@ def test_restricted_record_delta_keeps_a_withheld_projection_join(stored, restri
     assert due_state.load(stored)["categories"][family] == {
         ALPHA: {"open": [visible]}, BETA: {"open": [withheld]},
     }
+
+
+def test_a_stored_note_named_with_fullwidth_brackets_takes_an_observation(stored: Path) -> None:
+    rel = f"{NOTES}/Insights/検索の気づき（RRF）.md"
+    body = (
+        "---\ntitle: 検索の気づき（RRF）\ntype: insight\nstatus: active\n---\n# 検索の気づき（RRF）\n\n"
+        "## Observations\n\n- [finding] The fused rank held.\n"
+    ).encode()
+    with store_thread(stored):
+        commit(stored, puts=(write.PagePut(rel, body),))
+        assert call(stored, "read_memory", path=rel)
+        preview = call(
+            stored, "observe_memory", path=rel, operation="validate", category="finding",
+            content="The fused rank held on a second corpus.",
+        )
+    assert preview

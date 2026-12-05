@@ -513,7 +513,8 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
     try:
         stored = resolve_stored_page_target(vault_root, rel)
         if stored is not None:
-            return *stored, False
+            # The store returned the page under its own key, so open that key as found.
+            return *stored, True
         admit_write_target(vault_root, rel)
     except VaultPathError as refusal:
         if refusal.code == "NOT_FOUND":
