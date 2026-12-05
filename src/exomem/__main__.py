@@ -237,17 +237,11 @@ def _bind_vault_flag(raw: list[str]) -> None:
     path = Path(value).expanduser()
     if not path.is_dir():
         return
-    import sqlite3
-
     from . import layout
-    from .collection_store.connection import CollectionStoreError
-    from .state_migration import StateMigrationManifestError
 
     try:
         layout.bind(path)
-    except (layout.LayoutError, OSError, sqlite3.DatabaseError, CollectionStoreError, StateMigrationManifestError):
-        # A vault or store that cannot be read is the command's to report, as status and doctor do; any
-        # other error is a defect and surfaces here.
+    except Exception:  # noqa: BLE001 - the store's read errors are open-ended; the command re-resolves the vault and reports them, and a defect in bind surfaces there
         return
 
 
