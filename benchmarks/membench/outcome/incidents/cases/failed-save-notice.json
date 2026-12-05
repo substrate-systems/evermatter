@@ -12,7 +12,7 @@
       "remote_owner": true,
       "save_fault": {
         "mode": "busy",
-        "seconds": 6,
+        "seconds": 10,
         "then": "refused"
       },
       "pass": {
@@ -65,7 +65,7 @@
       "remote_owner": true,
       "save_fault": {
         "mode": "busy",
-        "seconds": 6
+        "seconds": 10
       },
       "pass": {
         "pages": {
