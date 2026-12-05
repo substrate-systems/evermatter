@@ -99,8 +99,10 @@ REGISTRY: dict[str, Mapped | Excluded] = {
                 "store_binaries", "store_manifest"),
     **_excluded("holds the body of an outside edit; held-edit code reads it on trusted views", "store_held"),
     **_excluded("builder and writer bookkeeping that holds a path or operation and no text",
-                "store_audit", "store_projection_queue", "store_derivation_queue", "graph_dependency_pass",
-                "catalogue_changes"),
+                "store_audit", "store_projection_queue", "graph_dependency_pass", "catalogue_changes"),
+    **_excluded("derivation bookkeeping that holds a path, an operation and the id that the waiting page claims, and "
+                "no text; the id only picks the pages whose bytes a trusted view gives, and a caller's identity "
+                "resolution filters their owners in egress, as for identities", "store_derivation_queue"),
     **_excluded("holds indexed text, and FTS5's own shadow reads look like direct reads to an authorizer",
                 "fts", "title_fts", "tri", "unit_fts", "name_mention_fts"),
     **_excluded("a name walk's bookkeeping: name keys, spellings and Entity paths; the builder reads it, and a status "
