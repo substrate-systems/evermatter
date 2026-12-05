@@ -245,6 +245,7 @@ def extract_text(
     multilingual: bool = False,
     diarize: bool | None = None,
     tracks: object = None,
+    scene_frame: bool = False,
 ) -> ExtractResult:
     """Extract text from a media file. Raises ExtractionUnavailable if no engine fits/installed.
 
@@ -281,7 +282,7 @@ def extract_text(
             result.capture = capture_metadata.read(p, mt)
         return result
     if mt == "image":
-        result = _ocr_image(p)
+        result = _ocr_image(p, scene_frame=scene_frame)
         result.capture = capture_metadata.read(p, mt)
         return result
     if mt == "pdf":
@@ -1489,8 +1490,10 @@ def _ocr_png(source: Path, *, combined: bool = True) -> OcrReading:
         raise ExtractionUnavailable(str(e)) from e
 
 
-def _ocr_image(path: Path) -> ExtractResult:
-    from . import image_codecs, ocr_models
+def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
+    from PIL import ImageOps
+
+    from . import image_codecs, ocr_models, ocr_second_reader
 
     with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
         source = Path(tmp) / "page.png"
@@ -1499,20 +1502,34 @@ def _ocr_image(path: Path) -> ExtractResult:
         except ImportError as error:
             raise ExtractionUnavailable(str(error)) from error
         # Pillow's `with image` closes the file, not the decoded pixels, so `closing` does.
+        # A phone photo stores its pixels sideways with an EXIF orientation; neither reader applies it,
+        # so the picture is turned upright here, as `read_media` shows it. In place: a copy would hold two
+        # decoded images in a child whose memory limit is sized for one.
         with closing(image) as img:
+            ImageOps.exif_transpose(img, in_place=True)
             _save_png_for_ocr(img, source)
         # The decoded image is closed before Tesseract starts: each process has its own
         # VmData limit, so holding both would let one job take two budgets of the cell.
         reading = _ocr_png(source)
+        # The second reader reads the PNG that Tesseract read, so it runs before the file goes.
+        second = ocr_second_reader.read_again(
+            reading, source, tesseract_cmd=resolve_tesseract_cmd(), scene_frame=scene_frame
+        )
     # Words under the confidence floor stay in the sidecar, outside the text every search reads.
     text, low_confidence_text = reading.split(ocr_models.word_floor())
+    engine = "tesseract"
+    if second is not None:
+        engine = second.engine
+        if second.text is not None:
+            # The second reader's text replaces the kept words; all of Tesseract's text leaves search.
+            text, low_confidence_text = second.text, reading.text
     ocr = OcrFacts(
         confidence=reading.confidence, low_confidence_text=low_confidence_text, text_available=bool(text.strip())
     )
     return ExtractResult(
         text=text,
         media_type="image",
-        engine="tesseract",
+        engine=engine,
         ocr=ocr,
     )
 

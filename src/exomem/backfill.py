@@ -53,7 +53,6 @@ from .vault import (
 log = logging.getLogger(__name__)
 
 _EXTRACTED_BY_RE = re.compile(r"(?m)^extracted_by:\s*(.+?)\s*$")
-_PARENT_MEDIA_RE = re.compile(r"(?m)^parent_media:\s*\S")
 _NOT_DONE = {"none", "pending"}
 # Each bulk queue lookup uses one SQLite parameter per binary.
 _REQUEST_LOOKUP_BATCH = 128
@@ -166,14 +165,18 @@ def _needs_retime(sidecar: Path, media_type: str | None, *, diarize: bool | None
 
 
 def _is_frame_child(sidecar: Path) -> bool:
-    """True for a scene-frame child sidecar (`parent_media:` set). Such images never
+    """True for a scene-frame child sidecar (`preserve.is_scene_frame`). Such images never
     get their own ClipIndex rows — the parent video's per-scene vectors own visual
     search — but they DO get sidecars/OCR like any image."""
     try:
-        head = sidecar.read_text("utf-8")[:800]
+        return preserve.is_scene_frame(sidecar.read_text("utf-8"))
     except OSError:
         return False
-    return bool(_PARENT_MEDIA_RE.search(head))
+
+
+def _scene_frame_options(sidecar: Path) -> dict[str, bool]:
+    """The `extract_text` option that keeps the second OCR reader off a video's scene frame."""
+    return {"scene_frame": True} if _is_frame_child(sidecar) else {}
 
 
 def _scenes_done(video: Path) -> bool:
@@ -499,6 +502,8 @@ def backfill_media(
                     options = {} if diarize is None else {"diarize": diarize, "timestamps": True}
                     if tracks is not None:
                         options["tracks"] = tracks
+                    if media_type == "image":
+                        options.update(_scene_frame_options(sidecar))
                     res = extract.extract_text(view, media_type=media_type, vault_root=vault_root, **options)
                 if not _is_automatic_media_candidate(vault_root, f):
                     _purge_suppressed_clip(clip_store, vault_root, f)
@@ -632,7 +637,7 @@ def _ocr_new_scene_frames(
         if not _is_automatic_media_candidate(vault_root, jpg):
             continue
         try:
-            res = extract.extract_text(jpg, media_type="image")
+            res = extract.extract_text(jpg, media_type="image", **_scene_frame_options(frame_sidecar))
             if not _is_automatic_media_candidate(vault_root, jpg):
                 continue
             preserve.update_sidecar_extraction(

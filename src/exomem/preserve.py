@@ -2135,6 +2135,16 @@ def speech_tracks_pin(content: str) -> object | None:
     return parse_frontmatter(content)[0].get(_SPEECH_TRACKS_FIELD)
 
 
+def is_scene_frame(content: str) -> bool:
+    """True for the sidecar of a video's scene frame: `parent_media` names the video it was cut from.
+
+    The media worker's OCR call and both backfill OCR paths read this, so the second OCR reader never
+    reads a scene frame. The worker's CLIP-skip and parent lookups still test the marker themselves
+    (`_PARENT_MEDIA_MARKER`): old debt, not yet routed here.
+    """
+    return bool(parse_frontmatter(content)[0].get("parent_media"))
+
+
 def declared_speech_tracks(content: str) -> tuple[Track, ...] | None:
     """The declaration of tracks this sidecar records, read (`speech_tracks.declaration`); None when it holds none it can read."""
     from .speech_tracks import TrackDeclarationError, declaration

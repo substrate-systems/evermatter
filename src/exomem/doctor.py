@@ -3049,6 +3049,60 @@ def _check_ocr_always_langs() -> DoctorCheck | None:
     )
 
 
+def _check_ocr_second_reader() -> list[DoctorCheck]:
+    """When the second OCR reader is set, say whether it can run and which scripts it reads.
+
+    It reads `ocr_second_reader.diagnose`, the same decision the read path makes, and hashes the model
+    files without downloading one. Unset or off, there is nothing to report.
+    """
+    from . import env_compat, extract, ocr_models, ocr_second_reader
+
+    variable = env_compat.emitted_name(ocr_second_reader.SETTING_ENV)
+    always = env_compat.emitted_name(ocr_models.ALWAYS_LANGS_ENV)
+    diagnosis = ocr_second_reader.diagnose(tesseract_cmd=extract.resolve_tesseract_cmd())
+    if diagnosis is None:
+        return []
+    details = {
+        "setting": diagnosis.value,
+        "scripts": list(diagnosis.scripts),
+        "runnable": list(diagnosis.runnable),
+        "unshipped": list(diagnosis.unshipped),
+    }
+    checks = [
+        _check(
+            "ocr.second_reader", "warn",
+            f"{variable} names {name!r}, which the second reader does not ship, so it reads no {name} text.",
+            f"Remove {name!r} from {variable}, or use `on` for every shipped script.",
+            details=details,
+        )
+        for name in diagnosis.unshipped
+    ]
+    remedies = {
+        "extra": f"Install the `{ocr_second_reader.EXTRA}` extra of the Evermatter package (a managed service gets it with the `media` profile), then restart.",
+        "version": f"Install the `{ocr_second_reader.EXTRA}` extra, which pins the RapidOCR version the entry was measured on, then restart.",
+        "model-file": f"Reinstall the `{ocr_second_reader.EXTRA}` extra so the RapidOCR wheel's model files are the pinned ones.",
+        "artifact": "The reader fetches the served Cyrillic artifact itself when it is published and reachable; until then name only the scripts that run.",
+        "always-read": f"Set {always} to installed Tesseract models, because the second reader reads after that pass.",
+        "cloud": f"Remove {variable} from the cell's environment.",
+    }
+    checks.extend(
+        _check(
+            "ocr.second_reader", "warn",
+            f"The second OCR reader cannot run as set: {problem.detail}.",
+            remedies[problem.cause],
+            details=details,
+        )
+        for problem in diagnosis.problems
+    )
+    if diagnosis.runnable and not diagnosis.problems:
+        checks.append(_check(
+            "ocr.second_reader", "pass",
+            f"The second OCR reader reads {', '.join(diagnosis.runnable)} text in pictures.",
+            details=details,
+        ))
+    return checks
+
+
 def _check_remote_env() -> list[DoctorCheck]:
     required = {
         "EXOMEM_BASE_URL": "Set the public HTTPS base URL, e.g. https://kb.example.com.",
@@ -4799,6 +4853,7 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
             _check_dependency("markitdown", "media"),
             _check_tesseract(required=profile == "media"),
             *filter(None, [_check_ocr_always_langs()]),
+            *_check_ocr_second_reader(),
             _check_asr_backend(),
             _check_asr_prewarm(),
         ])
