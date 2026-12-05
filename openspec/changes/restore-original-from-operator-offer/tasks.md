@@ -13,7 +13,7 @@
 ## 3. Runbook and proof
 
 - [x] 3.1 Rewrite "Restore one original" in `docs/runbooks/cloud-operator-restore.md` as two blocks with a backup-window check, and add the kept-copy line to `docs/agent-guidance/live-cell.md`.
-- [ ] 3.2 Rewrite the cloud-rehearsal `original-fixity` mode around the new blocks. Set a short `EXOMEM_ORIGINAL_FIXITY_PASS_SECONDS` on the cell and wait on the server's `last_pass_at`, not an exec'd pass. Seed two filings with the same bytes, then:
+- [x] 3.2 Rewrite the cloud-rehearsal `original-fixity` mode around the new blocks. Set a short `EXOMEM_ORIGINAL_FIXITY_PASS_SECONDS` on the cell and wait on the server's `last_pass_at`, not an exec'd pass. Seed two filings with the same bytes, then:
   1. delete a suffix-less filed original;
   2. delete the shared pool object;
   3. damage a pooled original;
