@@ -1144,6 +1144,22 @@ def test_a_source_whose_class_the_vault_declares_later_is_accepted_and_applied(
     assert len([page for page in vault.rglob("*.md") if "contract-terms" in page.read_text(encoding="utf-8")]) == 1
 
 
+def test_a_source_with_no_kind_is_refused_before_it_is_accepted(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: an accepted receipt promised a Source that every replay then refused for its missing kind."""
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    _fetch_figures(monkeypatch, tmp_path)
+    kindless = {key: value for key, value in _FIGURES_CAPTURE.items() if key not in ("source_kind", "source_type")}
+    with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"), \
+            pytest.raises(OpError) as refused:
+        _send(_command("capture_source"), vault, kindless, principal=caller, scope=retry,
+              injected=(schema_module.load_source_schema(vault),))
+    assert refused.value.code == "SOURCE_KIND_REQUIRED"
+    # The refused input may be kept for a corrected retry, but no receipt promises the save.
+    assert all(item["status"] == "failed" for item in write_intake.read(vault)["items"])
+
+
 @pytest.mark.parametrize("signed", [False, True], ids=["local-command", "owner-login"])
 def test_failed_saves_list_newest_first_and_open_saves_keep_their_positions(
     vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, signed: bool,
@@ -1809,7 +1825,7 @@ def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path
     with pytest.raises(OpError) as direct:
         _send(record, vault, call)
     assert direct.value.code == "COLLECTION_NOT_FOUND"
-    assert commands.refusal_before_queueing(record, call) is None
+    assert commands.refusal_before_queueing(record, vault, call) is None
     assert commands.declared_refusal_before_queueing(record, call, vault) is None
 
 
@@ -1826,7 +1842,7 @@ def test_a_busy_check_reads_an_omitted_argument_from_the_signature_the_replay_ru
     drops an argument that equals its default, so a changed default would be judged by the old one.
     Both argument checks read only the request."""
     def busy_refusal() -> Exception | None:
-        return commands.refusal_before_queueing(_command(command), call) or (
+        return commands.refusal_before_queueing(_command(command), vault, call) or (
             commands.declared_refusal_before_queueing(_command(command), call, vault)
         )
 

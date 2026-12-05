@@ -10395,18 +10395,23 @@ def _collection_store_thread(func):
                         postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
                     raise
                 write = not (read_only or import_status)
-                if write:
-                    from .commands import refusal_before_store_queue
+                from . import write_intake
 
-                    try:
-                        refusal_before_store_queue(command, Path(injected[0]), kwargs)
-                    except Exception as error:
-                        _record_store_queue_refusal(command, kwargs, Path(injected[0]).resolve(), error,
+                # The intake's own replay or redeem answered its caller already, so nothing waits on it.
+                if write and not write_intake.intake_call_running():
+                    from .commands import refusal_before_queueing
+
+                    control = invoke_control_arguments()
+                    refusal = refusal_before_queueing(
+                        command, Path(injected[0]), {key: value for key, value in kwargs.items() if key not in control}
+                    )
+                    if refusal is not None:
+                        _record_store_queue_refusal(command, kwargs, Path(injected[0]).resolve(), refusal,
                                                     time.monotonic() - entry)
                         from .governance.egress import postfilter_error
 
-                        postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
-                        raise
+                        postfilter_error(command.name, refusal, injected[0], request_kwargs=kwargs)
+                        raise refusal
                 routing = None
                 if write and store_runtime.worker_writes_enabled():
                     routing = store_runtime.route_with_proof(

@@ -439,3 +439,25 @@ def test_a_source_saved_without_a_kind_is_refused_before_it_waits_for_the_store(
     assert refused["code"] == "SOURCE_KIND_REQUIRED"
     # The early refusal is the leaf's own: it still lists the kinds the agent can choose.
     assert "article" in refused["candidates"]
+
+
+def test_a_note_its_own_arguments_refuse_is_refused_before_it_waits_for_the_store(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Every refusal the arguments settle, not only a missing kind, answers before the store queue."""
+    from exomem.collection_store import runtime as store_runtime
+
+    _, call = _serve(tmp_path, monkeypatch)
+
+    def no_route(*_args, **_kwargs):
+        raise AssertionError("the save was routed toward the store queue")
+
+    monkeypatch.setattr(store_runtime, "route_with_proof", no_route)
+    monkeypatch.setattr(store_runtime, "route", no_route)
+
+    refused = call("create_note", {
+        "title": "Release timing", "type": "insight", "summary": "Ships Friday.\nOr Monday.",
+        "content": "The release ships on Friday.\n",
+    })["error"]
+
+    assert refused["code"] == "INVALID_NOTE"

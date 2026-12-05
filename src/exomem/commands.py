@@ -16929,35 +16929,49 @@ def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
     return None if error is None else ValueError(_leaf_error_message(error))
 
 
-#: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
-#: are the registry's own command names; each check reads no page.
-_ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
-    "remember": _note_argument_refusal,
-    "observe_memory": _observation_argument_refusal,
-    "episode_memory": lambda arguments: episode_memory_module.argument_refusal(dict(arguments)),
-    operation_entries.RECORDS.command: record_memory_module.reference_refusal,
-    operation_entries.PLANS.command: plan_memory_module.reference_refusal,
+def _missing_source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The leaf's refusal of a capture that names no kind (`add.capture_kind`), or None.
+
+    Only a missing kind is decided here: whether a named kind records a choice depends on the vault's
+    taxonomy, which a queued save could change, so the leaf decides that. A correction keeps its
+    predecessor's kind, which only the leaf reads. The refusal lists the kinds with counts taken only
+    over the pages this caller may see, so it carries nothing the caller may not see.
+    """
+    if arguments.get("correction") is not None:
+        return None
+    if (arguments.get("source_kind") or "").strip() or (arguments.get("source_type") or "").strip():
+        return None
+    from .cli_ops import OpError
+
+    try:
+        add_module.capture_kind(vault_root, None, unattended=_unattended_capture())
+    except OpError as error:
+        return error
+    return None
+
+
+#: The request-only check of each command whose own arguments can condemn a save before it waits. The keys
+#: are the registry's own command names. A check decides from the arguments alone; a refusal may read the
+#: vault only to list the caller's choices.
+_ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
+    "remember": lambda _vault, arguments: _note_argument_refusal(arguments),
+    "observe_memory": lambda _vault, arguments: _observation_argument_refusal(arguments),
+    "episode_memory": lambda _vault, arguments: episode_memory_module.argument_refusal(dict(arguments)),
+    operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),
+    operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
+    "capture_source": _missing_source_kind_refusal,
+    "add": _missing_source_kind_refusal,
 })
 
 
-def refusal_before_store_queue(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> None:
-    """Raise the refusal a write would get on the store thread, when it is certain before the write queues.
-
-    A refusal raised behind a long write reaches a caller whose wait ran out as an unknown outcome,
-    which it cannot act on. A capture with no kind is refused by the same rule the leaf applies.
-    """
-    if command.name != "capture_source" or arguments.get("correction") is not None:
-        # A correction keeps its predecessor's kind, which only the leaf reads.
-        return
-    _resolve_source_kind_argument(vault_root, arguments.get("source_type"), arguments.get("source_kind"))
-
-
-def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> Exception | None:
+def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
     """The refusal that a save's arguments alone are certain to get, or None.
 
-    A queued receipt promises a save, and a replay that the arguments already condemn would
-    fail only later. Each check reads no page, so a save that depends on an earlier queued
-    save is never refused for what that save has not written yet.
+    A write that waits, in the intake queue or behind a long write on the store thread, reaches a
+    caller whose wait ran out as an unknown outcome; a replay that the arguments already condemn would
+    fail only later. So the intake and the store-thread hop both ask here first. Each check decides
+    from the arguments alone, so a save that depends on an earlier queued save is never refused for
+    what that save has not written yet.
     """
     if reserved := reserved_paths_module.reserved_preflight(command, arguments):
         return reserved_paths_module.mutation_refusal(reserved)
@@ -16976,7 +16990,7 @@ def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> E
             return error
     if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
         try:
-            return check(arguments)
+            return check(vault_root, arguments)
         except Exception:  # noqa: BLE001 - the leaf handles input that the early check cannot judge
             log.debug("a busy %s save could not be checked before queueing", command.name, exc_info=True)
     return None
@@ -17004,7 +17018,7 @@ def declared_refusal_before_queueing(
 ) -> Exception | None:
     """The refusal that a save's values get from what the vault declares, or None.
 
-    `refusal_before_queueing` reads nothing. This one reads a declaration (a collection's manifest, and for
+    `refusal_before_queueing` decides from the arguments alone. This one reads a declaration (a collection's manifest, and for
     Planning the vault's Planning values), so the intake runs it only for a save that is about to queue.
     A refusal for a collection's values holds only while no queued save can
     change that declaration before this one replays: a save of a

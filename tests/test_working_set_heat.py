@@ -939,6 +939,13 @@ def _write_kwargs(name: str) -> dict:
         },
         # A capture with no kind is refused before it reaches the writer path.
         "capture_source": {"source_kind": "article"},
+        # A save its own arguments refuse is refused before it reaches the writer path.
+        "add": {"content": "Body.", "source_kind": "article"},
+        "observe_memory": {"path": INSIGHT, "operation": "add", "category": "operating_constraint",
+                           "content": "A claim."},
+        "plan_memory": {"action": "add", "collection": "Planning", "item": {"title": "Ship it"}, "why": "queue it"},
+        "record_memory": {"action": "append", "collection": "Fixture ledger", "item": {"title": "Entry"},
+                          "why": "record an entry"},
         "govern_memory": {"operation": "commit"},
         # A bare show is a read now; only a change or reset takes the writer path.
         "memory_settings": {"change": {"involvement": "light"}},
