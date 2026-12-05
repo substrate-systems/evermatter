@@ -353,15 +353,20 @@ def apply_settings(settings: Mapping[str, str], *, override: bool) -> bool:
 
 
 def load_dotenv(
-    dotenv_path: str | os.PathLike[str] | None = None, *, override: bool = False
+    dotenv_path: str | os.PathLike[str] | None = None, *, override: bool = False, use_placement: bool = True,
 ) -> bool:
     """Load a `.env` file after renaming its alias names, so only `EXOMEM_X` reaches the environment.
 
     A file that sets only `EVERMATTER_X` gives the process `EXOMEM_X`. Under
     `override` it beats an exported `EXOMEM_X`, exactly as the file's own
     `EXOMEM_X` would; without it, an exported value stays. A placement conflict
-    inside the file raises `SettingsConflict`.
+    inside the file raises `SettingsConflict`. A managed worker already has
+    its placement from the supervisor, so it only applies other settings here.
     """
     settings, conflicts = dotenv_settings(dotenv_path)
+    if not use_placement:
+        settings = {name: value for name, value in settings.items()
+                    if not name.startswith(CANONICAL_PREFIX) or name[len(CANONICAL_PREFIX):] not in PLACEMENT_SETTINGS}
+        conflicts = [conflict for conflict in conflicts if not is_placement(conflict)]
     settle_conflicts(conflicts, source="the .env file")
     return apply_settings(settings, override=override)

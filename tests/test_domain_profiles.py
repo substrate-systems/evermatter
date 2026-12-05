@@ -847,3 +847,4 @@ def test_the_hook_renders_each_served_profile_line_whole_beside_an_unchanged_wor
 def test_the_hook_bound_is_the_largest_one_a_vault_may_set() -> None:
     """The hook cannot import the registry, so the largest vault bound is mirrored and pinned here."""
     assert hook._PROFILES_MAX_CHARS == activation_conventions.BUDGET_BOUNDS["profiles_max_chars"][1]
+    assert hook._REGISTERS_MAX_CHARS == activation_conventions.BUDGET_BOUNDS["domain_registers_max_chars"][1]

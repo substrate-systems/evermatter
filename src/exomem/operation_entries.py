@@ -863,8 +863,10 @@ def _schema_rows():
         review = ("review",) if hasattr(spec.adapter, "takeover") else ()
         # A restore writes the whole shared file, whatever registry selected it.
         restore_review = ("review",) if spec.stem == CATEGORY_SPEC.stem else ()
+        # A registry whose adapter has an inspect view filters it by `context.domain`.
+        domain = ("context",) if hasattr(spec.adapter, "inspect_view") else ()
         for action, fields, required in (
-            ("inspect", ("subject", "registry_scope", "limit", "continuation"), ()),
+            ("inspect", ("subject", "registry_scope", "limit", "continuation", *domain), ()),
             ("propose", ("subject", "proposal", "registry_scope"), ("proposal",)),
             ("save", ("subject", "proposal", "expected_hash", "why", "vocabulary_ref", "vocabulary_fingerprint", "registry_scope", *review), ("proposal", "why")),
             ("history", ("subject", "registry_scope"), ()),

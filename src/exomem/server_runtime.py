@@ -62,7 +62,26 @@ class ServerRuntime:
     derived_drain: Any | None = None
 
 
-def initialize_runtime(*, load_dotenv_func: Callable[..., object]) -> ServerRuntime:
+def resolve_managed_placement() -> tuple[Path, Path]:
+    """Resolve launch placement from this managed process's environment."""
+    from . import state_paths
+
+    env_compat.refuse_process_conflicts()
+    return resolve_vault().resolve(), state_paths.state_store_root().resolve()
+
+
+def checked_managed_placement(paths: tuple[Path, Path], expected: str | None, *, before: str) -> str:
+    from . import managed_stop
+
+    placement = managed_stop.worker_placement(*paths)
+    if expected is not None and placement != expected:
+        raise ValueError(f"managed replacement placement changed before {before}")
+    return placement
+
+
+def initialize_runtime(
+    *, load_dotenv_func: Callable[..., object], managed_socket: Path | None = None,
+) -> ServerRuntime:
     """Initialize process-local server runtime state.
 
     ``load_dotenv_func`` is injected from ``server.py`` so tests that monkeypatch
@@ -72,10 +91,20 @@ def initialize_runtime(*, load_dotenv_func: Callable[..., object]) -> ServerRunt
     A placement setting that the process environment or the file sets under two
     names refuses the start.
     """
-    from . import cloud_cell
+    from . import cloud_cell, managed_runtime, managed_stop
 
     env_compat.refuse_process_conflicts()
     cloud_cell.resource_policy()
+    launch_placement = None
+    if managed_socket is not None:
+        if managed_stop.exact_cleanup_armed(managed_stop.read_intent(managed_socket.parent)):
+            raise RuntimeError("an exact cleanup is armed for the managed unit")
+        launch_placement = resolve_managed_placement()
+        refresh_placement = managed_runtime.launcher_expected_placement(managed_socket.parent)
+        if refresh_placement is not None and launch_placement != refresh_placement:
+            raise ValueError("managed launcher recovery uses a different vault or state directory")
+        expected = os.environ.pop(managed_stop.EXPECTED_PLACEMENT_ENV, None)
+        placement = checked_managed_placement(launch_placement, expected, before="startup")
 
     if cloud_cell.cloud_mode_enabled():
         # A cloud cell reads no `.env` file: configuration comes only from the
@@ -95,10 +124,19 @@ def initialize_runtime(*, load_dotenv_func: Callable[..., object]) -> ServerRunt
         # vault, whose files remote writers can plant.
         dotenv_path = working_directory_dotenv()
         if dotenv_path is not None:
-            load_dotenv_func(dotenv_path=dotenv_path, override=True)
+            if managed_socket is None:
+                load_dotenv_func(dotenv_path=dotenv_path, override=True)
+            else:
+                load_dotenv_func(dotenv_path=dotenv_path, override=True, use_placement=False)
     env_compat.promote_legacy()
 
-    vault_root = resolve_vault()
+    if managed_socket is None:
+        vault_root = resolve_vault()
+    else:
+        vault_root, state_root = launch_placement
+        os.environ["EXOMEM_VAULT_PATH"] = str(vault_root)
+        os.environ["EXOMEM_STATE_ROOT"] = str(state_root)
+        managed_stop.configure_worker(managed_socket, vault_root, placement=placement)
     from . import state_migration
     from .vault_store import availability
 
@@ -150,7 +188,9 @@ class LocalRuntimeActivation:
         self._timer: threading.Timer | None = None
         self._thread: threading.Thread | None = None
         self.media_worker: Any | None = None
+        self._media_worker_absence_proven = True
         self.file_watcher: Any | None = None
+        self._retired_file_watcher_stopped = True
         self.vault_projector: Any | None = None
         self.derived_drain: Any | None = None
         self.write_intake: Any | None = None
@@ -290,6 +330,7 @@ class LocalRuntimeActivation:
         if self._shutdown.is_set():
             self._stop_background_workers()
             return
+        self._start_component("file census", self._start_file_census)
         self._start_component("semantic drain", self._start_semantic_drain)
         if self._shutdown.is_set():
             self._stop_background_workers()
@@ -325,17 +366,7 @@ class LocalRuntimeActivation:
             return
         # Lazily, once the drain is done and off this thread: nothing below
         # waits on a matrix load, and the reaper still frees it when idle.
-        self.matrix_warmup = threading.Thread(
-            target=_warm_embedding_matrix,
-            args=(self.vault_root,),
-            name="exomem-matrix-warm",
-            daemon=True,
-        )
-        try:
-            self.matrix_warmup.start()
-        except Exception:
-            self.matrix_warmup = None
-            raise
+        self._start_matrix_warmup(self.vault_root)
         starters = (
             ("graph drain", self._start_graph_drain),
             ("vocabulary recovery", self._start_vocabulary_recovery),
@@ -459,11 +490,13 @@ class LocalRuntimeActivation:
         lexstore.forget_adopted_catalog(self.vault_root)
         freshness.invalidate(self.vault_root)
         readiness.unmanage_runtime()
+        if watcher is not None:
+            self._retired_file_watcher_stopped = False
         self.file_watcher = None
         stop = getattr(watcher, "stop", None)
         if callable(stop):
             try:
-                stop()
+                self._retired_file_watcher_stopped = stop() is True
             except Exception:  # noqa: BLE001 - fallback is already authoritative
                 log.warning(
                     "file watcher shutdown after recall downgrade failed",
@@ -491,9 +524,9 @@ class LocalRuntimeActivation:
             missing = "retrieval_catalog" if not catalog_ready else "semantic_corpus"
             readiness.wait(missing, timeout=0.1)
 
-    def _stop_background_workers(self) -> None:
-        """Stop workers already owned by this activation during shutdown."""
-        from . import import_filing, maintenance_jobs, working_set_runtime, write_intake
+    def _stop_background_workers(self) -> bool:
+        """Stop owned workers and report whether timed joins left a repair producer alive."""
+        from . import import_filing, lexstore, maintenance_jobs, working_set_runtime, write_intake
 
         # First, so no queued save starts a replay while the workers below stop; a replay in
         # flight is claimed by this process and re-claimed after the restart.
@@ -503,10 +536,11 @@ class LocalRuntimeActivation:
         import_filing.stop(self.vault_root)
         working_set_runtime.stop_builds(self.vault_root)
         # Jobs commit in chunks, so each stops at its next checkpoint and a restart can plan the rest again.
-        maintenance_jobs.stop_all(self.vault_root)
+        producers_stopped = maintenance_jobs.stop_all(self.vault_root) is True
         with self._lock:
             # The retry lock prevents any later repair scheduling after stop.
             self._catalogue_stop.set()
+            lexstore.wake_managed_repair_recovery()
         if self.graph_drain is not None:
             from . import graph_drain
 
@@ -531,16 +565,22 @@ class LocalRuntimeActivation:
             from . import face_scan
 
             face_scan.stop_backfill(self.vault_root, timeout=5)
+        watcher = self.file_watcher
+        if watcher is None and not self._retired_file_watcher_stopped:
+            producers_stopped = False
+        if self.media_worker is None and not self._media_worker_absence_proven:
+            producers_stopped = False
         semantic_failure = None
         for label, worker in (
             ("semantic drain", self.semantic_drain),
             ("derived drain", self.derived_drain),
             ("media", self.media_worker),
-            ("file watcher", self.file_watcher),
+            ("file watcher", watcher),
             ("vault projector", self.vault_projector),
         ):
             stop = getattr(worker, "stop", None)
             if not callable(stop):
+                producers_stopped = producers_stopped and worker is None
                 continue
             try:
                 if worker is self.vault_projector:
@@ -549,11 +589,15 @@ class LocalRuntimeActivation:
                     # Last of the writers to stop, it first works through the queue, bounded.
                     stop(drain=projector.DRAIN_ON_STOP_SECONDS)
                 else:
-                    stop()
+                    result = stop()
+                    if label in {"media", "file watcher"} and result is not True:
+                        producers_stopped = False
             except Exception as error:  # noqa: BLE001 - shutdown still has to join activation
+                producers_stopped = False
                 if label == "semantic drain":
                     semantic_failure = error
                 log.warning("%s runtime shutdown failed", label, exc_info=True)
+        lexstore.preserve_pending_managed_repair(self.vault_root)
         from . import dreamer
 
         # Hosting covers a worker the setting started after this activation.
@@ -561,6 +605,7 @@ class LocalRuntimeActivation:
             try:
                 _stop_dreamer()
             except Exception:  # noqa: BLE001 - shutdown still has to join activation
+                producers_stopped = False
                 log.warning("dreamer runtime shutdown failed", exc_info=True)
         self._vocabulary_stop.set()
         self._join_vocabulary_recovery()
@@ -574,6 +619,11 @@ class LocalRuntimeActivation:
             raise RuntimeError("import filer is still running during shutdown")
         if semantic_failure is not None:
             raise RuntimeError("semantic drain is still running during shutdown") from semantic_failure
+        return producers_stopped and all(
+            worker is None or (isinstance(worker, threading.Thread) and not worker.is_alive())
+            for worker in (self.original_fixity, self.media_replicas, self.review_pass,
+                           self.vault_backup, self.vocabulary_recovery, self.dreamer)
+        )
 
     def _join_vocabulary_recovery(self) -> None:
         """Join the recovery watcher, bounded; it exits within one poll."""
@@ -595,6 +645,7 @@ class LocalRuntimeActivation:
             )
 
     def _start_media_worker(self, vault_root: Path) -> None:
+        self._media_worker_absence_proven = bool(os.environ.get(media_engines.RUNTIME_DISABLE_ENV))
         self.media_worker = _start_media_worker(vault_root)
         if self.media_worker is not None:
             from . import face_scan
@@ -607,6 +658,21 @@ class LocalRuntimeActivation:
 
     def _start_compute_runtime(self, vault_root: Path) -> None:
         _start_compute_runtime(vault_root, owner=self)
+
+    def _start_matrix_warmup(self, vault_root: Path) -> None:
+        from . import managed_stop, readiness
+
+        readiness.set_matrix_warm("running")
+        try:
+            self.matrix_warmup = managed_stop.start_work_thread(
+                lambda: _warm_embedding_matrix(vault_root), name="exomem-matrix-warm",
+            )
+        except (OSError, ValueError):
+            log.warning("could not verify the matrix warm reservation", exc_info=True)
+            readiness.set_matrix_warm("failed")
+            return
+        if self.matrix_warmup is None:
+            readiness.set_matrix_warm("deferred")
 
     def _join_native_workers(self) -> None:
         """Finish owned native work after activation can no longer assign workers."""
@@ -738,11 +804,15 @@ class LocalRuntimeActivation:
         from . import find_corpus, lexstore, readiness, warmup
 
         backoff = CATALOGUE_RECOVERY_FIRST_BACKOFF_SECONDS
-        while not self._catalogue_stop.wait(backoff):
+        restored_stop_repair = False
+        while lexstore.wait_for_repair_request(self._catalogue_stop, backoff):
             with self._lock:
                 if self._shutdown.is_set() or self._catalogue_stop.is_set():
                     return
                 try:
+                    matrix_deferred = readiness.matrix_warm_state() == "deferred"
+                    if matrix_deferred:
+                        self._start_matrix_warmup(vault_key)
                     if find_corpus.store_serves(vault_key):
                         pending = (
                             readiness.warm_started()
@@ -750,7 +820,10 @@ class LocalRuntimeActivation:
                             and not warmup.prove_store_retrieval(vault_key)
                         )
                     else:
+                        if not restored_stop_repair:
+                            restored_stop_repair = lexstore.restore_managed_stop_repair(vault_key)
                         pending = lexstore.retry_pending_repair(vault_key)
+                    pending = pending or matrix_deferred
                 except Exception:  # noqa: BLE001 - retry ownership must survive transient failure
                     log.warning("catalogue recovery retry failed", exc_info=True)
                     pending = True
@@ -802,13 +875,19 @@ class LocalRuntimeActivation:
     def _start_file_watcher(self, vault_root: Path) -> None:
         watcher = self.file_watcher
         if watcher is None:
+            self._retired_file_watcher_stopped = bool(os.environ.get("EXOMEM_DISABLE_FILE_WATCHER"))
             self.file_watcher = _start_file_watcher(vault_root)
         elif not watcher.start():
-            watcher.stop()
+            self._retired_file_watcher_stopped = watcher.stop() is True
             self.file_watcher = None
 
     def _start_vault_projector(self, vault_root: Path) -> None:
         self.vault_projector = _start_vault_projector(vault_root)
+
+    def _start_file_census(self, _vault_root: Path) -> None:
+        start = getattr(self.file_watcher, "start_census_publisher", None)
+        if start is not None:
+            start()
 
     def _start_projector_for_the_stop_drain(self) -> None:
         """Start the vault projector at the stop when activation has not, if it has work.
@@ -859,7 +938,7 @@ class LocalRuntimeActivation:
             # The shutdown's stop, as the watcher's own recovery handles it.
             log.info("startup graph recovery cancelled")
 
-    async def _finish_shutdown(self) -> None:
+    async def _finish_shutdown(self, *, server: Any = None) -> None:
         """Finish the tracked shutdown before process teardown."""
         with self._lock:
             self._shutdown.set()
@@ -886,8 +965,9 @@ class LocalRuntimeActivation:
         await anyio.to_thread.run_sync(self._join_native_workers)
         # Recheck the stopped owners after the final join: a timed stop
         # that subsequently finished is no longer a shutdown failure.
+        producers_stopped = False
         try:
-            await anyio.to_thread.run_sync(self._stop_background_workers)
+            producers_stopped = await anyio.to_thread.run_sync(self._stop_background_workers)
         except RuntimeError as error:
             shutdown_error = error
         else:
@@ -905,7 +985,7 @@ class LocalRuntimeActivation:
             )
             if not drained:
                 shutdown_error = RuntimeError("graph rebuilds are still running during shutdown")
-        from . import service_standby, writer_lease
+        from . import managed_stop, service_standby, writer_lease
 
         if not self._deferred and shutdown_error is None:
             # Only after every worker that writes has stopped, so the final flush cannot move the head.
@@ -913,6 +993,7 @@ class LocalRuntimeActivation:
             try:
                 await anyio.to_thread.run_sync(writer_lease.stop_server_lifecycle)
             except Exception:  # noqa: BLE001 - an unreleased lease expires on its TTL; the rest of shutdown goes on
+                producers_stopped = False
                 log.warning("writer lease handback at stop failed", exc_info=True)
         # A discarded standby must not leave the catalogue it built
         # behind; a no-op for any worker that is not an unpromoted one.
@@ -921,6 +1002,23 @@ class LocalRuntimeActivation:
         await anyio.to_thread.run_sync(service_standby.discard)
         if shutdown_error is not None:
             raise shutdown_error
+        if not self._deferred and producers_stopped and managed_stop.worker_directory() is not None:
+            from . import file_watcher, find, foreground_activity, lexstore, upload_sessions
+
+            recovery = self.catalogue_recovery
+            if recovery is not None:
+                await anyio.to_thread.run_sync(lambda: recovery.join(timeout=CATALOGUE_RECOVERY_FIRST_BACKOFF_SECONDS))
+                if recovery.is_alive():
+                    return
+            if (
+                getattr(server, "_closing_app_lifespan", None) is False
+                and not foreground_priority.in_flight()
+                and not foreground_activity.foreground_active(self.vault_root)
+                and upload_sessions.publications_idle()
+                and file_watcher.self_write_publications_idle()
+                and find.await_recall_resolver_warm(timeout=0)
+            ):
+                await anyio.to_thread.run_sync(lexstore.settle_pending_managed_repair, self.vault_root)
 
     def lifespan(self):
         """Arm a fallback for clients that never call the liveness endpoint."""
@@ -941,7 +1039,7 @@ class LocalRuntimeActivation:
             finally:
                 with anyio.CancelScope(shield=True):
                     # Retain cleanup through repeated parent cancellation until owned workers finish.
-                    cleanup = asyncio.create_task(self._finish_shutdown())
+                    cleanup = asyncio.create_task(self._finish_shutdown(server=_server))
                     cancellation = None
                     while True:
                         try:
@@ -1081,8 +1179,7 @@ def _warm_request_path(vault_root: Path) -> None:
 def _warm_embedding_matrix(vault_root: Path) -> None:
     """Warm a retained corpus matrix without scanning the disk-only profile.
 
-    Readiness publishes the outcome as `running`, `finished`, `skipped` or `failed`, so an unattended
-    install can wait for it instead of reading a log line.
+    Readiness gives unattended installs the outcome. A stop can defer the start of this work.
     """
     from . import readiness, warmup
 
@@ -1102,8 +1199,20 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
             if publication is None or not passage_evidence.declared_sources(vault_root, publication):
                 readiness.set_matrix_warm("skipped")
                 return
+            from . import managed_stop
+
             index = embeddings.get_embedding_index(vault_root)
-            for loading in (index.prepare_passage_terms(), index.prepare_passage_matrix()):
+            # Either load starts nothing while a stop holds the reservation, as when it has nothing to load. A claim
+            # held while they start keeps a stop out, so a start that returns nothing had nothing to load.
+            permit = managed_stop.claim_work()
+            if permit is None:
+                readiness.set_matrix_warm("deferred")
+                return
+            try:
+                loads = (index.prepare_passage_terms(), index.prepare_passage_matrix())
+            finally:
+                permit.close()
+            for loading in loads:
                 if loading is not None:
                     loading.join()
         else:
@@ -1112,7 +1221,11 @@ def _warm_embedding_matrix(vault_root: Path) -> None:
             # The load a cold recall starts: it reads off the index lock, so a
             # recall meanwhile reports the dense lane warming and never waits.
             index = embeddings.get_embedding_index(vault_root)
-            index.start_corpus_matrix_load().join()
+            loading = index.start_corpus_matrix_load()
+            if loading is None:
+                readiness.set_matrix_warm("deferred")
+                return
+            loading.join()
         # The load logs its own failure and records it on the index; joining it proves it ended, not that it worked.
         failed = index.matrix_load_failed()
     except Exception:  # noqa: BLE001 - a warm is never load-bearing

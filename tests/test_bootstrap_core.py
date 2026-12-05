@@ -57,7 +57,7 @@ CORE_HEADROOM_WARNING_BYTES = 512
 #: what is not, so the exclusion never reads as a rule against identity numbers.
 SECTION_BYTE_CEILINGS = {
     "authoring": 23_140,
-    "vocabulary": 11_900,
+    "vocabulary": bootstrap_core.VOCABULARY_SECTION_MAX_BYTES,
     # Raised from 5,900 to 6,600 for the `grounding` block (about 640 bytes): the check-Records-
     # before-recommending rules the compact profile serves (speak-plainly-to-agents).
     "records_planning": 6_600,

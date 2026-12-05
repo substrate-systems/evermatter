@@ -2533,7 +2533,7 @@ def converge_derived_component(
     if key not in _DERIVED_COMPONENT_REPORT_KEY:
         return False
     root = Path(vault_root)
-    from . import claims, derived_receipts, mode, recall_policy, semantic_drain
+    from . import claims, derived_receipts, index_paths, mode, recall_policy, semantic_drain
 
     # A page a newer batch carries is that batch's to converge. Replaying it here
     # races every later write: a shared page such as the vault log changes on each
@@ -2556,7 +2556,12 @@ def converge_derived_component(
                 key != DerivedComponent.CLAIMS.value or claims.claim_level_enabled()
             )
             for path in paths if enabled else ():
-                if path.after_hash is None or not recall_policy.is_recall_candidate(root, root / path.rel_path):
+                target = root / path.rel_path
+                if (
+                    path.after_hash is None
+                    or not index_paths.is_embeddable_path(target)
+                    or not recall_policy.is_recall_candidate(root, target)
+                ):
                     continue
                 if not semantic_drain.publication_ready(root, path.rel_path, expected_hash=path.after_hash, claims_required=key == DerivedComponent.CLAIMS.value):
                     semantic_outcome = "pending"
