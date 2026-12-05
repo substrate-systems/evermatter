@@ -138,23 +138,92 @@ def enqueue(
 
     The upsert moves the revision forward and keeps the oldest queue time; new bytes clear an earlier
     failure, so the path is derived again. ``metered`` names the paths of an original, whose derived
-    rows the vault's disk floor meters when the drain writes them.
+    rows the vault's disk floor meters when the drain writes them. Each ``derive`` intent records the
+    id that its stored page claims (``claimants``), read from the bytes that this transaction holds.
     """
+    claims = _claims(tx, derived)
     rows = [
-        *((rel, DERIVE, int(rel in metered), int(rel in moved)) for rel in derived),
-        *((rel, REFRESH, 0, 0) for rel in refreshed),
+        *((rel, DERIVE, int(rel in metered), int(rel in moved), claims[rel]) for rel in derived),
+        *((rel, REFRESH, 0, 0, None) for rel in refreshed),
     ]
     if not rows:
         return
     tx.execute(
-        "INSERT INTO store_derivation_queue(path, revision, operation, queued_at, metered, relationship_move) "
-        "SELECT value->>0, ?1, value->>1, ?2, value->>2, value->>3"
+        "INSERT INTO store_derivation_queue(path, revision, operation, queued_at, metered, relationship_move, claim) "
+        "SELECT value->>0, ?1, value->>1, ?2, value->>2, value->>3, value->>4"
         " FROM json_each(?3) WHERE 1 ORDER BY key "
         "ON CONFLICT(path) DO UPDATE SET revision = excluded.revision, operation = excluded.operation, "
         "relationship_move = MAX(relationship_move, excluded.relationship_move), "
-        "metered = excluded.metered, attempts = 0, failed_code = NULL, retry_at = NULL",
+        "metered = excluded.metered, claim = excluded.claim, attempts = 0, failed_code = NULL, retry_at = NULL",
         (revision, now, json.dumps(rows)),
     )
+
+
+def _claims(conn: Connection, paths: Iterable[str]) -> dict[str, str]:
+    """The id that the stored page at each of ``paths`` claims (``memory_refs.claimed_id``): '' for a
+    path that holds no page or a page that claims none. Only a page that can hold an id is read."""
+    from .. import memory_refs
+
+    claims = dict.fromkeys(paths, "")
+    readable = [path for path in claims if memory_refs.may_claim_id(path)]
+    for path, body in _bodies(conn, readable) if readable else ():
+        claims[path] = memory_refs.claimed_id(path, body)
+    return claims
+
+
+def fill_claims(conn: Connection) -> None:
+    """Record the claim of each ``derive`` intent that holds none (NULL), from its stored page.
+
+    The schema migration that adds claims runs it for the intents already queued, and so does a
+    path that queues intents without one (``migrate``).
+    """
+    unknown = [path for (path,) in conn.execute(
+        "SELECT path FROM store_derivation_queue WHERE operation = ? AND claim IS NULL", (DERIVE,)
+    )]
+    conn.executemany(
+        "UPDATE store_derivation_queue SET claim = ? WHERE path = ?",
+        [(claim, path) for path, claim in _claims(conn, unknown).items()],
+    )
+
+
+def claimants(
+    conn: Connection, ids: Iterable[str] = (), *, id_range: tuple[str, str] | None = None,
+) -> list[str] | None:
+    """The paths of the pending ``derive`` intents whose page could hold one of ``ids``, or an id in
+    ``id_range`` (from, before), in indexed reads: each intent whose recorded claim matches, and each
+    whose claim is unknown (NULL).
+
+    None when the store records no claims (its writer has not migrated it yet) or when more than
+    ``UNDERIVED_CAP`` claims are unknown: the caller then reads every pending page
+    (``underived_parsed`` without paths), which refuses a backlog past the cap.
+    """
+    try:
+        unknown = conn.execute(
+            "SELECT path FROM store_derivation_queue WHERE claim IS NULL AND operation = ? LIMIT ?",
+            (DERIVE, UNDERIVED_CAP + 1),
+        ).fetchall()
+    except OperationalError:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(store_derivation_queue)")}
+        if "claim" in columns:
+            raise
+        return None
+    if len(unknown) > UNDERIVED_CAP:
+        return None
+    found = [path for (path,) in unknown]
+    wanted = list(dict.fromkeys(ids))
+    for start in range(0, len(wanted), read.KEYS_PER_QUERY):
+        batch = wanted[start : start + read.KEYS_PER_QUERY]
+        found.extend(path for (path,) in conn.execute(
+            "SELECT path FROM store_derivation_queue WHERE operation = ? "
+            f"AND claim IN ({', '.join('?' * len(batch))})",
+            (DERIVE, *batch),
+        ))
+    if id_range is not None:
+        found.extend(path for (path,) in conn.execute(
+            "SELECT path FROM store_derivation_queue WHERE operation = ? AND claim >= ? AND claim < ?",
+            (DERIVE, *id_range),
+        ))
+    return list(dict.fromkeys(found))
 
 
 @dataclass(slots=True)
@@ -518,8 +587,9 @@ def underived_parsed(
 
     With ``paths``, only those pages count, each in a keyed read: the cost follows the caller's own
     paths, whatever the backlog. A check that asks about those pages alone, or that asks whether the
-    rows it found belong to a pending page, takes this form. Without ``paths``, every page counts,
-    for a check that any pending page could change (a new link, a claimed id): its cost follows the
+    rows it found belong to a pending page, takes this form, as does a check by id, which reads the
+    pages that claim it (``claimants``). Without ``paths``, every page counts, for a check that any
+    pending page could change (a new link, an id in a store whose claims are not known): its cost follows the
     backlog, so more than ``UNDERIVED_CAP`` pending pages refuse it with ``read.backlog_too_large()``
     before it reads one. The store thread derives the backlog between requests, so the retry finds it
     smaller. Only an intent that still has attempts left counts toward the cap: one that used up its
