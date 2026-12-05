@@ -13,8 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
+from exomem import __version__ as release
 from exomem import canary_systemd as monitor
 from exomem import doctor
+from exomem.install_info import DISTRIBUTION_NAMES
 
 
 @pytest.fixture
@@ -285,6 +287,147 @@ def test_install_leaves_owned_units_private_and_observer_independently_pinned(
     configuration["environment_file"].chmod(0o644)
     with pytest.raises(ValueError):
         monitor.install(unit_dir=units, **configuration)
+
+
+@pytest.fixture
+def recorded_commands(monkeypatch):
+    """Every command the adapter would run; the observer identity probe answers like a real one."""
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(
+            stdout=json.dumps({"mode": "installed", "version": "9.0.0", "role": "observer-only"})
+        )
+
+    monkeypatch.setattr(monitor, "_run", run)
+    return commands
+
+
+@pytest.fixture
+def new_observer(tmp_path):
+    python = tmp_path / "observers" / "2.0.0" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(sys.executable)
+    return python
+
+
+def test_refresh_keeps_the_installed_configuration_and_swaps_only_the_interpreter(
+    installed, new_observer, recorded_commands
+):
+    observed = monitor.refresh(observer_python=new_observer, unit_dir=installed.units)
+    assert observed["state"] == "scheduled"
+    assert observed["observer"]["version"] == "9.0.0"
+    # The new interpreter, not the installed one, verifies itself as the observer.
+    assert recorded_commands[0][0] == str(new_observer)
+    assert ["systemctl", "--user", "enable", "--now", monitor.TIMER] in recorded_commands
+    expected = monitor.render_units(
+        **{
+            **installed.configuration,
+            "observer_python": new_observer,
+            "interval": 300.0,
+            "call_timeout": 30.0,
+            "execution_timeout": 120.0,
+        }
+    )
+    for name, text in expected.items():
+        assert (installed.units / name).read_text() == text
+
+
+def test_refresh_with_no_installed_unit_does_nothing(tmp_path, new_observer, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise AssertionError("an absent observer must not reach systemd")
+
+    monkeypatch.setattr(monitor, "_run", refuse)
+    monkeypatch.setattr(monitor, "_properties", refuse)
+    assert monitor.refresh(observer_python=new_observer, unit_dir=tmp_path) == {"state": "absent"}
+    assert not any((tmp_path / name).exists() for name in (monitor.SERVICE, monitor.TIMER))
+
+
+def test_refresh_leaves_a_disabled_timer_disabled(installed, new_observer, recorded_commands):
+    installed.properties[(monitor.TIMER, "Unit")]["UnitFileState"] = "disabled"
+    observed = monitor.refresh(observer_python=new_observer, unit_dir=installed.units)
+    assert observed["state"] == "disabled"
+    assert str(new_observer) in (installed.units / monitor.SERVICE).read_text()
+    assert not any(
+        "enable" in command or command[0] == "systemd-run" for command in recorded_commands
+    )
+
+
+def test_refresh_puts_the_previous_interpreter_back_when_the_new_observer_cannot_be_scheduled(
+    installed, new_observer, monkeypatch
+):
+    probes = []
+
+    def run(command, **kwargs):
+        if command[0] == "systemd-run":
+            probes.append(command)
+            if len(probes) == 1:
+                raise subprocess.CalledProcessError(78, command, stderr="private env path")
+        return SimpleNamespace(
+            stdout=json.dumps({"mode": "installed", "version": "9.0.0", "role": "observer-only"})
+        )
+
+    monkeypatch.setattr(monitor, "_run", run)
+    observed = monitor.refresh(observer_python=new_observer, unit_dir=installed.units)
+    assert observed == {"state": "unchanged", "failure": "refresh-failed"}
+    unchanged = monitor.render_units(
+        **{
+            **installed.configuration,
+            "interval": 300.0,
+            "call_timeout": 30.0,
+            "execution_timeout": 120.0,
+        }
+    )
+    for name, text in unchanged.items():
+        assert (installed.units / name).read_text() == text
+
+
+@pytest.fixture
+def release_layout(installed, tmp_path):
+    """The installed observer lives in a release-named virtual environment."""
+    python = tmp_path / "recall-canary" / "0.1.0" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.symlink_to(sys.executable)
+    (python.parent.parent / "pyvenv.cfg").write_text("")
+    command = installed.properties[(monitor.SERVICE, "Service")]["ExecStart"][0]
+    command[0] = command[1][0] = str(python)
+    return python.parent.parent
+
+
+def test_upgrade_builds_this_release_beside_the_installed_environment_and_runs_its_refresh(
+    installed, release_layout, monkeypatch
+):
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return SimpleNamespace(stdout=json.dumps({"state": "scheduled"}))
+
+    monkeypatch.setattr(monitor, "_run", run)
+    monkeypatch.setenv("EXOMEM_UV", "uv-for-test")
+    assert monitor.upgrade(unit_dir=installed.units) == {"state": "scheduled"}
+    environment = release_layout.parent / release
+    python = str(environment / "bin" / "python")
+    venv = ["uv-for-test", "venv", "--allow-existing", "--python", sys.executable]
+    assert [*venv, str(environment)] in commands
+    pinned = f"{DISTRIBUTION_NAMES[-1]}=={release}"
+    assert any(
+        command[:3] == ["uv-for-test", "pip", "install"] and pinned in command and python in command
+        for command in commands
+    )
+    # The observer that will run judges itself, isolated from the worker's import path.
+    refresh = [python, "-I", "-m", "exomem.canary_systemd", "refresh", "--observer-python", python]
+    assert refresh in commands
+    assert release_layout.is_dir()
+
+
+def test_upgrade_refuses_an_observer_that_is_not_in_a_virtual_environment(installed, monkeypatch):
+    built = []
+    monkeypatch.setattr(monitor, "_run", lambda command, **kwargs: built.append(command))
+    with pytest.raises(ValueError):
+        monitor.upgrade(unit_dir=installed.units)
+    assert built == []
 
 
 def test_doctor_surfaces_the_adapter_state_without_a_probe(monkeypatch):

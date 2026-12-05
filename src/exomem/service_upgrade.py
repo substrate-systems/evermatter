@@ -239,7 +239,8 @@ def _staged_identity(python: Path, *, wheel: bool = False) -> dict[str, object]:
     }
 
 
-def _uv() -> str:
+def resolve_uv() -> str:
+    """The project's pinned uv from the working directory, else the uv on PATH."""
     local = Path.cwd() / ".uvbin" / "uv"
     executable = os.environ.get("EXOMEM_UV") or (str(local) if local.is_file() else shutil.which("uv"))
     if not executable:
@@ -494,7 +495,7 @@ def _stage_into(
         requirement = f"{requirement} @ {snapshot.as_uri()}#sha256={digest}"
     elif package_version:
         requirement += f"=={package_version}"
-    uv = _uv()
+    uv = resolve_uv()
     for command in (
         [uv, "venv", "--python", str(launcher), str(environment)],
         [uv, "pip", "install", "--refresh-package", distribution, "--python", str(target_python),

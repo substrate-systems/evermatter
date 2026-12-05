@@ -1626,6 +1626,56 @@ def test_a_failed_managed_upgrade_says_whether_the_service_still_serves(
     assert "systemctl --user stop" not in Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
 
 
+def _managed_upgrade_with_recall_canary(tmp_path: Path, *, canary_installed: bool) -> tuple[subprocess.CompletedProcess, str]:
+    """Run a managed upgrade whose new release's interpreter fails any canary_systemd call."""
+    active = tmp_path / "candidate-python"
+    _write_executable(
+        active,
+        """\
+        #!/bin/sh
+        echo "active python $*" >> "$TRACE_FILE"
+        case "$*" in *canary_systemd*) exit 1 ;; esac
+        """,
+    )
+    served = {
+        "ok": True,
+        "phase": "ready",
+        "active": {"python": str(active), "version": "0.80.0"},
+    }
+    env, unit = _managed_install(tmp_path, f"printf '%s\\n' {shlex.quote(json.dumps(served))}; exit 0")
+    if canary_installed:
+        (unit.parent / "exomem-recall-canary.service").touch()
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--profile", "lean", "--cli-sync", "never"],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    return result, Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
+
+
+def test_a_recall_canary_that_cannot_move_warns_and_never_fails_the_managed_upgrade(
+    tmp_path: Path,
+) -> None:
+    require_posix_executable_scripts()
+    result, trace = _managed_upgrade_with_recall_canary(tmp_path, canary_installed=True)
+    assert result.returncode == 0, result.stderr
+    assert "active python -I -m exomem.canary_systemd upgrade" in trace
+    assert "upgrade: the recall canary was not moved to 0.80.0; retry with: cd " in result.stderr
+    assert "-I -m exomem.canary_systemd upgrade" in result.stderr
+    assert "Managed serving version: 0.80.0" in result.stdout
+
+
+def test_a_managed_upgrade_without_a_recall_canary_never_calls_its_adapter(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    result, trace = _managed_upgrade_with_recall_canary(tmp_path, canary_installed=False)
+    assert result.returncode == 0, result.stderr
+    assert "canary_systemd" not in trace
+    assert "recall canary" not in result.stderr.lower()
+
+
 def test_a_managed_resume_finishes_the_post_switch_steps_once(tmp_path: Path) -> None:
     """A resume that only promoted the target would leave the install manifest, the CLI
     and the diarizer sidecar on the release that failed to hand off."""

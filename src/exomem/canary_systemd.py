@@ -8,8 +8,10 @@ import importlib.resources
 import json
 import math
 import os
+import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -24,6 +26,13 @@ BUS = "org.freedesktop.systemd1"
 MANAGER = "/org/freedesktop/systemd1"
 # Offline inspection reads only bounded configuration and the last observer report.
 MAX_OFFLINE_BYTES = 1024 * 1024
+# UnitFileState is systemd's documented closed code; both spellings mean the timer is enabled.
+ENABLED_FILE_STATES = ("enabled", "enabled-runtime")
+# An observer environment is named for its release, so this format keeps the name one path component.
+RELEASE_FORMAT = re.compile(r"[0-9][0-9A-Za-z.+!_-]*")
+# Building an observer environment fetches a release; its final refresh only talks to systemd.
+BUILD_TIMEOUT = 600
+REFRESH_TIMEOUT = 120
 
 
 def unit_directory() -> Path:
@@ -91,10 +100,10 @@ def render_units(
     }
 
 
-def _run(arguments, *, timeout=10):
+def _run(arguments, *, timeout=10, check=True):
     return subprocess.run(
         arguments, capture_output=True, text=True, encoding="utf-8", errors="replace",
-        check=True, timeout=timeout,
+        check=check, timeout=timeout,
     )
 
 
@@ -193,7 +202,7 @@ def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
     except Exception:  # noqa: BLE001 - never expose private paths or unit argument values
         return {**base, "state": "unconfigured"}
     # UnitFileState, ActiveState and Result are systemd's documented closed codes.
-    if timer.get("UnitFileState") not in ("enabled", "enabled-runtime"):
+    if timer.get("UnitFileState") not in ENABLED_FILE_STATES:
         return {**base, "state": "disabled"}
     if timer.get("ActiveState") == "failed":
         return {**base, "state": "failed"}
@@ -345,6 +354,111 @@ def enable() -> dict:
     return {"state": "scheduled", "delivery_reach": "local-unit-journal-doctor-only"}
 
 
+def refresh(*, observer_python: Path, unit_dir: Path | None = None) -> dict:
+    """Move the installed observer to another interpreter and keep every other setting."""
+    directory = unit_dir or unit_directory()
+    if not any((directory / name).exists() for name in (SERVICE, TIMER)):
+        return {"state": "absent"}
+    service = _properties(SERVICE, "Service")
+    previous, environment, args = _configuration(service, check_cases=False)
+    intervals = [
+        row[1] / 1_000_000
+        for row in _properties(TIMER, "Timer")["TimersMonotonic"]
+        if row[0] == "OnUnitInactiveUSec"
+    ]
+    if not intervals:
+        raise ValueError("installed timer has no interval")
+    # An observer that its operator disabled stays disabled; only an enabled one is re-enabled.
+    scheduled = _properties(TIMER, "Unit").get("UnitFileState") in ENABLED_FILE_STATES
+    configuration = dict(
+        environment_file=environment,
+        cases=args.cases,
+        mcp_url=args.mcp_url,
+        report_file=args.report_file,
+        token_env=args.token_env,
+        interval=max(intervals),
+        call_timeout=args.timeout,
+        execution_timeout=service["TimeoutStartUSec"] / 1_000_000,
+    )
+    installed = install(unit_dir=directory, observer_python=observer_python, **configuration)
+    if not scheduled:
+        return installed
+    try:
+        result = enable()
+    except Exception:  # noqa: BLE001 - native errors can include private paths; restored below
+        result = {"state": "unconfigured"}
+    if result["state"] == "scheduled":
+        return {**result, "observer": installed["observer"]}
+    # The new observer could not be scheduled: put the previous one back so monitoring continues.
+    install(unit_dir=directory, observer_python=previous, **configuration)
+    restored = enable()
+    if restored["state"] != "scheduled":
+        return restored
+    return {"state": "unchanged", "failure": "refresh-failed"}
+
+
+def upgrade(*, unit_dir: Path | None = None) -> dict:
+    """Build an observer environment for this release beside the installed one and move to it."""
+    directory = unit_dir or unit_directory()
+    if not any((directory / name).exists() for name in (SERVICE, TIMER)):
+        return {"state": "absent"}
+    # Imported here: only an upgrade needs them, and status must stay light for the doctor.
+    from . import __version__ as release
+    from .install_info import DISTRIBUTION_NAMES
+    from .service_upgrade import resolve_uv
+
+    installed, _, _ = _configuration(_properties(SERVICE, "Service"), check_cases=False)
+    current = installed.parent.parent
+    # Only a virtual environment's own layout is rebuilt; any other layout is the operator's.
+    if (
+        installed.name != "python"
+        or installed.parent.name != "bin"
+        or not (current / "pyvenv.cfg").is_file()
+    ):
+        raise ValueError("installed observer is not in a virtual environment")
+    if not RELEASE_FORMAT.fullmatch(release):
+        raise ValueError("release cannot name an environment")
+    # The previous environment stays: the installed unit runs from it until the refresh succeeds.
+    environment = current.parent / release
+    python = environment / "bin" / "python"
+    distribution = DISTRIBUTION_NAMES[-1]
+    uv = resolve_uv()
+    # A retry reuses the environment that an interrupted refresh left; uv pip repairs it.
+    _run(
+        [uv, "venv", "--allow-existing", "--python", sys.executable, str(environment)],
+        timeout=BUILD_TIMEOUT,
+    )
+    _run(
+        [
+            uv,
+            "pip",
+            "install",
+            "--refresh-package",
+            distribution,
+            "--python",
+            str(python),
+            f"{distribution}=={release}",
+            "--compile-bytecode",
+        ],
+        timeout=BUILD_TIMEOUT,
+    )
+    # The new interpreter renders its own units and judges the case file it will run.
+    moved = _run(
+        [
+            str(python),
+            "-I",
+            "-m",
+            "exomem.canary_systemd",
+            "refresh",
+            "--observer-python",
+            str(python),
+        ],
+        timeout=REFRESH_TIMEOUT,
+        check=False,
+    )
+    return json.loads(moved.stdout)
+
+
 def uninstall(*, unit_dir: Path | None = None) -> dict:
     _run(["systemctl", "--user", "disable", "--now", TIMER])
     _run(["systemctl", "--user", "stop", SERVICE])
@@ -356,7 +470,9 @@ def uninstall(*, unit_dir: Path | None = None) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("install", "enable", "status", "uninstall"))
+    parser.add_argument(
+        "command", choices=("install", "refresh", "upgrade", "enable", "status", "uninstall")
+    )
     for name in ("observer-python", "environment-file", "cases", "report-file"):
         parser.add_argument("--" + name, type=Path)
     parser.add_argument("--mcp-url")
@@ -367,11 +483,17 @@ def main(argv: list[str] | None = None) -> int:
     args = vars(parser.parse_args(argv))
     command = args.pop("command")
     try:
-        result = (
-            install(**args)
-            if command == "install"
-            else {"enable": enable, "status": status, "uninstall": uninstall}[command]()
-        )
+        if command == "install":
+            result = install(**args)
+        elif command == "refresh":
+            result = refresh(observer_python=args["observer_python"])
+        else:
+            result = {
+                "upgrade": upgrade,
+                "enable": enable,
+                "status": status,
+                "uninstall": uninstall,
+            }[command]()
     except Exception:  # noqa: BLE001 - configuration, process errors and private values stay local
         result = {"state": "unconfigured", "failure": "invalid-configuration"}
     print(json.dumps(result, sort_keys=True))

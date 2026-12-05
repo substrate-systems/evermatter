@@ -1395,9 +1395,31 @@ Neither identity proves the other.
 The `exomem.canary_systemd` adapter installs only `exomem-recall-canary.service` and `exomem-recall-canary.timer`.
 The oneshot has a finite timeout, and systemd prevents concurrent executions of that service.
 It has no runtime dependency, restart policy or repair action.
-An observer update requires an explicit install; worker upgrades never change its interpreter.
+The observer never shares the worker's interpreter.
 
-1. Choose an independent interpreter with a noneditable observer wheel, so its version stays pinned through worker upgrades.
+After an upgrade installs a release and the service passes its health check, `scripts/upgrade.sh` moves an installed observer to that release.
+A host with no installed observer skips this step.
+The step runs the new release's `exomem.canary_systemd upgrade` command, which does four things:
+
+1. It builds a new virtual environment named for the release, beside the installed observer's environment.
+2. It installs the released package into that environment without editing it, with the checkout's pinned uv or else the uv on `PATH`.
+3. It runs that environment's own `refresh` command.
+4. `refresh` reads the installed unit and writes it again with the new interpreter, and every other setting stays as it was.
+
+`refresh` enables the timer only if the timer was enabled before.
+If it cannot schedule the new observer, it restores the previous interpreter.
+The command rebuilds only an observer whose interpreter is `bin/python` of a virtual environment.
+Any other layout needs the explicit install below.
+
+A failure in this step never fails or rolls back the upgrade.
+The script prints one warning with the command to retry, and the installed observer keeps its previous interpreter.
+The previous environment stays until the new one is installed.
+The script removes no earlier environment.
+Remove the ones you no longer need once the doctor's `recall.canary` check shows the new observer.
+
+An explicit install still works for a first install, a changed configuration or another layout.
+
+1. Choose an independent interpreter with a noneditable observer wheel, so its version stays pinned until the next refresh.
 2. Prepare owner-only environment and case files, so credentials and source truth stay outside repositories.
 3. Run the adapter's `install` command with its configuration options; the timer stays disabled.
 4. Run the adapter's `enable` command; systemd loads the named credential before it enables the timer.
