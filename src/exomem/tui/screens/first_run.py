@@ -32,6 +32,7 @@ from textual.message import Message
 from textual.widgets import Input, OptionList, SelectionList, Static, TextArea
 from textual.widgets.selection_list import Selection
 
+from ... import init, layout, note_types, source_taxonomy
 from ..backend import AskOutcome, BackendError, VaultState
 from ..format import LABEL_FIELD, first_words, fit, truncate_path, wrap
 from ..widgets import (
@@ -46,6 +47,13 @@ from ..widgets import (
     receipt,
 )
 from .base import ExomemScreen
+
+
+def _first_compiled_area() -> str:
+    """The folder of the first shipped compiled note type, where the vault that `init` creates holds it."""
+    areas = (layout.area_folder(kind, init.NEW_VAULT_LAYOUT) for kind in note_types.shipped(note_types.compiled))
+    return next(area for area in areas if area)
+
 
 INTRO = (
     "Setup is a short conversation. Every answer becomes a line you can",
@@ -336,9 +344,13 @@ class FirstRunScreen(ExomemScreen):
                 f"the governed layer, {count} files" if count else "the governed layer",
                 budget,
             ),
-            self._preview_row(f"  {skin.g('tree_mid')} Sources/", "raw captures, immutable", budget),
             self._preview_row(
-                f"  {skin.g('tree_end')} Research/", "compiled conclusions with provenance", budget
+                f"  {skin.g('tree_mid')} {source_taxonomy.SOURCES_ROOT}/", "raw captures, immutable", budget
+            ),
+            self._preview_row(
+                f"  {skin.g('tree_end')} {_first_compiled_area()}/",
+                "compiled conclusions with provenance",
+                budget,
             ),
             Text(""),
         ]
