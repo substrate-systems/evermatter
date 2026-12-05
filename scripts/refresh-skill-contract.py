@@ -54,6 +54,7 @@ def main() -> None:
     lead_label = inspect.getsource(vault_skills.task_lead_label)
     compatibility = (
         f"_COMPAT_NEXT_ACTION = {pprint.pformat(moves, width=100)}\n"
+        f"_NEXT_ACTION_MAX_CHARS = {read_next_action.MAX_CHARS}\n"
         f"KIND_SKILL = {vault_skills.KIND_SKILL!r}\n\n\n{lead_label}"
     )
     hook_text = before + start + compatibility + end + after

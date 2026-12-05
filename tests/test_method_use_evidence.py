@@ -499,3 +499,64 @@ def test_the_catalogue_section_carries_its_meaning_with_every_limit(vault: Path,
     }
     missing = [limit for limit, words in limits.items() if not any(word in meaning for word in words)]
     assert missing == []
+
+
+def _extension_read(root: Path, at: float, ref: str = SKILL) -> None:
+    with served_context._connect(root) as connection:  # noqa: SLF001 - the table's own writer
+        connection.execute(
+            "INSERT INTO skill_invocations (id, timestamp, principal, view, ref) VALUES (?, ?, 'owner', 'maps', ?)",
+            (f"read-{at}", at, ref),
+        )
+
+
+def _extension(root: Path) -> dict:
+    return method_use.report(root, served_context.sidecar_path(root), resolver_for=lambda: None, disabled=False)["extension_reads"]
+
+
+def test_each_extension_read_of_a_skill_counts_once_as_an_extension_read(vault: Path, logs: Path) -> None:
+    _vault(vault)
+    now = time.time()
+    _extension_read(vault, now - 600)
+    _extension_read(vault, now - 300)
+
+    (entry,) = _extension(vault)["skills"]
+
+    assert (entry["path"], entry["extension_reads"]) == (SKILL, 2)
+
+
+def test_an_extension_read_past_the_retention_is_swept(vault: Path, logs: Path) -> None:
+    now = time.time()
+    _extension_read(vault, now - (served_context.SERVED_CONTEXT_RETENTION_DAYS + 1) * 86400, "old")
+    _extension_read(vault, now - 60, "recent")
+    served_context.sweep(vault, now=now)
+
+    refs = [entry["ref"] for entry in _extension(vault)["skills"]]
+
+    assert refs == ["recent"]
+
+
+def test_a_sidecar_from_before_the_release_reports_no_extension_reads(vault: Path, logs: Path) -> None:
+    _vault(vault)
+    sidecar = _served(vault, time.time() - 3 * HOUR)
+    with closing(sqlite3.connect(sidecar)) as connection, connection:
+        connection.execute("DROP TABLE skill_invocations")
+
+    report = method_use.report(vault, sidecar, resolver_for=lambda: None, disabled=False)
+
+    assert report["extension_reads"]["skills"] == []
+
+
+def test_the_extension_section_says_what_the_service_cannot_see(vault: Path, logs: Path) -> None:
+    _extension_read(vault, time.time())
+
+    meaning = _extension(vault)["meaning"].lower()
+
+    # Each limit is named by the words a reader needs, any of which a rewording may use instead.
+    limits = {
+        "a client's own skills are invisible": ("own skill folder", "client's own"),
+        "a cached copy is invisible": ("cached",),
+        "a read is not a use": ("not a use", "reads track uses"),
+        "no key reaches both a recall and a read": ("no key",),
+    }
+    missing = [limit for limit, words in limits.items() if not any(word in meaning for word in words)]
+    assert missing == []

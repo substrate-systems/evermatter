@@ -75,6 +75,8 @@ The native Claude route remains the default. For the maintained credits launcher
 
 `--hook-inject {mcp,working_set}` (session-close only, default `mcp`) pins the retrieve hook's inject mode for every arm of a run. It is recorded as `hook_inject` in each `runs.jsonl` row and named in the `session-score` report. `working_set` also turns on the hook's CLI rung against the arm's pinned vault, points the hook away from any live service's `service.env`, and zeroes the hook's length, control-prompt and cooldown gates, as `mcp` mode does. Run each mode into its own `--out` folder. `outcome.json` belongs to the membench outcome command and is not written here.
 
+`--hook-service` (session-close plugin mode only) gives the hook a service to reach. Without it, native activation (`mcp`) finds no REST lane and renders only its static text. With it, each session starts the arm's own server over HTTP on a free loopback port, with a fresh REST key and no `EXOMEM_BASE_URL`, which is the product's loopback-only mode. The actor's MCP configuration and the hook's `EXOMEM_REST_API_KEY` and `EXOMEM_REST_PORT` point at that server. The harness waits until an empty-turn recall stops reporting a warming index, because the hook gives its session call 0.8 s. The fresh recall actor gets its own server. Each row records `hook_service`. With `--dry-run`, the arm's own hook runs once against the server, and the dry run reports a problem unless the hook's output names a seeded skill.
+
 The adapter resolves `harness` on PATH without a shell. It uses `claude-credits run --stream-json` with the existing `--budget` option; the launcher owns framing, model and session flags. The remaining actor flags preserve strict MCP access, tool restrictions, settings, hook events and the selected client mode.
 
 The budget is the maximum requested for **each independent process**, including fresh recall. It is neither a decision-wide cap nor spending authority. The evaluation owner still agrees the total budget and reconciles costs. The maintained launcher must ship its literal duplex support before a programme run selects this route. Missing launchers and failed payer launches never fall back to subscription Claude.
@@ -216,5 +218,7 @@ The check is model-free except for the method-fit placement under test. It runs 
 3. Read `<out>/summary.json`. It gives each arm's exact matches, false selections and misses, and each arm's per-case difference from the first arm with its 95% bootstrap interval.
 
 Each arm seeds its own vault with its own scaffold, starts its own stdio server, and waits until the index stops warming before it asks a case. An arm without a placement shows what the product serves today.
+
+`scenarios/skill-fit/` holds 44 further cases in the same format, with its own scoring rules in its README. `python -m import_guidance.skill_fit_score` scores session-close runs of those cases and of these against the call log. It applies a pass rule fixed before the run, and it starts no model.
 
 The capture cases for the same brief stay in their own suite, `benchmarks/membench/outcome/incidents/cases/` (suites `structured-capture`, `capture-routing` and `reported-failed-advice`). They seed collections through the product, inject transport faults and check vault state, so they are referenced by suite and case id, never copied here.

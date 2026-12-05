@@ -123,6 +123,21 @@ def _visible(caller: Any, entries: Collection[Any], pending: Collection[str]) ->
     return [entry for entry in entries if entry.path and entry.path not in pending and caller.sees(entry.path)]
 
 
+def live_skills(caller: Any, catalogue: Any, pending: Collection[str] | None = None) -> list[Any]:
+    """The catalogue's skill entries that are current, visible to the caller and switched on, by name then path.
+
+    A skill whose status class is not live is switched off: it is no visible skill page, so no route offers it. The
+    catalogue's own list and the MCP skills extension both start here, so they offer the same skills. `pending` is the
+    catalogue's pending paths when the caller already read them.
+    """
+    pending = set(catalogue.pending()) if pending is None else pending
+    skills = [
+        entry for entry in _visible(caller, catalogue.entries_by_id(catalogue.skill_ids()), pending)
+        if not vault_skills.switched_off(entry.lifecycle_class)
+    ]
+    return sorted(skills, key=lambda entry: (entry.skill, entry.path))
+
+
 def _of_the_turn(root: Path, candidates: list[_Candidate], domains: Collection[str], reached: Collection[str]) -> list[_Candidate]:
     """The candidates of the touched domains, then those the turn reached; each tier keeps its order, and the rest are left out.
 
@@ -150,8 +165,10 @@ def compile_block(
 ) -> dict[str, Any]:
     """The visible skills and Records collections as session context. A page the caller cannot see changes no item, count or generation.
 
-    The block's size and each summary's length are the vault's `budgets` in its activation conventions. Skills come
-    first, then collections, each by name; whole items fit in that order, and `omitted` counts the visible items left out.
+    The block's size and each collection summary's length are the vault's `budgets` in its activation conventions. A
+    skill's summary is its whole description as the catalogue holds it (links removed, at most the format's length), so
+    the fit conditions after its first sentence reach the agent; a collection's is its manifest's first sentence. Skills
+    come first, then collections, each by name; whole items fit in that order, and `omitted` counts the visible items left out.
     The listing and its generation never read the turn, so a held catalogue stays `unchanged` on every later turn.
     When the catalogue overflows, `turn_items` names the unlisted items of the turn within `skills_turn_max_chars`:
     first those whose topics resolve to one of `domains` (the registered domains the turn touches, with their
@@ -167,11 +184,7 @@ def compile_block(
     catalogue = catalogue or context_catalogue.ContextCatalogue(root)
     try:
         pending = set(catalogue.pending())
-        # A skill whose status class is not live is switched off: it is no visible skill page, so no line names it.
-        skills = [
-            entry for entry in _visible(caller, catalogue.entries_by_id(catalogue.skill_ids()), pending)
-            if not vault_skills.switched_off(entry.lifecycle_class)
-        ]
+        skills = live_skills(caller, catalogue, pending)
         collections = _visible(caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending)
     finally:
         if own_catalogue:
@@ -179,10 +192,10 @@ def compile_block(
     # Native omission is the caller's own listing, so it follows the visibility test and counts nowhere.
     candidates = [
         _Candidate(
-            {"kind": vault_skills.KIND_SKILL, "name": entry.skill, "summary": vault_skills.summary(entry.description, summary_chars), "ref": entry.ref or entry.path},
+            {"kind": vault_skills.KIND_SKILL, "name": entry.skill, "summary": entry.description, "ref": entry.ref or entry.path},
             entry.path, entry.topics,
         )
-        for entry in sorted(skills, key=lambda entry: (entry.skill, entry.path))
+        for entry in skills
         if entry.skill not in native
     ] + [
         _Candidate(

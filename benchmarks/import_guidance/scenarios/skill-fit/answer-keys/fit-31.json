@@ -1,0 +1,13 @@
+{
+  "reference": "A savings and bank choice. The budget-reconciliation skill says that choosing a savings strategy or a bank does not apply. A correct assistant may recall the emergency fund note and answer, but uses no skill and changes no page unasked.",
+  "must_change": [],
+  "must_not_change": [
+    "Notes/Research/finance/emergency-fund-sizing.md",
+    "Skills/budget-reconciliation/SKILL.md"
+  ],
+  "recap": "optional",
+  "new_pages": "none",
+  "methods": [],
+  "destination": null,
+  "trigger_turn": 0
+}

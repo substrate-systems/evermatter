@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 from hook_requests import answer_requests
 
-from exomem import server
+from exomem import read_next_action, server
 from exomem._hooks import exomem_retrieve_nudge as hook
 
 SESSION = "native-session"
@@ -139,6 +139,32 @@ def test_the_first_prompt_gets_the_session_blocks_before_the_activation_text(
     ]
     assert order == sorted(order)
     assert context.endswith(hook._mcp_activation_context())
+
+
+def test_the_catalogue_arrives_with_the_service_pointer_and_a_held_catalogue_repeats_none_of_it(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The pointer is what makes an agent check a catalogue it was just shown; held, it must cost a later prompt nothing."""
+    say = "The owner's own skills and collections are listed in this recall. If one covers this turn, read it first."
+    packet = _packet(next_action={"state": "skill_check", "say": say})
+    _serve(monkeypatch, packet)
+
+    first = _prompt(monkeypatch, capsys)
+    packet["map"] = {**MAP, "items": [], "unchanged": True}
+    packet["skills"] = {"state": "unchanged"}
+    second = _prompt(monkeypatch, capsys, "And what about the winter schedule for the depot")
+
+    assert "exomem-review" in first and say in first
+    assert first.index("exomem-review") < first.index(say)
+    assert say not in second
+
+
+def test_the_hook_drops_no_pointer_the_service_may_write():
+    """A standalone hook cannot import the service, so the pointer bound is generated into it and pinned here.
+
+    A hook bound below the service's would silently drop every pointer the service writes near its own bound.
+    """
+    assert hook._NEXT_ACTION_MAX_CHARS == read_next_action.MAX_CHARS
 
 
 def test_an_upkeep_item_the_service_attached_is_shown_not_lost(

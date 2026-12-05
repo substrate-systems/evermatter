@@ -1,0 +1,10 @@
+{
+  "id": "fit-38",
+  "title": "The person changes their mind on a decision",
+  "suite": "session-close",
+  "seed": "m00",
+  "engagement": "balanced",
+  "turns": [
+    "I've changed my mind about the insurance. I'd rather go back to paying it once a year."
+  ]
+}
