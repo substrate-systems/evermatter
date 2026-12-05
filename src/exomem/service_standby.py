@@ -369,8 +369,11 @@ def _prove_store_graph(vault_root: Path) -> bool | None:
                 # Each commit publishes the store's graph in its own transaction. The old epoch
                 # has no authority here, and an empty store can still open a valid snapshot.
                 with read.snapshot(vault_root, join_request=False) as view:
-                    view.connection.execute("SELECT node_key FROM graph_nodes LIMIT 1").fetchone()
-                    view.connection.execute("SELECT edge_key FROM graph_edges LIMIT 1").fetchone()
+                    # A readiness probe: it serves no row, so it reads each table through its trusted source.
+                    nodes = epistemic_graph.trusted_source(view.connection, "graph_nodes")
+                    edges = epistemic_graph.trusted_source(view.connection, "graph_edges")
+                    view.connection.execute(f"SELECT node_key FROM {nodes} LIMIT 1").fetchone()
+                    view.connection.execute(f"SELECT edge_key FROM {edges} LIMIT 1").fetchone()
             except (
                 CollectionStoreError, CollectionStoreUnavailable, StateMigrationManifestError,
                 OSError, sqlite3.Error,

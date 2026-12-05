@@ -54,7 +54,7 @@ def test_protected_import_recovers_receipt_and_never_exposes_zip(vault, tmp_path
         ciphertext_bytes=len(ciphertext), ciphertext_sha256=hashlib.sha256(ciphertext).hexdigest(),
     )
     result = cloud_import_job.run_import(
-        request, vault, lambda: io.BytesIO(ciphertext)
+        request, vault, lambda: io.BytesIO(ciphertext), protected_recipient=recipient,
     )
     assert result == {"ok": True, "files": 2, "bytes": request.declared_bytes}
     assert not (vault / "_Imports").exists()
@@ -67,14 +67,34 @@ def test_protected_import_recovers_receipt_and_never_exposes_zip(vault, tmp_path
     assert gzip.decompress(blob.read_bytes()) == b'{"value":23}'
     receipts[0].unlink()  # process died after RAW commit, before durable receipt
     assert cloud_import_job.run_import(
-        request, vault, lambda: io.BytesIO(ciphertext)
+        request, vault, lambda: io.BytesIO(ciphertext), protected_recipient=recipient,
     ) == result
     assert len(list(cloud_import_job.receipt_directory(vault).glob("*.json"))) == 1
     cloud_import_job.discard(vault, import_id)
     cloud_import_job.discard(vault, import_id)  # Retry after cleanup completed before its controller journal.
     assert blob.exists() and archive_members.read_manifest(vault, receipt["manifest"])
     assert not (vault.parent / ".import-keys" / import_id).exists()
-    assert cloud_import_job.run_import(request, vault, lambda: pytest.fail("completed replay fetched ciphertext")) == result
+    assert cloud_import_job.run_import(
+        request, vault, lambda: pytest.fail("completed replay fetched ciphertext"), protected_recipient=recipient,
+    ) == result
+
+
+def test_a_protected_import_refuses_a_mismatched_recipient_before_fetching(vault, monkeypatch):
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL", "1")
+    monkeypatch.setenv("EXOMEM_CLOUD_CELL_ID", CELL)
+    import_id = str(uuid.uuid4())
+    cloud_import_job.prepare(vault.parent, import_id, CELL)
+    other_recipient = cloud_import_job.prepare(vault.parent, str(uuid.uuid4()), CELL)
+    request = cloud_import_job.CloudImportRequest(
+        import_id=import_id, cell_id=CELL, kind="adopt", declared_bytes=10, declared_files=2,
+        ciphertext_bytes=20, ciphertext_sha256=hashlib.sha256(b"ciphertext").hexdigest(),
+    )
+    with pytest.raises(cloud_import_job.ArchiveRefused) as refused:
+        cloud_import_job.run_import(
+            request, vault, lambda: pytest.fail("the mismatched import fetched ciphertext"),
+            protected_recipient=other_recipient,
+        )
+    assert refused.value.code == "IMPORT_KEY_UNAVAILABLE"
 
 
 def test_enforce_mode_stops_an_import_before_it_fetches_the_ciphertext(vault, tmp_path, monkeypatch):

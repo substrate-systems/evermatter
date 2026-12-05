@@ -14,12 +14,12 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, TypeVar, overload
 
 from .. import find_corpus, request_budget, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
@@ -29,6 +29,7 @@ from . import governed_views, mode, ownership
 
 if TYPE_CHECKING:
     from ..governance.admitted_view import AdmittedView
+    from ..governance.principal import RequestPrincipal
 
 NOT_ACTIVE = "VAULT_STORE_NOT_ACTIVE"
 #: A reader of derived rows that this build adds, on a store that an older build set up and that no
@@ -115,13 +116,42 @@ class StoreSnapshot:
     #: What a reader works out once per snapshot (``readiness``), shared by every read that joins it.
     memo: dict = field(default_factory=dict, compare=False, repr=False)
 
-    def governed(self) -> Connection:
-        """The connection, ready for statements over the governed page views (`governed_views`).
+    @overload
+    def governed(self) -> Connection: ...
 
-        It builds the request's admitted view on first use. A snapshot that no request bound raises
-        `GovernedViewUnbound`; it never answers empty.
+    @overload
+    def governed(
+        self, *, principal: RequestPrincipal, purpose: str | None = None,
+    ) -> AbstractContextManager[Connection]: ...
+
+    def governed(
+        self, *, principal: RequestPrincipal | None = None, purpose: str | None = None,
+    ) -> Connection | AbstractContextManager[Connection]:
+        """Prepare statements for the bound caller or scope them to an explicit caller and purpose.
+
+        Consume statements for an explicit caller within the context. It restores the previous
+        caller's view when it ends. An unbound snapshot refuses either form of access.
         """
+        if principal is not None:
+            return self._governed_for(principal.with_purpose(purpose))
+        if purpose is not None:
+            raise TypeError("an explicit purpose requires a principal")
         return governed_views.ready(self.connection)
+
+    @contextmanager
+    def _governed_for(self, caller: RequestPrincipal) -> Iterator[Connection]:
+        from ..governance.principal import request_scope
+
+        scope = _REQUEST.get()
+        if scope is None or not scope.owns(governed_views.bound(self.connection)):
+            raise governed_views.GovernedViewUnbound("an explicit caller needs a bound request snapshot")
+        admitted = scope.admitted_for(caller)
+        with request_scope(caller):
+            previous = governed_views.bind(self.connection, admitted)
+            try:
+                yield governed_views.ready(self.connection)
+            finally:
+                governed_views.restore(self.connection, previous)
 
     def _trusted(self, table: str) -> str:
         """The trusted view that a byte or point read of `table` uses (D9): it reads whole, as the reads before it
@@ -911,9 +941,34 @@ class _RequestScope:
     root: Path
     thread: int
     view: StoreSnapshot
+    caller: RequestPrincipal
+    #: The default caller's view, bound to every connection the request reads through.
+    admitted: AdmittedView
     held_back: bool = False
-    #: The caller's admitted view, bound to every connection that the request reads through (D5).
-    admitted: AdmittedView | None = None
+    caller_views: dict[RequestPrincipal, AdmittedView] = field(default_factory=dict)
+    views_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def owns(self, binding: governed_views.Admitted | None) -> bool:
+        with self.views_lock:
+            return binding is self.admitted or any(binding is view for view in self.caller_views.values())
+
+    def admitted_for(self, caller: RequestPrincipal) -> AdmittedView:
+        from ..governance.admitted_view import AdmittedView
+
+        if caller == self.caller:
+            return self.admitted
+        with self.views_lock:
+            view = self.caller_views.get(caller)
+            if view is None:
+                view = self.caller_views[caller] = AdmittedView(self.root, caller=caller)
+            return view
+
+    def close_views(self) -> None:
+        with self.views_lock:
+            self.admitted.close()
+            for view in self.caller_views.values():
+                view.close()
+            self.caller_views.clear()
 
 
 #: The open request scope of this context. A connection cannot cross threads, so a worker thread
@@ -940,9 +995,11 @@ def _request_scope(root: Path, view: StoreSnapshot, *, held_back: bool = False) 
     the next lend with no binding and the view with nothing to answer from.
     """
     from ..governance.admitted_view import AdmittedView
+    from ..governance.principal import effective_principal
 
-    admitted = AdmittedView(root)
-    scope = _RequestScope(root, threading.get_ident(), view, held_back, admitted)
+    caller = effective_principal()
+    admitted = AdmittedView(root, caller=caller)
+    scope = _RequestScope(root, threading.get_ident(), view, caller, admitted, held_back)
     previous = governed_views.bind(view.connection, admitted)
     token = _REQUEST.set(scope)
     try:
@@ -950,7 +1007,7 @@ def _request_scope(root: Path, view: StoreSnapshot, *, held_back: bool = False) 
     finally:
         _REQUEST.reset(token)
         governed_views.restore(view.connection, previous)
-        admitted.close()
+        scope.close_views()
 
 
 @contextmanager
@@ -1140,7 +1197,7 @@ def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None 
             token = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
             # A worker of the request reads as the request's caller: it takes the request's admitted view for
             # the length of this lend, and leaves its pooled connection with none.
-            joined = scope is not None and scope.root == root and scope.admitted is not None
+            joined = scope is not None and scope.root == root
             previous = governed_views.bind(reader, scope.admitted) if joined else None
             try:
                 yield view
@@ -1549,6 +1606,11 @@ def held_lookup(vault_root: Path, rels: Iterable[str]) -> Callable[[str], bool |
         return held.get(rel, False) if served else None
 
     return lookup
+
+
+def in_request(vault_root: Path) -> bool:
+    """Whether this thread reads inside a request snapshot of this vault, which binds the request's caller."""
+    return request_memo(vault_root) is not None
 
 
 def request_memo(vault_root: Path) -> dict | None:

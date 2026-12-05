@@ -14,14 +14,15 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_rederive import settle_to_the_end
 
 from exomem import epistemic_graph, find, find_corpus, published_admission
+from exomem import vault as vault_module
 from exomem.collection_store import connection
 from exomem.governance import egress
-from exomem.governance.principal import request_scope
+from exomem.governance.principal import owner_principal, request_scope
 from exomem.vault_store import ownership, projector, read, rederive, verify, write
 
 
-def participants(root):
-    with request_scope(EXTERNAL), read.request_snapshot(root):
+def participants(root, principal=EXTERNAL):
+    with request_scope(principal), read.request_snapshot(root):
         return epistemic_graph.EpistemicGraphIndex(root).relation_participants(
             [], anchor=CLAIM, keep=egress.edge_view(root, find.caller_admission(root)),
             resolver=lambda: find.recall_resolver_snapshot(root),
@@ -124,7 +125,7 @@ def test_name_group_edges_equal_the_corpus_algorithm(stored, writer, monkeypatch
     if layout in {"title", "unicode", "title suffix"}:
         visible, hidden = "Knowledge Base/Notes/Visible.md", "Knowledge Base/Notes/Hidden.md"
     elif layout == "stem-title":
-        hidden = "Knowledge Base/Notes/Hidden.md"
+        visible = "Knowledge Base/Notes/Visible.md"
     elif layout == "root":
         visible, hidden = "Knowledge Base/Notes/Beacon.md", "Notes/Beacon.md"
         target = "Notes/Beacon"
@@ -147,6 +148,10 @@ def test_name_group_edges_equal_the_corpus_algorithm(stored, writer, monkeypatch
     find.clear_cache()
     actual = participants(stored)
     assert (visible in actual.paths) == (layout != "all withheld")
+    if layout == "stem-title":
+        owner = participants(stored, owner_principal(surface="library"))
+        assert hidden in owner.paths and visible not in owner.paths
+        assert hidden not in actual.paths
 
     def corpus_keys(view):
         resolver = view._shared_resolver()
@@ -157,6 +162,56 @@ def test_name_group_edges_equal_the_corpus_algorithm(stored, writer, monkeypatch
     monkeypatch.setattr(epistemic_graph.GraphView, "_withheld_name_keys", corpus_keys)
     find.clear_cache()
     assert participants(stored) == actual
+
+
+def test_released_page_ranks_alone_lose_a_root_path_candidate(stored, writer):  # noqa: F811
+    """D7 proof: an unowned page can win the root-path axis of an authored link."""
+    root_page = "Notes/Beacon.md"
+    stored_page = "Knowledge Base/Notes/Beacon.md"
+    content = b"---\ntitle: Beacon\ntype: note\n---\nThe light marks a safe landing.\n"
+    (stored / root_page).parent.mkdir()
+    (stored / root_page).write_bytes(content)
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test root link candidate",
+        puts=(write.PagePut(stored_page, content),), refresh=(root_page,),
+    ))
+
+    with request_scope(owner_principal(surface="library")), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        resolver = find.recall_resolver_snapshot(stored)
+        resolved, warning = vault_module.normalize_wikilink(
+            "Notes/Beacon", stored, resolver=resolver, visible=lambda _path: True,
+        )
+        ranked = snapshot.governed().execute(
+            "SELECT w.path FROM wikilink_keys AS w JOIN released_pages AS r ON r.path = w.path "
+            "WHERE w.path_key IN (?, ?) ORDER BY w.path_key != ? LIMIT 1",
+            (root_page.removesuffix(".md"), stored_page.removesuffix(".md"), root_page.removesuffix(".md")),
+        ).fetchone()
+
+    assert warning is None and resolved == root_page.removesuffix(".md")
+    assert ranked == (stored_page,)
+
+
+def test_an_authored_root_link_keeps_the_knowledge_base_graph_scope(stored, writer):  # noqa: F811
+    """A root-path candidate outside the graph corpus does not change the graph edge."""
+    restrict_external(stored, 'tags: ["secret"]')
+    root_page = "Notes/Beacon.md"
+    managed = "Knowledge Base/Notes/Beacon.md"
+    root_bytes = b"---\ntitle: Beacon\ntype: note\ntags: [secret]\n---\nThe light marks a safe landing.\n"
+    managed_bytes = b"---\ntitle: Beacon\ntype: note\n---\nThe light marks a safe landing.\n"
+    (stored / root_page).parent.mkdir()
+    (stored / root_page).write_bytes(root_bytes)
+    source = b"---\ntitle: Claim\ntype: insight\n---\nSee [[Notes/Beacon]].\n"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test root link candidates",
+        puts=(write.PagePut(managed, managed_bytes),), refresh=(root_page,),
+    ))
+    write.commit(writer, put(CLAIM, source))
+
+    owner = participants(stored, owner_principal(surface="library"))
+    external = participants(stored)
+    assert owner.status == external.status == "available"
+    assert managed in owner.paths and root_page not in owner.paths
+    assert managed in external.paths and root_page not in external.paths
 
 
 @pytest.mark.timeout(900)
@@ -398,6 +453,31 @@ def test_one_batch_does_not_query_each_ordinary_page(stored, writer, monkeypatch
             assert all(verdict[0] for verdict in published_admission.admission_of(keep).decide_many(paths[:size]).values())
         counts.append(sum(sql.lstrip().upper().startswith(("SELECT", "WITH")) for sql in statements))
     assert counts[0] > 0 and counts[0] == counts[1], counts
+
+
+def test_a_restricted_graph_read_answers_alike_while_the_owner_pass_backfills_admission(stored, writer):  # noqa: F811
+    """Defect: after an upgrade, the owner pass backfills the admission rows that the governed views join, and a
+    restricted caller's graph context or inbound list fails with an SQL error in that window."""
+    from exomem import commands
+
+    restrict_external(stored, 'tags: ["secret"]')
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "ready links", puts=(
+        write.PagePut(CLAIM, PAGES[CLAIM].encode()), write.PagePut(EVIDENCE, PAGES[EVIDENCE].encode()),
+    )))
+
+    def answers():
+        with request_scope(EXTERNAL):
+            return (
+                commands.op_graph_context(stored, path=CLAIM)["edges"],
+                commands.op_list_inbound_links(stored, target=CLAIM)["inbound"],
+            )
+
+    current = answers()
+    with writer.handle.transaction() as tx:
+        tx.execute("DROP TABLE page_admission")
+        rederive._set(tx, rederive.OWNER_SCHEMA, "1")
+
+    assert current[1] and answers() == current
 
 
 def test_a_facts_only_upgrade_keeps_complete_inbound_rows_available(stored, writer, monkeypatch):  # noqa: F811

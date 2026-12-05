@@ -8,6 +8,7 @@ dataclasses are the shape; decide.py is the only decision logic.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime
@@ -21,6 +22,10 @@ from .imports import ImportRow
 from .state import CellRow, RolloutRow
 
 logger = logging.getLogger("cellctl")
+
+# A held cell row clears within a short transaction; past this the next reconcile pass retries.
+_IMPORT_LOCK_ATTEMPTS = 3
+_IMPORT_LOCK_BACKOFF_SECONDS = 0.05
 
 OBSERVED_COLUMNS = (
     "observed_generation",
@@ -449,8 +454,12 @@ async def write_capacity_snapshot(
 # reads it, so a request row read with `SELECT *` from a control database that predates the migration has no
 # such column; the grant then reads as absent and the Job runs without one.
 OPERATION_GRANT_COLUMN = "operation_grant"
-# Row reads require every dataclass field except the backward-compatible signed grant.
-IMPORT_READ_COLUMNS = frozenset(ImportRow.__dataclass_fields__) - {OPERATION_GRANT_COLUMN}
+IMPORT_STORAGE_BINDING_COLUMN = "import_storage_binding_id"
+# Keep reading legacy requests while the new control database migration is pending.
+IMPORT_READ_COLUMNS = frozenset(ImportRow.__dataclass_fields__) - {
+    OPERATION_GRANT_COLUMN,
+    IMPORT_STORAGE_BINDING_COLUMN,
+}
 EXPORT_READ_COLUMNS = frozenset(ExportRow.__dataclass_fields__) - {OPERATION_GRANT_COLUMN}
 # These queries use SELECT *, so they also need SELECT on every column that exists.
 SELECT_ALL_TABLES = frozenset({"exomem_cloud_imports", "exomem_cloud_exports"})
@@ -458,12 +467,6 @@ IMPORT_COLUMNS = frozenset({
     "recipient", "upload_id", "part_urls", "urls_expire_at", "observed_state", "error_code",
     "staged_files", "staged_bytes",
 })
-
-
-def _request_fields(record: asyncpg.Record, row_type: type) -> dict:
-    fields = {name: record[name] for name in row_type.__dataclass_fields__ if name != OPERATION_GRANT_COLUMN}
-    fields[OPERATION_GRANT_COLUMN] = record.get(OPERATION_GRANT_COLUMN)
-    return fields
 
 
 # Migration 0061 fixes this open-import predicate for reads and optional-build admission.
@@ -484,7 +487,9 @@ async def read_import(connection: asyncpg.Connection, cell_id: str):
     )
     if record is None:
         return None
-    fields = _request_fields(record, ImportRow)
+    fields = {name: record[name] for name in IMPORT_READ_COLUMNS}
+    fields[OPERATION_GRANT_COLUMN] = record.get(OPERATION_GRANT_COLUMN)
+    fields[IMPORT_STORAGE_BINDING_COLUMN] = record.get(IMPORT_STORAGE_BINDING_COLUMN)
     fields["import_id"] = str(fields["import_id"])
     for name in ("part_etags", "part_urls"):
         if isinstance(fields[name], str):
@@ -503,8 +508,19 @@ async def write_import(connection: asyncpg.Connection, import_id: str, updates: 
     values = {name: json.dumps(value) if name == "part_urls" and value is not None else value
               for name, value in updates.items()}
     assignments, parameters = _assignments(values, start=2)
-    await connection.execute(f"UPDATE exomem_cloud_imports SET {assignments} WHERE import_id=$1",
-                             uuid.UUID(import_id), *parameters)
+    # Substrate's import authority trigger takes the cell row FOR SHARE NOWAIT, so the write fails with
+    # 55P03 while another transaction holds that row. The UPDATE is idempotent: retry it a few times
+    # inside a savepoint, so a caller's open transaction survives a refused attempt.
+    for attempt in range(_IMPORT_LOCK_ATTEMPTS):
+        try:
+            async with connection.transaction():
+                await connection.execute(f"UPDATE exomem_cloud_imports SET {assignments} WHERE import_id=$1",
+                                         uuid.UUID(import_id), *parameters)
+            return
+        except asyncpg.exceptions.LockNotAvailableError:
+            if attempt == _IMPORT_LOCK_ATTEMPTS - 1:
+                raise
+            await asyncio.sleep(_IMPORT_LOCK_BACKOFF_SECONDS * (attempt + 1))
 
 
 async def finalize_import(
@@ -559,7 +575,8 @@ async def read_exports(connection: asyncpg.Connection, cell_id: str):
     )
     rows = []
     for record in records:
-        fields = _request_fields(record, ExportRow)
+        fields = {name: record[name] for name in EXPORT_READ_COLUMNS}
+        fields[OPERATION_GRANT_COLUMN] = record.get(OPERATION_GRANT_COLUMN)
         fields["export_id"] = str(fields["export_id"])
         rows.append(ExportRow(**fields))
     return rows

@@ -141,7 +141,9 @@ def referrers(vault_root: Path, moves: Sequence[tuple[str, str]]) -> tuple[list[
     visible, _writable = _view(root)
     location = dict(moves)
     # One index read and one catalogue proof serve every move: a lookup per move walks the vault.
-    inbound = vault.find_inbound_wikilinks_many(root, list(location), visible=visible)
+    inbound = vault.find_inbound_wikilinks_many(
+        root, list(location), visible=visible, governed=visible is not None,
+    )
     found = {hit.path for hits in inbound.values() for hit in hits}
     mentions = path_mentions.find_pages(root, list(location))
     found.update(mentions.pages)
