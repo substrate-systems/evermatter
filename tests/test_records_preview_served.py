@@ -50,11 +50,9 @@ def send(root: Path, route: dict) -> dict:
     return served_call(root, tool, **arguments)
 
 
-@pytest.fixture
-def kept(service):
-    """The first export kept as Records by its drafted calls, as an agent keeps it; returns the collection id."""
-    root = service.root
-    draft = preview(root, saved(root, "members-2026-11.csv", EXPORT))["draft"]
+def keep(root: Path, name: str, content: str, **request) -> str:
+    """A saved export kept as Records by its drafted calls, as an agent keeps it; returns the collection id."""
+    draft = preview(root, saved(root, name, content), **request)["draft"]
     send(root, draft["create"])
     job = send(root, draft["start"])
     cid = draft["start"]["args"].get("collection") or draft["start"]["args"]["arguments"]["collection"]
@@ -67,6 +65,12 @@ def kept(service):
         time.sleep(0.2)
     assert status["state"] == "complete", status
     return cid
+
+
+@pytest.fixture
+def kept(service):
+    """The first export of the club's members, kept as Records."""
+    return keep(service.root, "members-2026-11.csv", EXPORT)
 
 
 def slow_resolution(monkeypatch, seconds: float) -> None:
@@ -116,3 +120,25 @@ def test_a_collection_that_holds_the_ids_leads_the_reply_and_no_create_is_drafte
     assert reply["draft"]["extension"] == entry["extension"]["preview"] and entry["title"] in reply["draft"]["next"]
     # An agent with a reason to keep the rows apart asks for the create, and gets it.
     assert send(service.root, reply["draft"]["own_collection"])["draft"]["operation"] == "create"
+
+
+def test_ids_that_match_by_accident_offer_no_call_and_the_create_is_drafted(service):
+    """Defect: sequential ids match every list that numbers its rows, so countries were offered as the venues' collection."""
+    keep(service.root, "countries.csv", "id,name\n" + "".join(f"{n},Country {n}\n" for n in range(1, 21)))
+
+    reply = preview(service.root, saved(service.root, "venues.csv", "id,name\n1,Pool\n2,Hall\n3,Track\n4,Gym\n"))
+
+    [entry] = reply["collections"]["listed"]
+    assert (entry["matching"], entry["agreement"]) == (4, {"fields": ["name"], "compared": 4, "agreeing": 0})
+    assert entry["refresh"] == [] and "extension" not in entry
+    assert reply["draft"]["operation"] == "create"
+
+
+def test_the_list_of_collections_that_hold_the_ids_is_capped_and_counts_the_rest(service, monkeypatch):
+    monkeypatch.setattr(import_draft, "LISTED_COLLECTIONS", 2)
+    for name in ("loans-a.csv", "loans-b.csv", "loans-c.csv"):
+        keep(service.root, name, "id,title\n1,Atlas\n2,Herbal\n", draft="create")
+
+    found = preview(service.root, saved(service.root, "loans-d.csv", "id,title\n1,Atlas\n2,Herbal\n"))["collections"]
+
+    assert (len(found["listed"]), found["more"]) == (2, 1)
