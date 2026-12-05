@@ -285,28 +285,39 @@ def _project_page(session, lookup, scope, row_ids, more):
     if not row_ids:
         return _release(_fill(reply, lookup.collection_id, (), more), lookup.manifest)
     metadata, whole = _page_metadata(session, lookup, row_ids)
-    fields = {}
+    fields, unshowable = {}, set()
     field_bytes = 0
     empty = _result_bytes(reply)
-    try:
-        with closing(typed_storage.selected_page_values(
-            session.connection, lookup.layout, row_ids, lookup.plan.fields,
-            max_bytes=_WIRE_LIMIT, check=session.check,
-        )) as selected:
-            for row_id, values in selected:
-                if empty + record_page.copy_cost(values) > _WIRE_LIMIT:
-                    # No page can show this row: `_fill` leaves it out, so it spends none of the rows after it.
+    remaining = list(row_ids)
+    while remaining:
+        last = None
+        try:
+            with closing(typed_storage.selected_page_values(
+                session.connection, lookup.layout, remaining, lookup.plan.fields,
+                max_bytes=_WIRE_LIMIT, check=session.check,
+            )) as selected:
+                for row_id, values in selected:
+                    last = row_id
+                    if empty + record_page.copy_cost(values) > _WIRE_LIMIT:
+                        # No page can show this row: leave it out, so it spends none of the read or body budget.
+                        unshowable.add(row_id)
+                        more = True
+                        continue
+                    field_bytes += runtime.wire_bytes(values)
+                    if field_bytes > _WIRE_LIMIT:
+                        more = True
+                        break
                     fields[row_id] = values
-                    continue
-                field_bytes += runtime.wire_bytes(values)
-                if field_bytes > _WIRE_LIMIT:
-                    more = True
-                    break
-                fields[row_id] = values
-    except runtime.QueryError as error:
-        if error.code != "QUERY_RESULT_TOO_LARGE":
-            raise
-        more = True
+            remaining = []
+        except runtime.QueryError as error:
+            if error.code != "QUERY_RESULT_TOO_LARGE":
+                raise
+            # The reader refuses a row whose values outgrow a page, so no page can show it: leave it out and read
+            # on from the next row. Rows come in page order, and each row is skipped at most once.
+            more = True
+            position = remaining.index(last) + 1 if last is not None else 0
+            unshowable.add(remaining[position])
+            remaining = remaining[position + 1:]
     conn, operation = session.connection, session._authorization
     links = record_governance._LinkProjector.create(
         session._root, lookup.manifest, policy=operation.policy, cold_index="never",
@@ -320,6 +331,8 @@ def _project_page(session, lookup, scope, row_ids, more):
     def entries():
         for row_id in row_ids:
             session.check()
+            if row_id in unshowable:
+                continue
             if row_id not in fields:
                 return
             key, version, digest = metadata[row_id]
