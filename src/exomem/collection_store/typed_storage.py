@@ -462,10 +462,15 @@ def _current(conn, layout: Layout, where: str, parameters, *, fetch=None) -> lis
     metadata = shared_metadata(conn, layout)
     rows = []
     for row_id, key, version, current, *values in found:
-        if version != current:
-            raise TypedStorageError("typed current row is missing or stale")
-        rows.append((row_id, key, decode_row(layout, values, connection=conn, metadata=metadata)))
+        rows.append((row_id, key, decode_current_row(conn, layout, version, current, values, metadata=metadata)))
     return rows
+
+
+def decode_current_row(conn, layout: Layout, version, current, values, *, metadata) -> dict[str, Any]:
+    """Decode current payload cells only when they belong to the requested row version."""
+    if version != current:
+        raise TypedStorageError("typed current row is missing or stale")
+    return decode_row(layout, values, connection=conn, metadata=metadata)
 
 
 def current_values(conn, layout: Layout, row_id: int) -> dict[str, Any]:

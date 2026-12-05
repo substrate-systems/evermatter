@@ -7102,8 +7102,7 @@ def op_get_video_frames(
     `clip_match_at`/`scene_match_at` timestamp.
 
     Args:
-        path: Vault-relative path to a video file
-            (`.mp4 .mov .mkv .webm .avi .m4v .wmv .flv .mpeg .mpg`).
+        path: Vault-relative path to a video file.
         max_frames: Maximum frames to return. Default 8, capped by the
             `video_frames_tool_cap` setting (16); out-of-range values clamp
             silently and the metadata reports `max_frames_effective`. Each
@@ -16042,6 +16041,7 @@ def op_record_memory(
     continuation: str | None = None,
     include_agent_history: bool | None = None,
     output_format: Literal["json", "markdown", "csv"] | None = None,
+    detail: Literal["full"] | None = None,
     item: dict[str, Any] | None = None,
     item_key: str | None = None,
     expected_container_hash: str | None = None,
@@ -16127,6 +16127,7 @@ def op_record_memory(
         continuation=continuation,
         include_agent_history=include_agent_history,
         output_format=output_format,
+        detail=detail,
         item=item,
         item_key=item_key,
         expected_container_hash=expected_container_hash,
