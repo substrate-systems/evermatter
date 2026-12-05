@@ -1646,6 +1646,25 @@ def page_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> Pag
             return governed_views.page_cut(conn, floor)
 
 
+def caller_unfiltered(vault_root: Path, *, purpose: str | None = None) -> bool:
+    """Whether the current caller reads every page that the store holds at full release in this request.
+
+    False outside a request snapshot of this vault and while the store's admission rows are behind, since then the
+    store cannot say.
+    """
+    from ..governance.principal import effective_principal
+
+    root = Path(vault_root)
+    scope = _REQUEST.get()
+    if scope is None or scope.root != root:
+        return False
+    with snapshot(root) as view:
+        if governed_views.admission_rows_behind(view.connection):
+            return False
+        with view.governed(principal=effective_principal(), purpose=purpose) as conn:
+            return governed_views.unfiltered(conn)
+
+
 class SidecarCut:
     """A request's page cut as a reader of a sidecar file applies it (D9): a sidecar has no governed view.
 

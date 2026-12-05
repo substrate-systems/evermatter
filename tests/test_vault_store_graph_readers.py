@@ -2675,38 +2675,21 @@ def assert_store_load_budgets(budgets):
 REGRESSION_RATIO = 1.10
 REGRESSION_FLOOR_MS = 25
 
-# What each drill operation times. A report names them, so a cell is compared with main only where both runs timed
-# the same thing.
-DRILL_OPERATIONS = {
-    "participants": "relation participants of the hub",
-    "find": "find relation_of on the hub",
-    "unit_find": "unit-level keyword find",
-    "recall_context": "recall_context packet",
-    "warm_all": "service warm-up before a cold read",
-}
-# A base report written before reports named their operations timed these the same way; it timed `unit_find` as
-# `find`. Delete once no open branch's merge base predates `operations` in the report.
-LEGACY_BASE_OPERATIONS = {name: DRILL_OPERATIONS[name] for name in ("participants", "find", "recall_context", "warm_all")}
-
-
 def judge_against_base(budgets, base_budgets):
     """Judge every cell of this run against main's run of the same drill on the same runner, bar or no bar.
 
+    The workflow runs this branch's drill module on main's code, so both runs time each cell the same way.
     ``budgets`` and ``base_budgets`` are the `budgets` of this run's report and of the base run's. Each cell keeps
     its row and gains an `acceptance`:
     - "regression": slower than main beyond both tolerances, inside its bar, over it or with no bar;
     - "debt": over its bar and no worse than main;
-    - "over-bar": over its bar with no main cell that timed the same thing, so judged on its bar alone;
+    - "over-bar": over its bar with no main cell, so judged on its bar alone;
     - "within-bar": inside its bar and no regression;
     - "unbudgeted": no bar and no regression; `base_p50_ms` is None when main has nothing to compare it with.
     """
-    operations = budgets.get("operations", DRILL_OPERATIONS)
-    base_operations = base_budgets.get("operations", LEGACY_BASE_OPERATIONS)
     judged = {}
     for name, row in budgets["cells"].items():
-        operation = name.split("/")[1]
-        same_instrument = operation in base_operations and base_operations[operation] == operations.get(operation)
-        base = base_budgets["cells"].get(name) if same_instrument else None
+        base = base_budgets["cells"].get(name)
         slower_by = row["p50_ms"] - base["p50_ms"] if base else 0
         regressed = bool(base) and row["p50_ms"] > base["p50_ms"] * REGRESSION_RATIO and slower_by > REGRESSION_FLOOR_MS
         if regressed:
@@ -2816,8 +2799,7 @@ def test_a_run_that_judged_less_than_the_contract_declares_fails_when_it_asserts
 
 def drill_budgets(cells, target_reached=True):
     """A report's `budgets` for the given cells, each a drill series, judged against the contract's bars."""
-    return {"target_reached": target_reached, "cells": store_load_verdicts({"samples": cells}),
-            "operations": DRILL_OPERATIONS}
+    return {"target_reached": target_reached, "cells": store_load_verdicts({"samples": cells})}
 
 
 def declared_within_bar():
@@ -2881,7 +2863,7 @@ def test_a_cell_that_main_lacks_fails_when_it_is_over_its_bar():
 
     owner_first = load_contract().bar("store-load-owner-first-read").threshold_ms
     budgets = drill_budgets(declared_within_bar() | {"owner/find/cold service": drill_series(owner_first * 2)})
-    base = {"target_reached": True, "cells": {}, "operations": DRILL_OPERATIONS}
+    base = {"target_reached": True, "cells": {}}
 
     assert judge_against_base(budgets, base)["owner/find/cold service"]["acceptance"] == "over-bar"
     with pytest.raises(AssertionError, match="no main baseline outside their budget"):
@@ -2898,18 +2880,6 @@ def test_a_cell_with_no_bar_that_is_slower_than_main_is_a_regression():
     assert (row["bar"], row["acceptance"]) == (None, "regression")
     with pytest.raises(AssertionError, match="slower than main"):
         assert_no_regression(budgets, base)
-
-
-def test_a_base_that_timed_a_different_thing_under_the_same_name_is_not_compared():
-    """A base report from before reports named their operations timed `unit_find` as `find`."""
-    cell = "few withheld/unit_find/warm"
-    budgets = drill_budgets(declared_within_bar() | {cell: drill_series(900.0)})
-    legacy_base = drill_budgets(declared_within_bar() | {cell: drill_series(100.0)})
-    del legacy_base["operations"]
-
-    row = judge_against_base(budgets, legacy_base)[cell]
-    assert (row["acceptance"], row["base_p50_ms"]) == ("unbudgeted", None)
-    assert_no_regression(budgets, legacy_base)
 
 
 @pytest.mark.skipif(not os.environ.get("EXOMEM_DRILL_REPORT"), reason="Judges a finished drill report")
@@ -3811,7 +3781,6 @@ def test_restricted_admission_drill(stored, writer):  # noqa: F811
     report["budgets"] = {
         "target_reached": GENERATED >= load_target["pages_min"] and links >= load_target["hub_links_min"],
         "cells": verdicts,
-        "operations": DRILL_OPERATIONS,
     }
     report_path.write_text(json.dumps(report, indent=2))
     for name, row in verdicts.items():

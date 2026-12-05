@@ -336,6 +336,13 @@ def decides_by_page(conn: sqlite3.Connection) -> bool:
     return ready(conn).governed_slot.admitted.fill() != DISCLOSURE_MIN  # type: ignore[attr-defined]
 
 
+def unfiltered(conn: sqlite3.Connection) -> bool:
+    """Whether `conn`'s bound caller reads every page that the store holds at full release, so it takes no cut."""
+    from ..governance.egress import LEVEL_FULL
+
+    return decides_by_page(conn) and conn.governed_slot.admitted.fill() == LEVEL_FULL  # type: ignore[attr-defined]
+
+
 def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
     """The request's page cut at `floor` for `conn`'s bound caller, or None when a sidecar reader keeps its own filter.
 

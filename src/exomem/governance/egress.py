@@ -9209,6 +9209,11 @@ def release_generated_listing(
     keep = release_walk_filter(vault_root, principal=principal, purpose=purpose)
     if keep is None:
         return None
+    # A caller that the store releases every page to, such as the owner under a policy, reads the listing as it is
+    # stored: a rewrite would drop its entries for moved pages, zero its unregistered headings, and change the hash
+    # that guards its own edit of the listing.
+    if _request_caller_unfiltered(vault_root, keep, purpose):
+        return None
     keep = cut_release_filter(vault_root, keep)
     gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep)
 
@@ -9498,6 +9503,16 @@ def request_caller_cut(vault_root: Path, keep: Callable[[str], bool], purpose: s
         # The bound principal's own purpose is the cut's default; naming it again would open a second caller view.
         purpose = None if purpose == who.purpose else purpose
     return store_read.sidecar_cut(vault_root, "released_pages", purpose=purpose)
+
+
+def _request_caller_unfiltered(vault_root: Path, keep: Callable[[str], bool], purpose: str | None) -> bool:
+    """Whether `keep` is the request caller's own release and the store releases that caller every page it holds."""
+    from ..vault_store import read as store_read
+
+    who = effective_principal()
+    if isinstance(keep, ReaderView) or not _release_decides_for(vault_root, keep, who, purpose):
+        return False
+    return store_read.caller_unfiltered(vault_root, purpose=None if purpose == who.purpose else purpose)
 
 
 class CutRelease:

@@ -5,10 +5,10 @@
 # Dispatch it by hand, at most once a week. It has no schedule and no pull_request trigger: one
 # run holds a hosted runner for hours, and hosted runners are a shared, finite pool. It gates no pull request
 # and no release. A dispatch on a branch runs the drill twice on the same runner, once on the branch and once on
-# the merge base with main, and judges every cell that both runs timed the same way against main, bar or no bar:
+# the merge base with main, with this branch's drill module in both, and judges every cell against main, bar or no bar:
 # a cell more than 10% and more than 25 ms slower than main fails, whether or not it is inside its bar, and a
-# cell over its bar that is no worse than main is reported as latency debt and passes. A cell main did not time
-# the same way is judged on its bar alone, and the log names it. The branch always runs first; any bias from
+# cell over its bar that is no worse than main is reported as latency debt and passes. A cell with no main cell is
+# judged on its bar alone, and the log names it. The branch always runs first; any bias from
 # that order is not measured.
 # A dispatch on main has no other baseline, so it keeps the absolute judgement: it fails when a budgeted cell is
 # over its bar. Either way it fails when a cell that a bar declares was not judged or when the run is below the
@@ -83,11 +83,14 @@ jobs:
           -k restricted_admission_drill -p no:randomly -q -rP
       - name: Add a worktree of the merge base with main
         if: github.ref != 'refs/heads/main'
-        run: git worktree add --detach "${{ runner.temp }}/base" "$(git merge-base HEAD origin/main)"
+        # The base runs this branch's drill module on main's code, so both runs time each cell the same way.
+        run: |
+          git worktree add --detach "${{ runner.temp }}/base" "$(git merge-base HEAD origin/main)"
+          cp tests/test_vault_store_graph_readers.py "${{ runner.temp }}/base/tests/"
       - name: Run the same drill on the merge base
         if: github.ref != 'refs/heads/main'
         timeout-minutes: 230
-        # The base tree's own test module and lockfile run here, so the instrument is the one main has.
+        # Main's code and lockfile with this branch's drill module (copied in the step above).
         working-directory: ${{ runner.temp }}/base
         env:
           KB_MCP_DISABLE_EMBEDDINGS: "1"
