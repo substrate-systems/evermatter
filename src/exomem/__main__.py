@@ -241,7 +241,7 @@ def _bind_vault_flag(raw: list[str]) -> None:
 
     try:
         layout.bind(path)
-    except layout.LayoutError:
+    except Exception:  # noqa: BLE001 - a store that cannot be read is the command's to report, as status and doctor do
         return
 
 
