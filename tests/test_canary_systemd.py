@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -381,6 +382,100 @@ def test_refresh_puts_the_previous_interpreter_back_when_the_new_observer_cannot
     )
     for name, text in unchanged.items():
         assert (installed.units / name).read_text() == text
+
+
+@pytest.fixture
+def environments(installed, tmp_path, monkeypatch):
+    """Release-named observer environments side by side: the unit runs 0.2.0 and moves to 0.3.0."""
+    root = tmp_path / "recall-canary"
+    root.mkdir()
+    versions = {}  # a release directory whose installed package reports another version
+
+    def create(release, parent=root):
+        python = parent / release / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        (parent / release / "pyvenv.cfg").write_text("")
+        return parent / release
+
+    def run(command, **kwargs):
+        if command[1:3] == ["-I", "-c"]:
+            name = Path(command[0]).parent.parent.name
+            identity = {
+                "mode": "installed",
+                "origin": "non-editable-distribution",
+                "role": "observer-only",
+                "version": versions.get(name, name),
+            }
+            return SimpleNamespace(stdout=json.dumps(identity))
+        return SimpleNamespace(stdout="")
+
+    monkeypatch.setattr(monitor, "_run", run)
+    previous = create("0.2.0")
+    unit = installed.properties[(monitor.SERVICE, "Service")]["ExecStart"][0]
+    unit[0] = unit[1][0] = str(previous / "bin" / "python")
+    current = create("0.3.0")
+    return SimpleNamespace(
+        root=root,
+        create=create,
+        versions=versions,
+        previous=previous,
+        current=current,
+        python=current / "bin" / "python",
+    )
+
+
+def test_refresh_removes_older_observer_environments_and_keeps_the_current_and_previous(
+    installed, environments
+):
+    older = environments.create("0.1.0")
+    (environments.root / "cases").mkdir()
+    observed = monitor.refresh(observer_python=environments.python, unit_dir=installed.units)
+    assert observed["state"] == "scheduled"
+    assert observed["retention"]["removed"] == ["0.1.0"]
+    assert observed["retention"]["kept"] == {"0.2.0": "previous", "0.3.0": "current"}
+    assert not older.exists()
+    assert environments.previous.is_dir()
+    assert environments.current.is_dir()
+    assert (environments.root / "cases").is_dir()
+
+
+def test_refresh_keeps_and_names_a_release_directory_it_cannot_prove_is_an_observer(
+    installed, environments, tmp_path
+):
+    unconfigured = environments.root / "0.0.7"
+    unconfigured.mkdir()
+    outside = environments.create("0.0.6", parent=tmp_path / "elsewhere")
+    (environments.root / "0.0.8").symlink_to(outside, target_is_directory=True)
+    mislabelled = environments.create("0.0.9")
+    environments.versions["0.0.9"] = "0.0.1"
+    observed = monitor.refresh(observer_python=environments.python, unit_dir=installed.units)
+    assert observed["retention"]["removed"] == []
+    assert observed["retention"]["kept"] == {
+        "0.0.7": "not proved an observer environment",
+        "0.0.8": "not an owned directory",
+        "0.0.9": "not proved an observer environment",
+        "0.2.0": "previous",
+        "0.3.0": "current",
+    }
+    assert all(path.exists() for path in (unconfigured, outside, mislabelled))
+
+
+def test_a_failed_removal_is_reported_and_never_fails_the_refresh(
+    installed, environments, monkeypatch
+):
+    older = environments.create("0.1.0")
+
+    def refuse(path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(monitor, "shutil", SimpleNamespace(rmtree=refuse))
+    observed = monitor.refresh(observer_python=environments.python, unit_dir=installed.units)
+    assert observed["state"] == "scheduled"
+    assert observed["retention"]["failures"] == [
+        {"environment": "0.1.0", "error": "Permission denied"}
+    ]
+    assert older.is_dir()
 
 
 @pytest.fixture

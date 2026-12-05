@@ -9,6 +9,7 @@ import json
 import math
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -268,17 +269,12 @@ def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
         return {**base, "state": "failed" if failed else "stale"}
 
 
-def install(*, unit_dir: Path | None = None, **configuration) -> dict:
-    _private_file(configuration["environment_file"])
-    _private_file(configuration["cases"])
-    validate_target(configuration["mcp_url"])
-    _canary_cases(configuration["cases"].read_bytes())
-    private_directory(configuration["report_file"].parent)
+def _observer_identity(observer_python: Path) -> dict:
     # -I verifies the explicitly selected observer without checkout or user-site imports.
-    identity = json.loads(
+    return json.loads(
         _run(
             [
-                str(configuration["observer_python"]),
+                str(observer_python),
                 "-I",
                 "-c",
                 "import json; from exomem.install_info import package_identity; "
@@ -286,6 +282,15 @@ def install(*, unit_dir: Path | None = None, **configuration) -> dict:
             ]
         ).stdout
     )
+
+
+def install(*, unit_dir: Path | None = None, **configuration) -> dict:
+    _private_file(configuration["environment_file"])
+    _private_file(configuration["cases"])
+    validate_target(configuration["mcp_url"])
+    _canary_cases(configuration["cases"].read_bytes())
+    private_directory(configuration["report_file"].parent)
+    identity = _observer_identity(configuration["observer_python"])
     units = render_units(**configuration)
     # Native verification rejects a unit that could never run. A wrong refusal
     # leaves only this observer unconfigured; it never changes runtime admission.
@@ -354,6 +359,80 @@ def enable() -> dict:
     return {"state": "scheduled", "delivery_reach": "local-unit-journal-doctor-only"}
 
 
+def _environment(python: Path) -> Path | None:
+    """The virtual environment of a `<environment>/bin/python` interpreter, else None."""
+    if python.name == "python" and python.parent.name == "bin":
+        return python.parent.parent
+    return None
+
+
+def _is_observer_environment(path: Path, release: str) -> bool:
+    """Prove an environment is an observer install of `release`, never by its name alone."""
+    try:
+        if not stat.S_ISREG((path / "pyvenv.cfg").lstat().st_mode):
+            return False
+        identity = _observer_identity(path / "bin" / "python")
+    except Exception:  # noqa: BLE001 - a directory that cannot be proved is kept, not an error
+        return False
+    return (
+        identity.get("version") == release and identity.get("origin") == "non-editable-distribution"
+    )
+
+
+def _retain_environments(current_python: Path, previous_python: Path) -> dict:
+    """Keep the environments the unit uses now and used before; remove other proven ones.
+
+    Only release-named directories beside them can go, and only when each is an owned
+    directory (never a symlink) that proves itself an observer install of its own release.
+    Anything else stays and is named. A failure here is reported and never fails the refresh.
+    """
+    report: dict = {"removed": [], "kept": {}, "failures": [], "skipped": None}
+    try:
+        current, previous = _environment(current_python), _environment(previous_python)
+        if current is None or previous is None or current.parent != previous.parent:
+            report["skipped"] = "the unit's environments are not siblings"
+            return report
+        parent = current.parent.lstat()
+        if (
+            not stat.S_ISDIR(parent.st_mode)
+            or parent.st_uid != os.getuid()
+            or parent.st_mode & 0o022
+        ):
+            report["skipped"] = "the environments directory is not owned by this user alone"
+            return report
+        in_use = {}
+        for reason, path in (("current", current), ("previous", previous)):
+            info = path.stat()
+            in_use[(info.st_dev, info.st_ino)] = reason
+        unused = []
+        for entry in sorted(os.scandir(current.parent), key=lambda entry: entry.name):
+            # Names outside the release format (case files, credentials) are never candidates.
+            if not RELEASE_FORMAT.fullmatch(entry.name):
+                continue
+            info = entry.stat(follow_symlinks=False)
+            if (info.st_dev, info.st_ino) in in_use:
+                report["kept"][entry.name] = in_use[(info.st_dev, info.st_ino)]
+            elif (
+                not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
+            ):
+                report["kept"][entry.name] = "not an owned directory"
+            elif not _is_observer_environment(Path(entry.path), entry.name):
+                report["kept"][entry.name] = "not proved an observer environment"
+            else:
+                unused.append(entry)
+        for entry in unused:
+            try:
+                shutil.rmtree(entry.path)
+            except Exception as error:  # noqa: BLE001 - a removal failure never fails the refresh
+                reason = getattr(error, "strerror", None) or type(error).__name__
+                report["failures"].append({"environment": entry.name, "error": reason})
+            else:
+                report["removed"].append(entry.name)
+    except Exception as error:  # noqa: BLE001 - retention is best effort after a completed refresh
+        report["skipped"] = getattr(error, "strerror", None) or type(error).__name__
+    return report
+
+
 def refresh(*, observer_python: Path, unit_dir: Path | None = None) -> dict:
     """Move the installed observer to another interpreter and keep every other setting."""
     directory = unit_dir or unit_directory()
@@ -382,13 +461,17 @@ def refresh(*, observer_python: Path, unit_dir: Path | None = None) -> dict:
     )
     installed = install(unit_dir=directory, observer_python=observer_python, **configuration)
     if not scheduled:
-        return installed
+        return {**installed, "retention": _retain_environments(observer_python, previous)}
     try:
         result = enable()
     except Exception:  # noqa: BLE001 - native errors can include private paths; restored below
         result = {"state": "unconfigured"}
     if result["state"] == "scheduled":
-        return {**result, "observer": installed["observer"]}
+        return {
+            **result,
+            "observer": installed["observer"],
+            "retention": _retain_environments(observer_python, previous),
+        }
     # The new observer could not be scheduled: put the previous one back so monitoring continues.
     install(unit_dir=directory, observer_python=previous, **configuration)
     restored = enable()
@@ -408,13 +491,9 @@ def upgrade(*, unit_dir: Path | None = None) -> dict:
     from .service_upgrade import resolve_uv
 
     installed, _, _ = _configuration(_properties(SERVICE, "Service"), check_cases=False)
-    current = installed.parent.parent
+    current = _environment(installed)
     # Only a virtual environment's own layout is rebuilt; any other layout is the operator's.
-    if (
-        installed.name != "python"
-        or installed.parent.name != "bin"
-        or not (current / "pyvenv.cfg").is_file()
-    ):
+    if current is None or not (current / "pyvenv.cfg").is_file():
         raise ValueError("installed observer is not in a virtual environment")
     if not RELEASE_FORMAT.fullmatch(release):
         raise ValueError("release cannot name an environment")

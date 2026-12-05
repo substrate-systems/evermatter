@@ -1399,12 +1399,13 @@ The observer never shares the worker's interpreter.
 
 After an upgrade installs a release and the service passes its health check, `scripts/upgrade.sh` moves an installed observer to that release.
 A host with no installed observer skips this step.
-The step runs the new release's `exomem.canary_systemd upgrade` command, which does four things:
+The step runs the new release's `exomem.canary_systemd upgrade` command, which does five things:
 
 1. It builds a new virtual environment named for the release, beside the installed observer's environment.
 2. It installs the released package into that environment without editing it, with the checkout's pinned uv or else the uv on `PATH`.
 3. It runs that environment's own `refresh` command.
 4. `refresh` reads the installed unit and writes it again with the new interpreter, and every other setting stays as it was.
+5. After `refresh` moves the unit to the new observer, it removes older observer environments, as described below.
 
 `refresh` enables the timer only if the timer was enabled before.
 If it cannot schedule the new observer, it restores the previous interpreter.
@@ -1414,8 +1415,14 @@ Any other layout needs the explicit install below.
 A failure in this step never fails or rolls back the upgrade.
 The script prints one warning with the command to retry, and the installed observer keeps its previous interpreter.
 The previous environment stays until the new one is installed.
-The script removes no earlier environment.
-Remove the ones you no longer need once the doctor's `recall.canary` check shows the new observer.
+
+Retention keeps the environment the unit now uses and the one it used before.
+It removes every other release-named environment in the same directory that it can prove is an observer environment.
+Such an environment is an owned directory, never a symlink, with a `pyvenv.cfg` and an installed, noneditable package that reports the directory's own release.
+It keeps any other release-named directory and names it, with its reason, under `retention` in the result.
+It never touches a name that is not a release, such as the case files.
+A removal failure appears under `retention` too and never fails the refresh.
+It skips retention when the unit's two environments do not share one directory that only its owner can write.
 
 An explicit install still works for a first install, a changed configuration or another layout.
 
