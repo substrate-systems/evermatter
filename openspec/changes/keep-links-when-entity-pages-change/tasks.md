@@ -19,6 +19,6 @@
 
 ## 3. Proof and delivery
 
-- [ ] 3.1 Regenerate the tool schema docs, skill copies and plugin artifacts that carry the changed arguments and text.
+- [x] 3.1 Regenerate the tool schema docs, skill copies and plugin artifacts that carry the changed arguments and text.
 - [ ] 3.2 Real-model comparison for the create half: the same cases through the refusal arm and the leave-out arm, up to three repeats each. Score: entity and typed edge both exist at the end of the turn; on a case whose evidence states no relation, success is no invented edge. Ship the create half only if the leave-out arm keeps as many typed edges and invents none. Record the run in the eval-runs collection.
 - [ ] 3.3 Real-model check for the move half, one draw: an agent told to file a profile note as a person uses one `files.move` with `fields`.
