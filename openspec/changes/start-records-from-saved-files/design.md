@@ -62,7 +62,7 @@ The draft is the next call, ready to send.
 - **Without `collection`**, it is `records.create` with `automatic: true`, a manifest path, a manifest text and a `why` that names the file.
 - **With an existing store collection and an unsaved mapping**, it is `records.revise` with the current guards and the manifest with the new fields and the new saved import. Every other byte of the manifest stays, by the rule that `new_fields` uses.
 
-The server drafts from every row that it reads within the preview's time limit. The reply says whether that was the whole table. The rules:
+The server drafts from every row that it reads within the preview's time limit. The reply says whether that was the whole table, and if not, whether the time limit or a row that does not parse stopped the read. The rules:
 
 - **Title.** The preview takes a `title`. Without one, the title is the file's name without its extension: the name it was handed over with, which its page records, because a Source keeps the file under a dated name. It is followed by the last name of the row path when the file has several tables, and by as many names before it as it takes to differ from the file's other tables. The manifest path comes from the title as it does for `new_collection`. A title that names a collection gets a number, and the reply says so.
 - **Fields.** One for each path, outside nested arrays, that holds a text, number, boolean or a list of those in at least one row. A path that is always empty or null is left out. The draft also declares the fields that a `time` mapping names.

@@ -399,3 +399,10 @@ def test_a_draft_from_a_saved_source_takes_the_original_file_name_as_its_title(s
         "---\ntype: source\ntitle: Loans export\nsource_type: dataset-export\n"
         f"evidence_file: {path}\noriginal_filename: loans-2026.csv\n---\n\n# Loans export\n", encoding="utf-8")
     assert preview(store, path)["draft"]["title"] == "loans-2026"
+
+
+def test_a_draft_whose_read_a_row_that_does_not_parse_stopped_says_so(store):
+    """Defect: a read that a malformed row stopped was reported as cut by the time limit."""
+    rows = ",".join(json.dumps({"id": n, "name": f"Member {n}"}) for n in range(150))
+    reply = preview(store, save(store, "members.json", f"[{rows} oops]"), mapping={"rows": "[]"})
+    assert reply["draft"]["from"] == "the first 150 rows: the next row does not parse (IMPORT_SOURCE_MALFORMED)"

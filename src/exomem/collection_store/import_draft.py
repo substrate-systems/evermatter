@@ -224,17 +224,18 @@ def _whole(source: importer.Source) -> bytes:
 
 
 def _rows_read(root: Path, source, size: int, fmt: str, rows: _Rows | None, deadline: float,
-               sample: importer._Sample, on_search, *, lookup_seconds: float = 0.0) -> tuple[_Table, bool, int]:
+               sample: importer._Sample, on_search, *,
+               lookup_seconds: float = 0.0) -> tuple[_Table, bool, int, Row | None]:
     """Read the table until it ends or the deadline passes; the first rows also feed today's sample.
 
     `on_search(table, until)` runs once, after `SEARCH_ROWS` rows or at the end, so a long file cannot use the time it
     needs. Until it has run, the read and then the search have until `until`: the deadline, or `lookup_seconds` from the
-    start of the read when that is later. Returns the table, whether every row was read, and how many rows the reader
-    rejected.
+    start of the read when that is later. Returns the table, whether every row was read, how many rows the reader
+    rejected, and the row that stopped the read because it does not parse.
     """
     until = max(deadline, time.monotonic() + lookup_seconds)
     table = _Table(fmt)
-    complete, searched, rejected = False, False, 0
+    complete, searched, rejected, stopped = False, False, 0, None
     with importer._row_reader(root, source, (), size, fmt, rows) as reader:
         while True:
             parsed: Row | None = reader.next()
@@ -246,6 +247,7 @@ def _rows_read(root: Path, source, size: int, fmt: str, rows: _Rows | None, dead
             if parsed.error is not None:
                 rejected += 1
                 if parsed.fatal:
+                    stopped = parsed
                     break
             else:
                 table.add(parsed.value.row if type(parsed.value) is _Context else parsed.value)
@@ -256,7 +258,16 @@ def _rows_read(root: Path, source, size: int, fmt: str, rows: _Rows | None, dead
                 break
     if not searched:
         on_search(table, until)
-    return table, complete, rejected
+    return table, complete, rejected, stopped
+
+
+def _read_from(table: _Table, complete: bool, stopped: Row | None) -> str:
+    """The rows a draft was made from, with what stopped the read before the end."""
+    if complete:
+        return "every row"
+    if stopped is not None:
+        return f"the first {table.rows} rows: the next row does not parse ({stopped.error[0]})"
+    return f"the first {table.rows} rows, within the time limit"
 
 
 # --- matching collections ------------------------------------------------------------------------------------------
@@ -623,10 +634,10 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
     def search(table: _Table, until: float) -> None:
         found.update(_search(writer, table, source.ref, fmt, rows, until))
 
-    table, complete, rejected = _rows_read(root, source, size, fmt, rows, deadline, sample, search,
-                                           lookup_seconds=LOOKUP_SECONDS)
+    table, complete, rejected, stopped = _rows_read(root, source, size, fmt, rows, deadline, sample, search,
+                                                    lookup_seconds=LOOKUP_SECONDS)
     reply["rows"] = {"read": table.rows, "rejected": rejected, "complete": complete,
-                     "total": table.rows if complete else None}
+                     "total": table.rows if complete else None, "from": _read_from(table, complete, stopped)}
     reply.update({
         "fields": {path: sorted(kinds) for path, kinds in sample.paths.items()},
         "nested": sample.nested,
@@ -642,8 +653,9 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
             "retry": _route({"action": "import", "import_request": dict(raw)}),
         }
         return reply
-    reply["draft"] = _create_draft(root, writer, request, table, complete, rows, tables, fmt, source.ref, mapping,
-                                   found.get("inventory"), None if request.title else _original_name(root, source))
+    reply["draft"] = _create_draft(root, writer, request, table, reply["rows"]["from"], rows, tables, fmt, source.ref,
+                                   mapping, found.get("inventory"),
+                                   None if request.title else _original_name(root, source))
     return reply
 
 
@@ -719,7 +731,7 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
     return entry
 
 
-def _create_draft(root: Path, writer, request, table: _Table, complete: bool, rows: _Rows | None, tables: tuple,
+def _create_draft(root: Path, writer, request, table: _Table, read_from: str, rows: _Rows | None, tables: tuple,
                   fmt: str, source_ref: str, mapping: Mapping[str, Any],
                   found_inventory: _Inventory | None = None, original: str | None = None) -> dict[str, Any]:
     named = mapping.get("fields") if isinstance(mapping.get("fields"), Mapping) else {}
@@ -757,7 +769,7 @@ def _create_draft(root: Path, writer, request, table: _Table, complete: bool, ro
     start = {"mode": "start", "source_ref": source_ref, "mapping": saved}
     return {
         "operation": "create",
-        "from": "every row" if complete else f"the first {table.rows} rows, within the time limit",
+        "from": read_from,
         "title": title, "title_numbered": renamed,
         "key": {"field": key_name, "path": key.path, "other_candidates": [column.path for column in others],
                 "note": "A collection's key can never change. To use another candidate, preview again with natural_key."},
@@ -790,8 +802,8 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
     if request.format == "json-document" and rows is None:
         return {"none": "name the table's row path in mapping.rows"}
     sample = importer._Sample(None, None)
-    table, complete, _rejected = _rows_read(root, source, size, request.format, rows, deadline, sample,
-                                            lambda table, until: None)
+    table, complete, _rejected, stopped = _rows_read(root, source, size, request.format, rows, deadline, sample,
+                                                     lambda table, until: None)
     [key_name] = manifest.schema.natural_key
     named = dict(mapping.get("fields") or {}) if isinstance(mapping.get("fields"), Mapping) else {}
     stored = _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(manifest_text_, strict=True)[0])
@@ -849,7 +861,7 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
              **({"mapping": saved} if saved is not None else {"format": request.format, "mapping": import_mapping})}
     return {
         "operation": "revise",
-        "from": "every row" if complete else f"the first {table.rows} rows, within the time limit",
+        "from": _read_from(table, complete, stopped),
         "key": {"field": key_name, "path": key.path},
         "rows": {"read": table.rows, "checked": checked, "match_stored": matching if counted else None,
                  "match_stored_at_least": None if counted else matching,
