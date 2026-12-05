@@ -107,6 +107,30 @@ def test_first_and_successive_publish_are_reopenable_business_snapshots(store):
         )
 
 
+
+def test_publication_holds_while_two_kept_workspaces_stay_and_resumes_once_they_go(store):
+    """Each hard death keeps a workspace that can hold a store copy. Without the cap, a crash loop
+    allocates one more per restart until the disk fills."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    kept = [collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in kept:
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+    expected = _commit(writer)
+
+    held = _publish(root, writer)
+
+    assert held.status == "held"
+    assert all(workspace.name in held.reason for workspace in kept)
+    assert sorted(path for path in collections.iterdir() if path.name.startswith(replica.WORKSPACE_PREFIX)) == kept
+    assert schema.META_PENDING_REPLICA_PUBLICATION not in _metadata(writer)
+    for workspace in kept:
+        shutil.rmtree(workspace)
+    resumed = _publish(root, writer)
+    assert (resumed.status, resumed.commit_seq, resumed.head_hash) == ("published", *expected)
+
 @pytest.mark.parametrize("concurrent", [False, True])
 def test_a_new_lease_epoch_is_published_without_a_business_commit(store, concurrent):
     root, writer = store

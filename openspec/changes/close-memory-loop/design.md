@@ -1961,9 +1961,12 @@ publication keeps at most one workspace. A kept workspace that holds only its
 stage, with or without the stage's SQLite journal, costs at most two copies of
 the store. A workspace with unknown contents holds whatever another program put
 there. The local service log names each kept workspace, and the owner deletes
-it by hand. No cap bounds how many workspaces stay. `doctor` warns while any
-workspace that nothing touched for an hour stays, with the count, each path and
-the bytes each holds. Until the ready phase records
+it by hand. While two kept workspaces stay, publication allocates no new one
+and reports a held state that names them, so repeated hard deaths cannot fill
+the disk. Store writes and queued saves continue, and publication resumes once
+the owner deletes them. `doctor` warns while any workspace that nothing touched
+for an hour stays, with the count, each path and the bytes each holds, and once
+two stay it says that publication is held. Until the ready phase records
 the stage's digest, the copy retires its own stage when it ends, while it still
 holds the exact allocation and can take the name-change gate. When the gate is
 busy, the process keeps that allocation open, and its next staging recovery

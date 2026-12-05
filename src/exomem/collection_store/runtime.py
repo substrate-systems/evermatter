@@ -191,6 +191,9 @@ class _Publisher:
                     pause, repeated, self.failure = self.pause, self.failure == failure, failure
                 if repeated:
                     logger.debug("collection store replica publication remains pending", exc_info=True)
+                elif failure[1] == "COLLECTION_STORE_PUBLICATION_HELD":
+                    # Saves continue into the live store; only the vault copy waits for the owner.
+                    logger.warning("collection store replica %s", error.reason)
                 else:
                     logger.warning("collection store replica publication remains pending", exc_info=True)
                 # Commit notifications must not bypass the delay after a failed observation.
@@ -1002,6 +1005,8 @@ class CollectionStoreRuntime:
             raise
         if not stage_new and result.status == "retry_pending":
             return None
+        if result.status == "held":
+            raise connection.CollectionStoreError("COLLECTION_STORE_PUBLICATION_HELD", result.reason)
         if result.status != "published":
             raise connection.CollectionStoreError(
                 "COLLECTION_STORE_FLUSH_PENDING", result.reason or result.status

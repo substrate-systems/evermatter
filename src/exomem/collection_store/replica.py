@@ -49,6 +49,9 @@ WORKSPACE_PREFIX = ".exomem-collection-replica-work-"
 #: A copy writes its stage within its publication deadline. A workspace that nothing has touched for
 #: this long belongs to no running copy, so doctor reports it as kept.
 KEPT_WORKSPACE_AGE_SECONDS = 60 * 60
+#: Each kept workspace can hold a copy of the store. Publication allocates no new one while this many
+#: stay, so repeated interruptions cannot fill the disk; it resumes once the owner deletes them.
+KEPT_WORKSPACE_CAP = 2
 
 
 def replica_path(vault_root: Path) -> Path:
@@ -69,6 +72,10 @@ class _Retry(Exception):
 
 class _Diverged(Exception):
     pass
+
+
+class _Held(Exception):
+    """Kept workspaces reached the cap, so publication allocates no new one until the owner deletes them."""
 
 
 @dataclass(slots=True)
@@ -1251,6 +1258,14 @@ class _Publisher:
     def begin(self):
         """Record a staging intent and create its empty private workspace."""
         self.check(effect=False)
+        # Settlement resolved any intent under the boundary, so no running copy owns a workspace here.
+        with closing(self.filesystem.iter_names(self.parent)) as names:
+            kept = sorted(name for name in names if name.startswith(WORKSPACE_PREFIX))
+        if len(kept) >= KEPT_WORKSPACE_CAP:
+            raise _Held(
+                f"publication is held by {len(kept)} kept staging folders under _Collections "
+                f"({', '.join(kept)}); delete them to resume it"
+            )
         token = secrets.token_hex(16)
         pending = {
             "version": 2,
@@ -1507,6 +1522,8 @@ def _outcome(writer, attempt, *, metadata=None):
     """Run one publication attempt and map its failure to an honest outcome."""
     try:
         return attempt()
+    except _Held as error:
+        return PublicationResult("held", reason=str(error))
     except _Diverged as error:
         return PublicationResult("diverged", reason=str(error))
     except connection.CollectionStoreError as error:

@@ -104,7 +104,7 @@ cut short by a hard death. A new process cannot prove that it is scratch, so it
 SHALL stay in its workspace. Each interrupted publication SHALL keep at most one
 such workspace; one that holds only the stage costs at most two copies of the
 store, and one with unknown contents holds whatever another program put there.
-The service log SHALL name that workspace, and the owner deletes it by hand. No cap SHALL bound how many such workspaces stay; `doctor` SHALL warn while any that nothing touched for an hour stays, with the count, each path and the bytes each holds. Collection replica staging and retirement SHALL use an exclusively
+The service log SHALL name that workspace, and the owner deletes it by hand. While two such workspaces stay for a store, publication SHALL NOT allocate another and SHALL report a held state that names them; store writes and queued saves SHALL continue, and publication SHALL resume once the owner deletes them. `doctor` SHALL warn while any that nothing touched for an hour stays, with the count, each path and the bytes each holds, and once two stay it SHALL say that publication is held until the owner deletes the folders it names. Collection replica staging and retirement SHALL use an exclusively
 owned child workspace under that destination parent, excluded from incoming
 and outgoing file replication before use. Shared replica names SHALL remain
 external inputs; cleanup SHALL NOT unlink them. After migration completes, no persistent machine-local state SHALL
@@ -203,6 +203,7 @@ No plugin bit, declaration, or boolean override SHALL grant custody.
 - **THEN** its target-adjacent intermediate is created under the destination parent on the same volume
 - **AND** it is cleaned after publication or surfaced through bounded crash recovery
 - **AND** an interrupted replica stage that no proof covers stays in its workspace, which the service log names for the owner to delete by hand
+- **AND** while two such workspaces stay, publication allocates no new one and reports a held state until the owner deletes them
 - **AND** it is never migrated to the external state root merely because it is reserved
 
 #### Scenario: Ordinary store operations preserve the warm handle until quiescent handoff

@@ -1169,7 +1169,7 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
 
     A new process cannot prove that such a workspace is its own scratch, so the owner deletes it by
     hand. One touched within ``replica.KEPT_WORKSPACE_AGE_SECONDS`` may belong to a running copy, so
-    the details count it apart.
+    the details count it apart. Publication holds once ``replica.KEPT_WORKSPACE_CAP`` stay.
     """
     if vault_root is None or not vault_root.is_dir():
         return None
@@ -1208,10 +1208,23 @@ def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | Non
     known = sum(size for size in sizes if size is not None)
     held = (f"{known / 1_000_000:.1f} MB" if None not in sizes
             else f"at least {known / 1_000_000:.1f} MB (some contents cannot be read)")
+    if len(kept) >= replica.KEPT_WORKSPACE_CAP:
+        names = ", ".join(item["path"] for item in kept)
+        return _check(
+            "collection_replica_workspaces", "warn",
+            f"Collection replica publication is held: {len(kept)} staging folders left by interrupted "
+            f"publications hold {held} ({names}). Saves continue, but the vault copy of the collection "
+            "store stops updating until you delete them.",
+            "Each folder holds a copy of the collection store, or files another program put there. "
+            "Keep what you need from them, then delete every folder that the details list to resume "
+            "publication.",
+            details=details,
+        )
     return _check(
         "collection_replica_workspaces", "warn",
         f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
-        f"{held}. No process removes them.",
+        f"{held}. No process removes them, and publication stops while "
+        f"{replica.KEPT_WORKSPACE_CAP} stay.",
         "Each folder holds a copy of the collection store, or files another program put there. "
         "Check each folder that the details list and delete it when you no longer need it.",
         details=details,
