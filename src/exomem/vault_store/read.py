@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, TypeVar
 
 from rpds import HashTrieMap, HashTrieSet
 
-from .. import find_corpus, reserved_paths, semantic_index, vault
+from .. import find_corpus, request_budget, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..governance import trusted_views
 from ..held_fs import vault_name_key
@@ -368,6 +368,21 @@ class StoreSnapshot:
     def page_paths(self) -> frozenset[str]:
         """The path of every page that the store holds, in one query over the key."""
         return frozenset(path for path, in self.connection.execute(f"SELECT path FROM {self._trusted('store_pages')}"))
+
+    def page_paths_pending_projection(self) -> Iterator[str]:
+        """Page names that a directory walk might miss, in bounded key ranges."""
+        after = ""
+        while True:
+            request_budget.checkpoint()
+            rows = self.connection.execute(
+                f"SELECT q.path, EXISTS(SELECT 1 FROM {self._trusted('store_pages')} p WHERE p.path = q.path) "
+                "FROM store_projection_queue q WHERE q.path > ? ORDER BY q.path LIMIT ?",
+                (after, KEYS_PER_QUERY),
+            ).fetchall()
+            yield from (path for path, present in rows if present)
+            if len(rows) < KEYS_PER_QUERY:
+                return
+            after = rows[-1][0]
 
     def page_hashes(self, rels: Iterable[str]) -> dict[str, str]:
         """The SHA-256 of each page in ``rels`` that the store holds, read from the metadata index."""
