@@ -2715,6 +2715,14 @@ def _store_resident_entry(
     return entry
 
 
+def _bound_release_cache(root: Path):
+    """The bound store writer's release cache, or None where no store writer is bound."""
+    from .collection_store.preview import bound_writer
+
+    writer = bound_writer(root)
+    return None if writer is None else writer.handle.release_cache
+
+
 def borrow_published_corpus(vault_root: Path) -> PublishedCorpusSnapshot | None:
     """Borrow an immutable generation without serializing readers behind its publisher."""
     root = Path(vault_root)
@@ -5274,7 +5282,15 @@ def build_corpus_context_with_census(
             if prospective is not None and not selection.applied_prospective:
                 return context, census
         # A filter decides every page: as one set, under one snapshot.
+        cache = None if visible is None else _bound_release_cache(root)
+        decided = None if cache is None else (cache.view_decisions, cache.view_hits)
         admitted = None if visible is None else egress.admitted(visible, context.pages, kept=True)
+        if cache is not None:
+            # Which saves still decide collection views again, and why, as the desktop reads it.
+            log.info(
+                "semantic corpus admission views_decided=%d kept_hits=%d last_drop=%s kept_key=%s",
+                cache.view_decisions - decided[0], cache.view_hits - decided[1], cache.last_drop, cache.kept_key_digest,
+            )
         withheld = frozenset() if admitted is None else frozenset(context.pages) - admitted
         # A kind or label save keeps most pages' parse. A bound store filters the owner too, so the
         # test is whether this caller sees every page; any other caller re-parses its own.
