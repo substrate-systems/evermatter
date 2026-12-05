@@ -1330,52 +1330,65 @@ def test_a_failing_promotion_proof_keeps_retrying_and_names_the_wait(monkeypatch
 def test_a_proof_that_keeps_finding_the_gate_busy_fails_doctor_past_the_bound(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """A busy gate is not a walk failure, so without its own record doctor would only warn, forever."""
-    from exomem import doctor, reserved_paths
-    from exomem.cli_ops import OpError
+    """A busy gate is not a walk failure, so without its own record doctor would only warn, forever.
+
+    Doctor also must not call the busy gate a failed walk and send the operator to a log line that a
+    busy gate never writes.
+    """
+    from exomem import doctor, reserved_paths, writer_lease
 
     vault_root = _promotion_vault(tmp_path, monkeypatch)
     reserved_paths._baseline_identity_catalogue(vault_root)
-    build = reserved_paths._baseline_identity_catalogue
-    freed = threading.Event()
+    manager = writer_lease.active_manager()
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 0.2)
+    inside, release = threading.Event(), threading.Event()
 
-    def busy_gate(root, **options):
-        if options.get("background") and not freed.is_set():
-            raise OpError("MUTATION_BUSY", "another process holds the identity gate")
-        return build(root, **options)
+    def another_owner() -> None:
+        # Every walk takes all domains, so each attempt waits out its deadline on this one.
+        with manager.reserved_identity_guard(
+            vault_root, domains={"claims-store"}, exclusive=False, advance_generation=False
+        ):
+            inside.set()
+            release.wait(30)
 
-    monkeypatch.setattr(reserved_paths, "_baseline_identity_catalogue", busy_gate)
-    service_standby.promote(vault_root, migrated=False)
-    proof: dict = {}
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        proof = service_standby.readiness_payload(vault_root).get("identity_proof") or {}
-        if proof.get("busy", {}).get("attempts", 0) >= 2:
-            break
-        time.sleep(0.01)
-    readiness = {"cutover": {"identity_proof": proof}}
+    owner = threading.Thread(target=another_owner, daemon=True)
+    owner.start()
+    try:
+        assert inside.wait(10)
+        service_standby.promote(vault_root, migrated=False)
+        proof: dict = {}
+        deadline = time.monotonic() + 20
+        while time.monotonic() < deadline:
+            proof = service_standby.readiness_payload(vault_root).get("identity_proof") or {}
+            if proof.get("busy", {}).get("attempts", 0) >= 2:
+                break
+            time.sleep(0.01)
+        readiness = {"cutover": {"identity_proof": proof}}
 
-    assert "last_failure" not in proof["walk"]
-    assert doctor._check_identity_proof_payload(readiness).status == "warn"
-    monkeypatch.setattr(reserved_paths, "IDENTITY_PROOF_BUSY_FAIL_SECONDS", 0.0)
-    check = doctor._check_identity_proof_payload(readiness)
-    assert check.status == "fail" and "busy" in check.message
+        assert proof["busy"]["attempts"] >= 2
+        assert "last_failure" not in proof["walk"]
+        assert doctor._check_identity_proof_payload(readiness).status == "warn"
+        monkeypatch.setattr(reserved_paths, "IDENTITY_PROOF_BUSY_FAIL_SECONDS", 0.0)
+        check = doctor._check_identity_proof_payload(readiness)
+        assert check.status == "fail" and "busy" in check.message
+    finally:
+        release.set()
+        owner.join(10)
 
-    freed.set()
     while reserved_paths.identity_projection_wait(vault_root) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert reserved_paths.identity_projection_wait(vault_root) == 0
     assert "identity_proof" not in service_standby.readiness_payload(vault_root)
 
 
-@pytest.mark.parametrize("advance", ["previous-release", "failed-scope"])
+@pytest.mark.parametrize("advance", ["previous-release", "died-in-scope"])
 def test_promotion_drops_a_carried_inventory_whose_generation_moved(
     monkeypatch, tmp_path: Path, advance: str
 ) -> None:
     """(b) The outgoing worker changed a private name that no logged change explains.
 
-    A previous release advances the token without the change log; a scope that failed advanced it
-    and never logged its names.
+    A previous release advances the token without the change log; a process that died inside its
+    scope advanced it and never logged its names.
     """
     from exomem import reserved_paths, writer_lease
 
@@ -1467,6 +1480,94 @@ def test_the_outgoing_workers_replica_publication_keeps_the_carried_inventory(
     assert carried.generation == current
     assert carried.descriptor_for(replica_file) == reserved_paths.REPLICA_DESCRIPTOR_ID
     assert proofs == [vault_root]
+
+
+@pytest.mark.parametrize("left_a_name", [False, True])
+def test_an_owner_that_fails_after_its_advance_keeps_the_carry_only_when_its_names_hold(
+    monkeypatch, tmp_path: Path, left_a_name: bool
+) -> None:
+    """A publication that retries ends its advancing scope with an error, which used to break the chain.
+
+    The replica's publication does that when a commit lands while it hashes. An owner that shows its
+    names still hold what it registered changed none, so promotion carries the inventory. One that
+    cannot drops its own process's inventory, and promotion walks again.
+    """
+    from exomem import reserved_paths
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    inventory = reserved_paths._baseline_identity_catalogue(vault_root)
+    relations = vault_root / "Knowledge Base" / "Notes" / f"note.md{reserved_paths.RELATIONS_FILE_SUFFIX}"
+
+    class Refused(Exception):
+        pass
+
+    with pytest.raises(Refused):
+        with reserved_paths._subsystem_authority_scope("vault_store.relationships"):
+            with reserved_paths._owner_name_change(
+                vault_root, reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID, lambda: not relations.exists(),
+            ):
+                if left_a_name:
+                    relations.write_text("{}\n", encoding="utf-8")
+                raise Refused
+    if left_a_name:
+        # The standby is another process: it still holds the inventory this process dropped.
+        with reserved_paths._PUBLISHED_IDENTITY_LOCK:
+            reserved_paths._BASELINE_IDENTITY_CATALOGUES[
+                reserved_paths._vault_identity_key(vault_root)
+            ] = inventory
+    monkeypatch.setattr(reserved_paths, "prove_carried_identity_catalogue", lambda _root: None)
+    monkeypatch.setattr(
+        reserved_paths, "schedule_identity_catalogue_warm", lambda root, *, defer_projections: None,
+    )
+
+    record = service_standby.promote(vault_root, migrated=False)
+
+    if left_a_name:
+        assert record["identity_catalogue"] == "rebuild-after-promotion"
+        assert record["identity_catalogue_cause"] == "generation-moved"
+    else:
+        assert record["identity_catalogue"] == "carried-until-proved"
+
+
+def test_an_originals_stage_left_by_a_dead_worker_stays_in_the_carried_inventory(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """The outgoing worker creates an original's stage after the standby's walk and dies before it
+    records custody. Promotion carries the inventory over the change log, which must name the stage.
+    """
+    import hashlib
+
+    from exomem import held_fs, reserved_paths
+
+    vault_root = _promotion_vault(tmp_path, monkeypatch)
+    reserved_paths._baseline_identity_catalogue(vault_root)
+    target = vault_root / "Knowledge Base" / reserved_paths.ORIGINAL_POOL_DIRNAME / "original.blob"
+    created: list[held_fs.StableIdentity] = []
+
+    class Died(BaseException):
+        pass
+
+    def die(identity: held_fs.StableIdentity) -> None:
+        created.append(identity)
+        raise Died
+
+    # A dead process cleans nothing up.
+    monkeypatch.setattr(reserved_paths, "_remove_owner_file", lambda *_args, **_options: None)
+    with pytest.raises(Died):
+        with reserved_paths._subsystem_authority_scope(reserved_paths.ORIGINAL_POOL_OWNER):
+            with reserved_paths._stage_owner_chunks(
+                vault_root, target, reserved_paths.ORIGINAL_POOL_DESCRIPTOR_ID,
+                held_fs.Chunks(lambda: iter([b"x"])),
+                expected_sha256=hashlib.sha256(b"x").hexdigest(), expected_size=1, on_created=die,
+            ):
+                pytest.fail("the stage must stop at its custody step")
+    monkeypatch.setattr(reserved_paths, "prove_carried_identity_catalogue", lambda _root: None)
+
+    record = service_standby.promote(vault_root, migrated=False)
+
+    assert record["identity_catalogue"] == "carried-until-proved"
+    carried = reserved_paths._baseline_identity_catalogue(vault_root)
+    assert carried.descriptor_for(created[0]) == reserved_paths.ORIGINAL_POOL_DESCRIPTOR_ID
 
 
 def test_promotion_drops_a_carried_inventory_that_was_never_proved(

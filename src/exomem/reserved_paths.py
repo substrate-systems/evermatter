@@ -373,13 +373,19 @@ _ACTIVE_OWNER_AUTHORITY: ContextVar[_OwnerAuthority | None] = ContextVar(
 
 @dataclass(slots=True)
 class _IdentityChanges:
-    """The private names one advancing scope changed, which it logs under its token when it ends."""
+    """The private names one advancing scope changed, which it logs under its token when it ends.
+
+    The scope logs them however it ends, as this process keeps its own inventory after a scope that
+    raised. Only an owner that may have changed a name it could not register, which drops this
+    process's inventory too, leaves the advance unexplained.
+    """
 
     token: str
     names: set[tuple[str, str]] = field(default_factory=set)
     #: Owners that replaced their whole family, so a replay rereads every name it carries for them.
     families: set[str] = field(default_factory=set)
     overflow: bool = False
+    unexplained: bool = False
 
 
 #: More changed names than this, in one scope or since a carried inventory's stamp, mean a walk.
@@ -494,9 +500,11 @@ def _identity_coordination_scope(
             token = _ACTIVE_IDENTITY_COORDINATION.set((*active, _IdentityScope(key, domains, True, False, changes)))
             try:
                 yield None
-                _log_identity_changes(vault_root, changes)
             finally:
-                _ACTIVE_IDENTITY_COORDINATION.reset(token)
+                try:
+                    _log_identity_changes(vault_root, changes)
+                finally:
+                    _ACTIVE_IDENTITY_COORDINATION.reset(token)
             return
         yield None
         return
@@ -518,11 +526,12 @@ def _identity_coordination_scope(
         )
         try:
             yield generation
-            # Only a scope that ended normally logs its names; a failed one leaves its advance unexplained.
-            if changes is not None:
-                _log_identity_changes(vault_root, changes)
         finally:
-            _ACTIVE_IDENTITY_COORDINATION.reset(token)
+            try:
+                if changes is not None:
+                    _log_identity_changes(vault_root, changes)
+            finally:
+                _ACTIVE_IDENTITY_COORDINATION.reset(token)
 
 
 def _note_identity_changes(
@@ -550,6 +559,8 @@ def _note_identity_changes(
 def _log_identity_changes(vault_root: Path, changes: _IdentityChanges) -> None:
     from .writer_lease import _append_reserved_identity_log, active_manager
 
+    if changes.unexplained:
+        return  # The gap in the chain makes a promotion walk again.
     record: dict[str, object] = {"done": changes.token}
     if changes.overflow:
         record["overflow"] = True
@@ -4105,8 +4116,14 @@ def identity_catalogue_ready(vault_root: Path) -> bool:
 
 
 def invalidate_identity_catalogue(vault_root: Path) -> None:
-    """Discard a warm inventory when an owner cannot register a completed file effect."""
+    """Discard a warm inventory when an owner cannot register a completed file effect.
+
+    The advancing scopes that hold it log no names, so a standby's inventory is discarded as well.
+    """
     key = _vault_identity_key(vault_root)
+    for scope in _ACTIVE_IDENTITY_COORDINATION.get():
+        if scope.key == key and scope.changes is not None:
+            scope.changes.unexplained = True
     with _PUBLISHED_IDENTITY_LOCK:
         _drop_identity_catalogue(key)
 
@@ -4511,7 +4528,7 @@ def _schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bo
                         foreground_priority.wait_for_retry(_WARM_FLIGHT_POLL_SECONDS)
                         continue
                     except OpError as error:
-                        if error.code == "MUTATION_BUSY":
+                        if _gate_busy(error):
                             # Not a failure, but doctor must see a gate that stays busy.
                             with _PUBLISHED_IDENTITY_LOCK:
                                 attempts, since = _IDENTITY_PROOF_BUSY.get(vault_key, (0, time.monotonic()))
@@ -4604,6 +4621,11 @@ def _stamp_identity_generation(
     return dataclass_replace(candidate, generation=generation)
 
 
+def _gate_busy(error: BaseException) -> bool:
+    """Another owner held the gate or a domain past the deadline; the inventory build never ran."""
+    return isinstance(error, OpError) and error.code == "MUTATION_BUSY"
+
+
 def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) -> IdentityCatalogue:
     """Return one coordinated inventory of private identities per vault/process.
 
@@ -4647,7 +4669,7 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
         except _IdentityBuildDeferred as error:
             raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE") from error
         except BaseException as error:
-            if not isinstance(error, foreground_priority.BulkCancelled):
+            if not isinstance(error, foreground_priority.BulkCancelled) and not _gate_busy(error):
                 _IDENTITY_BUILDS.failed(vault_key, error)
             raise
         _IDENTITY_BUILDS.succeeded(vault_key)
@@ -4701,8 +4723,12 @@ def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) 
                     flight.cancelled = True
                     _IDENTITY_BUILDS.ended(vault_key)
                 else:
+                    # Followers get the busy answer too, but the build did not fail: it never ran.
                     flight.error = error
-                    _IDENTITY_BUILDS.failed(vault_key, error)
+                    if _gate_busy(error):
+                        _IDENTITY_BUILDS.ended(vault_key)
+                    else:
+                        _IDENTITY_BUILDS.failed(vault_key, error)
             if not background and isinstance(error, _IdentityBuildDeferred):
                 raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE") from error
             raise
@@ -5529,20 +5555,22 @@ def _stage_owner_chunks(
                 writable = stack.enter_context(filesystem.file(
                     parent, temporary, access="write", create=True, exclusive=True).require())
                 identity = writable.identity
-            # Cleanup takes the ledger before owner coordination. Persist custody
-            # outside coordination, before opening the plaintext source, to keep that order.
-            if on_created is not None:
-                on_created(identity)
-            temporary_relative = route.logical_relative.with_name(temporary).as_posix()
-            with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)):
-                _require_owner_parent(filesystem, route, parent)
+                # Published in the scope that created it, so the change log names it even when this
+                # process dies before the next step.
                 if not route.external:
+                    temporary_relative = route.logical_relative.with_name(temporary).as_posix()
                     published = {temporary_relative: identity}
                     for directory in route.logical_relative.parents:
                         if classify_logical(directory.as_posix()).descriptor_id == descriptor_id:
                             with filesystem.parent(directory.as_posix()).require() as ancestor:
                                 published[directory.as_posix()] = ancestor.identity
                     _publish_owner_identity_delta(root, descriptor_id, put=published, remove={})
+            # Cleanup takes the ledger before owner coordination. Persist custody
+            # outside coordination, before opening the plaintext source, to keep that order.
+            if on_created is not None:
+                on_created(identity)
+            with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,), identity_may_change=False):
+                _require_owner_parent(filesystem, route, parent)
             digest, size = hashlib.sha256(), 0
 
             def chunks() -> Iterator[bytes]:
