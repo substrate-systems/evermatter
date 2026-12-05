@@ -698,6 +698,12 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
                 # Compare full annotations with the store's current structures, not a stale file catalogue.
                 assert lexstore.ensure_fresh(vault)
             assert epistemic_graph.EpistemicGraphIndex(vault).available()
+        if name == "bootstrap":
+            # Its vocabulary section counts pages from the catalogue at the live Knowledge Base
+            # checkpoint, which a service seeds; the store counts its own rows at its revision.
+            kb = vaults.kb_root(vault)
+            freshness.seed(vault, "kb", ((str(path), freshness.stat_signature(path)) for path in find._walk_md(kb)))
+            assert lexstore.ensure_fresh(vault)
         if sample_arguments.get("links"):
             assert vaults.prime_inbound_index(vault, eager=True)
         with scope():

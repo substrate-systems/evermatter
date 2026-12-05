@@ -15,7 +15,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import put
 
-from exomem import dataset_values, find
+from exomem import dataset_values, find, freshness, lexstore
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
 from exomem.vault_store import write
@@ -61,3 +61,16 @@ def test_a_store_commit_to_another_page_makes_the_next_search_read_no_dataset_ca
         write.commit(writer, put(card, changed))
     assert first.path not in _paths(_find(vault, ACCOUNT))
     assert card_reads == [card]
+
+
+def test_a_store_mode_vault_with_no_seeded_registry_still_counts_its_page_domains(vault):  # noqa: F811
+    """A store-mode watcher seeds no freshness registry. A count that asks the registry for its
+    checkpoint then reports the vocabulary's use as unavailable on every store-mode vault."""
+    _preserve(vault, "supplier-profile.json", PROFILE)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    freshness.clear()  # the registry a store-mode service starts with: never seeded
+
+    counts = lexstore.get_store(vault).page_axis_counts("domain")
+
+    assert counts is not None, "the store's own rows were declined for want of a file registry"

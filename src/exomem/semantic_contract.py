@@ -2191,6 +2191,10 @@ def current_reference_identity_snapshot(
             on_decline(reason)
 
     root = Path(vault_root)
+    if find_corpus.store_serves(root):
+        # This authority is captioned at the file registry's checkpoint, which names no store
+        # revision, and a store-mode watcher seeds no registry (D9).
+        return decline("store_mode")
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         if not tolerate_external_pending and freshness.external_pending(root):
             return decline("external_pending")
