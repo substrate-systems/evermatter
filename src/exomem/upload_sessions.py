@@ -759,9 +759,10 @@ def _vault_upload_room(vault_root: Path, *, reserve: bool = False):
         with media_capacity.upload_room(vault_root, reserve=reserve) as room:
             yield room
     except OpError as error:
-        from .disk_report import retry_headers
+        from .disk_report import explain_refusal, retry_headers
 
-        # The refusal is read here, after the allocation lock is released; `Retry-After` is set only when waiting can help.
+        # The refusal is explained here, after the allocation lock is released; `Retry-After` is set only when waiting can help.
+        explain_refusal(error)
         raise SessionError(error.code, error.message, 503, retry_headers(error)) from error
 
 

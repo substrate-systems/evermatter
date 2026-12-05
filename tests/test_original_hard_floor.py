@@ -63,12 +63,13 @@ def test_an_original_below_the_hard_floor_is_refused_with_the_figures_that_decid
     with pytest.raises(OpError, match=f"{HARD_FLOOR:,}-byte floor") as refused:
         save_evidence(vault, b"x" * (2 * MiB))
 
-    assert refused.value.code == media_capacity.UPLOAD_SPACE_BUSY
-    assert f"{HARD_FLOOR - GiB:,} bytes free" in refused.value.message
-    assert f"{2 * MiB:,}-byte original" in refused.value.message
+    answer = refused.value.as_public_dict()  # What the caller is answered with.
+    assert answer["code"] == media_capacity.UPLOAD_SPACE_BUSY
+    assert f"{HARD_FLOOR - GiB:,} bytes free" in answer["message"]
+    assert f"{2 * MiB:,}-byte original" in answer["message"]
     # Nothing is stored to evict, so waiting cannot help and the message does not promise it.
-    assert refused.value.details["waiting_can_help"] is False
-    assert "retry shortly" not in refused.value.message
+    assert answer["waiting_can_help"] is False
+    assert "retry shortly" not in answer["message"]
     assert not list(vault.rglob("recording.bin*"))
 
 
@@ -82,7 +83,7 @@ def test_a_refusal_with_nothing_to_evict_does_not_ask_the_eviction_worker(vault,
     with pytest.raises(OpError) as refused:
         save_evidence(vault, b"x" * MiB)
 
-    assert refused.value.details["waiting_can_help"] is False
+    assert refused.value.as_public_dict()["waiting_can_help"] is False
     assert media_worker._eviction_pending(vault) is False
 
 
@@ -159,10 +160,11 @@ def test_a_vault_with_no_media_store_is_told_only_what_it_can_do(vault, monkeypa
     with pytest.raises(OpError) as refused:
         save_evidence(vault, b"x" * MiB)
 
-    message = refused.value.message
+    answer = refused.value.as_public_dict()
+    message = answer["message"]
     assert "no media store" in message and "add one" in message and "`small_save_floor_bytes`" in message
     assert "turn it on" not in message and "turned off" not in message
-    assert refused.value.details["eviction_blocked"] == "no_store" and refused.value.details["waiting_can_help"] is False
+    assert answer["eviction_blocked"] == "no_store" and answer["waiting_can_help"] is False
 
 
 def test_a_vault_without_an_upload_floor_keeps_an_original_above_the_hard_floor(vault, monkeypatch):  # noqa: F811

@@ -17,6 +17,7 @@ from pathlib import Path
 
 from . import media_capacity
 from .cli_ops import OpError
+from .governance import principal
 
 log = logging.getLogger(__name__)
 
@@ -65,40 +66,30 @@ _EVICTION_BLOCKED = {
 }
 
 
-def _explained(name: str) -> property:
-    """An attribute of the refusal that reads its recorded figures on first use, never when it is raised."""
-
-    def read(self: SpaceRefusal):
-        self.explain()
-        return self.__dict__[f"_{name}"]
-
-    def write(self: SpaceRefusal, value) -> None:
-        self.__dict__[f"_{name}"] = value
-
-    return property(read, write)
-
-
 class SpaceRefusal(OpError):
     """The refusal of an allocation that would leave less than the floor free: `MEDIA_SPACE_BUSY`.
 
-    It is raised inside the allocation lock from the room's own figures alone. `make_room` evicts idle cached
-    copies for the shortfall, with no lock held. The message, details and remediation read the recorded figures on
-    first use, which is after the caller has released its locks: they say whether waiting can help. That holds when
-    the evictable copies cover the shortfall, or may cover it (the count failed, or stopped at its window); the
-    refusal then wakes this process's eviction worker for the free space the allocation needs, and the worker
-    checks the coverage itself. Where no worker in this process can take the request, the refusal wakes nothing and
-    says when the worker next runs. A shortfall that eviction cannot cover wakes nothing either.
+    It is raised inside the allocation lock from the room's own figures alone, and says only what those show.
+    `make_room` evicts idle cached copies for the shortfall, with no lock held. The code that answers with the
+    refusal, once its locks are released, calls `explain` once (`explain_refusal` does so for any error), and
+    `as_public_dict` does so for an answer that nobody explained: the message, details and remediation then say
+    whether waiting can help. That holds when the evictable copies cover the
+    shortfall, or may cover it (the count failed, or stopped at its window); the refusal then wakes this process's
+    eviction worker for the free space the allocation needs, and the worker checks the coverage itself. Where no
+    worker in this process can take the request, `explain` wakes nothing and says when the worker next runs. A
+    shortfall that eviction cannot cover wakes nothing either.
     """
-
-    message = _explained("message")
-    details = _explained("details")
-    remediation = _explained("remediation")
 
     def __init__(self, vault: Path | None, *, free: int, floor: int, size: int | None, needed: int,
                  reserved: int, hydration: bool, files: int = 1) -> None:
         self.vault = vault
         self.explained = False
         self.wakes_worker = False
+        bound = principal.current_principal()
+        #: The disk's figures are the owner's to read, as `disk_warning`'s are (D10). A refusal built for a bound
+        #: caller who is not the owner says the outcome and the remedy only. With no caller bound, the code is the
+        #: local process itself (the worker, the CLI), and its log keeps the figures.
+        self.owner_figures = bound is None or bound.audience_id == principal.OWNER_AUDIENCE
         #: The bytes that `make_room` evicted before this refusal was raised again.
         self.evicted = 0
         self._figures = {"free": free, "floor": floor, "size": size, "needed": needed, "reserved": reserved,
@@ -125,7 +116,11 @@ class SpaceRefusal(OpError):
             return 0
 
     def explain(self) -> SpaceRefusal:
-        """Read the recorded figures and say whether waiting can help. Idempotent."""
+        """Read the recorded figures, say whether waiting can help and wake the worker where room may come.
+
+        Call it once, where the refusal is answered, with no lock held: it reads the media store and its probe may
+        wait on a store that does not answer. Calling it again changes nothing.
+        """
         if not self.explained:
             self.explained = True
             self._say(refusal_facts(self.vault))
@@ -134,6 +129,28 @@ class SpaceRefusal(OpError):
 
                 media_worker.request_eviction(self.vault, self._figures["free"] + self.shortfall)
         return self
+
+    def as_public_dict(self) -> dict[str, object]:
+        """The refusal as the answer a caller gets (`error_dict`, `public_refusal`, `str`), explained first.
+
+        A refusal that leaves a lock-free place unexplained is explained where it becomes an answer, which is after
+        its raiser's locks are released. A caller that reads only the code gets no text and wakes nothing.
+        """
+        self.explain()
+        return super().as_public_dict()
+
+    def _say_without_figures(self, size: int | None, waiting: bool | None) -> None:
+        """The refusal for a caller who is not the owner: the outcome, whether waiting helps, and who can act."""
+        if waiting:
+            next_step = "Eviction of local originals is freeing space now; retry shortly."
+        elif waiting is None:
+            next_step = "Whether eviction can free room is not known; retry later, or ask the vault's owner to free disk space."
+        else:
+            next_step = "Ask the vault's owner to free disk space on the vault's volume."
+        self.message = f"Not kept: the vault's disk has too little room for this. {next_step}"
+        self.remediation = None
+        self.details = {"size_bytes": size, "waiting_can_help": waiting}
+        self.args = (f"{media_capacity.UPLOAD_SPACE_BUSY}: {self.message}",)
 
     def _say(self, facts: RefusalFacts | None) -> None:
         figures = self._figures
@@ -166,6 +183,9 @@ class SpaceRefusal(OpError):
         waiting: bool | None = covered
         if unknown or (slow and covered) or (helpable and not present):
             waiting = None
+        if not self.owner_figures:
+            self._say_without_figures(size, waiting)
+            return
         unchecked = unknown and evictable == 0
         # With no media store there is no upload floor: the hard floor is the only one to lower, by this key.
         lower = "set `small_save_floor_bytes` lower in the media store policy" if blocked == "no_store" \
@@ -197,11 +217,11 @@ class SpaceRefusal(OpError):
                       f"{self.shortfall:,} bytes this needs{', and more may follow' if at_least else ''}; {free_space}")
         else:
             advice = f"No stored original can be evicted to free space; {free_space}"
-        self._message = (f"Not kept: the vault has {free:,} bytes free and keeps a {floor:,}-byte floor.{held}{freed}{used} "
+        self.message = (f"Not kept: the vault has {free:,} bytes free and keeps a {floor:,}-byte floor.{held}{freed}{used} "
                         f"{what}{allocation}. {advice}")
         # The advice is the message's last sentence; a second copy would be rendered after it.
-        self._remediation = None
-        self._details = {"free_bytes": free, "floor_bytes": floor, "size_bytes": size,
+        self.remediation = None
+        self.details = {"free_bytes": free, "floor_bytes": floor, "size_bytes": size,
                         "shortfall_bytes": self.shortfall, "evicted_bytes": self.evicted,
                         "evictable_bytes": evictable,
                         "evictable_is_lower_bound": at_least and evictable is not None,
@@ -209,7 +229,14 @@ class SpaceRefusal(OpError):
                         "originals_bytes": None if facts is None else facts.originals_bytes,
                         "originals_as_of": None if facts is None else facts.originals_as_of,
                         "waiting_can_help": waiting}
-        self.args = (f"{media_capacity.UPLOAD_SPACE_BUSY}: {self._message}",)
+        self.args = (f"{media_capacity.UPLOAD_SPACE_BUSY}: {self.message}",)
+
+
+def explain_refusal(error: BaseException) -> BaseException:
+    """``error``, explained if it is a refusal for room, for a place that answers with it once its locks are released."""
+    if isinstance(error, SpaceRefusal):
+        error.explain()
+    return error
 
 
 def retry_headers(error: OpError) -> dict[str, str]:

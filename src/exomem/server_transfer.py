@@ -1178,6 +1178,7 @@ async def _hold_ticket_upload(
     except OpError as exc:
         if exc.code != media_capacity.UPLOAD_SPACE_BUSY:
             raise
+        disk_report.explain_refusal(exc)
         return http_status_for(exc.code), {"code": exc.code, "reason": exc.message}, disk_report.retry_headers(exc)
     except held_uploads.HeldUploadError as exc:
         return _held_upload_status(exc.code), {"code": exc.code, "reason": exc.reason}, exc.headers
@@ -1605,6 +1606,7 @@ def register_transfer_routes(
         except OpError as exc:
             if exc.code != media_capacity.UPLOAD_SPACE_BUSY:
                 raise
+            disk_report.explain_refusal(exc)
             return JSONResponse({"code": exc.code, "reason": exc.message}, status_code=http_status_for(exc.code),
                                 headers=disk_report.retry_headers(exc))
 

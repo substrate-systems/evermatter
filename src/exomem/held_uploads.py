@@ -275,15 +275,16 @@ def _write_record(store: Path, key: str, record: dict) -> None:
 def _refusals_as_held_errors():
     """Hand a typed refusal to the caller as a held-upload error that keeps its HTTP headers.
 
-    It is the outermost lock context of `hold`, so a refusal for room reads its recorded figures only after
-    the store lock and the allocation lock are released.
+    It is the outermost lock context of `hold`, so a refusal for room is explained, and reads its recorded
+    figures, only after the store lock and the allocation lock are released.
     """
     from .cli_ops import OpError
-    from .disk_report import retry_headers
+    from .disk_report import explain_refusal, retry_headers
 
     try:
         yield
     except OpError as error:
+        explain_refusal(error)
         raise HeldUploadError(error.code, error.message, headers=retry_headers(error)) from error
 
 

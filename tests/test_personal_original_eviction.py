@@ -431,7 +431,10 @@ def test_a_personal_install_refuses_at_once_and_leaves_the_eviction_to_the_worke
         media_capacity.require_room(vault, 10)
     elapsed = time.monotonic() - started
     hashed.set()
-    details = refused.value.details  # The refusal wakes the worker when it first says what it found.
+    # A caller that reads only the code or the exception text meets the explained refusal and its wake, as one that reads details.
+    assert refused.value.code == "MEDIA_SPACE_BUSY" and "retry shortly" in refused.value.args[0]
+    assert len(woken) == 1
+    details = refused.value.details
 
     assert elapsed < media_store.REQUEST_EVICTION_SECONDS / 2
     assert not verified and originals.original_state(vault, cached).state == "cached"
@@ -440,6 +443,29 @@ def test_a_personal_install_refuses_at_once_and_leaves_the_eviction_to_the_worke
     assert [(Path(woken_vault).resolve(), target > 0) for woken_vault, target in woken] == [(vault.resolve(), True)]
     assert woken[0][1] == details["free_bytes"] + details["shortfall_bytes"]
     assert details["waiting_can_help"] is True and "retry shortly" in refused.value.message
+
+
+def test_a_refusal_for_a_caller_who_is_not_the_owner_keeps_the_outcome_and_drops_the_disks_figures(
+    vault, selected_store, monkeypatch, worker_here,
+):
+    """Catches free bytes, recorded originals and evictable bytes in a refusal that an uploader other than the owner reads."""
+    from exomem.governance import principal
+
+    _short_of_room(vault, selected_store, monkeypatch, cached_bytes=6_000)
+    guest = principal.RequestPrincipal(audience_id="guest", surface="mcp")
+
+    with principal.request_scope(guest), pytest.raises(OpError) as refused:
+        media_capacity.require_room(vault, 10)
+    with pytest.raises(OpError) as owned:
+        media_capacity.require_room(vault, 10)
+
+    shown = str(refused.value) + refused.value.message + repr(refused.value.details)
+    assert refused.value.code == "MEDIA_SPACE_BUSY" and "retry shortly" in refused.value.message
+    assert refused.value.details == {"size_bytes": 10, "waiting_can_help": True}
+    assert disk_report.retry_headers(refused.value) == {"Retry-After": "30"}
+    assert not any(figure in shown for figure in ("12,000", "10,000", "6,000", "4,096", "2,096"))
+    assert "12,000 bytes free" in owned.value.message and owned.value.details["evictable_bytes"] == 6_000
+    assert worker_here._eviction_pending(vault) is True  # The guest's refusal still wakes the worker for the room.
 
 
 def test_the_woken_pass_frees_a_refused_uploads_shortfall_on_an_install_that_is_below_its_target(

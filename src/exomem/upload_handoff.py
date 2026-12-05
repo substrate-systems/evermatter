@@ -819,7 +819,9 @@ async def claim_upload(
     elif not await _active(vault_root, who):
         raise _unavailable()
     elif admit_ticket is not None:
-        await admit_ticket(record)
+        # The ticket's refusals are the ticket holder's own: a refusal for room says no more than that holder may hear.
+        with principal.request_scope(who):
+            await admit_ticket(record)
     with FileLock(store / ".lock"):
         try:
             if json.loads(path.read_text(encoding="utf-8")) != record or float(record["expires"]) <= _now():

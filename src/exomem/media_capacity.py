@@ -137,7 +137,8 @@ def require_room(vault: Path, size: int | None, *, more: tuple[int, ...] = ()) -
     holds the sizes of the other files of one batch, which the floor must hold together with the first.
 
     Before it refuses, it evicts idle cached copies for the shortfall within a short time budget, with no lock
-    held, and checks the room once more. Only a shortfall that eviction cannot cover is refused.
+    held, and checks the room once more. Only a shortfall that eviction cannot cover is refused, and the refusal
+    it raises is explained: it carries the recorded figures and has woken the eviction worker where room may come.
     """
     from .disk_report import SpaceRefusal
 
@@ -154,11 +155,13 @@ def require_room(vault: Path, size: int | None, *, more: tuple[int, ...] = ()) -
         check()
     except SpaceRefusal as refusal:
         if not (freed := refusal.make_room()):
+            refusal.explain()
             raise
         try:
             check()
         except SpaceRefusal as short:
             short.evicted = freed
+            short.explain()
             raise
 
 
@@ -264,7 +267,8 @@ def managed_allocations(vault: Path) -> bool:
 def upload_room(vault: Path, *, device: int | None = None, reserve: bool = False) -> Iterator[UploadRoom | None]:
     """Serialize managed vault-volume allocations with the current owner policy.
 
-    A refusal for room is raised inside the lock from the room's own figures and wakes the eviction worker.
+    A refusal for room is raised inside the lock from the room's own figures alone. The code that answers with it
+    explains it once its locks are released (`SpaceRefusal.explain`), which is also what wakes the eviction worker.
     """
     if device is not None and device != vault.stat().st_dev or not managed_allocations(vault):
         yield None
