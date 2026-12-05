@@ -608,24 +608,27 @@ def load_editable(
     edits may opt in, while metadata operations retain the strict requirement.
     Shared by `edit` and `multi_edit`.
     """
-    abs_path, rel_path = _resolve(vault_root, path)
-
-    append_only = in_append_only_tree(rel_path)
-    if append_only is not None:
-        from . import source_corrections
-
-        # A captured Source has a governed correction; other append-only material keeps the general advice.
-        route = source_corrections.correction_route(vault_root, rel_path) or (
-            "Add a corrective source instead, or compile a downstream note that supersedes the framing."
-        )
-        raise EditError(
-            code="INVALID_EDIT",
-            missing=["path"],
-            reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
-        )
-
     try:
+        abs_path, rel_path = _resolve(vault_root, path)
+        append_only = in_append_only_tree(rel_path)
+        if append_only is not None:
+            from . import source_corrections
+
+            # A captured Source has a governed correction; other append-only material keeps the general advice.
+            route = source_corrections.correction_route(vault_root, rel_path) or (
+                "Add a corrective source instead, or compile a downstream note that supersedes the framing."
+            )
+            raise EditError(
+                code="INVALID_EDIT",
+                missing=["path"],
+                reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
+            )
         snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path)
+    except OpError as error:
+        if error.code == "MUTATION_WARMING" and error.details.get("warming_component") == reserved_paths.IDENTITY_WARMING_COMPONENT:
+            # The edit has only read its inputs. Intake can retain the original request safely.
+            error.details.update(status="retryable", committed=False)
+        raise
     except reserved_paths.ReservedPathLeafError as error:
         if error.code == "MISSING":
             raise EditError(

@@ -1173,33 +1173,48 @@ def guarded(root: Path, caller: Any, block: Mapping[str, Any], *, limit: int) ->
         key=lambda entry: rank.get(_item_key(*entry), len(rank)),
     )
     passed: set[int] = set()
-    for section, item in items:
+    for place, (section, item) in enumerate(items):
         try:
             path = item["source_ref"]
             expected = held["sources"].get(path)
             if expected is None:
-                _count_guard(0, len(items))
-                return empty("partial", reset=True)
+                return _withheld(len(items), section, place, "unrecorded")
             if path not in sources:
                 sources[path] = project_source(
                     root, path, caller, expected_hash=expected, check=_serve_until_the_call_deadline,
                 )
             source = sources[path]
-            if (source is None or source.version != item["source_version"]
-                    or (section == "methods" and not _holds_method(source, item["ref"]))):
-                _count_guard(0, len(items))
-                return empty("partial", reset=True)
+            if source is None:
+                return _withheld(len(items), section, place, "absent")
+            if source.version != item["source_version"] or (section == "methods" and not _holds_method(source, item["ref"])):
+                return _withheld(len(items), section, place, "changed")
         except TaskDeadline:
             # Named here, where the context is cut: a stop that a helper swallowed cut nothing.
             working_set.note_stopped(GUARD_STAGE)
             _count_guard(len(passed), len(items))
             return _checked_prefix(result, passed)
-        except Exception:  # noqa: BLE001 - source races and admission failures release no projection
-            _count_guard(0, len(items))
-            return empty("partial", reset=True)
+        except Exception as error:  # noqa: BLE001 - source races and admission failures release no projection
+            # A guard error carries a fixed code that tells a changed page from a moved or unreadable one.
+            code = getattr(error, "code", None)
+            kind = f"unreadable:{type(error).__name__}"
+            return _withheld(len(items), section, place, f"{kind}:{code}" if isinstance(code, str) else kind)
         passed.add(id(item))
     _count_guard(len(passed), len(items))
     return result
+
+
+def _withheld(found: int, section: str, place: int, kind: str) -> dict[str, Any]:
+    """The whole block withheld because one item failed its recheck, with the reason a reader can see.
+
+    The service log gets the section, the item's place and the kind of failure, never a page path: a call whose
+    leads were all found and then all dropped must be traceable to the one recheck that failed.
+    """
+    _count_guard(0, found)
+    log.warning("task context withheld at the final guard: item %d of %d (%s), %s", place + 1, found, section, kind)
+    block = empty("partial", reset=True)
+    # One reason for every kind, so a page withheld from the caller reads as a deleted or changed one.
+    _add_missing(block, _LANE_FAILED)
+    return block
 
 
 def _checked_prefix(result: dict[str, Any], passed: set[int]) -> dict[str, Any]:

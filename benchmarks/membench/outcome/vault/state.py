@@ -30,7 +30,9 @@ from pathlib import Path
 from exomem import (
     brief_watermarks,
     context_catalogue,
+    entity_evidence,
     original_fixity,
+    review_state,
     served_context,
     working_set_heat,
     working_set_index,
@@ -58,7 +60,8 @@ Tree = dict[str, tuple[int, int]]
 def tree(directory: Path, skip: tuple[str, ...] = ()) -> Tree:
     """Every regular file under ``directory``: its relative path, size and modification time in ns.
 
-    ``shutil.copy2`` keeps the time, so a file put back from its source matches the source here.
+    ``shutil.copy2`` keeps the time, so a file put back from its source matches the source here. A file
+    removed between the listing and its read, such as a lock holder's note, is gone, so it is left out.
     """
     out: Tree = {}
     if not directory.exists():
@@ -67,7 +70,10 @@ def tree(directory: Path, skip: tuple[str, ...] = ()) -> Tree:
         relative = path.relative_to(directory)
         if relative.parts[0] in skip:
             continue
-        info = path.lstat()
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
         if stat.S_ISREG(info.st_mode):
             out[relative.as_posix()] = (info.st_size, info.st_mtime_ns)
     return out
@@ -183,6 +189,15 @@ SERVER_OWN: tuple[tuple[str, Callable[[str], bool]], ...] = (
         ),
     ),
     (
+        "read-through cache of per-page entity evidence that a read refills; dropping it changes cost only, "
+        "never an answer",
+        _family(entity_evidence.STORE_NAME),
+    ),
+    (
+        "mutation lock files and their holder notes: who holds a write lock now, never vault content",
+        lambda path: "/mutation-locks/" in path,
+    ),
+    (
         "background workers' own records: the media job queue and the verification times of stored "
         "originals, which the next pass rebuilds",
         lambda path: (
@@ -195,8 +210,12 @@ SERVER_OWN: tuple[tuple[str, Callable[[str], bool]], ...] = (
 #: session's thread, the learning step's misses) and the topic-brief watermarks. One case's rows would steer
 #: the next case's recall, so ``reset_turn_state`` puts them back to the rows the server settled with.
 TURN_STATE = (working_set_heat.SIDECAR_NAME, brief_watermarks.SIDECAR_NAME)
+#: Per-turn state kept as a whole file: the review ledger, where listing the review queue stamps when each
+#: item first surfaced, and a later listing reports that stamp. Put back by its bytes, or removed when the
+#: server settled without it; the store reloads a file whose inode, size or time moved.
+TURN_FILES = (review_state.STATE_FILENAME,)
 
-TurnRows = dict[str, dict[str, list[tuple]]]
+TurnRows = dict[str, dict[str, list[tuple]] | bytes]
 
 
 def _rows(connection: sqlite3.Connection) -> dict[str, list[tuple]]:
@@ -209,32 +228,58 @@ def _rows(connection: sqlite3.Connection) -> dict[str, list[tuple]]:
     }
 
 
-def _turn_sidecars(work: Path) -> dict[str, Path]:
-    found = (p for name in TURN_STATE for p in (work / "exomem-state").rglob(name))
+def _turn_sidecars(work: Path, names: tuple[str, ...] = TURN_STATE) -> dict[str, Path]:
+    found = (p for name in names for p in (work / "exomem-state").rglob(name))
     return {p.relative_to(work).as_posix(): p for p in sorted(found)}
 
 
 def turn_rows(work: Path) -> TurnRows:
-    """Every row of every table in the copy's per-turn sidecars, keyed by the sidecar's path in the copy."""
+    """Every row of every table in the copy's per-turn sidecars, and the bytes of its per-turn files, keyed by
+    their path in the copy."""
     out: TurnRows = {}
     for key, path in _turn_sidecars(work).items():
         with closing(
             sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=30)
         ) as connection:
             out[key] = _rows(connection)
+    for key, path in _turn_sidecars(work, TURN_FILES).items():
+        out[key] = path.read_bytes()
     return out
 
 
+def _reset_turn_files(work: Path, settled: TurnRows) -> tuple[list[str], list[str]]:
+    files = _turn_sidecars(work, TURN_FILES)
+    wanted = {key: value for key, value in settled.items() if isinstance(value, bytes)}
+    reset, differing = [], []
+    for key in sorted(set(files) | set(wanted)):
+        path = work / key
+        have = path.read_bytes() if key in files else None
+        if have == wanted.get(key):
+            continue
+        if key in wanted:
+            spare = path.with_name(path.name + ".turn-reset")
+            spare.write_bytes(wanted[key])
+            os.replace(spare, path)
+        else:
+            path.unlink()
+        reset.append(key)
+        if (path.read_bytes() if path.exists() else None) != wanted.get(key):
+            differing.append(key)
+    return reset, differing
+
+
 def reset_turn_state(work: Path, settled: TurnRows) -> tuple[list[str], list[str]]:
-    """Put each per-turn sidecar's rows back to ``settled``; returns the sidecars reset and those that still differ.
+    """Put each per-turn sidecar's rows, and each per-turn file, back to ``settled``; returns those reset and
+    those that still differ.
 
     A table the case created is emptied: the product creates its tables when they are absent, so an empty one
     reads the same. The heat ring's cache token is a row too, so the server reloads the restored rows.
     """
     sidecars = _turn_sidecars(work)
-    reset, differing = [], sorted(set(settled) - set(sidecars))
+    tables = {key: value for key, value in settled.items() if not isinstance(value, bytes)}
+    reset, differing = [], sorted(set(tables) - set(sidecars))
     for key, path in sidecars.items():
-        want = settled.get(key, {})
+        want = tables.get(key, {})
         try:
             with closing(sqlite3.connect(path, timeout=30, isolation_level=None)) as connection:
                 have = _rows(connection)
@@ -261,13 +306,14 @@ def reset_turn_state(work: Path, settled: TurnRows) -> tuple[list[str], list[str
             have
         ):
             differing.append(key)
-    return reset, differing
+    files_reset, files_differing = _reset_turn_files(work, settled)
+    return reset + files_reset, differing + files_differing
 
 
 def case_changes(settled: Snapshot, after: Snapshot) -> list[str]:
     """What a case changed that a later case could read: ``differences`` without the server's own writes
     (``SERVER_OWN``) and without the per-turn sidecars, which ``reset_turn_state`` checks by their rows."""
-    turn = _family(*TURN_STATE)
+    turn = _family(*TURN_STATE, *TURN_FILES)
     return [
         path
         for path in differences(settled, after)
