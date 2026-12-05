@@ -460,6 +460,8 @@ def test_speech_waits_only_for_subtitles_that_can_still_publish(vault, subtitles
                     conn.execute("UPDATE media_job_results SET created_at = ?", (time.time() - media_jobs.SUBTITLES_RESULT_WAIT_SECONDS - 1,))
 
     assert ledger.speech_waits_for_subtitles() is holds
+    # The supervisor starts a child only for work that the child would claim, so a waiting recording alone starts none.
+    assert ledger.needs_worker() is (subtitles_state != "fresh result")
     claimed = ledger.claim_next(skip_media_types={"audio", "video"} if ledger.speech_waits_for_subtitles() else ())
     if holds:
         assert claimed is None or claimed.media_type == "subtitles"

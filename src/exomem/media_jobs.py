@@ -821,6 +821,20 @@ def _extraction_stage(media_types: Collection[str]) -> tuple[str, tuple[str, ...
     return f"(do_ocr = 1 AND media_type IN ({','.join('?' * len(media_types))}))", tuple(media_types)
 
 
+def _speech_waits_for_subtitles(conn: sqlite3.Connection) -> bool:
+    """See `MediaJobStore.speech_waits_for_subtitles`; raises `sqlite3.OperationalError` before the result table exists."""
+    from . import media_types
+
+    now = time.time()
+    return conn.execute(
+        f"SELECT 1 FROM jobs WHERE media_type = ? AND do_ocr = 1 AND (state = 'running' OR {_CLAIMABLE}) "
+        "AND NOT EXISTS (SELECT 1 FROM media_job_results r WHERE r.job_id = jobs.id) "
+        "UNION ALL SELECT 1 FROM media_job_results r JOIN jobs j ON j.id = r.job_id "
+        "WHERE j.media_type = ? AND r.kind = 'extraction' AND r.created_at > ? LIMIT 1",
+        (media_types.SUBTITLES, now, media_types.SUBTITLES, now - SUBTITLES_RESULT_WAIT_SECONDS),
+    ).fetchone() is not None
+
+
 def _next_pending_row(conn: sqlite3.Connection, *, max_hydrations: int | None, migrated: bool = True,
                       has_preview_receipts: bool = True, skip_media_types: Collection[str] = ()) -> sqlite3.Row | None:
     """The job to claim next, in the order of D3 (M4).
@@ -2419,18 +2433,9 @@ class MediaJobStore:
         The worker then passes over speech work and claims everything else, so a recording that arrives
         with its subtitles finds their text published when it is compared (`transcript_links`).
         """
-        from . import media_types
-
-        now = time.time()
         conn = self._connect(readonly=True)
         try:
-            return conn.execute(
-                f"SELECT 1 FROM jobs WHERE media_type = ? AND do_ocr = 1 AND (state = 'running' OR {_CLAIMABLE}) "
-                "AND NOT EXISTS (SELECT 1 FROM media_job_results r WHERE r.job_id = jobs.id) "
-                "UNION ALL SELECT 1 FROM media_job_results r JOIN jobs j ON j.id = r.job_id "
-                "WHERE j.media_type = ? AND r.kind = 'extraction' AND r.created_at > ? LIMIT 1",
-                (media_types.SUBTITLES, now, media_types.SUBTITLES, now - SUBTITLES_RESULT_WAIT_SECONDS),
-            ).fetchone() is not None
+            return _speech_waits_for_subtitles(conn)
         except sqlite3.OperationalError:
             return False  # a ledger without the result table yet holds no subtitles result
         finally:
@@ -3428,13 +3433,16 @@ class MediaJobStore:
         try:
             clauses = " OR ".join("lower(last_error) LIKE ?" for _ in COMPUTE_RUNTIME_MARKERS)
             # A returned job is no work before its retry time; the supervisor's forced
-            # recheck finds it within a minute after.
+            # recheck finds it within a minute after. Speech that waits for subtitles is no
+            # work either, because the child would not claim it (`speech_waits_for_subtitles`).
+            waiting = sorted(media_engines.SPEECH_KINDS) if _speech_waits_for_subtitles(conn) else []
             work = conn.execute(
-                f"SELECT 1 FROM jobs WHERE {_ORDINARY_JOB} AND (state = 'running' OR " + _CLAIMABLE + ") "
+                f"SELECT 1 FROM jobs WHERE {_ORDINARY_JOB} AND (state = 'running' OR (" + _CLAIMABLE
+                + f" AND media_type NOT IN ({', '.join('?' for _ in waiting)}))) "
                 "AND NOT EXISTS (SELECT 1 FROM media_job_results "
                 "WHERE media_job_results.job_id = jobs.id) "
                 "UNION ALL SELECT 1 FROM jobs WHERE state = 'running' AND media_type = ? LIMIT 1",
-                (time.time(), PREVIEW_MEDIA_TYPE),
+                (time.time(), *waiting, PREVIEW_MEDIA_TYPE),
             ).fetchone()
             if work is None and media_engines.preview_generation_enabled():
                 work = conn.execute(
