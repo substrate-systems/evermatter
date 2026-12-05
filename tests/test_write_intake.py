@@ -2166,6 +2166,57 @@ def test_a_row_update_whose_row_selector_its_command_refuses_behind_the_queue_is
     _wait_for_state(vault, first, "applied")
 
 
+
+@pytest.mark.parametrize(("command", "row_id"), [
+    ("record_memory", "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"),
+    ("record_memory", "flag-rollout"),
+    ("record_memory", "exomem://memory/11111111-2222-4333-8444-555555555555"),
+    ("record_memory", "exomem://queued-write/3f2a9c1e5b7d4a60"),
+    ("record_memory", '{"name": "flag-rollout"}'),
+    ("plan_memory", "flag-rollout"),
+    ("record_memory", None),
+], ids=["page-path", "plain-word", "memory-reference", "queued-write-reference", "object-of-the-wrong-keys",
+        "plan-item-plain-word", "the-rows-own-id"])
+def test_an_edit_by_an_id_that_no_row_can_carry_is_refused_behind_the_queue_and_never_queued(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, command: str, row_id: str | None,
+) -> None:
+    """Defect: an edit that named its row by a page path, a reference or a word came back queued and failed only at
+    its replay with ITEM_NOT_FOUND. The binder finds a row by the head of its id, so such an id names no row whatever
+    the collection holds, and no earlier queued save can add one. A row's own id still queues: only its rows judge it."""
+    _writer, holder = managers
+    record = _command("record_memory")
+    if command == "plan_memory":
+        collection, changes = _planning_collection(vault), {"status": "active"}
+    else:
+        setup_ledger_collection(vault)
+        collection, changes = LEDGER_COLLECTION_PATH, {"word_count": 43}
+    real = row_id is None
+    if real:
+        _send(record, vault, {"action": "append", "collection": collection, "item": ledger_item(),
+                              "why": "record an entry"})
+        row_id = _send(record, vault, {"action": "query", "collection": collection})["rows"][0]["id"]
+    call = {"action": "update", "collection": collection, "item_id": row_id, "changes": changes,
+            "why": "correct the entry"}
+    if not real:
+        with pytest.raises(OpError) as committed:
+            _send(_command(command), vault, call)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        if real:
+            queued = _send(_command(command), vault, call, scope="principal:session-b")
+            assert queued["state"] == "queued"
+        else:
+            with pytest.raises(OpError) as refused:
+                _send(_command(command), vault, call, scope="principal:session-b")
+            assert _code_and_message(refused.value) == _code_and_message(committed.value)
+            assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+    if real:
+        _wait_for_state(vault, queued["queued_write"]["ref"], "applied")
+
+
 def test_a_record_call_its_arguments_refuse_is_still_refused_when_the_egress_filter_faults(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
 ) -> None:

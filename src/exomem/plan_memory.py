@@ -357,7 +357,13 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
 
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
-    """Refuse collection spelling only for a plain add with no earlier argument refusal."""
+    """What a save's spelling alone condemns: an edited item's id, or a plain add's collection.
+
+    The commit resolves the collection first, so a call that also names a collection it refuses
+    is refused here for its id, and for its collection once the id is right.
+    """
+    if arguments.get("item_id") is not None:
+        return collection_refs.unbindable_row_refusal(arguments["item_id"], profile="planning")
     if arguments.get("action") != "add" or not isinstance(item := arguments.get("item"), Mapping):
         return None
     try:
