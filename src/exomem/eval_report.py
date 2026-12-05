@@ -29,11 +29,8 @@ markdown vs. media, not invented here):
              `find.EXCLUDED_DIR_NAMES` such as `_Schema`; `.md`-only, sync-
              conflict excluded). Always a subset of "files".
 - "media"  = binary artifacts (audio / video / image / pdf) anywhere in the
-             vault outside the skip dirs. Extensions mirror `extract.py`'s
-             `_AUDIO_EXTS | _VIDEO_EXTS | _IMAGE_EXTS | _PDF_EXTS`; they are
-             inlined here (not imported) because `extract.py` pulls the GPU
-             extraction stack, which would break this module's torch-free
-             contract.
+             vault outside the skip dirs. The extensions come from
+             `media_types`, which imports no extraction stack.
 """
 
 from __future__ import annotations
@@ -44,21 +41,10 @@ from pathlib import Path
 
 from .find import EXCLUDED_DIR_NAMES
 from .kbdir import outside_managed_root
+from .media_types import AUDIO_EXTS, IMAGE_EXTS, PDF_EXTS, VIDEO_EXTS
 from .vault import VAULT_SCAN_SKIP_DIRS, kb_root
 
-# Media extensions — mirrors extract.py's audio/video/image/pdf buckets. Inlined
-# rather than imported: extract.py imports the extraction/accel stack (torch),
-# and this module must stay pure. Keep in sync with extract.py by hand.
-_MEDIA_EXTS = frozenset({
-    # audio
-    ".mp3", ".wav", ".m4a", ".flac", ".ogg", ".oga", ".aac", ".wma", ".opus",
-    # video
-    ".mp4", ".mov", ".mkv", ".webm", ".avi", ".m4v", ".wmv", ".flv", ".mpeg", ".mpg",
-    # image
-    ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tiff", ".tif", ".webp", ".heic",
-    # pdf
-    ".pdf",
-})
+_MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS | IMAGE_EXTS | PDF_EXTS
 
 _ROUND_TO = 10
 

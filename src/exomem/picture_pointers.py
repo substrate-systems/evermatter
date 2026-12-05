@@ -9,9 +9,12 @@ withheld picture is left out and nothing else on the hit or the page changes.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
+
+log = logging.getLogger(__name__)
 
 
 class Budget(NamedTuple):
@@ -121,6 +124,7 @@ def for_note(vault_root: Path, note: str, body: str, *, purpose: str | None = No
         # The caller tells a failure as "could not be checked"; a reader without the whole note learns nothing of its links.
         if whole():
             raise
+        log.debug("links of a note this reader does not receive whole could not be read", exc_info=True)
         return Pointed([], False, None, 0)
     if not links and not cut:
         return Pointed([], False, None, 0)  # nothing is linked, so no release decision is owed
@@ -145,8 +149,9 @@ def _released(
 ) -> list[Pointed]:
     """The pointers each group of resolved pages keeps, one budget shared in order, and what is in doubt.
 
-    The page cache's memory and one catalogue lookup tell which linked pages are pictures; each picture that
-    spends a slot is then read stat-checked, and the release check re-reads a governed page against its pin. `diagnose` is
+    The page cache's memory and one catalogue lookup tell which linked pages are pictures. Each of those is read
+    from its current bytes (`CACHE.get`) until the slots run out, and the release check re-reads a governed page
+    against that pin. `diagnose` is
     for the surface that tells its reader what is in doubt: it also looks up the pages that ambiguous links
     name and checks each page the catalogue lacks, and a surface that does not asks for none of that.
     """

@@ -4124,14 +4124,6 @@ def _catalog_usable() -> bool:
     return backend() != "python"
 
 
-def duplicate_index_configured() -> bool:
-    """Whether the configuration keeps the duplicate index at all; False is a final answer and never a reason to retry.
-
-    `payload_candidates` also answers None while the index is rebuilding or failed, which is a temporary state.
-    """
-    return _catalog_usable()
-
-
 def _term_units(units) -> list[list[object]]:
     """`[stem, unit, needed]` rows for the corroboration filter.
 
@@ -6628,7 +6620,8 @@ def page_file_types(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str
     leaves the enrichment out.
     """
     wanted = list(dict.fromkeys(str(rel) for rel in rel_paths))
-    if not wanted or not _page_catalogue_answers(vault_root):
+    # The store chooses its rows or the sidecar file itself (`_sidecar_unreadable`), so only the switch is checked here.
+    if not wanted or not _catalog_usable():
         return {}
     return get_store(vault_root).page_file_types(wanted)
 
@@ -6659,15 +6652,13 @@ def page_eligibility_rows(
 
 
 def page_catalogue_kept() -> bool:
-    """Whether the configuration keeps the page catalogue at all. False is final: only a configuration change
-    brings the catalogue back, so a caller that found no row advises no retry."""
+    """Whether the configuration keeps the page catalogue, and with it the duplicate index, at all.
+
+    False is final: only a configuration change brings the catalogue back, so a caller that found no row advises
+    no retry. `payload_candidates` and `page_file_types` also answer nothing while the catalogue is rebuilding
+    or failed, which is a temporary state.
+    """
     return _catalog_usable()
-
-
-def _page_catalogue_answers(vault_root: Path) -> bool:
-    """Whether a page catalogue exists to answer a page lookup: the store's own rows in store mode, the sidecar
-    file otherwise. Store mode never rebuilds the sidecar, so its absence there says nothing about the rows."""
-    return store_rows_serve(vault_root) or _custody_catalogue_live(vault_root)
 
 
 def _custody_catalogue_live(vault_root: Path) -> bool:
