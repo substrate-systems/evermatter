@@ -15,6 +15,7 @@ from .entity_registry import load_entity_registry, schedule_entity_registry_warm
 from .entity_types import load_entity_types
 from .find import FreshnessSnapshot, RetrievalIndexWarming, recall_resolver_snapshot
 from .governance import egress
+from .graph_released import governed_reads
 from .referent_resolution import (
     EdgeFact,
     HitFact,
@@ -112,9 +113,11 @@ def _edge_facts(
     if not index.available():
         return ()
     facts: set[EdgeFact] = set()
-    for neighbor in index.neighbors_for(
-        anchors[: max(0, anchor_cap)], keep=keep, resolver=resolver
-    ):
+    with governed_reads(vault_root) as governed:
+        neighbors = index.neighbors_for(
+            anchors[: max(0, anchor_cap)], keep=keep, resolver=resolver, governed=governed,
+        )
+    for neighbor in neighbors:
         if neighbor.history:
             # A relation that has ended corroborates no referent of the present.
             continue

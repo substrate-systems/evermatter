@@ -11,11 +11,22 @@ from typing import TYPE_CHECKING
 
 from .. import context_refs, memory_refs
 from ..cli_ops import OpError
+from ..governance import trusted_views
 
 if TYPE_CHECKING:
     from .unit_anchors import AliasRebinding
 
 UnitLocator = tuple[str, str, str | None]
+
+
+def unit_source(tx: Connection) -> str:
+    """What `tx` reads the unit identities from: its trusted view on a guarded reader, the table on a writer's."""
+    return trusted_views.source(tx, "store_unit_ids")
+
+
+def edge_source(tx: Connection) -> str:
+    """What `tx` reads the typed relationships from, as `_units` does for the unit identities."""
+    return trusted_views.source(tx, "store_relationships")
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,14 +133,15 @@ def incident(tx: Connection, path: str) -> Generator[BoundRelationship, None, No
         "SELECT r.id,r.source_unit_id,r.relation_type,r.target_unit_id,r.target_page_path,"
         " r.target_page_ref,s.id,s.parent_path,s.anchor,s.parent_ref,t.id,t.parent_path,t.anchor,t.parent_ref"
     )
+    units, edges = unit_source(tx), edge_source(tx)
     # Outgoing edges own same-page edges. The schema makes the two incoming target forms disjoint.
     scans = (
-        " FROM store_unit_ids AS s CROSS JOIN store_relationships AS r ON r.source_unit_id=s.id"
-        " LEFT JOIN store_unit_ids AS t ON t.id=r.target_unit_id WHERE s.parent_path=?1",
-        " FROM store_unit_ids AS t CROSS JOIN store_relationships AS r ON r.target_unit_id=t.id"
-        " JOIN store_unit_ids AS s ON s.id=r.source_unit_id WHERE t.parent_path=?1 AND s.parent_path<>?1",
-        " FROM store_relationships AS r CROSS JOIN store_unit_ids AS s ON s.id=r.source_unit_id"
-        " LEFT JOIN store_unit_ids AS t ON t.id=r.target_unit_id WHERE r.target_page_path=?1 AND s.parent_path<>?1",
+        f" FROM {units} AS s CROSS JOIN {edges} AS r ON r.source_unit_id=s.id"
+        f" LEFT JOIN {units} AS t ON t.id=r.target_unit_id WHERE s.parent_path=?1",
+        f" FROM {units} AS t CROSS JOIN {edges} AS r ON r.target_unit_id=t.id"
+        f" JOIN {units} AS s ON s.id=r.source_unit_id WHERE t.parent_path=?1 AND s.parent_path<>?1",
+        f" FROM {edges} AS r CROSS JOIN {units} AS s ON s.id=r.source_unit_id"
+        f" LEFT JOIN {units} AS t ON t.id=r.target_unit_id WHERE r.target_page_path=?1 AND s.parent_path<>?1",
     )
     try:
         for scan in scans:
@@ -155,7 +167,7 @@ def bind_additions(tx: Connection, change: Change) -> tuple[BoundRelationship, .
     })
     if wanted:
         for row in tx.execute(
-            "SELECT id,parent_path,anchor,parent_ref FROM store_unit_ids"
+            f"SELECT id,parent_path,anchor,parent_ref FROM {unit_source(tx)}"
             " WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(wanted),),
         ):
             units[row[0]] = UnitIdentity(*row)
@@ -176,7 +188,7 @@ def identities_at(
             for location in locations}
     rows = tx.execute(
         "SELECT u.id,u.parent_path,u.anchor,u.parent_ref FROM json_each(?) AS location"
-        " CROSS JOIN store_unit_ids AS u ON u.parent_path = json_extract(location.value,'$[0]')"
+        f" CROSS JOIN {unit_source(tx)} AS u ON u.parent_path = json_extract(location.value,'$[0]')"
         " AND u.anchor = json_extract(location.value,'$[1]')"
         " AND COALESCE(u.parent_ref,'') = COALESCE(json_extract(location.value,'$[2]'),'')",
         (json.dumps(sorted(set(keys.values()), key=repr)),),
@@ -187,7 +199,7 @@ def identities_at(
 
 def units_on(tx: Connection, path: str) -> Iterator[UnitIdentity]:
     for row in tx.execute(
-        "SELECT id,parent_path,anchor,parent_ref FROM store_unit_ids"
+        f"SELECT id,parent_path,anchor,parent_ref FROM {unit_source(tx)}"
         " WHERE parent_path = ? ORDER BY anchor,id", (path,),
     ):
         yield UnitIdentity(*row)
@@ -198,7 +210,7 @@ def anchor_names(tx: Connection, paths: Iterable[str]) -> dict[str, set[str]]:
     try:
         names = tx.execute(
             "SELECT unit.parent_path, unit.anchor FROM json_each(?) AS wanted"
-            " CROSS JOIN store_unit_ids AS unit ON unit.parent_path = wanted.value",
+            f" CROSS JOIN {unit_source(tx)} AS unit ON unit.parent_path = wanted.value",
             (json.dumps(tuple(dict.fromkeys(paths))),),
         )
     except OperationalError:
@@ -213,10 +225,11 @@ def anchor_names(tx: Connection, paths: Iterable[str]) -> dict[str, set[str]]:
 
 def active_incident_ids(tx: Connection, unit_id: str) -> tuple[str, ...]:
     """The active relationships at either end of one unit, deduplicating self-links."""
-    return tuple(row[0] for row in tx.execute("""
-        SELECT id FROM store_relationships WHERE source_unit_id = ?1 AND retired_revision IS NULL
+    edges = edge_source(tx)
+    return tuple(row[0] for row in tx.execute(f"""
+        SELECT id FROM {edges} WHERE source_unit_id = ?1 AND retired_revision IS NULL
         UNION
-        SELECT id FROM store_relationships WHERE target_unit_id = ?1 AND retired_revision IS NULL
+        SELECT id FROM {edges} WHERE target_unit_id = ?1 AND retired_revision IS NULL
         ORDER BY id
     """, (unit_id,)))
 
@@ -231,9 +244,9 @@ def outgoing_for_paths(tx: Connection, paths: Iterable[str]) -> Iterator[BoundRe
     for row in tx.execute(
         "SELECT r.id,r.source_unit_id,r.relation_type,r.target_unit_id,r.target_page_path,"
         " r.target_page_ref,s.id,s.parent_path,s.anchor,s.parent_ref,t.id,t.parent_path,t.anchor,t.parent_ref"
-        " FROM json_each(?) AS pages CROSS JOIN store_unit_ids AS s ON s.parent_path=pages.value"
-        " CROSS JOIN store_relationships AS r ON r.source_unit_id = s.id"
-        " LEFT JOIN store_unit_ids AS t ON t.id = r.target_unit_id"
+        f" FROM json_each(?) AS pages CROSS JOIN {unit_source(tx)} AS s ON s.parent_path=pages.value"
+        f" CROSS JOIN {edge_source(tx)} AS r ON r.source_unit_id = s.id"
+        f" LEFT JOIN {unit_source(tx)} AS t ON t.id = r.target_unit_id"
         " WHERE r.retired_revision IS NULL"
         " ORDER BY s.parent_path,s.anchor,r.relation_type,r.id",
         (json.dumps(sorted(set(paths))),),
@@ -265,7 +278,7 @@ def outgoing_unit(
     for row in tx.execute(
         "SELECT r.id,r.source_unit_id,r.relation_type,r.target_unit_id,r.target_page_path,"
         " r.target_page_ref,t.id,t.parent_path,t.anchor,t.parent_ref"
-        " FROM store_relationships r LEFT JOIN store_unit_ids t ON t.id=r.target_unit_id"
+        f" FROM {edge_source(tx)} r LEFT JOIN {unit_source(tx)} t ON t.id=r.target_unit_id"
         " WHERE " + " AND ".join(predicates) + " ORDER BY r.relation_type,r.id" + suffix,
         values,
     ):
@@ -285,7 +298,7 @@ def outgoing_unit_batch(
     for row in tx.execute(
         "SELECT r.id,r.source_unit_id,r.relation_type,r.target_unit_id,r.target_page_path,"
         " r.target_page_ref,t.id,t.parent_path,t.anchor,t.parent_ref"
-        " FROM store_relationships r LEFT JOIN store_unit_ids t ON t.id=r.target_unit_id"
+        f" FROM {edge_source(tx)} r LEFT JOIN {unit_source(tx)} t ON t.id=r.target_unit_id"
         " WHERE r.source_unit_id IN (SELECT value FROM json_each(?)) AND r.retired_revision IS NULL"
         + cursor + " ORDER BY r.source_unit_id,r.relation_type,r.id LIMIT ?",
         (json.dumps(active_ids), *(after or ()), limit),
@@ -301,7 +314,7 @@ def last_retirement(tx: Connection, source_id: str, keys: tuple[RelationshipKey,
     if not keys:
         return 0
     (revision,) = tx.execute(
-        "SELECT COALESCE(MAX((SELECT retired_revision FROM store_relationships AS r"
+        f"SELECT COALESCE(MAX((SELECT retired_revision FROM {edge_source(tx)} AS r"
         " WHERE r.source_unit_id=?1 AND r.relation_type=json_extract(wanted.value,'$[0]')"
         " AND r.target_unit_id IS json_extract(wanted.value,'$[1]')"
         " AND r.target_page_path IS json_extract(wanted.value,'$[2]')"
@@ -317,18 +330,19 @@ def active_keys(tx: Connection, source_id: str, keys: set[RelationshipKey]) -> s
     """Probe just the requested active keys through their partial unique indexes."""
     if not keys:
         return set()
+    edges = edge_source(tx)
     return set(tx.execute(
         "WITH wanted(kind,unit,path,ref) AS ("
         " SELECT json_extract(value,'$[0]'),json_extract(value,'$[1]'),"
         " json_extract(value,'$[2]'),json_extract(value,'$[3]') FROM json_each(?2))"
         " SELECT kind,unit,path,ref FROM wanted WHERE CASE"
-        " WHEN unit IS NOT NULL THEN EXISTS (SELECT 1 FROM store_relationships r"
+        f" WHEN unit IS NOT NULL THEN EXISTS (SELECT 1 FROM {edges} r"
         " WHERE r.source_unit_id=?1 AND r.relation_type=kind AND r.target_unit_id=unit"
         " AND r.retired_revision IS NULL)"
-        " WHEN ref IS NOT NULL THEN EXISTS (SELECT 1 FROM store_relationships r"
+        f" WHEN ref IS NOT NULL THEN EXISTS (SELECT 1 FROM {edges} r"
         " WHERE r.source_unit_id=?1 AND r.relation_type=kind AND r.target_page_ref=ref"
         " AND r.target_page_path=path AND r.retired_revision IS NULL)"
-        " ELSE EXISTS (SELECT 1 FROM store_relationships r"
+        f" ELSE EXISTS (SELECT 1 FROM {edges} r"
         " WHERE r.source_unit_id=?1 AND r.relation_type=kind AND r.target_page_path=path"
         " AND r.target_page_ref IS NULL AND r.retired_revision IS NULL) END",
         (source_id, json.dumps(tuple(keys))),
@@ -361,9 +375,9 @@ def same_page_pairs(
     try:
         rows = tx.execute(
             "SELECT src.parent_path,src.parent_ref,src.anchor,dst.parent_ref,dst.anchor"
-            " FROM json_each(?) AS pages CROSS JOIN store_unit_ids AS src ON src.parent_path=pages.value"
-            " CROSS JOIN store_relationships AS r ON r.source_unit_id=src.id"
-            " JOIN store_unit_ids AS dst ON dst.id=r.target_unit_id AND dst.parent_path=src.parent_path"
+            f" FROM json_each(?) AS pages CROSS JOIN {unit_source(tx)} AS src ON src.parent_path=pages.value"
+            f" CROSS JOIN {edge_source(tx)} AS r ON r.source_unit_id=src.id"
+            f" JOIN {unit_source(tx)} AS dst ON dst.id=r.target_unit_id AND dst.parent_path=src.parent_path"
             " WHERE r.retired_revision IS NULL AND r.relation_type IN (SELECT value FROM json_each(?))"
             " AND src.parent_ref IS NOT NULL AND dst.parent_ref IS NOT NULL AND src.id != dst.id",
             (json.dumps(sorted(set(paths))), json.dumps(sorted(set(types)))),
@@ -377,19 +391,20 @@ def same_page_pairs(
 
 def orphaned_units(tx: Connection) -> Iterator[UnitIdentity]:
     """Read missing active endpoints from current parser rows, without rebinding locators."""
+    units, edges = unit_source(tx), edge_source(tx)
     bound = tx.execute(
-        "WITH held AS (SELECT DISTINCT parent_path FROM store_unit_ids),"
+        f"WITH held AS (SELECT DISTINCT parent_path FROM {units}),"
         " present AS (SELECT s.parent_path,s.parent_ref,s.anchor FROM held"
         " CROSS JOIN semantic_units s ON s.parent_path=held.parent_path"
-        " JOIN store_pages p ON p.path=s.parent_path AND p.sha256=s.parent_source_hash"
+        f" JOIN {trusted_views.source(tx, 'store_pages_meta')} p ON p.path=s.parent_path AND p.sha256=s.parent_source_hash"
         " WHERE s.anchor IS NOT NULL GROUP BY s.parent_path,s.parent_ref,s.anchor HAVING COUNT(*)=1)"
-        " SELECT u.id,u.parent_path,u.anchor,u.parent_ref FROM store_unit_ids u"
+        f" SELECT u.id,u.parent_path,u.anchor,u.parent_ref FROM {units} u"
         " LEFT JOIN present ON present.parent_path=u.parent_path"
         " AND present.anchor=u.anchor AND (u.parent_ref IS NULL OR present.parent_ref=u.parent_ref)"
         " WHERE present.parent_path IS NULL"
         " AND NOT EXISTS (SELECT 1 FROM store_derivation_queue q WHERE q.path=u.parent_path)"
-        " AND (EXISTS (SELECT 1 FROM store_relationships r WHERE r.source_unit_id=u.id AND r.retired_revision IS NULL)"
-        "  OR EXISTS (SELECT 1 FROM store_relationships r WHERE r.target_unit_id=u.id AND r.retired_revision IS NULL))"
+        f" AND (EXISTS (SELECT 1 FROM {edges} r WHERE r.source_unit_id=u.id AND r.retired_revision IS NULL)"
+        f"  OR EXISTS (SELECT 1 FROM {edges} r WHERE r.target_unit_id=u.id AND r.retired_revision IS NULL))"
         " ORDER BY u.parent_path,u.anchor,u.id",
     )
     for row in bound:
@@ -400,9 +415,9 @@ def orphaned_pages(tx: Connection) -> Iterator[tuple[str, str | None]]:
     """Yield each absent or replaced page that an active relationship still names."""
     rows = tx.execute(
         "WITH targets AS (SELECT DISTINCT target_page_path AS path,target_page_ref AS ref"
-        " FROM store_relationships WHERE retired_revision IS NULL AND target_page_path IS NOT NULL)"
+        f" FROM {edge_source(tx)} WHERE retired_revision IS NULL AND target_page_path IS NOT NULL)"
         " SELECT targets.path,targets.ref,p.path,p.frontmatter_json FROM targets"
-        " LEFT JOIN store_pages p ON p.path=targets.path ORDER BY targets.path,targets.ref",
+        f" LEFT JOIN {trusted_views.source(tx, 'store_pages_meta')} p ON p.path=targets.path ORDER BY targets.path,targets.ref",
     )
     for path, reference, live_path, fields in rows:
         if live_path is None or (reference is not None and page_reference(fields) != reference):
@@ -432,20 +447,23 @@ def relanding_sources(
     )
 
 
-_AT_PAGE = (
-    "WITH units AS (SELECT id,anchor FROM store_unit_ids WHERE parent_path=?1 AND parent_ref IS ?3),"
-    " edges AS ("
-    " SELECT u.anchor,r.relation_type,r.id,r.created_revision,0 AS incoming"
-    " FROM units AS u CROSS JOIN store_relationships AS r ON r.source_unit_id = u.id"
-    " WHERE r.retired_revision IS NULL UNION ALL"
-    " SELECT u.anchor,r.relation_type,r.id,r.created_revision,1"
-    " FROM units AS u CROSS JOIN store_relationships AS r ON r.target_unit_id = u.id"
-    " WHERE r.retired_revision IS NULL UNION ALL"
-    " SELECT NULL,r.relation_type,r.id,r.created_revision,1"
-    " FROM store_relationships AS r WHERE r.target_page_path=?1 AND r.retired_revision IS NULL"
-    " AND (r.target_page_ref IS NULL OR r.target_page_ref=?3)"
-    ") "
-)
+def _at_page(tx: Connection) -> str:
+    """The `WITH` clause that gathers the active edges at one page, from the sources that `tx` reads."""
+    units, edges = unit_source(tx), edge_source(tx)
+    return (
+        f"WITH units AS (SELECT id,anchor FROM {units} WHERE parent_path=?1 AND parent_ref IS ?3),"
+        " edges AS ("
+        " SELECT u.anchor,r.relation_type,r.id,r.created_revision,0 AS incoming"
+        f" FROM units AS u CROSS JOIN {edges} AS r ON r.source_unit_id = u.id"
+        " WHERE r.retired_revision IS NULL UNION ALL"
+        " SELECT u.anchor,r.relation_type,r.id,r.created_revision,1"
+        f" FROM units AS u CROSS JOIN {edges} AS r ON r.target_unit_id = u.id"
+        " WHERE r.retired_revision IS NULL UNION ALL"
+        " SELECT NULL,r.relation_type,r.id,r.created_revision,1"
+        f" FROM {edges} AS r WHERE r.target_page_path=?1 AND r.retired_revision IS NULL"
+        " AND (r.target_page_ref IS NULL OR r.target_page_ref=?3)"
+        ") "
+    )
 
 
 def projection_groups(
@@ -453,7 +471,7 @@ def projection_groups(
 ) -> list[tuple[str | None, str, int, int]]:
     """Count edges by local anchor, type and direction for the owner projection."""
     return tx.execute(
-        _AT_PAGE + "SELECT anchor,relation_type,incoming,COUNT(*) FROM edges"
+        _at_page(tx) + "SELECT anchor,relation_type,incoming,COUNT(*) FROM edges"
         " GROUP BY anchor,relation_type,incoming"
         " ORDER BY COUNT(*) DESC,anchor,relation_type,incoming LIMIT ?2",
         (path, limit, context_refs.stored(parent_ref)),
@@ -465,13 +483,13 @@ def projection_samples(
 ) -> list[tuple[str | None, str, int, str, str | None]]:
     """Take a bounded sample across active edges whose source or target is on the page."""
     return tx.execute(
-        _AT_PAGE + ", sample AS (SELECT * FROM edges ORDER BY created_revision DESC,id,incoming LIMIT ?2)"
+        _at_page(tx) + ", sample AS (SELECT * FROM edges ORDER BY created_revision DESC,id,incoming LIMIT ?2)"
         " SELECT sample.anchor,r.relation_type,sample.incoming,"
         " CASE sample.incoming WHEN 1 THEN s.parent_path ELSE COALESCE(t.parent_path,r.target_page_path) END,"
         " CASE sample.incoming WHEN 1 THEN s.anchor ELSE t.anchor END"
-        " FROM sample CROSS JOIN store_relationships AS r ON r.id = sample.id"
-        " JOIN store_unit_ids AS s ON s.id = r.source_unit_id"
-        " LEFT JOIN store_unit_ids AS t ON t.id = r.target_unit_id",
+        f" FROM sample CROSS JOIN {edge_source(tx)} AS r ON r.id = sample.id"
+        f" JOIN {unit_source(tx)} AS s ON s.id = r.source_unit_id"
+        f" LEFT JOIN {unit_source(tx)} AS t ON t.id = r.target_unit_id",
         (path, limit, context_refs.stored(parent_ref)),
     ).fetchall()
 

@@ -33,8 +33,8 @@ def open_image(path: Path | BinaryIO, *, suffix: str | None = None, max_pixels: 
     # often saves its JPEG rendering under a raw extension: those bytes take the decoders below.
     if extension in RAW_EXTS and _is_dng(path):
         return _open_raw(path, max_pixels)
-    # HEIC is the image registry's supported HEIF extension; other formats need only Pillow.
-    if extension == ".heic":
+    # Pillow reads the registry's other formats without an extra codec.
+    if extension in (".heic", ".heif"):
         try:
             from pi_heif import register_heif_opener
         except ImportError as error:

@@ -40,8 +40,9 @@ INSPECT_MAX_LIMIT = 200
 PENDING_MAX_CHARS = 2000
 #: Near-duplicates are keys within this edit distance of a proposed key or alias.
 NEAR_DUPLICATE_DISTANCE = 2
-# Continuations use the fixed v1 protocol: a digest prefix and a bounded page offset.
-_CONTINUATION_RE = re.compile(r"^v1:([0-9a-f]{16}):(\d{1,6})$")
+# Continuations use the fixed v1 protocol: a digest prefix, a bounded page offset and, for a
+# domain-filtered list, the domain's digest prefix.
+_CONTINUATION_RE = re.compile(r"^v1:([0-9a-f]{16}):(\d{1,6})(?::([0-9a-f]{16}))?$")
 
 
 def queues_for_owner(vault_root: Path) -> str | None:
@@ -83,16 +84,38 @@ def admission_refusal(
     of the governance tree. Omitting both keeps the per-call read.
     """
     from ..governance import egress
+    from ..governance.principal import effective_principal
 
+    who = effective_principal()
     return _admission_refusal(
         vault_root, spec,
         release_level=lambda path: egress.release_level_for_path_only(
-            vault_root, path, policy=policy, tombstones=tombstones,
+            vault_root, path, principal=who, policy=policy, tombstones=tombstones,
+            _registry_projection=spec.cross_registry,
+            **_overlay_fingerprint(vault_root, path, who),
         ),
         history_storage_level=lambda: _history_storage_level(
             vault_root, spec, policy=policy, tombstones=tombstones,
         ),
     )
+
+
+def _overlay_fingerprint(root: Path, path: str, who: RequestPrincipal) -> dict[str, str | None]:
+    """Use canonical store metadata or a guarded absence instead of opening a verified overlay."""
+    if who.verified_authorization_session is None:
+        return {}
+    from .. import vault
+    from ..vault_store import read
+
+    try:
+        if read.serves(root, path):
+            guard = vault.PathGuard.capture_store(root, path)
+        else:
+            guard = vault.PathGuard.capture(root, path, leaf_policy="absent")
+        guard.recheck(root)
+    except vault.PathGuardError:
+        return {}
+    return {"content_fingerprint": guard.expected_content_hash}
 
 
 def _recheck_verified_session(root: Path, who: RequestPrincipal) -> None:
@@ -264,6 +287,7 @@ def capture_admission(root: Path, spec: RegistrySpec, before: bytes | None) -> R
     from .. import registry_history, vault
     from ..governance import connector_boundary, egress, membership, policy
     from ..governance.principal import effective_principal
+    from ..vault_store import read
 
     root = Path(root)
     requirement_path = connector_boundary.requirement_relative_path()
@@ -287,6 +311,7 @@ def capture_admission(root: Path, spec: RegistrySpec, before: bytes | None) -> R
         root, spec,
         release_level=lambda path: egress.release_level_for_path_only(
             root, path, principal=who, purpose=purpose, policy=compiled,
+            **_overlay_fingerprint(root, path, who),
         ),
         history_storage_level=lambda: _history_storage_level(
             root, spec, principal=who, purpose=purpose, policy=compiled,
@@ -295,13 +320,19 @@ def capture_admission(root: Path, spec: RegistrySpec, before: bytes | None) -> R
     if refusal is not None:
         raise RegistryError("REGISTRY_UNAVAILABLE: publication admission is unavailable")
     path = spec.overlay(root).relative_to(root).as_posix()
-    try:
-        (root / path).lstat()
-    except FileNotFoundError:
-        current = None
-        preimage_guard = vault.PathGuard.capture(root, path, leaf_policy="absent")
+    if read.serves(root, path):
+        preimage_guard = vault.PathGuard.capture_store(root, path)
+        current = None if preimage_guard.expects_absence else vault.read_bounded_guarded_bytes(
+            root, path, limit=registry.MAX_OVERLAY_BYTES, expected_hash=preimage_guard.expected_content_hash,
+        )[0]
     else:
-        current, preimage_guard = vault.read_bounded_guarded_bytes(root, path, limit=registry.MAX_OVERLAY_BYTES)
+        try:
+            (root / path).lstat()
+        except FileNotFoundError:
+            current = None
+            preimage_guard = vault.PathGuard.capture(root, path, leaf_policy="absent")
+        else:
+            current, preimage_guard = vault.read_bounded_guarded_bytes(root, path, limit=registry.MAX_OVERLAY_BYTES)
     if current != before:
         raise vault.PathGuardError("PATH_GUARD_CONTENT", "publication preimage changed")
     paths = (path,)
@@ -337,6 +368,75 @@ def selected_admission_refusal(vault_root: Path, spec: RegistrySpec) -> dict[str
     except RegistryError as error:
         return selection_refusal(spec.name, error)
     return admission_refusal(vault_root, spec)
+
+
+def raw_registry_refusal(
+    vault_root: Path, spec: RegistrySpec, *, principal: RequestPrincipal | None = None,
+) -> dict[str, Any] | None:
+    """Keep whole-table state and raw mutations behind authority independent of the stored rows.
+
+    The answer never depends on the path that asks, so a read request computes it once per caller
+    and table under its policy snapshot: an egress walk asks it for every tie-table file it touches.
+    """
+    if not spec.cross_registry:
+        return None
+    from ..governance import policy
+    from ..governance.principal import effective_principal
+
+    who = effective_principal() if principal is None else principal
+    answer = policy.request_snapshot_memo(
+        # A session or a purpose grant compares integer wall time, so for such a caller the verdict lasts
+        # one second at most; a caller with neither keeps it for the read.
+        ("raw_registry_refusal", str(vault_root), spec.name, spec.instance_id, spec.binding_revision, who,
+         int(time.time()) if who.authorization_session_id or who.verified_authorization_session or who.purpose
+         else None),
+        lambda: _raw_registry_refusal(vault_root, spec, who),
+    )
+    return None if answer is None else dict(answer)
+
+
+def _raw_registry_refusal(vault_root: Path, spec: RegistrySpec, who: RequestPrincipal) -> dict[str, Any] | None:
+    from ..governance import egress, lifecycle, policy, raw_protection
+    from . import registry_specs
+
+    refused = {"subject": spec.name, "available": False, "reason": "audience_restricted"}
+    if not raw_protection.is_owner(who) or not egress.unrestricted_content_access(vault_root, who):
+        return refused
+    compiled = policy.load(vault_root)
+    if compiled.blocked:
+        return refused
+    tombstones = lifecycle.tombstoned_paths(vault_root)
+    # Authorize from declared storage rather than from the table's entries. The answer must
+    # stay the same when a caller cannot see a dependent key being tied or removed.
+    try:
+        document = instances.configuration(vault_root)
+        if document is None and compiled.empty and not tombstones:
+            return None
+        scopes = (None,) if document is None else (None, *document["private"])
+        candidates = [
+            instances.select(vault_root, target, scope, configured=lambda: document)
+            for target in registry_specs().values() if not target.cross_registry for scope in scopes
+        ]
+    except RegistryError:
+        return refused
+    checked_paths: set[str] = set()
+    checked_history: set[str] = set()
+    for target in candidates:
+        path = target.overlay(vault_root).relative_to(vault_root).as_posix()
+        if path not in checked_paths:
+            if egress._release_level_for_path_only_snapshot(
+                vault_root, path, principal=who, policy=compiled, tombstones=tombstones,
+                _registry_projection=True, **_overlay_fingerprint(vault_root, path, who),
+            ) < egress.LEVEL_FULL:
+                return refused
+            checked_paths.add(path)
+        if target.binding_revision is not None and target.stem not in checked_history:
+            if _history_storage_level(
+                vault_root, target, principal=who, policy=compiled, tombstones=tombstones,
+            )[0] < egress.LEVEL_FULL:
+                return refused
+            checked_history.add(target.stem)
+    return None
 
 
 def history_refusal(
@@ -381,7 +481,7 @@ def _usage(
 ) -> Any:
     from .usage import Usage
 
-    if spec.binding_revision is not None:
+    if spec.binding_revision is not None and not spec.usage_per_instance:
         # Existing aggregate projections have no instance identity; never union their counts.
         return Usage(available=False, reason="instance_projection_unavailable")
     read = spec.removal_usage if for_removal and spec.removal_usage is not None else spec.usage
@@ -390,8 +490,7 @@ def _usage(
     return read(vault_root, snapshot)
 
 
-def _ordered(snapshot: Snapshot, usage: Any) -> list[Entry]:
-    entries = list(snapshot.entries.values())
+def _ordered(entries: list[Entry], usage: Any) -> list[Entry]:
     if usage.available:
         return sorted(
             entries,
@@ -424,47 +523,80 @@ def inspect(
     *,
     limit: int | None = None,
     continuation: str | None = None,
+    domain: str | None = None,
 ) -> dict[str, Any]:
-    """The live registry in the generic entry shape, paginated, with usage counts."""
+    """The live registry in the generic entry shape, paginated, with usage counts.
+
+    A registry whose adapter has `inspect_view` decides which entries this caller sees, and
+    takes `domain` to list only the entries that apply to it, with marks on each row.
+    """
     if spec.binding_revision is None:
         spec = instances.select(vault_root, spec, authoring=True)
     size = INSPECT_DEFAULT_LIMIT if limit is None else int(limit)
     if not 1 <= size <= INSPECT_MAX_LIMIT:
         raise RegistryError(f"INVALID_REGISTRY_ARGUMENT: limit must be 1 to {INSPECT_MAX_LIMIT}")
+    view = getattr(spec.adapter, "inspect_view", None)
+    if domain is not None and view is None:
+        raise RegistryError(f"INVALID_REGISTRY_ARGUMENT: {spec.name} inspect takes no domain")
     refusal = admission_refusal(vault_root, spec)
     if refusal is not None:
         return refusal
+    raw_refusal = raw_registry_refusal(vault_root, spec)
     snapshot = registry.load(spec, vault_root)
+    # A domain-filtered list is another list, so its continuation names its domain.
+    listed = None if domain is None else hashlib.sha256(str(domain).encode()).hexdigest()[:16]
     offset = 0
+    match = None
     if continuation is not None:
         match = _CONTINUATION_RE.fullmatch(str(continuation))
-        if match is None or match.group(1) != snapshot.effective_digest[:16]:
+        if match is None:
             raise RegistryError(
                 "STALE_REGISTRY_CONTINUATION: the registry changed; inspect again from the start"
             )
+        if match.group(3) != listed:
+            raise RegistryError(
+                "INVALID_REGISTRY_CONTINUATION: this continuation pages a list with another "
+                "context.domain; pass the same context.domain, or inspect again from the start"
+            )
         offset = int(match.group(2))
     usage = _usage(vault_root, spec, snapshot)
-    ordered = _ordered(snapshot, usage)
+    if view is None:
+        shown, marks, view_findings = list(snapshot.entries.values()), {}, []
+    else:
+        shown, marks, view_findings = view(vault_root, spec, snapshot, domain)
+    ordered = _ordered(shown, usage)
+    effective_digest = snapshot.effective_digest if raw_refusal is None else None
+    cursor_digest = effective_digest[:16] if effective_digest is not None else ""
+    if view is not None:
+        cursor_digest = registry.content_hash(json.dumps(
+            [cursor_digest, [(entry.as_dict(), marks.get(entry.key)) for entry in ordered]], sort_keys=True,
+        ))[:16]
+    if match is not None and match.group(1) != cursor_digest:
+        raise RegistryError(
+            "STALE_REGISTRY_CONTINUATION: the registry view changed; inspect again from the start"
+        )
     page = ordered[offset : offset + size]
     entries = []
     for entry in page:
         row = entry.as_dict()
         if usage.available:
             row["count"] = usage.counts.get(entry.key, 0)
+        row.update(marks.get(entry.key, {}))
         entries.append(row)
     following = offset + len(page)
     out: dict[str, Any] = {
         "subject": spec.name,
-        "content_hash": snapshot.content_hash,
-        "effective_digest": snapshot.effective_digest,
+        "content_hash": snapshot.content_hash if raw_refusal is None else None,
+        "effective_digest": effective_digest,
         "total": len(ordered),
         "returned": len(page),
         "counts": "available" if usage.available else "unavailable",
         "entries": entries,
-        "findings": [dict(item) for item in snapshot.findings],
-        "save": save_contract(spec),
+        "findings": [*(dict(item) for item in snapshot.findings if raw_refusal is None), *view_findings],
+        "save": save_contract(spec) if raw_refusal is None else raw_refusal,
         "continuation": (
-            f"v1:{snapshot.effective_digest[:16]}:{following}" if following < len(ordered) else None
+            f"v1:{cursor_digest}:{following}" + ("" if listed is None else f":{listed}")
+            if following < len(ordered) else None
         ),
     }
     if usage.available:
@@ -536,16 +668,24 @@ def _near_duplicates(
     return sorted(out, key=lambda row: (row["distance"], row["key"]))
 
 
-def _inherited(spec: RegistrySpec, snapshot: Snapshot, entry: Entry) -> dict[str, Any]:
+def _inherited(spec: RegistrySpec, snapshot: Snapshot, entry: Entry, candidate: Any) -> dict[str, Any]:
     """Attributes the entry takes from its parent because it does not set them."""
+    from ..relation_registry import RelationRegistry
+
     parent = snapshot.entries.get(entry.parent or "")
     if parent is None:
         return {}
-    return {
+    inherited = {
         name: registry._plain(value)
         for name, value in parent.attributes.items()
         if name in spec.attributes and name not in entry.attributes
     }
+    if isinstance(candidate, RelationRegistry):
+        inherited.pop("behaviours", None)
+        behaviours = candidate.inherited_behaviours(entry.parent)
+        if behaviours:
+            inherited["behaviours"] = sorted(behaviours)
+    return inherited
 
 
 #: Most pages a removal report lists for one still-used key.
@@ -586,8 +726,15 @@ def _removal_report(
 
 def _candidate(
     vault_root: Path, spec: RegistrySpec, snapshot: Snapshot, delta: object
-) -> tuple[dict[str, Any], dict[str, Entry], Any, list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    """The overlay document after a delta, its typed registry, blocking findings and removals."""
+) -> tuple[
+    dict[str, Any], dict[str, Entry], Any, list[dict[str, Any]], dict[str, dict[str, Any]],
+    list[dict[str, Any]],
+]:
+    """The overlay document after a delta, its typed registry, blocking findings, removals and notices.
+
+    The adapter's optional `save_findings` reads the vault for the entries this delta touched: an
+    error among them refuses the save, and any other is a notice that the save reports.
+    """
     removing = isinstance(delta, Mapping) and bool(delta.get("remove"))
     usage = _usage(vault_root, spec, snapshot, for_removal=True) if removing else None
     document, touched, reverted = registry.apply_delta(spec, snapshot, delta, usage=usage)
@@ -604,12 +751,15 @@ def _candidate(
         gone = {key for key, outcome in removal.items() if outcome["action"] == "removed"}
         blocking.extend(dict(item) for item in continuity(snapshot.typed, candidate, gone))
     admission = getattr(spec.adapter, "admission", None)
+    live = {k: v for k, v in touched.items() if k not in removal}
     if admission is not None:
         # Checks that read the vault run for the entries this delta touched, so state that moved
         # since an earlier save never blocks an unrelated one.
-        blocking.extend(
-            dict(item) for item in admission(vault_root, candidate, {k: v for k, v in touched.items() if k not in removal})
-        )
+        blocking.extend(dict(item) for item in admission(vault_root, candidate, live))
+    save_findings = getattr(spec.adapter, "save_findings", None)
+    found = [] if save_findings is None else [dict(item) for item in save_findings(vault_root, spec, candidate, live)]
+    blocking.extend(item for item in found if item.get("severity") == "error")
+    notices = [item for item in found if item.get("severity") != "error"]
     vault_entries = sum(1 for entry in after_entries.values() if entry.origin == "vault")
     if vault_entries > spec.cap:
         blocking.append(
@@ -620,20 +770,20 @@ def _candidate(
                 "detail": f"{spec.name} holds at most {spec.cap} vault entries",
             }
         )
-    return document, touched, candidate, blocking, removal
+    return document, touched, candidate, blocking, removal, notices
 
 
 def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, Any]:
     """Read-only: what a save of `delta` would register, and what it resembles."""
     if spec.binding_revision is None:
         spec = instances.select(vault_root, spec, authoring=True)
-    refusal = admission_refusal(vault_root, spec)
+    refusal = raw_registry_refusal(vault_root, spec) or admission_refusal(vault_root, spec)
     if refusal is not None:
         return refusal
     snapshot = registry.load(spec, vault_root)
     out: dict[str, Any] = {"subject": spec.name, "expected_hash": snapshot.content_hash}
     try:
-        _document, touched, candidate, blocking, removal = _candidate(
+        _document, touched, candidate, blocking, removal, notices = _candidate(
             vault_root, spec, snapshot, delta
         )
     except RegistryError as exc:
@@ -670,7 +820,7 @@ def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, An
                 "exists": key in snapshot.entries,
                 "valid": key in candidate_entries,
                 "entry": entry.as_dict(),
-                "inherited": _inherited(spec, snapshot, entry),
+                "inherited": _inherited(spec, snapshot, entry, candidate),
             }
         )
     return {
@@ -680,7 +830,7 @@ def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, An
         "collisions": collisions,
         "near_duplicates": near,
         "counts": "available" if usage.available else "unavailable",
-        "findings": blocking,
+        "findings": [*blocking, *notices],
         "save": save_contract(spec),
         **({"removal": removal} if removal else {}),
     }
@@ -752,6 +902,37 @@ def receipt_lines(
             f"Revert: {_restore_route(spec, version)}"
         )
     return lines
+
+
+def receipt(
+    spec: RegistrySpec,
+    before: Snapshot,
+    after_entries: Mapping[str, Entry],
+    touched: tuple[str, ...],
+    version: str,
+    removal: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """A registry save's receipt lines and, when it registered a key, the tie as its next step.
+
+    The step rides `next_action`, which agents act on; as a receipt line they read past it.
+    """
+    from .. import vocabulary_topics
+
+    # A rename's new key keeps the old key's ties, or its lack of them, so it is not offered.
+    renamed = {entry.replaced_by for key in touched if (entry := after_entries.get(key)) is not None
+               and entry.status == "deprecated" and entry.replaced_by}
+    added = [key for key in registry.added_keys(before.entries, after_entries)
+             if key in touched and key not in renamed]
+    step = vocabulary_topics.tie_offer(spec, added)
+    return {
+        "vocabulary_receipt": receipt_lines(spec, before, after_entries, touched, version, removal),
+        **({"next_action": step} if step is not None else {}),
+    }
+
+
+def warnings_of(notices: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """A save's notices as the `warnings` its compact response carries, so they reach the agent at default detail."""
+    return {"warnings": [f"{item['code']}: {item['detail']}" for item in notices]} if notices else {}
 
 
 def first_use_lines(added: Mapping[str, Sequence[str]], version: str) -> list[str]:
@@ -867,8 +1048,13 @@ def save(
     delta: object,
     expected_hash: str | None,
     why: str | None,
+    review: str | None = None,
 ) -> dict[str, Any]:
-    """Apply one hash-guarded delta with its reason, keeping history."""
+    """Apply one hash-guarded delta with its reason, keeping history.
+
+    An adapter that declares `takeover` has a save that adds heading spellings return a preview
+    first; the save commits only when `review` is that preview's `review_token`.
+    """
     if not isinstance(why, str) or not why.strip():
         raise RegistryError("WHY_REQUIRED: save requires why")
     if not isinstance(expected_hash, str) or not expected_hash:
@@ -879,7 +1065,7 @@ def save(
     reason = queues_for_owner(root)
     if spec.binding_revision is None:
         spec = instances.select(root, spec, authoring=True)
-    refusal = admission_refusal(root, spec)
+    refusal = raw_registry_refusal(root, spec) or admission_refusal(root, spec)
     if refusal is not None:
         return refusal
     snapshot = registry.load(spec, root)
@@ -888,9 +1074,9 @@ def save(
             f"STALE_REGISTRY: {spec.name} changed since expected_hash was read; inspect again"
         )
     delta, proof_guards = _promotion_removal(root, spec, delta)
-    document, touched, candidate, blocking, removal = _candidate(root, spec, snapshot, delta)
+    document, touched, candidate, blocking, removal, notices = _candidate(root, spec, snapshot, delta)
     if blocking:
-        return {"subject": spec.name, "valid": False, "findings": blocking, "saved": None}
+        return {"subject": spec.name, "valid": False, "findings": [*blocking, *notices], "saved": None}
     if reason is not None:
         # Validated like the owner's save, so the owner reviews only deltas that apply.
         return queue_for_owner(root, spec, snapshot, delta, why.strip(), reason)
@@ -900,6 +1086,18 @@ def save(
             f"REGISTRY_TOO_LARGE: {spec.name} overlay would exceed "
             f"{registry.MAX_OVERLAY_BYTES} bytes"
         )
+    takeover = getattr(spec.adapter, "takeover", None)
+    taken = takeover(snapshot.typed, candidate) if takeover is not None else {}
+    if taken:
+        from .. import kind_takeover
+
+        preview = kind_takeover.preview_for_save(
+            root, spec=spec, operation="delta",
+            change=[delta, rendered], before=snapshot.typed, after=candidate,
+            taken=taken, review=review,
+        )
+        if preview is not None:
+            return preview
     after_entries = spec.adapter.entries(candidate)
     added = registry.added_keys(snapshot.entries, after_entries)
     history = registry.commit(
@@ -918,13 +1116,12 @@ def save(
     return {
         "subject": spec.name,
         "valid": True,
-        "findings": [],
+        "findings": notices,
+        **warnings_of(notices),
         "why": why.strip(),
         "changed_keys": list(touched),
         **({"removal": removal} if removal else {}),
-        "vocabulary_receipt": receipt_lines(
-            spec, snapshot, after.entries, tuple(touched), history["version"], removal
-        ),
+        **receipt(spec, snapshot, after.entries, tuple(touched), history["version"], removal),
         "saved": {
             "path": spec.overlay(root).relative_to(root).as_posix(),
             "content_hash": after.content_hash,
@@ -942,7 +1139,7 @@ def history(vault_root: Path, spec: RegistrySpec) -> dict[str, Any]:
     root = Path(vault_root)
     if spec.binding_revision is None:
         spec = instances.select(root, spec, authoring=True)
-    refusal = admission_refusal(root, spec) or history_refusal(root, spec)
+    refusal = raw_registry_refusal(root, spec) or admission_refusal(root, spec) or history_refusal(root, spec)
     if refusal is not None:
         return refusal
     snapshot = registry.load(spec, root)
@@ -966,13 +1163,14 @@ def restore(
     version: str | None,
     expected_hash: str | None,
     why: str | None,
+    review: str | None = None,
 ) -> dict[str, Any]:
     """Write a kept version's exact bytes back as a governed save of its own.
 
     Reverting is the point, so the in-place meaning rules do not apply; pages
     are never touched, and a page that used a removed key becomes debt.
     """
-    from .. import registry_history
+    from .. import kind_takeover, registry_history, semantic_language_registry
 
     if not version:
         raise RegistryError("INVALID_REGISTRY_ARGUMENT: restore requires version from history")
@@ -988,7 +1186,7 @@ def restore(
         return {"subject": spec.name, "available": False, "reason": "audience_restricted"}
     if spec.binding_revision is None:
         spec = instances.select(root, spec, authoring=True)
-    refusal = admission_refusal(root, spec) or history_refusal(root, spec)
+    refusal = raw_registry_refusal(root, spec) or admission_refusal(root, spec) or history_refusal(root, spec)
     if refusal is not None:
         return refusal
     snapshot = registry.load(spec, root)
@@ -1002,10 +1200,33 @@ def restore(
         return {"subject": spec.name, "available": False, "reason": "audience_restricted"}
     restored = spec.adapter.parse(text, registry.content_hash(text))
     # Restore preserves legacy reader meaning, but never republishes invalid bytes.
-    blocking = registry.new_findings((), spec.adapter.findings(restored))
+    semantic_language = isinstance(restored, semantic_language_registry.SemanticLanguageRegistry)
+    findings = (
+        tuple(finding.as_dict() for finding in restored.findings)
+        if semantic_language else spec.adapter.findings(restored)
+    )
+    blocking = registry.new_findings((), findings)
+    after_entries = spec.adapter.entries(restored)
+    notices = []
+    save_findings = getattr(spec.adapter, "save_findings", None)
+    if spec.cross_registry and save_findings is not None:
+        changed = {key: entry for key, entry in after_entries.items() if snapshot.entries.get(key) != entry}
+        notices = save_findings(root, spec, restored, changed)
+        blocking.extend(item for item in notices if item.get("severity") == "error")
+    if semantic_language:
+        blocking.extend(semantic_language_registry.new_reserved_heading_findings(snapshot.typed, restored))
     if blocking:
         return {"subject": spec.name, "valid": False, "findings": blocking, "saved": None}
-    after_entries = spec.adapter.entries(restored)
+    if semantic_language:
+        taken = kind_takeover.added_spellings(snapshot.typed, restored)
+        if taken:
+            preview = kind_takeover.preview_for_save(
+                root, spec=spec, operation="restore",
+                change=[version, text], before=snapshot.typed, after=restored,
+                taken=taken, review=review,
+            )
+            if preview is not None:
+                return preview
     removed = sorted(set(snapshot.entries) - set(after_entries))
     # Taxonomy subjects share one overlay; an exact restore can remove keys on both axes.
     from . import registry_specs
@@ -1049,7 +1270,7 @@ def restore(
         "restored": version,
         "removed_keys": removed,
         "removed_by_registry": removed_by_registry,
-        "findings": [dict(item) for item in after.findings],
+        "findings": [*(dict(item) for item in after.findings), *notices],
         "vocabulary_receipt": [
             f"{spec.name}: restored version {version}"
             + (f"; removed {', '.join(removed)}" if removed else "")

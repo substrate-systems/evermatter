@@ -60,6 +60,10 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: true
+          cache-dependency-path: infra/cloud-export-worker/go.sum
+      - name: Test the protected export helper
+        working-directory: infra/cloud-export-worker
+        run: go test ./...
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -173,6 +177,10 @@ jobs:
           require_output_version trivy "$TRIVY_VERSION" --version
           require_output_version shellcheck "$SHELLCHECK_VERSION" --version
           require_output_version oras "$ORAS_VERSION" version
+      - name: Regenerate cellctl's seccomp profile and require the committed copy
+        run: |
+          (cd infra/seccomp/cellctl && GOARCH=amd64 go run .)
+          git diff --exit-code -- infra/helm/platform/files/seccomp/
       - name: Terraform, TFLint, Checkov, Ansible, Helm, policy, SOPS, types, tests, and secret scan
         run: |
           EXOMEM_RUN_REAL_SOPS_TESTS=1 \

@@ -20,7 +20,7 @@ import sqlite3
 import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -49,8 +49,10 @@ from test_service_manager import _Ingress, _release_of
 
 from exomem import __main__ as cli
 from exomem import (
+    managed_stop,
     record_formats,
     records,
+    server_runtime,
     service_manager,
     service_standby,
     state_migration,
@@ -178,6 +180,7 @@ class Handoff(Launcher):
     """The launcher's runtime, with both worker trees simulated and the migrator child real.
 
     ``served`` is what the serving worker does after the standby pre-imported, before its stop.
+    This process stands in for both workers, so the stop reservation a worker registers names it.
     """
 
     def __init__(self, tmp_path, root, served=None):
@@ -185,10 +188,15 @@ class Handoff(Launcher):
         self.root = root
         self.served = served
         self.serving = True
+        self.managed = tmp_path / "managed"
 
     @property
     def pid(self):
-        return 100 if self.serving else super().pid
+        return os.getpid() if self.serving else super().pid
+
+    @property
+    def standby_pid(self):
+        return os.getpid()
 
     @property
     def standby_alive(self):
@@ -205,6 +213,12 @@ class Handoff(Launcher):
         with pytest.MonkeyPatch.context() as standby:
             for name, value in self.standby_environment(target).items():
                 standby.setenv(name, value)
+            if target.get("stop_reservation_protocol") == managed_stop.PROTOCOL:
+                # A release with stop reservation registers each worker at startup with its placement.
+                # These cases reach no lexical repair, so the worker has no repair to preserve.
+                placement = managed_stop.worker_placement(*server_runtime.resolve_managed_placement())
+                managed_stop.register_worker(
+                    self.managed / managed_stop.STANDBY_SOCKET_NAME, repair_key="", placement=placement)
             service_standby.prepare_collections_migration(self.root)
         if self.served is not None:
             self.served()
@@ -875,15 +889,14 @@ def test_a_migrator_the_supervisor_stopped_before_it_published_completes_in_file
     assert authority.read_marker(root) is None and not connection.store_path(root).exists()
 
 
-def test_a_migrator_the_supervisor_stopped_after_it_published_leaves_the_vault_serving(
-        service, tmp_path, monkeypatch):
-    """A migrator the supervisor's wait stopped while its published store finished, as on a store
-    larger than the finishing reserve, that fails the upgrade into recovery; every resume then meets
-    the same wall until the owner applies offline."""
-    root = service
-    note = root / "Knowledge Base/Notes/Independent.md"
-    note.parent.mkdir(parents=True, exist_ok=True)
-    note.write_text("---\ntitle: Independent\n---\nIndependent knowledge\n")
+@contextmanager
+def serving_after_a_stopped_migrator_published(root, tmp_path, monkeypatch):
+    """The vault served after the supervisor's wait stopped a migrator while its published store
+    finished, on both attempts, as on a store larger than the finishing reserve.
+
+    The store's takeover then stays pending (`sync_pending`): the store thread serves reads and
+    refuses every write.
+    """
     operator_file(tmp_path)
     # Short, so the lease each stopped migrator keeps expires within the test.
     monkeypatch.setenv("EXOMEM_WRITER_LEASE_TTL", "3")
@@ -921,6 +934,21 @@ def test_a_migrator_the_supervisor_stopped_after_it_published_leaves_the_vault_s
         time.sleep(0.05)
     serving = Service(root, writer_lease.start_server_lifecycle())
     try:
+        yield serving
+    finally:
+        serving.stop()
+
+
+def test_a_migrator_the_supervisor_stopped_after_it_published_leaves_the_vault_serving(
+        service, tmp_path, monkeypatch):
+    """A migrator the supervisor's wait stopped while its published store finished, as on a store
+    larger than the finishing reserve, that fails the upgrade into recovery; every resume then meets
+    the same wall until the owner applies offline."""
+    root = service
+    note = root / "Knowledge Base/Notes/Independent.md"
+    note.parent.mkdir(parents=True, exist_ok=True)
+    note.write_text("---\ntitle: Independent\n---\nIndependent knowledge\n")
+    with serving_after_a_stopped_migrator_published(root, tmp_path, monkeypatch) as serving:
         with pytest.raises(OpError, match="COLLECTION_STORE_UNAVAILABLE"):
             rows(root, WORK)
         assert serving.manager.status()["collection_store"]["status"] == "sync_pending"
@@ -928,8 +956,6 @@ def test_a_migrator_the_supervisor_stopped_after_it_published_leaves_the_vault_s
             call(root, "record_memory", action="append", collection=CID,
                  item={"title": "While pending"}, why="an unadmitted write")
         assert "Independent knowledge" in call(root, "read_memory", path="Knowledge Base/Notes/Independent.md")["body"]
-    finally:
-        serving.stop()
     assert lease().holder is None
     result = upgrade(tmp_path, Handoff(tmp_path, root), candidate(tmp_path, MIGRATE))
     assert result["ok"], result
@@ -940,3 +966,17 @@ def test_a_migrator_the_supervisor_stopped_after_it_published_leaves_the_vault_s
         assert OTHER in rows(root, WORK)
     finally:
         serving.stop()
+
+
+def test_a_query_by_title_while_the_takeover_is_pending_answers_as_the_queue_does(
+        service, tmp_path, monkeypatch):
+    """A query that names its collection by title, told to send the same read again for as long
+    as the takeover stays pending, although the store thread answers it meanwhile."""
+    root = service
+    with serving_after_a_stopped_migrator_published(root, tmp_path, monkeypatch) as serving:
+        with pytest.raises(OpError) as refused:
+            call(root, "record_memory", action="query", collection="Work")
+        assert serving.manager.status()["collection_store"]["status"] == "sync_pending"
+    # Title resolution, now beside the writer that the takeover admitted for reads, sees no
+    # admitted collection with this title.
+    assert refused.value.code == "INVALID_COLLECTION_PATH"

@@ -15,6 +15,7 @@ import yaml
 
 from . import (
     collection_refs,
+    context_refs,
     memory_refs,
     query_compat,
     query_data,
@@ -79,6 +80,22 @@ def motivation_is_governed(manifest: collections.CollectionManifest) -> bool:
     """
     field = manifest.schema.fields.get("motivation")
     return field is not None and field.type == "array"
+
+
+def coerce_supplied(
+    manifest: collections.CollectionManifest, values: Mapping[str, Any]
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """`records.coerce_supplied` for a Planning write, with a governed `motivation` left as sent.
+
+    Planning refuses a non-list motivation before the generic schema check reads it, so the
+    shared scalar-to-array repair must not turn one reference into a list of one.
+    """
+    if not isinstance(values, Mapping) or not motivation_is_governed(manifest):
+        return records.coerce_supplied(manifest, values)
+    rest = dict(values)
+    rest.pop("motivation", None)
+    converted, coerced = records.coerce_supplied(manifest, rest)
+    return {**values, **converted}, coerced
 
 
 def _is_area(item: Mapping[str, Any]) -> bool:
@@ -480,6 +497,7 @@ def add(
     record_governance.require_mutation_visibility(vault_root, manifest)
     _validate_public_text(why, "why")
     _validate_public_text(body, "body")
+    item, coerced = coerce_supplied(manifest, item)
     values = normalize_item(
         item, vault_root=vault_root, validate_motivation=motivation_is_governed(manifest)
     )
@@ -490,7 +508,7 @@ def add(
         authorize_path=record_governance.full_release_filter(vault_root),
     ).read()
     _validate_relationships(vault_root, manifest, snapshot.records, plan_id or "__new__", values)
-    return records.append_record(
+    return records.with_coerced(records.append_record(
         vault_root,
         manifest,
         item=values,
@@ -502,7 +520,7 @@ def add(
         hold=_prepare is None,
         _prepare=_prepare,
         _validate_inputs=_validate_inputs,
-    )
+    ), coerced)
 
 
 def prepare(vault_root: Path, action: str, args: Mapping[str, Any], *, _validate_inputs=None) -> dict[str, Any]:
@@ -527,7 +545,9 @@ def prepare(vault_root: Path, action: str, args: Mapping[str, Any], *, _validate
         result["store"] = {"collection_id": manifest.collection_id, "expected_container_hash": result.pop("container_hash")}
         if "item_version" in result:
             result["store"]["expected_item_version"] = result.pop("item_version")
-        result["path"] = collections.plan_ref(manifest.collection_id, result["item_key"])
+        own_ref = collections.plan_ref(manifest.collection_id, result["item_key"])
+        # A sealed curation plan and its witness keep this ref, so it takes the stored spelling.
+        result["path"] = context_refs.stored(own_ref)
     if result["semantic_profile"] != "planning":
         raise CollectionError("PLANNING_PROFILE_REQUIRED", "Planning collection is required")
     values = result.pop("values")
@@ -574,6 +594,7 @@ def store_receipt(writer, request_id: str, *, prepared: Mapping, after: Mapping,
             cid, key = prepared["collection_id"], prepared["item_key"]
             writer._collection(cid, facade_profile="planning")  # noqa: SLF001
             item = writer._item(cid, key)  # noqa: SLF001
+            own_ref = context_refs.stored(collections.plan_ref(cid, key))
             return bool(
                 item is not None and receipt.get("_plan_receipt") == "exomem.planning-mutation"
                 and receipt.get("operation") == action and receipt.get("collection_id") == cid
@@ -581,7 +602,9 @@ def store_receipt(writer, request_id: str, *, prepared: Mapping, after: Mapping,
                 and receipt.get("before_container_hash") == prepared["store"]["expected_container_hash"]
                 and (action == "add" or receipt.get("before_item_hash") == prepared["store"]["expected_item_version"])
                 and item["payload_hash"] == prepared["payload_hash"]
-                and after == {"path": collections.plan_ref(cid, key), "content_hash": receipt.get("after_item_hash")}
+                and set(after) == {"path", "content_hash"}
+                and context_refs.stored(after["path"]) == own_ref
+                and after["content_hash"] == receipt.get("after_item_hash")
                 and writer.current_guards(cid, key)[1] == receipt["after_item_hash"]
             )
     except (CollectionError, KeyError, TypeError):
@@ -1610,12 +1633,15 @@ def update(
         if matches:
             raise CollectionError("AMBIGUOUS_RECORD", "plan identity is ambiguous")
         raise CollectionError("PLAN_NOT_FOUND", "plan was not found")
+    changes, coerced = coerce_supplied(manifest, changes)
     changed, deleted = _normalize_changes(manifest, changes)
     final = dict(matches[0].values)
     for name in deleted:
         final.pop(name, None)
     final.update(changed)
-    if final == dict(matches[0].values) and (body is None or body == matches[0].body):
+    # A ref that an earlier release stored in the other scheme is no change either.
+    unchanged = context_refs.stored_values(final) == context_refs.stored_values(dict(matches[0].values))
+    if unchanged and (body is None or body == matches[0].body):
         raise CollectionError("INVALID_PLAN", "Planning update does not change authored state")
     _require_same_area_side(matches[0].values, final)
     normalize_item(
@@ -1643,6 +1669,7 @@ def update(
         _validate_inputs=_validate_inputs,
         _history_binding=_history_binding,
     )
+    result = records.with_coerced(result, coerced)
     return _with_completion_advisory(result, vault_root, manifest, matches[0].values, final)
 
 
@@ -1680,13 +1707,14 @@ def triage(
         raise CollectionError("INVALID_PLAN", "triage requires an active deliverable plan")
     if any(value is None and name not in {"area", "parent"} for name, value in transition.items()):
         raise CollectionError("INVALID_PLAN_ARGUMENTS", "triage transition is invalid")
+    transition, coerced = coerce_supplied(manifest, transition)
     final = dict(matches[0].values)
     for name, value in transition.items():
         if value is None:
             final.pop(name, None)
         else:
             final[name] = value
-    if final == dict(matches[0].values):
+    if context_refs.stored_values(final) == context_refs.stored_values(dict(matches[0].values)):
         raise CollectionError("INVALID_PLAN", "Planning triage does not change authored state")
     _require_same_area_side(matches[0].values, final)
     normalize_item(
@@ -1714,6 +1742,7 @@ def triage(
         _validate_inputs=_validate_inputs,
         _history_binding=_history_binding,
     )
+    result = records.with_coerced(result, coerced)
     return _with_completion_advisory(result, vault_root, manifest, matches[0].values, final)
 
 

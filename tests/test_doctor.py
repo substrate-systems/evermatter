@@ -364,6 +364,50 @@ def test_unattended_upgrade_check_does_not_read_an_unfinished_or_unconfirmed_run
     assert report["step"] in check.message
 
 
+def test_unattended_upgrade_check_names_the_resume_after_stop_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from exomem import managed_stop
+
+    runtime = _unattended_unit(tmp_path, monkeypatch)
+    _write_unattended_report(runtime, {"outcome": "running", "step": "maintenance:stop"})
+    managed_stop.write_intent(runtime, managed_stop.StopIntent(
+        attempt="attempt",
+        phase=managed_stop.StopPhase.DISPATCH_POSSIBLE,
+        boot="boot",
+        control_group="/unit",
+        worker=managed_stop.WorkerIdentity(pid=42, started=1, lock=(1, 2)),
+        unit="exomem",
+        binding="binding",
+        grace=30,
+    ))
+
+    check = doctor_module._check_unattended_upgrade()
+
+    assert check.status == "warn"
+    assert "journal" in check.remediation
+    assert "`bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`" in check.remediation
+
+
+def test_unattended_upgrade_check_reports_an_unreadable_stop_intent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from exomem import managed_stop
+
+    runtime = _unattended_unit(tmp_path, monkeypatch)
+    _write_unattended_report(runtime, {"outcome": "running", "step": "maintenance:stop"})
+    intent = runtime / managed_stop.INTENT_NAME
+    intent.write_text("{", encoding="utf-8")
+    intent.chmod(0o600)
+
+    check = doctor_module._check_unattended_upgrade()
+
+    assert check.status == "warn"
+    assert "managed stop intent cannot be read" in check.message
+    assert str(intent) in check.remediation
+    assert "--unattended" not in check.remediation
+
+
 def test_unattended_upgrade_check_refuses_a_report_other_users_can_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1238,6 +1282,31 @@ def test_a_fresh_rebuild_temporary_is_not_reported_as_an_orphan(
     assert check.details is not None
     assert check.details["count"] == 1
     assert check.details["stale_count"] == 0
+
+
+def test_doctor_reports_kept_replica_workspaces_and_not_a_running_copy(tmp_path: Path) -> None:
+    """No process removes a workspace that a hard death left, so without this line its copy of the
+    store would hold disk unseen. A running copy's workspace must not be reported as kept."""
+    from exomem.collection_store import replica
+
+    collections = replica.replica_path(tmp_path).parent
+    kept = collections / f"{replica.WORKSPACE_PREFIX}{'a' * 32}"
+    running = collections / f"{replica.WORKSPACE_PREFIX}{'b' * 32}"
+    for workspace in (kept, running):
+        workspace.mkdir(parents=True)
+        (workspace / "stage.sqlite").write_bytes(b"x" * 4096)
+    old = time.time() - (replica.KEPT_WORKSPACE_AGE_SECONDS + 600)
+    for path in (kept / "stage.sqlite", kept):
+        os.utime(path, (old, old))
+
+    check = doctor_module._check_kept_replica_workspaces(tmp_path)
+
+    assert check is not None and check.status == "warn", check
+    assert check.message.startswith("1 collection replica staging folder(s)")
+    assert check.details == {
+        "kept": [{"path": kept.relative_to(tmp_path).as_posix(), "bytes": 4096}],
+        "possibly_running": 1,
+    }
 
 
 def test_warm_exits_zero_when_only_the_withheld_torch_models_are_unavailable(

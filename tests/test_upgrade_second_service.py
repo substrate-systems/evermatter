@@ -195,6 +195,18 @@ def test_default_unit_always_owns_the_manifest(tmp_path: Path) -> None:
     )
 
 
+def test_the_manifest_records_the_vault_the_service_serves(tmp_path: Path) -> None:
+    env = _home(tmp_path)
+    default = _unit(
+        tmp_path, "exomem", env_file=None, environment="Environment=EXOMEM_VAULT_PATH=/vaults/one"
+    )
+
+    result = _write_owned(env, default, "http://127.0.0.1:8765")
+
+    assert result.returncode == 0, result.stderr
+    assert json.loads(_manifest(env).read_text(encoding="utf-8"))["vault_root"] == "/vaults/one"
+
+
 def test_cli_sync_keeps_an_operator_owned_launcher(tmp_path: Path) -> None:
     env = _home(tmp_path)
     bin_dir = tmp_path / "bin"

@@ -107,16 +107,16 @@ call. Wait `after_s` seconds when provided. With no `retry`, follow the fix in `
 Name a specific relation on every new edge. A new generic edge is refused for every pair of pages,
 and the write commits nothing. Choose one of the listed candidates, best first. When none fits,
 propose one with `schema.propose_relation` and save it with `schema.save_relations`
-([vocabulary](vocabulary.md)). When no relation fits, keep the link in prose in the body: a
-prose link is a mention, and it counts for connectivity. Between two entities, do not use a prose
-link in place of a relation: when nothing says how they relate, leave the edge out and tell the user.
+([vocabulary](vocabulary.md)). When no relation fits, keep the link in prose in the body.
+A prose link to a page counts for connectivity. A link to a Records collection needs a typed relation
+to count. Between two entities, leave out the edge when nothing says how they relate and tell the user.
 Naming an entity in prose with a wikilink stays fine. A new plain-link edge (`- links_to [[Page]]`
 or a `related:` entry) is refused with `PLAIN_LINK_REFUSED` between any two pages, and between two
 entities with `UNTYPED_ENTITY_RELATION_REFUSED`. Both refusals list the candidates and no plain link.
 A weak relation (`knows`, or `mentions`: this page mentions that one) is refused with
 `FALLBACK_RELATION_NEEDS_REVIEW` until you preview the same write and send the preview's
-`review_token` as `review`. A token from another write is refused. A vault extension of either
-names a more specific meaning and needs no review. `manage_memory` operations `files.create` (also
+`review_token` as `review`. A token from another write is refused. A vault relation needs this
+review when it declares `fallback`. `manage_memory` operations `files.create` (also
 with `overwrite`) and `files.append`, `create_entity` and `supersede_note` take no review: add the weak
 relation afterwards through `edit_note`.
 An edge a page already carried is not judged again.

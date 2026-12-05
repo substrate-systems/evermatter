@@ -18,6 +18,7 @@ from . import (
     memory_refs,
     native_copy_custody,
     privacy_log,
+    reserved_paths,
     source_capture,
     source_custody,
     source_erasure,
@@ -42,7 +43,7 @@ _READ_FAILURES = frozenset({"canonical_page_unavailable", "inbound_references_un
 # component reason (an index switched off, logs that are not content-private, custody that cannot be
 # proved) needs a change outside this call, so the answer settles on it. A closed set the eraser emits.
 _TRANSIENT = frozenset({"native_ledger_unreadable", "copy_unreadable", "page_unreadable", "heat_unreadable",
-                        "generation_unwritable", "journal_unwritable"})
+                        "generation_unwritable", "journal_unwritable", "identity_log_unwritable"})
 
 
 def _identity_sha256(identity: dict) -> str:
@@ -146,7 +147,9 @@ class _Eraser:
     def report(self, status: str, components: dict[str, Any] | None = None, reason: str | None = None) -> dict:
         # Settled: a repeat of this call cannot change the answer by itself. Pending components still advance.
         settled = status != "pending" and reason not in _READ_FAILURES and not _transient(components or {})
-        return {"target_source_ref": self.reference, "status": status, "target_retired": status == "complete",
+        # `self.reference` is the custody key, in the stored spelling; the answer emits the current one.
+        return {"target_source_ref": context_refs.emitted(self.reference), "status": status,
+                "target_retired": status == "complete",
                 "settled": settled, "retry_after_ms": None if settled else _retry_after_ms(components or {}),
                 "components": components or {}, "failure": None if reason is None else {"code": reason}}
 
@@ -377,6 +380,16 @@ class _Eraser:
                 # schedules that repair, so advancing on every repeat would keep it from ever publishing.
                 progress["generation_advanced"] = True
                 self.ledger.save(self.reference, progress)
+            # The private-identity change log names the page's own relations file once that file changed.
+            # Only a standby's promotion reads it, and that walks the vault instead once the log is empty.
+            # Emptying it is cheap to repeat, so it runs before the journal restart.
+            try:
+                if not reserved_paths.forget_identity_changes(self.root):
+                    return {"state": "unknown", "reason": "identity_log_unwritable"}
+            except OpError as error:
+                if error.code != "MUTATION_BUSY":
+                    raise
+                return {"state": "pending"}
             # The catalogue's change journal still names the dropped page; it is the history kept catalogue
             # states patch from, so it restarts too, after the advance. A repair rebuild that publishes before the
             # restart is restarted with the live catalogue. One that publishes after it either started before

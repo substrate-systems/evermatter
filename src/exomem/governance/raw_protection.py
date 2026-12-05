@@ -8,12 +8,15 @@ import re
 import sqlite3
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote
 
 import yaml
 
-from .. import memory_refs, request_budget, reserved_paths, vault
+from .. import context_refs, memory_refs, request_budget, reserved_paths, vault
 from . import (
     authorization_custody,
     authorization_session_authority,
@@ -29,6 +32,35 @@ _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 
 class AuthorityUnreadable(RuntimeError):
     """The protected authority stores could not be checked."""
+
+
+@dataclass(slots=True)
+class ReferenceAuthority:
+    """Share the authority check for one reply's duplicate-owner decisions."""
+
+    root: Path
+    who: RequestPrincipal
+    checked: int | None = None
+    result: tuple[bool, str | None] = (False, None)
+
+    @contextmanager
+    def batch(self):
+        token = _REFERENCE_AUTHORITY.set(self)
+        try:
+            yield
+        finally:
+            _REFERENCE_AUTHORITY.reset(token)
+
+    def read(self) -> tuple[bool, str | None]:
+        # Session, purpose and custody all compare integer wall time. Recheck as that input moves.
+        now = int(time.time())
+        if self.checked != now:
+            self.result = _authority(self.root, self.who)
+            self.checked = now
+        return self.result
+
+
+_REFERENCE_AUTHORITY: ContextVar[ReferenceAuthority | None] = ContextVar("raw_reference_authority", default=None)
 
 
 def marked(path: str) -> bool:
@@ -112,7 +144,8 @@ def binding(root: Path, path: str, *, artifact_copy: reserved_paths.GenericFileC
             if (type(block["version"]) is not int or block["version"] != 1
                     or not isinstance(original, str) or not marked(original)
                     or path not in {original, candidate}
-                    or memory_refs.ref_from_markdown(raw.decode("utf-8")) != block["original_ref"]
+                    or context_refs.stored(memory_refs.ref_from_markdown(raw.decode("utf-8")))
+                    != context_refs.stored(block["original_ref"])
                     or memory_refs.parse_memory_ref(block["original_ref"]) is None
                     or not isinstance(block["artifact_sha256"], str)
                     or not _DIGEST.fullmatch(block["artifact_sha256"])
@@ -197,7 +230,10 @@ def permits(
     # RAW release never approves extracted pixels for another audience.
     if derived and not owner:
         return False
-    valid, trusted_purpose = _authority(root, who)
+    batch = _REFERENCE_AUTHORITY.get()
+    valid, trusted_purpose = (
+        batch.read() if batch is not None and batch.root == root and batch.who == who else _authority(root, who)
+    )
     if not valid:
         return False if resolve_bytes or derived else None
     if owner:
@@ -223,7 +259,8 @@ def permits(
     block, companion, companion_hash = found
     for grant in grants:
         spec = grant.raw_protection
-        if (grant.ref != block["original_ref"] or grant.path != companion
+        if (context_refs.stored(grant.ref) != context_refs.stored(block["original_ref"])
+                or grant.path != companion
                 or grant.content_hash != companion_hash
                 or spec["artifact_sha256"] != block["artifact_sha256"]
                 or spec["revision"] != block["revision"]):

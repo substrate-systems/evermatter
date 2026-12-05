@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -33,7 +34,7 @@ from test_vault_store_migration import (  # noqa: F401
     vault,
 )
 
-from exomem import held_fs, lexstore, server_runtime
+from exomem import held_fs, lexstore, reserved_paths, server_runtime
 from exomem.collection_store import connection
 from exomem.collection_store.writer import CollectionWriter
 from exomem.vault_store import mode, projector, read, write
@@ -80,7 +81,8 @@ def put(rel, body):
 
 
 def rows(root, sql, *arguments):
-    with closing(connection.open_reader(connection.store_path(root))) as reader:
+    """Rows of the store's tables, read whole: an unguarded reader, which the store guard would deny these tables."""
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
         return reader.execute(sql, arguments).fetchall()
 
 
@@ -484,15 +486,46 @@ def test_the_service_starts_the_projector_only_for_a_store_mode_vault(vault, mon
     # opens its own.
     with connection.open_writer(path, lease_check=lambda: True) as handle:
         commit(CollectionWriter(vault, handle), **put(NEW, b"# Gamma\n"))
+    # An advance that the change log does not explain, as a scope that failed leaves, makes the
+    # inventory stale.
+    from exomem import writer_lease
+
+    writer_lease._bump_reserved_identity_generation(
+        writer_lease.active_manager().config.state_dir, vault
+    )
+    assert reserved_paths.identity_catalogue_refusal(vault) is not None
+    release_scan = threading.Event()
+    projection_waited = threading.Event()
+    scan = reserved_paths.IdentityCatalogue.from_vault.__func__
+    projection_wait = reserved_paths.identity_projection_wait
+
+    def blocked_scan(cls, root, **options):
+        assert release_scan.wait(10)
+        return scan(cls, root, **options)
+
+    def measure_wait(root):
+        wait = projection_wait(root)
+        if wait:
+            projection_waited.set()
+        return wait
+
+    monkeypatch.setattr(reserved_paths.IdentityCatalogue, "from_vault", classmethod(blocked_scan))
+    monkeypatch.setattr(reserved_paths, "identity_projection_wait", measure_wait)
+    reserved_paths.schedule_identity_catalogue_warm(vault, defer_projections=True)
     worker = server_runtime._start_vault_projector(vault)
     try:
         assert worker is not None
+        assert projection_waited.wait(5)
+        assert not (vault / NEW).exists()
+        release_scan.set()
         deadline = time.monotonic() + 60
         while not (vault / NEW).exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         assert (vault / NEW).read_bytes() == b"# Gamma\n"
     finally:
-        worker.stop()
+        release_scan.set()
+        if worker is not None:
+            worker.stop()
     assert not worker._thread.is_alive()
 
 

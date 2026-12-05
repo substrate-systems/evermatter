@@ -12,15 +12,15 @@ from cloud_rehearsal.report import StepFailure
 
 def test_fixture_is_one_mailbox_with_distinct_messages(tmp_path):
     path = tmp_path / "archive.mbox"
-    fixture = write_mailbox(path, 3)
+    fixture = write_mailbox(path, 5)
     box = mailbox.mbox(path, create=False)
     try:
-        assert [message["Subject"] for message in box] == [f"Volume rehearsal message {n}" for n in (1, 2, 3)]
-        assert len({message["Message-ID"] for message in box}) == 3
+        assert [message["Subject"] for message in box] == [f"Volume rehearsal message {n}" for n in range(1, 6)]
+        assert len({message["Message-ID"] for message in box}) == 5
     finally:
         box.close()
     data = path.read_bytes()
-    assert fixture == {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "messages": 3}
+    assert fixture == {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "messages": 5, "photos": 1}
 
 
 def test_transfer_sampler_reads_the_import_job_instead_of_prepare_or_cleanup(tmp_path):

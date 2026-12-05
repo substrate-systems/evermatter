@@ -89,8 +89,14 @@ def open_readonly_connection(vault_root: Path) -> sqlite3.Connection | None:
     return connection
 
 
+def open_receipt_read_connection(vault_root: Path, *, deadline: float | None) -> sqlite3.Connection:
+    """Read receipts from the existing supported v3 or v4 sidecar without migration or busy waits."""
+    connection, _version = _open_existing_read_connection(vault_root, deadline=deadline)
+    return connection
+
+
 def _open_existing_read_connection(
-    vault_root: Path,
+    vault_root: Path, *, deadline: float | None = None,
 ) -> tuple[sqlite3.Connection, int]:
     connection: sqlite3.Connection | None = None
     # Scope exit can refuse the opened target, so cleanup encloses every scope.
@@ -99,8 +105,7 @@ def _open_existing_read_connection(
             with reserved_paths._identity_coordination_scope(
                 vault_root,
                 descriptor_ids=("governance-store",),
-                # External sidecar families do not change the vault's private inventory.
-                identity_may_change=False,
+                deadline=deadline,
             ):
                 path = sidecar_path(vault_root)
                 with reserved_paths._sqlite_owner_target_scope(
@@ -110,8 +115,10 @@ def _open_existing_read_connection(
                     create=False,
                 ) as retained_path:
                     connection = sqlite3.connect(
-                        f"{retained_path.as_uri()}?mode=ro", uri=True
+                        f"{retained_path.as_uri()}?mode=ro", uri=True,
+                        timeout=0 if deadline is not None else 5,
                     )
+                    _interrupt_at_deadline(connection, deadline)
                     connection.execute("PRAGMA query_only=ON")
                     version = int(
                         connection.execute("PRAGMA user_version").fetchone()[0]
@@ -126,9 +133,11 @@ def _open_existing_read_connection(
                         vault_root, path, "governance-store", connection
                     )
         return connection, version
-    except BaseException:
+    except BaseException as error:
         if connection is not None:
             connection.close()
+        if isinstance(error, Exception):
+            _stop_contended_read(error, deadline)
         raise
 
 
@@ -346,7 +355,6 @@ def _acquire_policy_read(
             with reserved_paths._identity_coordination_scope(
                 vault_root,
                 descriptor_ids=("governance-store",),
-                identity_may_change=False,
                 deadline=deadline,
             ):
                 path = sidecar_path(vault_root)
@@ -547,7 +555,6 @@ def _commit_enrolled_v3_store(
         with reserved_paths._identity_coordination_scope(
             root,
             descriptor_ids=("governance-store",),
-            identity_may_change=False,
         ):
             with reserved_paths._sqlite_owner_target_scope(
                 root,
@@ -737,7 +744,6 @@ def migrate_enrolled_v3_store(
         reserved_paths._identity_coordination_scope(
             root,
             descriptor_ids=("governance-store",),
-            identity_may_change=False,
         ),
     ):
         active, custody = _commit_enrolled_v3_store(
@@ -1288,7 +1294,6 @@ def guard_generation_probe(vault_root: Path) -> dict[str, object]:
             with reserved_paths._identity_coordination_scope(
                 vault_root,
                 descriptor_ids=("governance-store",),
-                identity_may_change=False,
                 deadline=deadline,
             ):
                 with reserved_paths._sqlite_owner_target_scope(

@@ -74,10 +74,11 @@ def _phase(log: Path, *args: str) -> dict:
     return _finish_phase(_start_phase(log, *args), log)
 
 
-def _verify_remote(url: str, *, archive_bytes: int, archive_sha256: str, max_bytes: int = PLENTY) -> dict:
+def _verify_remote(url: str, *, export_id: str, archive_bytes: int, archive_sha256: str,
+                   max_bytes: int = PLENTY) -> dict:
     # A refusal's detail names the cause; a bare `match=` on the code would drop it.
     try:
-        return cloud_export.verify_remote_export(url, cell_id=CELL, archive_bytes=archive_bytes,
+        return cloud_export.verify_remote_export(url, cell_id=CELL, export_id=export_id, archive_bytes=archive_bytes,
                                                  archive_sha256=archive_sha256, max_bytes=max_bytes)
     except cloud_export.ExportRefused as error:
         pytest.fail(f"{error.code} {error.detail}")
@@ -350,7 +351,7 @@ def test_an_evicted_original_above_the_librarys_per_file_default_passes_the_plan
     PartStore.objects["/archive?versionId=exact"] = (
         staging / cloud_export_steps.EXPORT_DIR / cloud_export_steps.SPOOL_NAME / "part-00001").read_bytes()
     verified = _verify_remote(f"{storage['base']}/archive?versionId=exact",
-                              archive_bytes=packed["bytes"], archive_sha256=packed["sha256"])
+                              export_id=export_id, archive_bytes=packed["bytes"], archive_sha256=packed["sha256"])
 
     assert (packed["parts"], packed["evicted"], verified["verified"]) == (1, 1, True)
 

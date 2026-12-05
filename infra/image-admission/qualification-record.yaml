@@ -1,0 +1,141 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: exomem-release-policy
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: cellimagequalifications.release.exomem.io
+spec:
+  group: release.exomem.io
+  scope: Namespaced
+  names:
+    plural: cellimagequalifications
+    singular: cellimagequalification
+    kind: CellImageQualification
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      schema:
+        openAPIV3Schema:
+          type: object
+          required: [spec]
+          properties:
+            spec:
+              type: object
+              required: [floor, images]
+              properties:
+                # The wire uses stable SemVer, without a tag prefix or prerelease.
+                floor:
+                  type: string
+                  maxLength: 32
+                  pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+                images:
+                  type: object
+                  minProperties: 1
+                  maxProperties: 1024
+                  additionalProperties:
+                    type: string
+                    maxLength: 32
+                    pattern: '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: release-verifier
+  namespace: exomem-release-policy
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: publish-cell-image-qualification
+  namespace: exomem-release-policy
+rules:
+  - apiGroups: [release.exomem.io]
+    resources: [cellimagequalifications]
+    resourceNames: [current]
+    verbs: [get, update, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: publish-cell-image-qualification
+  namespace: exomem-release-policy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: publish-cell-image-qualification
+subjects:
+  - kind: ServiceAccount
+    name: release-verifier
+    namespace: exomem-release-policy
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: read-cell-image-qualification
+  namespace: exomem-release-policy
+rules:
+  - apiGroups: [release.exomem.io]
+    resources: [cellimagequalifications]
+    resourceNames: [current]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: read-cell-image-qualification
+  namespace: exomem-release-policy
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: read-cell-image-qualification
+subjects:
+  - kind: ServiceAccount
+    name: cellctl
+    namespace: exomem-cloud
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: exomem-cell-image-qualification-record
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [release.exomem.io]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE]
+        resources: [cellimagequalifications]
+  matchConditions:
+    - name: qualification-record
+      expression: request.namespace == 'exomem-release-policy' && object.metadata.name == 'current'
+  validations:
+    # These are the digest and stable version formats of the signed release protocol.
+    - expression: >-
+        isSemver(object.spec.floor) && object.spec.images.all(image,
+          size(image) <= 256 && image.matches('^ghcr[.]io/[a-z0-9._-]+/[a-z0-9._-]+@sha256:[a-f0-9]{64}$') &&
+          isSemver(object.spec.images[image]) && semver(object.spec.images[image]).compareTo(semver(object.spec.floor)) >= 0)
+      message: Each qualified image must be an exact digest from a stable release at or above the floor.
+    - expression: >-
+        request.operation == 'CREATE' || semver(object.spec.floor).compareTo(semver(oldObject.spec.floor)) >= 0
+      message: The cell image floor cannot be lowered.
+    - expression: >-
+        request.userInfo.username != 'system:serviceaccount:exomem-release-policy:release-verifier' ||
+        (request.operation == 'UPDATE' && object.spec.floor == oldObject.spec.floor &&
+          oldObject.spec.images.all(image, image in object.spec.images &&
+            object.spec.images[image] == oldObject.spec.images[image]) &&
+          dyn(object.metadata).transformMap(key, value, !(key in ['managedFields', 'resourceVersion', 'generation']), value) ==
+          dyn(oldObject.metadata).transformMap(key, value, !(key in ['managedFields', 'resourceVersion', 'generation']), value))
+      message: The release verifier can append images to the existing record. It cannot change its floor, entries, or metadata.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: exomem-cell-image-qualification-record
+spec:
+  policyName: exomem-cell-image-qualification-record
+  validationActions: [Deny]

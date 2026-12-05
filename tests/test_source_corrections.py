@@ -159,7 +159,7 @@ def test_legacy_identity_requires_explicit_repair(vault, source_schema):
     path.write_text("---\ntype: source\n---\n# Historical original\n")
     with pytest.raises(ValueError, match="SOURCE_CORRECTION_ID_REQUIRED"):
         add.add(vault, source_schema, source_type="session", title="Correction", content="Correct body", correction={"supersedes": path.relative_to(vault).as_posix(), "expected_hash": vault_module.content_hash(path.read_text()), "reason": "Restore original"})
-    assert "exomem_id" not in path.read_text()
+    assert not any(key in path.read_text() for key in memory_refs.IDENTITY_KEYS)
 
 
 def test_legacy_markdown_source_receipt_replays_and_original_cannot_claim_identity(vault, source_schema, tmp_path, monkeypatch):

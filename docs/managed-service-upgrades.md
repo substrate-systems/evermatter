@@ -177,9 +177,19 @@ Keep the unit stopped if any proof fails. The backups preserve `service.env`'s
 owner-only permissions. Replace a reviewed `service.env` only now, using
 `install -m 600 PATH_TO_REVIEWED_ENV "$env_file"`; use
 `systemctl --user edit --full exomem.service` for
-unit changes. For a supervisor package update, install into the stopped
+unit changes. A changed vault or state root takes effect at this start. The
+supervisor proves the placement that the unit's environment gives, starts the
+worker on it and records it, and the journal notes the change. While a stop
+intent or a launcher refresh receipt is open, the supervisor keeps the recorded
+placement instead, and the journal reports that the replacement uses a
+different vault or state directory. Finish that refresh with its resume command
+first. For a supervisor package update, install into the stopped
 launcher interpreter with `./.uvbin/uv pip install --refresh-package exomem --python "$launcher" "exomem==VERSION"`; worker releases continue to use
-`scripts/upgrade.sh`. Validate the edited unit with
+`scripts/upgrade.sh`. A launcher from a release before stop reservation refuses
+the active record that a newer supervisor wrote, because the record carries
+`stop_reservation_protocol` and `worker_placement`. Downgrade the launcher only
+to a release with stop reservation. To go below it, remove those two keys from
+`"$runtime_dir/active.json"` while the unit is stopped, then start the unit. Validate the edited unit with
 `systemd-analyze verify "$unit"`, then run `systemctl --user daemon-reload`
 and `systemctl --user start exomem.service`. Check managed `--status`,
 `/health/ready`, and that unauthenticated `/mcp` still returns 401 before
@@ -209,9 +219,16 @@ plain `scripts/upgrade.sh` does, and stops nothing.
 
 `--refresh-launcher` skips the trigger check and always refreshes. It refreshes the launcher
 only and stages no release. Add `--package-version VERSION` to stage and hand off that
-release after the refresh. After a worker rollback, a plain `--refresh-launcher` therefore
-moves the launcher to the release that serves and does not hand off the release that you
-rolled back.
+release after the refresh. The refresh needs a serving worker that proves its placement.
+While the worker predates stop reservation, `--refresh-launcher` changes nothing and names
+`bash scripts/upgrade.sh --unattended` as the next step. Keep the current launcher when it
+guards a predecessor that predates placement proof.
+
+A file-mode worker with stop reservation needs a rollback target that can recover deferred
+search repair. If the upgrade reports that the target lacks this support, the current worker
+keeps serving. Stage a release that includes the repair and supports stop reservation. The
+first release with this support has no earlier managed rollback target in file mode. A
+store-mode rollback still follows the usual state compatibility checks.
 
 Both options take the same `--profile` and `--unit-file` as an ordinary upgrade, and both
 are for managed units only. The launcher receives the release that serves now, with the
@@ -231,20 +248,20 @@ A refresh is due when any one of these holds. The script reads each from its own
   vault's state" describes.
 - `supervisor_revision`: the serving release is newer than the launcher's, and the installed
   `service_manager.py`, `service_ingress.py`, `service_upgrade.py`, `local_ingress.py` and
-  `artifact_lifecycle.py` differ between the two venvs. The script digests the files without
-  importing them. A rollback to an older worker never refreshes the launcher downward.
+  `artifact_lifecycle.py` differ between the two venvs. The digest also includes
+  `managed_stop.py` when the release ships it. The script reads the files without importing
+  them. A rollback keeps the newer launcher.
 - `launcher_support_unproven`: the worker's `/health/ready` reports `original_storage` held for
   that reason.
 
-A fix outside those five modules reaches a host through `--refresh-launcher`, which installs
+A fix outside those modules reaches a host through `--refresh-launcher`, which installs
 the serving release into the launcher and stages nothing.
 
 ### Preconditions
 
-Before any of these checks, a run refuses when an earlier refresh left its transition
-receipt and the unit is stopped. It prints the resume command, exits 1 and keeps the
-earlier report, so `evermatter doctor` still shows the stopped service. No status can be
-read from a stopped unit, so a new run cannot help there.
+Before these checks, a run reads any earlier stop attempt. If dispatch was impossible,
+it withdraws the prepared attempt. If dispatch might have started, the run exits and
+names the resume command. The report keeps the recorded state and recovery step.
 
 The script then checks these in order. A failed check stops nothing, writes the report and
 exits 1.
@@ -252,39 +269,45 @@ exits 1.
 1. The supervisor is ready, with no transition in flight and no transition receipt left by an
    earlier run.
 2. The active worker runs from its own intact release directory, not the launcher.
-3. The unit's main process is the only listener on its port.
-4. No full lexical repair is running.
-5. The serving release resolves as a launcher install (`uv pip install --dry-run`).
-6. The launcher's frozen package set installs from the local uv cache with `uv pip install
+3. The active worker supports stop reservation. A worker from an earlier release cannot prove
+   its vault and state root, so the run keeps it serving and leaves the launcher as it is.
+   With no `upgrade_blocker` and no `--refresh-launcher`, the run stages the release through
+   the ordinary handoff, exits 0, and the report says that the refresh waits for a later
+   run. The worker that the handoff starts records the proof, so the next run refreshes the
+   launcher. Otherwise the run stops nothing and the report names the step to take.
+4. The unit's main process is the only listener on its port.
+5. No full lexical repair is running.
+6. The serving release resolves as a launcher install (`uv pip install --dry-run`).
+7. The launcher's frozen package set installs from the local uv cache with `uv pip install
    --offline` into a throwaway venv under the run's scratch directory, which the script then
    deletes. The venv needs disk for the launcher's packages. A failure here means the
    rollback would not work, so the run does not stop the unit.
-7. A new vault backup completes with no findings. The script uses the active worker's
+8. A new vault backup completes with no findings. The script uses the active worker's
    interpreter and reads `EXOMEM_VAULT_PATH` and `EXOMEM_STATE_ROOT` from `service.env`.
    It also reads `EXOMEM_VAULT_BACKUP_CONFIG` there and falls back to the invoking
    environment when the service setting is empty. The usual setting aliases apply.
-8. The quiet check: consecutive status reads over a bounded window show no active and no
+9. The quiet check: consecutive status reads over a bounded window show no active and no
    queued request. A request in flight keeps the window busy and the run stops.
 
 ### The stop and the refresh
 
+The script verifies the user unit's loaded stop helper. For an existing managed unit, the refresh can install its helper and
+reload the unit definition while the supervisor serves. The script then reserves the stop.
+A running matrix load or a lexical repair can hold the reservation, so the script keeps
+the worker serving and reports the hold.
+
 1. Read the unit's control group. A value that cannot prove the stop afterwards ends the run,
    and nothing stops.
 2. Create the transition receipt and capture the main process.
-3. Run `systemctl --user kill --kill-whom=main --signal=SIGTERM` for the unit. When that
-   fails, the script signals the captured main process directly. When that fails too, it
-   withdraws the receipt and stops nothing.
-4. Wait for that process to exit, within a bounded time.
-5. Run `systemctl --user stop` for the unit at once. The unit has `Restart=always` and
-   `RestartSec=5`, so a late stop meets a new supervisor.
-6. Prove the process, the listener and the unit's cgroup are gone.
-7. Copy `service.env` and the unit to `.before-maintenance` files.
-8. Install the serving release into the launcher, then start the unit.
-9. Check `--status`, `/health/ready` and that unauthenticated `/mcp` answers 401. The wait
+3. Submit one systemd stop job. The loaded helper gives the supervisor time to answer its
+   in-flight calls before systemd cleans up the unit.
+4. Prove the process, the listener and the unit's cgroup are gone.
+5. Copy `service.env` and the unit to `.before-maintenance` files.
+6. Install the serving release into the launcher, then start the unit.
+7. Check `--status`, `/health/ready` and that unauthenticated `/mcp` answers 401. The wait
    for `phase: ready` lasts as long as the supervisor's own cold-start window.
-10. Wait for the full warm: the lexical repair is done and the readiness `matrix_warm` field
-    is no longer `running`.
-11. For `--unattended`, or when `--package-version` names a release, stage the target
+8. Wait for the lexical repair and matrix warm to finish. A `deferred` matrix stays pending.
+9. For `--unattended`, or when `--package-version` names a release, stage the target
     release and hand off through the managed upgrade path.
 
 A serving release that predates `matrix_warm` cannot report that state. The script waits for
@@ -294,13 +317,17 @@ from a rehearsal on a large vault before you rely on it.
 
 When the launcher install fails, the script reinstalls the frozen set with `uv pip install
 --offline`, starts the unit and verifies it. The report names the failed install and the
-version restored. When the reinstall fails too, or the start or the check fails, the script
-leaves the unit stopped and exits 1. It never starts an older worker and never resumes on
-its own. The failure leaves the receipt with its process proof. The report's `next_step`
-names the resume command with the options of the failed run. Correct the cause, then run
-it: `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`. It proves the
-stop again and continues from the install. A second `--unattended` does not work here: it
-refuses, names the same command and keeps the report.
+version restored. A failed reinstall leaves the unit stopped. A failed start or check
+stops the proved replacement through protected grace. The report says `stopped` after
+exit proof and shows `serving` or `unknown` when the run cannot prove a safe stop.
+
+The receipt stays in the installed unit's runtime directory while recovery is pending.
+The report's `next_step` gives the explicit resume command and the failed run's options.
+After correcting the cause, run `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`.
+When a stop reply was lost, resume checks the binding and observes any recorded systemd
+job. If no job appears and the original worker remains, leave the receipt in place.
+Resume after systemd shows a stop job, after the recorded worker exits, or after the next
+planned reboot. The report's `next_step` gives this condition with the recovery command.
 
 A target handoff can also fail after the refresh. When the old worker still serves, the
 report says so: run the install again. When the status cannot be read, the report says
@@ -320,8 +347,9 @@ A step after the handoff can fail too, such as the CLI sync. The new release ser
 The report says `serving_new_release` and names the step `post_switch`. Run the install
 again to repeat those steps.
 
-A run that SIGTERM or SIGINT ends writes its failed report first. Past the stop, it leaves
-the unit stopped, and the report names the resume command.
+If SIGTERM or SIGINT ends the run, read `unit_state` and `next_step` in the failed report.
+The report says `stopped` after exit proof. It can say `serving` or `unknown` when the
+run cannot prove a safe stop for the replacement.
 
 ### Where a stopped run shows
 
@@ -335,8 +363,8 @@ job must read them.
   file (0600) in an owner-only directory. It names the outcome (`running`, `completed` or
   `failed`), the step that the run reached or failed at, the state of the unit (`unchanged`,
   `serving`, `serving_new_release`, `stopped` or `unknown`), the next step and the warm
-  state. The next run replaces it, so a later success clears an old failure. A run that
-  refuses because an earlier refresh left the unit stopped does not replace it.
+  state. A later successful run replaces the failure report. A run that finds a bound
+  recovery receipt preserves the earlier report and gives the explicit resume command.
 - `evermatter doctor` shows the report as `upgrade.unattended`: `fail` while a run has left
   the service stopped or could not confirm that it runs, `warn` for a refusal that changed
   nothing, a failure after the switch or a run that never wrote its end, `pass` otherwise.
@@ -1309,6 +1337,8 @@ exit status in these cases:
 - The replacement exits before it reports ready, or does not report ready
   inside the cold-start window.
 - The restart fails with an unexpected error.
+- The unit's environment now gives a different vault or state directory. The
+  unit's next start records the new placement.
 
 systemd then cleans the unit's cgroup and applies `Restart=`, as it did for
 every crash before in-place restarts. `--status` reports the restarts inside
@@ -1365,9 +1395,49 @@ Neither identity proves the other.
 The `exomem.canary_systemd` adapter installs only `exomem-recall-canary.service` and `exomem-recall-canary.timer`.
 The oneshot has a finite timeout, and systemd prevents concurrent executions of that service.
 It has no runtime dependency, restart policy or repair action.
-An observer update requires an explicit install; worker upgrades never change its interpreter.
+The observer never shares the worker's interpreter.
 
-1. Choose an independent interpreter with a noneditable observer wheel, so its version stays pinned through worker upgrades.
+After an upgrade installs a release and the service passes its health check, `scripts/upgrade.sh` moves an installed observer to that release.
+A host with no installed observer skips this step.
+The host has one observer, and it watches the default service.
+An upgrade of another unit, named with `--unit-file`, leaves the observer alone.
+The step runs the new release's `exomem.canary_systemd upgrade` command, which does five things:
+
+1. It builds a new virtual environment named for the release, beside the installed observer's environment.
+2. It installs the released package into that environment without editing it, with the checkout's pinned uv or else the uv on `PATH`.
+3. It runs that environment's own `refresh` command.
+4. `refresh` reads the installed unit and writes it again with the new interpreter, and every other setting stays as it was.
+5. After `refresh` moves the unit to the new observer, it removes older observer environments, as described below.
+
+`refresh` checks the new interpreter before it changes the unit.
+The interpreter must report a noneditable observer package, and systemd must load the credential for it when the timer is enabled.
+If either check fails, the unit and the timer stay as they were.
+Otherwise `refresh` writes the unit and reloads systemd, and it never disables, stops or enables the timer.
+The command rebuilds only an observer whose interpreter is `bin/python` of a virtual environment.
+Any other layout needs the explicit install below.
+
+A failure in this step never fails or rolls back the upgrade.
+The script prints one warning with the command to retry, and the installed observer keeps its previous interpreter.
+The command removes the environment it built for the failed move, also a partial one from a failed install, unless the unit runs from it.
+It keeps a directory with that release name that existed before the command ran.
+
+While the observer runs another release than the service, `status` reports `not-measuring`, with `observer_release` and `serving_release`.
+It reports `not-measuring` too when the last report came from an earlier observer than the installed one.
+In that state doctor's `recall.canary` check warns "not measuring the serving release" and names the command that moves the observer.
+A failed report from the observer of the serving release still fails the check.
+`serving_release` comes from the managed-install manifest; without one, `status` compares no releases.
+
+Retention keeps the environment the unit now uses and the one it used before.
+It removes every other release-named environment in the same directory that it can prove is an observer environment.
+Such an environment is an owned directory, never a symlink, with a `pyvenv.cfg` and an installed, noneditable package that reports the directory's own release.
+It keeps any other release-named directory and names it, with its reason, under `retention` in the result.
+It never touches a name that is not a release, such as the case files.
+A removal failure appears under `retention` too and never fails the refresh.
+It skips retention when the unit's two environments do not share one directory that only its owner can write.
+
+An explicit install still works for a first install, a changed configuration or another layout.
+
+1. Choose an independent interpreter with a noneditable observer wheel, so its version stays pinned until the next refresh.
 2. Prepare owner-only environment and case files, so credentials and source truth stay outside repositories.
 3. Run the adapter's `install` command with its configuration options; the timer stays disabled.
 4. Run the adapter's `enable` command; systemd loads the named credential before it enables the timer.

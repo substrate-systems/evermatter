@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, TypeVar
 from .. import find, foreground_priority, media_capacity, writer_lease
 from ..cli_ops import OpError
 from ..collection_store import connection
+from ..governance import trusted_views
 from . import dependency_pass, derive, mode, name_mention_pass, read, rederive, resident_catalogue
 
 if TYPE_CHECKING:
@@ -436,20 +437,22 @@ def caught_up(still_held_back: Callable[[], bool], seconds: float, *, may_progre
             pause = min(pause * 2, _LOOK_MOST_SECONDS)
 
 
-def _pending_paths(conn: Connection, paths: Iterable[str] | None) -> dict[str, int]:
+def _pending_paths(conn: Connection, paths: Iterable[str] | None, *, failed_only: bool) -> dict[str, int]:
     """The ``derive`` intents that ``underived_parsed`` reads, each path with its ``attempts``, or
     the refusal that it makes."""
     wanted = None if paths is None else list(dict.fromkeys(paths))
+    failed = " AND failed_code IS NOT NULL" if failed_only else ""
     if wanted is None or len(wanted) > UNDERIVED_CAP:
-        waiting = _queue_rows(
-            conn,
-            "SELECT path FROM store_derivation_queue WHERE operation = ? AND attempts < ? LIMIT ?",
-            (DERIVE, ATTEMPTS, UNDERIVED_CAP + 1),
-        )
-        if waiting is not None and len(waiting) > UNDERIVED_CAP:
-            raise read.backlog_too_large()
+        if not failed_only:
+            waiting = _queue_rows(
+                conn,
+                "SELECT path FROM store_derivation_queue WHERE operation = ? AND attempts < ? LIMIT ?",
+                (DERIVE, ATTEMPTS, UNDERIVED_CAP + 1),
+            )
+            if waiting is not None and len(waiting) > UNDERIVED_CAP:
+                raise read.backlog_too_large()
         rows = _queue_rows(
-            conn, "SELECT path, attempts FROM store_derivation_queue WHERE operation = ?", (DERIVE,)
+            conn, f"SELECT path, attempts FROM store_derivation_queue WHERE operation = ?{failed}", (DERIVE,)
         )
         pending = dict(rows or ())
         if wanted is not None:
@@ -461,7 +464,7 @@ def _pending_paths(conn: Connection, paths: Iterable[str] | None) -> dict[str, i
         batch = wanted[start : start + read.KEYS_PER_QUERY]
         rows = _queue_rows(
             conn,
-            "SELECT path, attempts FROM store_derivation_queue WHERE operation = ? "
+            f"SELECT path, attempts FROM store_derivation_queue WHERE operation = ?{failed} "
             f"AND path IN ({', '.join('?' * len(batch))})",
             (DERIVE, *batch),
         )
@@ -471,10 +474,11 @@ def _pending_paths(conn: Connection, paths: Iterable[str] | None) -> dict[str, i
 
 def _bodies(conn: Connection, paths: list[str]) -> Iterator[tuple[str, bytes]]:
     """The stored bytes of each of ``paths`` that the store holds a page at, in keyed reads."""
+    pages = trusted_views.source(conn, "store_pages")
     for start in range(0, len(paths), read.KEYS_PER_QUERY):
         batch = paths[start : start + read.KEYS_PER_QUERY]
         yield from ((path, bytes(body)) for path, body in conn.execute(
-            f"SELECT path, body FROM store_pages WHERE path IN ({', '.join('?' * len(batch))})", batch,
+            f"SELECT path, body FROM {pages} WHERE path IN ({', '.join('?' * len(batch))})", batch,
         ))
 
 
@@ -498,6 +502,8 @@ def underived_parsed(
     paths: Iterable[str] | None,
     kind: str,
     parse: Callable[[str, bytes], _Parsed],
+    *,
+    failed_only: bool = False,
 ) -> dict[str, _Parsed | None]:
     """The pages whose derived rows trail their stored bytes at ``conn``'s snapshot, each with what
     ``parse(path, bytes)`` makes of its stored bytes.
@@ -524,23 +530,27 @@ def underived_parsed(
     Keyed paths that outnumber ``UNDERIVED_CAP`` could name every waiting page, so that call takes
     this form too.
 
+    With ``failed_only``, a governed reader gets only the pages that encountered a failure.
+    The reader must discard unreconciled derived rows itself. Waiting pages do not count toward
+    the cap because that reader neither parses them nor returns their rows.
+
     ``kind`` names what ``parse`` makes, one name per parse. A page that failed (its intent has
     attempts) stays here for as long as it fails, so it is parsed once while its bytes stay the
     same, whatever the number of checks that read it: the result is kept by the page's ``sha256``,
     so a page that changed is parsed anew, and it is dropped when the intent leaves the queue
-    (``_forget``). That saves the parse and the copy of its bytes, not the read of its row: SQLite
-    still reads the overflow pages of ``body``, which comes before ``sha256`` in the row. A page
-    that has not failed is parsed on every check, as it drains soon.
+    (``_forget``). The metadata index supplies the hash without fetching the body. A page that
+    has not failed is parsed on every check, as it drains soon.
     """
-    pending = _pending_paths(conn, paths)
+    pending = _pending_paths(conn, paths, failed_only=failed_only)
     found: dict[str, _Parsed | None] = dict.fromkeys(pending)
     failed = [path for path, attempts in pending.items() if attempts]
     hashes: dict[str, str] = {}
+    metadata = trusted_views.source(conn, "store_pages_meta")
     for start in range(0, len(failed), read.KEYS_PER_QUERY):
         batch = failed[start : start + read.KEYS_PER_QUERY]
         marks = ", ".join("?" * len(batch))
         hashes.update(
-            conn.execute(f"SELECT path, sha256 FROM store_pages WHERE path IN ({marks})", batch)
+            conn.execute(f"SELECT path, sha256 FROM {metadata} WHERE path IN ({marks})", batch)
         )
     to_parse = [path for path, attempts in pending.items() if not attempts]
     with _PARSED_LOCK:

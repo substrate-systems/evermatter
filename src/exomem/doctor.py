@@ -1144,6 +1144,133 @@ def _check_collection_store(vault_root: Path | None) -> DoctorCheck | None:
     return _check("collection_store", "pass", f"This vault has store collections. {connection.UNSUPPORTED_WRITERS}")
 
 
+def _workspace_age_and_size(path: Path) -> tuple[float | None, int | None]:
+    """The newest modification time under ``path`` and its file bytes; None for a part that cannot be read."""
+    failed = False
+
+    def unreadable(_error: OSError) -> None:
+        nonlocal failed
+        failed = True
+
+    try:
+        newest, size = os.lstat(path).st_mtime, 0
+        for folder, _directories, files in os.walk(path, onerror=unreadable):
+            newest = max(newest, os.lstat(folder).st_mtime)
+            for name in files:
+                found = os.lstat(os.path.join(folder, name))
+                newest, size = max(newest, found.st_mtime), size + found.st_size
+    except OSError:
+        return None, None
+    return newest, None if failed else size
+
+
+def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | None:
+    """Collection replica workspaces that interrupted publications left, and the hold they put on publication.
+
+    Publication records which leftover entries held its last staging attempt; doctor reports that verdict
+    and checks only whether those entries still stay. A new process cannot prove that a workspace is its own
+    scratch, so the owner deletes it by hand. Doctor lists the workspaces that nothing touched within
+    ``replica.KEPT_WORKSPACE_AGE_SECONDS``; a younger one may belong to a running copy, so the details count
+    it apart.
+    """
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .collection_store import replica
+    from .collection_store.connection import CollectionStoreError, CollectionStoreUnavailable
+
+    parent = replica.replica_path(vault_root).parent
+    try:
+        hold, unknown = replica.recorded_hold(vault_root), None
+    except (OSError, sqlite3.Error, CollectionStoreError, CollectionStoreUnavailable) as error:
+        hold, unknown = None, type(error).__name__
+    if hold is not None:
+        held = [parent / name for name in hold["names"]]
+        if all(path.exists() or path.is_symlink() for path in held):
+            entries = [{"path": path.relative_to(vault_root).as_posix(), "bytes": _entry_bytes(path)}
+                       for path in held]
+            return _check(
+                "collection_replica_workspaces", "warn",
+                f"Collection replica publication is held: since {hold['since']}, its attempts find "
+                f"{len(entries)} leftover staging entries that hold {_bytes_text(entries)} "
+                f"({', '.join(item['path'] for item in entries)}). Saves continue, but the vault copy of "
+                "the collection store stops updating until you delete them.",
+                "Each entry holds a copy of the collection store, or files another program put there. Keep "
+                "what you need from them, then delete each one that the details list; publication resumes "
+                "at its next attempt.",
+                details={"held": {"since": hold["since"], "entries": entries,
+                                  "source": "the last publication attempt"}},
+            )
+    try:
+        with os.scandir(parent) as found:
+            workspaces = sorted(
+                Path(entry.path) for entry in found
+                if entry.name.startswith(replica.WORKSPACE_PREFIX) and entry.is_dir(follow_symlinks=False)
+            )
+    except FileNotFoundError:
+        workspaces = []
+    except OSError as error:
+        return _check(
+            "collection_replica_workspaces", "warn",
+            f"The collection replica folder cannot be listed ({type(error).__name__}), so kept "
+            "staging folders are unknown.",
+            "Check that the service user can read the vault's _Collections folder, then re-run doctor.",
+        )
+    now, kept, running = time.time(), [], 0
+    for workspace in workspaces:
+        newest, size = _workspace_age_and_size(workspace)
+        if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
+            running += 1
+            continue
+        kept.append({"path": workspace.relative_to(vault_root).as_posix(), "bytes": size})
+    details: dict[str, object] = {"kept": kept, "possibly_running": running}
+    notes = []
+    if hold is not None:
+        details["hold_lifting"] = {"since": hold["since"], "names": hold["names"]}
+        notes.append("Publication was held by leftover staging entries, and some are gone now, so it "
+                     "resumes at its next attempt.")
+    if unknown is not None:
+        details["hold"] = "unknown"
+        notes.append(f"Whether publication is held is unknown: the collection store cannot be read ({unknown}).")
+    if not kept and unknown is None:
+        return _check(
+            "collection_replica_workspaces", "pass",
+            " ".join(["No interrupted collection replica publication left a staging folder.", *notes]),
+            details=details,
+        )
+    if not kept:
+        return _check(
+            "collection_replica_workspaces", "warn", " ".join(notes),
+            "Fix the store failure that the collection store checks in this report name, then re-run doctor.",
+            details=details,
+        )
+    return _check(
+        "collection_replica_workspaces", "warn",
+        " ".join([f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
+                  f"{_bytes_text(kept)}. No process removes them, and publication holds while "
+                  f"{replica.KEPT_WORKSPACE_CAP} leftover staging entries stay.", *notes]),
+        "Each folder holds a copy of the collection store, or files another program put there. "
+        "Check each folder that the details list and delete it when you no longer need it.",
+        details=details,
+    )
+
+
+def _entry_bytes(path: Path) -> int | None:
+    """The file bytes that a leftover staging entry holds, a folder's or a file's; None when unreadable."""
+    try:
+        if path.is_dir() and not path.is_symlink():
+            return _workspace_age_and_size(path)[1]
+        return os.lstat(path).st_size
+    except OSError:
+        return None
+
+
+def _bytes_text(entries: list[dict]) -> str:
+    sizes = [item["bytes"] for item in entries]
+    known = sum(size for size in sizes if size is not None)
+    return (f"{known / 1_000_000:.1f} MB" if None not in sizes
+            else f"at least {known / 1_000_000:.1f} MB (some contents cannot be read)")
+
+
 def _check_vault_store_records(vault_root: Path | None) -> DoctorCheck | None:
     """Report the records that say whether this vault is in store mode (OpenSpec D8).
 
@@ -2916,6 +3043,65 @@ def _check_tesseract(*, required: bool = True) -> DoctorCheck:
     )
 
 
+def _check_ocr_always_langs() -> DoctorCheck | None:
+    """When an always-read OCR model list is configured, say what OCR actually does with it.
+
+    It reads `ocr_models.always_read`, the decision `read_image` follows, so it never reports a
+    combined pass that OCR is not running. Unset, there is nothing to report.
+    """
+    from . import env_compat, extract, ocr_models
+
+    variable = env_compat.emitted_name(ocr_models.ALWAYS_LANGS_ENV)
+    if ocr_models.always_read(()).ignored == "unset":  # the read path's own test of "unset"
+        return None
+    cmd = extract.resolve_tesseract_cmd()
+    if cmd is None:
+        return _check("ocr.always_langs", "warn", f"{variable} is set, but no Tesseract was found, so pictures get no OCR.",
+                      "Install Tesseract (see tool.tesseract), then rerun doctor.")
+    try:
+        models = ocr_models.installed_models(cmd)
+        tessdata = ocr_models.tessdata_dir(cmd) if models is not None else None
+    except (ocr_models.OcrUnavailable, ocr_models.OcrFailed, OSError, subprocess.SubprocessError) as error:
+        return _check("ocr.always_langs", "warn", f"{variable} is set, but Tesseract could not list its models: {error}.",
+                      "Fix the Tesseract install (see tool.tesseract), then rerun doctor.")
+    always = ocr_models.always_read(models)
+    install = (
+        f"Install them: the distribution's Tesseract script or language packages, or "
+        f"{', '.join(f'{name}.traineddata' for name in always.missing)} from tessdata_fast in {tessdata}. "
+        f"Or remove them from {variable}."
+    )
+    details = {"reading": list(always.reading), "missing": list(always.missing), "unlisted": list(always.unlisted)}
+    if always.ignored == "cloud":
+        return _check("ocr.always_langs", "warn", f"{variable} is set on a Cloud cell, which ignores it.",
+                      f"Remove {variable} from the cell's environment.")
+    if always.ignored == "no-inventory":
+        return _check("ocr.always_langs", "warn",
+                      f"{variable} is set, but this Tesseract does not name its tessdata directory, so the list is ignored.",
+                      "Install Tesseract 5, which names it, then rerun doctor.")
+    if always.ignored is not None:
+        missing = f" Not installed: {', '.join(always.missing)}." if always.missing else ""
+        return _check("ocr.always_langs", "warn",
+                      f"None of the models in {variable} can read pictures (each is vertical or not installed), "
+                      f"so OCR routes each picture by its script.{missing}",
+                      install if always.missing else f"List at least one installed horizontal model in {variable}.",
+                      details=details)
+    unlisted = (
+        f" Installed but not listed, so pictures are not read with them: {', '.join(always.unlisted)}."
+        if always.unlisted else ""
+    )
+    if not always.missing:
+        return _check("ocr.always_langs", "pass", f"OCR reads every picture with {'+'.join(always.reading)}.{unlisted}",
+                      details=details)
+    return _check(
+        "ocr.always_langs",
+        "warn",
+        f"OCR reads every picture with {'+'.join(always.reading)} and skips {', '.join(always.missing)}: "
+        f"not installed.{unlisted}",
+        install,
+        details=details,
+    )
+
+
 def _check_remote_env() -> list[DoctorCheck]:
     required = {
         "EXOMEM_BASE_URL": "Set the public HTTPS base URL, e.g. https://kb.example.com.",
@@ -3583,6 +3769,74 @@ def _check_probe_traffic(port: int = 8765) -> DoctorCheck:
     return _check_silent_traffic_payload(body)
 
 
+def _check_identity_proof_payload(body: object) -> DoctorCheck:
+    """Whether a promoted worker still owes the private path check, which holds some publication back."""
+    from . import reserved_paths
+
+    cutover = body.get("cutover") if isinstance(body, Mapping) else None
+    if not isinstance(cutover, Mapping):
+        return _check(
+            "probe.identity_proof",
+            "warn",
+            "The origin readiness payload does not report its promotion state.",
+            "Upgrade and restart the origin, then re-run doctor --probe.",
+        )
+    proof = cutover.get("identity_proof")
+    if not isinstance(proof, Mapping):
+        return _check("probe.identity_proof", "pass", "No promotion is waiting on the private path check.")
+    walk = proof.get("walk") if isinstance(proof.get("walk"), Mapping) else {}
+    failure = walk.get("last_failure") if isinstance(walk.get("last_failure"), Mapping) else None
+    busy = proof.get("busy") if isinstance(proof.get("busy"), Mapping) else {}
+    busy_seconds = busy.get("seconds")
+    waits = (
+        "Saves answer warming until it finishes."
+        if proof.get("state") == reserved_paths.IDENTITY_PROOF_REBUILDING
+        else "Saves land, but Markdown pages, collection views and the collection replica wait for it."
+    )
+    if (
+        failure is None
+        and isinstance(busy_seconds, (int, float))
+        and busy_seconds >= reserved_paths.IDENTITY_PROOF_BUSY_FAIL_SECONDS
+    ):
+        return _check(
+            "probe.identity_proof", "fail",
+            f"The promoted worker's private path check has found the private name gate busy for "
+            f"{busy_seconds:.0f} seconds ({busy.get('attempts')} attempts). {waits}",
+            "Another Evermatter process on this machine holds that gate for this vault. "
+            "Let it finish or stop it, then re-run doctor --probe.",
+            details=dict(proof),
+        )
+    if failure is None:
+        return _check(
+            "probe.identity_proof", "warn",
+            f"The promoted worker is still checking private paths. {waits}",
+            "Re-run doctor --probe in a minute; the check runs once per promotion.",
+            details=dict(proof),
+        )
+    return _check(
+        "probe.identity_proof", "fail",
+        f"The promoted worker's private path check has failed {failure.get('failures')} times "
+        f"({failure.get('error')}). {waits}",
+        "Read the service log for 'identity catalogue background warm failed' and fix that cause; "
+        "the check retries at least every 30 seconds.",
+        details=dict(proof),
+    )
+
+
+def _check_probe_identity_proof(port: int = 8765) -> DoctorCheck:
+    url = f"http://127.0.0.1:{port}/health/ready"
+    try:
+        _status, body = _probe_get(url)
+    except Exception as e:  # noqa: BLE001 - transport failure is diagnostic state
+        return _check(
+            "probe.identity_proof",
+            "fail",
+            f"Could not read the origin's promotion state at {url}: {e}",
+            "Start the server or installed service, then re-run doctor --probe.",
+        )
+    return _check_identity_proof_payload(body)
+
+
 def _check_probe_oauth_discovery(base_url: str) -> DoctorCheck:
     url = f"{base_url}/.well-known/oauth-authorization-server"
     try:
@@ -3651,7 +3905,7 @@ def _check_probe_protected_resource(base_url: str) -> DoctorCheck:
 
 
 def _check_remote_probes() -> list[DoctorCheck]:
-    checks = [_check_probe_local(), _check_probe_traffic()]
+    checks = [_check_probe_local(), _check_probe_traffic(), _check_probe_identity_proof()]
     base_url = os.environ.get("EXOMEM_BASE_URL", "").strip().rstrip("/")
     if base_url:
         checks.append(_check_probe_oauth_discovery(base_url))
@@ -4219,13 +4473,15 @@ def _check_unattended_upgrade() -> DoctorCheck:
     Read-only, like `upgrade.hook_refresh`. The script keeps one report in the managed runtime directory
     and replaces it on each run, so a failure shows here until the next run succeeds.
     """
-    from . import managed_runtime
+    from . import managed_runtime, managed_stop
 
-    runtime = managed_runtime.runtime_dir()
+    unit = managed_runtime.default_unit_path()
+    runtime = managed_runtime.runtime_dir(unit)
     if runtime is None:
         return _check("upgrade.unattended", "pass", "no managed service unit is installed for an unattended install")
     try:
         report = managed_runtime.read_unattended_report(runtime)
+        launcher_recovery = managed_runtime.launcher_recovery_required(runtime)
     except (OSError, ValueError) as exc:
         return _check(
             "upgrade.unattended",
@@ -4245,14 +4501,43 @@ def _check_unattended_upgrade() -> DoctorCheck:
         )
     step = report.get("step") or "an unnamed step"
     if report.get("outcome") == "running":
-        # The run writes this first and replaces it at its end, so it stays only while the run lives or after it was killed.
+        message = (
+            f"an unattended install started at {report.get('started_at') or 'an unrecorded time'} has not finished. "
+            f"It is running or was killed at {step}."
+        )
+        journal = "Follow the run with `journalctl` for the unit in the report's `run_unit`."
+        next_step = (
+            "If it was killed, check whether the service is running, "
+            "then run `bash scripts/upgrade.sh --unattended` again."
+        )
+        if launcher_recovery:
+            next_step = "If the run ended, finish the refresh with `bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`."
+        recorded_step = report.get("next_step")
+        if isinstance(recorded_step, str) and recorded_step:
+            if report.get("unit_state") == "stopped":
+                next_step = f"If the run ended and the unit is still stopped, {recorded_step}."
+            else:
+                next_step = f"If the run ended, {recorded_step}."
+        try:
+            intent = managed_stop.read_intent(runtime)
+        except (OSError, ValueError) as exc:
+            message += f" The managed stop intent cannot be read: {exc}"
+            next_step = f"If the run ended, inspect {runtime / managed_stop.INTENT_NAME} before retrying."
+        else:
+            if (
+                intent is not None
+                and intent.unit == unit.name.removesuffix(".service")
+                and intent.phase is managed_stop.StopPhase.DISPATCH_POSSIBLE
+            ):
+                next_step = (
+                    "If the run ended, finish the refresh with "
+                    "`bash scripts/upgrade.sh --refresh-launcher --resume-stopped-transition`."
+                )
         return _check(
             "upgrade.unattended",
             "warn",
-            f"an unattended install started at {report.get('started_at') or 'an unrecorded time'} has not finished; "
-            f"it is running or was killed at {step}",
-            "Follow it with `journalctl --user -u <the unit in the report's run_unit>`; if it was killed, check "
-            "whether the service is running, then run `bash scripts/upgrade.sh --unattended` again.",
+            message,
+            f"{journal} {next_step}",
             details=report,
         )
     unit_state = report.get("unit_state")
@@ -4261,6 +4546,7 @@ def _check_unattended_upgrade() -> DoctorCheck:
     state = {
         "stopped": "left the service stopped",
         "unknown": "could not confirm that the service is running",
+        "serving": "left the service serving",
         "serving_new_release": "switched to the new release, which serves, then failed",
     }.get(unit_state, "stopped without changing the serving release")
     return _check(
@@ -4431,6 +4717,7 @@ def _check_recall_canary() -> DoctorCheck:
         if state in ("failed", "old-success-after-failed-execution", "invalid-cases")
         else "warn"
     )
+    message = f"Read-only MCP canary: {state}. Delivery reaches the local unit, journal and doctor."
     remedy = "Inspect the independent observer with python -m exomem.canary_systemd status."
     if state == "invalid-cases":
         from .recall_canary import CASE_TOOLS
@@ -4439,13 +4726,28 @@ def _check_recall_canary() -> DoctorCheck:
             "The observer refused its case file. Set each case's tool to one of "
             f"{', '.join(CASE_TOOLS)}, then install the observer again with the corrected file."
         )
-    return _check(
-        "recall.canary",
-        level,
-        f"Read-only MCP canary: {state}. Delivery reaches the local unit, journal and doctor.",
-        remedy,
-        details=observed,
-    )
+    if state == "not-measuring":
+        import shlex
+
+        from .managed_runtime import active_worker_python
+
+        observer, serving = observed.get("observer_release"), observed.get("serving_release")
+        # The move builds the observer at the release of the interpreter that runs it.
+        python = sys.executable if serving == __version__ else active_worker_python()
+        retry = (
+            f"`{shlex.quote(python)} -I -m exomem.canary_systemd upgrade`"
+            if python
+            else "`python -I -m exomem.canary_systemd upgrade` with the service's own interpreter"
+        )
+        if serving is not None and observer != serving:
+            message = f"Read-only MCP canary: not measuring the serving release (observer {observer}, serving {serving})."
+            remedy = f"Move the observer to the serving release: run {retry}."
+        else:
+            message = (
+                f"Read-only MCP canary: not measuring the serving release yet (observer {observer}, no report since the move)."
+            )
+            remedy = f"Check again after the observer's next scheduled run. If the warning stays, run {retry}."
+    return _check("recall.canary", level, message, remedy, details=observed)
 
 
 def doctor(
@@ -4495,6 +4797,9 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
     collection_store = _check_collection_store(vault_root)
     if collection_store is not None:
         checks.append(collection_store)
+    kept_workspaces = _check_kept_replica_workspaces(vault_root)
+    if kept_workspaces is not None:
+        checks.append(kept_workspaces)
     vault_store_records = _check_vault_store_records(vault_root)
     if vault_store_records is not None:
         checks.append(vault_store_records)
@@ -4546,6 +4851,7 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
             *(_check_dependency(module, "media") for module in media_types.PDF_READERS),
             _check_dependency("markitdown", "media"),
             _check_tesseract(required=profile == "media"),
+            *filter(None, [_check_ocr_always_langs()]),
             _check_asr_backend(),
             _check_asr_prewarm(),
         ])

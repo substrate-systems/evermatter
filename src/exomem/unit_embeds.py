@@ -12,6 +12,7 @@ from pathlib import Path
 from sqlite3 import Connection
 
 from . import (
+    context_refs,
     edit,
     epistemic_graph,
     markdown_regions,
@@ -23,7 +24,8 @@ from . import (
     vault,
 )
 from .cli_ops import OpError
-from .governance import egress
+from .governance import egress, trusted_views
+from .graph_released import governed_reads
 from .unit_edges import StoredPlan
 from .vault_store import mode, read, relationships, unit_anchors
 from .vault_store.write import Expect
@@ -52,7 +54,10 @@ def _choose_block(
     used = physical.keys() | other_names
     name = anchor
     if not markdown_regions.is_block_name(name) or name in used or historical.contains(name):
-        base = "block-" + hashlib.sha256(str(unit.unit_ref).encode()).hexdigest()[:12]
+        # Hashed in the stored spelling, so a unit gets the same block name before and after the
+        # emitted scheme changed.
+        stored = context_refs.stored(str(unit.unit_ref))
+        base = "block-" + hashlib.sha256(stored.encode()).hexdigest()[:12]
         [name] = historical.allocate((base,), used)
     start = unit.span.start_offset + body_offset
     marker = blocks.first_paragraph_marker
@@ -167,7 +172,7 @@ def _slice_rows(
         "SELECT wanted.key, substr(CAST(substr("
         "replace(replace(CAST(p.body AS TEXT), char(13)||char(10), char(10)), char(13), char(10)),"
         "json_extract(wanted.value, '$[1]') + 1, json_extract(wanted.value, '$[2]')) AS BLOB), 1, ?) "
-        "FROM json_each(?) AS wanted CROSS JOIN store_pages AS p "
+        f"FROM json_each(?) AS wanted CROSS JOIN {trusted_views.source(tx, 'store_pages')} AS p "  # noqa: S608
         "ON p.path = json_extract(wanted.value, '$[0]') "
         "AND p.sha256 = json_extract(wanted.value, '$[3]')",
         (EXPANSION_BYTES + 1, json.dumps(list(ranges.values()))),
@@ -211,9 +216,9 @@ def _released_ranges(root: Path, view: epistemic_graph.GraphView, addresses: lis
     return endpoints, ranges, selected
 
 
-def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]]) -> dict:
+def _expand(root: Path, tx: Connection, addresses: Iterator[tuple[str, str]], *, governed: bool = False) -> dict:
     view = epistemic_graph.GraphView(root, tx, keep=egress.restricted_release_filter(root),
-                                    check=request_budget.checkpoint)
+                                    check=request_budget.checkpoint, governed=governed)
     ordered = []
     ranges = {}
     selected = {}
@@ -276,10 +281,12 @@ def expand(root: Path, path: str, body: str) -> dict:
     first = next(addresses, None)
     if first is None:
         return {"state": "ready", "items": [], "stopped": None}
-    with read.snapshot(root) as snapshot, egress.release_decision_context(root):
+    with (
+        governed_reads(root) as governed, read.snapshot(root) as snapshot, egress.release_decision_context(root),
+    ):
         try:
             read.require_current_parser(snapshot.connection)
-            return _expand(root, snapshot.connection, chain((first,), addresses))
+            return _expand(root, snapshot.connection, chain((first,), addresses), governed=governed)
         except epistemic_graph.GraphSnapshotUnavailable:
             return {"state": "lag", "items": []}
         except OpError as error:

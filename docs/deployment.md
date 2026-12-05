@@ -138,6 +138,22 @@ Tesseract's default language. To read Japanese, install the `jpn` and
 `jpn_vert` packs and the Japanese script models (Debian: `tesseract-ocr-jpn`,
 `tesseract-ocr-jpn-vert`, `tesseract-ocr-script-jpan`, `tesseract-ocr-script-jpan-vert`).
 
+A personal install with Tesseract 5 can read every picture with one list of models instead:
+set `EVERMATTER_OCR_ALWAYS_LANGS`, for example
+`eng+Latin+Arabic+Cyrillic+Devanagari+HanS+Japanese+Thai`. OCR then reads each
+picture once with the listed models that are installed, together, without script
+detection. Use this when your pictures hold text in several alphabets, or are
+photographed pages, which script detection often misreads. A name matches either
+form a model is installed under, so `Latin` also matches `script/Latin`. Install
+the script models first (Debian: `tesseract-ocr-script-latn`, `-arab`, `-cyrl`,
+`-deva`, `-hans`, `-jpan`, `-thai`). Then run `evermatter doctor`: its
+`ocr.always_langs` check names the models that read and any that are missing.
+Installed models that the list leaves out stop reading pictures. Vertical
+models never join the pass. Scanned PDF pages keep routing by script, which now finds the installed script models. Each
+picture takes longer to read in the background, because every listed model reads it; video scene frames are read as pictures, so a video pays this once per frame.
+Cloud cells ignore the setting. Pictures read before you set it keep their text
+until you reprocess them.
+
 OCR leaves each word with a confidence under `EVERMATTER_OCR_WORD_CONFIDENCE_FLOOR`
 (default `70`, scale 0 to 100) out of search. The sidecar keeps those words in a
 `## Low-confidence OCR` section. Set the variable to `0` to keep every word searchable in each image that OCR reads from then on.
@@ -1434,7 +1450,7 @@ while the line was present keeps the value in its own environment, and each
 new worker inherits it.
 
 A cloud cell reads no `.env` file. Set the same variable in the cell model
-environment that `cellctl` renders (`CELLCTL_CELL_MODEL_ENV`), then roll the
+environment, the platform chart's `cellctl.modelEnvironment`, then roll the
 cell.
 
 A value other
@@ -1482,7 +1498,7 @@ only remove the line. A managed supervisor that started while the line was
 present keeps the value in its own environment, and each new worker inherits it.
 
 A cloud cell reads no `.env` file. Set the same variable in the cell model
-environment that `cellctl` renders (`CELLCTL_CELL_MODEL_ENV`), then roll the
+environment, the platform chart's `cellctl.modelEnvironment`, then roll the
 cell.
 
 Any value other than `off` serves the slice. A value other than `on` or `off`

@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import secrets
 import sqlite3
+import stat
 import time
 import uuid
 from contextlib import ExitStack, closing, contextmanager, nullcontext
@@ -26,6 +28,10 @@ from .. import held_fs
 from . import authority, chain, connection, legacy_originals, replica, schema, snapshot
 
 RECHECK_SECONDS = 10.0
+# How long settlement waits for checkout borrowers, release pins and, before an adoption, open
+# snapshot readers of reads beside a pending takeover, before it stays pending (design D15): one
+# shipped Records deadline. A new borrow or pin waits for it within its own read's deadline.
+SETTLE_DRAIN_SECONDS = 1.0
 ATTENTION_SECONDS = 15 * 60.0
 REMEDY = ("wait for vault sync to deliver Knowledge Base/_Collections/collections.sqlite, or "
           "continue from this host's copy with adopt-local: maintain_memory(mode=\"collections-store-adopt-local\") "
@@ -34,6 +40,8 @@ SYNC_PENDING = "COLLECTION_STORE_SYNC_PENDING"
 DIVERGED = "COLLECTION_STORE_DIVERGED"
 # Transient: the store was borrowed or changed while the takeover settled; rechecked next use.
 BUSY = "COLLECTION_STORE_BUSY"
+# Settlement's own verdict, recorded as BUSY: reads outlasted its drain, so it backs off (D15).
+OUTLASTED = "outlasted"
 # Single-host custody stopped verifying: publication and writes wait, reads continue.
 CUSTODY_LOST = "COLLECTION_STORE_CUSTODY_UNVERIFIED"
 # The writer's migration of a store an earlier release wrote failed and rolled back; retried when due.
@@ -42,7 +50,8 @@ SCHEMA_PENDING = "COLLECTION_STORE_SCHEMA_PENDING"
 EXPORTING = "COLLECTION_STORE_EXPORT_PENDING"
 SUPERSEDED = ".superseded-"
 _DROPPED = (schema.META_PUBLISHED_REPLICA_HEAD, schema.META_PUBLISHED_REPLICA_EPOCH,
-            schema.META_PENDING_REPLICA_PUBLICATION, authority.PENDING_CREATE)
+            schema.META_PENDING_REPLICA_PUBLICATION, schema.META_REPLICA_PUBLICATION_HELD,
+            authority.PENDING_CREATE)
 
 
 def _signature(found):
@@ -54,6 +63,15 @@ def replica_signature(root):
         return _signature(os.stat(replica.replica_path(root)))
     except FileNotFoundError:
         return None
+
+
+def replica_watch_signature(root):
+    """Observe the canonical leaf's ordinary watch signature and no-follow topology."""
+    try:
+        found = replica.replica_path(root).lstat()
+    except FileNotFoundError:
+        return None
+    return _signature(found), stat.S_ISREG(found.st_mode), found.st_nlink
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,14 +143,29 @@ class Pending:
     signature: tuple | None
     since: float = field(default_factory=time.monotonic)
     checked: float = field(default_factory=time.monotonic)
+    # A busy verdict whose settlement waited out its drain bound for reads, and backs off.
+    outlasted: bool = False
 
     @property
     def attention(self):
         return time.monotonic() - self.since >= ATTENTION_SECONDS
 
     def due(self, root):
-        return (self.code == BUSY or time.monotonic() - self.checked >= RECHECK_SECONDS
+        return (time.monotonic() - self.checked >= self.pause()
                 or replica_signature(root) != self.signature)
+
+    def pause(self):
+        """Seconds from this check to the next. Another busy verdict is rechecked on next use. One
+        whose drain reads outlasted waits at least that bound, and as long again as it has stayed
+        busy, up to the ordinary recheck: settlement never runs on every unit while reads go on."""
+        if self.code != BUSY:
+            return RECHECK_SECONDS
+        if not self.outlasted:
+            return 0.0
+        return min(RECHECK_SECONDS, max(SETTLE_DRAIN_SECONDS, self.checked - self.since))
+
+    def seconds_to_recheck(self):
+        return max(1, math.ceil(self.checked + self.pause() - time.monotonic()))
 
     def status(self):
         return {"status": self.code.removeprefix("COLLECTION_STORE_").lower(), "code": self.code,
@@ -140,11 +173,16 @@ class Pending:
                 "recorded_commit_seq": self.recorded, "local_commit_seq": self.local}
 
     def error(self):
-        remedy = {SYNC_PENDING: REMEDY, BUSY: "reads continue; the takeover is rechecked on next use",
+        remedy = {SYNC_PENDING: REMEDY,
+                  BUSY: (f"reads continue; send the write again in {self.seconds_to_recheck()} s, "
+                         "when the takeover is rechecked" if self.outlasted
+                         else "reads continue; the takeover is rechecked on next use"),
                   CUSTODY_LOST: "reads continue; collection writes and publication resume once "
                                 "single-host custody verifies again",
                   SCHEMA_PENDING: "the store keeps its earlier schema, and the migration is retried on the next "
-                                  f"use at least {RECHECK_SECONDS:g} s later"}
+                                  f"use at least {RECHECK_SECONDS:g} s later",
+                  replica.HELD_CODE: "reads continue; collection writes resume once the owner deletes the "
+                                     "leftover staging entries that it names"}
         message = (f"{self.reason}; recorded commit_seq {self.recorded}, local commit_seq {self.local}; "
                    + remedy.get(self.code, "reads continue; reconcile before collection writes resume"))
         if self.attention:

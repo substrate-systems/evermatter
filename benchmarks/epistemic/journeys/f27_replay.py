@@ -449,6 +449,40 @@ def custom_instructions_block(level: str, repo_root: Path = REPO_ROOT) -> tuple[
     )
 
 
+def actor_surface_flags(
+    *,
+    mcp_config: Path,
+    allowed_tools: str,
+    tools: str,
+    plugin_dir: Path | None = None,
+    append_system_prompt_file: Path | None = None,
+) -> list[str]:
+    """The CLI flags that put exactly one arm's surface in front of an agent, and nothing of the operator's.
+
+    Only the arm's MCP config, project settings only (the operator's own user settings would put a
+    different surface in front of each arm on each machine), the hook events in the stream, the arm's
+    tools, and its plugin and instruction block when it has them. Every driver that measures an arm
+    builds its flags here, so a hardening reaches all of them.
+    """
+    flags = [
+        "--strict-mcp-config",
+        "--mcp-config",
+        str(mcp_config),
+        "--setting-sources",
+        "project",
+        "--include-hook-events",
+        "--allowedTools",
+        allowed_tools,
+        "--tools",
+        tools,
+    ]
+    if plugin_dir is not None:
+        flags.extend(["--plugin-dir", str(plugin_dir)])
+    if append_system_prompt_file is not None:
+        flags.extend(["--append-system-prompt-file", str(append_system_prompt_file)])
+    return flags
+
+
 def build_turn_argv(
     *,
     executable: Path,
@@ -489,23 +523,14 @@ def build_turn_argv(
         raise JourneySetupError("a turn without a session id cannot resume a session")
     argv = [str(executable), "-p"]
     argv.extend(["--input-format", "stream-json"] if prompt is None else [prompt])
-    argv += [
-        "--strict-mcp-config",
-        "--mcp-config",
-        str(mcp_config),
-        # Project settings only: the operator's own user settings would put a
-        # different surface in front of each arm on each machine.
-        "--setting-sources",
-        "project",
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--include-hook-events",
-        "--allowedTools",
-        arm.allowed_tools,
-        "--tools",
-        arm.tools,
-    ]
+    argv += actor_surface_flags(
+        mcp_config=mcp_config,
+        allowed_tools=arm.allowed_tools,
+        tools=arm.tools,
+        plugin_dir=plugin_dir,
+        append_system_prompt_file=append_system_prompt_file,
+    )
+    argv += ["--output-format", "stream-json", "--verbose"]
     if max_turns is not None:
         argv.extend(["--max-turns", str(max_turns)])
     argv.extend(["--model", model])
@@ -515,10 +540,6 @@ def build_turn_argv(
         argv.extend(["--session-id", session_id] if first else ["--resume", session_id])
     if settings_file is not None:
         argv.extend(["--settings", str(settings_file)])
-    if plugin_dir is not None:
-        argv.extend(["--plugin-dir", str(plugin_dir)])
-    if append_system_prompt_file is not None:
-        argv.extend(["--append-system-prompt-file", str(append_system_prompt_file)])
     return argv
 
 

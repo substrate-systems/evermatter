@@ -475,7 +475,7 @@ def build_runtime_readiness(
     shared storage, and names the action. It never gates ``status`` either: the
     archive serves from ordinary storage meanwhile.
 
-    ``matrix_warm`` is where the embedding matrix warm stands (`running`, `finished`, `skipped` or `failed`);
+    ``matrix_warm`` is where the embedding matrix warm stands (`running`, `deferred`, `finished`, `skipped` or `failed`);
     it is absent before the runtime began activating. It never gates ``status``: recall serves while it runs.
 
     ``cutover`` is the standby/promotion component set (`seamless-managed-worker-handoff`
@@ -891,7 +891,7 @@ def runtime_readiness(
             else get_silent_traffic_monitor().snapshot()
         ),
         retrieval=retrieval,
-        cutover=service_standby.readiness_payload(),
+        cutover=service_standby.readiness_payload(configured_vault),
         originals=_measure_originals(configured_vault),
         original_storage=original_pool.held_activation(),
         matrix_warm=readiness.matrix_warm_state(),

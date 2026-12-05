@@ -1030,6 +1030,13 @@ def _self_write_publish_loop() -> None:
             done.set()
             if deferred is not None:
                 deferred()
+            _PUBLISH_REQUESTS.task_done()
+
+
+def self_write_publications_idle() -> bool:
+    """Whether every submitted self-write publication has finished its callbacks."""
+    with _PUBLISH_REQUESTS.all_tasks_done:
+        return _PUBLISH_REQUESTS.unfinished_tasks == 0
 
 
 def _self_write_publish_queue() -> queue.Queue:
@@ -1385,11 +1392,17 @@ class FileWatcher:
         self._follow_wake = threading.Event()
         self._stop = foreground_priority.StopEvent()
         self._thread: threading.Thread | None = None
+        self._dispatch_drained = False
+        self._lexical_handoff_failed = False
         self._observer = None
+        self._observer_stop_proven = True
         self._observer_arming: threading.Thread | None = None
         self._observer_armed = threading.Event()
         self._carried_graph = None
         self._reconcile_thread: threading.Thread | None = None
+        self._reconcile_stopped_cleanly = False
+        self._census_thread: threading.Thread | None = None
+        self._census_wake: threading.Event | None = None
         self._seed_published = threading.Event()
         self._seed_complete = threading.Event()
         self._seed_succeeded = False
@@ -1894,6 +1907,7 @@ class FileWatcher:
             self._flush()
         # Final drain so nothing pending is lost on shutdown.
         self._flush()
+        self._dispatch_drained = True
 
     # ---- freshness registry seed + periodic reconcile ----
 
@@ -2019,6 +2033,7 @@ class FileWatcher:
                     list(changed_union), list(deleted_union), policy
                 )
             except Exception:  # noqa: BLE001
+                self._lexical_handoff_failed = True
                 log.exception("file watcher: reconcile drift dispatch failed")
         if pending_epoch is not None and baselines_current:
             self._recover_external_pending(pending_epoch)
@@ -2070,7 +2085,8 @@ class FileWatcher:
         except Exception:  # noqa: BLE001 - a failed sweep is retried at the next interval
             log.exception("file watcher: the store sweep failed")
             return False
-        self._publish_census_if_needed()
+        if self._census_thread is None or not self._census_thread.is_alive():
+            self._publish_census_if_needed()
         if self._seed_published.is_set():
             self._recover_bindings()
         return True
@@ -2135,9 +2151,8 @@ class FileWatcher:
             log.exception("file watcher: optional inbound warm failed")
 
     def _publish_census_if_needed(self) -> None:
-        """Rebuild the free-text census that requests read, off the request path."""
-        from . import foreground_priority, readiness
-        from .governance import artifact_census
+        """Publish from reconcile when there is no separate observing store publisher."""
+        from . import readiness
 
         if (
             not self._optional_recovery_armed
@@ -2145,17 +2160,73 @@ class FileWatcher:
             or readiness.is_warming()
         ):
             return
+        self._rebuild_census(self._stop)
+
+    def _rebuild_census(self, stop: threading.Event) -> None:
+        from . import readiness
+        from .governance import artifact_census
+
+        eager = self._optional_recovery_armed and not readiness.is_warming() and mode.preload_cpu_caches()
         try:
-            with foreground_priority.bulk(stop=self._stop):
+            with foreground_priority.bulk(stop=stop):
                 artifact_census.rebuild_published(
                     self._vault_root,
-                    eager=mode.preload_cpu_caches(),
+                    eager=eager,
                     between=foreground_priority.yield_to_foreground,
+                    stop=stop,
                 )
         except foreground_priority.BulkCancelled:
             return
         except Exception:  # noqa: BLE001 - requests keep walking the vault
             log.exception("file watcher: free-text census rebuild failed")
+
+    def start_census_publisher(self) -> None:
+        """Start the observing store publisher after runtime admission."""
+        from .governance import artifact_census
+
+        with self._lifecycle_lock:
+            if (
+                self._importer is None
+                or not self._census_observer_live()
+                or (self._census_thread is not None and self._census_thread.is_alive())
+            ):
+                return
+            # Observation supplies the overlay. Importing the changes takes
+            # a separate pass and supplies no file names.
+            wake = threading.Event()
+            thread = threading.Thread(
+                target=self._run_census_publisher,
+                args=(wake, self._stop),
+                name="artifact-census",
+                daemon=True,
+            )
+            artifact_census.register_demand_wake(self._vault_root, wake, self._census_observer_live)
+            try:
+                thread.start()
+            except RuntimeError:
+                artifact_census.unregister_demand_wake(self._vault_root, wake)
+                log.exception("file watcher: census publisher could not start")
+                return
+            self._census_wake = wake
+            self._census_thread = thread
+
+    def _census_observer_live(self) -> bool:
+        return self.promotion_observation_stamp() is not None
+
+    def _run_census_publisher(self, wake: threading.Event, stop: threading.Event) -> None:
+        from .governance import artifact_census
+        from .governance.principal import library_scope
+
+        try:
+            with library_scope():
+                while not stop.is_set():
+                    wake.wait(self._reconcile_interval_seconds())
+                    wake.clear()
+                    if stop.is_set() or not self._census_observer_live():
+                        return
+                    self._rebuild_census(stop)
+        finally:
+            artifact_census.unregister_demand_wake(self._vault_root, wake)
 
     def finish_startup_recovery(self) -> None:
         """Drain deferred whole-index work after required admission.
@@ -2737,7 +2808,7 @@ class FileWatcher:
                         self._vault_root, cause=lexstore.RepairCause.WATCHER_HANDOFF_FAILED
                     )
                 except Exception:  # noqa: BLE001 - the periodic reconcile remains the final belt
-                    pass
+                    self._lexical_handoff_failed = True
             else:
                 lexical_batch_complete = any(
                     component.component == "lexstore" and component.outcome == "completed"
@@ -2762,6 +2833,7 @@ class FileWatcher:
                     dispatch_lexstore=not lexical_batch_complete,
                 )
             except Exception:  # noqa: BLE001
+                self._lexical_handoff_failed = True
                 log.exception(
                     "file watcher: delete_after_remove failed for %d file(s)",
                     len(downstream_del_rels),
@@ -2896,6 +2968,7 @@ class FileWatcher:
                 brief_watermarks.sweep(self._vault_root)
             except Exception:  # noqa: BLE001 - private-record retention never stops watcher convergence
                 log.debug("served context retention unavailable")
+        self._reconcile_stopped_cleanly = True
 
     @property
     def seeds_recall_projections(self) -> bool:
@@ -2928,6 +3001,7 @@ class FileWatcher:
         return self._importer is not None or freshness.event_indexes_enabled()
 
     def _start_reconcile_thread(self) -> None:
+        self._reconcile_stopped_cleanly = False
         self._reconcile_thread = threading.Thread(
             target=self._run_reconcile,
             name="kb-freshness-reconcile",
@@ -2947,7 +3021,8 @@ class FileWatcher:
         # re-judges it through `arming.is_alive()` and the observation stamp,
         # which a degraded backend fails even while the observer thread lives.
         if any(
-            worker is not None and worker.is_alive() for worker in (self._thread, self._reconcile_thread)
+            worker is not None and worker.is_alive()
+            for worker in (self._thread, self._reconcile_thread, self._census_thread)
         ) or (
             self._observer_arming is None and observer_alive is not None and observer_alive()
         ):
@@ -2969,6 +3044,7 @@ class FileWatcher:
             self._start_reconcile_thread()
             return True
         self._dispatch_waits_for_seed = self._importer is None and freshness.event_indexes_enabled()
+        self._dispatch_drained = False
         self._thread = threading.Thread(
             target=self._run_dispatch, name="kb-file-watcher", daemon=True
         )
@@ -3130,21 +3206,27 @@ class FileWatcher:
                 return None
             return (observer, backends, self._raw_witness.instance), self._raw_witness.epoch
 
-    @staticmethod
-    def _stop_observer(observer) -> None:
+    def _stop_observer(self, observer) -> None:
         if observer is None:
             return
         try:
-            observer.stop()
-            observer.join(timeout=2)
+            try:
+                emitters = tuple(getattr(observer, "emitters", ()))
+            finally:
+                observer.stop()
+                observer.join(timeout=2)
+            if observer.is_alive() or any(emitter.is_alive() for emitter in emitters):
+                self._observer_stop_proven = False
         except Exception:  # noqa: BLE001 - partially started observers may not be joinable
+            self._observer_stop_proven = False
             log.debug("file watcher: observer stop failed", exc_info=True)
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
+        """Stop the watcher and report whether it finished its pending work."""
         with self._lifecycle_lock:
-            self._stop_workers()
+            return self._stop_workers()
 
-    def _stop_workers(self) -> None:
+    def _stop_workers(self) -> bool:
         self._raw_witness.withdraw(stopped=True)
         with self._lock:
             self._stop.set()
@@ -3157,6 +3239,10 @@ class FileWatcher:
         # No owner keeps the published census current once the watcher stops.
         from .governance import artifact_census
 
+        if self._census_wake is not None:
+            artifact_census.unregister_demand_wake(self._vault_root, self._census_wake)
+            self._census_wake.set()
+            self._census_wake = None
         artifact_census.withdraw(self._vault_root)
         self._stop_observer(observer)
         arming = self._observer_arming
@@ -3169,3 +3255,22 @@ class FileWatcher:
             self._thread.join(timeout=2)
         if self._reconcile_thread is not None:
             self._reconcile_thread.join(timeout=2)
+        census = self._census_thread
+        if census is not None:
+            census.join(timeout=2)
+            if not census.is_alive():
+                self._census_thread = None
+        # A census thread that outlives its join is an unfinished stop, like any other worker.
+        if any(
+            worker is not None and worker.is_alive()
+            for worker in (arming, self._thread, self._reconcile_thread, census)
+        ) or not self._observer_stop_proven or self._lexical_handoff_failed:
+            return False
+        if self._reconcile_thread is not None and not self._reconcile_stopped_cleanly:
+            return False
+        with self._lock:
+            return (self._thread is None or self._dispatch_drained) and not (
+                self._pending_upsert or self._pending_delete or self._pending_access_policy
+                or self._pending_media or self._managed_media_events or self._pending_preview_removals
+                or self._pending_publication_intents
+            )

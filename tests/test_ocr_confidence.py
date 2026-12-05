@@ -386,7 +386,8 @@ def test_a_scanned_pdf_page_keeps_all_of_its_text(tmp_path, monkeypatch: pytest.
     make_pdf(tmp_path / "scan.pdf", [""])  # no text layer, as a scanned page has none
     reading = _reading(("steady", 95.0), ("qz", 10.0), text="steady qz")
     monkeypatch.setattr(extract, "resolve_tesseract_cmd", lambda: "tesseract")
-    monkeypatch.setattr(ocr_models, "read_image", lambda _cmd, _image: reading)
+    # A PDF page keeps no confidence floor, so it never takes the combined always-read pass.
+    monkeypatch.setattr(ocr_models, "read_image", lambda _cmd, _image, *, combined: None if combined else reading)
 
     assert extract.extract_text(tmp_path / "scan.pdf").text == "[page 1]\nsteady qz"
 

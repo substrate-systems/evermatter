@@ -431,7 +431,8 @@ _READ: ContextVar[ReadScope | None] = ContextVar("collection_ownership_read", de
 
 
 class ReadScope:
-    def __init__(self, root, *, initial=None, check=None, verify=None, records_snapshot=None, snapshot_release=None):
+    def __init__(self, root, *, initial=None, check=None, verify=None, records_snapshot=None,
+                 snapshot_release=None, release_drain=None):
         # A decision set's resolution scope resolves the root once; `finish` proves it again.
         self.root = state_paths.resolved_vault_path(root, expanduser=False)
         # A proof the caller made earlier skips this scope's own; `finish` still proves again and compares.
@@ -440,6 +441,9 @@ class ReadScope:
         self.verify = verify
         self.records_snapshot = records_snapshot
         self.snapshot_release = snapshot_release
+        # A snapshot read's wait for a store settlement, which its release runs before the receipt
+        # append.
+        self.release_drain = release_drain
         self.store_enrolled = False
         self.finished = False
         self._release_checked = False
@@ -533,7 +537,7 @@ class ReadScope:
 
 @contextmanager
 def read_scope(root, *, finalize=False, initial=None, check=None, verify=None, records_snapshot=None,
-               snapshot_release=None, own=False):
+               snapshot_release=None, release_drain=None, own=False):
     """The ownership read scope of ``root``, reusing an enclosing one of the same vault.
 
     ``own`` opens a scope even inside an enclosing one: a store read on its own snapshot
@@ -550,8 +554,9 @@ def read_scope(root, *, finalize=False, initial=None, check=None, verify=None, r
         # keeps that read's lease check.
         verify = verify or previous.verify
         snapshot_release = snapshot_release or previous.snapshot_release
+        release_drain = release_drain or previous.release_drain
     scope = ReadScope(root, initial=initial, check=check, verify=verify, records_snapshot=records_snapshot,
-                      snapshot_release=snapshot_release)
+                      snapshot_release=snapshot_release, release_drain=release_drain)
     token = _READ.set(scope)
     try:
         yield scope

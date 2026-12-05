@@ -185,6 +185,10 @@ class StagedArtifact:
     diarize: bool | None = None
     #: The declaration of tracks the file handle gave, read before anything is written (`speech_tracks.declaration`).
     tracks: tuple[Track, ...] | None = None
+    #: The file handle's `download_url` as the call sent it, which a kept save's stored call names.
+    reference: str = ""
+    #: The pinned file of a kept save that a redeem staged: its row owns the bytes.
+    pinned: str | None = None
 
 
 @dataclass(frozen=True)
@@ -454,20 +458,90 @@ def _release_staged(
 
     A hold is spent only by storing its file (or finding it already stored); a
     per-file failure after the claim leaves the handle redeemable until expiry.
+    An unstored file of a covered save waits for the save's exit instead, whose
+    kept row takes it as a pinned file (`write_intake_pins`).
     """
-    from . import held_uploads
+    from . import write_intake_pins
 
     for index, artifact in staged.items():
+        if artifact.pinned is not None:
+            continue  # its kept row owns the bytes: its redeem, landing or dismissal releases them
         outcome = outcomes[index] if index < len(outcomes) else None
-        try:
-            if artifact.held is not None and (
-                outcome is None or outcome.get("outcome") not in {"stored", "replayed"}
-            ):
-                held_uploads.restore(vault_root, artifact.held)
-            else:
-                artifact.path.unlink(missing_ok=True)
-        except OSError:
-            pass
+        stored = outcome is not None and outcome.get("outcome") in {"stored", "replayed"}
+        release = partial(_release_one, vault_root, artifact, stored)
+        if stored and artifact.reference:
+            write_intake_pins.note_stored(write_intake_pins.Stored(
+                artifact.reference, artifact.sha256, _stored_receipt(artifact, outcome),
+            ))
+        waiting = write_intake_pins.Waiting(
+            artifact.reference, artifact.path, artifact.size, artifact.sha256,
+            artifact.content_type, artifact.filename, release, _held_status(artifact),
+        )
+        if not stored and artifact.reference and write_intake_pins.defer(waiting):
+            continue
+        release()
+
+
+def _release_one(vault_root: Path, artifact: StagedArtifact, stored: bool) -> None:
+    from . import held_uploads
+
+    try:
+        if artifact.held is not None and not stored:
+            held_uploads.restore(vault_root, artifact.held)
+        else:
+            artifact.path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _stored_receipt(
+    artifact: StagedArtifact, outcome: Mapping[str, object]
+) -> dict[str, object]:
+    """Where a stored file is now, as its receipt names it: a Source page or its original."""
+    path = outcome.get("page") or outcome.get("stored_path")
+    return {
+        key: value
+        for key, value in (
+            ("file_id", artifact.file_id), ("ref", outcome.get("ref")), ("path", path)
+        )
+        if value
+    }
+
+
+def _held_status(artifact: StagedArtifact) -> str | None:
+    """The upload status record of the ticket a held file came from, which says where it went."""
+    record = getattr(artifact.held, "record", None)
+    status = record.get("status") if isinstance(record, Mapping) else None
+    return status if isinstance(status, str) else None
+
+
+def _stage_pinned(
+    file: Mapping[str, object], budget: FetchBudget, *, vault_root: Path | None
+) -> StagedArtifact:
+    """Stage a kept save's pinned file for the redeem that runs now; its bytes stay in place."""
+    from . import write_intake_pins
+
+    if vault_root is None:
+        raise SafeFetchError("KEPT_FILE_UNAVAILABLE", _KEPT_FILE_UNAVAILABLE)
+    try:
+        pinned = write_intake_pins.resolve(vault_root, str(file.get("download_url")))
+    except write_intake_pins.Unavailable:
+        raise SafeFetchError("KEPT_FILE_UNAVAILABLE", _KEPT_FILE_UNAVAILABLE) from None
+    budget.validate_content_length(pinned.size)
+    budget.consume(pinned.size)
+    content_type = pinned.content_type or _content_type(file.get("mime_type"))
+    filename = (
+        str(file.get("file_name") or "").strip()
+        or pinned.filename
+        or fallback_filename(pinned.sha256, content_type)
+    )
+    return StagedArtifact(
+        _file_id(file), pinned.path, pinned.size, pinned.sha256, content_type, filename,
+        pinned=pinned.id,
+    )
+
+
+_KEPT_FILE_UNAVAILABLE = "this kept file is no longer kept: attach the file again"
 
 
 def stage_artifact(
@@ -486,6 +560,7 @@ def stage_artifact(
     A local client's held upload (`exomem-held:`) is claimed from machine-local
     state instead; it never reaches the network code below.
     """
+    from . import write_intake_pins
     from .cloud_cell import cloud_mode_enabled
     from .held_uploads import is_held_reference
 
@@ -493,11 +568,14 @@ def stage_artifact(
     if diarize is not None and not isinstance(diarize, bool):
         raise SafeFetchError("INVALID_FILE", "diarize must be true or false")
     tracks = _declared_tracks(file.get("tracks"))
+    pinned_input = write_intake_pins.is_handle(file.get("download_url"))
     held_input = is_held_reference(file.get("download_url"))
-    cloud = not held_input and cloud_mode_enabled()
-    if directory is not None and (held_input or cloud):
+    cloud = not (held_input or pinned_input) and cloud_mode_enabled()
+    if directory is not None and (held_input or pinned_input or cloud):
         raise SafeFetchError("INTAKE_INPUTS_UNAVAILABLE", "this original has no intake custody handoff")
-    if held_input:
+    if pinned_input:
+        artifact = _stage_pinned(file, budget, vault_root=vault_root)
+    elif held_input:
         artifact = _redeem_held(file, budget, vault_root=vault_root, lane=lane)
     elif cloud:
         from .cloud_artifact_transport import stage_cloud_artifact
@@ -514,6 +592,8 @@ def stage_artifact(
         )
     if diarize is not None:
         artifact = replace(artifact, diarize=diarize)
+    if isinstance(file.get("download_url"), str):
+        artifact = replace(artifact, reference=file["download_url"])
     return artifact if tracks is None else replace(artifact, tracks=tracks)
 
 
@@ -985,6 +1065,8 @@ def _schedule_media(  # noqa: ANN001
                 defer_fanout_to_terminal=True,
             )
     except Exception:  # noqa: BLE001 - the committed original remains authoritative and recoverable
+        # The warning tells the caller; the log keeps the cause, which the warning cannot carry.
+        _log.warning("media reconciliation failed after %s for %s", operation, stored, exc_info=True)
         warnings.append(f"media reconciliation failed; {kept} remains recoverable")
 
 
@@ -2380,11 +2462,14 @@ def preserve_artifacts(
                 raise SafeFetchError("INVALID_FILE", "download_url is required")
             _content_type(file.get("mime_type"))
             if archive is not None:
+                from . import write_intake_pins
                 from .held_uploads import is_held_reference
 
                 if file.get("diarize") is not None or file.get("tracks") is not None:
                     raise SafeFetchError("INVALID_FILE", "archive=members takes no speaker-label choice or tracks")
-                if not is_held_reference(file["download_url"]):
+                # A kept save's pinned file is the held upload that its refused call sent.
+                if not (is_held_reference(file["download_url"])
+                        or write_intake_pins.is_handle(file["download_url"])):
                     # The manifest records what verified the zip's SHA-256 (`upload` or `session`);
                     # a fetched attachment had neither, so only a held upload can be kept as members.
                     raise SafeFetchError(

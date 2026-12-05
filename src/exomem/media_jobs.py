@@ -3746,7 +3746,6 @@ def _diagnostic_snapshot_rows(
         with reserved_paths._identity_coordination_scope(
             vault_root,
             descriptor_ids=("media-jobs-store",),
-            identity_may_change=False,
         ):
             with reserved_paths._sqlite_owner_target_scope(
                 vault_root,

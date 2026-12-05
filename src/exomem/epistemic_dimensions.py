@@ -182,9 +182,9 @@ def read_edges(
     (`dimension_display.edge_behaviours`). Membership keeps only the edges of its families.
 
     `pages` is the candidate set's pages: the read keeps the edges with an end on one of them.
-    Without it the read covers the vault, for a caller whose candidate set is every unit. The
-    shipped keys of each family find a vault extension's edges too, because an extension rolls
-    up to its parent's key.
+    Without it the read covers the vault, for a caller whose candidate set is every unit. Both
+    routes select keys with `epistemic_graph.family_relation_keys`, so a vault relation that
+    declares a behaviour its parent lacks is read too.
 
     An edge counts only when the caller may see both of its pages (`egress.edge_view`), so
     membership reads as if every page withheld from the caller were absent. `admission` is the
@@ -202,6 +202,7 @@ def read_edges(
     from . import epistemic_graph
     from .collection_store.connection import checked_sql
     from .governance import egress
+    from .graph_released import governed_reads
     from .vault_store import mode as store_mode
     from .vault_store import read as store_read
 
@@ -213,44 +214,43 @@ def read_edges(
         from .find import RetrievalIndexWarming
         from .vocabulary.registry import RegistryError
 
-        conn = store_read.lend(vault_root)
-        if conn is None:
-            return DimensionEdges("unavailable")
-        try:
-            with checked_sql(conn, check):
-                view = epistemic_graph.GraphView(
-                    vault_root, conn, keep=egress.edge_view(vault_root, admission),
-                    reads_placeholders=False, check=check,
-                )
-                edges = tuple(epistemic_graph.stored_family_edges(
-                    vault_root, conn, pages, lookups, keep=admission, behaviours=behaviours, view=view,
-                ))
-            return DimensionEdges("available", edges)
-        except (RetrievalIndexWarming, sqlite3.Error):
-            return DimensionEdges("warming")
-        except RegistryError:
-            return DimensionEdges("unavailable")
-        finally:
-            conn.close()
+        with governed_reads(vault_root) as governed:
+            conn = store_read.lend(vault_root)
+            if conn is None:
+                return DimensionEdges("unavailable")
+            try:
+                with checked_sql(conn, check):
+                    view = epistemic_graph.GraphView(
+                        vault_root, conn, keep=egress.edge_view(vault_root, admission),
+                        reads_placeholders=False, check=check, governed=governed,
+                    )
+                    edges = tuple(epistemic_graph.stored_family_edges(
+                        vault_root, conn, pages, lookups, keep=admission, behaviours=behaviours, view=view,
+                    ))
+                return DimensionEdges("available", edges)
+            except (RetrievalIndexWarming, sqlite3.Error):
+                return DimensionEdges("warming")
+            except RegistryError:
+                return DimensionEdges("unavailable")
+            finally:
+                conn.close()
 
-    keys = sorted(
-        key
-        for key, entry in lookups.relations.core.items()
-        if entry.family in lookups.by_family or not entry.behaviours.isdisjoint(behaviours)
-    )
+    keys = epistemic_graph.family_relation_keys(lookups.relations, lookups.by_family, behaviours)
     keep = egress.edge_view(vault_root, admission)
     # Optional file reads share a cold proof instead of spending their request's guard reserve.
-    result = epistemic_graph.EpistemicGraphIndex(
-        vault_root,
-        prove_cold_snapshots=epistemic_graph.SINGLE_FLIGHT if check is not None else True,
-    ).unit_edges(
-        keys,
-        pages=pages,
-        keep=keep,
-        resolver=resolver,
-        reader=egress.visible_page_filter(vault_root) if keep is not None else None,
-        check=check,
-    )
+    with governed_reads(vault_root) as governed:
+        result = epistemic_graph.EpistemicGraphIndex(
+            vault_root,
+            prove_cold_snapshots=epistemic_graph.SINGLE_FLIGHT if check is not None else True,
+        ).unit_edges(
+            keys,
+            pages=pages,
+            keep=keep,
+            resolver=resolver,
+            reader=egress.visible_page_filter(vault_root) if keep is not None else None,
+            check=check,
+            governed=governed,
+        )
     return DimensionEdges(result.status, result.edges if result.status == "available" else ())
 
 
@@ -333,6 +333,14 @@ class StoredUnitDimensions:
     def prepare(self, paths: Collection[str], *, conn: Any = None, interpretations: Any = None) -> None:
         if not self.needs_edges:
             return
+        from .graph_released import governed_reads
+
+        # A restricted caller's facts come from the rows that caller is released: the binding sits on the
+        # request's snapshot, which the caller's own connection and the borrowed one both read.
+        with governed_reads(self.vault_root) as governed:
+            self._prepare(paths, conn, interpretations, governed)
+
+    def _prepare(self, paths: Collection[str], conn: Any, interpretations: Any, governed: bool) -> None:
         from . import call_spans, epistemic_graph
         from .governance import egress
         from .vault_store import read as store_read
@@ -352,7 +360,7 @@ class StoredUnitDimensions:
             view = self.view or epistemic_graph.GraphView(
                 self.vault_root, active,
                 keep=egress.edge_view(self.vault_root, self.keep), reads_placeholders=False,
-                interpretations=interpretations,
+                interpretations=interpretations, governed=governed,
             )
             # A caller-owned connection can be reused only while its pinned snapshot remains live.
             if conn is not None and store_read.snapshot_active(identity):

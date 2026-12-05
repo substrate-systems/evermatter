@@ -209,8 +209,9 @@ def test_a_migration_stores_every_file_and_the_rows_equal_the_sidecars_and_no_va
     assert migrate_apply(vault) == 0
     applied = printed(capsys)
     assert applied["status"] == "migrated" and applied["pages"] == len(expected)
+    assert applied["reference_sidecar"] == {"checked": True, "differing_rows": 0, "tables": {}}
     assert mode.store_mode_active(vault)
-    with closing(connection.open_reader(connection.store_path(vault))) as store:
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
         assert dict(store.execute("SELECT path, body FROM store_pages")) == expected
         assert store.execute("SELECT path, sha256, size FROM store_binaries").fetchall() == [
             (DIAGRAM, hashlib.sha256(DIAGRAM_BYTES).hexdigest(), len(DIAGRAM_BYTES))
@@ -240,7 +241,7 @@ def test_a_migration_stores_every_file_and_the_rows_equal_the_sidecars_and_no_va
     with closing(connection.open_reader(connection.store_path(vault))) as store:
         added = {name for (name,) in store.execute("SELECT name FROM store_mode_objects")}
     assert added, "migration must have recorded the objects it added for this check to mean anything"
-    with closing(connection.open_reader(replica.replica_path(vault))) as copy:
+    with closing(connection.open_reader(replica.replica_path(vault), governed=False)) as copy:
         names = {name for (name,) in copy.execute("SELECT name FROM sqlite_master")}
         assert not names & added
         assert all(
@@ -271,7 +272,7 @@ def test_a_migration_reads_the_files_once_for_link_and_admission_rows_and_stores
     expected = tmp_path / "expected.sqlite"
     verify.derive_expected(vault, expected)
     with closing(sqlite3.connect(expected)) as derived, closing(
-        connection.open_reader(connection.store_path(vault))
+        connection.open_reader(connection.store_path(vault), governed=False)
     ) as store:
         for table in ("inbound_links", "inbound_sources", "page_admission"):
             assert table_rows(store, table) == table_rows(derived, table)
@@ -342,7 +343,7 @@ def test_a_graph_sidecar_edge_to_a_page_that_left_the_catalogue_is_replaced_by_t
     expected = tmp_path / "expected.sqlite"
     verify.derive_expected(vault, expected)
     with closing(sqlite3.connect(expected)) as derived, closing(
-        connection.open_reader(connection.store_path(vault))
+        connection.open_reader(connection.store_path(vault), governed=False)
     ) as store:
         for table in ("graph_nodes", "graph_edges", "graph_parent_refs", "graph_dependencies"):
             assert table_rows(store, table) == table_rows(derived, table)
@@ -351,21 +352,80 @@ def test_a_graph_sidecar_edge_to_a_page_that_left_the_catalogue_is_replaced_by_t
         ).fetchall()
 
 
-def test_an_identity_row_that_differs_from_its_page_refuses_the_migration_and_names_the_table(
-    vault, capsys
+def test_a_stale_reference_sidecar_is_replaced_by_the_files_rows_and_reported(
+    vault, capsys, tmp_path
 ):
-    """A migration that copies a reference index that no longer matches the pages and calls it proven."""
+    """A migration that refuses, or copies a stale row, because the reference sidecar kept what its page no longer gives."""
     with closing(sqlite3.connect(memory_refs.sidecar_path(vault))) as references:
         with references:
             references.execute(
                 "UPDATE identities SET raw_id = 'planted' WHERE path = ?", (ALPHA,)
             )
-    objects = store_objects(vault)
-    assert migrate_apply(vault) == 1
-    error = capsys.readouterr().err
-    assert "VAULT_STORE_VERIFICATION_FAILED" in error and "identities" in error and ALPHA in error
-    assert store_objects(vault) == objects
-    assert not mode.store_mode_active(vault)
+            references.execute(
+                "INSERT INTO prior_paths(prior_path, path, prior_stem) VALUES (?, ?, ?)",
+                ("Knowledge Base/Notes/Old Alpha.md", ALPHA, "old alpha"),
+            )
+
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+    applied = printed(capsys)
+    assert applied["status"] == "migrated"
+    stale = applied["reference_sidecar"]
+    assert stale["checked"] is True
+    # The planted identity row and the derived one each stand on one side only; the planted prior path stands on one.
+    assert stale["differing_rows"] == 3
+    assert stale["tables"]["identities"] == {"rows": 2, "keys": [ALPHA]}
+    assert stale["tables"]["prior_paths"]["rows"] == 1
+    _assert_reference_rows_equal_a_fresh_derivation(vault, tmp_path)
+    with closing(connection.open_reader(connection.store_path(vault))) as store:
+        assert not store.execute("SELECT 1 FROM identities WHERE raw_id = 'planted'").fetchall()
+
+
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [("absent", "is missing"), ("older-version", "is at version"), ("corrupt", "is unreadable")],
+)
+def test_an_absent_or_outdated_reference_sidecar_neither_refuses_nor_fails_the_migration_and_is_reported_as_not_checked(
+    vault, capsys, tmp_path, state, reason
+):
+    """A migration that refuses before it stages, because a reference sidecar that it no longer reads is not there."""
+    path = memory_refs.sidecar_path(vault)
+    if state in ("absent", "corrupt"):
+        for leftover in path.parent.glob(f"{path.name}*"):
+            leftover.unlink()
+        if state == "corrupt":
+            path.write_bytes(b"not a database")
+    else:
+        with closing(sqlite3.connect(path)) as references:
+            with references:
+                references.execute(
+                    "UPDATE ref_meta SET value = ? WHERE key = 'schema_version'",
+                    (str(memory_refs.SCHEMA_VERSION - 1),),
+                )
+
+    assert store_mode(vault, "migrate", "--dry-run", operator=False) == 0, capsys.readouterr().err
+    dry_run = printed(capsys)["reference_sidecar"]
+    assert dry_run["checked"] is False and "apply" in dry_run
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+
+    applied = printed(capsys)
+    assert applied["status"] == "migrated"
+    assert applied["reference_sidecar"]["checked"] is False
+    assert reason in applied["reference_sidecar"]["reason"]
+    assert "differing_rows" not in applied["reference_sidecar"]
+    _assert_reference_rows_equal_a_fresh_derivation(vault, tmp_path)
+
+
+def _assert_reference_rows_equal_a_fresh_derivation(root, tmp_path):
+    """The store's reference rows equal what the owners derive from the files now, and are not empty."""
+    expected = tmp_path / "expected.sqlite"
+    verify.derive_expected(root, expected)
+    with closing(sqlite3.connect(expected)) as derived, closing(
+        connection.open_reader(connection.store_path(root))
+    ) as store:
+        for table in ("identities", "prior_paths"):
+            assert table_rows(store, table) == table_rows(derived, table)
+        assert table_rows(store, "identities"), "the store must hold identities for this check to mean anything"
 
 
 def test_a_file_edited_between_staging_and_install_refuses_the_migration(
@@ -463,7 +523,7 @@ def test_a_rollback_returns_every_find_and_graph_answer_that_the_vault_gave_befo
     assert len(file_links) == 1
 
     def check_stored_links():
-        with closing(connection.open_reader(connection.store_path(vault))) as store:
+        with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
             assert table_rows(store, "graph_unit_links") == file_links
 
     def answers():
@@ -734,7 +794,7 @@ def test_a_rollback_and_remigration_preserve_relationship_ids_and_an_unresolved_
     assert b"Incoming supports for page: 1" in projected
     assert relationship_files.strip_block(projected) == page_body
     assert (fresh / replaced_target).read_bytes() == replaced_body
-    with closing(connection.open_reader(connection.store_path(fresh))) as store:
+    with closing(connection.open_reader(connection.store_path(fresh), governed=False)) as store:
         assert store.execute(
             "SELECT id,source_unit_id,target_unit_id FROM store_relationships ORDER BY id",
         ).fetchall() == [
@@ -1076,7 +1136,7 @@ def test_rollback_exports_unadmitted_relations_without_restoring_them(
         assert cli._collections_main(["migrate", "--vault", str(fresh), "--apply"]) == 0, capsys.readouterr().err
     build_indexes(fresh)
     assert migrate_apply(fresh) == 0, capsys.readouterr().err
-    with closing(connection.open_reader(connection.store_path(fresh))) as reader:
+    with closing(connection.open_reader(connection.store_path(fresh), governed=False)) as reader:
         assert table_rows(reader, "store_unit_ids") == []
         assert table_rows(reader, "store_relationships") == []
         assert reader.execute("SELECT 1 FROM store_manifest WHERE path = ?", (custody_path,)).fetchone() is None
@@ -1699,7 +1759,7 @@ def test_a_migration_catches_up_graph_work_that_a_stopped_service_left_queued(va
     assert applied["graph_catch_up"]["receipts"] == queued
     assert applied["graph_catch_up"]["left"] == 0
     assert not deferred_index.graph_queue_pending(vault)
-    with closing(connection.open_reader(connection.store_path(vault))) as store:
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
         assert store.execute(
             "SELECT count(*) FROM graph_nodes WHERE node_key = ?", (f"file:{GAMMA}",)
         ).fetchone() == (1,)

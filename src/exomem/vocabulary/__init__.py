@@ -52,6 +52,7 @@ def registry_specs() -> Mapping[str, RegistrySpec]:
         source_taxonomy,
         sync_providers,
         topic_carriers,
+        vocabulary_topics,
     )
 
     return {
@@ -63,11 +64,14 @@ def registry_specs() -> Mapping[str, RegistrySpec]:
             source_taxonomy.DOMAIN_SPEC,
             document_forms.SPEC,
             semantic_language_registry.CATEGORY_SPEC,
+            semantic_language_registry.KIND_SPEC,
+            *semantic_language_registry.LABEL_SPECS.values(),
             lifecycle_statuses.SPEC,
             planning_values.SPEC,
             note_types.SPEC,
             homes.SPEC,
             topic_carriers.SPEC,
+            vocabulary_topics.SPEC,
             sync_providers.SPEC,
             capture_dates.SPEC,
             page_fields.SPEC,

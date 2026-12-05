@@ -142,6 +142,24 @@ if [[ "$CLI_SYNC" == "auto" ]] && ! exomem_unit_is_default "$UNIT_FILE"; then
     CLI_SYNC="never"
 fi
 
+# The independent recall canary runs from its own environment, which a worker upgrade never touches.
+# Once a release serves, build the canary an environment at that release and move its unit there.
+# A host with no canary skips this. A failure only warns: the upgrade stands and the old canary stays.
+refresh_recall_canary() {
+    local python="$1" release="$2"
+    [[ -f "$UNIT_DIR/exomem-recall-canary.service" ]] || return 0
+    # The host has one canary, and it observes the default service, whichever port it calls.
+    if ! exomem_unit_is_default "$UNIT_FILE"; then
+        echo "Recall canary: $UNIT_FILE is not the default unit; leaving the recall canary alone."
+        return 0
+    fi
+    echo "Recall canary: moving it to $release in its own environment..."
+    if [[ -x "$python" ]] && (cd "$REPO_ROOT" && "$python" -I -m exomem.canary_systemd upgrade); then
+        return 0
+    fi
+    echo "upgrade: the recall canary was not moved to $release; retry with: cd $(printf '%q' "$REPO_ROOT") && $(printf '%q' "$python") -I -m exomem.canary_systemd upgrade (the doctor's recall.canary check names the observer's release and the serving release)" >&2
+}
+
 # The steps a managed switch owes the installation once a release serves: the
 # managed-install manifest, the uv-tool CLI, the handoff line and the diarizer
 # sidecar. A handoff and a resume both end here, so neither leaves them behind.
@@ -175,6 +193,7 @@ managed_post_switch() {
             && exec "$active_python" -m exomem.diarizer_sidecar --if-enabled); } \
         || echo "Diarizer sidecar: build failed for $served; transcripts carry no speakers until it is rebuilt" >&2
     echo "Managed serving version: $served"
+    refresh_recall_canary "$active_python" "$served"
 }
 
 # The options of this run that a follow-up command repeats to reach the same unit, profile and CLI mode.
@@ -250,12 +269,33 @@ else:
     die "$summary; $advice"
 }
 
+managed_change_operator() (
+    local protocol
+    exomem_assert_no_launcher_recovery "$VENV_PYTHON" "$RUNTIME_DIR" \
+        || die "finish the launcher refresh with: $(unattended_resume_command)"
+    protocol="$("$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" || return 1
+    cd "$REPO_ROOT" || return 1
+    case "$protocol" in
+        supported) exec "$VENV_PYTHON" -m exomem.service_upgrade "$@" ;;
+        legacy)
+            # Let the current operator take the lock before it checks the serving
+            # artifact. The old launcher still owns the supervisor and its socket.
+            exec "$VENV_PYTHON" -I -c '
+import runpy, sys
+sys.path.insert(0, sys.argv.pop(1))
+runpy.run_module("exomem.service_upgrade", run_name="__main__")
+' "$REPO_ROOT/src" "$@"
+            ;;
+        *) echo "refresh the launcher to get the supported stop protocol" >&2; return 1 ;;
+    esac
+)
+
 # The supervisor acknowledges a resume at once and runs it in the background;
 # its outcome appears later in --status under this transition's id. The
 # supervisor bounds the transition, and a lost status read ends the wait.
 managed_resume() {
     local ack transition status state
-    ack="$(cd "$REPO_ROOT" && "$VENV_PYTHON" -m exomem.service_upgrade --runtime-dir "$RUNTIME_DIR" --resume)" || return 1
+    ack="$(managed_change_operator --runtime-dir "$RUNTIME_DIR" --resume)" || return 1
     transition="$(printf '%s' "$ack" | "$VENV_PYTHON" -c 'import json,sys; a=json.load(sys.stdin); print(a["transition"]) if a.get("accepted") and a.get("transition") else sys.exit("the supervisor refused the resume: " + str(a.get("error", "no reason given")))')" \
         || return 1
     echo "Resuming the recorded transition on $SERVICE_ID..." >&2
@@ -308,6 +348,7 @@ if exomem_service_is_managed "$UNIT_FILE"; then
         [[ "$RESUME_STOPPED_TRANSITION" == 1 ]] || unattended_refuse_after_stop
         [[ "${EXOMEM_UNATTENDED_RUN:-}" == "$SERVICE_ID" ]] || unattended_in_transient_unit "${ORIGINAL_ARGS[@]}"
         unattended_run
+        [[ "$UNATT_STOP_SUPERSEDED" == 0 ]] || exit 0
         # `--refresh-launcher` alone refreshes and stages nothing: after a worker rollback, a handoff here would
         # install the rolled-back release again. `--unattended`, or a release the caller names, goes on.
         if [[ "$UNATTENDED" == 0 && -z "$PACKAGE_VERSION" ]]; then
@@ -323,7 +364,7 @@ if exomem_service_is_managed "$UNIT_FILE"; then
     MANAGED_ARGS=(--runtime-dir "$RUNTIME_DIR" --profile "$PROFILE")
     [[ -z "$PACKAGE_VERSION" ]] || MANAGED_ARGS+=(--package-version "$PACKAGE_VERSION")
     echo "Staging a managed release while $SERVICE_ID serves..."
-    RESULT="$(cd "$REPO_ROOT" && "$VENV_PYTHON" -m exomem.service_upgrade "${MANAGED_ARGS[@]}")" \
+    RESULT="$(managed_change_operator "${MANAGED_ARGS[@]}")" \
         || managed_failure "managed worker upgrade failed"
     # A retention skip or failure repeats on every upgrade unless someone sees it.
     printf '%s' "$RESULT" | "$VENV_PYTHON" -c 'import json,sys; r=json.load(sys.stdin).get("release_retention"); print("Release retention: removed {} freed_bytes {}{} failures {} skipped {}".format(len(r["removed"]), "at_least " if r.get("bytes_freed_is_lower_bound") else "", r["bytes_freed"], len(r["failures"]), r["skipped"] or "no")) if r else print("Release retention: this operator predates release retention")' || true
@@ -562,7 +603,8 @@ CLI_REQUIRED=0
 if [[ "$CLI_SYNC" == "always" ]] || { [[ "$CLI_SYNC" == "auto" ]] && exomem_uv_tool_name >/dev/null; }; then
     CLI_REQUIRED=1
 fi
-exomem_write_owned_managed_manifest "$UNIT_FILE" "$VENV_PYTHON" "$SERVED" "$PROFILE" "http://127.0.0.1:$PORT"
+exomem_write_owned_managed_manifest \
+    "$UNIT_FILE" "$VENV_PYTHON" "$SERVED" "$PROFILE" "http://127.0.0.1:$PORT" "$VAULT"
 exomem_sync_uv_cli "$CLI_SYNC" "$SERVED"
 if [[ "$CLI_SYNC" != "never" ]]; then
     exomem_verify_visible_clis "$SERVED" "$VENV_PYTHON" "$CLI_REQUIRED"
@@ -577,3 +619,4 @@ exomem_clear_transition_receipt \
     "$VENV_PYTHON" "$TRANSITION_RECEIPT" "$SERVICE_ID" "$BINDING_PATH" \
     "$MANAGED_STATE_ROOT" "$VAULT" "$PORT"
 TRANSITION_SUCCEEDED=1
+refresh_recall_canary "$VENV_PYTHON" "$SERVED"

@@ -6,14 +6,24 @@ import json
 
 import pytest
 
+from exomem import context_refs
 from exomem import source_result_attribution as attribution
 
 SOURCE_A = "exomem://memory/11111111-1111-4111-8111-111111111111"
 SOURCE_B = "exomem://memory/22222222-2222-4222-8222-222222222222"
 
 
+def stored_refs(refs):
+    """A recipe keeps a Source by its stored spelling; a ref in either scheme names that Source."""
+    return set(map(context_refs.stored, refs))
+
+
 def owned(result, source):
-    return {item.path for item in attribution.recipe(result).contributions if source in item.source_refs}
+    return {
+        item.path
+        for item in attribution.recipe(result).contributions
+        if context_refs.stored(source) in stored_refs(item.source_refs)
+    }
 
 
 def test_result_field_move_keeps_advisory_ownership_separate_from_primary() -> None:
@@ -172,7 +182,7 @@ def test_corrected_source_owns_proposal_title_excerpt_and_guidance(vault, source
 
         assert result["suggested_title"] == "Current transcript"
         assert result["source_excerpts"][0]["excerpt"] == "Corrected original text"
-        assert original.ref not in attribution.recipe(result).sources
+        assert context_refs.stored(original.ref) not in stored_refs(attribution.recipe(result).sources)
         assert ("suggested_title",) in owned(result, corrected.ref)
         assert ("source_excerpts", 0) in owned(result, corrected.ref)
         assert ("semantic_compilation", "full_source_reads", 0) in owned(result, corrected.ref)
@@ -216,7 +226,8 @@ def test_mixed_artifacts_keep_source_ordinals_and_partial_summary_through_compac
         assert ("semantic_compilation", "preparation_route", "args", "sources", 0) in owned(projected, refs[0])
         assert ("semantic_compilation", "preparation_route", "args", "sources", 1) in owned(projected, refs[1])
         assert all(
-            any(item.path == ("summary", "stored") and item.action == "count" and ref in item.source_refs
+            any(item.path == ("summary", "stored") and item.action == "count"
+                and context_refs.stored(ref) in stored_refs(item.source_refs)
                 for item in attribution.recipe(projected).contributions)
             for ref in refs
         )
@@ -226,7 +237,7 @@ def test_mixed_artifacts_keep_source_ordinals_and_partial_summary_through_compac
         assert retired["semantic_compilation"]["full_source_reads"][1] == projected["semantic_compilation"]["full_source_reads"][1]
         assert retired["summary"]["stored"] is None
         assert retired["source_projection"]["state"] == "partial"
-        assert refs[0] not in json.dumps(retired)
+        assert not any(spelling in json.dumps(retired) for spelling in context_refs.spellings(refs[0]))
 
 
 def test_artifact_adoption_replay_keeps_ownership_when_public_row_has_no_ref(vault, source_schema, tmp_path, monkeypatch) -> None:

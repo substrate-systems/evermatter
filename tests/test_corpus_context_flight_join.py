@@ -631,6 +631,17 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "S1 startup, standby and link-index warms join the store corpus build's lifetime; only "
     "warm_corpus_context passes wait=True, and no request thread calls it",
     (
+        "cloud_export_client.py",
+        "_run_age",
+        "process.wait",
+    ): "CLI-owned export decryption reaping a child it has just killed, outside request serving",
+    (
+        "cloud_export_pack.py",
+        "run_protected_pack",
+        "watcher.join",
+    ): "export-pack Job joins its deadline watcher after setting the event that ends its poll; "
+    "the controller supplies the Job's activeDeadlineSeconds",
+    (
         "cloud_import_client.py",
         "_ciphertext",
         "process.wait",
@@ -708,7 +719,7 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "cancelled at each heartbeat timeout or client disconnect during SSE reattachment",
     (
         "service_manager.py",
-        "WorkerRuntime.inspect",
+        "WorkerRuntime._interpreter_probe",
         "probe.wait",
     ): "reap the metadata-only probe after SIGKILL; serving worker has not been paused",
     (
@@ -757,13 +768,8 @@ _DECLARED_UNBOUNDED_JOINS = {
     (
         "server_runtime.py",
         "_warm_embedding_matrix",
-        "index.start_corpus_matrix_load().join",
-    ): "startup warm thread joins the background matrix load it shares; not a request path",
-    (
-        "server_runtime.py",
-        "_warm_embedding_matrix",
         "loading.join",
-    ): "startup warm thread joins the optional passage-matrix load it requested; not a request path",
+    ): "startup warm thread joins its passage or corpus matrix load outside the request path",
     (
         "working_set_runtime.py",
         "join_builds",
@@ -787,6 +793,12 @@ _DECLARED_UNBOUNDED_JOINS = {
         "request.done.wait",
     ): "accepted audited reads stop at their next bounded checkpoint; retain ownership "
     "until worker cleanup sets done in finally instead of abandoning the accepted work",
+    (
+        "due_state_queue.py",
+        "_Projection._drain",
+        "self.lock.wait",
+    ): "the due-state drainer is a background thread per vault that idles until an append, a due "
+    "replay or the stop notifies it; no request thread runs it",
 
 }
 

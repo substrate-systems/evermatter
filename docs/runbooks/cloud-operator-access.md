@@ -755,8 +755,11 @@ Service overrides accept `EXOMEM_EMBED_BATCH` from 1 to 8, `EXOMEM_CPU_THREADS`
 from 1 to 2 and `EXOMEM_SYNC_WORKERS` from 4 to 8. Device overrides require CPU.
 The core recall encoder stays resident; optional models and large caches retain
 idle reclamation. Whole-model preload and unsafe native-thread overrides are
-rejected. Keep the `model_env` forbidden-prefix checks: that tenant-facing map
-must not select `EXOMEM_CLOUD_*` policy or change state placement. Offline jobs
+rejected. A Cloud cell cannot set these overrides: `cellctl.modelEnvironment`
+accepts only the closed set in `cellctl.manifests.MODEL_ENV_KEYS` and their alias
+names. The chart refuses any other name when it renders, from its copy of the set
+in `files/cell-model-environment-v1.json`, and `cellctl` refuses it at startup. So
+that map cannot select `EXOMEM_CLOUD_*` policy or change state placement. Offline jobs
 using the Cloud image retain `EXOMEM_CLOUD_CELL=1`, as the existing init job does.
 
 The `cloud` image sets `EXOMEM_DISABLE_CLIP=1` because it carries no CLIP stack.

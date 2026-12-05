@@ -37,10 +37,118 @@ _PUBLIC = {
     "full_pages": (META_COLUMNS, "level = {full}"),
     "notice_pages": ("path, level", "level >= {named} AND level < {released}"),
 }
-PUBLIC_VIEWS = frozenset(_PUBLIC)
-#: The tables that a trusted view lets governance kernel reads and background builders read whole. A table joins when
-#: a reader that no governed view can serve needs it; each view costs a statement at every connection open.
-TRUSTED_TABLES = ("store_pages",)
+_NODE_COLUMNS = (
+    "node_key", "kind", "path", "title", "source_hash", "exomem_id",
+    "page_type", "origin_date", "updated_date",
+)
+_DERIVED = {
+    "released_nodes": (
+        f"SELECT {', '.join(f'n.{column}' for column in _NODE_COLUMNS)} "
+        "FROM graph_nodes AS n JOIN released_pages AS p ON p.path = n.path "
+        "WHERE (SELECT exomem_gv_fill()) IS NOT NULL OR (p.sha256 = n.source_hash "
+        "AND NOT EXISTS (SELECT 1 FROM store_derivation_queue AS d "
+        "WHERE d.path = n.path AND d.failed_code IS NULL))"
+    ),
+    "released_edges": (
+        "SELECT e.edge_key, e.src_key, e.dst_key, e.source_path "
+        "FROM graph_edges AS e "
+        "JOIN released_nodes AS s ON s.node_key = e.src_key "
+        "JOIN released_nodes AS d ON d.node_key = e.dst_key "
+        "JOIN released_pages AS a ON a.path = e.source_path"
+    ),
+    "released_links": (
+        "SELECT d.source_path, d.lookup_key, d.raw_target, d.body_link "
+        "FROM graph_dependencies AS d "
+        "JOIN released_nodes AS n ON n.path = d.source_path AND n.kind = 'file'"
+    ),
+    "released_unit_parents": (
+        "SELECT u.path, u.parent_ref FROM graph_parent_refs AS u "
+        "JOIN released_pages AS p ON p.path = u.path"
+    ),
+    # A unit identity belongs to the page that holds it. An orphan unit, whose page is gone, is no caller's.
+    "released_units": (
+        "SELECT u.id, u.parent_path, u.parent_ref, u.anchor FROM store_unit_ids AS u "
+        "JOIN released_pages AS p ON p.path = u.parent_path"
+    ),
+    "released_inbound": (
+        "SELECT l.source_path, l.seq, l.line, l.context, l.raw_target, l.bucket_key "
+        "FROM inbound_links AS l JOIN released_pages AS p ON p.path = l.source_path"
+    ),
+    "released_inbound_sources": (
+        "SELECT s.path, s.stem FROM inbound_sources AS s JOIN released_pages AS p ON p.path = s.path"
+    ),
+}
+PUBLIC_VIEWS = frozenset((*_PUBLIC, *_DERIVED))
+#: The trusted views, by the name a reader asks for: what each reads whole, for governance kernel reads, background
+#: builders and the byte chokepoint, which no request's visibility cuts. A view joins when a reader that no governed
+#: view can serve needs it; each costs a statement at every connection open. `store_pages_meta` keeps the covering
+#: index that metadata reads use, so they never touch a body.
+TRUSTED_SOURCES = {
+    "store_pages": "SELECT * FROM store_pages WHERE path = path",
+    "store_pages_meta": f"SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX} WHERE path = path",
+    "page_admission": "SELECT * FROM page_admission WHERE path = path",
+    # The id index orders equal ids by rowid. The alias lets a keyed reader resume there.
+    "identities": "SELECT *, rowid AS identity_rowid FROM identities WHERE path = path",
+    "prior_paths": "SELECT * FROM prior_paths WHERE path = path",
+    # A keyed reader may need unowned candidates or metadata of already admitted graph nodes.
+    "graph_nodes": f"SELECT {', '.join(_NODE_COLUMNS)} FROM graph_nodes WHERE node_key = node_key",
+    # Whole node rows, the text and metadata of units included. An owner producer (the dreamer) filters what it serves
+    # after, and a restricted reader cuts them with `Released.node`; the narrow `graph_nodes` above holds no text.
+    "graph_node_rows": "SELECT * FROM graph_nodes WHERE node_key = node_key",
+    # Edge metadata can be read by key after both ends and the author have been admitted. A trusted graph view names
+    # its `rowid` column `rowid`, so a statement that orders or pages by it reads the same over the table and a view.
+    "graph_edges": "SELECT rowid AS rowid, * FROM graph_edges WHERE edge_key = edge_key",
+    "graph_dependencies": "SELECT rowid AS rowid, * FROM graph_dependencies WHERE source_path = source_path",
+    # Owner diagnostics and keyed unowned candidates still need their indexed parent references.
+    "graph_parent_refs": "SELECT * FROM graph_parent_refs WHERE path = path",
+    # The keyed fallback identifies eligible unowned sources and preserves their release checks.
+    "inbound_links": "SELECT * FROM inbound_links WHERE source_path = source_path",
+    "inbound_sources": "SELECT * FROM inbound_sources WHERE path = path",
+    # Owner readers, writers' existence checks and integrity proofs, and a caller's keyed reads that the per-path chain
+    # decides after: the unit identities, their typed relationships and the unit-link rows read whole.
+    "store_unit_ids": "SELECT * FROM store_unit_ids WHERE id = id",
+    "store_unit_block_names": "SELECT * FROM store_unit_block_names WHERE path = path",
+    "store_unit_block_conflicts": "SELECT * FROM store_unit_block_conflicts WHERE path = path",
+    "store_relationships": "SELECT * FROM store_relationships WHERE id = id",
+    "store_relationship_history": "SELECT * FROM store_relationship_history WHERE relationship_id = relationship_id",
+    "store_unit_referrer_reviews": "SELECT * FROM store_unit_referrer_reviews WHERE source_path = source_path",
+    "graph_unit_links": "SELECT * FROM graph_unit_links WHERE source_path = source_path",
+    "graph_dependency_coverage": (
+        "SELECT rowid AS rowid, * FROM graph_dependency_coverage WHERE source_path = source_path"
+    ),
+    # SQLite takes `INDEXED BY` on a table and refuses it on a view, so a reader that must hold an index (a hub's
+    # skewed statistics pick a scan otherwise) names a source that carries the hint. The key names no table.
+    "graph_unit_links_by_target": (
+        "SELECT * FROM graph_unit_links INDEXED BY idx_graph_unit_links_target WHERE source_path = source_path"
+    ),
+    "graph_unit_links_by_authored": (
+        "SELECT * FROM graph_unit_links INDEXED BY idx_graph_unit_links_authored WHERE source_path = source_path"
+    ),
+    "graph_dependencies_by_fragment": (
+        "SELECT * FROM graph_dependencies INDEXED BY idx_graph_fragment_dependencies WHERE source_path = source_path"
+    ),
+    "graph_edges_by_name_mention": (
+        "SELECT rowid AS rowid, * FROM graph_edges INDEXED BY idx_graph_name_mentions WHERE edge_key = edge_key"
+    ),
+    "page_scope_set": "SELECT * FROM page_scope_set WHERE path = path",
+    "scope_set": "SELECT * FROM scope_set WHERE scope_set_id = scope_set_id",
+    "scope_set_queue": "SELECT * FROM scope_set_queue WHERE path = path",
+}
+#: What a trusted name reads on a connection with no views, where a FROM clause names the table itself. A subquery
+#: keeps the index hint and still takes an alias, which SQLite refuses after `INDEXED BY`.
+UNGUARDED_SOURCES = {
+    "store_pages_meta": f"(SELECT {META_COLUMNS} FROM store_pages INDEXED BY {META_INDEX})",
+    # A trusted name that is no table: whole node rows are the table's own columns.
+    "graph_node_rows": "graph_nodes",
+    "graph_unit_links_by_target": "(SELECT * FROM graph_unit_links INDEXED BY idx_graph_unit_links_target)",
+    "graph_unit_links_by_authored": "(SELECT * FROM graph_unit_links INDEXED BY idx_graph_unit_links_authored)",
+    "graph_dependencies_by_fragment": (
+        "(SELECT * FROM graph_dependencies INDEXED BY idx_graph_fragment_dependencies)"
+    ),
+    "graph_edges_by_name_mention": (
+        "(SELECT rowid AS rowid, * FROM graph_edges INDEXED BY idx_graph_name_mentions)"
+    ),
+}
 
 
 class GovernedViewUnbound(RuntimeError):
@@ -62,14 +170,15 @@ class Admitted(Protocol):
 
 class Slot:
     """What one connection keeps of its governed views: the admitted view that the request holding it has bound (or
-    None), the name of its inner view and the names of its trusted views, by table."""
+    None), its governed inner names and its trusted view names by table."""
 
-    __slots__ = ("admitted", "inner", "trusted")
+    __slots__ = ("admitted", "inner", "trusted", "derived")
 
-    def __init__(self, inner: str, trusted: dict[str, str]) -> None:
+    def __init__(self, inner: str, trusted: dict[str, str], derived: dict[str, str]) -> None:
         self.admitted: Admitted | None = None
         self.inner = inner
         self.trusted = trusted
+        self.derived = derived
 
 
 def install(conn: sqlite3.Connection) -> None:
@@ -78,7 +187,11 @@ def install(conn: sqlite3.Connection) -> None:
     from ..governance.egress import LEVEL_FULL, LEVEL_NOTICE, RELEASE_FLOOR
 
     inner = f"gv_{secrets.token_hex(8)}_pages"
-    slot = Slot(inner, {table: f"tv_{secrets.token_hex(8)}_{table}" for table in TRUSTED_TABLES})
+    slot = Slot(
+        inner,
+        {table: f"tv_{secrets.token_hex(8)}_{table}" for table in TRUSTED_SOURCES},
+        {view: f"gv_{secrets.token_hex(8)}_{view}" for view in _DERIVED},
+    )
 
     def bound() -> Admitted:
         admitted = slot.admitted
@@ -128,11 +241,14 @@ def install(conn: sqlite3.Connection) -> None:
     levels = {"named": LEVEL_NOTICE, "released": RELEASE_FLOOR, "full": LEVEL_FULL}
     for name, (columns, cut) in _PUBLIC.items():
         conn.execute(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
+    for view, name in slot.derived.items():
+        conn.execute(f'CREATE TEMP VIEW "{name}" AS {_DERIVED[view]}')
+        conn.execute(f'CREATE TEMP VIEW "{view}" AS SELECT * FROM "{name}"')
     for table, name in slot.trusted.items():
-        # The predicate reads a column, so a count or an existence test over the view names the view to the store
-        # guard; with none, SQLite flattens the view and probes the table with no column and no view name. It must be
-        # one SQLite cannot drop: `path IS NOT NULL` folds away on a key it knows is never NULL. No stored path is NULL.
-        conn.execute(f'CREATE TEMP VIEW "{name}" AS SELECT * FROM {table} WHERE path = path')
+        # Each source filters on a key column, so a count or an existence test over the view names the view to the
+        # store guard; with none, SQLite flattens the view and probes the table with no column and no view name. The
+        # filter must be one SQLite cannot drop: `path IS NOT NULL` folds away on a key it knows is never NULL.
+        conn.execute(f'CREATE TEMP VIEW "{name}" AS {TRUSTED_SOURCES[table]}')
     conn.governed_slot = slot  # type: ignore[attr-defined] - a store connection class carries the slot
 
 
@@ -153,6 +269,34 @@ def restore(conn: sqlite3.Connection, previous: Admitted | None) -> None:
     slot = getattr(conn, "governed_slot", None)
     if slot is not None:
         slot.admitted = previous
+
+
+def bound(conn: sqlite3.Connection) -> Admitted | None:
+    """Return the admitted view held by this connection's request."""
+    slot = getattr(conn, "governed_slot", None)
+    return None if slot is None else slot.admitted
+
+
+def admission_rows_behind(conn: sqlite3.Connection) -> bool:
+    """Whether the owner pass has yet to write the scope-set and admission rows that the views and the admitted view's
+    build read: it backfills them after an upgrade, and until then no governed statement can run."""
+    from . import rederive
+
+    return rederive.owner_schema_behind(conn, required_version=rederive.SCOPE_SETS_OWNER_VERSION)
+
+
+def decides_by_page(conn: sqlite3.Connection) -> bool:
+    """Whether `conn`'s bound view decides its pages one by one, built if it was not.
+
+    A view that withholds every page at once (a caller that it cannot decide, tombstones or a connector boundary that
+    it cannot read) gives a governed reader no page-by-page answer, so that reader keeps its own filter. So does a
+    store whose admission rows are behind (`admission_rows_behind`).
+    """
+    from ..governance.egress import DISCLOSURE_MIN
+
+    if admission_rows_behind(conn):
+        return False
+    return ready(conn).governed_slot.admitted.fill() != DISCLOSURE_MIN  # type: ignore[attr-defined]
 
 
 def ready(conn: sqlite3.Connection) -> sqlite3.Connection:

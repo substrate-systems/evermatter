@@ -57,6 +57,15 @@ Report a committed promotion with its subject, key, meaning and returned restore
 `state="pending_review"` and `saved` is null, report the queued item and say that the registry is unchanged. A
 refusal or an invalid proposal is not a save.
 
+## Tie a promotion to a domain
+
+When a promotion's evidence comes from one domain, check that domain's register for a key you can reuse.
+Use `schema.inspect` with `subject="vocabulary-topics"` and `context={"domain": "<domain-key>"}`.
+After the promotion commits, call `schema.inspect` with `subject="vocabulary-topics"` for its `content_hash`.
+Then call `schema.save` with that hash as `expected_hash`. Set the tie's `registry`, `key` and `topics`
+attributes to the registry, the saved key and the domain key. Use the promoted entry's registry scope in both
+calls. For vocabulary that applies across domains, keep the entry global.
+
 ## Answering a vocabulary item
 
 `list_review_items(queue='vocabulary')` lists the owner's open considerations. Raise `limit` when more remain.
@@ -151,7 +160,8 @@ source's subject or an experiment's folder, and it files no topic.
 
 1. Call `inspect_memory(operation="schema.history", arguments={"subject": ...})` to get the kept versions and the current `content_hash`.
 2. Select the intended version. Call `manage_memory(operation="schema.restore", arguments={"subject": ..., "version": ..., "expected_hash": ..., "why": ...})`.
-3. Read the restore result and the removed keys, and report what changed and any usage that is now unregistered.
+3. If the restore previews a heading takeover, show the owner the impact. With their agreement, repeat the call with the `review_token` as `review`.
+4. Read the restore result and removed keys. Report what changed and any usage that became unregistered.
 
 Restore uses the current registry hash, not the historical hash of the chosen version. It adds a history entry
 and never rewrites pages. Pages or edges that use a removed key keep their bytes and can stay unregistered.

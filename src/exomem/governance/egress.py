@@ -72,6 +72,7 @@ from ..collection_store.preview import (
 )
 from ..find_types import Hit, SemanticUnitHit
 from ..kbdir import managed_form, managed_root_rel, managed_split
+from ..plan_row_release import PlanRowRelease
 from ..published_admission import (
     Admission,
     AdmittedPredicate,
@@ -2084,6 +2085,7 @@ def _active_grants_for_snapshot(
     content_hash: str | None,
     scope_ids: Iterable[str],
     authorization_context: authorization_session_lifecycle.AuthorizationSessionContext | None,
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None,
 ) -> tuple[list[policy_module.StandingGrant], str]:
     """Resolve request-local grants against one exact content/membership snapshot."""
 
@@ -2094,10 +2096,17 @@ def _active_grants_for_snapshot(
     if authorization_context is None or content_hash is None:
         return active_grants, session_identity
 
-    connection: sqlite3.Connection | None = None
-    try:
-        connection = store.open_authorization_session_read_connection(vault_root)
-        session_grants, session_identity = authorization_session_authority.active_session_grants(
+    now = int(time.time())
+    if grant_index is not None:
+        session_grants, session_identity = grant_index.exact(
+            rel_path, content_hash, tuple(sorted(scope_ids)), context=authorization_context,
+            audience=audience, purpose=purpose, policy_fingerprint=policy.fingerprint, now=now,
+        )
+    else:
+        connection: sqlite3.Connection | None = None
+        try:
+            connection = store.open_authorization_session_read_connection(vault_root)
+            session_grants, session_identity = authorization_session_authority.active_session_grants(
                 connection=connection,
                 context=authorization_context,
                 audience=audience,
@@ -2106,20 +2115,20 @@ def _active_grants_for_snapshot(
                 fingerprint=content_hash,
                 scope_ids=tuple(sorted(scope_ids)),
                 policy_fingerprint=policy.fingerprint,
-                now=int(__import__("time").time()),
+                now=now,
             )
-    except (
-        authorization_session_lifecycle.AuthorizationSessionUnavailable,
-        FileNotFoundError,
-        OSError,
-        sqlite3.Error,
-        store.UnsupportedGovernanceSchema,
-    ):
-        session_grants = ()
-        session_identity = "session-authority-unavailable"
-    finally:
-        if connection is not None:
-            connection.close()
+        except (
+            authorization_session_lifecycle.AuthorizationSessionUnavailable,
+            FileNotFoundError,
+            OSError,
+            sqlite3.Error,
+            store.UnsupportedGovernanceSchema,
+        ):
+            session_grants = ()
+            session_identity = "session-authority-unavailable"
+        finally:
+            if connection is not None:
+                connection.close()
     active_grants.extend(
         policy_module.StandingGrant(
             id=grant.grant_id,
@@ -2224,6 +2233,36 @@ def _current_unrestricted_source_access(
         return unrestricted_source_access(vault_root, purpose=purpose, principal=principal)
 
 
+_PROMOTION_UNAVAILABLE_PATHS = object()
+
+
+@contextmanager
+def _candidate_file_proof(
+    vault_root: Path, path: str, on_unavailable: Callable[[], None] | None = None,
+) -> Iterator[Callable[[], None] | None]:
+    """Keep a temporary file refusal local to one candidate in a pinned promotion read."""
+    from ..cli_ops import OpError
+    from ..vault_store import read as store_read
+
+    memo = store_read.request_memo(vault_root)
+    if memo is None or reserved_paths.identity_projection_wait(vault_root) <= 0:
+        yield on_unavailable
+        return
+
+    def unavailable() -> None:
+        memo.setdefault(_PROMOTION_UNAVAILABLE_PATHS, set()).add(path)
+        if on_unavailable is not None:
+            on_unavailable()
+
+    try:
+        with reserved_paths.without_identity_catalogue_wait():
+            yield unavailable
+    except OpError as error:
+        if error.code != "MUTATION_WARMING" or error.details.get("warming_component") != reserved_paths.IDENTITY_WARMING_COMPONENT:
+            raise
+        unavailable()
+
+
 def _independent_content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                                  snapshot: bytes | None = None, derived: bool = False, artifact_copy: reserved_paths.GenericFileCopy | None = None) -> bool:
     """Independent content floors cannot be widened by owner status or grants."""
@@ -2250,26 +2289,45 @@ def _container_parents_permit(vault_root: Path, path: str, who: RequestPrincipal
     )
 
 
+def _registry_bytes_permitted(vault_root: Path, path: str, who: RequestPrincipal) -> bool:
+    """Whether `who` may read a cross-registry table's raw bytes at `path`; a read request decides each table once."""
+    if not path.casefold().endswith(".yaml"):
+        return True
+    from ..vocabulary import instances
+
+    spec = instances.cross_registry_storage(Path(vault_root), path)
+    if spec is None:
+        return True
+    from ..vocabulary.contract import raw_registry_refusal
+
+    return raw_registry_refusal(Path(vault_root), spec, principal=who) is None
+
+
 def content_permits(vault_root: Path, path: str, who: RequestPrincipal, *,
                     snapshot: bytes | None = None, derived: bool = False,
                     artifact_copy: reserved_paths.GenericFileCopy | None = None,
-                    on_unavailable: Callable[[], None] | None = None) -> bool:
+                    on_unavailable: Callable[[], None] | None = None,
+                    _registry_projection: bool = False) -> bool:
     """Apply current container dependencies and independent content floors to a real path."""
-    if snapshot is None and artifact_copy is None and not derived:
-        held = _held_fast_evidence(vault_root, path)
-        if held is not None:
-            from .. import document_containers
+    if not _registry_projection and not _registry_bytes_permitted(vault_root, path, who):
+        return False
+    with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
+        if snapshot is None and artifact_copy is None and not derived:
+            held = _held_fast_evidence(vault_root, path)
+            if held is not None:
+                from .. import document_containers
 
-            # Held scopes replay against the live ceiling so a connector change still narrows the row,
-            # and a container member's current parents meet every content floor first.
-            parents = document_containers.parent_paths(held.parent) or ()
-            return (all(content_permits(vault_root, parent, who, on_unavailable=on_unavailable)
-                        for parent in parents)
-                    and connector_boundary.permits_scope_sets(vault_root, path, who, tuple(held.scopes))
-                    and raw_protection.permits(vault_root, path, who))
-    return (_container_parents_permit(vault_root, path, who, snapshot=snapshot, artifact_copy=artifact_copy,
-                                      on_unavailable=on_unavailable)
-            and _independent_content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy))
+                # Held scopes replay against the live ceiling so a connector change still narrows the row,
+                # and a container member's current parents meet every content floor first.
+                parents = document_containers.parent_paths(held.parent) or ()
+                return (all(content_permits(vault_root, parent, who, on_unavailable=unavailable)
+                            for parent in parents)
+                        and connector_boundary.permits_scope_sets(vault_root, path, who, tuple(held.scopes))
+                        and raw_protection.permits(vault_root, path, who))
+        return (_container_parents_permit(vault_root, path, who, snapshot=snapshot, artifact_copy=artifact_copy,
+                                          on_unavailable=unavailable)
+                and _independent_content_permits(vault_root, path, who, snapshot=snapshot, derived=derived, artifact_copy=artifact_copy))
+    return False
 
 
 def content_permits_filter(
@@ -2290,21 +2348,27 @@ def content_permits_filter(
     scope = state_paths.request_memo_scope()
     containers: dict[str, bool] = {}
 
-    def containers_permit(path: str) -> bool:
+    def containers_permit(path: str, unavailable: Callable[[], None] | None) -> bool:
         if read_page is not None:
             return _container_parents_permit(vault_root, path, who, snapshot=read_page(path),
-                                             on_unavailable=on_unavailable)
+                                             on_unavailable=unavailable)
         if scope is None or state_paths.request_memo_scope() is not scope:
-            return _container_parents_permit(vault_root, path, who, on_unavailable=on_unavailable)
+            return _container_parents_permit(vault_root, path, who, on_unavailable=unavailable)
         verdict = containers.get(path)
         if verdict is None:
-            verdict = _container_parents_permit(vault_root, path, who, on_unavailable=on_unavailable)
+            verdict = _container_parents_permit(vault_root, path, who, on_unavailable=unavailable)
             if verdict:
                 containers[path] = True
         return verdict
 
-    return lambda path: (containers_permit(path)
-                         and boundary(path) and raw_protection.permits(vault_root, path, who))
+    def permits(path: str) -> bool:
+        if not _registry_bytes_permitted(vault_root, path, who):
+            return False
+        with _candidate_file_proof(vault_root, path, on_unavailable) as unavailable:
+            return containers_permit(path, unavailable) and boundary(path) and raw_protection.permits(vault_root, path, who)
+        return False
+
+    return permits
 
 
 def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool:
@@ -2331,6 +2395,9 @@ def _page_local_path(vault_root: Path, rel_path: str, *, withheld: bool) -> bool
     if withheld:
         from ..vault_store import read
 
+        memo = read.request_memo(vault_root)
+        if memo is not None and rel_path in memo.get(_PROMOTION_UNAVAILABLE_PATHS, ()):
+            return False
         try:
             if read.owned_meta(vault_root, rel_path) is None:
                 with open(Path(vault_root) / rel_path, "rb"):
@@ -2638,7 +2705,21 @@ def _stored_admission_many(
     return answers
 
 
+def _withhold_warming_path(decide_path):
+    @functools.wraps(decide_path)
+    def guarded(vault_root: Path, rel_path: str, **kwargs):
+        on_unavailable = kwargs.get("on_unavailable")
+        with _candidate_file_proof(vault_root, rel_path, on_unavailable) as unavailable:
+            if unavailable is not on_unavailable:
+                kwargs["on_unavailable"] = unavailable
+            return decide_path(vault_root, rel_path, **kwargs)
+        return None
+
+    return guarded
+
+
 @canonical_read(projection=True, unavailable=lambda: Decision(DISCLOSURE_MIN), batch=_DECIDE_PATH_BATCH)
+@_withhold_warming_path
 def _decide_path(
     vault_root: Path,
     rel_path: str,
@@ -2656,6 +2737,7 @@ def _decide_path(
     principal: RequestPrincipal | None = None,
     page_snapshot: bytes | None = None,
     on_unavailable: Callable[[], None] | None = None,
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None,
 ) -> Decision | None:
     """Decide one path, memoized per request identity AND page identity.
 
@@ -2782,6 +2864,7 @@ def _decide_path(
         content_hash=live_content_hash,
         scope_ids=scope_ids,
         authorization_context=authorization_context,
+        grant_index=grant_index,
     )
 
     key = (
@@ -2931,6 +3014,7 @@ def _visible_candidates(
     *,
     principal: RequestPrincipal | None,
     purpose: str | None,
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None,
 ) -> tuple[str, ...]:
     """The pages holding one id that the caller may see, as if the rest were absent."""
     candidates = tuple(
@@ -2961,11 +3045,83 @@ def _visible_candidates(
                 grants_hash=grants_hash,
                 authorization_session=who.authorization_session_id,
                 authorization_context=who.verified_authorization_session,
+                grant_index=grant_index,
             )
         )
         is not None
         and decision.level > LEVEL_NONE
     )
+
+
+def reply_reference_index(vault_root: Path, *, purpose: str | None = None) -> memory_refs.ReferenceIndex:
+    """Create a reference lookup for caller-facing page and recall replies.
+
+    Proven scope facts decide ordinary duplicates. Read the session's named paths once,
+    then run the exact per-path check for those paths and any with unproven membership.
+    """
+
+    if not caller_restricted(vault_root):
+        return memory_refs.ReferenceIndex(vault_root)
+
+    basis: ReleaseBasis | None = None
+    grant_index: authorization_session_authority.SessionGrantIndex | None = None
+    raw_authority: raw_protection.ReferenceAuthority | None = None
+    levels: dict[frozenset[str], int] = {}
+
+    def admit_owners(paths: Iterable[str]) -> Iterable[str]:
+        from .. import runtime_resources
+        from ..vault_store import mode as store_mode
+        from ..vault_store import read as store_read
+        from . import page_admission
+
+        nonlocal basis, grant_index, raw_authority
+        with release_decision_context(vault_root):
+            if basis is None:
+                basis = release_basis(vault_root, purpose=purpose)
+                # The admitted view also gives no extra access when grant authority is unavailable.
+                grant_index = _session_grant_index(vault_root, basis)
+                raw_authority = raw_protection.ReferenceAuthority(Path(vault_root), basis.who)
+            if basis.withheld:
+                return ()
+            assert raw_authority is not None
+            wanted = [
+                path for path in paths
+                if not reserved_paths.classify_logical(path).blocked
+                and not lifecycle.is_tombstoned_in(basis.tombstones, path)
+            ]
+            if not wanted:
+                return ()
+            # Past the catalog bound, one path-restricted read decides this batch; it is complete for these paths.
+            batch_index = grant_index if grant_index is not None else _session_grant_index(
+                vault_root, basis, paths=wanted,
+            )
+            assert batch_index is not None
+            ordinary = [path for path in wanted if path not in batch_index.by_path]
+            scopes = page_admission.scopes_many(vault_root, ordinary, basis.policy)
+            visible = []
+            exceptional = []
+            for path in wanted:
+                memberships = scopes.get(path)
+                if memberships is None:
+                    exceptional.append(path)
+                else:
+                    if memberships not in levels:
+                        levels[memberships] = scope_set_level(basis, memberships)
+                    if levels[memberships] > LEVEL_NONE and _identity_path_accessible(vault_root, path):
+                        visible.append(path)
+            if exceptional:
+                with store_read.request_snapshot(vault_root), ExitStack() as reads, deciding(exceptional), raw_authority.batch():
+                    if store_mode.store_mode_for_reads(vault_root):
+                        snapshot = reads.enter_context(store_read.snapshot(vault_root))
+                        reads.enter_context(snapshot.prefetch(
+                            exceptional, max_bytes=runtime_resources.SEMANTIC_SMALL_RESERVE_BYTES,
+                        ))
+                    visible.extend(_visible_candidates(
+                        vault_root, exceptional, principal=basis.who, purpose=basis.purpose, grant_index=batch_index,
+                    ))
+            return visible
+
+    return memory_refs.ReferenceIndex(vault_root, admit_settled_owners=admit_owners)
 
 
 def pending_identity_candidates(
@@ -7046,6 +7202,10 @@ def postfilter(
     ):
         request_budget.checkpoint()
         value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
+        if command_name == "record_memory":
+            from ..record_governance import finish_query_fragment
+
+            value = finish_query_fragment(value)
         request_budget.checkpoint()
         if reprove_aggregate:
             # Filtering cannot remove a withheld page's contribution from aggregate counts.
@@ -8378,6 +8538,10 @@ def unit_seed_parent_filter(
     return keep
 
 
+#: The default of `content_fingerprint`: hash the file as it is now.
+_CURRENT_PATH_FINGERPRINT = object()
+
+
 def release_level_for_path_only(
     vault_root: Path,
     rel_path: str,
@@ -8387,6 +8551,8 @@ def release_level_for_path_only(
     receipt_decision: str | None = None,
     policy: Any | None = None,
     tombstones: frozenset[str] | None = None,
+    content_fingerprint: str | None | object = _CURRENT_PATH_FINGERPRINT,
+    _registry_projection: bool = False,
 ) -> int:
     """Decide an opaque candidate without parsing its bytes.
 
@@ -8414,6 +8580,7 @@ def release_level_for_path_only(
     return _release_level_for_path_only_snapshot(
         vault_root, rel_path, principal=principal, purpose=purpose,
         receipt_decision=receipt_decision, policy=policy, tombstones=tombstones,
+        content_fingerprint=content_fingerprint, _registry_projection=_registry_projection,
     )
 
 
@@ -8481,8 +8648,6 @@ def _unplaced(
         )
     return DISCLOSURE_MIN
 
-_CURRENT_PATH_FINGERPRINT = object()
-
 
 def _path_only_stands_alone(kwargs: Mapping[str, Any]) -> bool:
     """A receipt records its effect when the read runs, and a captured fingerprint is one page's."""
@@ -8508,6 +8673,7 @@ def _release_level_for_path_only_snapshot(
     resolve_bytes: bool = True,
     place_by_bytes: bool = False,
     keep_unreadable_for_owner: bool = False,
+    _registry_projection: bool = False,
 ) -> int:
     """Continue internal publication admission against its verified raw preimage.
 
@@ -8526,7 +8692,7 @@ def _release_level_for_path_only_snapshot(
         policy = policy_module.load(vault_root)
     who = principal if principal is not None else effective_principal()
     if resolve_bytes:
-        if not content_permits(vault_root, rel_path, who):
+        if not content_permits(vault_root, rel_path, who, _registry_projection=_registry_projection):
             return DISCLOSURE_MIN
     else:
         from .. import document_containers
@@ -9262,26 +9428,26 @@ class ReleaseBasis:
     grants_hash: str
 
 
-def release_basis(vault_root: Path) -> ReleaseBasis:
+def release_basis(vault_root: Path, *, purpose: str | None = None) -> ReleaseBasis:
     """The basis for the caller bound to this context: the inputs `release_walk_filter` reads for it."""
     root = Path(vault_root)
     who = effective_principal()
     compiled = policy_module.load(root)
     tombstones = lifecycle.tombstoned_paths(root)
-    filtering = restricted_release_filter(root) is not None
+    filtering = restricted_release_filter(root, purpose=purpose) is not None
     withheld = compiled.blocked or not who.resolved
-    purpose: str | None = None
+    declared_purpose: str | None = None
     denied: frozenset[str] = frozenset()
     if not withheld:
         try:
-            purpose = _declared_purpose(root, who, None)
+            declared_purpose = _declared_purpose(root, who, purpose)
             denied = connector_boundary.admission_identity(root, who, compiled)[0]
         except (AuthorizationSessionDecisionUnavailable, connector_boundary.BoundaryUnavailable):
             withheld = True
     # `_decide_path` under a bound writer refuses another caller's operation, which a class decision would skip.
-    withheld = withheld or not _bound_operation_decides_as(root, compiled, who, purpose)
+    withheld = withheld or not _bound_operation_decides_as(root, compiled, who, declared_purpose)
     return ReleaseBasis(
-        filtering, withheld, compiled, who, purpose, denied, tombstones,
+        filtering, withheld, compiled, who, declared_purpose, denied, tombstones,
         "" if withheld else _grants_hash(compiled),
     )
 
@@ -9293,35 +9459,59 @@ def session_grant_paths(vault_root: Path, basis: ReleaseBasis) -> frozenset[str]
     pages. A caller with no verified session has none. Grants that cannot be read leave any page possibly
     named, as `_visible_candidates` treats them.
     """
+    named: set[str] = set()
+    try:
+        with _read_session_grants(vault_root, basis) as authority:
+            if authority is not None:
+                connection, context, now = authority
+                authorization_session_authority.active_session_grants_for_projection_resolver(
+                    connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
+                    resolve=named.add, policy_fingerprint=basis.policy.fingerprint, now=now,
+                )
+    except _UNREADABLE_SESSION_GRANTS:
+        return None
+    return frozenset(named)
+
+
+@contextmanager
+def _read_session_grants(vault_root: Path, basis: ReleaseBasis):
     context = basis.who.verified_authorization_session
     if context is None or basis.withheld:
-        return frozenset()
-    named: set[str] = set()
-
-    def collect(path: str) -> None:
-        named.add(path)  # a path resolved to nothing activates no grant and reads no bytes
-
-    connection: sqlite3.Connection | None = None
+        yield None
+        return
+    connection = store.open_authorization_session_read_connection(vault_root)
     try:
-        connection = store.open_authorization_session_read_connection(vault_root)
-        authorization_session_authority.active_session_grants_for_projection_resolver(
-            connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
-            resolve=collect, policy_fingerprint=basis.policy.fingerprint, now=int(time.time()),
-        )
-    except (
-        authorization_custody.AuthorizationCustodyUnavailable,
-        authorization_session_lifecycle.AuthorizationSessionUnavailable,
-        OSError,
-        sqlite3.Error,
-        store.UnsupportedGovernanceSchema,
-        ValueError,
-        TypeError,
-    ):
-        return None
+        yield connection, context, int(time.time())
     finally:
-        if connection is not None:
-            connection.close()
-    return frozenset(named)
+        connection.close()
+
+
+_UNREADABLE_SESSION_GRANTS = (
+    authorization_custody.AuthorizationCustodyUnavailable,
+    authorization_session_lifecycle.AuthorizationSessionUnavailable,
+    OSError,
+    sqlite3.Error,
+    store.UnsupportedGovernanceSchema,
+    ValueError,
+    TypeError,
+)
+
+
+def _session_grant_index(
+    vault_root: Path, basis: ReleaseBasis, *, paths: Iterable[str] | None = None,
+) -> authorization_session_authority.SessionGrantIndex | None:
+    """Index the caller's grants; None only when an unrestricted index passes the catalog bound."""
+    try:
+        with _read_session_grants(vault_root, basis) as authority:
+            if authority is not None:
+                connection, context, now = authority
+                return authorization_session_authority.read_session_grant_index(
+                    connection, context=context, audience=basis.who.audience_id, purpose=basis.purpose,
+                    policy_fingerprint=basis.policy.fingerprint, now=now, paths=paths,
+                )
+    except _UNREADABLE_SESSION_GRANTS:
+        pass
+    return authorization_session_authority.SessionGrantIndex({})
 
 
 def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:
@@ -9808,6 +9998,8 @@ class ReaderView:
         self._verdicts: dict[str, str] = {}
         # Pinned for the request, like the held set and tombstones its filter reads once.
         self._page_verdicts: dict[str, bool] = {}
+        # Decides the Planning rows that the collection store holds, for `anchor_visible`.
+        self.plan_rows = PlanRowRelease(self._root, principal)
 
     def __call__(self, rel_path: str) -> bool:
         verdict = self._page_verdicts.get(rel_path)

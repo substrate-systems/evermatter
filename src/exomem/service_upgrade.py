@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
+from . import managed_runtime, managed_stop
 from .governance.scrubber import NOTICE, scrub_text
 from .install_info import DISTRIBUTION_NAMES, distribution_probe
 
@@ -68,6 +69,25 @@ def _require_lifecycle_support(status: dict[str, Any]) -> None:
     required = set(status.get("required_lifecycle_state_compatibility", ()))
     if required - set(lifecycle_state_compatibility_ids()):
         raise RuntimeError("use a compatible managed upgrade operator for the active artifact formats")
+
+
+def _require_stop_reservation_support(status: dict[str, Any]) -> None:
+    if status.get("stop_reservation_protocol") == managed_stop.PROTOCOL:
+        return
+    serving = (status.get("active") or {}).get("python")
+    if not isinstance(serving, str) or not Path(serving).is_absolute():
+        raise RuntimeError("could not verify the serving interpreter's stop reservation support")
+    try:
+        probe = subprocess.run(
+            [serving, "-I", managed_stop.__file__, "capability"],
+            capture_output=True, timeout=5, check=False,
+        )
+    except subprocess.SubprocessError as error:
+        raise RuntimeError("could not verify the serving interpreter's stop reservation support") from error
+    if probe.returncode:
+        raise RuntimeError("could not verify the serving interpreter's stop reservation support")
+    if probe.stdout.strip() != b"legacy":
+        raise RuntimeError("refresh the launcher before upgrading a worker with stop reservation")
 
 
 def _releases_directory(runtime_dir: Path) -> Path:
@@ -219,7 +239,8 @@ def _staged_identity(python: Path, *, wheel: bool = False) -> dict[str, object]:
     }
 
 
-def _uv() -> str:
+def resolve_uv() -> str:
+    """The project's pinned uv from the working directory, else the uv on PATH."""
     local = Path.cwd() / ".uvbin" / "uv"
     executable = os.environ.get("EXOMEM_UV") or (str(local) if local.is_file() else shutil.which("uv"))
     if not executable:
@@ -249,6 +270,9 @@ def _sha256_file(path: Path) -> str:
 
 
 _NOT_THIS_PACKAGE = f"candidate artifact is not an {' or '.join(DISTRIBUTION_NAMES)} wheel"
+#: A PyPI release installs under the former name, which carries every release,
+#: including the pre-rename ones a rollback stages (openspec rename-to-evermatter D3).
+PYPI_DISTRIBUTION = DISTRIBUTION_NAMES[-1]
 
 
 def _canonical_distribution(name: str) -> str:
@@ -453,9 +477,7 @@ def _stage_into(
     if target_dir.stat().st_uid != os.getuid() or target_dir.stat().st_mode & 0o077:
         raise RuntimeError("managed release directory is not owner-only")
     snapshot: Path | None = None
-    # A PyPI release installs under the former name, which carries every release,
-    # including the pre-rename ones a rollback stages (openspec rename-to-evermatter D3).
-    distribution = DISTRIBUTION_NAMES[-1]
+    distribution = PYPI_DISTRIBUTION
     wheel_name = ""
     wheel_version = ""
     digest = ""
@@ -474,7 +496,7 @@ def _stage_into(
         requirement = f"{requirement} @ {snapshot.as_uri()}#sha256={digest}"
     elif package_version:
         requirement += f"=={package_version}"
-    uv = _uv()
+    uv = resolve_uv()
     for command in (
         [uv, "venv", "--python", str(launcher), str(environment)],
         [uv, "pip", "install", "--refresh-package", distribution, "--python", str(target_python),
@@ -534,6 +556,16 @@ def _transition_budget() -> float:
     return warm + warm + cold_start_window() + 120.0
 
 
+def _serves_target(status: dict[str, Any], target: dict[str, Any]) -> bool:
+    """Match the staged fields in the supervisor's enriched active record."""
+    active = status.get("active")
+    return (
+        status.get("phase") == "ready"
+        and isinstance(active, dict)
+        and all(key in active and active[key] == value for key, value in target.items())
+    )
+
+
 def _wait_for_target(
     runtime_dir: Path,
     target: dict[str, Any],
@@ -561,13 +593,13 @@ def _wait_for_target(
                 raise RuntimeError(
                     str(recorded.get("error", "managed upgrade failed; inspect --status"))
                 )
-            if result.get("phase") == "ready" and result.get("active") == target:
+            if _serves_target(result, target):
                 return result
         elif result.get("phase") not in {"upgrading", "unavailable"} and not transition:
             break
         time.sleep(interval)
         result = control(runtime_dir, {"command": "status"})
-    if result.get("phase") != "ready" or result.get("active") != target:
+    if not _serves_target(result, target):
         raise RuntimeError("managed upgrade did not reach the staged release; inspect --status")
     return result
 
@@ -769,11 +801,6 @@ def main(argv: list[str] | None = None) -> int:
             raise RuntimeError("managed service upgrades are available only on Linux/WSL")
         if args.status:
             result = control(args.runtime_dir, {"command": "status"})
-        elif args.resume:
-            result = control(args.runtime_dir, {
-                "command": "resume",
-                "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
-            })
         else:
             if args.wheel is not None and not re.fullmatch(r"[0-9a-fA-F]{40}", args.source_revision):
                 parser.error("--wheel requires a full hexadecimal source revision")
@@ -789,31 +816,40 @@ def main(argv: list[str] | None = None) -> int:
                 if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
                     raise RuntimeError("managed operator lock is not owner-only")
                 fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                current = control(args.runtime_dir, {"command": "status"})
-                if current.get("phase") != "ready":
-                    raise RuntimeError("managed service is not ready; inspect --status or use --resume")
-                # A supervisor older than this field reports none, and its upgrade refuses after staging instead.
-                if current.get("upgrade_blocker"):
-                    raise RuntimeError(str(current["upgrade_blocker"]))
-                _require_lifecycle_support(current)
-                target = stage(
-                    args.runtime_dir,
-                    str(current.get("launcher_python", "")),
-                    args.profile,
-                    args.package_version,
-                    args.wheel,
-                    args.source_revision,
-                )
-                result = control(args.runtime_dir, {
-                    "command": "upgrade", "target": target,
-                    "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
-                })
-                result = _wait_for_target(args.runtime_dir, target, result)
-                result = {
-                    **result,
-                    "hook_refresh": _refresh_hooks_after_promotion(target),
-                    "release_retention": _retain_releases(args.runtime_dir, current, result, target),
-                }
+                if managed_runtime.launcher_recovery_required(args.runtime_dir):
+                    raise RuntimeError("finish the launcher refresh with scripts/upgrade.sh --refresh-launcher --resume-stopped-transition")
+                if args.resume:
+                    result = control(args.runtime_dir, {
+                        "command": "resume",
+                        "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
+                    })
+                else:
+                    current = control(args.runtime_dir, {"command": "status"})
+                    if current.get("phase") != "ready":
+                        raise RuntimeError("managed service is not ready; inspect --status or use --resume")
+                    # A supervisor older than this field reports none, and its upgrade refuses after staging instead.
+                    if current.get("upgrade_blocker"):
+                        raise RuntimeError(str(current["upgrade_blocker"]))
+                    _require_lifecycle_support(current)
+                    _require_stop_reservation_support(current)
+                    target = stage(
+                        args.runtime_dir,
+                        str(current.get("launcher_python", "")),
+                        args.profile,
+                        args.package_version,
+                        args.wheel,
+                        args.source_revision,
+                    )
+                    result = control(args.runtime_dir, {
+                        "command": "upgrade", "target": target,
+                        "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
+                    })
+                    result = _wait_for_target(args.runtime_dir, target, result)
+                    result = {
+                        **result,
+                        "hook_refresh": _refresh_hooks_after_promotion(target),
+                        "release_retention": _retain_releases(args.runtime_dir, current, result, target),
+                    }
         print(json.dumps(result, sort_keys=True))
         return 0
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:

@@ -2032,6 +2032,7 @@ def _relations_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     from . import relation_census
+    from .cli_ops import OpError
     from .governance.principal import library_scope
 
     try:
@@ -2094,6 +2095,9 @@ def _relations_main(argv: list[str]) -> int:
                         json.dumps(sample, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
                     )
                 ownership_scope.finish()
+    except OpError as error:
+        print(f"Error [{error.code}]: {error.message} {error.remediation}", file=sys.stderr)
+        return 1
     except (OSError, ValueError) as error:
         print(f"Error: {error}", file=sys.stderr)
         return 2
@@ -2984,33 +2988,51 @@ def _intake_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter intake",
         description=(
-            "Owner inspection of saves the service queued because the vault was busy, and "
-            "dismissal of a failed one. The service applies queued saves by itself."
+            "Owner inspection of saves the service queued because the vault was busy, dismissal "
+            "of a failed or kept one, and settlement of one whose outcome nobody could confirm. "
+            "The service applies queued saves by itself."
         ),
     )
-    parser.add_argument("--vault", help="vault root (default: $EXOMEM_VAULT_PATH)")
+    parser.add_argument(
+        "--vault", help="vault root (default: $EXOMEM_VAULT_PATH, then the service's vault)",
+    )
     subcommands = parser.add_subparsers(dest="command", required=True)
     list_parser = subcommands.add_parser("list", help="list queued, applying and failed saves")
     list_parser.add_argument("--limit", type=int, default=50, help="most saves to list, at most 50")
     list_parser.add_argument("--continuation", help="the continuation from the previous page")
     show_parser = subcommands.add_parser("show", help="show one save, with its arguments")
-    show_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
-    dismiss_parser = subcommands.add_parser("dismiss", help="remove one failed save")
-    dismiss_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
+    from . import context_refs
+
+    ref_help = f"the save's {context_refs.SCHEME}://queued-write/<id> ref or its id"
+    show_parser.add_argument("ref", help=ref_help)
+    dismiss_parser = subcommands.add_parser("dismiss", help="remove one failed or kept save")
+    dismiss_parser.add_argument("ref", help=ref_help)
     dismiss_parser.add_argument(
         "--effect-checked", action="store_true",
         help="also remove a save that may have committed, after checking whether its effect landed",
     )
+    settle_parser = subcommands.add_parser(
+        "settle", help="record whether a save that nobody could confirm landed")
+    settle_parser.add_argument("ref", help=ref_help)
+    found = settle_parser.add_mutually_exclusive_group(required=True)
+    found.add_argument("--landed", dest="outcome", action="store_const", const="landed",
+                       help="the save is there: close its entry")
+    found.add_argument("--not-landed", dest="outcome", action="store_const", const="not_landed",
+                       help="the save is not there: let the agent send it again")
     args = parser.parse_args(argv)
 
-    from . import context_refs, write_intake
+    from . import context_refs, write_intake, write_intake_settle
     from .cli_ops import OpError
-    from .vault import resolve_vault
+    from .vault import resolve_local_vault
 
     try:
-        root = Path(args.vault).expanduser().resolve() if args.vault else resolve_vault()
+        root = resolve_local_vault(args.vault)
     except RuntimeError as e:
         print(f"evermatter intake: {e}", file=sys.stderr)
+        return 1
+    if root is None:
+        print("evermatter intake: no vault found; pass --vault <vault root> or set "
+              "EXOMEM_VAULT_PATH to the vault the service uses", file=sys.stderr)
         return 1
     try:
         if args.command == "list":
@@ -3019,6 +3041,10 @@ def _intake_main(argv: list[str]) -> int:
             named = context_refs.parse_ref(args.ref, write_intake.NAMESPACE) is not None
             ref = args.ref if named else write_intake.ref_for(args.ref)
             result = write_intake.read(root, ref=ref)
+        elif args.command == "settle":
+            named = context_refs.parse_ref(args.ref, write_intake.NAMESPACE) is not None
+            ref = args.ref if named else write_intake.ref_for(args.ref)
+            result = write_intake_settle.settle(root, ref, args.outcome)
         else:
             result = write_intake.dismiss(root, args.ref, effect_checked=args.effect_checked)
     except OpError as error:
@@ -3588,6 +3614,7 @@ def _reclaim_schema_main(argv: list[str]) -> int:
 
     from . import init as init_module
     from .cli_ops import OpError
+    from .collection_store.connection import CollectionStoreError
     from .vault_store import cli_fence
 
     vault = Path(args.vault or os.environ.get("EXOMEM_VAULT_PATH") or ".")
@@ -3597,17 +3624,26 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     except OpError as error:
         print(f"evermatter reclaim-schema: {error.message}\n{error.remediation}", file=sys.stderr)
         return 1
+    except CollectionStoreError as error:
+        print(f"evermatter reclaim-schema: {error}", file=sys.stderr)
+        return 1
 
     if not report["removed"] and not report["declined"]:
         print(f"Nothing to reclaim: {vault} has no superseded schema copy.")
         return 0
 
     verb = "Removed" if report["applied"] else "Would remove"
-    print(f"{verb} {len(report['removed'])} file(s), {report['reclaimed_kb']} KB:")
+    if report.get("in_store"):
+        # The store holds the copies, and the service's projector deletes their files afterwards.
+        copies = len(report["removed"])
+        print(f"{verb} {copies} stored {'copy' if copies == 1 else 'copies'}, {report['reclaimed_kb']} KB:")
+    else:
+        print(f"{verb} {len(report['removed'])} file(s), {report['reclaimed_kb']} KB:")
     for relative in report["removed"]:
         print(f"  {managed_join(f'_Schema/{relative}')}")
     if report["declined"]:
-        print(f"Kept {len(report['declined'])} file(s):")
+        kept = len(report["declined"])
+        print(f"Kept {kept} stored {'copy' if kept == 1 else 'copies'}:" if report.get("in_store") else f"Kept {kept} file(s):")
         for entry in report["declined"]:
             print(f"  {managed_join('_Schema/')}{entry['path']} — {entry['reason']}")
     if not report["applied"]:
@@ -3837,7 +3873,8 @@ def _package_skills_main(argv: list[str]) -> int:
         help="Vault root whose real project-keys.yaml to overlay into the core skill. "
         "This is an explicit personalized build; omit for a generic, shareable archive. "
         "Personalized output defaults inside the supplied vault and cannot target public "
-        "repository or release paths.",
+        "repository or release paths. A vault that keeps its pages in the store needs --out, "
+        "because the default folder holds pages that the store owns.",
     )
     parser.add_argument(
         "--plugin-root",
@@ -3861,12 +3898,14 @@ def _package_skills_main(argv: list[str]) -> int:
         from .vault_store import cli_fence
 
         cli_fence.require("package-skills", vault)
+    from .collection_store.connection import CollectionStoreError
+
     try:
         report = package_module.package_skills(
             Path(args.out) if args.out else None,
             vault=vault,
         )
-    except (FileNotFoundError, OSError, ValueError) as e:
+    except (FileNotFoundError, OSError, ValueError, CollectionStoreError) as e:
         print(f"evermatter package-skills: {e}", file=sys.stderr)
         return 1
 
@@ -4614,6 +4653,7 @@ def _simple_review_main(argv: list[str]) -> int:
     triage_actions = {"dismiss", "snooze", "reopen", "competing"}
     disposition_actions = {"quiet", "off", "normal"}
     if argv and argv[0] in triage_actions | disposition_actions:
+        from . import context_refs
         from .review_state import DEFAULT_REASON, REASON_CODES, family_ref
 
         action = argv[0]
@@ -4629,9 +4669,9 @@ def _simple_review_main(argv: list[str]) -> int:
         parser.add_argument(
             "ref",
             help=(
-                "signal family name, or its exomem://review/family/<name> reference"
+                f"signal family name, or its {context_refs.SCHEME}://review/family/<name> reference"
                 if family
-                else "stable exomem://review/<id> reference"
+                else f"stable {context_refs.SCHEME}://review/<id> reference"
             ),
         )
         if action == "snooze":

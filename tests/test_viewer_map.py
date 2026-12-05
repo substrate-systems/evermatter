@@ -33,6 +33,7 @@ from exomem import (
     vault,
 )
 from exomem.__main__ import main
+from exomem.cli_ops import OpError
 from exomem.collection_store import connection as store_connection
 from exomem.governance import egress
 from exomem.governance.principal import library_scope, request_scope
@@ -330,7 +331,7 @@ def test_changed_source_bytes_cannot_be_rederived_against_an_old_snapshot(
 
 
 def test_interrupted_link_stream_cannot_fall_back_to_stored_author_edges(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warm_managed_cell,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, warm_managed_cell, vault_backend: str,
 ) -> None:
     root = tmp_path / "vault"
     _small(root)
@@ -350,6 +351,11 @@ def test_interrupted_link_stream_cannot_fall_back_to_stored_author_edges(
 
     monkeypatch.setattr(vault, "iter_body_wikilinks", interrupt)
     with request_scope(_external()):
+        if vault_backend == "store":
+            with pytest.raises(OpError) as refused:
+                commands.op_viewer_map(root)
+            assert refused.value.code == "GRAPH_READ_DEADLINE_REACHED"
+            return
         result = commands.op_viewer_map(root)
     assert result["state"] == "partial", result
     assert result["counts"]["eligible_edges"] is None
@@ -662,6 +668,54 @@ def test_stopped_inspection_never_claims_exact_totals(
     assert result["truncation"]
     assert result["counts"]["drawn_nodes"] == len(result["nodes"])
     assert result["counts"]["drawn_edges"] == len(result["edges"])
+
+
+def test_restricted_viewer_deadline_refuses_the_store_reply(tmp_path: Path, vault_backend) -> None:
+    """The governed deadline cannot turn a restricted map into a partial disclosure."""
+    root = tmp_path / "vault"
+    _small(root)
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=0))
+    try:
+        with request_scope(_external()):
+            if vault_backend == "store":
+                with pytest.raises(OpError) as refused:
+                    commands.op_viewer_map(root)
+                assert refused.value.code == "GRAPH_READ_DEADLINE_REACHED"
+                assert "Retry once" in refused.value.remediation and "max_nodes" in refused.value.remediation
+            else:
+                assert commands.op_viewer_map(root)["state"] == "partial"
+    finally:
+        request_budget.reset_current(token)
+
+
+def test_graph_neighbourhood_refuses_a_deadline_cut_only_for_a_filtering_store_caller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vault_backend: str,
+) -> None:
+    root = tmp_path / "vault"
+    _small(root)
+    budget = request_budget.RequestBudget(seconds=30)
+    original = epistemic_graph.GraphView.edge
+
+    def finish_budget(view, row):
+        result = original(view, row)
+        budget.deadline = 0
+        return result
+
+    monkeypatch.setattr(epistemic_graph.GraphView, "edge", finish_budget)
+    token = request_budget.set_current(budget)
+    try:
+        with request_scope(_external()):
+            if vault_backend == "store":
+                with pytest.raises(OpError) as refused:
+                    commands.op_graph_context(root, path=f"{NOTES}/source.md")
+                assert refused.value.code == "GRAPH_READ_DEADLINE_REACHED"
+                assert "Retry once" in refused.value.remediation and "max_nodes" in refused.value.remediation
+            else:
+                assert commands.op_graph_context(root, path=f"{NOTES}/source.md")["edges"]
+        with library_scope():
+            assert commands.op_graph_context(root, path=f"{NOTES}/source.md")["edges"]
+    finally:
+        request_budget.reset_current(token)
 
 
 @pytest.mark.parametrize("failure", ["missing", "incompatible", "unproven", "stale"])

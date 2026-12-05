@@ -1,0 +1,17 @@
+[
+  {
+    "code": "S",
+    "inputs": "snapshot",
+    "surface": "shipped",
+    "env": {"EXOMEM_DISABLE_EMBEDDINGS": ""},
+    "description": "The frozen vault as it is, served by this checkout with its semantic index on, to an agent with the shipped plugin, its hooks and the documented instruction block."
+  },
+  {
+    "code": "B",
+    "inputs": "snapshot",
+    "surface": "mcp",
+    "ablation": true,
+    "env": {"EXOMEM_DISABLE_EMBEDDINGS": ""},
+    "description": "Ablation: arm S's copy over bare MCP, with no plugin, hooks, instruction block or learning instruction."
+  }
+]

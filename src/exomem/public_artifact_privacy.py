@@ -209,6 +209,9 @@ _TEXT_BASENAMES = frozenset(
         ".gitkeep",
         "Dockerfile",
         "env.example",
+        # Go dependency manifests are text. Match their exact names.
+        "go.mod",
+        "go.sum",
         ".openspec-target",
         "LICENSE",
         "METADATA",
@@ -259,6 +262,21 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
         )
         for name in ("label.png", "card.png")
     ),
+    # The picture-recall replay's invented images, which picture_phase_images.py draws as plain shapes.
+    *(
+        BinaryProvenance(
+            f"benchmarks/membench/outcome/incidents/cases/seeds/picture-phase-recall/Evidence/Photos/image/{name}",
+            "invented plain-shape image that picture_phase_images.py draws",
+        )
+        for name in (
+            "IMG_20250308_101422.jpg",
+            "IMG_20250315_103105.jpg",
+            "IMG_20250412_110247.jpg",
+            "IMG_20250426_094810.jpg",
+            "IMG_20250614_172033.jpg",
+            "IMG_20250628_174109.jpg",
+        )
+    ),
     # Each committed sample in a binary or provenance-checked format is named: a glob
     # here would also admit any file added under that folder later, and fnmatch's
     # `*` crosses directories.
@@ -284,6 +302,7 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
             "sample.pdf",
             "sample.pptx",
             "sample.rtf",
+            "sample.srt",
             "sample.xlsx",
         )
     ),

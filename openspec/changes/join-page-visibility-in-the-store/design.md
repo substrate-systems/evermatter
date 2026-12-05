@@ -18,7 +18,7 @@ The worth of the change is correctness by construction, the end of per-reader fi
 - Decisions for each request grow with the number of distinct scope sets, not with the number of pages.
 - One membership kernel. The store holds its output.
 - Links resolve for each caller's view, in SQL.
-- A reader that reads a protected table outside a governed view fails CI. In production it fails closed once its table family is fully converted.
+- A reader that reads a protected table outside a governed or trusted view fails CI. In production it fails closed once its table family is fully converted.
 - Every declared store-load budget stays met.
 
 **Non-Goals**
@@ -125,7 +125,7 @@ Batch 1 also measures the absence window after a release upgrade at the load tar
 
 ### D5. The admitted view
 
-The request builds the admitted view once and holds it on the request scope (`_RequestScope` in `src/exomem/vault_store/read.py:775`). It serves the caller it was built for: a governed statement for another caller in the same request is refused, so a request that loops over actors or narrows its purpose never reads the first caller's levels. A reader that decides for an explicit caller gets a view of its own for that identity before it converts (task 4.7). It holds:
+The request builds its default admitted view at first use. A governed statement for a different caller or purpose needs its own view. `StoreSnapshot.governed` binds the explicit caller and purpose for the statement's context, then restores the previous binding. The request keeps one view per caller and purpose until it ends. An admitted view holds:
 
 - **Filtering.** Whether `restricted_release_filter` returns a filter (`egress.py:9013`). That covers a fenced owner, RAW authority and a bound writer's collection views. For an unfiltered caller, the scope-set predicate is switched off once for each statement. Tombstones still apply.
 - **Blocked.** The policy is blocked (`policy.blocked`), the principal is unresolved, or the connector boundary is unavailable. A blocked filtering caller gets no rows from any governed view, because each egress site refuses first today (`egress.py:1241`, `egress.py:3549`).
@@ -147,16 +147,19 @@ The store creates the TEMP views when a connection opens, before `PRAGMA query_o
 
 | View | Level | For |
 |---|---|---|
-| `named_pages` | 1 and up | identity resolution (`_visible_candidates` at `egress.py:2860`, test at `egress.py:2899`) |
+| `named_pages` | 1 and up | the pages a caller may know by name: `find` admission (D8). Identity resolution applies the same floor in egress (`_visible_candidates`) and reads its owners on trusted views (D9) |
 | `released_pages` | `RELEASE_FLOOR` and up | lists, graph, links, counts |
 | `full_pages` | `LEVEL_FULL` | dataset values and history |
 | `notice_pages` | 1 to 4 | notices that `find` shows in spare slots |
 
 Built on these:
 
-- `released_links` (D7).
-- `released_edges`: both ends and the authoring page must be released, and targets come from `released_links`.
-- `released_nodes`, `released_units` and `released_inbound`.
+- `released_links` serves dependency rows whose authoring page is released. It keeps the authored target for the D7 resolver.
+- `released_edges` and `released_nodes` filter owned graph rows before the reader applies a limit or count. The reader still checks that both ends and the authoring page are released.
+- `released_units` serves the unit identities (`store_unit_ids`) whose parent page is released: a join to `released_pages` on `parent_path`, exposing the id, `parent_path`, `parent_ref` and anchor. A unit whose page is gone belongs to no caller. `released_unit_parents` serves the parent refs (`graph_parent_refs`) of released pages.
+- `released_inbound` and `released_inbound_sources` govern inbound rows and stems for the owned pages that support them.
+
+The D7 fallback keeps the current resolver for a released authored source. Graph derivation still uses the Knowledge Base corpus. Inbound reads also cover unowned sources in the vault corpus. Keep the existing keyed lookup and release check for eligible unowned candidates before they affect a reply, limit or basename count. A governed join on `released_pages` cannot decide those candidates.
 
 `released_inbound` keeps the inbound scan rule (`_select_inbound_wikilinks` at `vault.py:10242`). A link counts only when its text, with the anchor removed, equals the target's full path, its path without `Knowledge Base/`, or its basename when that is unique among released pages. A link by a frontmatter title that differs from the basename does not count, and `find_inbound_wikilinks` defaults to `lineage=True` (`vault.py:9966`, `vault.py:10000`), so a link by a prior path does count. The reader resolves the prior paths with `lineage_link_targets` (`vault.py:9904`) and reads the rows for each of them.
 
@@ -166,7 +169,7 @@ D9's registry classifies every table of the store file as mapped to one of these
 
 ### D7. Link candidates resolve for each view, before the graph readers convert
 
-Store `link_candidate(name_key, candidate_path, axis_rank)`, keyed by the link's name key. Source pages reach name keys through `graph_dependencies`. So a new homonym adds one row and does not touch every page that links the name.
+If the rank proof passes, store `link_candidate(name_key, candidate_path, axis_rank)`, keyed by the link's name key. Source pages reach name keys through `graph_dependencies`. So a new homonym adds one row and does not touch every page that links the name.
 
 For each view, the released candidates with the lowest rank win:
 
@@ -174,7 +177,7 @@ For each view, the released candidates with the lowest rank win:
 - several winners: the link is ambiguous;
 - none: the link is unresolved. A reader that reads placeholders gets a placeholder. A reader that drops them gets nothing.
 
-This must equal `_normalize_wikilink` with `visible` (`src/exomem/vault.py:11064`). The proof runs first, on the homonym cases of task 3.5 of `make-vault-store-canonical`. Until then the equivalence is unverified.
+The rank query must match `_normalize_wikilink` with `visible` on the homonym cases of task 3.5 of `make-vault-store-canonical`. The migrated general resolver chooses an unowned exact root path that `released_pages` omits. This refutes the broad rank claim. Graph rank equivalence within the graph’s eligible corpus remains unproved. Batch 4 keeps homonym-group re-resolution and its placeholder handling. The candidate table and the resolution deletions depend on a passing proof.
 
 Name mentions keep vault-wide ambiguity. The entity-mention change accepted that disclosure. It is not a consequence of this rule.
 
@@ -190,13 +193,13 @@ The authorizer guards against honest mistakes by code in this repository. It is 
 
 **Static rules** apply to every plain request reader, the owner's included:
 
-- Allow SELECT, READ, FUNCTION, RECURSIVE, TRANSACTION and a closed list of read-only PRAGMAs. FTS5 issues `data_version`. Deny every other action. A probe on a stock SQLite shows PRAGMA writes, DDL and ATTACH refused.
-- Allow a read of a protected table only when the innermost view is one of the connection's random-named inner views. In the probe, a CTE named like a public view is refused, while recursive walks and counts over governed views work.
+- Allow SELECT, READ, FUNCTION, RECURSIVE, TRANSACTION and a closed list of reader PRAGMAs. FTS5 issues `data_version`. Only `busy_timeout` can set a connection value, so a budgeted read can stop waiting. Deny every other action, including DDL and ATTACH.
+- Allow a read of a protected table only when the innermost view is one of the connection's random-named inner views or trusted views. In the probe, a CTE named like a public view is refused, while recursive walks and counts over governed views work.
 - The rules never depend on the request, because SQLite authorizes at prepare time. A cached statement therefore stays valid across requests.
 
 Batch 2 repeats each probe on the bundled SQLite. The existing action whitelist of `_head_only` (`connection.py:692`) is the pattern.
 
-**Trusted access.** Governance kernel reads and background builders use trusted system views. Only the governance module hands out their names. The Records query reader (`open_query_reader`) binds the governed views but installs no authorizer, so record mode does not see a page read made through `records_page_snapshot`.
+**Trusted access.** A trusted system view reads a protected table whole. Four kinds of reader hold one: governance kernel reads, background builders, writers with their existence and integrity checks, and reads of paths that the caller names (the byte chokepoint, point metadata, link-target existence, identity rows). From batch 4 two more kinds hold one: a restricted graph reader that cuts the trusted source to its released rows (`graph_released.Released`) before any limit or count, and a restricted reader that checks each row's pages before it counts ("How batch 4 reads its tables" below). Only `governance.trusted_views` hands out their names, through `name` and `source`. A grep for `trusted_views.`, `_trusted(`, the wrappers of `source` (`trusted_source(`, `unit_source(`, `edge_source(`) and `Released.of(` lists every holder. A trusted read that serves a caller returns paths, and the terminal postfilter (D11) decides each of them. That postfilter does not reach a count, a total or any other figure built from rows, so a reader that counts pages for a caller filters each row before it counts, or reads a governed view. The Records query reader (`open_query_reader`) binds the governed views but installs no authorizer, so record mode does not see a page read made through `records_page_snapshot`.
 
 **What is protected.** The guard covers the vault store database file only. In store mode that file holds the owner tables, the lexical catalogue, the graph, inbound and unit tables and the collection-schema store tables, Records tables included.
 
@@ -213,29 +216,33 @@ A mapped table becomes protected with the batch that converts its readers. `page
 |---|---|---|---|
 | `store_pages` | path, body, metadata | `named_pages`, `released_pages` and `full_pages`, which expose path, level and metadata and never `body`. The byte chokepoint reads a body through a trusted view | batch 2 |
 | `page_admission` | path, subject | read inside the inner views of every page view, for the stale route | batch 2 |
-| `identities`, `prior_paths` (`memory_refs.py:1979`, `:1989`) | a path with its id; a prior path with the page that claims it | `named_pages`: identity resolution returns a path only for a named page | batch 2 |
+| `identities`, `prior_paths` (`memory_refs.py`, `prior_claims.py`) | a path with its id; a prior path with the page that claims it | trusted views for every reader. A caller's identity resolution (`resolve_visible_identifier`) already drops each owner below `LEVEL_NOTICE` as if it were absent (`_visible_candidates`), at a cost bounded by the owners of one id, so a join to `named_pages` would repeat that filter | batch 2 |
 | `page_scope_set`, `scope_set`, `scope_set_queue` | path, scope ids | read inside the inner views for the currency proof. The derivation and the pass read trusted views | batch 2 |
 | `store_unit_ids` | `parent_path`, anchor | `released_units`: the parent page must be released | batch 4 |
-| `store_relationships` (`collection_store/schema.py:1341`), `store_relationship_history` | `target_page_path`; history reason text | `released_edges`: both ends and the authoring page must be released. A history row follows its relationship | batch 4 |
-| `store_unit_block_names`, `store_unit_block_conflicts` | path, block name | `released_units` | batch 4 |
-| `store_unit_referrer_reviews` | source and target path | `released_edges` | batch 4 |
+| `store_relationships` (`collection_store/schema.py:1341`), `store_relationship_history` | `target_page_path`; history reason text | no governed view. A restricted reader reads the trusted source and checks each row's pages before it counts (`unit_edges._visible_relationships`). A history row follows its relationship | batch 4 |
+| `store_unit_block_names`, `store_unit_block_conflicts` | path, block name | no governed view. Only the owner's block-name review (audit's block-name findings are the owner's) and the writers read them, on the trusted source | batch 4 |
+| `store_unit_referrer_reviews` | source and target path | no governed view. A restricted reader reads the trusted source and checks each source page before it counts (`referrer_review.pages` with `owner=False`) | batch 4 |
 | `graph_nodes` | path, title, `text` | `released_nodes`, which exposes identity and metadata columns and not `text` | batch 4 |
-| `graph_edges`, `graph_unit_links` | source and target paths | `released_edges` | batch 4 |
-| `graph_parent_refs` | path | `released_units` | batch 4 |
-| `graph_dependencies`, `graph_dependency_coverage` | source path, raw targets | `released_links`: the source page must be released | batch 4 |
-| `link_candidate` (D7) | candidate path | `released_links`: only released candidates rank | batch 4 |
-| `inbound_links`, `inbound_sources` | source path, link line, stem | `released_inbound`, with the context exception of D6 | batch 4 |
+| `graph_edges` | source and target paths | `released_edges` | batch 4 |
+| `graph_unit_links` | source path, unit target | the trusted source, cut to released authoring pages by `graph_released.Released` | batch 4 |
+| `graph_parent_refs` | path | `released_unit_parents`, the parent-ref part of `released_units` | batch 4 |
+| `graph_dependencies`, `graph_dependency_coverage` | source path, raw targets | `released_links` for governed owned source reads. Keyed unowned source reads keep their release check | batch 4 after both paths are audited |
+| `link_candidate` (D7) | candidate path | `released_links`: only released candidates rank | batch 4 if the rank proof passes |
+| `inbound_links`, `inbound_sources` | source path, link line, stem | `released_inbound` for owned sources and stems. The table’s trusted view serves the keyed unowned and writer checks | batch 4 after both paths are audited |
 | `pages` (lexical) | path, title, metadata | `named_pages` and `released_pages` | batch 5 |
-| `wikilink_keys` | path, name keys | the source of `link_candidate` rows (D7), read through `released_links` | batch 5 |
+| `wikilink_keys` | path, name keys | the link resolver reads keys. If the rank proof passes, these keys supply `link_candidate` rows | batch 5 |
 | `semantic_units`, `unit_row_keys`, `unit_revisions` | `parent_path`, unit text, row keys | `released_units` | batch 5 |
 
-**Excluded entries.** The registry gives each of these a reason, grouped here by class:
+**How batch 4 reads its tables.** A reader that serves a restricted caller takes one of three shapes. It reads a governed view. Or it cuts a trusted source with the predicates of `graph_released.Released` before any limit or count; those predicates test membership in `released_edges`, `released_nodes` and `released_pages`, so a column that no governed view exposes (an edge's relation, a node's `text`) is still served. Or it reads a trusted source and checks each row's pages (`egress.full_release_among`) before it counts: `unit_edges.relationship_page`, which `read_memory` calls, and `referrer_review.pages` with `owner=False`. A row that reaches a path outside the store is decided by each member the store holds; a member outside the store keeps its reader's release check (D6). The writers, the projector, rollback, graph proof and maintenance, and the owner's reads use the trusted source of each table. A writer that reads for a restricted caller keeps the per-row view check that it already makes (`unit_edges._write_visible_edges`). The relationship, referrer-review and block-name tables have no governed view: a restricted reader added later reads them in the third shape, or the batch that adds it adds a view.
+
+**Excluded entries.** `vault_store/store_guard.py` classifies these tables and gives each exclusion a reason.
 
 - Unit aliases and anchor requests (`store_unit_aliases`, `store_unit_anchor_requests`) hold a unit ref or id and no path. A reader reaches the unit through `store_unit_ids`, which `released_units` governs.
 - Binary and manifest tables (`store_binaries`, `store_manifest`) hold path, hash and size and no text. `children()`, `page_paths()` and the byte chokepoint read them on trusted views, and the per-path chain decides an artifact that a caller names.
 - Held edits (`store_held`) hold the body of an outside edit. `vault_store/held.py`, the importer and the projector read them on trusted views.
 - Builder and writer bookkeeping holds a path or operation and no text. It covers `store_audit`, `store_projection_queue`, `store_derivation_queue`, `graph_dependency_pass` (path and link names) and `catalogue_changes`, the lexical change journal (`lexstore.py:4435`, created in the store file by `adopt_change_journal` at `vault_store/rederive.py:361`). Trusted views read them.
-- The FTS tables (`fts`, `title_fts`, `tri`, `unit_fts`) hold indexed text. FTS5's own shadow reads look exactly like direct reads in the probe.
+- The FTS tables (`fts`, `title_fts`, `tri`, `unit_fts`, `name_mention_fts`) hold indexed text. FTS5's own shadow reads look exactly like direct reads in the probe.
+- `graph_name_mention_pass` and `graph_name_mention_pass_entities` track name walks. The builder reads them. A status read looks up a walk by an Entity path or name the caller already holds.
 - `graph_meta` names no page.
 - Records tables (`items`, `item_versions`, `projection_state`, `held_candidates`, `collection_manifests` and the rest, each named in the registry) keep their rows on the collection governance layer (Non-Goals).
 
@@ -249,17 +256,17 @@ A mapped table becomes protected with the batch that converts its readers. `page
 
 A later batch that converts a reader of a sidecar file adds that file to the schema-walk check, with its own registry entries, inner views and binding. How a sidecar connection gets page levels is a design decision for that batch, because ATTACH is denied by the static rules. This change does not settle it. Batch 5 does that for the files that its readers use. `page_names` keeps vault-wide name ambiguity on purpose (Deliberate differences), and the guard decides each path that it returns.
 
-**The `StoreSnapshot` methods split by use** (`read.py:210`):
+**The `StoreSnapshot` methods split by use** (`vault_store/read.py`, class `StoreSnapshot`):
 
-- Existence and integrity checks read a trusted view. They are `children()` for the write-path collision and spelling check (`read.py:255`; `vault.py:1105`, `vault.py:8133`; `path_variants.py:103`) and `page_paths()` (`read.py:281`) for store-or-disk routing (`served_lookup` at `read.py:1335`) and the inbound walk (`vault_store/targets.py:119`). They return no page content to a caller. The write-path checks keep one existence signal on purpose (see Deliberate differences).
-- Listings that return pages to a caller (`pages`, `index_folder_counts`) read governed views.
+- Existence and integrity checks read a trusted view. They are `children()` for the write-path collision and spelling check (`vault.py:1105`, `vault.py:8133`; `path_variants.py:103`) and `page_paths()` for store-or-disk routing (`served_lookup`) and the inbound walk (`vault_store/targets.py:119`). They return no page content to a caller. The write-path checks keep one existence signal on purpose (see Deliberate differences).
+- `pages` and `index_folder_counts` read a trusted view. Their callers are mostly writers, maintenance jobs and index builders, which need every page: a restricted writer that moved or deleted a folder from a filtered list would leave its withheld pages behind. `read.listing` (`vault_store/read.py`, called from `reserved_paths._stored_tree`) reads a trusted view for the same reason: it serves the generic tree, which directory delete, trash recovery, lifecycle and companion code walk, and `list_directory` keeps its per-path filter on that tree. The directory reader's `_stored_entries` (`vault_store/directory.py`) reads a trusted view for each of its callers: the adoption census and the case-folded path resolution in egress decide over every page, and overview filters each page through its release walk filter before it counts. Overview decides a folder from the pages that pass that filter, so a folder that holds only withheld pages is absent from its tree and its totals, and its missing-folder answer stays `NOT_FOUND`.
 - `page_bodies_before` stays on a trusted view. Its callers present each page through per-page presentation.
 
 The byte chokepoint reads one named path through a trusted view.
 
 **Rollout.**
 
-1. CI runs the authorizer in record mode over the registered-read run, from batch 2. Any protected read outside a governed view fails the build. The schema-walk check fails the build when a table of the store file has no registry entry.
+1. CI runs the authorizer in record mode over the registered-read run, from batch 2. Any protected read outside a governed or trusted view fails the build, so every read names its source. The record-mode allowance lists the reads that name none yet. The readers that still owe a governed view are the batches' tasks, not that allowance. The schema-walk check fails the build when a table of the store file has no registry entry.
 2. Production denies a table family once its last reader has converted.
 
 The authorizer does not stop deliberate bypass by in-process code.
@@ -281,7 +288,7 @@ Governed views exist only in store mode. File mode keeps its frozen function rou
 1. Every answer comes from the currency proof (D3), the stale route or a named exception (D4). A stale row never answers, and a page without an answering row is absent for a filtering caller.
 2. Unresolved membership, a blocked admitted view, an unbound connection or a page in the pending lineage set never releases a row to a filtering caller.
 3. A container child is a named exception. `_decide_path` releases it only while its bound parent is at `LEVEL_FULL` and still has the bound hash (`container_parent_allows` at `egress.py:2409`). Once container children get a stored row (D4), the governed views name the same join on the parent's level in the admitted view as the mechanism.
-4. A converted reader reads page-bearing derived tables only through governed views.
+4. A converted reader reads page-bearing derived tables only through governed views. Every other read of a protected table goes through a trusted view, under the rules of Trusted access (D9).
 5. No caller verdict is stored. An in-process memo is allowed only when its key covers every input that it reads. Today that means `_DECISION_MEMO`, the kept decisions of D14 of `make-vault-store-canonical`, `admission_memo`, the admitted statistics and D13's map.
 
 ## Deliberate differences
@@ -303,7 +310,7 @@ Four cases stay exceptions to "as if absent", as they are today. They are not am
 
 ## Parity proof
 
-1. **Equality check.** Run it on a small generated vault, for each drill caller layout and each registered read that has an argument generator: `R(vault, V) = R(vault minus V's withheld pages, V)`. Normalise revisions, cursors, receipts and timestamps first. The base-commit run lists its differences. Each one must map to a named difference or exception, or be fixed.
+1. **Equality check.** Run it on a small generated vault for each drill caller layout and each registered read that has an argument generator. Compare the read with the same read after removing the caller's withheld pages. Use the scalar release decision to identify those pages and check the fixture's known permissions. Normalise revisions, cursors, receipts and timestamps first. Each remaining difference must map to a named difference or exception, or be fixed.
 2. **Canary run.** Run every registered read, enumerated from the registry, under a filtering caller. It fails on any canary path, title or count. A new read joins it with no test of its own. The equality check also needs the read's argument generator.
 3. **Authorizer** in record mode over the same run, and the schema-walk check of D9 over a migrated store.
 4. **Old against new,** for each converted reader, recorded in its pull request.
@@ -311,14 +318,14 @@ Four cases stay exceptions to "as if absent", as they are today. They are not am
    - page commit, parent change, policy-document edit and release upgrade;
    - under a sensitivity policy, a parent's class rises with no byte change, and its part is absent until the pass re-derives it;
    - a filtering writer's write-path existence check sees a withheld page, as today, and a case-variant sibling is refused;
-   - a conflicted policy, a part during a pass, a page in pending lineage, a detached Records command and an inbound title link;
+   - a conflicted policy, an inheriting frame during a pass, a page in pending lineage, a detached Records command and an inbound title link;
    - sensitivity publication and pending lineage;
    - session grant and tombstone;
    - a RAW-marked page gets no row and is released only through its named exception;
    - blocked policy and its recovery, a fail-closed access file (the recall-exclusion function excludes every path and no row changes), unresolved principal, unresolved membership and unbound worker (the view predicate raises an error);
    - migration, rollback and git revert.
 
-These run in the pull request tier only when a reader or a governance module changes, and in full on `main`.
+The pull request tier runs these checks when their test modules change. The merge queue runs the core shards for code changes. The main and Full tiers retain the complete checks.
 
 ## Scale budget
 
@@ -336,7 +343,7 @@ The change keeps the declared store-load budgets (`store-load-drill` and its fou
 - **Per request.** One decision for each distinct scope set, plus the named exceptions, which are memoized.
 - **Per row.** SQL index probes. Python runs only for rows on the stale route and for named exceptions, and after the first touch those are memo lookups. A reader that filters recall exclusion also calls the recall-exclusion function for each candidate path, as today's `indexable_filter` (`access.py:355`) is called.
 - **Writes.** One membership evaluation for each derived page. A pass costs one for each page, on the store thread and outside the warm-up. A release upgrade or a policy-document edit starts a pass. Each sweep of the retry evaluates every `unresolved` row again, including the frames of a removed parent. A session grant, the purpose and audience that a caller presents, and a tombstone start none.
-- **Statement count.** A hub's visible inbound count is one statement.
+- **Statement count.** One statement reads a hub's admitted owned rows. Eligible unowned sources and failed intents keep their separate admission decisions.
 
 ## What it deletes
 
@@ -344,8 +351,8 @@ In store mode, as each family converts:
 
 - the loop of `_stored_admission_many` (`egress.py:2511`) for converted readers;
 - the published verdicts and the `_page_signatures` walk, for `find` admission (`lexstore.py:7134`, `lexstore.py:14346`);
-- after D7, in `GraphView`: `_kept_many` (`epistemic_graph.py:17778`), the store branches of `target_changes` and `_withheld_name_keys`, the restricted `_derive` (`epistemic_graph.py:17656`) and the homonym cache (`epistemic_graph.py:16493`);
-- the visibility loop of `_select_inbound_wikilinks` (function start at `src/exomem/vault.py:10242`).
+- if the D7 rank proof passes, in `GraphView`: `_kept_many` (`epistemic_graph.py:17778`), the store branches of `target_changes` and `_withheld_name_keys`, the restricted `_derive` (`epistemic_graph.py:17656`) and the homonym cache (`epistemic_graph.py:16493`);
+- the visibility loop of `_select_inbound_wikilinks` for sources that `released_inbound` already governs.
 
 What stays:
 
@@ -386,8 +393,8 @@ Failure modes:
 - **One relation.** A converted reader filters through one admitted relation, in SQL, before `LIMIT`, `COUNT` and recursion. Decisions are made once for each scope set for each request, and links resolve for each view after batch 3.
 - **No stale answers.** A stored scope set answers only under the full currency proof. Only a simple page is re-evaluated from its stored subject. Every other page waits for the pass.
 - **Fail closed.** For a filtering caller, a blocked policy, an unresolved principal, unresolved membership or an unbound connection releases nothing.
-- **CI catches a skipped relation.** CI fails on any protected-table read outside a governed view, on any table of the store file that has no registry entry, and on any canary leak, across all registered reads.
-- **Production defence in depth.** A fully converted family is refused outside governed views, and the scalar terminal check re-decides every path that a result names.
+- **CI catches a skipped relation.** CI fails on any protected-table read outside a governed or trusted view, on any table of the store file that has no registry entry, and on any canary leak, across all registered reads.
+- **Production defence in depth.** A fully converted family is refused outside governed and trusted views, and the scalar terminal check re-decides every path that a result names.
 - **Budgets.** The declared store-load budgets stay met, because the stale route and the named exceptions are today's work, and an absent row costs less to read.
 
 **It does not claim**
@@ -406,7 +413,7 @@ Failure modes:
 ## Batches
 
 1. **Scope-set table, epoch, pass, currency proof and the named-exception count.** Dark: no reader uses it. Risk: stored data. Revert: git revert.
-2. **Admitted view, binding, governed page views, the authorizer in CI record mode, and the equality and canary checks.** It also converts identity resolution and the page listings that read store tables. Risk: disclosure. Revert: git revert.
+2. **Admitted view, binding, governed page views, the authorizer in CI record mode, and the equality and canary checks.** It also gives a governed or trusted source to every read of the batch-2 tables that the registered-read run reaches, and to the reads beyond it that review found. Before production denies a family, task 4.3 audits every read of its tables in the code. The page listings that serve a caller keep their per-path filter until task 6.4. Risk: disclosure. Revert: git revert.
 3. **D7, equivalence proof first.** Risk: stored data. Revert: git revert. If the equivalence fails, batch 4 keeps homonym-group re-resolution.
 4. **Every reader of the graph and inbound families,** then production deny for those families, then the deletions. The readers are `neighbors_for`, `graph_context`, relation participants, `read_connections`, `relation_census`, `topic_brief`, `unit_embeds`, `unit_moves`, `epistemic_dimensions`, `dreamer_families`, the viewer map, `list_inbound_links` and the move-or-delete inbound check. Risk: disclosure. Revert: git revert.
 5. **Admission for `find`, `ask_memory`, the working set and activation (D8).** It also adds each sidecar file that its readers use to the schema-walk check, with that file's inner views and binding (D9). Risk: recall behaviour. Revert: git revert. It depends only on batch 2.
@@ -421,7 +428,7 @@ The sensitivity change lives on its own branch and changes different requirement
 
 ## Open Questions
 
-The owner decided questions 1 and 2 on 2026-11-30. Question 3 is deferred until batch 1 has a measurement.
+The decisions below set the scope of the conversion and the upgrade behaviour.
 
 1. **Store-only graph and curation features. Decided: yes.** New graph and curation features ship for store-mode vaults only. A file-mode vault answers that the feature needs store mode. File-mode vaults include any vault not yet migrated, and a Windows vault until native acceptance. No batch pays for file-mode parity.
 2. **Withheld pages are absent as the single rule. Decided: yes (2026-11-30).** "Withheld pages are absent" is the only rule. It has five effects that a restricted caller can see:
@@ -435,9 +442,7 @@ The owner decided questions 1 and 2 on 2026-11-30. Question 3 is deferred until 
 
    After the decision, review clarified that a fenced owner is a filtering caller, and that a release upgrade under a sensitivity selector opens the same window as a policy-document edit. Both were reported to the owner on 2026-11-30.
 
-3. **Deferred: the absence window after a release upgrade.** If batch 1 shows that the pass takes too long at the load target, the owner decides what to do about it, with the measurement. The epoch keeps the release version until then. Two options exist:
-   - Keep the release version in the epoch and accept the window.
-   - Tie the existing scope-set version to the membership code, with a check that fails when the evaluation code changes and the version does not. The release version can then leave the epoch, and a release starts no pass.
+3. **Absence after a release upgrade. Decided: accept the window.** Keep the release version in the epoch. Each upgrade starts the background pass, and the affected pages stay absent until the pass re-derives them.
 
 Three points are decided and open to objection:
 

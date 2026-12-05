@@ -37,12 +37,19 @@ LIVE_PATHS = {
     "infra/key-custodian/src/keycustodian/cells.py",
     "infra/ansible/roles/k3s/files/audit-policy.yaml",
     "infra/cellctl/tests/test_k3s_integration.py",
+    # The outage case installs the same Kyverno profile as the hosted admission suite.
+    "tests/test_hosted_k3s_admission.py",
     # The real-S3 export transport tests run only in the live job.
     "infra/cellctl/tests/test_export_storage.py",
     "infra/cellctl/src/cellctl/exports.py",
     "src/exomem/cloud_export.py",
     "src/exomem/cell_backup.py",
     "src/exomem/cloud_grant.py",
+    # The protected executor scenario runs these modules in the executor image.
+    "src/exomem/cloud_executor_service.py",
+    "src/exomem/cloud_restore_permission.py",
+    "src/exomem/cloud_mount.py",
+    "src/exomem/cloud_service_config.py",
     # The export Jobs run this step module, which the real export test drives.
     "src/exomem/cloud_export_steps.py",
     ".github/actions/free-runner-disk/action.yml",

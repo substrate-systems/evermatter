@@ -1117,7 +1117,7 @@ def read_published_identity(vault_root: Path, *, wait_seconds: float = 0.0) -> r
     try:
         path = index_paths.sidecar_path(vault_root, nonblocking=True)
         with reserved_paths._subsystem_authority_scope("embedding_index"), reserved_paths._identity_coordination_scope(
-            vault_root, descriptor_ids=("embeddings-store",), identity_may_change=False,
+            vault_root, descriptor_ids=("embeddings-store",),
             deadline=time.monotonic() + wait_seconds,
         ), reserved_paths._sqlite_owner_target_scope(vault_root, path, "embeddings-store", create=False) as retained:
             with contextlib.closing(_sqlite_connect_owned(
@@ -1229,7 +1229,6 @@ class EmbeddingIndex:
                     with reserved_paths._identity_coordination_scope(
                         self.vault_root,
                         descriptor_ids=("embeddings-store",),
-                        identity_may_change=False,
                     ):
                         return self._connect_owned(path, create=False)
                 except FileNotFoundError:
@@ -2597,15 +2596,16 @@ class EmbeddingIndex:
         """Whether the last background corpus-matrix load failed and no later load has succeeded."""
         return self._matrix_load_failed_at is not None
 
-    def start_corpus_matrix_load(self) -> threading.Thread:
-        """Start the one background corpus-matrix load, or return the one running."""
+    def start_corpus_matrix_load(self) -> threading.Thread | None:
+        """Start or return the background matrix load when its worker can admit it."""
+        from . import managed_stop
+
         with self._matrix_load_lock:
             loading = self._matrix_load
             if loading is None or not loading.is_alive():
-                loading = threading.Thread(
-                    target=self._load_corpus_matrix, name="exomem-matrix-load", daemon=True
+                loading = managed_stop.start_work_thread(
+                    self._load_corpus_matrix, name="exomem-matrix-load",
                 )
-                loading.start()
                 self._matrix_load = loading
             return loading
 
@@ -2629,7 +2629,8 @@ class EmbeddingIndex:
         backoff = MATRIX_LOAD_RETRY_SECONDS * 2 ** min(self._matrix_load_failures - 1, 6)
         if failed_at is not None and time.monotonic() - failed_at < backoff:
             raise RuntimeError("the background corpus matrix load failed; retrying after a backoff")
-        self.start_corpus_matrix_load()
+        if self.start_corpus_matrix_load() is None:
+            raise recall_space.CorpusMatrixCold("corpus matrix load is held for a managed stop")
         raise recall_space.CorpusMatrixCold("corpus matrix is loading")
 
     def _load_corpus_matrix(self) -> None:
@@ -3191,6 +3192,8 @@ class EmbeddingIndex:
 
     def prepare_passage_terms(self) -> threading.Thread | None:
         """Start the one background lexical backfill, or return the one running."""
+        from . import managed_stop
+
         if not self.path.exists():
             return None
         with self._terms_lock:
@@ -3199,10 +3202,9 @@ class EmbeddingIndex:
                 return running
             if self._terms_backing_off():
                 return None
-            running = threading.Thread(
-                target=self._backfill_passage_terms, name="exomem-passage-terms", daemon=True
+            running = managed_stop.start_work_thread(
+                self._backfill_passage_terms, name="exomem-passage-terms",
             )
-            running.start()
             self._terms_backfill = running
             return running
 

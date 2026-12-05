@@ -108,6 +108,15 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
+class HeadingUnitCount(NamedTuple):
+    """One stored heading form's counts and requested examples."""
+
+    headings: int
+    pages: int
+    compact: int | None
+    example_paths: tuple[str, ...]
+
+
 @dataclass
 class _CatalogReadView:
     """One request's SQL snapshot, never a snapshot of independent stores."""
@@ -1619,6 +1628,7 @@ _REPAIR_MAX_PARKED_SECONDS = 300.0
 #: fine and the writer simply had the lock. Asking again from a background
 #: thread, which may wait the full 30s, is the proportionate answer.
 _DEFERRED_UPSERTS: dict[Path, set[Path]] = {}
+_STOP_REPAIR_RECORD_LOCK = threading.Lock()
 #: Vaults where a full rebuild is genuinely required -- a failed store, a
 #: sqlite error, a noncurrent schema. These are NOT contention, and none of
 #: them is fixed by re-applying rows. A source that moved is not one either:
@@ -1816,6 +1826,7 @@ def _log_catalogue_materialized(
 _REPAIR_CAUSES: dict[Path, set[RepairCause]] = {}
 _REPAIR_PROGRESS: dict[Path, dict[str, object]] = {}
 _REPAIRS_LOCK = threading.Lock()
+_MANAGED_REPAIR_WAKE = threading.Event()
 #: Reconcile source-proof outcomes — stable, content-free counters ONLY (no
 #: vault paths, note names, or content). ``prepared`` counts scopes an
 #: off-barrier walk proved; ``proof_mismatch`` counts scopes the walk refuted;
@@ -3135,12 +3146,157 @@ def request_lag_repair(vault_root: Path) -> None:
 
 
 def retry_pending_repair(vault_key: Path) -> bool:
-    """Retry preserved work for a resolved vault key; report pending or active work.
+    """Retry eligible work for a resolved vault key and report when it is pending or active.
 
     The runtime resolves the key once, so idle checks need only the queue lock.
     This seam never observes the sources or creates a new repair claim.
     """
-    return _schedule_repair(vault_key, pending_only=True)
+    return _catalog_usable() and _schedule_repair(vault_key, pending_only=True)
+
+
+def wait_for_repair_request(stop: threading.Event, backoff: float) -> bool:
+    """Wake a managed recovery on a new claim, or retry after its backoff."""
+    from . import managed_stop
+
+    if managed_stop.worker_directory() is None:
+        return not stop.wait(backoff)
+    _MANAGED_REPAIR_WAKE.wait(backoff)
+    _MANAGED_REPAIR_WAKE.clear()
+    return not stop.is_set()
+
+
+def wake_managed_repair_recovery() -> None:
+    _MANAGED_REPAIR_WAKE.set()
+
+
+def _pending_repair_lag(vault_key: Path) -> bool | None:
+    """Classify a queued repair; the caller holds the queue lock."""
+    if vault_key in _FULL_REBUILD_REQUESTED:
+        return vault_key in _LAG_ONLY_REBUILDS
+    if _DEFERRED_UPSERTS.get(vault_key):
+        return True
+    return None
+
+
+def preserve_pending_managed_repair(vault_root: Path) -> None:
+    """Preserve queued work on an ordinary stop under the shared permit."""
+    from . import managed_stop
+
+    if managed_stop.worker_directory() is None:
+        return
+    key = vault_root.resolve()
+    with _REPAIRS_LOCK:
+        lag = _pending_repair_lag(key)
+    if lag is None:
+        return
+    try:
+        permit = managed_stop.claim_work()
+    except (OSError, ValueError):
+        log.warning("could not claim the managed repair record at shutdown", exc_info=True)
+        return
+    if permit is not None and permit.descriptor is not None:
+        try:
+            _record_managed_repair(key, lag_only=lag)
+        finally:
+            permit.close()
+
+
+def settle_pending_managed_repair(vault_root: Path) -> None:
+    """Settle the stop's repair fallback after the serving producers have stopped."""
+    from . import managed_stop
+
+    if managed_stop.worker_directory() is None or _file_repair_is_moot(vault_root):
+        return
+    key = vault_root.resolve()
+    with _REPAIRS_LOCK:
+        if (
+            key in _REPAIRS_IN_FLIGHT or key in _FULL_REBUILDS_IN_FLIGHT
+            or key in _FULL_REBUILD_REOBSERVED or key in _PUBLISHED_HANDOFF_PENDING
+        ):
+            return
+        lag = _pending_repair_lag(key)
+    try:
+        managed_stop.settle_stop_repair(key, lag_only=lag)
+    except (OSError, ValueError):
+        log.warning("could not settle the managed stop repair fallback", exc_info=True)
+
+
+def _managed_repair_record(vault_key: Path) -> Path | None:
+    from . import managed_stop
+
+    directory = managed_stop.worker_directory()
+    if directory is None:
+        return None
+    return managed_stop.lexical_repair_record(directory, vault_key)
+
+
+def _record_managed_repair(
+    vault_key: Path, *, lag_only: bool, owner: str | None = None,
+) -> bool:
+    from . import managed_stop
+
+    record = _managed_repair_record(vault_key)
+    if record is None:
+        return False
+    try:
+        with _STOP_REPAIR_RECORD_LOCK:
+            previous = managed_stop.read_record(record)
+            if owner is None and previous is not None:
+                if not previous.get("lag_only") or lag_only:
+                    return True
+                owner = previous.get("owner")
+            if previous is not None and not previous.get("lag_only"):
+                lag_only = False
+            current = {"lag_only": lag_only, "owner": owner}
+            if current != previous:
+                # A bounded proof can recover a lost targeted pass from its sources.
+                managed_stop.write_record(record, current)
+    except (OSError, ValueError):
+        log.warning("could not preserve the managed lexical repair", exc_info=True)
+        return False
+    return True
+
+
+def restore_managed_stop_repair(vault_key: Path) -> bool:
+    """Replay saved repair work when enabled. Return False to try again after re-enabling."""
+    from . import managed_stop
+
+    if not _catalog_usable():
+        return False
+    record = _managed_repair_record(vault_key)
+    if record is not None:
+        saved = managed_stop.read_record(record)
+        if saved is not None:
+            _schedule_repair(vault_key, lag_only=saved.get("lag_only") is True)
+    return True
+
+
+def _preserve_managed_repair_after_flight(vault_key: Path, owner: str) -> None:
+    from . import managed_stop
+
+    record = _managed_repair_record(vault_key)
+    if record is None:
+        return
+    with _REPAIRS_LOCK:
+        if vault_key in _REPAIRS_IN_FLIGHT:
+            return  # The incoming flight owns persistence.
+        lag = _pending_repair_lag(vault_key)
+    if lag is not None:
+        _record_managed_repair(vault_key, lag_only=lag)
+        return
+    if not _admit_if_current(vault_key):
+        return
+    with _STOP_REPAIR_RECORD_LOCK:
+        saved = managed_stop.read_record(record)
+        with _REPAIRS_LOCK:
+            pending = (
+                vault_key in _REPAIRS_IN_FLIGHT
+                or vault_key in _FULL_REBUILD_REQUESTED
+                or bool(_DEFERRED_UPSERTS.get(vault_key))
+            )
+        if not pending and saved is not None and saved.get("owner") == owner:
+            record.unlink()
+            managed_stop.sync_directory(record.parent)
 
 
 def repair_progress(vault_root: Path) -> dict[str, object] | None:
@@ -3459,7 +3615,7 @@ def _schedule_repair(
     a full pass is already active are one level-triggered observation and are
     coalesced into that pass instead of creating an unbounded rebuild chain.
     """
-    from . import service_standby
+    from . import managed_stop, service_standby
 
     if service_standby.in_standby():
         # The serving worker is the one repair owner, and a standby's read can find the catalogue
@@ -3469,6 +3625,7 @@ def _schedule_repair(
     # inspect only process-local claims, without even resolving a path again.
     key = vault_root if pending_only else vault_root.resolve()
     observation: object = _UNKNOWN_REPAIR_GENERATION
+    managed = managed_stop.worker_directory() is not None
     if not pending_only and not deferred_paths and not defer_generation:
         try:
             observation = _live_repair_generation(vault_root) or observation
@@ -3495,10 +3652,26 @@ def _schedule_repair(
             # yields to a moving source or a failure leaves it for the next
             # trigger or the runtime's catalogue recovery.
             return True
+        if managed and not pending_only:
+            # The runtime's recovery thread owns managed admission and durable
+            # records. A foreground read can only leave an in-memory claim.
+            wake_managed_repair_recovery()
+            return False
+    permit = managed_stop.claim_work()
+    if permit is None:
+        # The stop operator owns the durable fallback under its exclusive reservation.
+        return pending_only
+    with _REPAIRS_LOCK:
+        if key in _REPAIRS_IN_FLIGHT or (
+            key not in _FULL_REBUILD_REQUESTED and not _DEFERRED_UPSERTS.get(key)
+        ):
+            permit.close()
+            return key in _REPAIRS_IN_FLIGHT
         _REPAIRS_IN_FLIGHT.add(key)
-        _set_repair_progress(key, "queued")
+        if not managed:
+            _set_repair_progress(key, "queued")
 
-    def _run() -> None:
+    def _run(owner: str | None) -> None:
         rebuild = False
         full_pass = False
         full_passes = 0
@@ -3611,8 +3784,9 @@ def _schedule_repair(
                         outcome = catch_up_result
                         if not paths:
                             continue
-                pass_kind = "full" if rebuild else "targeted"
-                _log_repair_started(pass_kind, len(paths), causes)
+                if not rebuild:
+                    pass_kind = "targeted"
+                    _log_repair_started(pass_kind, len(paths), causes)
                 targeted_started = pass_started = time.monotonic()
                 try:
                     # One pass reuses placement for its pages; it starts no task.
@@ -3622,7 +3796,7 @@ def _schedule_repair(
                     if not isinstance(error, _SourceMoved) and not _is_repair_contention(error):
                         raise
                     _log_repair_finished(
-                        pass_kind,
+                        "targeted",
                         "source_changed" if isinstance(error, _SourceMoved) else "error",
                         RepairStage.TARGETED,
                         pass_started,
@@ -3650,11 +3824,11 @@ def _schedule_repair(
                         (time.monotonic() - targeted_started) * 1000.0,
                     )
                 if full_pass:
-                    with _REPAIRS_LOCK:
-                        if full_passes >= _MAX_FULL_REBUILDS_PER_FLIGHT:
-                            # A targeted retry after this worker's full pass just
-                            # proved that another full repair is necessary. Keep
-                            # both claims for the next bounded flight.
+                    if full_passes >= _MAX_FULL_REBUILDS_PER_FLIGHT:
+                        # A targeted retry after this worker's full pass just
+                        # proved that another full repair is necessary. Keep
+                        # both claims for the next bounded flight.
+                        with _REPAIRS_LOCK:
                             _request_full_rebuild(key, cause=RepairCause.TARGETED_ESCALATED)
                             if paths:
                                 _DEFERRED_UPSERTS.setdefault(key, set()).update(paths)
@@ -3663,8 +3837,12 @@ def _schedule_repair(
                             _set_repair_progress(
                                 key, "idle", result=flight_result("delta_unavailable")
                             )
-                            return
-                        full_passes += 1
+                        return
+                    # A lost flight must leave enough evidence to recover a whole rebuild.
+                    if owner is not None and not _record_managed_repair(key, lag_only=False, owner=owner):
+                        raise RuntimeError("could not make the full lexical repair record durable")
+                    full_passes += 1
+                    with _REPAIRS_LOCK:
                         # A failed targeted retry escalates to the same full pass
                         # a queued request asked for. Consume that level here so
                         # it cannot become a redundant pass immediately after.
@@ -3677,10 +3855,9 @@ def _schedule_repair(
                         _FULL_REBUILD_REOBSERVED.pop(key, None)
                         _FULL_REBUILDS_IN_FLIGHT.add(key)
                         _set_repair_progress(key, "building")
-                    if pass_kind is None:
-                        pass_kind = "full"
-                        _log_repair_started(pass_kind, len(paths), causes)
-                        pass_started = time.monotonic()
+                    pass_kind = "full"
+                    _log_repair_started(pass_kind, len(paths), causes)
+                    pass_started = time.monotonic()
                     with state_paths.resolution_scope():  # as above: one pass, no task
                         repaired = store.rebuild_atomic()
                     # Telemetry is observational, never part of the scheduler's
@@ -3823,7 +4000,7 @@ def _schedule_repair(
                 # Put back what this pass consumed and could not finish. Repair
                 # stays best-effort; the runtime recovery owner or a later
                 # caller can retry the preserved claim in a fresh flight.
-                if rebuild:
+                if rebuild or full_pass:
                     _request_full_rebuild(key, cause=RepairCause.PASS_FAILED)
                 if paths:
                     _DEFERRED_UPSERTS.setdefault(key, set()).update(paths)
@@ -3835,6 +4012,27 @@ def _schedule_repair(
                 _REPAIRS_IN_FLIGHT.discard(key)
                 _set_repair_progress(key, "idle", result="error")
 
+    def run_and_preserve() -> None:
+        owner = uuid.uuid4().hex if permit.descriptor is not None else None
+        if owner is not None:
+            with _REPAIRS_LOCK:
+                lag = _pending_repair_lag(key)
+            if lag is None or not _record_managed_repair(key, lag_only=lag, owner=owner):
+                with _REPAIRS_LOCK:
+                    _REPAIRS_IN_FLIGHT.discard(key)
+                    _set_repair_progress(key, "idle", result="error")
+                return
+            with _REPAIRS_LOCK:
+                _set_repair_progress(key, "queued")
+        try:
+            _run(owner)
+        finally:
+            if owner is not None:
+                try:
+                    _preserve_managed_repair_after_flight(key, owner)
+                except (OSError, ValueError, sqlite3.Error):
+                    log.warning("could not settle the managed lexical repair record", exc_info=True)
+
     # Static name, deliberately — every other exomem thread name is a literal
     # too. Thread names now reach the log through `JsonLinesFormatter`'s
     # `thread` key, and `privacy_log._redact_for_hosted_cell` blanks a record's
@@ -3845,13 +4043,8 @@ def _schedule_repair(
     # interpolating it here would push a tenant identifier through a
     # fail-closed boundary. The vault stays attributable from the logger name
     # and the record's own fields.
-    thread = threading.Thread(
-        target=_run,
-        name="exomem-lexical-repair",
-        daemon=True,
-    )
     try:
-        thread.start()
+        permit.start_thread(run_and_preserve, name="exomem-lexical-repair")
     except RuntimeError:
         with _REPAIRS_LOCK:
             _FULL_REBUILD_REOBSERVED.pop(key, None)
@@ -3931,14 +4124,6 @@ def _catalog_usable() -> bool:
     return backend() != "python"
 
 
-def duplicate_index_configured() -> bool:
-    """Whether the configuration keeps the duplicate index at all; False is a final answer and never a reason to retry.
-
-    `payload_candidates` also answers None while the index is rebuilding or failed, which is a temporary state.
-    """
-    return _catalog_usable()
-
-
 def _term_units(units) -> list[list[object]]:
     """`[stem, unit, needed]` rows for the corroboration filter.
 
@@ -4004,6 +4189,10 @@ class _AdmittedStatisticsEntry:
     occurrences: Mapping[str, tuple[tuple[int, str, str], ...]] | None = None
     #: Page lengths and word postings over the same rows as `statistics`; page corpora only.
     postings: Any = None
+    #: Each occurrence's row id -> its ref: `occurrences` read the other way; unit corpora only. About 40 bytes an
+    #: occurrence, one dictionary slot, as its row ids and refs are `occurrences`' own objects (synthetic data,
+    #: 2026-12-04); `_ADMITTED_STATISTICS_MAX` bounds it with the entry.
+    occurrence_refs: Mapping[int, str] | None = None
 
 
 #: Unique-term references that one scope's admitted-corpus base may keep. A corpus past it keeps no base, so every
@@ -6431,7 +6620,8 @@ def page_file_types(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str
     leaves the enrichment out.
     """
     wanted = list(dict.fromkeys(str(rel) for rel in rel_paths))
-    if not wanted or not _custody_catalogue_live(vault_root):
+    # The store chooses its rows or the sidecar file itself (`_sidecar_unreadable`), so only the switch is checked here.
+    if not wanted or not _catalog_usable():
         return {}
     return get_store(vault_root).page_file_types(wanted)
 
@@ -6459,6 +6649,16 @@ def page_eligibility_rows(
     if not _custody_catalogue_live(vault_root):
         return dict.fromkeys(wanted, None)
     return get_store(vault_root).page_eligibility_rows(wanted)
+
+
+def page_catalogue_kept() -> bool:
+    """Whether the configuration keeps the page catalogue, and with it the duplicate index, at all.
+
+    False is final: only a configuration change brings the catalogue back, so a caller that found no row advises
+    no retry. `payload_candidates` and `page_file_types` also answer nothing while the catalogue is rebuilding
+    or failed, which is a temporary state.
+    """
+    return _catalog_usable()
 
 
 def _custody_catalogue_live(vault_root: Path) -> bool:
@@ -7813,7 +8013,6 @@ class LexicalStore:
             with reserved_paths._identity_coordination_scope(
                 self.vault_root,
                 descriptor_ids=("lexical-store",),
-                identity_may_change=False,
             ):
                 with reserved_paths._sqlite_owner_target_scope(
                     self.vault_root,
@@ -9075,6 +9274,7 @@ class LexicalStore:
         never interleave with a concurrent atomic publish.
         """
         from . import freshness as freshness_module
+        from . import managed_stop
 
         current = freshness_module.recall_checkpoint(self.vault_root, scope)
         if current != checkpoint:
@@ -9082,11 +9282,11 @@ class LexicalStore:
             # Restart from the exact newer state rather than stamping old rows
             # with the newer checkpoint (or blessing the stale one).
             return self._reconcile_live(conn, scope, tuple(current.triple), current, repair)
+        if managed_stop.worker_directory() is not None and not self._schema_is_current(conn):
+            # Inspect the old schema before setup can replace any of its tables.
+            return repair and self._rebuild_with_work_permit(conn, setup=True)
         if not self._ensure_schema(conn):
-            if not repair:
-                return False
-            self._rebuild(conn)
-            return True
+            return repair and self._rebuild_with_work_permit(conn)
         if self._stored_count_max(conn, scope) != (freshness[0], freshness[1]):
             if self._try_apply_complete_recall_delta(conn, scope, checkpoint):
                 return True
@@ -9117,9 +9317,8 @@ class LexicalStore:
         # replaced with a preserved mtime; rebuild so FTS content cannot be
         # blessed stale.
         if self._walk_matches_rows(conn, scope):
-            self._rebuild(conn)
-        else:
-            self._heal_delta(conn)
+            return self._rebuild_with_work_permit(conn)
+        self._heal_delta(conn)
         return True
 
     def _try_apply_complete_recall_delta(
@@ -9256,6 +9455,19 @@ class LexicalStore:
         col = "in_vault" if scope == "vault" else "in_kb"
         stored = set(conn.execute(f"SELECT path, mtime_ns FROM pages WHERE {col} = 1").fetchall())
         return walked == stored
+
+    def _rebuild_with_work_permit(self, conn: sqlite3.Connection, *, setup: bool = False) -> bool:
+        """Fence the legacy reader's full rebuild before its first schema change."""
+        from . import managed_stop
+
+        permit = managed_stop.claim_work()
+        if permit is None:
+            return False
+        with contextlib.closing(permit):
+            if setup:
+                self._ensure_schema(conn)
+            self._rebuild(conn)
+        return True
 
     def _rebuild(self, conn: sqlite3.Connection) -> None:
         """Wipe and repopulate pages+fts+tri from the markdown walks — the
@@ -10534,15 +10746,26 @@ class LexicalStore:
         barrier is acquired ONCE here and handed to `_ensure_synced` via
         `barrier_held=True`, so the non-reentrant barrier is never re-acquired. A
         contended barrier declines this reconcile; the next reconcile retries.
+        The managed stop permit covers setup and both scopes, which can rebuild
+        or invalidate the sidecar's current proof.
         Returns whether the pass ran to its end, which a caller that needs the result
         (the duplicate lookup) must know and a declined or failed pass does not give.
         """
-        if self._failed:
+        if self._failed or not _catalog_usable():
             return False
+        from . import managed_stop
         from .vault import VaultLockError
 
+        permit = managed_stop.claim_work()
+        if permit is None:
+            if not _file_repair_is_moot(self.vault_root):
+                # The dispatcher records the fallback before dispatch. A withdrawn
+                # stop leaves this claim for the serving worker's recovery loop.
+                _schedule_repair(self.vault_root)
+            return False
+
         try:
-            with self._publication_lock():
+            with contextlib.closing(permit), self._publication_lock():
                 self._ensure_fresh_locked()
         except VaultLockError as e:
             log.info("lexical ensure_fresh deferred (%s); live sidecar preserved", e)
@@ -11537,7 +11760,6 @@ class LexicalStore:
                 reserved_paths._identity_coordination_scope(
                     self.vault_root,
                     descriptor_ids=("lexical-store",),
-                    identity_may_change=False,
                     deadline=deadline,
                 ),
                 reserved_paths._sqlite_owner_target_scope(
@@ -13473,6 +13695,9 @@ class LexicalStore:
             statistics, counted = _unit_corpus_statistics(corpus, earlier, changed if same_corpus else None)
             entry = _AdmittedStatisticsEntry(
                 current_fingerprint, statistics, MappingProxyType(representatives), MappingProxyType(occurrences),
+                occurrence_refs=MappingProxyType(
+                    {rowid: ref for ref, rows in occurrences.items() for rowid, _path, _key in rows}
+                ),
             )
             merge = None if private else _UnitMerge(
                 digest, dependency, revisions, kept_parents, corpus, representatives, occurrences,
@@ -14509,17 +14734,15 @@ class LexicalStore:
         )
         return result.value if result.readiness.complete else None
 
-    def heading_unit_counts(self, forms: Iterable[str]) -> dict[str, tuple[int, int, int]] | None:
-        """Stored rich headings per heading form among `forms`, across the vault.
+    def heading_unit_counts(
+        self, forms: Iterable[str], *, example_limit: int = 0,
+    ) -> dict[str, HeadingUnitCount] | None:
+        """Count stored rich headings by normal form, from one current catalogue snapshot.
 
-        Each value is (headings, pages, compact observations inside those headings). The
-        `kind` column of a rich row holds its heading in the language registry's normal form
-        whatever the heading names, so a form counts every heading in that spelling. Each count
-        is an upper bound on the units a label in that form makes: a heading nested in another
-        unit, or on a page outside a scoped kind's scope, stays no unit of its own, and an
-        observation under a nested heading counts once for each heading around it. A form no
-        stored heading spells is absent. None when the vault catalogue is absent or stale, so
-        a caller reports the count unknown, never zero.
+        With examples, count headings and pages together and return only the first paths per
+        form. Otherwise count compact observations inside each heading for the label audit.
+        Counts are upper bounds because nested headings or out-of-scope pages may form no unit.
+        An absent form has no entry. An absent or stale catalogue returns None.
         """
         wanted = sorted({str(form) for form in forms if str(form)})
         if not wanted:
@@ -14529,21 +14752,35 @@ class LexicalStore:
         checkpoint = freshness_module.live_recall_checkpoint(self.vault_root, "vault")
         if checkpoint is None:
             return None
+        encoded = json.dumps(wanted, ensure_ascii=False)
+        selection = (
+            "FROM semantic_units r WHERE r.form = 'rich' AND r.in_vault = 1 "
+            "AND r.kind IN (SELECT value FROM json_each(?)) "
+        )
 
-        def read(conn: sqlite3.Connection) -> dict[str, tuple[int, int, int]]:
+        def read(conn: sqlite3.Connection) -> dict[str, HeadingUnitCount]:
             _require_current_parser(conn)
-            rows = conn.execute(
-                "SELECT r.kind, COUNT(*), COUNT(DISTINCT r.parent_path), "
-                "COALESCE(SUM((SELECT COUNT(*) FROM semantic_units c "
-                "WHERE c.parent_path = r.parent_path AND c.form = 'compact' AND c.in_vault = 1 "
-                "AND c.line > r.line AND c.line <= r.end_line)), 0) "
-                "FROM semantic_units r WHERE r.form = 'rich' AND r.in_vault = 1 "
-                "AND r.kind IN (SELECT value FROM json_each(?)) GROUP BY r.kind",
-                (json.dumps(wanted, ensure_ascii=False),),
-            ).fetchall()
+            if example_limit:
+                rows = conn.execute(
+                    "WITH counted AS (SELECT r.kind, r.parent_path, COUNT(*) AS headings "
+                    + selection + "GROUP BY r.kind, r.parent_path), "
+                    "ranked AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY kind ORDER BY parent_path) AS n "
+                    "FROM counted) "
+                    "SELECT kind, SUM(headings), COUNT(*), NULL, "
+                    "json_group_array(parent_path) FILTER (WHERE n <= ?) FROM ranked GROUP BY kind",
+                    (encoded, example_limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT r.kind, COUNT(*), COUNT(DISTINCT r.parent_path), "
+                    "SUM((SELECT COUNT(*) FROM semantic_units c WHERE c.parent_path = r.parent_path "
+                    "AND c.form = 'compact' AND c.in_vault = 1 AND c.line > r.line AND c.line <= r.end_line)), "
+                    "'[]' " + selection + "GROUP BY r.kind",
+                    (encoded,),
+                ).fetchall()
             return {
-                str(form): (int(headings), int(pages), int(inside))
-                for form, headings, pages, inside in rows
+                str(form): HeadingUnitCount(headings, pages, compact, tuple(sorted(json.loads(paths))))
+                for form, headings, pages, compact, paths in rows
             }
 
         result = self._serve_from_ready_catalog_result(
@@ -15457,7 +15694,35 @@ class LexicalStore:
             # A filter's exact check waits for the BM25 order, so that `scan_limit` bounds it.
             deferred = filter_plan is not None
             checked: set[str] = set()
-            matching = iter(conn.execute("SELECT rowid, stemmed FROM unit_fts WHERE unit_fts MATCH ?", (match,)))
+            scan, scan_params = "SELECT rowid, stemmed FROM unit_fts WHERE unit_fts MATCH ?", [match]
+            refs_by_rowid = statistics.occurrence_refs
+            corpus = statistics.statistics
+            matched = min(corpus.pages, sum(corpus.document_frequency.get(token, 0) for token in set(tokens)))
+            # A ref wins only through an occurrence that the candidate SQL admits, and named categories and
+            # kinds are indexed. So the scan may read only those refs' representatives, each a ref's first
+            # occurrence (`representatives`), instead of every unit that holds a query token. Reading a
+            # candidate costs about what scanning a matched row costs, so the candidates are read first only
+            # while they number fewer than the matched rows outside them that the scan then skips:
+            # c < m(n - c)/n, that is c < mn/(n + m), where the document frequencies bound the m rows that
+            # match. Past that bound the plain token scan is cheaper. While the m rows fit one transport batch,
+            # the plain scan reads their occurrences in one statement, so the candidate read, a statement of
+            # its own over the same filter, cannot pay.
+            if plans is not None and refs_by_rowid is not None and matched > _OCCURRENCE_TRANSPORT_BATCH:
+                bound = matched * corpus.pages // (corpus.pages + matched)
+                candidates_first = conn.execute(
+                    f"SELECT u.rowid FROM semantic_units u{page_join} WHERE {where} LIMIT ?", [*params, bound + 1],
+                ).fetchall()
+                if len(candidates_first) <= bound:
+                    proposed_refs = {
+                        ref for (rowid,) in candidates_first
+                        if (ref := refs_by_rowid.get(rowid)) is not None
+                        and (allowed_unit_refs is None or ref in allowed_unit_refs)
+                    }
+                    # On `+rowid`, which keeps the test out of the full-text cursor: pushed into it, each
+                    # representative runs the MATCH again.
+                    scan += " AND +rowid IN (SELECT value FROM json_each(?))"
+                    scan_params.append(json.dumps(sorted(occurrences[ref][0][0] for ref in proposed_refs)))
+            matching = iter(conn.execute(scan, scan_params))
             while batch := list(itertools.islice(matching, _OCCURRENCE_TRANSPORT_BATCH)):
                 selected = [(representative, str(stemmed), representatives.get(representative))
                             for representative, stemmed in batch]

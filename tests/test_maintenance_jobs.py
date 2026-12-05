@@ -543,12 +543,12 @@ def _boundary_held(vault: Path) -> Iterator[None]:
 
 
 def _page_ids(vault: Path) -> dict[str, str | None]:
-    """Each governed page's `exomem_id`, or None, keyed by vault-relative path."""
+    """Each governed page's identity, or None, keyed by vault-relative path."""
     ids: dict[str, str | None] = {}
     for path in sorted((vault / "Knowledge Base").rglob("*.md")):
         frontmatter, _, text = vault_module.parse_frontmatter(path.read_text(encoding="utf-8"))
         if text is not None:
-            ids[path.relative_to(vault).as_posix()] = frontmatter.get(ID_FIELD)
+            ids[path.relative_to(vault).as_posix()] = memory_refs.read_identity(frontmatter).id
     return ids
 
 
@@ -576,7 +576,8 @@ def test_remote_backfill_assigns_exactly_the_previewed_pages(server, vault) -> N
     assert {entry["kind"] for entry in entries} == {"committed"}
     minted = {entry["path"]: entry["value"] for entry in entries}
     assert set(minted) == previewed
-    assert {path: f"exomem://memory/{after[path]}" for path in previewed} == minted
+    # The receipt keeps each ref as the write returned it, in the spelling the release emits.
+    assert {path: memory_refs.memory_ref(after[path]) for path in previewed} == minted
     assert final["progress"]["done"] == final["progress"]["total"] == len(previewed)
     assert final["committed"] == len(previewed)
 

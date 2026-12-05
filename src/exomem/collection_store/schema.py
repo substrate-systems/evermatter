@@ -80,6 +80,9 @@ META_PUBLISHED_REPLICA_EPOCH = "published_replica_lease_epoch"
 # The digest of the pending intent row the last installed replica copy holds, absent when it held none.
 META_PUBLISHED_INTENT_SHA256 = "published_intent_sha256"
 META_REPLICA_DIVERGENCE = "replica_divergence"
+# While kept staging entries hold publication: the names that held the last staging attempt, the installed
+# replica file version that attempt verified, and since when. Doctor reports it; a staging attempt clears it.
+META_REPLICA_PUBLICATION_HELD = "replica_publication_held"
 # "1" while a view carries another store instance's stamp; business writes refuse until adopt-local or reconcile.
 META_VIEW_DIVERGED = "diverged"
 # Owner adopt-local: the previewed foreign replica digest the next publication keeps as evidence.

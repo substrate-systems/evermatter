@@ -49,15 +49,41 @@ def _fake_python(path: Path) -> None:
             with trace.open("a", encoding="utf-8") as handle:
                 handle.write(message + "\n")
 
+        if len(sys.argv) >= 4 and sys.argv[1] == "-I" and Path(sys.argv[2]).name == "managed_stop.py":
+            action = sys.argv[3]
+            if action == "capability":
+                print(os.environ.get("FAKE_MANAGED_STOP_CAPABILITY", "legacy"))
+                raise SystemExit(0)
+            if action in ("preflight-helper", "install-helper"):
+                log(action)
+                raise SystemExit(int(os.environ.get("FAKE_MANAGED_STOP_FAILURE") == action))
+
+        if len(sys.argv) == 8 and sys.argv[1] == "-I" and sys.argv[3] == "verify-unit-runtime":
+            assert Path(sys.argv[2]).name == "managed_stop.py"
+            log("verify loaded runtime")
+            raise SystemExit(0)
+
         if len(sys.argv) > 1 and Path(sys.argv[1]).name == "service-transition-receipt.py":
             script = sys.argv[1]
             sys.argv = sys.argv[1:]
             runpy.run_path(script, run_name="__main__")
 
+        if len(sys.argv) == 3 and sys.argv[1] == "-" and Path(sys.argv[2]).suffix == ".service":
+            program = sys.stdin.read()
+            sys.argv = sys.argv[1:]
+            exec(compile(program, "<managed_runtime>", "exec"), {"__name__": "__main__"})
+            raise SystemExit(0)
+
         if len(sys.argv) == 4 and sys.argv[1] == "-":
             program = sys.stdin.read()
             sys.argv = sys.argv[1:]
             exec(compile(program, "<managed_bootstrap_record>", "exec"), {"__name__": "__main__"})
+            raise SystemExit(0)
+
+        if len(sys.argv) == 7 and sys.argv[1] == "-" and Path(sys.argv[2]).name == "managed-install.json":
+            program = sys.stdin.read()
+            sys.argv = sys.argv[1:]
+            exec(compile(program, "<managed_install_manifest>", "exec"), {"__name__": "__main__"})
             raise SystemExit(0)
 
         if len(sys.argv) == 5 and sys.argv[1] == "-":
@@ -184,6 +210,10 @@ def _fake_python(path: Path) -> None:
             Path(dest).write_text(text, encoding="utf-8")
             log("render systemd")
             raise SystemExit(0)
+
+        if sys.argv[1:4] == ["-I", "-m", "exomem.canary_systemd"]:
+            log("canary " + " ".join(sys.argv[4:]))
+            raise SystemExit(int(os.environ.get("FAKE_CANARY_EXIT", "0")))
 
         if sys.argv[1:3] == ["-m", "exomem"] and "maintain" in sys.argv:
             assert "--migrate-state" in sys.argv
@@ -559,7 +589,7 @@ def test_linux_fresh_install_retry_keeps_its_persisted_state_root(tmp_path: Path
 
     failed = _invoke(env, service_root, env_file, "--profile", "lean")
 
-    assert failed.returncode != 0, diagnostics(failed)
+    assert failed.returncode != 0, failed.stderr + failed.stdout
     assert failure_marker.is_file(), diagnostics(failed)
     service_env_text = (
         service_env.read_text(encoding="utf-8") if service_env.is_file() else ""
@@ -1243,7 +1273,7 @@ def test_seamless_bootstrap_keeps_installed_environment_authoritative(tmp_path: 
     assert service_env.read_bytes() == original
     unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
     unit_text = unit.read_text(encoding="utf-8")
-    assert "-m exomem.service_manager serve" in unit_text
+    assert "-I -m exomem.service_manager serve" in unit_text
     assert "KillMode=control-group" in unit_text
     assert "SendSIGKILL=yes" in unit_text
     assert "TimeoutStopSec=30" in unit_text
@@ -1259,6 +1289,55 @@ def test_seamless_bootstrap_keeps_installed_environment_authoritative(tmp_path: 
     assert trace.read_text(encoding="utf-8") == ""
 
 
+@pytest.mark.parametrize("failure", ["preflight-helper", "install-helper"])
+def test_fresh_seamless_install_can_retry_after_stop_helper_failure(tmp_path: Path, failure: str) -> None:
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    env["FAKE_MANAGED_STOP_CAPABILITY"] = "supported"
+    env["FAKE_MANAGED_STOP_FAILURE"] = failure
+    unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
+    trace = Path(env["TRACE_FILE"])
+
+    failed = _invoke(env, service_root, env_file, "--seamless", "--profile", "lean")
+
+    assert failed.returncode != 0, failed.stderr
+    assert not unit.exists()
+    steps = trace.read_text(encoding="utf-8").splitlines()
+    assert "systemctl --user start exomem" not in steps
+    assert "systemctl --user enable exomem" not in steps
+    assert "systemctl --user stop exomem" not in steps
+    if failure == "preflight-helper":
+        assert "render systemd" not in steps
+    else:
+        assert steps.index("preflight-helper") < steps.index("render systemd") < steps.index("install-helper")
+        assert steps[-1] == "systemctl --user daemon-reload"
+
+    del env["FAKE_MANAGED_STOP_FAILURE"]
+    retried = _invoke(env, service_root, env_file, "--seamless", "--profile", "lean")
+
+    assert retried.returncode == 0, retried.stderr + retried.stdout
+    assert unit.is_file()
+    assert "systemctl --user start exomem" in trace.read_text(encoding="utf-8").splitlines()
+
+
+def test_installers_with_different_service_roots_share_the_unit_lock(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    import fcntl
+
+    env, service_root, env_file = _fixture(tmp_path)
+    unit_dir = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    lock = unit_dir / "exomem.service.install.lock"
+
+    with lock.open("w") as first_installer:
+        fcntl.flock(first_installer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        refused = _invoke(env, service_root.with_name("another-root"), env_file, "--seamless", "--profile", "lean")
+
+    assert refused.returncode != 0 and "another installer holds" in refused.stderr
+    assert not (unit_dir / "exomem.service").exists()
+    assert not Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
+
+
 def test_failed_seamless_bootstrap_resumes_only_with_stopped_receipt(tmp_path: Path) -> None:
     require_posix_executable_scripts()
     env, service_root, env_file = _fixture(tmp_path)
@@ -1271,16 +1350,19 @@ def test_failed_seamless_bootstrap_resumes_only_with_stopped_receipt(tmp_path: P
     failed = subprocess.run(command, cwd=ROOT, env=env, text=True, capture_output=True, check=False)
     assert failed.returncode != 0
     unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
-    assert "-m exomem.service_manager serve" in unit.read_text(encoding="utf-8")
+    assert "-I -m exomem.service_manager serve" in unit.read_text(encoding="utf-8")
     assert Path(env["FAKE_SERVICE_STATE_FILE"]).read_text(encoding="ascii").strip() == "inactive"
     assert service_env.read_bytes() == original
     runtime = service_root / "managed"
-    runtime.mkdir(mode=0o700)
+    runtime.mkdir(mode=0o700, exist_ok=True)
     active = runtime / "active.json"
-    active.write_text(
-        json.dumps({"python": str(service_root / ".venv" / "bin" / "python"), "version": "9.9.9"}),
-        encoding="utf-8",
-    )
+    serving = {
+        "python": str(service_root / ".venv" / "bin" / "python"),
+        "version": "9.9.9",
+        "state_descriptors": [],
+        "stop_reservation_protocol": 1,
+    }
+    active.write_text(json.dumps(serving), encoding="utf-8")
     active.chmod(0o600)
 
     trace = Path(env["TRACE_FILE"])
@@ -1332,10 +1414,7 @@ def test_failed_seamless_bootstrap_resumes_only_with_stopped_receipt(tmp_path: P
     )
     assert misbound.returncode != 0
     assert "uv pip install" not in trace.read_text(encoding="utf-8")
-    active.write_text(
-        json.dumps({"python": str(service_root / ".venv" / "bin" / "python"), "version": "9.9.9"}),
-        encoding="utf-8",
-    )
+    active.write_text(json.dumps(serving), encoding="utf-8")
 
     active.chmod(0o644)
     trace.write_text("", encoding="utf-8")
@@ -1443,6 +1522,10 @@ def test_managed_upgrade_routes_without_stopping_or_mutating_launcher(tmp_path: 
             printf '%s\\n' '{{"ok":true,"phase":"ready","active":{{"python":"/candidate/bin/python","version":"0.80.0"}}}}'
             exit 0
         fi
+        if [ "$1" = -I ] && [ "${{3:-}}" = capability ]; then
+            echo supported
+            exit 0
+        fi
         exec "{sys.executable}" "$@"
         ''',
     )
@@ -1483,6 +1566,7 @@ def _managed_install(tmp_path: Path, operator: str) -> tuple[dict[str, str], Pat
         '    echo "managed operator $*" >> "$TRACE_FILE"\n'
         + textwrap.indent(textwrap.dedent(operator).strip(), "    ")
         + "\nfi\n"
+        + 'if [ "$1" = -I ] && [ "${3:-}" = capability ]; then echo supported; exit 0; fi\n'
         + f'exec "{sys.executable}" "$@"\n',
     )
     unit = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user" / "exomem.service"
@@ -1550,6 +1634,110 @@ def test_a_failed_managed_upgrade_says_whether_the_service_still_serves(
     assert result.returncode != 0
     assert f"upgrade: managed worker upgrade failed; {advice}\n" in result.stderr
     assert "systemctl --user stop" not in Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
+
+
+def _managed_upgrade_with_recall_canary(
+    tmp_path: Path, *, canary_installed: bool, second_unit: bool = False
+) -> tuple[subprocess.CompletedProcess, str]:
+    """Run a managed upgrade whose new release's interpreter fails any canary_systemd call.
+
+    With ``second_unit``, the upgrade names a second managed service beside the default one.
+    """
+    active = tmp_path / "candidate-python"
+    _write_executable(
+        active,
+        """\
+        #!/bin/sh
+        echo "active python $*" >> "$TRACE_FILE"
+        case "$*" in *canary_systemd*) exit 1 ;; esac
+        """,
+    )
+    served = {
+        "ok": True,
+        "phase": "ready",
+        "active": {"python": str(active), "version": "0.80.0"},
+    }
+    env, unit = _managed_install(tmp_path, f"printf '%s\\n' {shlex.quote(json.dumps(served))}; exit 0")
+    if canary_installed:
+        (unit.parent / "exomem-recall-canary.service").touch()
+    arguments = []
+    if second_unit:
+        second = unit.with_name("exomem-second.service")
+        second.write_text(
+            unit.read_text(encoding="utf-8")
+            .replace("--port 8765", "--port 8766")
+            .replace("--unit-name exomem.service", "--unit-name exomem-second.service"),
+            encoding="utf-8",
+        )
+        arguments = ["--unit-file", str(second)]
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--profile", "lean", "--cli-sync", "never", *arguments],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    return result, Path(env["TRACE_FILE"]).read_text(encoding="utf-8")
+
+
+def test_a_recall_canary_that_cannot_move_warns_and_never_fails_the_managed_upgrade(
+    tmp_path: Path,
+) -> None:
+    require_posix_executable_scripts()
+    result, trace = _managed_upgrade_with_recall_canary(tmp_path, canary_installed=True)
+    assert result.returncode == 0, result.stderr
+    assert "active python -I -m exomem.canary_systemd upgrade" in trace
+    assert "upgrade: the recall canary was not moved to 0.80.0; retry with: cd " in result.stderr
+    assert "-I -m exomem.canary_systemd upgrade" in result.stderr
+    assert "Managed serving version: 0.80.0" in result.stdout
+
+
+def test_a_managed_upgrade_without_a_recall_canary_never_calls_its_adapter(tmp_path: Path) -> None:
+    require_posix_executable_scripts()
+    result, trace = _managed_upgrade_with_recall_canary(tmp_path, canary_installed=False)
+    assert result.returncode == 0, result.stderr
+    assert "canary_systemd" not in trace
+    assert "recall canary" not in result.stderr.lower()
+
+
+def test_upgrading_a_second_service_leaves_the_hosts_recall_canary_alone(tmp_path: Path) -> None:
+    """The one canary observes the default service; a second service's release once moved it."""
+    require_posix_executable_scripts()
+    result, trace = _managed_upgrade_with_recall_canary(
+        tmp_path, canary_installed=True, second_unit=True
+    )
+    assert result.returncode == 0, result.stderr
+    assert "canary_systemd" not in trace
+    assert "is not the default unit; leaving the recall canary alone" in result.stdout
+
+
+def test_an_unmanaged_upgrade_moves_the_recall_canary_after_the_new_release_serves(
+    tmp_path: Path,
+) -> None:
+    require_posix_executable_scripts()
+    env, service_root, env_file = _fixture(tmp_path)
+    installed = _invoke(env, service_root, env_file, "--profile", "lean")
+    assert installed.returncode == 0, installed.stderr
+    unit_dir = Path(env["XDG_CONFIG_HOME"]) / "systemd" / "user"
+    (unit_dir / "exomem-recall-canary.service").touch()
+    trace_path = Path(env["TRACE_FILE"])
+    trace_path.write_text("", encoding="utf-8")
+    env["FAKE_CANARY_EXIT"] = "1"
+
+    result = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "upgrade.sh"), "--profile", "lean", "--cli-sync", "never"],
+        cwd=ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    trace = trace_path.read_text(encoding="utf-8")
+    assert trace.index("curl -fsS --max-time 5 http://127.0.0.1:8765/health") < trace.index("canary upgrade")
+    assert "upgrade: the recall canary was not moved to 9.9.9; retry with: cd " in result.stderr
 
 
 def test_a_managed_resume_finishes_the_post_switch_steps_once(tmp_path: Path) -> None:
@@ -1627,10 +1815,14 @@ def test_a_managed_resume_finishes_the_post_switch_steps_once(tmp_path: Path) ->
     assert "Managed serving version: 0.80.0" in result.stdout
 
 
-def test_managed_runtime_dir_decodes_unit_quoting(tmp_path: Path) -> None:
+@pytest.mark.parametrize("isolation_flag", ["", "-I "])
+def test_managed_runtime_dir_decodes_unit_quoting(tmp_path: Path, isolation_flag: str) -> None:
+    from exomem import managed_runtime
+
     unit = tmp_path / "exomem.service"
     unit.write_text(
-        'ExecStart="/venv/bin/python" -m exomem.service_manager serve --runtime-dir "/tmp/a\\"b/managed"\n',
+        f'ExecStart="/venv/bin/python" {isolation_flag}-m exomem.service_manager serve '
+        '--runtime-dir "/tmp/a\\"b/managed"\n',
         encoding="utf-8",
     )
     result = subprocess.run(
@@ -1641,6 +1833,7 @@ def test_managed_runtime_dir_decodes_unit_quoting(tmp_path: Path) -> None:
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == '/tmp/a"b/managed'
+    assert managed_runtime.runtime_dir(unit) == Path('/tmp/a"b/managed')
 
 
 def test_stopped_existing_install_requires_the_exact_failed_transition_receipt(

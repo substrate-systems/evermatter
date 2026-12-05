@@ -1204,9 +1204,13 @@ def test_published_result_carries_earned_quiet_offer(
     assert len(result["advisories"]) == 1
     advisory = result["advisories"][0]
     assert (
-        "[quiet offer: ref=exomem://review/family/near-duplicate; action=quiet; reason required]"
+        f"[quiet offer: ref={review_state.family_ref('near-duplicate')}; action=quiet; "
+        "reason required]"
         in advisory["warning"]
     )
+    # The carrier is a stored key: it keeps the stored scheme, which the earlier release reads.
+    carrier = store.load()["dispositions"]["near-duplicate"]["_quiet_offer_carrier"]
+    assert carrier["result_ref"] == "exomem://" + ref.split("://", 1)[1]
     assert advisory["warning"].endswith(
         f"[review: {advisory['ref']}; fingerprint: {advisory['fingerprint']}]"
     )

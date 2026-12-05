@@ -728,21 +728,22 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
 
     identifier = "c" * 32
     ref = write_intake.ref_for(identifier)
-    unreadable = seeded = False
+    unreadable = revoked = seeded = False
     withhold_lookup = False
-    withhold_delivery = False
+    withhold_delivery = revoke_delivery = False
     dispatched = []
     revalidate = auth_sessions.origin_login_state_sync
     lookup_sequence = write_intake._exact_reference_sequence
 
     def authority(who, *, require_owner=False):
-        return (
-            auth_sessions.OriginLogin.UNREADABLE if unreadable and require_owner
-            else revalidate(who, require_owner=require_owner)
-        )
+        if unreadable and require_owner:
+            return auth_sessions.OriginLogin.UNREADABLE
+        if revoked and require_owner:
+            return auth_sessions.OriginLogin.NOT_VALID
+        return revalidate(who, require_owner=require_owner)
 
     def completed_read(_command, vault, *, ref, **_kwargs):
-        nonlocal seeded, unreadable
+        nonlocal seeded, unreadable, revoked
         dispatched.append(ref)
         caller = principal_module.effective_principal()
         if not seeded:
@@ -758,6 +759,8 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         finally:
             if withhold_delivery:
                 unreadable = True
+            if revoke_delivery:
+                revoked = True
 
     def locate_receipt(*args):
         nonlocal unreadable
@@ -849,7 +852,7 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         missing_ref = write_intake.ref_for("d" * 32)
         missing = await poll(missing_ref)
         assert dispatched == [ref]
-        # An issuer failure after the lookup read its row refuses as missing, for both references.
+        # Fail the issuer after the lookup located its row, then at the final check.
         withheld = []
         withhold_lookup = True
         for selected in (ref, missing_ref):
@@ -860,12 +863,21 @@ async def test_signed_rest_checks_receipt_authority_at_delivery(
         for selected in (ref, missing_ref):
             unreadable = False
             withheld.append(await poll(selected))
-    assert dispatched == [ref, ref, missing_ref, ref, missing_ref]
+        withhold_delivery, revoke_delivery = False, True
+        for selected in (ref, missing_ref):
+            unreadable = revoked = False
+            withheld.append(await poll(selected))
+    assert dispatched == [ref, ref, missing_ref, ref, missing_ref, ref, missing_ref]
     assert present.status_code == missing.status_code and present.json() == missing.json()
     assert present.json()["error"]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
-    assert {(late.status_code, late.text) for late in withheld} == {(withheld[0].status_code, withheld[0].text)}
-    assert withheld[0].json()["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
-    assert ref not in present.text and ref not in withheld[0].text
+    # An unreadable issuer refuses retryably and a revoked login as missing, alike for both refs.
+    for pair, code in ((withheld[:2], "QUEUED_WRITE_STATUS_UNAVAILABLE"),
+                       (withheld[2:4], "QUEUED_WRITE_STATUS_UNAVAILABLE"),
+                       (withheld[4:], "QUEUED_WRITE_NOT_FOUND")):
+        first = (pair[0].status_code, pair[0].text)
+        assert {(late.status_code, late.text) for late in pair} == {first}
+        assert pair[0].json()["error"]["code"] == code
+    assert all(ref not in late.text for late in (present, *withheld))
 
 
 @pytest.mark.anyio
@@ -1298,7 +1310,14 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
     from _public_call import public_call
     from anyio import to_thread
 
-    from exomem import auth_sessions, call_ledger, metrics, write_intake, writer_lease
+    from exomem import (
+        auth_sessions,
+        call_ledger,
+        metrics,
+        write_intake,
+        write_intake_notice,
+        writer_lease,
+    )
     from exomem.governance.authorization_transport import submit_exact_observation
 
     identifier = "c" * 32
@@ -1326,6 +1345,7 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
         return login_state(who, require_owner=require_owner)
 
     def read_receipt(_command, vault, *, ref, **_kwargs):
+        assert write_intake.drainer_for(vault) is not None
         caller = principal_module.effective_principal()
         with write_intake._write(vault, create=True) as database:
             database.execute(
@@ -1350,6 +1370,7 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
     monkeypatch.setattr(write_intake, "authoritative_reference_request", occupy_workers_after_authentication)
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", issuer)
     monkeypatch.setattr(writer_lease, "invoke_command", read_receipt)
+    monkeypatch.setattr(write_intake_notice, "save_notice", lambda *_args: "One unresolved save")
     monkeypatch.setattr(call_ledger, "record_call", observe_ledger)
     monkeypatch.setattr(metrics, "inc_counter", observe_counter)
     name, arguments = public_call("review_memory", {"mode": "queued-write", "ref": ref})
@@ -1379,10 +1400,12 @@ async def test_exact_receipt_traces_final_authority_with_request_workers_exhaust
 
     assert response.status_code == 200, response.text
     result = response.json()["result"]["structuredContent"]
+    assert "save_notice" not in result
     if withhold:
-        assert result["error"]["code"] == "QUEUED_WRITE_NOT_FOUND"
+        # The final check could not read the issuer, so the lookup refuses retryably.
+        assert result["error"]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
         assert ref not in response.text
-        assert outcomes == [("refused", "QUEUED_WRITE_NOT_FOUND")]
+        assert outcomes == [("refused", "QUEUED_WRITE_STATUS_UNAVAILABLE")]
         assert counters == ["failure"]
     else:
         assert result["queued_write"]["ref"] == ref

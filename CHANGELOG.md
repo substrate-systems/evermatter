@@ -5,6 +5,179 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.227.0](https://github.com/substrate-systems/evermatter/compare/v0.226.0...v0.227.0) (2026-12-05)
+
+
+### What's new
+
+- **The recall check follows each upgrade**
+
+  After each upgrade\, the check that your memory still answers questions moves to the new version by itself\, and the health check says so while it still watches an older one\.
+
+- **Keep saving after an upgrade**
+
+  You can keep saving notes while Evermatter finishes warming up after a managed upgrade\.
+
+- **Long records read in pages that fit**
+
+  Your assistant reads long lists of records in smaller replies\, leaves out only text marked as long unless asked\, and reads huge records in pieces\.
+
+- **Subtitle files and more phone media**
+
+  Subtitle files you save are now searchable with their times\, and voice recordings\, videos and photos in more phone formats are read like the rest\.
+
+- **Refreshed lists keep details you added**
+
+  When your assistant refreshes a list from a newer export\, details you added that the export does not hold now stay\, and files you brought in from a folder can fill a list too\.
+
+- **Saving a file asks what it is right away**
+
+  When your assistant saves a file without saying what kind of material it is\, it now hears so at once with the choices\, instead of waiting minutes for an unclear answer\.
+
+- **Hidden pages stay out of links and connections**
+
+  Apps limited to part of your memory no longer see how often relation names recur\, which could reveal hidden pages\, and on new storage they see links and connections without your hidden pages\.
+
+- **Kept saves can be tried again**
+
+  When Evermatter keeps a refused save\, your assistant can try it again with a correction and tell you about failed saves in later replies\.
+
+
+### Features
+
+* **cloud:** restore, export and import through a platform executor ([#3699](https://github.com/substrate-systems/evermatter/issues/3699)) ([f9bc7da](https://github.com/substrate-systems/evermatter/commit/f9bc7da0729556983639b68c9921b2a1bcfd9c0e))
+* **cloud:** run cellctl under a narrower seccomp profile when the operator enables it ([#3714](https://github.com/substrate-systems/evermatter/issues/3714)) ([2a9ffaa](https://github.com/substrate-systems/evermatter/commit/2a9ffaa706d957c3e7744f0c9e456f70470630ac))
+* **identity:** match every stored reference in the stored spelling ([#3623](https://github.com/substrate-systems/evermatter/issues/3623)) ([4088f31](https://github.com/substrate-systems/evermatter/commit/4088f316368aa142e64305cada21431c4bd1b88b))
+* keep refused saves for an authorized retry ([#3673](https://github.com/substrate-systems/evermatter/issues/3673)) ([b3bd7a0](https://github.com/substrate-systems/evermatter/commit/b3bd7a07581ddcd6ae32b43685ff27e9f8d5b881))
+* **media:** make subtitle files and more phone recordings searchable ([#3707](https://github.com/substrate-systems/evermatter/issues/3707)) ([91c9eb8](https://github.com/substrate-systems/evermatter/commit/91c9eb8d42f1f4d4c7e2854dc4b9985919944863))
+* **records:** keep query replies within the MCP byte budget ([#3589](https://github.com/substrate-systems/evermatter/issues/3589)) ([02e343d](https://github.com/substrate-systems/evermatter/commit/02e343d513b25744b09c7288689b1dea8d90d8a4))
+* **store:** read a restricted caller's graph, unit and inbound rows from the released views ([#3696](https://github.com/substrate-systems/evermatter/issues/3696)) ([63b4241](https://github.com/substrate-systems/evermatter/commit/63b4241951e3e8fdb685b533ecef26daa16a38a5))
+* **upgrade:** move the recall canary to each new release ([#3730](https://github.com/substrate-systems/evermatter/issues/3730)) ([addeb22](https://github.com/substrate-systems/evermatter/commit/addeb22700853be82efae0d2b1191d684eab0c67))
+* **vocabulary:** name the domain tie as the next step after a promotion ([#3706](https://github.com/substrate-systems/evermatter/issues/3706)) ([ed0a3ec](https://github.com/substrate-systems/evermatter/commit/ed0a3ecf5ec007705f3951bf25649eb82ff45f9e))
+
+
+### Bug Fixes
+
+* **bench:** keep the vault outcome suite running against a live-shaped vault ([#3728](https://github.com/substrate-systems/evermatter/issues/3728)) ([543192a](https://github.com/substrate-systems/evermatter/commit/543192a6e08e5bdd917309d50637a4244e852a8d))
+* **capture:** refuse a source with no kind before it waits for the store ([#3705](https://github.com/substrate-systems/evermatter/issues/3705)) ([2b37ed0](https://github.com/substrate-systems/evermatter/commit/2b37ed06c656cd1c386393646679109b7f301864))
+* **index:** let Cloud search indexing finish after new pages ([#3704](https://github.com/substrate-systems/evermatter/issues/3704)) ([cb85ab7](https://github.com/substrate-systems/evermatter/commit/cb85ab7e6b80c3bb25192b8e94572cab5e7c6b9d))
+* **recall:** say why the final guard withheld the task context ([#3718](https://github.com/substrate-systems/evermatter/issues/3718)) ([5cc1051](https://github.com/substrate-systems/evermatter/commit/5cc105165b997047e9b311f8ab82ddbc5dec7dca))
+* **records:** keep what a newer export does not state ([#3713](https://github.com/substrate-systems/evermatter/issues/3713)) ([d798a21](https://github.com/substrate-systems/evermatter/commit/d798a210254957755856504c35dfbe4f3fcdba22))
+* turn main green after the protected executor merge ([#3717](https://github.com/substrate-systems/evermatter/issues/3717)) ([90208d1](https://github.com/substrate-systems/evermatter/commit/90208d140d591c583a7a0dd764a3de45fd516fde))
+* **upgrade:** queue saves during the promoted worker's warm-up and carry the standby's inventory ([#3720](https://github.com/substrate-systems/evermatter/issues/3720)) ([6cb385d](https://github.com/substrate-systems/evermatter/commit/6cb385d553e837e7fc7f7200b0311929f2709351))
+
+
+## [0.226.0](https://github.com/substrate-systems/evermatter/compare/v0.225.0...v0.226.0) (2026-12-05)
+
+
+### What's new
+
+- **Faster file checks after a restart**
+
+  After a restart\, repeated checks for file references can finish sooner while Evermatter recovers in the background\.
+
+- **Vocabulary for each subject**
+
+  Your assistant can keep terms tied to the subjects they belong to and see those terms again when you return to the subject\.
+
+- **Edited photos stay in a note\'s photo list**
+
+  When a photo\'s details change outside Evermatter\, your assistant still sees that photo when it reads a note that shows it\, instead of missing it for a while\.
+
+- **Upgrades protect search availability**
+
+  An upgrade leaves the current service running when background search work would delay a safe switch\.
+
+- **See the photos a page links**
+
+  When your assistant reads one of your notes\, it now sees the label and file of each photo that note shows\, so it can open them where pictures can be shown\.
+
+- **A save you just made is not lost**
+
+  Checking a save right after you make it no longer reports it as missing when the service is busy\: you get the save\, or a request to try again shortly\.
+
+- **Review new heading meanings**
+
+  Evermatter previews the effect of new heading meanings before you save them and lets you mark an earlier decision as replaced\.
+
+- **Moving to new storage rebuilds note IDs**
+
+  Moving a vault to the new storage no longer stops when its record of note IDs and earlier note names is missing or out of date\; it rebuilds that record from your notes\.
+
+- **Import and access setup work on new storage**
+
+  On a vault moved to the new storage\, importing a folder\, setting folder access and checking relations run from the terminal\, and some other commands say what to use instead\.
+
+- **Hidden pages stay hidden**
+
+  After your vault\'s storage upgrade\, checking access to a page you cannot see gives the same answer as for a missing page\.
+
+
+### Features
+
+* **ocr:** read every picture with one configured model list on personal installs ([#3687](https://github.com/substrate-systems/evermatter/issues/3687)) ([d23f494](https://github.com/substrate-systems/evermatter/commit/d23f4946d31869a2cba9532352bd77314eb7d90d))
+* **read:** list the photos a note links when a page is read ([#3689](https://github.com/substrate-systems/evermatter/issues/3689)) ([f87db25](https://github.com/substrate-systems/evermatter/commit/f87db25ba926cc9788487647955eed43e0933da9))
+* **records:** answer import status and previews during a writer takeover ([#3694](https://github.com/substrate-systems/evermatter/issues/3694)) ([90595f5](https://github.com/substrate-systems/evermatter/commit/90595f537f320848477971296ad2e19209b31299))
+* **records:** answer store reads during a job or a writer takeover ([#3675](https://github.com/substrate-systems/evermatter/issues/3675)) ([b83e64f](https://github.com/substrate-systems/evermatter/commit/b83e64f64b68c2352662901d5e407b6388b3b221))
+* **vocabulary:** review new heading meanings before saving ([#3679](https://github.com/substrate-systems/evermatter/issues/3679)) ([7fcc4f0](https://github.com/substrate-systems/evermatter/commit/7fcc4f05724c740102f0392e526adea3791292d1))
+* **vocabulary:** tie promoted terms to the domains they belong to ([#3688](https://github.com/substrate-systems/evermatter/issues/3688)) ([8a2df01](https://github.com/substrate-systems/evermatter/commit/8a2df0165ca1c5f212280d98e76754c04ba14102))
+
+
+### Bug Fixes
+
+* **cloud:** recover encrypted volumes after reattachment ([#3612](https://github.com/substrate-systems/evermatter/issues/3612)) ([9a9b3b1](https://github.com/substrate-systems/evermatter/commit/9a9b3b1d3005da5b6cf0d09a07ac250b4160a099))
+* **egress:** serve repeated file checks sooner after startup ([#3601](https://github.com/substrate-systems/evermatter/issues/3601)) ([87f2193](https://github.com/substrate-systems/evermatter/commit/87f2193122cf6e2b1ff46a5b3c29b0cd8b4ce651))
+* **intake:** stop a slow host from reporting a just-made save as missing ([#3683](https://github.com/substrate-systems/evermatter/issues/3683)) ([52f5e99](https://github.com/substrate-systems/evermatter/commit/52f5e996623c53134d913d306b196cb60b0b8f52))
+* **read:** keep a photo edited elsewhere in a note's photo list ([#3697](https://github.com/substrate-systems/evermatter/issues/3697)) ([b3d7f20](https://github.com/substrate-systems/evermatter/commit/b3d7f2046faec6152ebdf7d3aeb7f3439bf37ec4))
+* **read:** tighten the photo list a note read and a hit carry ([#3691](https://github.com/substrate-systems/evermatter/issues/3691)) ([915762f](https://github.com/substrate-systems/evermatter/commit/915762f699bdd9eb8db9ae5c18c70acee1f44685))
+* **store:** keep withheld pages out of reader responses ([#3606](https://github.com/substrate-systems/evermatter/issues/3606)) ([3ab9455](https://github.com/substrate-systems/evermatter/commit/3ab9455f8ffd7e37b837f2ab6063a63cf290cbf7))
+* **store:** migrate past a stale reference index and serve terminal commands on a store-mode vault ([#3680](https://github.com/substrate-systems/evermatter/issues/3680)) ([f2a3833](https://github.com/substrate-systems/evermatter/commit/f2a3833bef608ab825e19889f99185b90bf68746))
+* **upgrade:** keep the worker serving while search repair runs ([#3654](https://github.com/substrate-systems/evermatter/issues/3654)) ([d0f7560](https://github.com/substrate-systems/evermatter/commit/d0f756092644af34e8c9cfe162ec11cf43baca84))
+* **upgrade:** queue saves until the catalogue warm-up finishes ([#3655](https://github.com/substrate-systems/evermatter/issues/3655)) ([f942e71](https://github.com/substrate-systems/evermatter/commit/f942e716aa266009f44499ec784a100e5ff90840))
+
+
+### Performance
+
+* **recall:** render manifest views once and read named categories first when cheaper ([#3690](https://github.com/substrate-systems/evermatter/issues/3690)) ([462a092](https://github.com/substrate-systems/evermatter/commit/462a0923d5ed3aaf86750af6937e5d45eb3d67f8))
+
+
+## [0.225.0](https://github.com/substrate-systems/evermatter/compare/v0.224.0...v0.225.0) (2026-12-04)
+
+
+### What's new
+
+- **Waiting saves name their row**
+
+  When a record save had to wait and then finished\, your assistant now tells you which row and collection it saved\, as it does for a save that finishes straight away\.
+
+- **Lookups answer while a save runs**
+
+  Most lookups of your records and plans now answer while a long save or maintenance job runs\, though a lookup over a very large plan may now ask you to narrow it\.
+
+- **Saves finish beside private records**
+
+  Your assistant can save a note even when it encounters a private record or summary it cannot read\.
+
+- **Later saves keep moving**
+
+  When repeated errors prevent Evermatter from checking an earlier save\, it reports the failure and continues with the next save\.
+
+
+### Features
+
+* **cloud:** admit only qualified cell workloads ([#3678](https://github.com/substrate-systems/evermatter/issues/3678)) ([6895fa3](https://github.com/substrate-systems/evermatter/commit/6895fa3e73f22f796f5b17c67a0e877386aa4428))
+* **records:** serve owner reads from the last commit beside the store thread ([#3585](https://github.com/substrate-systems/evermatter/issues/3585)) ([bd670cf](https://github.com/substrate-systems/evermatter/commit/bd670cf45ba6dd40ed042e1968fb32399ae9ddbf))
+
+
+### Bug Fixes
+
+* keep saves working beside withheld collection pages ([#3669](https://github.com/substrate-systems/evermatter/issues/3669)) ([9ebd05f](https://github.com/substrate-systems/evermatter/commit/9ebd05f14c87fc685494445231a0753026d8c49f))
+* keep the save queue moving after lookup errors ([#3665](https://github.com/substrate-systems/evermatter/issues/3665)) ([fc5fea9](https://github.com/substrate-systems/evermatter/commit/fc5fea9bb3b34c230ec3f2ff4302b1df9360a7b2))
+* preserve foreground priority and pair served-save load measurements ([#3672](https://github.com/substrate-systems/evermatter/issues/3672)) ([8304bed](https://github.com/substrate-systems/evermatter/commit/8304bed7dd20d5e1fb2ec146b1b6598530431f87))
+* **records:** answer reads while the store's writer takeover stays pending ([#3676](https://github.com/substrate-systems/evermatter/issues/3676)) ([6898cbc](https://github.com/substrate-systems/evermatter/commit/6898cbce8e015333fb1a523830aa1986dd2491e6))
+* **records:** lead a queued save's receipt with its row and collection ([#3677](https://github.com/substrate-systems/evermatter/issues/3677)) ([5ce6ade](https://github.com/substrate-systems/evermatter/commit/5ce6ade9044688402ce5c606574643d22dd56d3c))
+
+
 ## [0.224.0](https://github.com/substrate-systems/evermatter/compare/v0.223.0...v0.224.0) (2026-12-03)
 
 

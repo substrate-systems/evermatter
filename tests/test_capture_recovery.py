@@ -14,7 +14,7 @@ import pytest
 from test_capture_backfill import _backfill, _file
 from test_capture_metadata_index import _reset
 
-from exomem import capture_dates, capture_match, lexstore, maintenance_jobs
+from exomem import capture_dates, capture_match, lexstore, maintenance_jobs, memory_refs
 from exomem import find as find_module
 from exomem.cli_ops import OpError
 from exomem.vault import parse_frontmatter
@@ -189,7 +189,7 @@ def test_recovery_dates_each_photo_from_the_one_source_that_explains_it(vault, l
     }
     assert written["updated"] == preview["would_update"] and written["skipped_changed"] == 0
 
-    original_id = _fields(vault, library["original"][1])["exomem_id"]
+    original_id = memory_refs.read_identity(_fields(vault, library["original"][1])).id
     copy = _fields(vault, library["copy-of-original"][1])
     assert (copy["capture_date"], copy["capture_date_source"], copy["capture_date_matched_from"]) == (
         "2021-05-06", "matched-original", original_id,
@@ -319,7 +319,7 @@ def test_the_preview_lists_each_match_with_its_source_date_and_origin_before_any
     """Catches a preview that hides which original gave which date, so the owner cannot check a match."""
     planned: list[tuple[str, str | None]] = []
     monkeypatch.setattr(maintenance_jobs, "record_planned", lambda items, **_kw: planned.extend(items))
-    original_id = _fields(vault, library["original"][1])["exomem_id"]
+    original_id = memory_refs.read_identity(_fields(vault, library["original"][1])).id
 
     preview = _backfill(vault, recover=True, originals_root=str(archive))
 

@@ -13,17 +13,22 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from contextvars import copy_context
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from test_collection_store_migration import stop_writer
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_vault_store_migration import vault  # noqa: F401
+from test_vault_store_migration import ALPHA, build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
-from test_vault_store_scope_pass import run_pass
-from test_vault_store_scope_sets import OPEN, SECRET, commit, page
+from test_vault_store_scope_pass import FRAME_BODY, VIDEO_BODY, run_pass
+from test_vault_store_scope_sets import OPEN, SECRET, commit, page, stored_rows
+from test_vault_store_write_path import planned, revision, served  # noqa: F401
 
-from exomem import access
+import exomem
+from exomem import access, commands
+from exomem import vault as vault_paths
 from exomem.collection_store import connection
 from exomem.governance import (
     authorization_session_authority,
@@ -31,11 +36,13 @@ from exomem.governance import (
     connector_boundary,
     egress,
     lifecycle,
+    membership,
     page_admission,
     policy,
+    raw_protection,
     scope_sets,
 )
-from exomem.governance.admitted_view import AdmittedView, AdmittedViewUnbuilt
+from exomem.governance.admitted_view import AdmittedView, AdmittedViewCallerChanged, AdmittedViewUnbuilt
 from exomem.governance.principal import (
     MOST_RESTRICTIVE_AUDIENCE,
     RequestPrincipal,
@@ -43,9 +50,10 @@ from exomem.governance.principal import (
     request_scope,
 )
 from exomem.query_engine import runtime as query_runtime
-from exomem.vault_store import governed_views, read, scope_pass
+from exomem.vault_store import governed_views, read, rederive, relationships, scope_pass, write
 from exomem.vault_store import mode as vault_store_mode
 from exomem.vocabulary import instances, registry_specs
+from exomem.writer_lease import invoke_command
 
 VIDEO = "Knowledge Base/Evidence/Video/clip.mp4.md"
 FRAME = "Knowledge Base/Evidence/Video/clip.mp4.frames/scene-001.jpg.md"
@@ -228,33 +236,63 @@ def test_a_governed_view_on_a_connection_with_no_binding_raises_and_never_answer
     commit(writer, {OPEN: page("title: Open\ntype: note\n")})
     path = connection.store_path(stored)
 
-    with closing(connection.open_reader(path)) as reader:
-        with pytest.raises(sqlite3.OperationalError):
-            reader.execute("SELECT path FROM released_pages").fetchall()
-        with pytest.raises(governed_views.GovernedViewUnbound):
-            governed_views.ready(reader)
+    def unbound_worker():
+        with closing(connection.open_reader(path)) as reader:
+            with pytest.raises(sqlite3.OperationalError):
+                reader.execute("SELECT path FROM released_pages").fetchall()
+            with pytest.raises(governed_views.GovernedViewUnbound):
+                governed_views.ready(reader)
+
+    with request_scope(EXTERNAL), read.request_snapshot(stored), ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(unbound_worker).result()
     # A snapshot that no request bound says so too, and the same connection reads once a request binds it.
-    with read.snapshot(stored) as snapshot, pytest.raises(governed_views.GovernedViewUnbound):
-        snapshot.governed()
+    with read.snapshot(stored) as snapshot:
+        with pytest.raises(governed_views.GovernedViewUnbound):
+            snapshot.governed()
+        with pytest.raises(governed_views.GovernedViewUnbound), snapshot.governed(principal=OWNER):
+            pass
     assert OPEN in read_as(stored, OWNER, released)
 
 
-def test_a_request_that_changes_its_caller_refuses_the_first_callers_view(stored, writer):  # noqa: F811
-    """Defect: a request that reads as one caller and then as another answers the second with the first's levels."""
+def test_governed_reads_keep_their_own_caller_and_purpose(stored, writer):  # noqa: F811
+    """Defect: one request reuses the owner's release levels or the levels of another declared purpose."""
     restrict_external(stored, 'tags: ["secret"]')
+    rule = stored / "Knowledge Base/_Governance/rules/secret-external.yaml"
+    rule.write_text(rule.read_text() + "purpose: audit\npurpose_condition: matches\n")
     commit(writer, {OPEN: page("title: Open\ntype: note\n"), SECRET: page("title: Secret\ntags: [secret]\n")})
 
     with request_scope(OWNER), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        with request_scope(EXTERNAL), pytest.raises(AdmittedViewCallerChanged):
+            named(snapshot)
         assert SECRET in named(snapshot)
         with request_scope(EXTERNAL), pytest.raises(sqlite3.OperationalError):
             named(snapshot)
-        assert SECRET in named(snapshot)  # the owner's own reads still answer
+        with snapshot.governed(principal=EXTERNAL, purpose="audit"):
+            assert OPEN in named(snapshot) and SECRET not in named(snapshot)
+            with snapshot.governed(principal=EXTERNAL, purpose="support"):
+                assert SECRET in named(snapshot)
+            assert SECRET not in named(snapshot)
+        assert SECRET in named(snapshot)
 
 
 def test_a_detached_records_command_reads_pages_and_links_through_the_governed_views(stored, writer):  # noqa: F811
     """Defect: a detached Records read whose snapshot is bound to no caller, so its page and link reads see every page."""
     restrict_external(stored, 'tags: ["secret"]')
-    commit(writer, {SECRET: page("title: Secret\ntags: [secret]\n"), OPEN: page("title: Open\ntype: note\n")})
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Link two observations",
+        puts=(
+            write.PagePut(SECRET, page("title: Secret\ntags: [secret]\n") + b"\n- [rule] Count ships. ^ships\n"),
+            write.PagePut(OPEN, page("title: Open\ntype: note\n") + b"\n- [rule] Check the tide. ^tide\n"),
+        ),
+        relationship_change=relationships.Change(
+            actor="owner",
+            identities=(relationships.UnitIdentity("ships-id", SECRET, "ships"),
+                        relationships.UnitIdentity("tide-id", OPEN, "tide")),
+            added=(relationships.Relationship("ships-edge", "ships-id", "supports", "tide-id"),
+                   relationships.Relationship("tide-edge", "tide-id", "supports", "ships-id")),
+            reason="Link the observations.",
+        ),
+    ))
     settle(stored, writer)
     path = connection.store_path(stored)
     links = (
@@ -270,7 +308,7 @@ def test_a_detached_records_command_reads_pages_and_links_through_the_governed_v
             seen = released(snapshot)
             linked = {row[0] for row in snapshot.governed().execute(links)}
     assert OPEN in seen and SECRET not in seen
-    assert linked <= seen
+    assert linked == {OPEN}
 
 
 def test_a_page_that_a_session_grant_names_is_decided_by_the_per_path_chain(stored, writer, monkeypatch):  # noqa: F811
@@ -600,6 +638,119 @@ def test_a_tombstone_withholds_its_page_from_every_caller_by_the_chains_path_nor
     monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({lifecycle.FAIL_CLOSED_TOMBSTONE}))
     for caller in (EXTERNAL, OWNER):  # a tombstone state that cannot be read withholds every page
         assert read_as(stored, caller, named) == {}
+
+
+def test_a_release_upgrade_and_a_parent_edit_withhold_a_frame_until_its_row_is_current(stored, writer, monkeypatch):  # noqa: F811
+    """An epoch change or a parent edit must retire the frame's previous release."""
+    restrict_external(stored, 'tags: ["secret"]')
+    next_frame = FRAME.replace("scene-001", "scene-002")
+    commit(writer, {VIDEO: page("title: Video\ntype: source\n"), OPEN: page("title: Open\ntype: note\n")})
+    commit(writer, {FRAME: FRAME_BODY, next_frame: FRAME_BODY})
+    settle(stored, writer)
+    frames = {FRAME, next_frame}
+    assert {OPEN, VIDEO} | frames <= read_as(stored, EXTERNAL, released)
+
+    monkeypatch.setattr(exomem, "__version__", "9999.0.0")
+    retry = scope_pass.Retry()
+    assert scope_pass.pending(writer.connection, stored, retry) == rederive.READY
+    during_upgrade = read_as(stored, EXTERNAL, released)
+    assert {OPEN, VIDEO} <= during_upgrade
+    assert frames.isdisjoint(during_upgrade)
+    assert scope_pass.settle(stored, writer, retry, batch=1) == rederive.ADVANCED
+    assert len(frames & read_as(stored, EXTERNAL, released)) == 1
+    run_pass(stored, writer, retry)
+    assert {OPEN, VIDEO} | frames <= read_as(stored, EXTERNAL, released)
+
+    commit(writer, {VIDEO: VIDEO_BODY})
+    assert frames <= stored_rows(writer.connection).keys()
+    assert scope_pass.pending(writer.connection, stored, retry) == rederive.READY
+    during_parent_change = read_as(stored, EXTERNAL, released)
+    assert OPEN in during_parent_change and ({VIDEO} | frames).isdisjoint(during_parent_change)
+    run_pass(stored, writer, retry)
+    assert read_as(stored, EXTERNAL, released) == during_parent_change
+
+
+def test_a_filtering_writer_refuses_a_case_variant_of_a_withheld_stored_page(served, writer):  # noqa: F811
+    """The writer must see the occupied name even when the caller's read view withholds it."""
+    restrict_external(served, 'tags: ["secret"]')
+    held = page("title: Secret\ntags: [secret]\n")
+    commit(writer, {SECRET: held})
+    start = revision(served)
+    assert not (served / SECRET).exists()
+    assert SECRET not in read_as(served, EXTERNAL, named)
+
+    variant = SECRET.replace("Secret.md", "secret.md")
+    with request_scope(EXTERNAL):
+        destination = vault_paths.respell_new_path(served, variant)
+        assert destination == SECRET
+        with pytest.raises(ValueError) as refused:
+            vault_paths.batch_atomic_write(
+                [planned(served, destination, "# Duplicate\n", create_only=True)],
+                vault_root=served,
+                post_commit_fanout=False,
+            )
+        assert str(refused.value) == "WRITE_REFUSED: target is unavailable"
+
+    assert revision(served) == start
+    with read.snapshot(served) as snapshot:
+        assert snapshot.page(SECRET).body == held
+        assert snapshot.page(variant) is None
+
+
+def test_a_raw_page_has_no_scope_row_and_needs_a_release_grant_to_appear(vault):  # noqa: F811
+    """A filter that omits rowless RAW pages forever, or admits them without a grant."""
+    restrict_external(vault, 'tags: ["secret"]')
+    recipient = RequestPrincipal(EXTERNAL.audience_id, surface="mcp", issuer_family="test-issuer")
+    govern = next(command for command in commands.PRODUCT_COMMANDS if command.name == "govern_memory")
+    with request_scope(owner_principal(surface="library")):
+        saved = commands.op_preserve_evidence(
+            vault, scope="Archive", category="Raw", filename="readings.csv", content="type,count\nbeacon,1\n",
+            raw_protection=True,
+        )
+        grant = invoke_command(
+            govern, vault, operation="grant", scope="standing", grant_id="01ARZ3NDEKTSV4RRFFQ69G5FB1",
+            path=saved["path"], audience=recipient.audience_id,
+            raw_release={"version": 1, "surface": recipient.surface, "issuer_family": recipient.issuer_family,
+                         "purpose": None, "includes_location": True},
+        )
+    assert grant["diagnostics"]["operational"]["ok"], grant
+    binding = raw_protection.binding(vault, saved["path"])
+    assert binding is not None
+    _, companion, _ = binding
+    stop_writer()  # The grant command took the writer lease that offline migration needs.
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    assert companion in read_as(vault, OWNER, released)
+    assert companion in read_as(vault, recipient, released)
+    without_grant = read_as(vault, replace(recipient, issuer_family="other-issuer"), released)
+    assert ALPHA in without_grant and companion not in without_grant
+    with read.snapshot(vault) as snapshot:
+        assert companion not in stored_rows(snapshot.connection)
+
+
+def test_a_committed_page_with_unresolved_membership_never_reuses_its_old_release(stored, writer, monkeypatch):  # noqa: F811
+    """A new page version with unknown membership must stay absent until its own scope set answers."""
+    restrict_external(stored, 'tags: ["secret"]')
+    commit(writer, {OPEN: page("title: Open\ntype: note\n")})
+    settle(stored, writer)
+    assert {OPEN, ALPHA} <= read_as(stored, EXTERNAL, named).keys()
+
+    evaluate = membership.evaluate_subject
+
+    def unresolved(root, subject, compiled):
+        if subject.path == OPEN:
+            raise membership.MembershipUnresolved(subject.path)
+        return evaluate(root, subject, compiled)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(membership, "evaluate_subject", unresolved)
+        commit(writer, {OPEN: page("title: Revised beacon\ntype: note\n")})
+        assert stored_rows(writer.connection)[OPEN][0] == scope_sets.UNRESOLVED
+        seen = read_as(stored, EXTERNAL, named)
+        assert ALPHA in seen and OPEN not in seen
+
+    settle(stored, writer)
+    assert {OPEN, ALPHA} <= read_as(stored, EXTERNAL, named).keys()
 
 
 def test_a_file_mode_request_binds_no_admitted_view(vault):  # noqa: F811

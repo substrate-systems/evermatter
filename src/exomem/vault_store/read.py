@@ -14,20 +14,22 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from sqlite3 import Connection
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, TypeVar, overload
 
-from .. import find_corpus, reserved_paths, semantic_index, vault
+from .. import find_corpus, request_budget, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
+from ..governance import trusted_views
 from ..kbdir import managed_root_rel
 from . import governed_views, mode, ownership
 
 if TYPE_CHECKING:
     from ..governance.admitted_view import AdmittedView
+    from ..governance.principal import RequestPrincipal
 
 NOT_ACTIVE = "VAULT_STORE_NOT_ACTIVE"
 #: A reader of derived rows that this build adds, on a store that an older build set up and that no
@@ -36,10 +38,9 @@ DERIVED_BEHIND = "VAULT_STORE_DERIVED_BEHIND"
 T = TypeVar("T")
 
 # One covering index serves every metadata read, so a point read of a page's hash never walks the
-# body's overflow pages (the body precedes the hash in the row). SQLite prefers the primary key for
-# a point lookup, so the hint is what keeps the read off the body.
+# body's overflow pages (the body precedes the hash in the row). The `store_pages_meta` trusted view
+# carries the index hint, because SQLite prefers the primary key for a point lookup.
 _META_COLUMNS = governed_views.META_COLUMNS
-_META_FROM = f"store_pages INDEXED BY {governed_views.META_INDEX}"
 #: The last code point sorts after every character: ``path < prefix + AFTER`` ends a prefix range.
 AFTER = "\U0010ffff"
 #: The most audit rows that one read of changed pages takes (``pages_changed_since``). That many
@@ -94,11 +95,21 @@ class Child:
 
 @dataclass
 class _PageBatch:
-    paths: list[str]
-    positions: dict[str, int]
+    chunks: list[list[str]]
+    chunk_for: dict[str, int]
     metadata: dict[str, PageMeta]
     current: int = -1
     bodies: dict[str, bytes] = field(default_factory=dict)
+
+
+def audit_point(conn: Connection) -> int:
+    """The last audit row that ``conn``'s transaction sees: the store's canonical commit point.
+
+    Every commit that changes a page's bytes writes a row, and so do a migration and a
+    rollback, whichever process or release wrote them. The key is ``AUTOINCREMENT`` on an
+    append-only table, so the point never goes back within one store.
+    """
+    return conn.execute("SELECT COALESCE(MAX(seq), 0) FROM store_audit").fetchone()[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,13 +126,47 @@ class StoreSnapshot:
     #: What a reader works out once per snapshot (``readiness``), shared by every read that joins it.
     memo: dict = field(default_factory=dict, compare=False, repr=False)
 
-    def governed(self) -> Connection:
-        """The connection, ready for statements over the governed page views (`governed_views`).
+    @overload
+    def governed(self) -> Connection: ...
 
-        It builds the request's admitted view on first use. A snapshot that no request bound raises
-        `GovernedViewUnbound`; it never answers empty.
+    @overload
+    def governed(
+        self, *, principal: RequestPrincipal, purpose: str | None = None,
+    ) -> AbstractContextManager[Connection]: ...
+
+    def governed(
+        self, *, principal: RequestPrincipal | None = None, purpose: str | None = None,
+    ) -> Connection | AbstractContextManager[Connection]:
+        """Prepare statements for the bound caller or scope them to an explicit caller and purpose.
+
+        Consume statements for an explicit caller within the context. It restores the previous
+        caller's view when it ends. An unbound snapshot refuses either form of access.
         """
+        if principal is not None:
+            return self._governed_for(principal.with_purpose(purpose))
+        if purpose is not None:
+            raise TypeError("an explicit purpose requires a principal")
         return governed_views.ready(self.connection)
+
+    @contextmanager
+    def _governed_for(self, caller: RequestPrincipal) -> Iterator[Connection]:
+        from ..governance.principal import request_scope
+
+        scope = _REQUEST.get()
+        if scope is None or not scope.owns(governed_views.bound(self.connection)):
+            raise governed_views.GovernedViewUnbound("an explicit caller needs a bound request snapshot")
+        admitted = scope.admitted_for(caller)
+        with request_scope(caller):
+            previous = governed_views.bind(self.connection, admitted)
+            try:
+                yield governed_views.ready(self.connection)
+            finally:
+                governed_views.restore(self.connection, previous)
+
+    def _trusted(self, table: str) -> str:
+        """The trusted view that a byte or point read of `table` uses (D9): it reads whole, as the reads before it
+        did; the terminal egress filter still decides each path that a result names."""
+        return trusted_views.source(self.connection, table)
 
     def page(self, rel: str) -> StoredPage | None:
         """One page's exact bytes with its metadata, or None when the store holds no such page."""
@@ -131,19 +176,23 @@ class StoreSnapshot:
         prefetched = self.memo.get("pages", {})
         if rel in prefetched:
             return prefetched[rel]
+        metadata = self.memo.get("page_metadata", {})
+        if rel in metadata and metadata[rel] is None:
+            return None  # The same immutable snapshot has already proved absence.
         batch = self.memo.get("page_batch")
-        if batch is not None and rel in batch.positions:
+        if batch is not None and rel in batch.chunk_for:
             meta = batch.metadata.get(rel)
             if meta is None:
                 return None
-            chunk = batch.positions[rel] // KEYS_PER_QUERY
+            chunk = batch.chunk_for[rel]
             if batch.current != chunk:
                 # Only an actual byte read loads bodies; moving through a collision bucket releases the previous batch.
-                batch.bodies = self.bodies(batch.paths[chunk * KEYS_PER_QUERY:(chunk + 1) * KEYS_PER_QUERY])
+                batch.bodies.clear()
+                batch.bodies = self.bodies(batch.chunks[chunk])
                 batch.current = chunk
             return StoredPage(batch.bodies[rel], meta)
         row = self.connection.execute(
-            f"SELECT {_META_COLUMNS}, body FROM store_pages WHERE path = ?", (rel,)
+            f"SELECT {_META_COLUMNS}, body FROM {self._trusted('store_pages')} WHERE path = ?", (rel,)
         ).fetchone()
         return None if row is None else StoredPage(row[-1], PageMeta(*row[:-1]))
 
@@ -159,10 +208,10 @@ class StoreSnapshot:
             page = prefetched[rel]
             return None if page is None else page.meta
         batch = self.memo.get("page_batch")
-        if batch is not None and rel in batch.positions:
+        if batch is not None and rel in batch.chunk_for:
             return batch.metadata.get(rel)
         row = self.connection.execute(
-            f"SELECT {_META_COLUMNS} FROM {_META_FROM} WHERE path = ?", (rel,)
+            f"SELECT {_META_COLUMNS} FROM {self._trusted('store_pages_meta')} WHERE path = ?", (rel,)
         ).fetchone()
         metadata[rel] = None if row is None else PageMeta(*row)
         return metadata[rel]
@@ -186,7 +235,7 @@ class StoreSnapshot:
         if sources is None:
             sources = {}
             for row in self.connection.execute(
-                f"SELECT {_META_COLUMNS}, body FROM store_pages ORDER BY path"
+                f"SELECT {_META_COLUMNS}, body FROM {self._trusted('store_pages')} ORDER BY path"
             ):
                 request_budget.checkpoint()
                 meta = PageMeta(*row[:-1])
@@ -204,12 +253,26 @@ class StoreSnapshot:
         return {rel: metadata[rel] for rel in wanted if metadata[rel] is not None}
 
     @contextmanager
-    def prefetch(self, rels: Iterable[str]) -> Iterator[None]:
-        """Batch existing page readers' requested metadata and lazily bound their body cache."""
+    def prefetch(self, rels: Iterable[str], *, max_bytes: int | None = None) -> Iterator[None]:
+        """Batch metadata and lazily hold one body chunk. A page above the byte limit reads alone."""
         paths = list(dict.fromkeys(rels))
         metadata = self.page_metas(paths)
+        chunks: list[list[str]] = [[]]
+        chunk_for: dict[str, int] = {}
+        used = 0
+        for path in paths:
+            page = metadata.get(path)
+            size = page.size if page is not None else 0
+            chunk = chunks[-1]
+            if len(chunk) == KEYS_PER_QUERY or (max_bytes is not None and chunk and used + size > max_bytes):
+                chunk = []
+                chunks.append(chunk)
+                used = 0
+            chunk.append(path)
+            chunk_for[path] = len(chunks) - 1
+            used += size
         previous = self.memo.get("page_batch")
-        self.memo["page_batch"] = _PageBatch(paths, {path: index for index, path in enumerate(paths)}, metadata)
+        self.memo["page_batch"] = _PageBatch(chunks, chunk_for, metadata)
         try:
             yield
         finally:
@@ -220,7 +283,7 @@ class StoreSnapshot:
 
     def pages(self, prefix: str = "") -> Iterator[PageMeta]:
         """The metadata of every page whose path starts with ``prefix``, in path order."""
-        select = f"SELECT {_META_COLUMNS} FROM {_META_FROM}"
+        select = f"SELECT {_META_COLUMNS} FROM {self._trusted('store_pages_meta')}"
         if prefix:
             rows = self.connection.execute(
                 f"{select} WHERE path >= ? AND path < ? ORDER BY path", (prefix, prefix + AFTER)
@@ -233,21 +296,14 @@ class StoreSnapshot:
     def pages_after(self, *, after: str, limit: int) -> tuple[PageMeta, ...]:
         """One indexed window of page metadata in ascending path order."""
         rows = self.connection.execute(
-            f"SELECT {_META_COLUMNS} FROM {_META_FROM} WHERE path > ? ORDER BY path LIMIT ?",
+            f"SELECT {_META_COLUMNS} FROM {self._trusted('store_pages_meta')} WHERE path > ? ORDER BY path LIMIT ?",
             (after, limit),
         )
         return tuple(PageMeta(*row) for row in rows)
 
     def audit_point(self) -> int:
-        """The last audit row that this snapshot sees: the store's canonical commit point.
-
-        Every commit that changes a page's bytes writes a row, and so do a migration and a
-        rollback, whichever process or release wrote them. The key is ``AUTOINCREMENT`` on an
-        append-only table, so the point never goes back within one store.
-        """
-        return self.connection.execute(
-            "SELECT COALESCE(MAX(seq), 0) FROM store_audit"
-        ).fetchone()[0]
+        """The last audit row that this snapshot sees: the store's canonical commit point (``audit_point``)."""
+        return audit_point(self.connection)
 
     def pages_changed_since(
         self, point: int, *, rows: int = AUDIT_ROWS_PER_READ,
@@ -280,7 +336,7 @@ class StoreSnapshot:
         """Read a descending window of exact bodies in a prefix range."""
         upper = prefix + AFTER
         yield from self.connection.execute(
-            "SELECT path, body FROM store_pages WHERE path >= ? AND path < ? ORDER BY path DESC LIMIT ?",
+            f"SELECT path, body FROM {self._trusted('store_pages')} WHERE path >= ? AND path < ? ORDER BY path DESC LIMIT ?",
             (prefix, min(upper, before) if before is not None else upper, limit),
         )
 
@@ -293,7 +349,7 @@ class StoreSnapshot:
             counts: dict[str, int] = {}
             while True:
                 rows = self.connection.execute(
-                    "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
+                    f"SELECT path FROM {self._trusted('store_pages')} WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
                     (lower, upper, KEYS_PER_QUERY),
                 ).fetchall()
                 for (path,) in rows:
@@ -322,7 +378,7 @@ class StoreSnapshot:
         while True:
             request_budget.checkpoint()
             rows = self.connection.execute(
-                "SELECT path FROM store_pages WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
+                f"SELECT path FROM {self._trusted('store_pages')} WHERE path >= ? AND path < ? ORDER BY path LIMIT ?",
                 (lower, prefix + AFTER, KEYS_PER_QUERY),
             ).fetchall()
             for (path,) in rows:
@@ -341,22 +397,52 @@ class StoreSnapshot:
 
     def page_paths(self) -> frozenset[str]:
         """The path of every page that the store holds, in one query over the key."""
-        return frozenset(path for path, in self.connection.execute("SELECT path FROM store_pages"))
+        return frozenset(path for path, in self.connection.execute(f"SELECT path FROM {self._trusted('store_pages')}"))
+
+    def page_paths_pending_projection(self) -> Iterator[str]:
+        """Page names that a directory walk might miss, in bounded key ranges."""
+        after = ""
+        while True:
+            request_budget.checkpoint()
+            rows = self.connection.execute(
+                f"SELECT q.path, EXISTS(SELECT 1 FROM {self._trusted('store_pages')} p WHERE p.path = q.path) "
+                "FROM store_projection_queue q WHERE q.path > ? ORDER BY q.path LIMIT ?",
+                (after, KEYS_PER_QUERY),
+            ).fetchall()
+            yield from (path for path, present in rows if present)
+            if len(rows) < KEYS_PER_QUERY:
+                return
+            after = rows[-1][0]
 
     def page_hashes(self, rels: Iterable[str]) -> dict[str, str]:
         """The SHA-256 of each page in ``rels`` that the store holds, read from the metadata index."""
-        return dict(self._each(rels, "path, sha256", source=_META_FROM))
+        return dict(self._each(rels, "path, sha256", source=self._trusted("store_pages_meta")))
 
-    def prefetch_pages(self, rels: Iterable[str]) -> None:
+    def prefetch_pages(self, rels: Iterable[str], *, max_bytes_each: int | None = None) -> None:
         """Hold a bounded caller-selected batch for repeated parent and target reads in this snapshot."""
+        if "corpus_sources" in self.memo:
+            return  # The complete corpus already supplies the bodies, metadata and misses.
         pages = self.memo.setdefault("pages", {})
         wanted = {rel for rel in rels if rel not in pages}
-        loaded = {
-            row[0]: StoredPage(row[-1], PageMeta(*row[:-1]))
-            for row in self._each(wanted, f"{_META_COLUMNS}, body")
-        }
-        pages.update(dict.fromkeys(wanted))
-        pages.update(loaded)
+        if max_bytes_each is None:
+            loaded = {
+                row[0]: StoredPage(row[-1], PageMeta(*row[:-1]))
+                for row in self._each(wanted, f"{_META_COLUMNS}, body")
+            }
+            pages.update(dict.fromkeys(wanted))
+            pages.update(loaded)
+            return
+        metadata = self.memo.setdefault("page_metadata", {})
+        # The cap is an internal integer, and SQLite can skip oversized BLOBs without copying them.
+        body = f"CASE WHEN size <= {max(0, int(max_bytes_each))} THEN body END"
+        found = set()
+        for row in self._each(wanted, f"{_META_COLUMNS}, {body}"):
+            meta = PageMeta(*row[:-1])
+            found.add(meta.path)
+            metadata[meta.path] = meta
+            if row[-1] is not None:
+                pages[meta.path] = StoredPage(row[-1], meta)
+        pages.update(dict.fromkeys(wanted - found))
 
     def bodies(self, rels: Iterable[str]) -> dict[str, bytes]:
         """The exact bytes of each page in ``rels`` that the store holds, read in a few queries."""
@@ -371,7 +457,7 @@ class StoreSnapshot:
         wanted = list(dict.fromkeys(rels))
         # Metadata batches use the same covering index as point metadata reads.
         if source is None:
-            source = _META_FROM if columns == _META_COLUMNS else "store_pages"
+            source = self._trusted("store_pages_meta" if columns == _META_COLUMNS else "store_pages")
         for start in range(0, len(wanted), KEYS_PER_QUERY):
             chunk = wanted[start : start + KEYS_PER_QUERY]
             yield from self.connection.execute(
@@ -402,7 +488,7 @@ class StoreSnapshot:
         record directly, selected in the query so that no other path leaves it."""
         escaped = suffix.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         rows = self.connection.execute(
-            "SELECT path FROM store_pages WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\' "
+            f"SELECT path FROM {self._trusted('store_pages')} WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\' "
             "UNION SELECT path FROM store_binaries WHERE path >= ?1 AND path < ?2 AND path LIKE ?3 ESCAPE '\\'",
             (prefix, prefix + AFTER, f"%{escaped}/%"),
         )
@@ -487,7 +573,7 @@ def holds_folder(vault_root: Path, rel: str) -> bool:
     with snapshot(root) as view:
         request_budget.checkpoint()
         return view.connection.execute(
-            "SELECT 1 FROM store_pages WHERE path >= ? AND path < ? LIMIT 1",
+            f"SELECT 1 FROM {view._trusted('store_pages')} WHERE path >= ? AND path < ? LIMIT 1",
             (prefix, prefix + AFTER),
         ).fetchone() is not None
 
@@ -858,9 +944,34 @@ class _RequestScope:
     root: Path
     thread: int
     view: StoreSnapshot
+    caller: RequestPrincipal
+    #: The default caller's view, bound to every connection the request reads through.
+    admitted: AdmittedView
     held_back: bool = False
-    #: The caller's admitted view, bound to every connection that the request reads through (D5).
-    admitted: AdmittedView | None = None
+    caller_views: dict[RequestPrincipal, AdmittedView] = field(default_factory=dict)
+    views_lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def owns(self, binding: governed_views.Admitted | None) -> bool:
+        with self.views_lock:
+            return binding is self.admitted or any(binding is view for view in self.caller_views.values())
+
+    def admitted_for(self, caller: RequestPrincipal) -> AdmittedView:
+        from ..governance.admitted_view import AdmittedView
+
+        if caller == self.caller:
+            return self.admitted
+        with self.views_lock:
+            view = self.caller_views.get(caller)
+            if view is None:
+                view = self.caller_views[caller] = AdmittedView(self.root, caller=caller)
+            return view
+
+    def close_views(self) -> None:
+        with self.views_lock:
+            self.admitted.close()
+            for view in self.caller_views.values():
+                view.close()
+            self.caller_views.clear()
 
 
 #: The open request scope of this context. A connection cannot cross threads, so a worker thread
@@ -887,9 +998,11 @@ def _request_scope(root: Path, view: StoreSnapshot, *, held_back: bool = False) 
     the next lend with no binding and the view with nothing to answer from.
     """
     from ..governance.admitted_view import AdmittedView
+    from ..governance.principal import effective_principal
 
-    admitted = AdmittedView(root)
-    scope = _RequestScope(root, threading.get_ident(), view, held_back, admitted)
+    caller = effective_principal()
+    admitted = AdmittedView(root, caller=caller)
+    scope = _RequestScope(root, threading.get_ident(), view, caller, admitted, held_back)
     previous = governed_views.bind(view.connection, admitted)
     token = _REQUEST.set(scope)
     try:
@@ -897,7 +1010,7 @@ def _request_scope(root: Path, view: StoreSnapshot, *, held_back: bool = False) 
     finally:
         _REQUEST.reset(token)
         governed_views.restore(view.connection, previous)
-        admitted.close()
+        scope.close_views()
 
 
 @contextmanager
@@ -1087,7 +1200,7 @@ def snapshot(vault_root: Path, *, join_request: bool = True, holder: str | None 
             token = _SNAPSHOTS.set((*_SNAPSHOTS.get(), view))
             # A worker of the request reads as the request's caller: it takes the request's admitted view for
             # the length of this lend, and leaves its pooled connection with none.
-            joined = scope is not None and scope.root == root and scope.admitted is not None
+            joined = scope is not None and scope.root == root
             previous = governed_views.bind(reader, scope.admitted) if joined else None
             try:
                 yield view
@@ -1340,14 +1453,14 @@ def from_store(vault_root: Path, rel: str, store_read: Callable[[], T]) -> T | N
     return store_read() if serves(root, rel) else None
 
 
-def prefetch_pages(vault_root: Path, rels: Iterable[str]) -> None:
+def prefetch_pages(vault_root: Path, rels: Iterable[str], *, max_bytes_each: int | None = None) -> None:
     """Batch a request's upcoming page reads; unowned paths keep their file-mode readers."""
     root = _as_path(vault_root)
     if mode.store_mode_for_reads(root):
         wanted = list(rels)
         pages = owned_as_pages(root, wanted)
         with snapshot(root) as view:
-            view.prefetch_pages(rel for rel in wanted if pages[rel])
+            view.prefetch_pages((rel for rel in wanted if pages[rel]), max_bytes_each=max_bytes_each)
 
 
 def owned_page(vault_root: Path, rel: str, *, max_bytes: int | None = None) -> StoredPage | None:
@@ -1425,7 +1538,7 @@ def page_source(reader: Connection, vault_root: Path, rel: str) -> tuple[bytes, 
     """
     if ownership.classify(rel) is ownership.Ownership.PAGE:
         row = reader.execute(
-            "SELECT body, mtime_ns FROM store_pages WHERE path = ?", (rel,)
+            f"SELECT body, mtime_ns FROM {trusted_views.source(reader, 'store_pages')} WHERE path = ?", (rel,)
         ).fetchone()
         if row is not None:
             return bytes(row[0]), row[1]
@@ -1448,7 +1561,7 @@ def link_target_exists(reader: Connection, vault_root: Path, rel: str) -> bool:
     """
     if ownership.classify(rel) is ownership.Ownership.PAGE:
         return (
-            reader.execute("SELECT 1 FROM store_pages WHERE path = ?", (rel,)).fetchone()
+            reader.execute(f"SELECT 1 FROM {trusted_views.source(reader, 'store_pages')} WHERE path = ?", (rel,)).fetchone()
             is not None
         )
     return (_as_path(vault_root) / rel).exists()
@@ -1496,6 +1609,11 @@ def held_lookup(vault_root: Path, rels: Iterable[str]) -> Callable[[str], bool |
         return held.get(rel, False) if served else None
 
     return lookup
+
+
+def in_request(vault_root: Path) -> bool:
+    """Whether this thread reads inside a request snapshot of this vault, which binds the request's caller."""
+    return request_memo(vault_root) is not None
 
 
 def request_memo(vault_root: Path) -> dict | None:

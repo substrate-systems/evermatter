@@ -237,6 +237,7 @@ class CanonicalGrantBasis:
         payload = asdict(self)
         if not self.quarantined:
             del payload["quarantined"]  # Existing non-quarantined grants retain their original fingerprints.
+        # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         return hashlib.sha256(
             f"exomem.collection-grant.{self.domain}.v1\0".encode() + _json(payload).encode()
         ).hexdigest()
@@ -668,7 +669,7 @@ def _row_subject(cid: str, contract, row) -> CanonicalSubject:
     # Projects are inherited from the exact current manifest contract.
     if _metadata(raw_metadata)["projects"] != manifest_meta["projects"]:
         raise ValueError("canonical row project differs from its manifest")
-    return make(f"{context_refs.SCHEME}://{declared.item_type}/{cid}/{key}", row_id, _row_policy_path(contract, view_path),
+    return make(row_prefix(declared.item_type, cid) + key, row_id, _row_policy_path(contract, view_path),
                 declared.item_type, raw_metadata, row_version, payload, "row")
 
 
@@ -696,6 +697,20 @@ def _row_rest(ref: str, prefix: str) -> str | None:
     if namespace is None or rest is None or not rest.startswith(namespace):
         return None
     return rest[len(namespace):]
+
+
+def row_prefix(item_type: str, cid: str) -> str:
+    """The grant identity of a row of collection ``cid`` without its item key, in the stored spelling.
+
+    A grant's basis, its fingerprint and every session grant and escalation token keep this text, so it
+    never follows the emitted scheme: a grant reviewed under one scheme redeems under the other.
+    """
+    return f"{context_refs.STORED_SCHEME}://{item_type}/{cid}/"
+
+
+def held_identity(cid: str, held_id: str) -> str:
+    """The grant identity of held candidate ``held_id`` of collection ``cid``, in the stored spelling."""
+    return f"{context_refs.STORED_SCHEME}://collection-held/{cid}/{held_id}"
 
 
 def _below(folder: str, path: str | None) -> bool:
@@ -814,9 +829,9 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     if identity in (None, path) and row_key is None and row_ids is None and item_keys is None and held_ids is None:
         yield make(path, None, path, "collection", metadata, version, content_hash, "manifest")
     item_key = (identity.rsplit("/", 1)[-1] if identity and _row_rest(
-        identity, f"{context_refs.SCHEME}://{declared.item_type}/{cid}/") is not None else None)
+        identity, row_prefix(declared.item_type, cid)) is not None else None)
     held_key = (identity.rsplit("/", 1)[-1] if identity and _row_rest(
-        identity, f"{context_refs.SCHEME}://collection-held/{cid}/") is not None else None)
+        identity, held_identity(cid, "")) is not None else None)
     item_filter, held_filter, item_args, held_args = "", "", (), ()
     if identity:
         item_filter, held_filter = " AND item_key=?", " AND held_id=?"
@@ -854,7 +869,7 @@ def iter_subjects(conn: sqlite3.Connection, cid: str, logical_vault_id: str, *, 
     )) as cursor:
         for batch in _subject_batches(cursor, batch_size, record_visits):
             for held_id, path, raw_metadata, payload, quarantined in batch:
-                yield make(f"{context_refs.SCHEME}://collection-held/{cid}/{held_id}", held_id, path,
+                yield make(held_identity(cid, held_id), held_id, path,
                            "held-record", raw_metadata, 1, payload, "held", quarantined)
 
 
@@ -1792,7 +1807,7 @@ class OperationAuthorization:
         for (held_id,) in self.conn.execute(
                 "SELECT held_id FROM held_candidates WHERE collection_id=? ORDER BY held_id", (cid,)).fetchall():
             yield from subjects(self.conn, cid, self.logical_vault_id,
-                                identity=f"{context_refs.SCHEME}://collection-held/{cid}/{held_id}")
+                                identity=held_identity(cid, held_id))
 
     def admits_all_native_summary_rows(self, manifest, contract, *, check, row_metadata: bool) -> bool:
         """Prove a native summary's committed row admission without reading any of its rows or holds.
@@ -1808,7 +1823,7 @@ class OperationAuthorization:
         if mode != "summary" or path != manifest.path:
             return False
         cid = manifest.collection_id
-        prefix = f"{context_refs.SCHEME}://{declaration.item_type}/{cid}/"
+        prefix = row_prefix(declaration.item_type, cid)
         # Rows carry tags and classes only from declared fields; `_summary_row_variation` treats any
         # such selector as varying when some manifest version declared one, so the sample omits them.
         sample = make(prefix, 0, path, declaration.item_type,
@@ -1872,7 +1887,7 @@ class OperationAuthorization:
             # A held row whose stored metadata cannot be read is refused, as `catalog` refuses one.
             self.refuse()
         container = tokens.container_hash(cid, generation, audit_head)
-        prefix = f"{context_refs.SCHEME}://{item_type}/{cid}/"
+        prefix = row_prefix(item_type, cid)
         varying, named = self._summary_row_variation(cid, prefix)
         varies = bool(varying) or named
         derived = self.conn.execute("SELECT derived FROM collections WHERE collection_id=?", (cid,)).fetchone()[0]
@@ -2033,7 +2048,7 @@ class OperationAuthorization:
         """
         self._load_grants()
         contract = subject_factory(self.conn, cid, self.logical_vault_id)
-        prefix = f"{context_refs.SCHEME}://{contract[5].item_type}/{cid}/"
+        prefix = row_prefix(contract[5].item_type, cid)
         lists = self._ref_lists()
         # Only a tombstone that holds the collection's id can name one of its rows.
         marked = any(cid in tombstone for tombstone in self.tombstones)
@@ -2081,7 +2096,7 @@ class OperationAuthorization:
         folder = _items_folder(contract)
         if folder is not None and self._path_tests(folder):
             return None  # a selector tells the view files apart, so `released_rows` groups each row by them
-        prefix = f"{context_refs.SCHEME}://{contract[5].item_type}/{cid}/"
+        prefix = row_prefix(contract[5].item_type, cid)
         if (any(_row_rest(identity, prefix) is not None for identity in self.grants)
                 or any(cid in tombstone for tombstone in self.tombstones)):
             return None
@@ -2231,7 +2246,7 @@ class OperationAuthorization:
                 if target is None:
                     continue  # An unreadable hold follows no item; its decision cannot change with one.
                 key, shows_log = target
-                identity = f"{context_refs.SCHEME}://collection-held/{cid}/{held_id}"
+                identity = held_identity(cid, held_id)
                 if (key in changed or shows_log) and identity in state.subjects:
                     dirty.setdefault(identity, state.subjects[identity])
         held = (self._queued_held_decisions(
@@ -2726,7 +2741,7 @@ class OperationAuthorization:
             return hashlib.sha256(b"exomem.collection-visible.v2\0" + _json([
                 cid, manifest.basis.subject.path, manifest.basis.version,
                 manifest.basis.payload_hash, manifest.basis.declaration_hash,
-                sorted((subject.basis.subject.refs, subject.basis.subject.path,
+                sorted((tuple(map(context_refs.stored, subject.basis.subject.refs)), subject.basis.subject.path,
                         subject.basis.version, subject.basis.payload_hash)
                        for subject in allowed if subject.row_id is not None),
             ]).encode()).hexdigest()
@@ -2827,6 +2842,11 @@ class OperationAuthorization:
         The cache drops it when the store may have changed (`ReleaseCache.finish`), so a save that
         writes only vault pages decides no view again.
         """
+        from . import ownership
+
+        reference = collections._reference_key(self.root, path)
+        if not ownership.relevant(reference or path):
+            return None  # The placement rule proves this path is outside every collection layer.
         digest = None if content is None else hashlib.sha256(content)
         key = self._kept_projection_key(path, digest)
         cache = self.cache

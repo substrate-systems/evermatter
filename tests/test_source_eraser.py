@@ -23,6 +23,7 @@ from exomem import (
     held_fs,
     memory_refs,
     privacy_log,
+    reserved_paths,
     source_custody,
     writer_lease,
 )
@@ -103,6 +104,42 @@ def test_erase_retires_the_page_copies_and_derived_rows_until_complete(vault, at
     assert again["status"] == "complete" and again["target_source_ref"] == reference
     _path, fresh, _hash = capture(vault, call)
     assert fresh != reference
+
+
+def test_a_source_enrolled_by_the_earlier_release_stays_publishable(vault, attempts, erasable):
+    """v0.217.0 enrolled each Source under the old scheme; an upgrade must not refuse its writes."""
+    manager, _call = attempts
+    identity = "6f0c2a4e-1d3b-4c5a-9e8f-7a6b5c4d3e2f"
+    with request_scope(owner_principal(surface="mcp")), manager.mutation_guard(vault):
+        source_custody.publish(vault, source_custody.prepare_enrollment(
+            vault, reference=f"exomem://memory/{identity}", source_hash="1" * 64))
+        source_custody.publish(vault, source_custody.prepare_enrollment(
+            vault, reference=memory_refs.memory_ref(identity), source_hash="1" * 64))
+
+        source_custody.require_publishable(vault, memory_refs.memory_ref(identity))
+
+    path = source_custody.manifest_path(vault, memory_refs.memory_ref(identity))
+    stored = json.loads(path.read_text())
+    assert stored["source_ref"] == f"exomem://memory/{identity}"
+
+
+def test_a_source_enrolled_under_the_emitted_scheme_erases(vault, attempts, erasable):
+    """Erasure reads custody by the stored spelling; the earlier release reads the manifest back."""
+    manager, call = attempts
+    path, reference, source_hash = capture(vault, call)
+    identity = memory_refs.parse_memory_ref(reference)
+    assert reference == memory_refs.memory_ref(identity)
+
+    manifest, _ = source_custody.read_manifest(vault, memory_refs.canonical_memory_ref(reference))
+    stored = json.loads(source_custody.manifest_path(vault, reference).read_text())
+    result = drive(call, reference, source_hash)
+
+    assert manifest is not None and manifest.publication == "published"
+    assert stored["source_ref"] == f"exomem://memory/{identity}"
+    assert result["status"] == "complete", json.dumps(result, indent=1)
+    assert result["settled"] is True
+    assert not (vault / path).exists()
+    assert lookup_empty(vault, manager, reference)
 
 
 def test_an_unsettled_answer_says_when_a_repeat_can_see_the_graph_drain(vault, attempts, erasable):
@@ -189,9 +226,17 @@ def test_complete_leaves_no_row_or_file_that_names_or_holds_the_source(vault, at
     """The birth claim: after complete, no live store under the vault or its state names the page or holds its text."""
     from exomem import state_paths
 
-    _manager, call = attempts
+    manager, call = attempts
     path, reference, source_hash = capture(vault, call)
     call("ask_memory", query="café dawn")
+    # Registering a relations file beside the page puts the page's name in the private-identity change log.
+    relations = reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID
+    with (
+        manager.mutation_guard(vault),
+        reserved_paths._subsystem_authority_scope("vault_store.relationships"),
+        reserved_paths._identity_coordination_scope(vault, descriptor_ids=(relations,)),
+    ):
+        reserved_paths._note_identity_changes(vault, relations, [path + reserved_paths.RELATIONS_FILE_SUFFIX])
     roots = [vault, state_paths.state_store_root(), tmp_path / "attempt-state"]
     needles = [path, path.rsplit("/", 1)[-1].removesuffix(".md"), "opens at dawn"]
     assert _holders(roots, needles)  # The sweep sees the Source while it exists.
@@ -201,6 +246,35 @@ def test_complete_leaves_no_row_or_file_that_names_or_holds_the_source(vault, at
     assert result["status"] == "complete", json.dumps(result)
     holders = _holders(roots, needles)
     assert holders == [], "\n".join(holders)
+
+
+def test_forget_also_removes_the_copy_that_a_cut_short_trim_left(tmp_path, monkeypatch):
+    """A trim writes the records that it keeps to a copy before it swaps them in. A process that dies
+    between the two leaves that copy, and an erased note's name in it would outlive the erasure."""
+    from exomem import identity_change_log
+
+    token = tmp_path / "generation.txt"
+    identity_change_log.append_link(token, None, "first")
+    identity_change_log.append_done(token, "first", names=[("relations", "Old note.md")], families=[], overflow=False)
+    identity_change_log.append_link(token, "first", "second")
+    identity_change_log.append_done(
+        token, "second", names=[("relations", "Erased note.md")], families=[], overflow=False)
+
+    class Died(BaseException):
+        pass
+
+    def die(*_args):
+        raise Died
+
+    monkeypatch.setattr(identity_change_log.os, "replace", die)
+    with pytest.raises(Died):
+        identity_change_log.trim(token, "first")
+    monkeypatch.undo()
+    assert len(_holders([tmp_path], ["Erased note"])) == 2  # The log and the copy that the trim left.
+
+    assert identity_change_log.forget(token)
+
+    assert _holders([tmp_path], ["Erased note"]) == []
 
 
 def test_repeat_returns_the_same_target_and_a_conflicting_rebind_is_refused(vault, attempts, erasable):
@@ -451,7 +525,8 @@ def test_a_copy_reserved_before_its_native_binding_closes_as_no_effect(vault, at
                 image_id, data = conn.execute(
                     "SELECT c.image_id,c.data FROM copies c JOIN members m ON m.image_id=c.image_id "
                     "WHERE m.source_ref=? AND json_extract(c.data,'$.owner.owner')=?",
-                    (reference, source_native_custody.OWNER)).fetchone()
+                    (memory_refs.canonical_memory_ref(reference),
+                     source_native_custody.OWNER)).fetchone()
             template = generated_fragment_store.Copy.model_validate_json(data)
             # The binding this copy names was never written, so no byte can exist for it.
             store.reserve_copy(image_id, owner=template.owner.model_copy(update={"version": uuid.uuid4().hex}),
@@ -852,12 +927,13 @@ def _seed_unclosable_copies(vault, manager, reference: str, copies: int, unrelat
                 image_id, data = conn.execute(
                     "SELECT c.image_id,c.data FROM copies c JOIN members m ON m.image_id=c.image_id "
                     "WHERE m.source_ref=? AND json_extract(c.data,'$.owner.owner')=?",
-                    (reference, source_native_custody.OWNER)).fetchone()
+                    (memory_refs.canonical_memory_ref(reference),
+                     source_native_custody.OWNER)).fetchone()
             template = generated_fragment_store.Copy.model_validate_json(data)
             with native._connect() as conn:
                 ledger, scope, binding = conn.execute(
                     "SELECT ledger_id,physical_scope,data FROM source_native_bindings WHERE source_ref=?",
-                    (reference,)).fetchone()
+                    (memory_refs.canonical_memory_ref(reference),)).fetchone()
                 # Each seeded copy names a native binding that does not match it, so every call reads its
                 # custody row and must leave it open.
                 probes = [uuid.uuid4().hex for _ in range(copies)]

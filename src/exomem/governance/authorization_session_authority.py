@@ -12,7 +12,8 @@ import hmac
 import json
 import secrets
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterator
+from contextlib import closing
 from dataclasses import dataclass
 from typing import Final
 
@@ -805,10 +806,14 @@ def active_session_grants(
             )
         except (json.JSONDecodeError, ValueError, TypeError, AuthorizationSessionUnavailable):
             raise _unavailable() from None
+    return tuple(active), _active_grant_identity(active)
+
+
+def _active_grant_identity(active: list[SessionGrant]) -> str:
     if not active:
-        return (), "no-session-grants"
+        return "no-session-grants"
     # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
-    identity = hashlib.sha256(
+    return hashlib.sha256(
         b"exomem.active-session-grants.v4\0"
         + _canonical_json(
             [
@@ -821,20 +826,77 @@ def active_session_grants(
             ]
         )
     ).hexdigest()
-    return tuple(active), identity
 
 
-def active_session_grants_for_projection_resolver(
+@dataclass(frozen=True, slots=True, eq=False)
+class SessionGrantIndex:
+    """Grant candidates for one verified session, purpose and policy read."""
+
+    by_path: dict[str, list[tuple[SessionMembership, SessionGrant]]]
+    binding: tuple[AuthorizationSessionContext, str, str | None, str] | None = None
+
+    def exact(
+        self, path: str, fingerprint: str, scope_ids: tuple[str, ...], *,
+        context: AuthorizationSessionContext, audience: str, purpose: str | None,
+        policy_fingerprint: str, now: int,
+    ) -> tuple[tuple[SessionGrant, ...], str]:
+        if self.binding != (context, audience, purpose, policy_fingerprint) or now > context.expires_at:
+            return (), "session-authority-unavailable"
+        membership = SessionMembership(path, fingerprint, scope_ids)
+        active = [
+            grant for reviewed, grant in self.by_path.get(path, ())
+            if reviewed == membership and grant.expires_at >= now
+        ]
+        return tuple(active), _active_grant_identity(active)
+
+
+def read_session_grant_index(
     connection: sqlite3.Connection,
     *,
     context: AuthorizationSessionContext,
     audience: str,
     purpose: str | None,
-    resolve: Callable[[str], SessionMembership | None],
     policy_fingerprint: str,
     now: int,
-) -> tuple[tuple[str, SessionGrant], ...]:
-    """Verify session grants, resolving only identities named by active grants."""
+    paths: Collection[str] | None = None,
+) -> SessionGrantIndex | None:
+    """Index one caller's live grant memberships from a single streamed read.
+
+    Without `paths` the index covers every path and returns None past the catalog bound.
+    With `paths` it keeps only memberships for those paths and is complete for them, so a
+    caller decides a bounded candidate batch with one read instead of one per candidate.
+    """
+    wanted = None if paths is None else frozenset(paths)
+    memberships = _session_grant_memberships(
+        connection, context=context, audience=audience, purpose=purpose,
+        policy_fingerprint=policy_fingerprint, now=now,
+    )
+    by_path: dict[str, list[tuple[SessionMembership, SessionGrant]]] = {}
+    count = 0
+    with closing(memberships):
+        for item, grant in memberships:
+            if wanted is not None and item.path not in wanted:
+                continue
+            count += 1
+            # The authority protocol's catalog bound caps the unrestricted request-local index.
+            # A path-restricted index holds only the candidates' own grants, which the exact
+            # scalar read would also load for each candidate.
+            if wanted is None and count > _MAX_PROJECTION_CATALOG_ITEMS:
+                return None
+            by_path.setdefault(item.path, []).append((item, grant))
+    return SessionGrantIndex(by_path, (context, audience, purpose, policy_fingerprint))
+
+
+def _session_grant_memberships(
+    connection: sqlite3.Connection,
+    *,
+    context: AuthorizationSessionContext,
+    audience: str,
+    purpose: str | None,
+    policy_fingerprint: str,
+    now: int,
+) -> Iterator[tuple[SessionMembership, SessionGrant]]:
+    """Stream reviewed memberships from one caller-bound read."""
 
     current = _active_context(connection, context, now=now)
     canonical_audience = _text(audience)
@@ -846,6 +908,8 @@ def active_session_grants_for_projection_resolver(
         active_policy = connection.execute(
             "SELECT policy_fingerprint FROM active_governance_tuple WHERE singleton=1"
         ).fetchone()
+        if active_policy != (current_policy,):
+            return
         rows = connection.execute(
             "SELECT grant_id, purpose, ceiling, paths, fingerprints, scope_ids, "
             "membership_manifest, policy_fingerprint, token_jti, created_at, expires_at "
@@ -859,60 +923,78 @@ def active_session_grants_for_projection_resolver(
                 canonical_audience,
                 now,
             ),
-        ).fetchall()
+        )
     except sqlite3.Error:
         raise _unavailable() from None
-    if active_policy != (current_policy,):
-        return ()
-
-    matched: list[tuple[str, SessionGrant]] = []
-    for row in rows:
-        try:
-            row_purpose = _purpose(row[1])
-            paths, fingerprints = _path_fingerprint_pairs(
-                tuple(json.loads(str(row[3]))),
-                tuple(json.loads(str(row[4]))),
-            )
-            grant_scopes = _sequence(tuple(json.loads(str(row[5]))))
-            reviewed = _load_membership(row[6])
-            if row_purpose != canonical_purpose or _digest(row[7]) != current_policy:
-                continue
-            grant = SessionGrant(
-                grant_id=_digest(row[0]),
-                authorization_session_id=current.session_id,
-                principal_id=current.principal_id,
-                issuer_family=current.issuer_family,
-                audience=canonical_audience,
-                purpose=row_purpose,
-                ceiling=_integer(row[2], maximum=6),
-                paths=paths,
-                fingerprints=fingerprints,
-                scope_ids=grant_scopes,
-                membership=reviewed,
-                policy_fingerprint=current_policy,
-                token_jti=_text(row[8]),
-                created_at=_integer(row[9], minimum=1),
-                expires_at=_integer(row[10], minimum=1),
-            )
-            fingerprints_by_path = dict(zip(paths, fingerprints, strict=True))
-            for reviewed_item in reviewed:
-                current_item = resolve(reviewed_item.path)
-                if current_item is not None:
-                    current_item = _projection_membership(current_item)
-                if (
-                    current_item is not None
-                    and reviewed_item == current_item
-                    and fingerprints_by_path.get(reviewed_item.path)
-                    == reviewed_item.fingerprint
+    try:
+        with closing(rows):
+            for row in rows:
+                try:
+                    row_purpose = _purpose(row[1])
+                    paths, fingerprints = _path_fingerprint_pairs(
+                        tuple(json.loads(str(row[3]))),
+                        tuple(json.loads(str(row[4]))),
+                    )
+                    grant_scopes = _sequence(tuple(json.loads(str(row[5]))))
+                    reviewed = _load_membership(row[6])
+                    if row_purpose != canonical_purpose or _digest(row[7]) != current_policy:
+                        continue
+                    grant = SessionGrant(
+                        grant_id=_digest(row[0]),
+                        authorization_session_id=current.session_id,
+                        principal_id=current.principal_id,
+                        issuer_family=current.issuer_family,
+                        audience=canonical_audience,
+                        purpose=row_purpose,
+                        ceiling=_integer(row[2], maximum=6),
+                        paths=paths,
+                        fingerprints=fingerprints,
+                        scope_ids=grant_scopes,
+                        membership=reviewed,
+                        policy_fingerprint=current_policy,
+                        token_jti=_text(row[8]),
+                        created_at=_integer(row[9], minimum=1),
+                        expires_at=_integer(row[10], minimum=1),
+                    )
+                    fingerprints_by_path = dict(zip(paths, fingerprints, strict=True))
+                    for reviewed_item in reviewed:
+                        if fingerprints_by_path.get(reviewed_item.path) == reviewed_item.fingerprint:
+                            yield reviewed_item, grant
+                except (
+                    json.JSONDecodeError,
+                    ValueError,
+                    TypeError,
+                    AuthorizationSessionUnavailable,
                 ):
-                    matched.append((reviewed_item.path, grant))
-        except (
-            json.JSONDecodeError,
-            ValueError,
-            TypeError,
-            AuthorizationSessionUnavailable,
-        ):
-            raise _unavailable() from None
+                    raise _unavailable() from None
+    except sqlite3.Error:
+        raise _unavailable() from None
+
+
+def active_session_grants_for_projection_resolver(
+    connection: sqlite3.Connection,
+    *,
+    context: AuthorizationSessionContext,
+    audience: str,
+    purpose: str | None,
+    resolve: Callable[[str], SessionMembership | None],
+    policy_fingerprint: str,
+    now: int,
+) -> tuple[tuple[str, SessionGrant], ...]:
+    """Verify session grants, resolving only identities named by active grants."""
+    memberships = _session_grant_memberships(
+        connection, context=context, audience=audience, purpose=purpose,
+        policy_fingerprint=policy_fingerprint, now=now,
+    )
+    matched: list[tuple[str, SessionGrant]] = []
+    try:
+        with closing(memberships):
+            for reviewed, grant in memberships:
+                item = resolve(reviewed.path)
+                if item is not None and _projection_membership(item) == reviewed:
+                    matched.append((reviewed.path, grant))
+    except (ValueError, TypeError, AuthorizationSessionUnavailable):
+        raise _unavailable() from None
     return tuple(sorted(matched, key=lambda item: (item[0], item[1].grant_id)))
 
 
