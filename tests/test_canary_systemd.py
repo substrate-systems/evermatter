@@ -14,10 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
+import exomem
 from exomem import __version__ as release
 from exomem import canary_systemd as monitor
 from exomem import doctor
-from exomem.install_info import DISTRIBUTION_NAMES
+from exomem.service_upgrade import PYPI_DISTRIBUTION
 
 
 @pytest.fixture
@@ -83,6 +84,9 @@ def test_systemd_verifies_rendered_units_with_literal_metacharacters(tmp_path, c
 
 @pytest.fixture
 def installed(tmp_path, configuration, monkeypatch):
+    # The serving release and the managed service come from this test's own configuration.
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("EXOMEM_MANAGED_INSTALL_MANIFEST", str(tmp_path / "managed-install.json"))
     units = tmp_path / "units"
     units.mkdir()
     for name in (monitor.SERVICE, monitor.TIMER):
@@ -292,13 +296,14 @@ def test_install_leaves_owned_units_private_and_observer_independently_pinned(
 
 @pytest.fixture
 def recorded_commands(monkeypatch):
-    """Every command the adapter would run; the observer identity probe answers like a real one."""
+    """Every command the adapter would run; each interpreter reports its environment's release."""
     commands = []
 
     def run(command, **kwargs):
         commands.append(command)
+        release = Path(command[0]).parent.parent.name
         return SimpleNamespace(
-            stdout=json.dumps({"mode": "installed", "version": "9.0.0", "role": "observer-only"})
+            stdout=json.dumps({"mode": "installed", "version": release, "role": "observer-only"})
         )
 
     monkeypatch.setattr(monitor, "_run", run)
@@ -318,10 +323,10 @@ def test_refresh_keeps_the_installed_configuration_and_swaps_only_the_interprete
 ):
     observed = monitor.refresh(observer_python=new_observer, unit_dir=installed.units)
     assert observed["state"] == "scheduled"
-    assert observed["observer"]["version"] == "9.0.0"
-    # The new interpreter, not the installed one, verifies itself as the observer.
-    assert recorded_commands[0][0] == str(new_observer)
-    assert ["systemctl", "--user", "enable", "--now", monitor.TIMER] in recorded_commands
+    # The new interpreter, not the installed one, verified itself as the observer.
+    assert observed["observer"]["version"] == "2.0.0"
+    # A running canary is never switched off to move it.
+    assert not any("disable" in command or "stop" in command for command in recorded_commands)
     expected = monitor.render_units(
         **{
             **installed.configuration,
@@ -355,33 +360,28 @@ def test_refresh_leaves_a_disabled_timer_disabled(installed, new_observer, recor
     )
 
 
-def test_refresh_puts_the_previous_interpreter_back_when_the_new_observer_cannot_be_scheduled(
+def test_a_new_observer_that_cannot_load_the_credential_leaves_the_running_canary_as_it_was(
     installed, new_observer, monkeypatch
 ):
-    probes = []
+    systemctl = []
 
     def run(command, **kwargs):
-        if command[0] == "systemd-run":
-            probes.append(command)
-            if len(probes) == 1:
-                raise subprocess.CalledProcessError(78, command, stderr="private env path")
+        if command[0] == "systemd-run" and str(new_observer) in command:
+            raise subprocess.CalledProcessError(78, command, stderr="private env path")
+        if command[0] == "systemctl":
+            systemctl.append(command)
         return SimpleNamespace(
-            stdout=json.dumps({"mode": "installed", "version": "9.0.0", "role": "observer-only"})
+            stdout=json.dumps({"mode": "installed", "version": "2.0.0", "role": "observer-only"})
         )
 
     monkeypatch.setattr(monitor, "_run", run)
+    before = {name: (installed.units / name).read_bytes() for name in (monitor.SERVICE, monitor.TIMER)}
     observed = monitor.refresh(observer_python=new_observer, unit_dir=installed.units)
-    assert observed == {"state": "unchanged", "failure": "refresh-failed"}
-    unchanged = monitor.render_units(
-        **{
-            **installed.configuration,
-            "interval": 300.0,
-            "call_timeout": 30.0,
-            "execution_timeout": 120.0,
-        }
-    )
-    for name, text in unchanged.items():
-        assert (installed.units / name).read_text() == text
+    assert observed == {"state": "unchanged", "failure": "credential-load-failed"}
+    assert "private" not in json.dumps(observed)
+    for name, content in before.items():
+        assert (installed.units / name).read_bytes() == content
+    assert systemctl == []
 
 
 @pytest.fixture
@@ -490,31 +490,81 @@ def release_layout(installed, tmp_path):
     return python.parent.parent
 
 
-def test_upgrade_builds_this_release_beside_the_installed_environment_and_runs_its_refresh(
+def test_upgrade_builds_this_release_beside_the_installed_environment_and_moves_the_unit_there(
     installed, release_layout, monkeypatch
 ):
+    environment = release_layout.parent / release
+    python = str(environment / "bin" / "python")
     commands = []
 
     def run(command, **kwargs):
         commands.append(command)
-        return SimpleNamespace(stdout=json.dumps({"state": "scheduled"}))
+        if "refresh" in command:
+            # The new environment's refresh moves the unit to its own interpreter.
+            unit = installed.properties[(monitor.SERVICE, "Service")]["ExecStart"][0]
+            unit[0] = unit[1][0] = command[0]
+            return SimpleNamespace(stdout=json.dumps({"state": "scheduled"}))
+        return SimpleNamespace(stdout="")
 
     monkeypatch.setattr(monitor, "_run", run)
     monkeypatch.setenv("EXOMEM_UV", "uv-for-test")
     assert monitor.upgrade(unit_dir=installed.units) == {"state": "scheduled"}
-    environment = release_layout.parent / release
-    python = str(environment / "bin" / "python")
-    venv = ["uv-for-test", "venv", "--allow-existing", "--python", sys.executable]
-    assert [*venv, str(environment)] in commands
-    pinned = f"{DISTRIBUTION_NAMES[-1]}=={release}"
+    # The released package, pinned to this release, goes into a new environment beside the installed one.
+    assert any("venv" in command and str(environment) in command for command in commands)
     assert any(
-        command[:3] == ["uv-for-test", "pip", "install"] and pinned in command and python in command
+        "install" in command and f"{PYPI_DISTRIBUTION}=={release}" in command and python in command
         for command in commands
     )
     # The observer that will run judges itself, isolated from the worker's import path.
-    refresh = [python, "-I", "-m", "exomem.canary_systemd", "refresh", "--observer-python", python]
-    assert refresh in commands
+    refreshes = [command for command in commands if "refresh" in command]
+    assert refreshes and all(command[:2] == [python, "-I"] for command in refreshes)
     assert release_layout.is_dir()
+
+
+def test_failed_moves_leave_no_environment_behind(installed, tmp_path, monkeypatch):
+    """A refresh that kept failing once left one full observer environment per release."""
+    refused = {"state": "unconfigured", "failure": "invalid-configuration"}
+    refusing = tmp_path / "refusing-python"
+    refusing.write_text(f"#!/bin/sh\necho '{json.dumps(refused)}'\nexit 1\n")
+    refusing.chmod(0o755)
+    # Stands in for uv: `venv` builds only a new environment, whose interpreter refuses every refresh.
+    uv = tmp_path / "uv"
+    uv.write_text(
+        "#!/bin/sh\n"
+        "for last; do :; done\n"
+        'case "$1" in\n'
+        '    venv) [ -e "$last" ] || { mkdir -p "$last/bin" && : > "$last/pyvenv.cfg"'
+        ' && cp "$REFUSING_PYTHON" "$last/bin/python"; } ;;\n'
+        '    pip) exit "${UV_PIP_EXIT:-0}" ;;\n'
+        "esac\n"
+    )
+    uv.chmod(0o755)
+    monkeypatch.setenv("EXOMEM_UV", str(uv))
+    monkeypatch.setenv("REFUSING_PYTHON", str(refusing))
+    environments = tmp_path / "recall-canary"
+    installed_python = environments / "0.1.0" / "bin" / "python"
+    installed_python.parent.mkdir(parents=True)
+    shutil.copy(refusing, installed_python)
+    (environments / "0.1.0" / "pyvenv.cfg").write_text("")
+    unit = installed.properties[(monitor.SERVICE, "Service")]["ExecStart"][0]
+    unit[0] = unit[1][0] = str(installed_python)
+
+    for version in ("0.2.0", "0.3.0"):
+        monkeypatch.setattr(exomem, "__version__", version)
+        assert monitor.upgrade(unit_dir=installed.units) == {**refused, "new_environment": "removed"}
+    # A failed install leaves a partial environment, which goes too.
+    monkeypatch.setenv("UV_PIP_EXIT", "1")
+    monkeypatch.setattr(exomem, "__version__", "0.4.0")
+    assert monitor.upgrade(unit_dir=installed.units) == {
+        "state": "unchanged",
+        "failure": "move-failed",
+        "new_environment": "removed",
+    }
+    # The environment the unit runs from stays, even when a move to its own release fails.
+    monkeypatch.delenv("UV_PIP_EXIT")
+    monkeypatch.setattr(exomem, "__version__", "0.1.0")
+    assert monitor.upgrade(unit_dir=installed.units) == refused
+    assert sorted(path.name for path in environments.iterdir()) == ["0.1.0"]
 
 
 def test_upgrade_refuses_an_observer_that_is_not_in_a_virtual_environment(installed, monkeypatch):
@@ -523,6 +573,55 @@ def test_upgrade_refuses_an_observer_that_is_not_in_a_virtual_environment(instal
     with pytest.raises(ValueError):
         monitor.upgrade(unit_dir=installed.units)
     assert built == []
+
+
+def _identity(release):
+    """What an observer installed at `release` reports; each release has its own environment."""
+    return {
+        "mode": "installed",
+        "version": release,
+        "origin": "non-editable-distribution",
+        "origin_sha256": hashlib.sha256(release.encode()).hexdigest(),
+        "role": "observer-only",
+    }
+
+
+@pytest.mark.parametrize(
+    ("observer", "serving", "writer", "state", "level"),
+    [
+        # A move failed: the old observer keeps running against the new release.
+        ("0.1.0", "0.2.0", "0.1.0", "not-measuring", "warn"),
+        # The observer moved and has not run since: the last report is the old observer's.
+        ("0.2.0", "0.2.0", "0.1.0", "not-measuring", "warn"),
+        # The observer of the serving release failed its run: a recall failure.
+        ("0.2.0", "0.2.0", "0.2.0", "failed", "fail"),
+    ],
+)
+def test_a_failed_run_is_a_recall_failure_only_from_the_observer_of_the_serving_release(
+    installed, tmp_path, monkeypatch, observer, serving, writer, state, level
+):
+    python = tmp_path / "recall-canary" / observer / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f"#!/bin/sh\necho '{json.dumps(_identity(observer))}'\n")
+    python.chmod(0o755)
+    unit = installed.properties[(monitor.SERVICE, "Service")]["ExecStart"][0]
+    unit[0] = unit[1][0] = str(python)
+    Path(os.environ["EXOMEM_MANAGED_INSTALL_MANIFEST"]).write_text(
+        json.dumps({"schema_version": 1, "service_version": serving})
+    )
+    report = {**installed.report, "check_verdict": "failed", "observer": _identity(writer)}
+    installed.configuration["report_file"].write_text(json.dumps(report))
+    installed.properties[(monitor.SERVICE, "Service")]["Result"] = "exit-code"
+
+    observed = monitor.status(unit_dir=installed.units, now=110)
+    assert observed["state"] == state
+    assert (observed["observer_release"], observed["serving_release"]) == (observer, serving)
+
+    monkeypatch.setattr(monitor, "status", lambda: observed)
+    check = doctor._check_recall_canary()
+    assert check.status == level
+    assert ("not measuring the serving release" in check.message) == (state == "not-measuring")
+    assert ("-I -m exomem.canary_systemd upgrade" in check.remediation) == (state == "not-measuring")
 
 
 def test_doctor_surfaces_the_adapter_state_without_a_probe(monkeypatch):

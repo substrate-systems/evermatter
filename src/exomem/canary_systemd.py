@@ -17,6 +17,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import install_info
 from .recall_canary import _canary_cases, argument_parser, validate_target
 from .service_manager import private_directory
 
@@ -25,6 +26,7 @@ SERVICE = "exomem-recall-canary.service"
 TIMER = "exomem-recall-canary.timer"
 BUS = "org.freedesktop.systemd1"
 MANAGER = "/org/freedesktop/systemd1"
+DELIVERY_REACH = "local-unit-journal-doctor-only"
 # Offline inspection reads only bounded configuration and the last observer report.
 MAX_OFFLINE_BYTES = 1024 * 1024
 # UnitFileState is systemd's documented closed code; both spellings mean the timer is enabled.
@@ -181,11 +183,50 @@ def _latest(path: Path) -> dict:
     return report
 
 
+def _interval(schedule: dict) -> float:
+    """The timer's interval in seconds; the rendered timer sets it as OnUnitInactiveSec."""
+    intervals = [
+        row[1] / 1_000_000 for row in schedule["TimersMonotonic"] if row[0] == "OnUnitInactiveUSec"
+    ]
+    if not intervals:
+        raise ValueError("installed timer has no interval")
+    return max(intervals)
+
+
+def _observer_identity(observer_python: Path) -> dict:
+    # -I verifies the explicitly selected observer without checkout or user-site imports.
+    return json.loads(
+        _run(
+            [
+                str(observer_python),
+                "-I",
+                "-c",
+                "import json; from exomem.install_info import package_identity; "
+                "print(json.dumps(package_identity('installed', role='observer-only')))",
+            ]
+        ).stdout
+    )
+
+
+def _known_identity(observer_python: Path) -> dict | None:
+    """The observer's identity from its own interpreter, or None when it cannot give one."""
+    try:
+        identity = _observer_identity(observer_python)
+    except Exception:  # noqa: BLE001 - an interpreter that cannot identify itself is unknown, not an error
+        return None
+    return identity if isinstance(identity, dict) else None
+
+
+def _writer(identity: dict) -> tuple:
+    # One observer install: its release and the location of its package.
+    return identity.get("version"), identity.get("origin_sha256")
+
+
 def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
     directory = unit_dir or unit_directory()
     base = {
         "state": "unavailable",
-        "delivery_reach": "local-unit-journal-doctor-only",
+        "delivery_reach": DELIVERY_REACH,
         "report_age_seconds": None,
     }
     if not any((directory / name).exists() for name in (SERVICE, TIMER)):
@@ -199,12 +240,21 @@ def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
         return base
     try:
         # The installed observer judges its own case file; this package may accept other tools.
-        _, _, args = _configuration(service, check_cases=False)
+        observer_python, _, args = _configuration(service, check_cases=False)
     except Exception:  # noqa: BLE001 - never expose private paths or unit argument values
         return {**base, "state": "unconfigured"}
+    # The observer's interpreter names its release, as retention proves an environment, and
+    # the managed-install manifest names the release that serves. None means unknown.
+    observer = _known_identity(observer_python)
+    observed = observer.get("version") if observer else None
+    serving = install_info.report()["managed_service_version"]
+    base.update(observer_release=observed, serving_release=serving)
     # UnitFileState, ActiveState and Result are systemd's documented closed codes.
     if timer.get("UnitFileState") not in ENABLED_FILE_STATES:
         return {**base, "state": "disabled"}
+    # An observer of another release reports nothing about the one that serves, pass or fail.
+    if observed is not None and serving is not None and observed != serving:
+        return {**base, "state": "not-measuring"}
     if timer.get("ActiveState") == "failed":
         return {**base, "state": "failed"}
     if timer.get("ActiveState") != "active":
@@ -214,6 +264,10 @@ def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
     failed = unit.get("ActiveState") == "failed" or service.get("Result") != "success"
     try:
         report = _latest(args.report_file)
+        # A report that another observer wrote predates the one installed now, so it judges nothing.
+        writer = report.get("observer")
+        if observer and isinstance(writer, dict) and _writer(writer) != _writer(observer):
+            return {**base, "state": "not-measuring"}
         # missing-token is the canary protocol's explicit configuration outcome.
         if report.get("failure") == "missing-token":
             return {**base, "state": "unconfigured"}
@@ -252,12 +306,7 @@ def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
             }
         if not current:
             return {**base, "state": "stale"}
-        intervals = [
-            row[1] / 1_000_000
-            for row in schedule["TimersMonotonic"]
-            if row[0] == "OnUnitInactiveUSec"
-        ]
-        bound = max(intervals) + service["TimeoutStartUSec"] / 1_000_000
+        bound = _interval(schedule) + service["TimeoutStartUSec"] / 1_000_000
         if base["report_age_seconds"] is None or age > bound:
             return {**base, "state": "stale"}
         return {
@@ -269,22 +318,7 @@ def status(*, unit_dir: Path | None = None, now: float | None = None) -> dict:
         return {**base, "state": "failed" if failed else "stale"}
 
 
-def _observer_identity(observer_python: Path) -> dict:
-    # -I verifies the explicitly selected observer without checkout or user-site imports.
-    return json.loads(
-        _run(
-            [
-                str(observer_python),
-                "-I",
-                "-c",
-                "import json; from exomem.install_info import package_identity; "
-                "print(json.dumps(package_identity('installed', role='observer-only')))",
-            ]
-        ).stdout
-    )
-
-
-def install(*, unit_dir: Path | None = None, **configuration) -> dict:
+def _install(directory: Path, configuration: dict, *, stop_first: bool) -> dict:
     _private_file(configuration["environment_file"])
     _private_file(configuration["cases"])
     validate_target(configuration["mcp_url"])
@@ -306,11 +340,11 @@ def install(*, unit_dir: Path | None = None, **configuration) -> dict:
                 *(str(Path(scratch, name)) for name in units),
             ]
         )
-    directory = unit_dir or unit_directory()
     if directory.is_symlink():
         raise ValueError("unit directory must not be a symlink")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if any((directory / name).exists() for name in (SERVICE, TIMER)):
+    # An explicit install leaves the observer stopped; a refresh swaps the units under a running timer.
+    if stop_first and any((directory / name).exists() for name in (SERVICE, TIMER)):
         _run(["systemctl", "--user", "disable", "--now", TIMER])
         _run(["systemctl", "--user", "stop", SERVICE])
     for name, content in units.items():
@@ -327,8 +361,11 @@ def install(*, unit_dir: Path | None = None, **configuration) -> dict:
     return {"state": "disabled", "observer": identity, "credential": "unverified"}
 
 
-def enable() -> dict:
-    observer, environment, args = _configuration(_properties(SERVICE, "Service"))
+def install(*, unit_dir: Path | None = None, **configuration) -> dict:
+    return _install(unit_dir or unit_directory(), configuration, stop_first=True)
+
+
+def _credential_loads(observer: Path, environment: Path, token_env: str) -> bool:
     # systemd reads its own EnvironmentFile grammar. The child returns presence only,
     # so missing credentials leave monitoring unconfigured without copying a secret.
     # This property is one raw argv value; systemd-run must receive no unit-file quoting.
@@ -349,14 +386,21 @@ def enable() -> dict:
                 "-I",
                 "-c",
                 "import os,sys; sys.exit(0 if os.environ.get(sys.argv[1], '').strip() else 78)",
-                args.token_env,
+                token_env,
             ],
             timeout=15,
         )
     except Exception:  # noqa: BLE001 - native credential loading errors can include private paths
+        return False
+    return True
+
+
+def enable() -> dict:
+    observer, environment, args = _configuration(_properties(SERVICE, "Service"))
+    if not _credential_loads(observer, environment, args.token_env):
         return {"state": "unconfigured", "failure": "credential-load-failed"}
     _run(["systemctl", "--user", "enable", "--now", TIMER])
-    return {"state": "scheduled", "delivery_reach": "local-unit-journal-doctor-only"}
+    return {"state": "scheduled", "delivery_reach": DELIVERY_REACH}
 
 
 def _environment(python: Path) -> Path | None:
@@ -366,14 +410,19 @@ def _environment(python: Path) -> Path | None:
     return None
 
 
+def _owned_directory(info: os.stat_result) -> bool:
+    # A directory that only this user can change. Given an lstat result, a symlink never counts.
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o022
+
+
 def _is_observer_environment(path: Path, release: str) -> bool:
     """Prove an environment is an observer install of `release`, never by its name alone."""
     try:
         if not stat.S_ISREG((path / "pyvenv.cfg").lstat().st_mode):
             return False
-        identity = _observer_identity(path / "bin" / "python")
-    except Exception:  # noqa: BLE001 - a directory that cannot be proved is kept, not an error
+    except OSError:
         return False
+    identity = _known_identity(path / "bin" / "python") or {}
     return (
         identity.get("version") == release and identity.get("origin") == "non-editable-distribution"
     )
@@ -392,12 +441,7 @@ def _retain_environments(current_python: Path, previous_python: Path) -> dict:
         if current is None or previous is None or current.parent != previous.parent:
             report["skipped"] = "the unit's environments are not siblings"
             return report
-        parent = current.parent.lstat()
-        if (
-            not stat.S_ISDIR(parent.st_mode)
-            or parent.st_uid != os.getuid()
-            or parent.st_mode & 0o022
-        ):
+        if not _owned_directory(current.parent.lstat()):
             report["skipped"] = "the environments directory is not owned by this user alone"
             return report
         in_use = {}
@@ -412,9 +456,7 @@ def _retain_environments(current_python: Path, previous_python: Path) -> dict:
             info = entry.stat(follow_symlinks=False)
             if (info.st_dev, info.st_ino) in in_use:
                 report["kept"][entry.name] = in_use[(info.st_dev, info.st_ino)]
-            elif (
-                not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022
-            ):
+            elif not _owned_directory(info):
                 report["kept"][entry.name] = "not an owned directory"
             elif not _is_observer_environment(Path(entry.path), entry.name):
                 report["kept"][entry.name] = "not proved an observer environment"
@@ -434,50 +476,51 @@ def _retain_environments(current_python: Path, previous_python: Path) -> dict:
 
 
 def refresh(*, observer_python: Path, unit_dir: Path | None = None) -> dict:
-    """Move the installed observer to another interpreter and keep every other setting."""
+    """Move the installed observer to another interpreter and keep every other setting.
+
+    The new interpreter proves itself and loads the credential before the unit names it,
+    so a refusal leaves the installed observer and its timer exactly as they were.
+    """
     directory = unit_dir or unit_directory()
     if not any((directory / name).exists() for name in (SERVICE, TIMER)):
         return {"state": "absent"}
     service = _properties(SERVICE, "Service")
     previous, environment, args = _configuration(service, check_cases=False)
-    intervals = [
-        row[1] / 1_000_000
-        for row in _properties(TIMER, "Timer")["TimersMonotonic"]
-        if row[0] == "OnUnitInactiveUSec"
-    ]
-    if not intervals:
-        raise ValueError("installed timer has no interval")
-    # An observer that its operator disabled stays disabled; only an enabled one is re-enabled.
+    # An observer that its operator disabled stays disabled; only a scheduled one needs its credential.
     scheduled = _properties(TIMER, "Unit").get("UnitFileState") in ENABLED_FILE_STATES
-    configuration = dict(
-        environment_file=environment,
-        cases=args.cases,
-        mcp_url=args.mcp_url,
-        report_file=args.report_file,
-        token_env=args.token_env,
-        interval=max(intervals),
-        call_timeout=args.timeout,
-        execution_timeout=service["TimeoutStartUSec"] / 1_000_000,
+    if scheduled and not _credential_loads(observer_python, environment, args.token_env):
+        return {"state": "unchanged", "failure": "credential-load-failed"}
+    installed = _install(
+        directory,
+        dict(
+            observer_python=observer_python,
+            environment_file=environment,
+            cases=args.cases,
+            mcp_url=args.mcp_url,
+            report_file=args.report_file,
+            token_env=args.token_env,
+            interval=_interval(_properties(TIMER, "Timer")),
+            call_timeout=args.timeout,
+            execution_timeout=service["TimeoutStartUSec"] / 1_000_000,
+        ),
+        stop_first=False,
     )
-    installed = install(unit_dir=directory, observer_python=observer_python, **configuration)
-    if not scheduled:
-        return {**installed, "retention": _retain_environments(observer_python, previous)}
-    try:
-        result = enable()
-    except Exception:  # noqa: BLE001 - native errors can include private paths; restored below
-        result = {"state": "unconfigured"}
-    if result["state"] == "scheduled":
-        return {
-            **result,
+    if scheduled:
+        installed = {
+            "state": "scheduled",
+            "delivery_reach": DELIVERY_REACH,
             "observer": installed["observer"],
-            "retention": _retain_environments(observer_python, previous),
         }
-    # The new observer could not be scheduled: put the previous one back so monitoring continues.
-    install(unit_dir=directory, observer_python=previous, **configuration)
-    restored = enable()
-    if restored["state"] != "scheduled":
-        return restored
-    return {"state": "unchanged", "failure": "refresh-failed"}
+    return {**installed, "retention": _retain_environments(observer_python, previous)}
+
+
+def _runs_from(python: Path) -> bool:
+    """Whether the loaded unit runs this interpreter; a unit that cannot be read counts as yes."""
+    try:
+        installed, _, _ = _configuration(_properties(SERVICE, "Service"), check_cases=False)
+    except Exception:  # noqa: BLE001 - when the unit cannot be read, the environment it may use stays
+        return True
+    return installed == python
 
 
 def upgrade(*, unit_dir: Path | None = None) -> dict:
@@ -487,8 +530,7 @@ def upgrade(*, unit_dir: Path | None = None) -> dict:
         return {"state": "absent"}
     # Imported here: only an upgrade needs them, and status must stay light for the doctor.
     from . import __version__ as release
-    from .install_info import DISTRIBUTION_NAMES
-    from .service_upgrade import resolve_uv
+    from .service_upgrade import PYPI_DISTRIBUTION, resolve_uv
 
     installed, _, _ = _configuration(_properties(SERVICE, "Service"), check_cases=False)
     current = _environment(installed)
@@ -500,42 +542,60 @@ def upgrade(*, unit_dir: Path | None = None) -> dict:
     # The previous environment stays: the installed unit runs from it until the refresh succeeds.
     environment = current.parent / release
     python = environment / "bin" / "python"
-    distribution = DISTRIBUTION_NAMES[-1]
+    # A failed move removes only an environment that this run created.
+    created = not os.path.lexists(environment)
     uv = resolve_uv()
-    # A retry reuses the environment that an interrupted refresh left; uv pip repairs it.
-    _run(
-        [uv, "venv", "--allow-existing", "--python", sys.executable, str(environment)],
-        timeout=BUILD_TIMEOUT,
-    )
-    _run(
-        [
-            uv,
-            "pip",
-            "install",
-            "--refresh-package",
-            distribution,
-            "--python",
-            str(python),
-            f"{distribution}=={release}",
-            "--compile-bytecode",
-        ],
-        timeout=BUILD_TIMEOUT,
-    )
-    # The new interpreter renders its own units and judges the case file it will run.
-    moved = _run(
-        [
-            str(python),
-            "-I",
-            "-m",
-            "exomem.canary_systemd",
-            "refresh",
-            "--observer-python",
-            str(python),
-        ],
-        timeout=REFRESH_TIMEOUT,
-        check=False,
-    )
-    return json.loads(moved.stdout)
+    try:
+        # A retry reuses the environment that an interrupted run left; uv pip repairs it.
+        _run(
+            [uv, "venv", "--allow-existing", "--python", sys.executable, str(environment)],
+            timeout=BUILD_TIMEOUT,
+        )
+        _run(
+            [
+                uv,
+                "pip",
+                "install",
+                "--refresh-package",
+                PYPI_DISTRIBUTION,
+                "--python",
+                str(python),
+                f"{PYPI_DISTRIBUTION}=={release}",
+                "--compile-bytecode",
+            ],
+            timeout=BUILD_TIMEOUT,
+        )
+        # The new interpreter renders its own units and judges the case file it will run.
+        moved = json.loads(
+            _run(
+                [
+                    str(python),
+                    "-I",
+                    "-m",
+                    "exomem.canary_systemd",
+                    "refresh",
+                    "--observer-python",
+                    str(python),
+                ],
+                timeout=REFRESH_TIMEOUT,
+                check=False,
+            ).stdout
+        )
+        if not isinstance(moved, dict):
+            raise ValueError("refresh gave no result")
+    except Exception:  # noqa: BLE001 - build and refresh errors can include private paths
+        moved = {"state": "unchanged", "failure": "move-failed"}
+    if created and not _runs_from(python):
+        # The unit does not run from it, so failed moves leave no environments behind.
+        try:
+            shutil.rmtree(environment)
+        except FileNotFoundError:
+            pass
+        except Exception:  # noqa: BLE001 - a removal failure is reported; the next retry reuses it
+            moved["new_environment"] = "removal-failed"
+        else:
+            moved["new_environment"] = "removed"
+    return moved
 
 
 def uninstall(*, unit_dir: Path | None = None) -> dict:

@@ -4522,6 +4522,7 @@ def _check_recall_canary() -> DoctorCheck:
         if state in ("failed", "old-success-after-failed-execution", "invalid-cases")
         else "warn"
     )
+    message = f"Read-only MCP canary: {state}. Delivery reaches the local unit, journal and doctor."
     remedy = "Inspect the independent observer with python -m exomem.canary_systemd status."
     if state == "invalid-cases":
         from .recall_canary import CASE_TOOLS
@@ -4530,13 +4531,32 @@ def _check_recall_canary() -> DoctorCheck:
             "The observer refused its case file. Set each case's tool to one of "
             f"{', '.join(CASE_TOOLS)}, then install the observer again with the corrected file."
         )
-    return _check(
-        "recall.canary",
-        level,
-        f"Read-only MCP canary: {state}. Delivery reaches the local unit, journal and doctor.",
-        remedy,
-        details=observed,
-    )
+    if state == "not-measuring":
+        import shlex
+
+        from .managed_runtime import active_worker_python
+
+        observer, serving = observed.get("observer_release"), observed.get("serving_release")
+        # The move builds the observer at the release of the interpreter that runs it.
+        python = sys.executable if serving == __version__ else active_worker_python()
+        retry = (
+            f"`{shlex.quote(python)} -I -m exomem.canary_systemd upgrade`"
+            if python
+            else "`python -I -m exomem.canary_systemd upgrade` with the service's own interpreter"
+        )
+        if serving is not None and observer != serving:
+            message = (
+                f"Read-only MCP canary: not measuring the serving release. Its observer runs "
+                f"{observer}, and the service serves {serving}."
+            )
+            remedy = f"Move the observer to the serving release: run {retry}."
+        else:
+            message = (
+                f"Read-only MCP canary: not measuring the serving release yet. The observer moved "
+                f"to {observer} and has not reported since."
+            )
+            remedy = f"It reports after its next scheduled run. If this stays after that, run {retry}."
+    return _check("recall.canary", level, message, remedy, details=observed)
 
 
 def doctor(

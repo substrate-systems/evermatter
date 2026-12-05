@@ -148,11 +148,16 @@ fi
 refresh_recall_canary() {
     local python="$1" release="$2"
     [[ -f "$UNIT_DIR/exomem-recall-canary.service" ]] || return 0
+    # The host has one canary, and it observes the default service, whichever port it calls.
+    if ! exomem_unit_is_default "$UNIT_FILE"; then
+        echo "Recall canary: $UNIT_FILE is not the default unit; leaving the recall canary alone."
+        return 0
+    fi
     echo "Recall canary: moving it to $release in its own environment..."
     if [[ -x "$python" ]] && (cd "$REPO_ROOT" && "$python" -I -m exomem.canary_systemd upgrade); then
         return 0
     fi
-    echo "upgrade: the recall canary was not moved to $release; retry with: cd $(printf '%q' "$REPO_ROOT") && $(printf '%q' "$python") -I -m exomem.canary_systemd upgrade (the doctor's recall.canary check shows what runs now)" >&2
+    echo "upgrade: the recall canary was not moved to $release; retry with: cd $(printf '%q' "$REPO_ROOT") && $(printf '%q' "$python") -I -m exomem.canary_systemd upgrade (the doctor's recall.canary check names the observer's release and the serving release)" >&2
 }
 
 # The steps a managed switch owes the installation once a release serves: the

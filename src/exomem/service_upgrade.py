@@ -270,6 +270,9 @@ def _sha256_file(path: Path) -> str:
 
 
 _NOT_THIS_PACKAGE = f"candidate artifact is not an {' or '.join(DISTRIBUTION_NAMES)} wheel"
+#: A PyPI release installs under the former name, which carries every release,
+#: including the pre-rename ones a rollback stages (openspec rename-to-evermatter D3).
+PYPI_DISTRIBUTION = DISTRIBUTION_NAMES[-1]
 
 
 def _canonical_distribution(name: str) -> str:
@@ -474,9 +477,7 @@ def _stage_into(
     if target_dir.stat().st_uid != os.getuid() or target_dir.stat().st_mode & 0o077:
         raise RuntimeError("managed release directory is not owner-only")
     snapshot: Path | None = None
-    # A PyPI release installs under the former name, which carries every release,
-    # including the pre-rename ones a rollback stages (openspec rename-to-evermatter D3).
-    distribution = DISTRIBUTION_NAMES[-1]
+    distribution = PYPI_DISTRIBUTION
     wheel_name = ""
     wheel_version = ""
     digest = ""
