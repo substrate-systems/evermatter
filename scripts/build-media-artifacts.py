@@ -53,21 +53,26 @@ OCR_SECOND_READER = "ocr-second-reader"
 
 
 def build_ocr_second_reader(source: Path, spec: dict, root: Path) -> None:
-    """Pack the pinned Cyrillic ONNX export unchanged, with its character list from `inference.yml`.
+    """Pack the pinned ONNX export of the entry's artifact recogniser unchanged, with its character list from `inference.yml`.
 
-    The upstream export carries its characters in `inference.yml`, not in the graph. The reader gives
-    RapidOCR the list as a file, so the build writes it once, one character per line, and checks it
-    against the hash the entry pins.
+    The artifact holds the recognisers whose model origin is `artifact`; the others ship in the RapidOCR
+    wheel. One source folder holds one export, so the build packs one such recogniser and refuses an entry
+    that lists more. The upstream export carries its characters in `inference.yml`, not in the graph. The
+    reader gives RapidOCR the list as a file, so the build writes it once, one character per line, and
+    checks it against the hash the entry pins.
     """
     import yaml
 
-    cyrillic = spec["recognisers"]["cyrillic"]
-    shutil.copyfile(source / "inference.onnx", root / cyrillic["model"]["file"])
+    packed = [rec for rec in spec["recognisers"].values() if rec["model"]["origin"] == "artifact"]
+    if len(packed) != 1:
+        raise ValueError(f"the build packs one artifact recogniser from one source folder; the entry lists {len(packed)}")
+    [recogniser] = packed
+    shutil.copyfile(source / "inference.onnx", root / recogniser["model"]["file"])
     config = yaml.safe_load((source / "inference.yml").read_text(encoding="utf-8"))
     characters = config["PostProcess"]["character_dict"]
-    listed = root / cyrillic["characters"]["file"]
+    listed = root / recogniser["characters"]["file"]
     listed.write_text("\n".join(characters) + "\n", encoding="utf-8")
-    if sha256(listed) != cyrillic["characters"]["sha256"]:
+    if sha256(listed) != recogniser["characters"]["sha256"]:
         raise ValueError("the character list differs from the one the entry pins")
     shutil.copyfile(source / spec["source"]["license_file"], root / "LICENSES.txt")
 

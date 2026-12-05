@@ -210,7 +210,7 @@ media-mlx = [
 # Torch. Both pins are the builds the proofs ran: the reader's values were measured on this
 # RapidOCR and its detector and recogniser files, and it refuses another RapidOCR version. The
 # Cloud image installs only `media-cpu`, `frame-codecs` and `embeddings`, so it never carries
-# this extra. Install with `uv sync --extra ocr-second-reader`.
+# this extra. `docs/deployment.md` says how to add it beside an install's other extras.
 ocr-second-reader = [
     "rapidocr==3.10.0",
     "opencv-python-headless==4.13.0.92",  # RapidOCR's image preprocessing, as the proofs ran it
