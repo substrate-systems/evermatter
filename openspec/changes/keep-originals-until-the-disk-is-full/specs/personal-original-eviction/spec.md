@@ -95,7 +95,7 @@ An allocation for an original SHALL meet only the hard floor: the owner's `small
 
 ### Requirement: A refusal for room evicts idle copies first and explains itself
 
-A check before an upload's body, on a store that proves a copy by HEAD, SHALL evict idle cached copies for the shortfall within about two seconds, with no lock held, then check again. A personal install SHALL NOT evict in a request. A refusal SHALL answer `MEDIA_SPACE_BUSY` from bounded recorded figures; evictable bytes are 0 where the worker cannot evict. Only when they reach the shortfall SHALL it wake the eviction worker, say to retry and carry `Retry-After`; else it names what to change.
+A check before an upload's body, on a store that proves a copy by HEAD, SHALL evict idle cached copies for the shortfall for about two seconds without a lock, then re-check. A personal install SHALL NOT evict in a request. A refusal SHALL answer `MEDIA_SPACE_BUSY` from bounded recorded figures; evictable bytes are 0 where the worker cannot evict. Where they reach the shortfall it SHALL say to retry and carry `Retry-After`; else it names the change. It wakes the worker where they may reach it.
 
 #### Scenario: Eviction covers the shortfall
 
@@ -108,19 +108,20 @@ A check before an upload's body, on a store that proves a copy by HEAD, SHALL ev
 - **WHEN** an upload is short of room and the idle cached copies hold less than the shortfall
 - **THEN** the request evicts what it can and refuses with `MEDIA_SPACE_BUSY` that names the bytes evicted
 - **AND** the refusal offers no wait, carries no `Retry-After` and wakes the eviction worker for nothing, so no copy leaves below the owner's target
+- **AND** a refusal whose count could not be read, or stopped at its window short of the shortfall, reports whether waiting helps as unknown (null), carries no `Retry-After`, and wakes the worker, whose own check of the copies decides
 
 #### Scenario: A personal install is short of room
 
 - **WHEN** a personal install is refused for room and its store verifies a copy by a full digest
-- **THEN** the request evicts nothing, wakes the eviction worker and answers at once, and no lock outlives the request
-- **AND** the woken pass frees the refusal's shortfall even when the install is below its own eviction target, from verified cached copies only, and stops there
-- **AND** where the copies no longer cover the shortfall the pass evicts nothing for it
+- **THEN** the request evicts nothing, wakes the eviction worker with an absolute free-space target (the free bytes at the refusal plus its shortfall) and answers at once, and no lock outlives the request
+- **AND** the worker checks once per request that the copies reach the target, and evicts nothing for one that they cannot reach
+- **AND** the woken pass frees space until the volume has the target free, even when the install is below its own eviction target, from verified cached copies only, and stops there
 
 #### Scenario: A shortfall needs more than one page
 
-- **WHEN** a woken pass reads one page of copies, stops, and room is still short while copies remain and the request has not expired
-- **THEN** it posts the unspent remainder again, with the first ask's time, and the worker goes on without a second refusal
-- **AND** the request keeps its one ten-minute expiry
+- **WHEN** a woken pass reads one page of copies, stops, and the volume has less free than the target while the request has not expired
+- **THEN** the request stays and the worker goes on without a second refusal, checking the copies' coverage no more than once
+- **AND** the request is dropped when its target is reached or ten minutes after its first ask, and a larger target from a later refusal replaces a smaller one without moving that expiry
 
 #### Scenario: Eviction cannot run
 
@@ -157,9 +158,16 @@ A check before an upload's body, on a store that proves a copy by HEAD, SHALL ev
 - **WHEN** an allocation is refused and no local original can be evicted
 - **THEN** the message says that no stored original can be evicted and offers no wait
 
+#### Scenario: No worker in this process can take the request
+
+- **WHEN** an allocation is refused in a process that runs no media supervisor, such as a media child, a command, or a service whose media runtime is off
+- **THEN** the refusal wakes no worker and never says that eviction is freeing space now
+- **AND** it says that no media worker in this process can take the request, that the worker evicts on its own schedule down to its own target, and how often it runs
+- **AND** whether waiting helps is unknown (null), and the refusal carries no `Retry-After`
+
 #### Scenario: Eviction is under way but short
 
-- **WHEN** an allocation is refused, the evictable bytes reach the shortfall, and the eviction worker has been asked for a pass
+- **WHEN** an allocation is refused in the process that runs the media supervisor, the evictable bytes reach the shortfall, and the eviction worker has been asked for a pass
 - **THEN** the message says that eviction is freeing space and the HTTP answer carries `Retry-After`
 
 #### Scenario: A hold is refused for room

@@ -55,3 +55,11 @@
 - [x] 8.1 Add failing tests: a refusal for room that no eviction can cover wakes nothing, and a pass drops a shortfall that the copies no longer cover. Wake only for covered room, and honour a shortfall on a personal pass only where the served pass's coverage check passes.
 - [x] 8.2 Add a failing test: a shortfall that needs more than one page is freed without a second refusal. Post the unspent remainder again, keeping the first ask's expiry.
 - [x] 8.3 Add a failing test: a store that missed the probe is reported slow, with waiting unknown, and the worker asks it again. Reserve "reconnect" for a store that is absent.
+
+## 9. Review round 1
+
+- [x] 9.1 Add failing tests: a refusal whose evictable count was unreadable, or stopped at its window short of the shortfall, reports waiting as unknown (null) and wakes the worker, which evicts what its own coverage check finds. Wake for room that may be covered.
+- [x] 9.2 Add a failing test: the doctor says "at least 5" when more companion notes block eviction than it names.
+- [x] 9.3 Replace the shortfall-and-remainder repost with an absolute free-space target, coalesced to the largest with the first ask's expiry; check the copies' coverage once per request; print GiB for 1024-based sizes.
+- [x] 9.4 Add a failing test: a refusal in a process with no media supervisor wakes nothing and never says that eviction is freeing space now.
+- [x] 9.5 Name the served-cell upgrade effect of the upload floor in the design's risks.

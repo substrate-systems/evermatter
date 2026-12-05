@@ -37,15 +37,21 @@ A ticket is a one-shot or resumable record that `claim_upload` deletes before th
 - **A personal install never evicts inside a request.** A personal store proves a copy by a digest of the whole
   ciphertext, which takes seconds for one large copy. Two seconds of budget would free nothing, and the digest's
   thread would hold the eviction guard after the request ended. A refusal that waiting can help wakes the eviction
-  worker and hands it the shortfall; one that no eviction can cover wakes nothing. The woken pass frees that
-  shortfall even where the install's own target asks for nothing, and stops there, but only where the evictable
-  copies cover it, by the check that a served cell's demand uses, so a request that went stale thins nothing. It
-  evicts only verified cached copies, under every other gate of the target's pass. Requests for one vault coalesce
-  into one that keeps the largest shortfall and expires after ten minutes, and a caller that retries asks again with
-  its own. A pass reads one page of copies and stops after about a second. While room is still short and copies
-  remain, it posts the unspent remainder again with the first ask's time, so the worker goes on without the agent
-  retrying and the request keeps its one expiry. A store that did not answer is asked again after five seconds the
-  same way. A served cell's woken pass honours the shortfall the same way. This is what makes "waiting helps" true.
+  worker; one that no eviction can cover wakes nothing. The request carries an absolute target, the free bytes at
+  the refusal plus its shortfall, which is the bytes the allocation needs plus the reserved bytes plus the floor.
+  Requests for one vault coalesce into one that keeps the largest target, with the expiry of the first ask: ten
+  minutes. A caller that retries asks again with its own. The worker checks once, when it first takes a request or a
+  larger one, that the evictable copies reach the target, by the check that a served cell's demand uses on each of
+  its passes; a request that went stale thins nothing and is dropped. A pass evicts until the volume has the target
+  free, or the request expires, and then drops it. A pass reads one page of copies and stops after about a second;
+  the request stays, so the worker goes on without the agent retrying. A pass that advanced nothing waits five
+  seconds before the next, which is how a store that did not answer is asked again. A served cell's woken pass
+  honours the target the same way. This is what makes "waiting helps" true.
+- **A request is served by a worker in the same process.** The registry of requests lives in the process that holds
+  the media supervisor. A refusal raised elsewhere, such as in a media child or a command, or in a process whose
+  media runtime is off, wakes no one, so it never says that eviction is under way: it says that no worker in this
+  process can take the request and that the worker evicts on its own schedule, about every minute, down to its own
+  target, and reports whether waiting helps as unknown, with no `Retry-After`.
 - **Waiting can help only when eviction can run and its copies cover the shortfall.** The shortfall is the bytes
   needed plus the reserved bytes plus the floor, less the free bytes. The evictable bytes apply the worker's own
   gate: the vault has a media store, the owner's protection policy authorises eviction, the store is mounted and
@@ -57,9 +63,10 @@ A ticket is a one-shot or resumable record that `claim_upload` deletes before th
   copies as usual and says the store is busy, because the worker waits for it longer than a refusal can. A store
   that did not answer the probe in time is slow, not absent: the copies are counted, the message says that the store
   is slow to answer and that Evermatter will evict once it does, and whether waiting helps is unknown. "Reconnect"
-  is said only of a store that is absent. A window
-  with no evictable copy, with more copies beyond it, says that the others were not checked and reports whether
-  waiting helps as unknown; it never says that none can be evicted.
+  is said only of a store that is absent. A count that cannot be read, and a window that stopped short of the
+  shortfall with more copies beyond it (including one with no evictable copy in it), report whether waiting helps as
+  unknown, never as no, and wake the worker, whose own coverage check decides. They say that the others were not
+  checked and never that none can be evicted.
 - **A refusal reads recorded figures only, and bounded ones.** `SpaceRefusal` carries the room's own figures and
   completes after the lock is released, from the last inventory of the originals and a read of the cached-copy rows.
   That read is an index seek over `(evicted, size)` for a fixed window of 256 rows, the largest copies first, never
@@ -115,6 +122,9 @@ A ticket is a one-shot or resumable record that `claim_upload` deletes before th
 - A policy that set a low `upload_floor_bytes` as a media limit now applies it to large hydration alone. Originals
   meet the hard floor, so a disk can fill with originals until eviction runs. Eviction still targets its own threshold,
   and a refusal for room evicts idle copies first.
+- A served cell that set `upload_floor_bytes` now lets originals fill the disk down to the hard floor, where that
+  floor used to refuse them first. An operator who relied on the upload floor for originals sets
+  `small_save_floor_bytes` to the figure they want, in the same policy file.
 - Request-time eviction on a HEAD-check store adds up to two seconds to a refusal that eviction may still not
   resolve. It runs only when a refusal is otherwise certain, and one thread at a time. A personal install adds none.
 - The default that caused the incident stays for large hydrations on an existing install: `personal_eviction.enable`
