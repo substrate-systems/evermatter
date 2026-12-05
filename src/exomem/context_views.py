@@ -1564,6 +1564,7 @@ def _activation_packet(
                     root, caller, catalogue=catalogue, known_generation=known_stance,
                 ) if stance.enabled() else None
             except Exception:  # noqa: BLE001 - optional stance must leave the map available
+                log.warning("stance unavailable", exc_info=True)
                 stance_block = stance._empty("unavailable") if stance.enabled() else None  # noqa: SLF001
         available_chars = max_chars
         # Task invalidation keeps its fixed share even when no complete slice line fits.
