@@ -162,3 +162,14 @@ def test_edit_replace_move_delete_and_recover_keep_a_root_vault_flat(root_vault:
         assert (root_vault / "Insights/churn-causes.md").is_file()
 
     _assert_no_second_tree(root_vault)
+
+
+def test_a_recording_outside_a_root_vault_is_refused_in_words(root_vault: Path) -> None:
+    """The refusal named the managed root by its relative spelling, which is a dot in a `root` vault."""
+    from exomem import media_processing, speech_attach
+
+    with pytest.raises(media_processing.MediaProcessingError) as refused:
+        speech_attach.resolve(root_vault, "../elsewhere/talk.m4a")
+
+    assert refused.value.code == "MEDIA_PATH_OUTSIDE_KB"
+    assert "inside the vault root:" in refused.value.reason

@@ -49,10 +49,17 @@ from ..widgets import (
 from .base import ExomemScreen
 
 
-def _first_compiled_area() -> str:
-    """The folder of the first shipped compiled note type, where the vault that `init` creates holds it."""
-    areas = (layout.area_folder(kind, init.NEW_VAULT_LAYOUT) for kind in note_types.shipped(note_types.compiled))
-    return next(area for area in areas if area)
+def _first_compiled_area() -> tuple[str, str]:
+    """The folder of the first shipped compiled note type, where the vault that `init` creates holds it, and what it holds.
+
+    The second part is the type's registry description as a label for a tree row: its first letter in lower
+    case, as the other rows of the preview start, and no closing full stop.
+    """
+    for kind in note_types.shipped(note_types.compiled):
+        if area := layout.area_folder(kind, init.NEW_VAULT_LAYOUT):
+            label = kind.description.rstrip(".")
+            return area, label[:1].lower() + label[1:]
+    raise LookupError("the shipped registry holds no compiled note type with a folder")
 
 
 INTRO = (
@@ -336,6 +343,7 @@ class FirstRunScreen(ExomemScreen):
         shown = raw.strip() or self._display_path(self._default_path())
         budget = self.content_budget()
         count = self._scaffold_files or 0
+        area, label = _first_compiled_area()
         rows = [
             Text(""),
             Text("Will create", style=skin.secondary),
@@ -347,11 +355,7 @@ class FirstRunScreen(ExomemScreen):
             self._preview_row(
                 f"  {skin.g('tree_mid')} {source_taxonomy.SOURCES_ROOT}/", "raw captures, immutable", budget
             ),
-            self._preview_row(
-                f"  {skin.g('tree_end')} {_first_compiled_area()}/",
-                "compiled conclusions with provenance",
-                budget,
-            ),
+            self._preview_row(f"  {skin.g('tree_end')} {area}/", label, budget),
             Text(""),
         ]
         rows += [

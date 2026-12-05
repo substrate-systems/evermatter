@@ -10,6 +10,8 @@ pytest.importorskip("textual")
 
 from _fake import FakeBackend  # noqa: E402
 
+from exomem import note_types  # noqa: E402
+
 pytestmark = pytest.mark.anyio
 
 
@@ -73,6 +75,9 @@ async def test_the_preview_precedes_the_write(make_app, tmp_path):
         assert "Will create" in preview
         assert "Evermatter/" in preview
         assert "Sources/" in preview and "Research/" in preview
+        # The row says what the registry says the first compiled type holds, not a sentence of its own.
+        first_compiled = note_types.shipped(note_types.compiled)[0]
+        assert first_compiled.description.rstrip(".")[1:] in preview
         assert "owns nothing outside it" in preview
         assert not backend.calls or all(call[0] != "init_vault" for call in backend.calls), (
             "the preview must render before anything is written"

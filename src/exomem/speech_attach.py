@@ -268,13 +268,13 @@ def resolve(vault: Path, path: str) -> Source:
     `_access.yaml` does not let a write reach, and a recording with no original and Source page.
     """
     from . import access
-    from .kbdir import managed_root, managed_root_rel
+    from .kbdir import managed_root, managed_root_label
 
     binary = Path(os.path.abspath(vault / path.removesuffix(".md")))
     try:
         binary.relative_to(managed_root(vault))
     except ValueError as error:
-        raise refuse("MEDIA_PATH_OUTSIDE_KB", f"media path must be inside {managed_root_rel()}: {path}") from error
+        raise refuse("MEDIA_PATH_OUTSIDE_KB", f"media path must be inside {managed_root_label()}: {path}") from error
     media_type = media_processing.classify_media(binary)
     if media_engines.engine_for(media_type) != media_engines.SPEECH:
         raise refuse("ATTACH_NOT_MEDIA", f"{binary.name!r} is not an audio or video recording")
