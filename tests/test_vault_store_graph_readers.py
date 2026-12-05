@@ -697,6 +697,50 @@ def test_a_restricted_planner_read_keeps_waiting_pages_and_never_decides_an_owne
     assert set(decided) <= {waiting}
 
 
+def test_a_restricted_move_or_delete_check_counts_its_links_without_deciding_an_owned_source(
+    vault, monkeypatch,  # noqa: F811
+):
+    """A restricted writer's move and delete checks count the links it may see. Filtered link by link, each
+    withheld linking page costs a decision; read through the caller's governed views, it costs none. The
+    commit still binds every linking page, and the owner still counts every link."""
+    target = "Knowledge Base/Notes/Beacon.md"
+    seen = "Knowledge Base/Notes/Seen.md"
+    hidden = tuple(f"Knowledge Base/Notes/Hidden {number}.md" for number in range(3))
+    unowned = "Notes/Outside.md"
+    link = f"See [[{target[:-3]}]].\n"
+    restrict_external(vault, 'tags: ["secret"]')
+    write_pages(vault, {
+        target: "# Beacon\n", seen: link, unowned: link,
+        **{path: f"---\ntags: [secret]\n---\n{link}" for path in hidden},
+    })
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    decided: list[str] = []
+    release_filter = egress.restricted_release_filter
+
+    def recording(root, *args, **kwargs):
+        keep = release_filter(root, *args, **kwargs)
+        if keep is None:
+            return None
+
+        def visible(path):
+            decided.append(path)
+            return keep(path)
+
+        return visible
+
+    monkeypatch.setattr(egress, "restricted_release_filter", recording)
+    with request_scope(EXTERNAL):
+        checks = targets.inbound_links(vault, [target], governed=True)
+        counted = targets.visible_links(vault, checks)
+    assert {link.path for link in counted[target]} == {seen, unowned}
+    assert checks[target].bound == {seen, unowned, *hidden}
+    assert not set(hidden) & set(decided)
+    with library_scope():
+        owner = targets.visible_links(vault, targets.inbound_links(vault, [target], governed=True))
+    assert {link.path for link in owner[target]} == {seen, unowned, *hidden}
+
+
 def test_governed_recursive_walk_stops_at_a_withheld_intermediary(vault):  # noqa: F811
     start = "Knowledge Base/Notes/Launch.md"
     middle = "Knowledge Base/Notes/Midpoint.md"
