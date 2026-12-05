@@ -1387,7 +1387,6 @@
     "too-long spec/manual-cold-standby :: Handoff preserves a single active service",
     "too-long spec/manual-cold-standby :: Migration and rollback remain staged",
     "too-long spec/manual-cold-standby :: Successful activation follows safe ordering",
-    "too-long spec/markdown-relations :: Entity creation can author typed relations",
     "too-long spec/media-capture-metadata :: A location is withheld from a caller who may not download the original",
     "too-long spec/media-capture-metadata :: An owner operation adds capture metadata to existing sidecars without changing their text",
     "too-long spec/media-capture-metadata :: Extraction records capture metadata as the file states it",
