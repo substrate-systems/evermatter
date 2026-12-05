@@ -335,9 +335,11 @@ def record_memory(
             # answers exactly as a sealed store-routed collection does, so the refusal
             # below never confirms that a collection exists.
             if action == "import" and collection is None:
+                # A file collection refuses an import as well, so the refusal sends the agent to no second one.
                 raise CollectionError(
-                    "IMPORT_UNAVAILABLE", "an import preview without a collection needs a collection store, and "
-                    "none serves this vault: create the collection, then preview the file into it"
+                    "IMPORT_UNAVAILABLE", "an import needs a collection store, and none serves this vault, so no file "
+                    "imports here, with or without a collection: the saved file stays kept, and a row can still be "
+                    "added one at a time"
                 )
             assert collection is not None
             record_governance.resolve_collection(vault_root, collection)
