@@ -10,6 +10,7 @@ no row id: it names no version, so it guards no edit, and the leaf refuses it an
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -31,6 +32,10 @@ _SCAN_LIMIT = 500
 _ID_SLOTS = ("id", "row_id")
 #: Where a reply puts a row's id, said once for each message that sends a caller to it.
 ID_SLOT_RULE = f"`{_ID_SLOTS[0]}` (`{_ID_SLOTS[1]}` where the collection declares its own `{_ID_SLOTS[0]}` field)"
+#: The query column that carries a row's version beside the profile's id property. The row id
+#: joins the two (`row_id`), and JSON text of an object with exactly these two keys reads as that
+#: id (`row_reference`). It is the store's own column name, not data.
+ITEM_VERSION_COLUMN = "item_version"
 
 
 def is_record_key(value: str) -> bool:
@@ -124,8 +129,38 @@ def resolve_collection(
 def row_id(profile: str, row: Mapping[str, Any]) -> str | None:
     """The id of a query row that carries its key and version, else None."""
     key = row.get(collection_profiles.profile_for(profile).item_id_property)
-    version = row.get("item_version")
+    version = row.get(ITEM_VERSION_COLUMN)
     return page_ids.part_id(key, version) if isinstance(key, str) and isinstance(version, str) else None
+
+
+def row_reference(item_id: str, *, profile: str) -> str:
+    """The row reference that the binder reads for `item_id`.
+
+    An agent sometimes spells the row as the JSON text of the query row's key and version. A
+    JSON parser reads it: an object whose keys are exactly the profile's id property and
+    `ITEM_VERSION_COLUMN` reads as the versioned row id those two make, under the same strict
+    guard; one with the id property alone reads as that key, so it gets the bare key's answer.
+    Any other object is refused with the accepted form. Text that is no JSON object, such as a
+    row id, is returned as it is.
+    """
+    try:
+        named = json.loads(item_id)
+    except ValueError:
+        return item_id
+    if not isinstance(named, dict):
+        return item_id
+    column = collection_profiles.profile_for(profile).item_id_property
+    key, version = named.get(column), named.get(ITEM_VERSION_COLUMN)
+    both = set(named) == {column, ITEM_VERSION_COLUMN}
+    if both and isinstance(key, str) and isinstance(version, str):
+        return page_ids.part_id(key, version)
+    if set(named) == {column} and isinstance(key, str):
+        return key
+    raise OpError(
+        "INVALID_ARGUMENT",
+        f"{item_id} is not a row id. Name the row by its {ID_SLOT_RULE} from the query or the "
+        "last add or edit reply, as text.",
+    )
 
 
 def mark_rows(result: Any, *, profile: str) -> Any:
@@ -221,13 +256,13 @@ def bind_item(
     continuation: str | None = None
     for _ in range(_MAX_SCAN_PAGES):
         reply = query(
-            collection=collection, columns=[column, "item_version"], limit=_SCAN_LIMIT,
+            collection=collection, columns=[column, ITEM_VERSION_COLUMN], limit=_SCAN_LIMIT,
             continuation=continuation,
         )
         snapshot = snapshot or reply.get("snapshot")
         found += [
             row for row in reply.get("rows", ())
-            if isinstance(row.get(column), str) and isinstance(row.get("item_version"), str)
+            if isinstance(row.get(column), str) and isinstance(row.get(ITEM_VERSION_COLUMN), str)
             and page_ids.part_head(row[column]) == head
         ]
         continuation = reply.get("continuation")
@@ -239,14 +274,41 @@ def bind_item(
             "this collection is too large to find a row by its id; filter the query to the row and use its key.",
         )
     return bound_row(
-        item_id, [(row[column], row["item_version"]) for row in found], snapshot, profile=profile, stale_ok=stale_ok
+        item_id, [(row[column], row[ITEM_VERSION_COLUMN]) for row in found], snapshot,
+        profile=profile, stale_ok=stale_ok,
     )
 
 
-#: The remediation of a busy save's refusal for a value its collection does not declare.
+#: The binder's refusals of a row id that the served snapshot proves before a save runs
+#: (`bound_row`), unless an open save names a row of the same head. A key or an ambiguous head is
+#: left to the save itself.
+ROW_NOT_FOUND = "ITEM_NOT_FOUND"
+ROW_STALE = "STALE_ITEM"
+
+
+def snapshot_row_refusal(
+    vault_root: Path, selector: str, item_id: str, *, profile: str
+) -> tuple[OpError | None, dict[str, str] | None]:
+    """The refusal or the binding of `item_id` in the served snapshot, read by the store's binder.
+
+    Run inside `decide_on_declaration`'s read. `(None, None)` where the binder cannot answer or its
+    refusal is not one the snapshot proves.
+    """
+    from .collection_store import preview
+
+    try:
+        named = row_reference(item_id, profile=profile)
+        bound = preview.bind_row(vault_root, selector, named, profile=profile)
+    except OpError as error:
+        return (error if error.code in (ROW_NOT_FOUND, ROW_STALE) else None), None
+    return None, bound
+
+
+#: The remediation of a busy save's refusal for a value its collection does not declare. The save is kept, so the
+#: reply's kept reference and redeem call follow it; at a kept cap, the reply names a resend instead.
 RESEND_WITH_A_DECLARED_VALUE = (
-    "Nothing was saved and nothing is held. Send the call again with a value the collection declares. If a change"
-    " that declares this value is still being saved, send the same value again once that change has committed."
+    "Use a value the collection declares. If a change that declares this value is still being saved, use the same"
+    " value again once that change has committed."
 )
 
 

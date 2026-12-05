@@ -1026,8 +1026,9 @@ def _windows_private_dacl_sddl(sid: str) -> str:
     )
 
 
-def _windows_apply_dacl_sddl(path: Path, sddl: str) -> None:
-    """Apply one native SDDL DACL without shelling out through a localized tool."""
+@contextmanager
+def _windows_security_descriptor(sddl: str):
+    """Hold the native security descriptor for one Windows API call."""
     import ctypes
     from ctypes import wintypes
 
@@ -1040,14 +1041,24 @@ def _windows_apply_dacl_sddl(path: Path, sddl: str) -> None:
     if not convert(sddl, 1, ctypes.byref(descriptor), None):
         raise OSError(_windows_last_error(ctypes), "cannot build Windows runtime DACL")
     try:
+        yield descriptor
+    finally:
+        kernel32.LocalFree(descriptor)
+
+
+def _windows_apply_dacl_sddl(path: Path, sddl: str) -> None:
+    """Apply one native SDDL DACL without shelling out through a localized tool."""
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = _windows_library(ctypes, "advapi32")
+    with _windows_security_descriptor(sddl) as descriptor:
         set_security = advapi32.SetFileSecurityW
         set_security.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPVOID]
         set_security.restype = wintypes.BOOL
         dacl_information = 0x00000004 | 0x80000000
         if not set_security(str(path), dacl_information, descriptor):
             raise OSError(_windows_last_error(ctypes), "cannot protect Windows runtime DACL")
-    finally:
-        kernel32.LocalFree(descriptor)
 
 
 def _windows_apply_private_dacl(path: Path, sid: str) -> None:
@@ -1694,7 +1705,9 @@ def retain_secure_directory(path: Path) -> _SecureDirectory:
     return directory
 
 
-def _windows_create_child_directory_handle(parent: _SecureDirectory, name: str) -> int:
+def _windows_create_child_directory_handle(
+    parent: _SecureDirectory, name: str, *, sddl: str | None = None
+) -> int:
     """Atomically create a direct directory child and return its native handle."""
     import ctypes
     from ctypes import wintypes
@@ -1735,16 +1748,24 @@ def _windows_create_child_directory_handle(parent: _SecureDirectory, name: str) 
         wintypes.ULONG, wintypes.ULONG, wintypes.LPVOID, wintypes.ULONG,
     ]
     create.restype = ctypes.c_long
-    code = create(
-        ctypes.byref(result), 0x00130080, ctypes.byref(attributes), ctypes.byref(status), None,
-        0, 0x7, 2, 0x00200021, None, 0,
-    )
+    # FILE_LIST_DIRECTORY makes the private handle participate in delete-share
+    # checks. Other callers keep DELETE access for journalled relocation.
+    access = 0x00120081 if sddl is not None else 0x00130080
+    share = 0x3 if sddl is not None else 0x7
+    with (_windows_security_descriptor(sddl) if sddl is not None else contextlib.nullcontext()) as descriptor:
+        attributes.security = descriptor
+        code = create(
+            ctypes.byref(result), access, ctypes.byref(attributes), ctypes.byref(status), None,
+            0, share, 2, 0x00200021, None, 0,
+        )
     if code < 0:
         raise OSError(int(code), "NtCreateFile directory creation refused")
     return int(cast(int, result.value))
 
 
-def create_retained_child_directory(parent: _SecureDirectory, name: str) -> _SecureDirectory:
+def create_retained_child_directory(
+    parent: _SecureDirectory, name: str, *, private: bool = False
+) -> _SecureDirectory:
     """Create one child exclusively from a retained parent, then pin it."""
     if not name or Path(name).name != name or "/" in name or "\\" in name:
         raise OSError("retained directory child must be one basename")
@@ -1759,12 +1780,25 @@ def create_retained_child_directory(parent: _SecureDirectory, name: str) -> _Sec
             os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
             dir_fd=parent.fd,
         )
+        if private:
+            try:
+                info = os.fstat(fd)
+                if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+                    raise OSError("retained child directory is not private")
+            except BaseException:
+                os.close(fd)
+                raise
         return _SecureDirectory(parent.path / name, fd=fd)
-    handle = _windows_create_child_directory_handle(parent, name)
+    sid = _windows_current_user_sid() if private else None
+    handle = _windows_create_child_directory_handle(
+        parent, name, sddl=_windows_private_dacl_sddl(sid) if sid is not None else None,
+    )
     child = _SecureDirectory(parent.path / name, windows_handles=[handle])
     try:
         if not _same_directory_path(parent) or not _windows_child_is_in_directory(parent, child.windows_handle):
             raise OSError("Windows child directory escaped its retained parent")
+        if sid is not None:
+            _validate_windows_runtime_entry(child.path, directory=True, sid=sid, handle=child.windows_handle)
         return child
     except BaseException:
         child.close()
@@ -1802,13 +1836,17 @@ def retain_child_directory(
 
 
 def retained_write_file(
-    directory: _SecureDirectory, name: str, content: bytes, *, replace: bool = False
+    directory: _SecureDirectory, name: str, content: bytes, *, replace: bool = False,
+    unique_staging: bool = False,
 ) -> None:
     """Durably write one bounded regular child through its retained parent."""
     if not name or Path(name).name != name or "/" in name or "\\" in name:
         raise OSError("retained file child must be one basename")
     if not _same_directory_path(directory):
         raise OSError("retained directory changed")
+    # Journal callers recover the fixed staging name. Independent requests use
+    # unique names so a stopped writer cannot prevent a later attempt.
+    staging = f".{name}.{uuid.uuid4().hex}.new" if unique_staging else f".{name}.new"
     if os.name != "nt":
         assert directory.fd is not None
         if not replace:
@@ -1818,42 +1856,37 @@ def retained_write_file(
                 pass
             else:
                 raise FileExistsError("retained destination exists")
-        staging = f".{name}.new"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(staging, flags, 0o600, dir_fd=directory.fd)
         try:
-            os.write(fd, content)
-            os.fsync(fd)
+            _flush_retained_content(fd, content)
+            if replace:
+                os.rename(staging, name, src_dir_fd=directory.fd, dst_dir_fd=directory.fd)
+            else:
+                # link() preserves an entry created concurrently by another request.
+                os.link(staging, name, src_dir_fd=directory.fd, dst_dir_fd=directory.fd, follow_symlinks=False)
+                os.unlink(staging, dir_fd=directory.fd)
+            os.fsync(directory.fd)
+        except OSError:
+            if unique_staging and _same_file_entry(directory, staging, fd):
+                os.unlink(staging, dir_fd=directory.fd)
+            raise
         finally:
             os.close(fd)
-        if replace:
-            os.rename(staging, name, src_dir_fd=directory.fd, dst_dir_fd=directory.fd)
-        else:
-            # link() is no-replace: unlike rename(), it cannot overwrite a
-            # destination that appeared after the retained-directory census.
-            os.link(
-                staging,
-                name,
-                src_dir_fd=directory.fd,
-                dst_dir_fd=directory.fd,
-                follow_symlinks=False,
-            )
-            os.unlink(staging, dir_fd=directory.fd)
-        os.fsync(directory.fd)
         return
     target = directory.path / name
-    staging_path = directory.path / f".{name}.new"
+    staging_path = directory.path / staging
     if staging_path.exists():
         raise FileExistsError("retained Windows staging entry exists")
     fd = _open_secure_file_at(
         directory, staging_path.name, os.O_RDWR | os.O_CREAT | os.O_EXCL, delete_access=True
     )
-    try:
-        os.write(fd, content)
-        os.fsync(fd)
-        import msvcrt
+    import msvcrt
 
-        source_handle = msvcrt.get_osfhandle(fd)
+    source_handle = msvcrt.get_osfhandle(fd)
+    renamed = False
+    try:
+        _flush_retained_content(fd, content)
         source_identity = _windows_handle_identity(source_handle)
         if not replace:
             try:
@@ -1864,7 +1897,8 @@ def retained_write_file(
                 _windows_close_handle(existing)
                 raise FileExistsError("retained Windows destination exists")
         _windows_rename_handle(source_handle, directory, name, replace=replace)
-        published = _windows_open_path(target, directory=False)
+        renamed = True
+        published = _windows_open_path(target, directory=False, share=0x7)
         try:
             if _windows_handle_identity(published) != source_identity:
                 raise OSError("retained Windows manifest identity changed")
@@ -1872,8 +1906,20 @@ def retained_write_file(
             _windows_close_handle(published)
         if not _same_directory_path(directory):
             raise OSError("retained Windows directory changed during file publish")
+    except OSError:
+        if unique_staging and not renamed:
+            _windows_delete_handle(source_handle)
+        raise
     finally:
         os.close(fd)
+
+
+def _flush_retained_content(fd: int, content: bytes) -> None:
+    # A buffered binary file writes the complete buffer or raises an error.
+    with os.fdopen(os.dup(fd), "wb") as stream:
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def retained_read_file(directory: _SecureDirectory, name: str, *, limit: int) -> bytes:
@@ -1927,9 +1973,10 @@ def remove_retained_child_directory(
     _windows_delete_handle(child.windows_handle)
     child.close()
     try:
-        retain_child_directory(parent, name)
+        remaining = retain_child_directory(parent, name)
     except FileNotFoundError:
         return
+    remaining.close()
     raise OSError("retained Windows directory removal did not complete")
 
 

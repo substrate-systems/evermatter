@@ -184,7 +184,7 @@ def _canonical_ref(
         return None
     try:
         rows = snapshot.execute(
-            "SELECT path, source_hash FROM graph_nodes "
+            f"SELECT path, source_hash FROM {epistemic_graph.trusted_source(snapshot, 'graph_nodes')} "
             "WHERE kind = 'file' AND exomem_id = ? LIMIT 2",
             (identity,),
         ).fetchall()

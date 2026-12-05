@@ -572,6 +572,13 @@ def test_archive_verification_rejects_tampering(tmp_path: Path) -> None:
             ],
             "PREFIX_PATH_COLLISION",
         ),
+        (
+            [
+                ("Knowledge Base/Notes/Series/child.md", b"child", None),
+                ("Knowledge Base/Notes/series", b"file", None),
+            ],
+            "PREFIX_PATH_COLLISION",
+        ),
     ],
 )
 def test_archive_verification_rejects_unsafe_entry_shapes(

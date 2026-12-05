@@ -147,18 +147,57 @@ A refused operation SHALL log a cataloged, content-free event that names the cel
 - **WHEN** the controller starts a restore Job without a restore grant for that snapshot
 - **THEN** the cell refuses the restore and leaves its volume unchanged
 
+### Requirement: An independent authority approves a restore
+
+Substrate SHALL sign a manual restore grant only after an authenticated operator confirms the exact source and target. Before signing for automatic rollback or relocation, Substrate SHALL verify the eligibility of the attempt and its restore point independently of the controller.
+
+#### Scenario: An operator confirms a manual restore
+
+- **WHEN** an authenticated operator confirms the displayed backup and target cell
+- **THEN** Substrate records the confirmed attempt and signs a grant for its exact source and destination once independent execution proof exists
+
+### Requirement: A restore writes only to its verified destination
+
+A restore SHALL write only to the confirmed destination's current storage binding, checked through the Kubernetes API before write permission. The cell SHALL write only through a verified mount root. Other writers SHALL stop during the restore. Restore permission SHALL end before the cell resumes. The prior contents SHALL remain available until acceptance.
+
 #### Scenario: A restore carries a grant for another source
 
 - **WHEN** the selected restic snapshot or clone source differs from the source bound to the signed grant
 - **THEN** the cell refuses the restore before changing its volume
 
+#### Scenario: An admitted worker mounts storage other than the binding
+
+- **WHEN** the worker's mount names a claim, volume or provider volume other than the cell's current storage binding
+- **THEN** the executor withholds write permission and preserves the fence
+
+#### Scenario: A fence names a volume other than the confirmed destination
+
+- **WHEN** the fence's storage binding differs from the destination the operator confirmed
+- **THEN** Substrate signs no restore permission
+
+#### Scenario: An admitted worker restarts after permission was issued
+
+- **WHEN** a replacement process presents the previous process's permission
+- **THEN** the worker refuses to write until the platform verifies and authorises its own execution
+
+#### Scenario: The cell has already resumed
+
+- **WHEN** a restore Job presents the previous attempt's grant after the destination cell has resumed
+- **THEN** the platform refuses restore writes and the cell keeps its current data
+
 ### Requirement: Exports and imports are encrypted to recipients the controller cannot replace
 
 A cell SHALL encrypt an owner export, before upload, to the recipient that the signed export grant names. The tenant's client SHALL generate that recipient.
 
-The cell SHALL report the archive's SHA-256 on a gateway-authenticated route that the controller cannot reach. The tenant's client SHALL accept a download only when its digest matches, and SHALL refuse it when no digest is available. Substrate SHALL take the digest only from that route.
+After enrolment, the platform SHALL refuse new plaintext export captures and uploads for that cell, including attempts with legacy grants. Substrate SHALL withhold encrypted links from requests that omit support for the protected response format.
 
-A cell SHALL decrypt an import only when the signed import grant names the cell's own import recipient. Substrate SHALL obtain that recipient from the cell through the gateway, on a path that the controller cannot reach.
+The platform SHALL bind a verified export to its authenticated owner request, actual source volume, protected staging and exact stored ciphertext version. Substrate SHALL accept the digest and version only from the platform's independent verifier through the gateway. The verifier SHALL validate the canonical archive and match the stored ciphertext's full digest and length before publication. The tenant's client SHALL accept a download only when decryption completes and its ciphertext matches the verified digest.
+
+The provider SHALL enforce separate staging mutation scopes for imports and protected exports. The platform SHALL revoke the controller's overlapping mutation rights before enrolling a cell for protected exports.
+
+The CLI SHALL preserve verified ZIP download for exports it requested. The platform SHALL preserve verified export while a cell remains stopped, with digest evidence independent of the controller.
+
+A cell SHALL decrypt a protected import only when the signed import grant names the recipient of the identity used to decrypt it. Substrate SHALL obtain that recipient from the cell through the gateway, on a path that the controller cannot reach. The gateway SHALL authenticate the recipient response from the independently verified serving Pod and bind it to a fresh challenge. Substrate SHALL accept it only with the current unexpired registration and bind it to the exact open request and independently verified storage. A receipt accepted for that request SHALL survive serving key renewal and restart on the same storage. Enrolment SHALL keep controller-owned recipients out of owner responses throughout rollout and rollback.
 
 #### Scenario: The controller reads a completed export
 
@@ -168,12 +207,51 @@ A cell SHALL decrypt an import only when the signed import grant names the cell'
 #### Scenario: The controller forges an export
 
 - **WHEN** the controller replaces a completed export with an archive that it encrypted to the tenant's recipient
-- **THEN** the tenant's client refuses the download, because its digest differs from the one that the cell reported through the gateway
+- **THEN** the tenant's client refuses the download, because its digest differs from the verified digest
+
+#### Scenario: An export from a stopped cell loses its storage binding
+
+- **WHEN** an export starts from a stopped cell and the source or staging volume is replaced before the platform verifies the capture
+- **THEN** the cell remains stopped and Substrate issues no download for that attempt
+
+#### Scenario: An earlier export completes after its replacement
+
+- **WHEN** the verifier returns evidence for an export that the owner has superseded
+- **THEN** Substrate leaves that export superseded and issues no new link for it
 
 #### Scenario: The controller substitutes an import recipient
 
 - **WHEN** the controller writes its own recipient into an import request row
-- **THEN** the signed grant still names the cell's recipient, and the cell refuses an upload that was encrypted to any other recipient
+- **THEN** the owner API and signed grant still name the cell's recipient, and the cell refuses an upload that was encrypted to any other recipient
+
+#### Scenario: An import recipient reply reaches a retired request
+
+- **WHEN** the protected storage binding changes or the import is cancelled before Substrate records the gateway's reply
+- **THEN** Substrate rejects the recipient and issues no upload authority for that request
+
+#### Scenario: An unverified response reaches the gateway
+
+- **WHEN** a recipient response has no valid signature from the current serving registration or names a different lookup challenge
+- **THEN** the gateway rejects the recipient before the owner can encrypt to it
+
+#### Scenario: An enrolled import reaches an older API replica
+
+- **WHEN** an older API replica reads an import for a protected cell that held a controller-owned recipient before enrolment
+- **THEN** it cannot return that recipient or issue new legacy upload authority
+
+#### Scenario: The cell is resuming after key preparation
+
+- **WHEN** the prepare Job has reported its result and the qualified cell has yet to answer through the Cloud edge
+- **THEN** the owner API reports a waiting import and publishes no recipient
+
+### Requirement: The owner can replace an export after key loss
+
+The authenticated owner SHALL be able to replace a packing or ready export with a new recipient. Substrate SHALL apply the existing limit and atomically supersede the confirmed predecessor. Replacement SHALL wait for its workers and local staging to clear. Remote cleanup SHALL retry independently. Home SHALL explain replacement and capture time. The platform SHALL hold no recovery key.
+
+#### Scenario: The owner loses the export key
+
+- **WHEN** the owner confirms a new export with a new recipient and Substrate accepts it
+- **THEN** the old request becomes superseded, any prior archive is scheduled for deletion, and the new request remains bound to its own recipient
 
 ### Requirement: The controller cannot decrypt a cell's backups
 

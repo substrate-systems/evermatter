@@ -824,3 +824,34 @@ def test_native_preparation_reaches_history_and_preserves_planning_hierarchy(tmp
     with pytest.raises(CollectionError, match="HISTORY_UNAVAILABLE"):
         planning.prepare(tmp_path, "update", {"collection": collection, "plan_id": "991acdd4-16b9-4396-8220-2cb37b7e8516", "changes": {"title": "Review the corrected account"}, "why": "Correct intended work.", "expected_container_hash": added["after_container_hash"], "expected_item_version": added["after_item_hash"]})
     assert {path.relative_to(tmp_path): path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()} == before
+
+
+def test_a_plan_item_named_as_json_text_of_its_key_and_version_is_edited(tmp_path: Path) -> None:
+    """Defect (2026-11-30): a plan item edit whose row came as the JSON text of the query row's
+    key and version failed with ITEM_NOT_FOUND, though it names one version of one item."""
+    import json
+
+    from exomem.governance.principal import owner_principal
+    from exomem.plan_memory import plan_memory
+    from exomem.planning import add, create_collection
+
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
+    manifest_path = "Knowledge Base/Planning/Work/_collection.md"
+    create_collection(tmp_path, manifest_path, _manifest(), why="create planning collection")
+    key = "991acdd4-16b9-4396-8220-2cb37b7e8516"
+    add(tmp_path, manifest_path, item={"title": "Keep this for later"}, plan_id=key,
+        why="capture future work")
+
+    with request_scope(owner_principal()):
+        query = plan_memory(tmp_path, "query", collection=manifest_path,
+                            columns=["plan_id", "item_version"])
+        (row,) = query["rows"]
+        plan_memory(tmp_path, "update", collection=manifest_path,
+                    item_id=json.dumps({"plan_id": key, "item_version": row["item_version"]}),
+                    changes={"priority": "high"}, why="prioritize intended work")
+
+    item = (
+        tmp_path / "Knowledge Base" / "Planning" / "Work" / "Items" / "Keep this for later.md"
+    ).read_text(encoding="utf-8")
+    assert "priority: high" in item

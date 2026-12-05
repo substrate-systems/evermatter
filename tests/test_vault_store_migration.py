@@ -211,7 +211,7 @@ def test_a_migration_stores_every_file_and_the_rows_equal_the_sidecars_and_no_va
     assert applied["status"] == "migrated" and applied["pages"] == len(expected)
     assert applied["reference_sidecar"] == {"checked": True, "differing_rows": 0, "tables": {}}
     assert mode.store_mode_active(vault)
-    with closing(connection.open_reader(connection.store_path(vault))) as store:
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
         assert dict(store.execute("SELECT path, body FROM store_pages")) == expected
         assert store.execute("SELECT path, sha256, size FROM store_binaries").fetchall() == [
             (DIAGRAM, hashlib.sha256(DIAGRAM_BYTES).hexdigest(), len(DIAGRAM_BYTES))
@@ -241,7 +241,7 @@ def test_a_migration_stores_every_file_and_the_rows_equal_the_sidecars_and_no_va
     with closing(connection.open_reader(connection.store_path(vault))) as store:
         added = {name for (name,) in store.execute("SELECT name FROM store_mode_objects")}
     assert added, "migration must have recorded the objects it added for this check to mean anything"
-    with closing(connection.open_reader(replica.replica_path(vault))) as copy:
+    with closing(connection.open_reader(replica.replica_path(vault), governed=False)) as copy:
         names = {name for (name,) in copy.execute("SELECT name FROM sqlite_master")}
         assert not names & added
         assert all(
@@ -272,7 +272,7 @@ def test_a_migration_reads_the_files_once_for_link_and_admission_rows_and_stores
     expected = tmp_path / "expected.sqlite"
     verify.derive_expected(vault, expected)
     with closing(sqlite3.connect(expected)) as derived, closing(
-        connection.open_reader(connection.store_path(vault))
+        connection.open_reader(connection.store_path(vault), governed=False)
     ) as store:
         for table in ("inbound_links", "inbound_sources", "page_admission"):
             assert table_rows(store, table) == table_rows(derived, table)
@@ -343,7 +343,7 @@ def test_a_graph_sidecar_edge_to_a_page_that_left_the_catalogue_is_replaced_by_t
     expected = tmp_path / "expected.sqlite"
     verify.derive_expected(vault, expected)
     with closing(sqlite3.connect(expected)) as derived, closing(
-        connection.open_reader(connection.store_path(vault))
+        connection.open_reader(connection.store_path(vault), governed=False)
     ) as store:
         for table in ("graph_nodes", "graph_edges", "graph_parent_refs", "graph_dependencies"):
             assert table_rows(store, table) == table_rows(derived, table)
@@ -523,7 +523,7 @@ def test_a_rollback_returns_every_find_and_graph_answer_that_the_vault_gave_befo
     assert len(file_links) == 1
 
     def check_stored_links():
-        with closing(connection.open_reader(connection.store_path(vault))) as store:
+        with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
             assert table_rows(store, "graph_unit_links") == file_links
 
     def answers():
@@ -794,7 +794,7 @@ def test_a_rollback_and_remigration_preserve_relationship_ids_and_an_unresolved_
     assert b"Incoming supports for page: 1" in projected
     assert relationship_files.strip_block(projected) == page_body
     assert (fresh / replaced_target).read_bytes() == replaced_body
-    with closing(connection.open_reader(connection.store_path(fresh))) as store:
+    with closing(connection.open_reader(connection.store_path(fresh), governed=False)) as store:
         assert store.execute(
             "SELECT id,source_unit_id,target_unit_id FROM store_relationships ORDER BY id",
         ).fetchall() == [
@@ -1136,7 +1136,7 @@ def test_rollback_exports_unadmitted_relations_without_restoring_them(
         assert cli._collections_main(["migrate", "--vault", str(fresh), "--apply"]) == 0, capsys.readouterr().err
     build_indexes(fresh)
     assert migrate_apply(fresh) == 0, capsys.readouterr().err
-    with closing(connection.open_reader(connection.store_path(fresh))) as reader:
+    with closing(connection.open_reader(connection.store_path(fresh), governed=False)) as reader:
         assert table_rows(reader, "store_unit_ids") == []
         assert table_rows(reader, "store_relationships") == []
         assert reader.execute("SELECT 1 FROM store_manifest WHERE path = ?", (custody_path,)).fetchone() is None
@@ -1759,7 +1759,7 @@ def test_a_migration_catches_up_graph_work_that_a_stopped_service_left_queued(va
     assert applied["graph_catch_up"]["receipts"] == queued
     assert applied["graph_catch_up"]["left"] == 0
     assert not deferred_index.graph_queue_pending(vault)
-    with closing(connection.open_reader(connection.store_path(vault))) as store:
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
         assert store.execute(
             "SELECT count(*) FROM graph_nodes WHERE node_key = ?", (f"file:{GAMMA}",)
         ).fetchone() == (1,)

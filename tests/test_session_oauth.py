@@ -8,6 +8,7 @@ import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlparse
 
@@ -305,6 +306,7 @@ def _proxy(
     verifier: StubVerifier | None = None,
     cleanup_transport: httpx.AsyncBaseTransport | None = None,
     require_consent: bool = False,
+    review_vault_root: Path | None = None,
 ) -> ExomemSessionOAuthProxy:
     return ExomemSessionOAuthProxy(
         session_authority=authority or FakeAuthority(),
@@ -320,6 +322,7 @@ def _proxy(
         client_storage=MemoryStore(),
         jwt_signing_key="stable-signing-root",
         require_authorization_consent=require_consent,
+        review_vault_root=review_vault_root,
     )
 
 

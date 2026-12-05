@@ -634,6 +634,9 @@ disables the snapshotter thread) so counts survive a restart. Key metrics:
   `exomem_stale_session_serves_total` — HTTP/edge traffic.
 - `exomem_log_write_errors_total{where}` — a logging/journal write that failed
   (itself never fatal).
+- `exomem_kept_write_misses_total{cause}`, `exomem_kept_write_last_miss_unixtime` —
+  refused saves whose input was not kept, by cause (`unavailable`, `too_large` or the
+  kept cap that was full), and the time of the last one.
 
 `EVERMATTER_DISABLE_METRICS=1` turns the registry off entirely (`/metrics.json`
 returns 404; counters stop accumulating).

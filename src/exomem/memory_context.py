@@ -10,6 +10,7 @@ from . import context_pack, epistemic_graph, get_page, memory_refs, note_types, 
 from . import find as find_module
 from .find_types import Hit, ParsedPage
 from .governance import egress
+from .graph_released import governed_reads
 
 
 def assemble_context(
@@ -55,23 +56,27 @@ def assemble_context(
             _validate_unit_parent_path(
                 vault_root, unit_ref=unit_ref, path=path, keep=keep, seed_keep=seed_keep
             )
-        graph = epistemic_graph.graph_context(
-            vault_root,
-            path=path,
-            query=query,
-            unit_ref=unit_ref,
-            categories=categories,
-            kinds=kinds,
-            depth=depth,
-            relation_types=relation_types,
-            node_types=node_types,
-            entity_type_families=entity_type_families,
-            max_nodes=max_nodes,
-            max_edges=max_edges,
-            traversal_profile=traversal_profile,
-            keep=keep,
-            seed_keep=seed_keep,
-        )
+        # A restricted store caller reads the rows it is released, and a deadline cut refuses (D10).
+        with governed_reads(vault_root) as governed:
+            graph = epistemic_graph.graph_context(
+                vault_root,
+                path=path,
+                query=query,
+                unit_ref=unit_ref,
+                categories=categories,
+                kinds=kinds,
+                depth=depth,
+                relation_types=relation_types,
+                node_types=node_types,
+                entity_type_families=entity_type_families,
+                max_nodes=max_nodes,
+                max_edges=max_edges,
+                traversal_profile=traversal_profile,
+                keep=keep,
+                seed_keep=seed_keep,
+                governed=governed,
+                refuse_deadline=governed,
+            )
         if keep is not None:
             graph = egress.guard_graph_context(vault_root, graph)
         hits = _hits_for_graph_seeds(vault_root, graph, limit=limit)
@@ -306,19 +311,25 @@ def _merge_graph_contexts(
     registry_metadata: dict[str, Any] | None = None
     included_families: set[str] = set()
     excluded = {"profile": 0, "scope_violation": 0, "unregistered": 0}
-    for page in pages:
-        context = epistemic_graph.graph_context(
-            vault_root,
-            path=page.rel_path,
-            depth=depth,
-            relation_types=relation_types,
-            node_types=node_types,
-            entity_type_families=entity_type_families,
-            max_nodes=max_nodes,
-            max_edges=max_edges,
-            traversal_profile=traversal_profile,
-            keep=keep,
-        )
+    with governed_reads(vault_root) as governed:
+        contexts = [
+            epistemic_graph.graph_context(
+                vault_root,
+                path=page.rel_path,
+                depth=depth,
+                relation_types=relation_types,
+                node_types=node_types,
+                entity_type_families=entity_type_families,
+                max_nodes=max_nodes,
+                max_edges=max_edges,
+                traversal_profile=traversal_profile,
+                keep=keep,
+                governed=governed,
+                refuse_deadline=governed,
+            )
+            for page in pages
+        ]
+    for context in contexts:
         if not context.get("available"):
             warnings.append(str(context.get("reason") or "graph unavailable"))
             continue

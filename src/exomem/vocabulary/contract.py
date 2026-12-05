@@ -904,6 +904,32 @@ def receipt_lines(
     return lines
 
 
+def receipt(
+    spec: RegistrySpec,
+    before: Snapshot,
+    after_entries: Mapping[str, Entry],
+    touched: tuple[str, ...],
+    version: str,
+    removal: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """A registry save's receipt lines and, when it registered a key, the tie as its next step.
+
+    The step rides `next_action`, which agents act on; as a receipt line they read past it.
+    """
+    from .. import vocabulary_topics
+
+    # A rename's new key keeps the old key's ties through its replacement chain, so it is not offered.
+    renamed = {entry.replaced_by for key in touched if (entry := after_entries.get(key)) is not None
+               and entry.status == "deprecated" and entry.replaced_by}
+    added = [key for key in registry.added_keys(before.entries, after_entries)
+             if key in touched and key not in renamed]
+    step = vocabulary_topics.tie_offer(spec, added)
+    return {
+        "vocabulary_receipt": receipt_lines(spec, before, after_entries, touched, version, removal),
+        **({"next_action": step} if step is not None else {}),
+    }
+
+
 def first_use_lines(added: Mapping[str, Sequence[str]], version: str) -> list[str]:
     """One line per key a write registered on first use, with its revert route.
 
@@ -1091,9 +1117,7 @@ def save(
         "why": why.strip(),
         "changed_keys": list(touched),
         **({"removal": removal} if removal else {}),
-        "vocabulary_receipt": receipt_lines(
-            spec, snapshot, after.entries, tuple(touched), history["version"], removal
-        ),
+        **receipt(spec, snapshot, after.entries, tuple(touched), history["version"], removal),
         "saved": {
             "path": spec.overlay(root).relative_to(root).as_posix(),
             "content_hash": after.content_hash,
