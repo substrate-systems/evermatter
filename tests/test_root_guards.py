@@ -184,6 +184,17 @@ def test_no_generic_write_replaces_the_layout_record(root_vault: Path, name: str
     assert layout.inspect(root_vault).layout is layout.Layout.ROOT
 
 
+def test_no_generic_write_creates_the_wrapper_layout_record(root_vault: Path) -> None:
+    """Without the vault-root record, a wrapper record decides the layout, so a write that laid one down would
+    turn the vault `nested` the moment the vault-root record went missing."""
+    wrapper_record = f"{kbdir.kb_dirname()}/{_RECORD}"
+
+    with library_scope(), pytest.raises(ValueError, match="RESERVED_PATH"):
+        commands.op_create_file(root_vault, path=wrapper_record, content="layout: nested\n")
+
+    assert not (root_vault / wrapper_record).exists()
+
+
 def test_the_reserved_record_path_is_the_schema_folders_record() -> None:
     """The registry spells the schema folder casefolded, because it cannot import the module that names it."""
     assert reserved_paths.LAYOUT_RECORD_PATH == f"{vault.SCHEMA_OVERLAY_DIRNAME}/{layout.RECORD_NAME}".casefold()
