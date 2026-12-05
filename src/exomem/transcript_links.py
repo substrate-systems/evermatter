@@ -495,7 +495,22 @@ def worth_comparing(vault_root: Path, media_type: str, text: str) -> bool:
 
 def can_hold_samples(text: str) -> bool:
     """Whether published text is long enough for a comparison: two samples of at least the word minimum."""
-    return len(text.split()) >= 2 * transcript_match.MIN_WORDS
+    return _holds_samples(_words(text))
+
+
+def _holds_samples(words: list[str]) -> bool:
+    return len(words) >= 2 * transcript_match.MIN_WORDS
+
+
+def _words(text: str) -> list[str]:
+    """A transcript's words as the search reads them: the tokenizer's, from its timed lines when it has them.
+
+    A script written without spaces has many words in one run, so spaces cannot count them.
+    """
+    from . import bm25, semantic_segments
+
+    cues = semantic_segments.parse_timed_lines(text)
+    return [word for cue in cues for word in bm25.tokenize(cue.text, query=True)] if cues else bm25.tokenize(text, query=True)
 
 
 def compare_published(vault_root: Path, rel: str) -> list[tuple[str, tuple[str, ...]]] | None:
@@ -563,11 +578,8 @@ def _duration(page: _Page) -> float | None:
 
 def _query_samples(text: str) -> tuple[transcript_match.Sample, transcript_match.Sample] | None:
     """Two stretches of a transcript's words at the sample positions, to search for the recordings it may belong to."""
-    from . import bm25, semantic_segments
-
-    cues = semantic_segments.parse_timed_lines(text)
-    words = [word for cue in cues for word in bm25.tokenize(cue.text, query=True)] if cues else bm25.tokenize(text, query=True)
-    if len(words) < 2 * transcript_match.MIN_WORDS:
+    words = _words(text)
+    if not _holds_samples(words):
         return None
     stretches = []
     for position in transcript_match.SAMPLE_POSITIONS:

@@ -734,6 +734,18 @@ def test_a_talk_whose_every_word_carries_an_accent_is_linked(vault, speech):
     assert page(vault, recording)[0]["transcripts"] == [link(subtitles)]
 
 
+def test_a_document_in_a_script_without_spaces_is_linked(vault, speech):
+    rng = random.Random(3)
+    words = ["".join(chr(0x4E00 + rng.randrange(0x5000)) for _ in range(2)) for _ in range(400)]
+    speech["talk"] = ["".join(rng.choice(words) for _ in range(6)) for _ in range(int(SECONDS / CUE_SECONDS))]
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+    notes = file(vault, "talk-notes.txt", "。".join(speech["talk"]).encode())  # one run of text, with no space in it
+    run_worker(vault)
+
+    assert page(vault, recording)[0]["transcripts"] == [link(notes)]
+
+
 @needs_decoder
 def test_attached_speech_is_compared_with_the_transcripts_already_filed(vault, speech):
     import hashlib
