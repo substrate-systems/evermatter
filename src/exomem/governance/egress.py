@@ -7902,6 +7902,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "fix": "dry-run-default",
         "reconcile": "dry-run-opt-in",
         "backfill-ids": "dry-run-default",
+        "rewrite-identity": "dry-run-default",
+        "rollback-identity": "dry-run-default",
         "capture-metadata": "dry-run-default",
         "convert-originals": "dry-run-default",
         "markdown-originals": "dry-run-default",

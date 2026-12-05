@@ -13683,6 +13683,8 @@ def op_maintain_memory(
         "fix",
         "reconcile",
         "backfill-ids",
+        "rewrite-identity",
+        "rollback-identity",
         "capture-metadata",
         "convert-originals",
         "markdown-originals",
@@ -13748,8 +13750,8 @@ def op_maintain_memory(
 ) -> dict:
     """Maintain vault health; several modes write.
 
-    Audit is read-only; fix/backfill-ids/capture-metadata/convert-originals/markdown-originals default dry-run; reconcile writes.
-    A remote fix, backfill-ids, capture-metadata, convert-originals, markdown-originals or reconcile runs as a maintenance job and returns a run_id.
+    Audit is read-only; fix/backfill-ids/rewrite-identity/rollback-identity/capture-metadata/convert-originals/markdown-originals default dry-run; reconcile writes.
+    A remote fix, backfill-ids, rewrite-identity, rollback-identity, capture-metadata, convert-originals, markdown-originals or reconcile runs as a maintenance job and returns a run_id.
     The owner's preview (dry_run=true) is a job: its receipt holds the plan_id. Then repeat
     with dry_run=false, that plan_id and a why to write.
     maintenance-job reads one job's state and receipt (run_id) or lists them; the receipt's
@@ -13761,6 +13763,9 @@ def op_maintain_memory(
     the owner applies its plan_id with `evermatter collections cutover` on the host.
     held-resolve settles one held item that mode held of review_memory lists: path, choice keep-mine or
     keep-store, that item's item_version and why.
+    rewrite-identity renames each note's stored exomem_id key to evermatter_id. rollback-identity
+    renames it back in the notes that rewrite wrote and nobody edited since. Each preview lists
+    the notes whose body names the key.
     convert-originals moves an existing archive's ordinary originals into shared original storage; owner only.
     markdown-originals gives a Markdown original that an earlier release stored as `.md.bin` its searchable text; owner only.
     capture-metadata adds capture time, position, camera and size to the sidecars of photos and videos
@@ -13774,7 +13779,7 @@ def op_maintain_memory(
     Args:
         mode: Maintenance mode.
         categories: Audit category filter.
-        dry_run: Report without writing. Default true for fix/backfill-ids/capture-metadata/convert-originals/markdown-originals,
+        dry_run: Report without writing. Default true for fix/backfill-ids/rewrite-identity/rollback-identity/capture-metadata/convert-originals/markdown-originals,
             false for reconcile.
         rebuild_embeddings: fix only.
         rebuild_graph: reconcile only; quarantine unavailable derived graph lineage and
@@ -14236,14 +14241,23 @@ def op_maintain_memory(
                 plan_id=plan_id,
             )
         return _carrying_batch_advisories(vault_root, report)
-    if mode == "backfill-ids":
+    if mode in ("backfill-ids", "rewrite-identity", "rollback-identity"):
+        from . import identity_rewrite
         from . import maintenance_jobs as maintenance_jobs_module
 
         with due_state_module.batch_scope(vault_root):
             try:
-                report = memory_refs_module.backfill_ids(
-                    vault_root, dry_run=True if dry_run is None else dry_run, plan_id=plan_id
-                )
+                if mode == "backfill-ids":
+                    report = memory_refs_module.backfill_ids(
+                        vault_root, dry_run=True if dry_run is None else dry_run, plan_id=plan_id
+                    )
+                else:
+                    report = identity_rewrite.run(
+                        vault_root,
+                        mode,
+                        dry_run=True if dry_run is None else dry_run,
+                        plan_id=plan_id,
+                    )
             except BaseException:
                 # A stopped job keeps the chunks it committed, so the projection learns of them too.
                 # Best effort, as in the success path: it must not hide why the job stopped.
@@ -14272,7 +14286,7 @@ def op_maintain_memory(
         return markdown_original_repair.repair(vault_root, dry_run=True if dry_run is None else dry_run, plan_id=plan_id)
     raise ValueError(
         "INVALID_MODE: maintain_memory mode must be audit, fix, reconcile, "
-        "backfill-ids, capture-metadata, convert-originals, markdown-originals, structured-files, curation, tag-variants, path-variants, maintenance-job, "
+        "backfill-ids, rewrite-identity, rollback-identity, capture-metadata, convert-originals, markdown-originals, structured-files, curation, tag-variants, path-variants, maintenance-job, "
         "maintenance-job-cancel, collections-store, collections-store-adopt-local, "
         "collections-store-export, collections-cutover, held-resolve, or unit-reference-resolve"
     )

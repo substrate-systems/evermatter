@@ -226,6 +226,8 @@ SAMPLES = {
     "maintain_memory:capture-metadata": {"mode": "capture-metadata"},
     "maintain_memory:convert-originals": {"mode": "convert-originals"},
     "maintain_memory:markdown-originals": {"mode": "markdown-originals"},
+    "maintain_memory:rewrite-identity": {"mode": "rewrite-identity"},
+    "maintain_memory:rollback-identity": {"mode": "rollback-identity"},
     "maintain_memory:maintenance-job": {"mode": "maintenance-job"},
     "maintain_memory:structured-files": {"mode": "structured-files", "collection": DATASET},
     "maintain_memory:tag-variants": {"mode": "tag-variants"},

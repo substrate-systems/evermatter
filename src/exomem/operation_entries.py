@@ -1230,6 +1230,8 @@ def _maintenance_rows():
     for action, field, default, write_extra, read_extra in (
             ("fix", "dry_run", True, ("rebuild_embeddings",), ()),
             ("backfill-ids", "dry_run", True, (), ()),
+            ("rewrite-identity", "dry_run", True, (), ()),
+            ("rollback-identity", "dry_run", True, (), ()),
             ("capture-metadata", "dry_run", True, ("recover", "originals_root"), ("recover", "originals_root")),
             ("convert-originals", "dry_run", True, (), ()),
             ("markdown-originals", "dry_run", True, (), ()),
