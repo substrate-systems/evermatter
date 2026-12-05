@@ -17,7 +17,7 @@ from test_collection_store_derived import derived as derived
 from test_collection_store_import_exports import SAMPLES
 from test_collection_store_writer import store as store
 
-from exomem import commands
+from exomem import commands, memory_refs
 from exomem.collection_store import importer, tokens, typed_storage
 from exomem.collection_store.preview import preview_store
 from exomem.governance.principal import owner_principal, request_scope
@@ -292,8 +292,10 @@ def test_restating_rows_from_another_saved_page_writes_nothing(store):
     monday, tuesday, friday = (str(uuid.UUID(int=number, version=4)) for number in (1, 2, 3))
     refresh("monday", monday, "Soil basics")
 
-    assert refresh("tuesday", tuesday, "Soil basics") == (0, [f"exomem://memory/{monday}"])
-    assert refresh("friday", friday, "Soil") == (1, [f"exomem://memory/{monday}", f"exomem://memory/{friday}"])
+    assert refresh("tuesday", tuesday, "Soil basics") == (0, [f"{memory_refs.REF_PREFIX}{monday}"])
+    assert refresh("friday", friday, "Soil") == (
+        1, [f"{memory_refs.REF_PREFIX}{monday}", f"{memory_refs.REF_PREFIX}{friday}"]
+    )
 
 
 def test_a_link_that_the_file_states_is_added_though_nothing_else_changed(store):

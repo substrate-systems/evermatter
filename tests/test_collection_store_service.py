@@ -4298,7 +4298,7 @@ def test_busy_public_adds_refuse_undeclared_values_without_queueing(service, mon
                 for reply, code in ((record, "SCHEMA_ENUM"), (plan, "INVALID_PLAN")):
                     error = reply.structured_content["error"]
                     assert error["code"] == code
-                    assert "Your input is kept as exomem://queued-write/" in error["message"]
+                    assert f"Your input is kept as {write_intake.REF_PREFIX}" in error["message"]
 
                 control = await client.call_tool("add_record", {
                     "collection": INCIDENT_LOG, "why": "record an incident",

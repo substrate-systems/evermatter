@@ -3156,7 +3156,7 @@ def test_a_busy_record_refusal_blocks_a_credential_in_the_declared_values_as_the
         return direct, busy
 
     direct, busy = asyncio.run(run())
-    assert "Your input is kept as exomem://queued-write/" in busy.structured_content["error"]["message"]
+    assert f"Your input is kept as {write_intake.REF_PREFIX}" in busy.structured_content["error"]["message"]
     for reply in (direct, busy):
         assert _CREDENTIAL not in _reply_text(reply)
         error = reply.structured_content["error"]
