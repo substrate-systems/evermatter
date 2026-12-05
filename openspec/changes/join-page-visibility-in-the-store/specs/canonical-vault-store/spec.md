@@ -362,7 +362,7 @@ A sidecar file that a batch adds SHALL get its own registry and the same schema-
 
 #### Scenario: A sidecar reader cuts withheld pages before it ranks
 
-- **WHEN** a filtering caller's semantic or activation read reaches the embedding sidecar or the working-set index
+- **WHEN** a filtering caller's semantic or activation read reaches the embedding sidecar, the working-set index or the context catalogue
 - **THEN** the reader applies the request's page cut before any top-k, count or ranking statistic
 - **AND** a passage search serves only a caller with whole-namespace content authority, so no caller with a withheld page ranks passages
 
