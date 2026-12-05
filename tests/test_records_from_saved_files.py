@@ -204,6 +204,19 @@ def test_a_newer_export_that_leaves_out_an_empty_field_names_it_absent_without_a
     assert [entry["absent"] for entry in match["refresh"]] == [["note"]] and "extension" not in match
 
 
+def test_a_refresh_says_which_fields_it_clears_and_on_how_many_matched_rows(store):
+    """Defect: a refresh clears each mapped field that a row lacks, and the preview only counted the absent paths."""
+    cid, _ = keep(store, save(store, "loans-1.json", [{"id": 1, "title": "Atlas", "note": "torn"},
+                                                      {"id": 2, "title": "Herbal"}, {"id": 3, "title": "Maps", "note": "wet"}]))
+    newer = save(store, "loans-2.json", [{"id": 1, "title": "Atlas"}, {"id": 2, "title": "Herbal"},
+                                         {"id": 3, "title": "Maps", "note": "dry"}])
+    [refresh] = preview(store, newer)["collections"]["listed"][0]["refresh"]
+    assert (refresh["clears"], refresh["checked"]) == ({"note": 1}, 3)
+    request = {**refresh["preview"]["args"]["import_request"], "mode": "start"}
+    run_import(store, {"tool": "record_memory", "args": {"action": "import", "collection": cid, "import_request": request}})
+    assert "note" not in stored_rows(store, cid)[1]  # what the preview said the refresh would clear, it cleared
+
+
 def test_another_file_in_the_same_format_row_path_and_id_offers_both_calls(store):
     # In two rows the integer `credits` is unique by accident; the key is the first candidate in column order.
     keep(store, save(store, "modules.csv", "id,name,credits\nm1,Soil,3\nm2,Animals,5\n"))

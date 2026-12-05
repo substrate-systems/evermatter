@@ -61,6 +61,15 @@ For a listed collection the reply SHALL carry one preview call through each save
 - **WHEN** a collection holds 20 countries with `id` 1 to 20 and a `name`, and an agent previews 4 venues with `id` 1 to 4 and a `name`
 - **THEN** the reply says that no matched row agrees on `name`, offers no call for the countries and drafts the create
 
+### Requirement: A refresh call names what it clears
+
+Each call through a saved import SHALL name the fields that the refresh would clear and on how many of the matched rows read, because a refresh rewrites every field that its mapping names.
+
+#### Scenario: A refresh clears a field
+
+- **WHEN** a saved import maps `note`, and one matched row of a newer export lacks `note` while its stored row holds one
+- **THEN** the call through the saved import says that it clears `note` on 1 matched row
+
 ### Requirement: A preview drafts a collection from a table
 
 A preview of a table without a `collection` SHALL return a `records.create` call with `automatic: true` that is ready to send as it is, and the start call to send after it. The title SHALL be the preview's `title`, or come from the file's name and the row path.

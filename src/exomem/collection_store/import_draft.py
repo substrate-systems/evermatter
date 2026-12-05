@@ -152,6 +152,8 @@ class _Table:
             if not value:
                 self.column(path)
                 return
+            if self._into is not None:
+                self._into[path] = value  # present, so a refresh does not clear the field that it fills
             inner = {importer._json_type(item) for item in value}
             if inner & {"object", "array", "null"}:
                 self.nested.add(path)  # a nested table, which its own row path imports
@@ -804,10 +806,17 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
             continue
         absent = sorted(path for path in mapped.values() if path not in paths)
         covered.update(mapped.values())
+        # A refresh rewrites every field its mapping names, so a row that lacks the path clears the stored value.
+        clears = {target: cleared for target, path in mapped.items()
+                  if (cleared := sum(row.get(path) is None and values.get(target) is not None
+                                     for row, values in matched))}
         request = {"mode": "preview", "source_ref": source_ref, "mapping": name}
-        refreshes.append({"saved_import": name, "absent": absent,
-                          "preview": _route({"action": "import", "collection": stored.collection_id,
-                                             "import_request": request})})
+        refreshes.append({
+            "saved_import": name, "absent": absent, "clears": clears, "checked": len(matched),
+            "text": (f"A refresh clears {', '.join(f'{target} on {count}' for target, count in clears.items())} of "
+                     f"the {len(matched)} matched rows checked." if clears
+                     else f"A refresh clears no field on the {len(matched)} matched rows checked."),
+            "preview": _route({"action": "import", "collection": stored.collection_id, "import_request": request})})
     refreshes.sort(key=lambda entry: len(entry["absent"]))
     new = sorted(path for path in paths if path not in covered and table.columns[path].kinds)
     entry: dict[str, Any] = {
