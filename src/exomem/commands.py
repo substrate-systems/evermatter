@@ -9715,6 +9715,22 @@ def _warn_on_skipped_learned_aliases(vault_root: Path, value: Any, result: Any) 
     )
 
 
+def _kept_observation_text(content: Any, context: Any) -> tuple[Any, Any, list[str]]:
+    """The content and context that an observation keeps, with card numbers and credentials removed.
+
+    The commit writes this text, so the busy intake judges it too. The warnings name what was removed.
+    """
+    warnings: list[str] = []
+    if content:
+        kept_content, _caption, _text, warnings = _preserve_module().redact_capture_text(content=content)
+        content = content if kept_content is None else kept_content
+    if isinstance(context, str) and context:
+        kept_context, _caption, _text, context_warnings = _preserve_module().redact_capture_text(content=context)
+        context = context if kept_context is None else kept_context
+        warnings += [warning.replace("from the text", "from the context") for warning in context_warnings]
+    return content, context, warnings
+
+
 def op_observe_memory(
     vault_root: Path,
     path: str,
@@ -9851,14 +9867,7 @@ def op_observe_memory(
             f"INVALID_PATH: observe_memory parent reference resolves outside {managed_join('')}"
         )
     # Every operation, preview included, sees the same kept text, so a validate token still matches its add.
-    observation_warnings: list[str] = []
-    if content:
-        kept_content, _caption, _text, observation_warnings = _preserve_module().redact_capture_text(content=content)
-        content = content if kept_content is None else kept_content
-    if isinstance(context, str) and context:
-        kept_context, _caption, _text, context_warnings = _preserve_module().redact_capture_text(content=context)
-        context = context if kept_context is None else kept_context
-        observation_warnings += [warning.replace("from the text", "from the context") for warning in context_warnings]
+    content, context, observation_warnings = _kept_observation_text(content, context)
     try:
         result = observe_memory_module.observe_memory(
             vault_root,
@@ -16965,6 +16974,11 @@ def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | N
     if (outside := _observation_absolute_path_refusal(str(arguments.get("path") or "").strip())) is not None:
         return outside
     error = observe_memory_module.argument_refusal(arguments)
+    if error is None:
+        # The commit reads the kept text, and a page cannot change the lines it renders of a compact add.
+        error = observe_memory_module.one_line_refusal(
+            arguments, kept_text=lambda content, context: _kept_observation_text(content, context)[:2],
+        )
     return error.leaf_error() if isinstance(error, observe_memory_module.ObserveMemoryError) else error
 
 

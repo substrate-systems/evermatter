@@ -1273,7 +1273,13 @@ def value_refusal(
 
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
-    """Prove collection spelling for a plain append after its earlier argument checks."""
+    """What a save's spelling alone condemns: an edited row's id, or a plain append's collection.
+
+    The commit resolves the collection first, so a call that also names a collection it refuses
+    is refused here for its id, and for its collection once the id is right.
+    """
+    if arguments.get("item_id") is not None:
+        return collection_refs.unbindable_row_refusal(arguments["item_id"], profile="records")
     # These are the fields of the plain append. Other forms can bind a row, resume a hold or start a collection first.
     plain = {"action", "collection", "item", "why", "new_fields"}  # nosemgrep: ep-word-membership -- closed facade fields.
     if arguments.get("action") != "append" or any(value is not None and key not in plain

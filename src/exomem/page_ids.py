@@ -22,6 +22,8 @@ from . import context_refs
 _ID_PATTERN = re.compile(r"[a-z2-7]{7}\.[a-z2-7]{4}")
 HEAD_CHARS = 7
 VERSION_CHARS = 4
+# The head alone, in the same alphabet and for the same reason as `_ID_PATTERN`.
+_HEAD_PATTERN = re.compile(rf"[a-z2-7]{{{HEAD_CHARS}}}")
 # Fixed reply fields for a row's short id, ordered by which field gets it first.
 ROW_ID_SLOTS = ("id", "row_id")
 
@@ -29,6 +31,11 @@ ROW_ID_SLOTS = ("id", "row_id")
 def is_page_id(value: object) -> bool:
     """Whether `value` has the shape of a short page id."""
     return isinstance(value, str) and _ID_PATTERN.fullmatch(value) is not None
+
+
+def is_part_head(value: object) -> bool:
+    """Whether `value` has the shape of a head that `part_head` or `id_head` mints."""
+    return isinstance(value, str) and _HEAD_PATTERN.fullmatch(value) is not None
 
 
 def _base32(raw: bytes, chars: int) -> str:
