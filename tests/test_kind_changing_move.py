@@ -17,7 +17,16 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_relation_endpoints import _entity, _save_extension, _served
 from test_vault_store_migration import vault  # noqa: F401  (the store-mode vault)
 
-from exomem import memory_refs, move_file, note_types, page_lineage, pointer_write
+from exomem import (
+    init,
+    kbdir,
+    layout,
+    memory_refs,
+    move_file,
+    note_types,
+    page_lineage,
+    pointer_write,
+)
 from exomem import vault as vault_module
 from exomem.init import init_vault
 from exomem.vault_store import read
@@ -57,6 +66,13 @@ def _profile(root: Path, *, relations: str = "") -> str:
     identity = memory_refs.new_id()
     _page(root, PROFILE, _profile_text(identity, relations))
     return identity
+
+
+def _area_path(root: Path, kind: str, name: str) -> str:
+    """Where the vault's layout files a page of `kind`: its area below the managed root."""
+    lay = layout.of(root)
+    area = layout.area_folder(note_types.Basis(root).resolve(kind).require(), lay)
+    return kbdir.managed_join(f"{area}/{name}", layout=lay)
 
 
 def _page(root: Path, rel: str, text: str) -> None:
@@ -241,9 +257,7 @@ def test_a_governed_value_is_validated_as_edit_note_validates_it(
 ) -> None:
     root, call = _served(tmp_path, monkeypatch)
     _profile(root)
-    # The experiment folder depends on the vault's layout, so ask the vault where an experiment goes.
-    folder = note_types.Basis(root).resolve("experiment").require().folder
-    experiment = f"Knowledge Base/{folder}/Cy Dock.md"
+    experiment = _area_path(root, "experiment", "Cy Dock.md")
 
     refusal = _refused_alike(
         call, root, experiment, {"type": "experiment", "outcome": "it felt right"}, "INVALID_OUTCOME"
@@ -618,3 +632,91 @@ def test_an_entity_type_that_stays_in_the_pages_entity_folder_is_not_refused_as_
             {"note": PERSON, "why": "no change of kind", "action": "set_fields", "fields": fields, "preview": True},
         )
         assert reply.get("error", {}).get("code") != "KIND_CHANGE_NEEDS_MOVE", (fields, reply)
+
+
+def test_a_move_to_the_folder_the_vaults_layout_gives_the_kind_is_not_refused_for_its_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+
+    right = _preview(call, _area_path(root, "insight", "Cy Dock.md"), fields={"type": "insight"})
+    wrong = _preview(call, _area_path(root, "experiment", "Cy Dock.md"), fields={"type": "insight"})
+
+    assert right.get("error", {}).get("code") != "KIND_FOLDER_MISMATCH", right
+    assert wrong["error"]["code"] == "KIND_FOLDER_MISMATCH"
+    assert "Notes/Insights/" in wrong["error"]["message"]
+
+
+def _served_in_root_layout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """A served vault in the `root` layout, where each compiled area is a top-level folder."""
+    monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", kbdir.Layout.ROOT)
+    root, call = _served(tmp_path, monkeypatch)
+    assert layout.of(root) is kbdir.Layout.ROOT
+    return root, call
+
+
+def test_a_root_vault_moves_a_page_to_the_top_level_folder_of_its_new_kind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served_in_root_layout(tmp_path, monkeypatch)
+    insight = _profile_text(memory_refs.new_id()).replace("type: profile", "type: insight")
+    _page(root, "Insights/Cy Dock.md", insight)
+
+    def preview(new_path: str) -> dict:
+        return call(
+            "manage_memory_file",
+            {
+                "operation": "move",
+                "old_path": "Insights/Cy Dock.md",
+                "new_path": new_path,
+                "fields": {"type": "profile"},
+                "validate_only": True,
+            },
+        )
+
+    # A profile's declared folder keeps the `Notes/` parent that a root vault has no folder for.
+    assert preview("Profiles/Cy Dock.md").get("error", {}).get("code") != "KIND_FOLDER_MISMATCH"
+    refusal = preview("Experiments/Cy Dock.md")["error"]
+    assert refusal["code"] == "KIND_FOLDER_MISMATCH"
+    assert "`Profiles/`" in refusal["message"]
+
+
+def test_a_root_vault_refuses_a_kind_change_across_folders_and_edits_one_inside_the_areas(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served_in_root_layout(tmp_path, monkeypatch)
+    _page(root, "Profiles/Cy Dock.md", _profile_text(memory_refs.new_id()))
+
+    def retype(note: str, fields: dict) -> dict:
+        return call(
+            "edit_note",
+            {"note": note, "why": "change the kind", "action": "set_fields", "fields": fields, "preview": True},
+        )
+
+    entity = retype("Profiles/Cy Dock.md", {"entity_type": "person"})["error"]
+    assert entity["code"] == "KIND_CHANGE_NEEDS_MOVE"
+    assert "'old_path': 'Profiles/Cy Dock.md'" in entity["message"]
+    assert "'new_path': 'Entities/People/Cy Dock.md'" in entity["message"]
+
+    # One compiled type for another stays an edit: both sit in the compiled areas of this vault.
+    compiled = retype("Profiles/Cy Dock.md", {"type": "insight"})
+    assert "error" not in compiled, compiled
+    assert (compiled["old_value"], compiled["new_value"]) == ("profile", "insight")
+
+    assert "error" not in call(
+        "manage_memory",
+        {
+            "operation": "files.move",
+            "arguments": {
+                "old_path": "Profiles/Cy Dock.md",
+                "new_path": "Entities/People/Cy Dock.md",
+                "fields": AS_PERSON,
+            },
+            "detail": "full",
+        },
+    )
+    back = retype("Entities/People/Cy Dock.md", {"type": "profile"})["error"]
+    assert back["code"] == "KIND_CHANGE_NEEDS_MOVE"
+    assert "'new_path': 'Profiles/Cy Dock.md'" in back["message"]
+    assert "'fields': {'type': 'profile', 'entity_type': None}" in back["message"]

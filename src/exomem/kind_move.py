@@ -18,7 +18,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import note_types, page_lineage, vault
-from .kbdir import managed_join, managed_split_parts
+from .kbdir import managed_join, managed_root, managed_split_parts
 
 #: The frontmatter key that names an entity's type: the entity schema fixes it, not a vocabulary.
 _ENTITY_TYPE_FIELD = "entity_type"
@@ -128,16 +128,17 @@ def refuse_kind_change(
     """Refuse a one-field edit that changes the page's kind across folders: the move makes that change.
 
     A page's kind decides its folder. `type` set to an entity for a page outside the entity folders, or
-    to a compiled type for a page outside `Notes/<Folder>`, needs the folder to change with it. So does
+    to a compiled type for a page outside the compiled areas, needs the folder to change with it. So does
     `entity_type` on a page that is no entity, and `entity_type` that names another entity type's
-    folder than the page's. One compiled type for another inside `Notes/<Folder>`, and one entity type
-    for another that shares its folder, stay ordinary edits. The refusal names the move, filled in for
-    this page.
+    folder than the page's. One compiled type for another inside the compiled areas, and one entity type
+    for another that shares its folder, stay ordinary edits. A kind's folder is its area under the
+    vault's layout (`layout.area_folder`). The refusal names the move, filled in for this page.
     """
     if field not in KIND_FIELDS or value is None:
         return
-    from . import entity_types
+    from . import entity_types, layout
 
+    lay = layout.of(vault_root)
     basis = note_types.Basis(vault_root)
     current = basis.resolve(front.get(vault.TYPE_FIELD)).note_type
     named = None
@@ -168,24 +169,24 @@ def refuse_kind_change(
     if entity:
         fields[_ENTITY_TYPE_FIELD] = definition.id if definition is not None else _ENTITY_TYPE_PLACEHOLDER
         folder = f"{entity_types.ENTITIES_FOLDER}/{definition.folder if definition is not None else _ENTITY_FOLDER_PLACEHOLDER}"
-    elif kind.folder:
+    elif (area := layout.area_folder(kind, lay)) is not None:
         # A page that leaves the entities drops the key that only an entity holds.
         if _ENTITY_TYPE_FIELD in front:
             fields[_ENTITY_TYPE_FIELD] = None
-        folder = kind.folder
+        folder = area
     else:
         return
     stem = PurePosixPath(rel_path).stem
-    call = move_call(rel_path, managed_join(f"{folder}/{stem}.md"), fields)
+    call = move_call(rel_path, managed_join(f"{folder}/{stem}.md", layout=lay), fields)
     reason = (
         f"`{field}: {value}` changes this page's kind, and a page of type `{kind.key}` belongs under "
-        f"`{managed_join(folder)}/`, so `set_fields` cannot make that change. Change the page's folder "
+        f"`{managed_join(folder, layout=lay)}/`, so `set_fields` cannot make that change. Change the page's folder "
         f"and its fields in one move: {call}."
         + (f" `None` removes `{_ENTITY_TYPE_FIELD}`." if None in fields.values() else "")
         + (_names_entity_type(value, kind, named) if named is not None else "")
     )
     if entity and definition is None and definitions is not None:
-        reason += " The entity type decides the folder: " + _entity_folders(definitions) + "."
+        reason += " The entity type decides the folder: " + _entity_folders(definitions, lay) + "."
     raise KindMoveError("KIND_CHANGE_NEEDS_MOVE", reason)
 
 
@@ -215,18 +216,22 @@ def _folder_holds(vault_root: Path, rel_path: str, kind: note_types.NoteType, de
     """Whether `rel_path` sits in the folder that pages of `kind` live in; true for a kind with no folder here.
 
     An entity's folder is its entity type's. With no entity type chosen, any entity type's folder holds it.
+    A compiled page is held where the vault's router selects an area for it.
     """
     if note_types.entity_role(kind):
-        from . import entity_types, link
+        from . import entity_types, layout, link
 
         if definition is not None:
             return _is_inside(vault_root, rel_path, link.entity_folder(vault_root, definition))
-        below = managed_split_parts(PurePosixPath(rel_path).parts, key=str.casefold)
+        managed = layout.managed_of(vault_root)
+        below = managed_split_parts(
+            PurePosixPath(rel_path).parts, key=str.casefold, layout=managed.layout, unmanaged=managed.unmanaged
+        )
         return below is not None and len(below) >= 3 and below[0].casefold() == entity_types.ENTITIES_FOLDER.casefold()
     if note_types.writable(kind):
         from . import semantic_contract
 
-        return semantic_contract.compiled_route_name(rel_path) is not None
+        return semantic_contract.compiled_route_name(rel_path, note_types.Basis(vault_root)) is not None
     return True
 
 
@@ -234,13 +239,13 @@ def _folder_holds(vault_root: Path, rel_path: str, kind: note_types.NoteType, de
 _MOST_LISTED_ENTITY_TYPES = 8
 
 
-def _entity_folders(registry: Any) -> str:
-    """The registry's active entity types, each with the folder its pages live in."""
+def _entity_folders(registry: Any, lay: Any) -> str:
+    """The registry's active entity types, each with the folder its pages live in under layout `lay`."""
     from . import entity_types
 
     listed = registry.active_definitions
     shown = [
-        f"`{definition.id}` under `{managed_join(f'{entity_types.ENTITIES_FOLDER}/{definition.folder}')}/`"
+        f"`{definition.id}` under `{managed_join(f'{entity_types.ENTITIES_FOLDER}/{definition.folder}', layout=lay)}/`"
         for definition in listed[:_MOST_LISTED_ENTITY_TYPES]
     ]
     more = len(listed) - len(shown)
@@ -364,7 +369,7 @@ class _Kind:
 
 def _unknown_kind(vault_root: Path, old_rel: str, new_rel: str, value: object) -> str:
     """Why `type` names no note type; for an entity type's name, the move that files the page as one."""
-    from . import entity_types
+    from . import entity_types, layout
 
     reason = (
         f"`{vault.TYPE_FIELD}` {value!r} is not a registered note type; set `{vault.TYPE_FIELD}` "
@@ -373,7 +378,7 @@ def _unknown_kind(vault_root: Path, old_rel: str, new_rel: str, value: object) -
     definition, kind = entity_type_named(vault_root, value), entity_kind()
     if definition is None or kind is None:
         return reason
-    folder = managed_join(f"{entity_types.ENTITIES_FOLDER}/{definition.folder}")
+    folder = managed_join(f"{entity_types.ENTITIES_FOLDER}/{definition.folder}", layout=layout.of(vault_root))
     fields = {vault.TYPE_FIELD: kind.key, _ENTITY_TYPE_FIELD: definition.id}
     call = move_call(old_rel, f"{folder}/{PurePosixPath(new_rel).stem}.md", fields)
     return f"{reason}. A `{definition.id}` page belongs under `{folder}/`: move it with {call}"
@@ -395,7 +400,11 @@ def _check_kind(
             vault_root, old_rel=old_rel, new_rel=new_rel, front=front, note_type=note_type.key
         )
     if note_types.writable(note_type) and note_type.folder:
-        _require_inside(vault_root, new_rel, vault.kb_root(vault_root) / note_type.folder, note_type.key)
+        from . import layout
+
+        lay = layout.of(vault_root)
+        area = layout.area_folder(note_type, lay)
+        _require_inside(vault_root, new_rel, managed_root(vault_root, layout=lay) / str(area), note_type.key)
         return _Kind(note_type.key)
     raise KindMoveError(
         "KIND_MOVE_UNSUPPORTED",

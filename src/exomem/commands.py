@@ -17180,7 +17180,7 @@ def declared_refusal_before_queueing(
 ) -> Exception | None:
     """The refusal that a save's values get from what the vault holds, or None.
 
-    `refusal_before_queueing` reads nothing. This one reads the vault, so the intake runs it only for a save
+    `refusal_before_queueing` decides from the arguments alone. This one reads the vault, so the intake runs it only for a save
     that is about to queue. Every read shares one budget, and an answer after it queues the save. It checks
     what a collection or the note types declare (`_declared_value_refusal`), then the generic relation or plain
     link that a `remember` or an `edit_memory` save adds (`_added_relation_refusal`).

@@ -1062,9 +1062,12 @@ def _route_name(path: str, basis: note_types.Basis | None = None) -> str | None:
     return below[0]
 
 
-def compiled_route_name(path: str) -> str | None:
-    """The casefolded `Notes/<Name>` folder that holds this page path, or None where the router selects none."""
-    return _route_name(path)
+def compiled_route_name(path: str, basis: note_types.Basis | None = None) -> str | None:
+    """The casefolded area folder that holds this page path, or None where the vault's router selects none.
+
+    `basis` names the vault, so a `root` vault routes its top-level areas and a `nested` one routes `Notes/<Name>`.
+    """
+    return _route_name(path, basis)
 
 
 def _type_basis(page: SemanticPageState) -> note_types.Basis:
