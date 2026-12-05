@@ -65,8 +65,8 @@ The tasks run in this order. No task reads a held-out page before task 1 records
 
 ## 3. Held-out check
 
-- [ ] 3.1 Run the held-out check in the design with the local artifact, its protocol fixed and recorded before the run. Judge rules 5 and 6 on each script's own arm and rule 7 on the arm with every passing script. Narrow the entry to the scripts that pass. Record the verdicts here and the run files privately.
-  Outcome: (record pass or fail for each script on each rule, the arm that judged rule 7, the short-text strata used or stated as unmeasured, and the shipped scripts. Keep the counts and differences in the private record.)
+- [x] 3.1 Run the held-out check in the design with the local artifact, its protocol fixed and recorded before the run. Judge rules 5 and 6 on each script's own arm and rule 7 on the arm with every passing script. Narrow the entry to the scripts that pass. Record the verdicts here and the run files privately.
+  Outcome: japanese passes rules 5 and 6 on its own arm; cyrillic passes rules 5 and 6 on its own arm. Rule 7 was judged on the arm with both scripts and passes. Both short-text strata ran: Japanese and Cyrillic short text from a keyed public set. The shipped scripts are japanese and cyrillic, so the entry keeps both. The Latin-text photos that pass the Japanese gate fell short of the design's count after the pre-registered draws; no protected input was replaced. Not measured: vertical Japanese, Traditional Chinese, Korean, and short Cyrillic text outside that set.
 
 ## 4. Load proof
 
