@@ -10,7 +10,7 @@ See proposal.md for the five defects. The owner's goal is that a write lands, or
 
 **Goals:** Label a definite refusal as failed. Finish a receipt lookup in the same call. Save documented observation syntax. Name each failed save, with its reason, to the client that sent it, until the person dismisses it or a later save to the same target clears it. Stop a stale lifecycle slot from refusing every edit.
 
-**Non-Goals:** A new intake state, table or index. A new disclosure basis. A change to the count rows or their triggers. Early refusal of episode limits. A retry of an unproven commit.
+**Non-Goals:** A new intake state or table, and any index other than the partial one that the first recorded key creates. A new disclosure basis. A change to the count rows or their triggers. Early refusal of episode limits. A retry of an unproven commit.
 
 ## Decisions
 
@@ -52,13 +52,21 @@ The notice records no delivery, because a reply that never arrives would otherwi
 
 A later applied save to the same target clears a named failure, whatever its arguments and from any scope of the same registration, provided the caller of that save passes the stored-details check. The save is the person's answer for that target. A caller that fails the check clears only its own scope's rows, so a restricted login cannot hide a failure that it may not read.
 
-The notice names a row as clearable only when the row has a recorded target and a known effect.
+The notice names a row as clearable only when the row has a recorded target and its declared effect is one that a later save answers.
 
-- A `kept` row has its target from the keep. A queued save that ended `failed` with a known refusal records its target when it ends, through a partial index that is created with the first key written. A later applied save supersedes both kinds in one pass, bounded to 64 rows of the target.
+- The intake stores the effect that the operation declares (`create`, `append` or `update`) in a `target_effect` column that the first write adds, so no format version changes. A row from before the column has no effect and answers as it did.
+- A later `update` replaces what a refused one set, so it clears. A later `create` of the same title or path is the note that the refused one would have made, so it clears: the real-model corrective resend always rewrote the content, so a clear-by-identical-resend rule never fired. An `append` to a whole note or collection is one of many independent additions, so an unrelated one clears nothing. An `append` that names one item, such as a record row, clears like an update, because the later save writes that row. A refused append is cleared by its own resend, a redeem or the person.
+- A `kept` row has its target from the keep. A queued save that ended `failed` with a known refusal records its target and effect when it ends, through a partial index that is created with the first key written. A later applied save supersedes both kinds in one pass, bounded to 64 rows of the target. A store that is locked for that read leaves the rows for the next settle and logs it; it is never read as a store with no index.
+- A save that the owner settled as not landed is cleared only from the saver's own login, so another login's notice does not say that a later save clears it.
 - A not-confirmed row (outcome unknown) is never cleared this way: a later save to the target does not prove that the earlier one landed or did not. Its line tells the agent to read the target to check whether the save landed before it sends anything, then to tell the person, who settles it in review (`keep-every-write-attempt`, decision 12).
 - A row with no recorded target, and any row the notice does not name as clearable, is dismissed by the person in review. Its line says so.
+- A refused Records save whose candidate the collection kept names the held candidate and the `held` argument that releases it with the corrected value.
 
 Gap: a save that a replay applies does not clear its target's failures, because the intake keeps no capture inside a replay. A corrective save that queued behind a busy boundary leaves the earlier failure named until its own row applies and a later save, or the person, clears it. The count stays honest in the meantime.
+
+### A reply says only what the caller can act on
+
+A failed save of another login, or of an older sign-in that no login owns yet, is a count for the operator's local list. The save reply's `user_summary` names only the caller's own saves. The counts and the local `evermatter intake list` step sit in the `unsettled_writes` block's `diagnostics`.
 
 ### The notice read stays under its bound
 

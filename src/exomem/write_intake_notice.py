@@ -75,6 +75,8 @@ class Named:
     code: str | None
     message: str | None
     remediation: str | None
+    #: The held candidate that a refused Records save left in its collection; None when it left none.
+    held: str | None
     #: When a kept save was told to its sender; the notice names it once its grace has ended.
     told_at: float | None
     #: Whether a later applied save to the same target clears this one. A save with no recorded target
@@ -105,13 +107,25 @@ def _named_line(save: Named) -> str:
     if save.outcome == SAVED_FOLLOW_UP_FAILED:
         return f"Saved, but its follow-up failed: {what}. {_DISMISS}"
     reason = " ".join(part for part in (_clip(save.message), _clip(save.remediation)) if part)
-    how = _CLEARS if save.clearable else f"Sending it again does not clear it. {_DISMISS}"
+    if save.held:
+        # Sending the same value again is refused again: the held candidate is the way to correct and keep it.
+        fix = _HELD.format(held=_clip(save.held))
+        how = f"{fix} {_CLEARS_AFTER}" if save.clearable else f"{fix} {_DISMISS}"
+    else:
+        how = _CLEARS if save.clearable else f"{_RESEND} {_DISMISS}"
     return f"Not saved: {what}.{' ' + reason if reason else ''} {how}"
 
 
 #: What a line says to do with a save that a later save to its target clears, and what it says of a save elsewhere.
-_CLEARS = ("Fix that and send it again. A save to the same place clears it; a save under another title leaves it "
-           "for the person to dismiss in review.")
+_CLEARS_AFTER = ("A later save to the same place clears it; a save to another place leaves it for the person to "
+                 "dismiss in review.")
+_CLEARS = f"Fix that and send it again. {_CLEARS_AFTER}"
+#: What a line says of a refused Records save whose candidate the collection kept: the value to correct is named by
+#: the refusal, and the held argument releases the candidate with the correction.
+_HELD = "The refused row is kept as a held candidate: send it again with held={held} and the corrected value."
+#: What a line says of a save that no later save clears, an added observation for one: a new save is the way to
+#: still make the change, and only the person's dismissal ends this notice.
+_RESEND = "If the change is still wanted, send it again; that does not clear this notice."
 #: What a line says for a save that nothing but its owner clears (the agent prepares, the person confirms).
 _DISMISS = "The person must dismiss it in review; the diagnostics line below holds its reference."
 
@@ -366,29 +380,33 @@ def _names(conn: sqlite3.Connection, scopes: tuple[str, ...], in_grace: int) -> 
             holding.setdefault(scope, set()).add(state)
     named: list[Named] = []
     for scope in list(holding)[:_NAMED_SCOPES]:
-        named += _named(conn, scope, failed=write_intake.FAILED in holding[scope],
+        named += _named(conn, scope, own=scope == scopes[0], failed=write_intake.FAILED in holding[scope],
                         kept=write_intake_kept.KEPT in holding[scope], in_grace=in_grace)
     named.sort(key=lambda save: -save.seq)
     return tuple(named[:NAMED_LIMIT + in_grace])
 
 
-def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in_grace: int) -> list[Named]:
+def _named(conn: sqlite3.Connection, scope: str, *, own: bool, failed: bool, kept: bool,
+           in_grace: int) -> list[Named]:
     """The scope's newest failed and kept saves, in at most two indexed seeks of a few rows each.
 
     A kept save still in its grace is read too, so that it is named once its grace ends with no
-    store change; the notice drops it until then.
+    store change; the notice drops it until then. `own` is whether the scope is the caller's own login.
     """
-    from . import write_intake, write_intake_access, write_intake_kept
+    from . import write_intake, write_intake_access, write_intake_kept, write_intake_settle
 
     titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
     titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
     # A refusal's public fields come from the stored error; a row with no valid error names none.
-    reason = "".join(f", CASE WHEN json_valid(intake.error) THEN json_extract(intake.error, '$.{field}') END "
-                     f"AS {field}" for field in ("code", "message", "remediation"))
-    # A later save to the row's target clears it only where the row recorded a target and its effect is known.
+    reason = "".join(f", CASE WHEN json_valid(intake.error) THEN json_extract(intake.error, '$.{path}') END "
+                     f"AS {field}" for field, path in (("code", "code"), ("message", "message"),
+                                                        ("remediation", "remediation"), ("held", "held.held_id")))
+    # A later save to the row's target clears it only where the row recorded a target, its effect is known and a
+    # later save answers that effect (`write_intake_kept.CLEARED_BY_A_LATER_SAVE`).
+    answered = write_intake_kept.clearing_effect_sql(conn, "intake")
     columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, "
                f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
-               "intake.target_collection IS NOT NULL AND intake.target_item IS NOT NULL AS targeted, "
+               f"intake.target_collection IS NOT NULL AND intake.target_item IS NOT NULL AND {answered} AS targeted, "
                f"{'title_row.title' if titled else 'NULL'} AS title{reason}")
     rows = []
     if failed:
@@ -408,9 +426,12 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
         tool=write_intake._listed_tool(row["command"]),  # noqa: SLF001
         label=row["title"] if isinstance(row["title"], str) and row["title"].strip() else None,
         code=row["code"], message=row["message"], remediation=row["remediation"],
+        held=row["held"] if isinstance(row["held"], str) and row["held"] else None,
         # A kept row with no recorded telling is past its grace, as the counts read it.
         told_at=row["told_at"] if row["state"] == write_intake_kept.KEPT and row["told_at"] else None,
-        clearable=bool(row["targeted"]) and not row["unresolved"],
+        # A save that the owner settled as not landed is cleared only from its own login (`write_intake_kept`).
+        clearable=bool(row["targeted"]) and not row["unresolved"]
+        and (own or row["error_code"] != write_intake_settle.NOT_LANDED_CODE),
     ) for row in rows]
 
 

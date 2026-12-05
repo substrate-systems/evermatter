@@ -86,7 +86,7 @@ After its count line, the `save_notice` SHALL name up to five failed saves of th
 
 ### Requirement: A later applied save to the same target clears a named failure
 
-A failed save SHALL leave the notice when a later save to the same target is applied, whatever the arguments, from any scope of the same client registration, if the caller of the later save may read stored details. A caller that may not SHALL clear only the failures of its own scope. A saved-as-committed or dismissed save SHALL leave the notice. A not-confirmed save SHALL NOT clear by a later save, which proves nothing about it.
+A failed save SHALL leave the notice when a later save to its target applies, from any scope of the same client registration whose caller may read stored details, if its declared effect is `create`, `update` or an `append` that names one item. An `append` to a whole note or collection SHALL leave only by its own resend, a redeem or the person's dismissal. A caller that may not read stored details SHALL clear only its own scope. A not-confirmed save SHALL NOT clear by a later save.
 
 #### Scenario: A later sign-in's corrected save clears the earlier login's failure
 
@@ -98,6 +98,11 @@ A failed save SHALL leave the notice when a later save to the same target is app
 
 - **WHEN** a queued save ends failed with a public refusal and the sender then saves the same target and it applies
 - **THEN** the sender's next notice names no failure
+
+#### Scenario: An unrelated observation does not clear a failed one
+
+- **WHEN** a queued observation added to a note ends failed and a later observation is added to the same note and applies
+- **THEN** the notice still names the failed observation and says that a later save does not clear it
 
 #### Scenario: A caller that may not read stored details clears only its own
 
@@ -111,7 +116,7 @@ A failed save SHALL leave the notice when a later save to the same target is app
 
 ### Requirement: A named line says only what the agent can do with that save
 
-A named line SHALL say to fix the cause and send the save again only for a save that a later applied save to its target clears. For a save with no recorded target and for any other failed save that does not clear that way, the line SHALL say that the person must dismiss it in review. For a not-confirmed save, the line SHALL tell the agent to read the target and check whether the save landed before it sends anything, and SHALL NOT tell it to send the save again.
+A named line SHALL say to fix the cause and send the save again, and that a save to the same place clears it, only for a save that a later save clears. For any other failed save, the line SHALL say that the person must dismiss it in review, and that sending it again does not clear the notice. For a not-confirmed save, the line SHALL tell the agent to read the target and check whether the save landed before it sends anything.
 
 #### Scenario: A save that clears says to send it again
 
@@ -119,10 +124,15 @@ A named line SHALL say to fix the cause and send the save again only for a save 
 - **THEN** its line says to fix the cause and send it again
 - **AND** it says that a save to the same place clears it and a save under another title leaves it for the person to dismiss
 
+#### Scenario: A refused row that the collection held names its release
+
+- **WHEN** a queued record add ends failed because a value had the wrong type and the collection kept the row as a held candidate
+- **THEN** its line names the field and says to send it again with the held candidate's identifier and the corrected value
+
 #### Scenario: A save that does not clear says who dismisses it
 
 - **WHEN** a failed save has no recorded target
-- **THEN** its line says that the person must dismiss it in review and does not say to send it again
+- **THEN** its line says that the person must dismiss it in review and that sending it again does not clear the notice
 
 #### Scenario: A not-confirmed save says to check first
 

@@ -81,10 +81,47 @@ _COLUMNS = (
     ("prepared_decision", "TEXT"),
     # When the row's grace ends for a link that it names and never staged (`drop_links`).
     ("links_until", "REAL"),
+    # The save's declared effect (`operation_entries.Custody.effect`), which decides whether a later save to the row's
+    # target answers it (`CLEARED_BY_A_LATER_SAVE`). A store that predates it adds the column with the first row that
+    # records one (`_add_target_effect`), so no recount of the kept rows is needed.
+    ("target_effect", "TEXT"),
 )
 #: The index of the claim an open receipt names, on the column that only such a receipt adds.
 REPLAY_KEY_INDEX = ("CREATE INDEX IF NOT EXISTS intake_replay_key ON intake(replay_key) "
                     "WHERE replay_key IS NOT NULL")
+#: The declared effects whose failed save a later save to the same target answers. A later `update` replaces what a
+#: refused one set, and a later `create` of the same title or path is the note that the refused one would have made.
+#: An `append` is answered the same way only where its key names one item, such as a record row: the later save writes
+#: that row. An `append` to a whole note or collection is one of many independent additions to it, so only its own
+#: resend, its redeem or the person's dismissal closes it, and an unrelated addition answers nothing.
+CLEARED_BY_A_LATER_SAVE = ("create", "update")
+
+
+def has_target_effect(conn: sqlite3.Connection) -> bool:
+    return any(row[1] == "target_effect" for row in conn.execute("PRAGMA table_info(intake)"))
+
+
+def _add_target_effect(conn: sqlite3.Connection) -> None:
+    """Add the effect column to a store that lacks it, in the caller's write transaction."""
+    if not has_target_effect(conn):
+        conn.execute(f"ALTER TABLE intake ADD COLUMN target_effect {dict(_COLUMNS)['target_effect']}")
+
+
+def clearing_effect_sql(conn: sqlite3.Connection, row: str = "") -> str:
+    """Whether a later save to the row's target answers it, as a SQL condition.
+
+    A row written before its effect was recorded is answered as it was then, so its notice does not change under it.
+    """
+    from .write_intake_target import WHOLE
+
+    if not has_target_effect(conn):
+        return "1"
+    prefix = f"{row}." if row else ""
+    effects = ", ".join(f"'{effect}'" for effect in CLEARED_BY_A_LATER_SAVE)
+    return (f"({prefix}target_effect IS NULL OR {prefix}target_effect IN ({effects}) "
+            f"OR ({prefix}target_effect = 'append' AND {prefix}target_item IS NOT '{WHOLE}'))")
+
+
 #: The columns whose change moves a row's kept charge; SQLite runs `AFTER UPDATE OF` only for these.
 CHARGE_COLUMNS = ("seq", "state", "scope", "arguments", "kept_custody", "superseded_at", "pinned_bytes")  # nosemgrep: ep-word-set -- intake column names, fixed by this schema.
 
@@ -362,6 +399,8 @@ class Attempt:
     guard: Mapping[str, Any] | None = None
     #: The guard's canonical target where its binder uses a different key from the resend lookup.
     resolved_target: tuple[str, str] | None = None
+    #: The save's declared effect, read with its target.
+    effect: str | None = None
     claim_key: str | None = None
     #: A reply names the row: it waits out the grace before the notice counts it.
     told: bool = True
@@ -406,8 +445,8 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
     if attempt.target is None:
         # Read before any cap can drop the input, so a row written without it still has its key.
         key_deadline = started + bound * _KEY_SHARE
-        target, guard, resolved_target = _written_key(vault_root, attempt, key_deadline)
-        attempt = replace(attempt, target=target or (), guard=guard, resolved_target=resolved_target)
+        target, guard, resolved_target, effect = _written_key(vault_root, attempt, key_deadline)
+        attempt = replace(attempt, target=target or (), guard=guard, resolved_target=resolved_target, effect=effect)
     encoded = write_intake._json(attempt.arguments) if attempt.keeps_input else None  # noqa: SLF001
     size = len(encoded.encode("utf-8")) if encoded is not None else 0
     oversized = size > write_intake.MAX_ARGUMENT_BYTES
@@ -570,15 +609,16 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
         names_link = encoded is not None and write_intake_pins.names_link(attempt.arguments, declared)
         collection, item = (tuple(attempt.target) + (None, None))[:2]
         write_intake._add_declaration_marker(conn)  # noqa: SLF001 - one seek; an upgraded store lacks the column
+        _add_target_effect(conn)
         seq = conn.execute(
             "INSERT INTO intake (id, command, arguments, principal, surface, state, accepted_at, updated_at, "
             "next_attempt_at, error_code, error, finished_at, argument_form, argument_digest, attempt_count, "
             "scope, target_collection, target_item, claim_key, told_at, kept_custody, write_attempt, outcome, "
             # A kept row never replays, so it cannot change a declaration before a later save does.
             "redeem_fill, declaration_change, file_states, pinned_bytes, links_until, "
-            "resolved_guard, resolved_target) "
+            "resolved_guard, resolved_target, target_effect) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 1, ?, ?, ?, 0, "
-            "?, ?, ?, ?, ?)",
+            "?, ?, ?, ?, ?, ?)",
             (
                 intake_id, attempt.command, encoded, write_intake._json(dict(attempt.principal)),  # noqa: SLF001
                 write_intake._json(dict(attempt.surface)) if attempt.surface else None,  # noqa: SLF001
@@ -593,6 +633,7 @@ def _keep(vault_root: Path, attempt: Attempt, encoded: str | None, size: int, de
                 now + GRACE_SECONDS if names_link else None,
                 write_intake._json(dict(attempt.guard)) if attempt.guard else None,  # noqa: SLF001
                 write_intake._json(attempt.resolved_target) if attempt.resolved_target else None,  # noqa: SLF001
+                attempt.effect,
             ),
         ).lastrowid
         if attempt.title:
@@ -876,9 +917,9 @@ def _leaf_of(
 
 def _written_key(vault_root: Path, attempt: Attempt,
                  deadline: float) -> tuple[
-                     tuple[str, str | None] | None, dict[str, Any] | None, tuple[str, str] | None
+                     tuple[str, str | None] | None, dict[str, Any] | None, tuple[str, str] | None, str | None
                  ]:
-    """The resend key, recorded guard and separate canonical target, read as the row's login.
+    """The resend key, recorded guard, separate canonical target and declared effect, read as the row's login.
 
     Read here, not when the call starts, so a save that commits pays no collection read for them.
     The reads stop at `deadline`, as a bounded store read stops (`request_budget.ReadCheckpoint`).
@@ -897,36 +938,37 @@ def _written_key(vault_root: Path, attempt: Attempt,
 
     budget = request_budget.RequestBudget(seconds=max(0.0, deadline - time.monotonic()))
     check = request_budget.ReadCheckpoint(budget, bound_store_reads=True)
-    target = None
+    target = effect = None
     try:
         tool = (attempt.surface or {}).get("tool")
         leaf = _leaf_of(attempt.command, attempt.arguments, attempt.form, tool)
         command = resolve_command(attempt.command, commands.product_commands_for("mcp"))
         custody = None if leaf is None or command is None else commands.save_custody(command, leaf)
         if custody is None:
-            return None, None, None
+            return None, None, None, None
+        effect = custody.effect
         with request_scope(write_intake.restore_principal(attempt.principal)), \
                 request_budget.checking(check):
             if custody.binding == "relation_review":
                 proof = write_intake_relation.recorded(vault_root, leaf, dead_claim=attempt.claim_key is not None)
-                return write_intake_target.key(vault_root, custody, leaf, proof), proof, None
+                return write_intake_target.key(vault_root, custody, leaf, proof), proof, None, effect
             target = write_intake_target.key(vault_root, custody, leaf, for_resend=True)
             if custody.binding is not None:
                 resolved, guard = write_intake_guard.bound_recorded(
                     vault_root, custody, leaf, dead_claim=attempt.claim_key is not None,
                 )
-                return target, guard, resolved
+                return target, guard, resolved, effect
             resolved = None
             if custody.profile is not None and custody.values is None:
                 if target is None or target[1] is None:
-                    return target, None, None
+                    return target, None, None, effect
                 resolved = target[0], target[1]
-            return target, write_intake_guard.recorded(vault_root, custody, leaf), resolved
+            return target, write_intake_guard.recorded(vault_root, custody, leaf), resolved, effect
     except request_budget.ReadBudgetExhausted:
         log.debug("a kept row's target was not read within its share of the kept write's bound")
     except Exception:  # noqa: BLE001 - a read failure still keeps the input
         log.debug("a kept row's target or guard could not be read", exc_info=True)
-    return target, None, None
+    return target, None, None, effect
 
 
 def capture(vault_root: Any, command: Any, leaf: Mapping[str, Any]) -> Capture | None:
@@ -1088,36 +1130,41 @@ _SUPERSEDE_LIMIT = 64
 
 def record_failed_target(vault_root: Path, command_name: str, arguments: Mapping[str, Any],
                          principal: Mapping[str, Any], intake_id: str) -> None:
-    """Record the resend key of a queued save that ended failed with no effect (OpenSpec name-every-failed-save).
+    """Record the resend key and declared effect of a queued save that ended failed with no effect.
 
-    A later applied save to the same target then clears it from the notice, whatever its arguments. A failure
-    whose effect is unknown records none: only its owner can settle it. A key that cannot be read within its
-    share of the kept write's bound leaves the row open for its owner, as an unkeyed kept row is.
+    A later applied save to the same target then clears it from the notice, whatever its arguments, when its effect
+    is one that a later save answers (`CLEARED_BY_A_LATER_SAVE`); the lookup reads the effect, so another save stays
+    for its owner. A failure whose own effect is unknown records none: only its owner settles it. A key that cannot
+    be read within its share of the kept write's bound leaves the row open for its owner, as an unkeyed kept row is.
     """
     from . import write_intake, write_intake_access
 
     try:
         started = time.monotonic()
-        key = _queued_key(vault_root, command_name, arguments, principal, started + WRITE_BOUND_SECONDS * _KEY_SHARE)
-        if key is None or key[1] is None:
+        keyed = _queued_key(vault_root, command_name, arguments, principal, started + WRITE_BOUND_SECONDS * _KEY_SHARE)
+        if keyed is None:
+            return
+        key, effect = keyed
+        if key[1] is None:
             return
         with _transaction(vault_root, started + WRITE_BOUND_SECONDS, prepare=True) as conn:
+            _add_target_effect(conn)
             conn.execute(
                 f"CREATE INDEX IF NOT EXISTS {_FAILED_TARGET_INDEX} ON intake(target_collection, target_item) "
                 f"WHERE state = '{write_intake.FAILED}' AND kept_custody = 0 AND superseded_at IS NULL "
                 "AND target_collection IS NOT NULL")
             conn.execute(
-                "UPDATE intake SET target_collection = ?, target_item = ? WHERE id = ? AND state = ? "
-                f"AND kept_custody = 0 AND NOT {write_intake_access.unresolved_effect_sql()}",
-                (key[0], key[1], intake_id, write_intake.FAILED),
+                "UPDATE intake SET target_collection = ?, target_item = ?, target_effect = ? WHERE id = ? "
+                f"AND state = ? AND kept_custody = 0 AND NOT {write_intake_access.unresolved_effect_sql()}",
+                (key[0], key[1], effect, intake_id, write_intake.FAILED),
             )
     except Exception:  # noqa: BLE001 - an unkeyed row stays open for its owner, as it did before
         log.debug("a failed queued save's target key could not be recorded", exc_info=True)
 
 
 def _queued_key(vault_root: Path, command_name: str, arguments: Mapping[str, Any], principal: Mapping[str, Any],
-                deadline: float) -> tuple[str, str | None] | None:
-    """The resend key of a queued save, read as the row's login and stopped at `deadline`."""
+                deadline: float) -> tuple[tuple[str, str | None], str] | None:
+    """The resend key and declared effect of a queued save, read as the row's login and stopped at `deadline`."""
     from . import request_budget, write_intake, write_intake_target
     from .commands import save_custody
     from .governance.principal import request_scope
@@ -1130,10 +1177,11 @@ def _queued_key(vault_root: Path, command_name: str, arguments: Mapping[str, Any
     check = request_budget.ReadCheckpoint(budget, bound_store_reads=True)
     try:
         with request_scope(write_intake.restore_principal(principal)), request_budget.checking(check):
-            return write_intake_target.key(vault_root, custody, arguments, for_resend=True)
+            key = write_intake_target.key(vault_root, custody, arguments, for_resend=True)
     except request_budget.ReadBudgetExhausted:
         log.debug("a queued save's target was not read within its share of the kept write's bound")
         return None
+    return None if key is None else (key, custody.effect)
 
 
 def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
@@ -1158,29 +1206,39 @@ def _supersedable(conn: sqlite3.Connection, target: tuple[str, str | None], scop
                   registration: tuple[str, str] | None) -> list[tuple[str, str]]:
     """The open rows of `target` that a later save may supersede, as (id, scope).
 
-    A kept row is found across the registration, by its kept index on the `kept` state alone, so the seek reads
-    only rows that it supersedes. A row the owner settled as not landed is found in the caller's own scope, by
-    the one equality seek that keeps unknown failures out of the read. A queued save that failed with a known
-    effect is found by its own index; one with an unknown effect carries no key, because only its owner settles it.
+    Only a row whose declared effect a later save answers qualifies (`CLEARED_BY_A_LATER_SAVE`). A kept row is
+    found across the registration, by its kept index on the `kept` state alone, so the seek reads only rows that it
+    supersedes. A row the owner settled as not landed is found in the caller's own scope, by the one equality seek
+    that keeps unknown failures out of the read. A queued save that failed with a known effect is found by its own
+    index; one with an unknown effect carries no key, because only its owner settles it. A store that cannot read
+    the queued failures now (a writer holds it) leaves them for the next settle, and says so in the log.
     """
     from . import write_intake, write_intake_access
 
     low, high = registration if registration is not None else (scope, scope + "\0")
+    answered = clearing_effect_sql(conn)
     seek = ("SELECT id, scope FROM intake INDEXED BY intake_kept_target WHERE target_collection = ? "
-            "AND target_item = ? AND state = ? AND superseded_at IS NULL AND kept_custody = 1")
+            f"AND target_item = ? AND state = ? AND superseded_at IS NULL AND kept_custody = 1 AND {answered}")
     found = [(row["id"], row["scope"]) for row in conn.execute(
         f"{seek} AND scope >= ? AND scope < ? LIMIT ?", (*target, KEPT, low, high, _SUPERSEDE_LIMIT))]
     found += [(row["id"], row["scope"]) for row in conn.execute(
         f"{seek} AND scope = ? AND {_resendable_target_sql()} = 1 LIMIT ?",
         (*target, write_intake.FAILED, scope, _SUPERSEDE_LIMIT))]
+    # A store that never recorded a queued failure's key has no index: nothing to read, which is not a fault.
+    if conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'index' AND name = ?",
+                    (_FAILED_TARGET_INDEX,)).fetchone() is None:
+        return found
     try:
         queued = conn.execute(
             f"SELECT id, principal FROM intake INDEXED BY {_FAILED_TARGET_INDEX} WHERE target_collection = ? "
             "AND target_item = ? AND state = 'failed' AND kept_custody = 0 AND superseded_at IS NULL "
-            f"AND NOT {write_intake_access.unresolved_effect_sql()} LIMIT ?", (*target, _SUPERSEDE_LIMIT),
+            f"AND {answered} AND NOT {write_intake_access.unresolved_effect_sql()} LIMIT ?",
+            (*target, _SUPERSEDE_LIMIT),
         ).fetchall()
     except sqlite3.OperationalError:
-        queued = []  # no index: this store never recorded a queued failure's key
+        log.warning("a save's queued failures at its target could not be read; they stay for the next settle",
+                    exc_info=True)
+        return found
     for row in queued:
         try:
             owner = write_intake_access.recorded_scope(json.loads(row["principal"]))

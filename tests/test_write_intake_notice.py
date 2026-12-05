@@ -20,6 +20,7 @@ from test_write_no_loss import _mcp, _mcp_call
 from exomem import (
     auth_sessions,
     capabilities,
+    commands,
     write_intake,
     write_intake_access,
     write_intake_notice,
@@ -292,7 +293,6 @@ def test_another_client_sees_only_the_count_of_a_failed_save(
     assert ref not in str(block) and "Field notes" not in str(block)
 
 
-def test_a_registration_with_a_connector_restriction_sees_only_the_count(
 def test_a_reply_with_only_another_logins_failures_says_nothing_about_them_in_its_summary(
     vault: Path, managers, drainer, signed_logins,
 ) -> None:
@@ -310,6 +310,7 @@ def test_a_reply_with_only_another_logins_failures_says_nothing_about_them_in_it
         "other_logins_failed": 1, "next_step": "evermatter intake list"}
 
 
+def test_a_registration_with_a_connector_restriction_sees_only_the_count(
     vault: Path, managers, drainer, signed_logins, monkeypatch,
 ) -> None:
     """Defect: a login whose connector may not read every scope was handed the title of a save it could
@@ -467,6 +468,27 @@ def test_a_save_by_a_login_that_may_not_read_stored_details_clears_only_its_own_
         assert conn.execute("SELECT superseded_at IS NULL FROM intake").fetchall() == [(1,)]
 
 
+def test_a_save_settled_as_not_landed_is_cleared_only_by_a_save_from_its_own_login(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: another sign-in's notice said that a later save clears a save that the owner settled as not landed, but
+    only a save from the same login clears it, so the agent resent it and the line stayed."""
+    _refused_with_target(vault, _login("login-a"), "Field notes")
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute(
+            "UPDATE intake SET state = ?, error_code = ?, error = ?, commit_reached = 0, finished_at = updated_at",
+            (write_intake.FAILED, write_intake_settle.NOT_LANDED_CODE,
+             '{"code": "SAVE_NOT_LANDED", "message": "Not landed: the owner checked, and this save is not there."}'),
+        )
+
+    def line_for(who) -> str:
+        return next(line for line in _notice_for(vault, who).splitlines() if line.startswith("Not saved"))
+
+    assert "A later save to the same place clears it" in line_for(_login("login-a"))
+    assert "A later save to the same place clears it" not in line_for(_login("login-b"))
+    assert "must dismiss it" in line_for(_login("login-b"))
+
+
 def _wait_for_recorded_target(vault: Path) -> None:
     """The drainer records a failed save's target just after it publishes the failure; a resend that beats it would
     queue behind the drainer's own count, not apply."""
@@ -479,32 +501,136 @@ def _wait_for_recorded_target(vault: Path) -> None:
     raise AssertionError("the failed save never recorded its target")
 
 
-def test_a_corrective_resend_clears_a_queued_save_that_failed(
-    vault: Path, managers, drainer, signed_logins, monkeypatch,
-) -> None:
-    """Defect: a queued save's failure stayed named after the agent corrected and resent it, so the next reply told
-    the person about a save that had since landed."""
-    sender = _login("login-a")
-    _, holder = managers
-    observe = test_write_intake._command("observe_memory")
+def _queue_a_save_that_fails_in_the_replay(vault: Path, holder, monkeypatch, command, call, sender):
+    """Send `call` behind a held replay so it queues, let the replay refuse it, and wait for its recorded target.
+
+    Returns the failed save's view; a failure of an `append` has no target to record, so the wait is the caller's.
+    """
     first, paused = test_write_intake._queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
     try:
-        queued = test_write_intake._send(
-            observe, vault, {**test_write_intake._ADD_TO_THE_FLAG_PAGE, "expected_revision": 9,
-                             "relation_disposition": "maybe"},
-            principal=sender)
+        queued = test_write_intake._send(command, vault, call, principal=sender)
     finally:
         paused.set()
     test_write_intake._wait_for_state(vault, first, "applied")
-    failed = test_write_intake._wait_for_state(vault, queued["queued_write"]["ref"], "failed")
+    return test_write_intake._wait_for_state(vault, queued["queued_write"]["ref"], "failed")
+
+
+def test_a_corrected_update_clears_the_queued_update_that_failed(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a queued edit's failure stayed named after the agent corrected and resent it, so the next reply told
+    the person about an edit that had since landed."""
+    sender = _login("login-a")
+    _, holder = managers
+    test_write_intake.setup_ledger_collection(vault)
+    record = test_write_intake._command("record_memory")
+    collection = test_write_intake.LEDGER_COLLECTION_PATH
+    test_write_intake._send(record, vault, {
+        "action": "append", "collection": collection, "item": test_write_intake.ledger_item(),
+        "why": "record an entry"}, principal=sender)
+    (row,) = test_write_intake._send(record, vault, {"action": "query", "collection": collection}, principal=sender)["rows"]
+    update = {"action": "update", "collection": collection, "item_id": row["id"], "changes": {"word_count": 43},
+              "why": "correct the count"}
+    test_write_intake._send(record, vault, update, principal=sender)
+
+    failed = _queue_a_save_that_fails_in_the_replay(
+        vault, holder, monkeypatch, record, {**update, "new_fields": [], "changes": {"word_count": 44}}, sender)
     _wait_for_recorded_target(vault)
     named = _notice_for(vault, sender)
+    (current,) = test_write_intake._send(record, vault, {"action": "query", "collection": collection},
+                                         principal=sender)["rows"]
+    test_write_intake._send(record, vault, {**update, "item_id": current["id"], "changes": {"word_count": 44}},
+                            principal=sender)
 
-    test_write_intake._send(observe, vault, test_write_intake._ADD_TO_THE_FLAG_PAGE, principal=sender)
-
-    assert failed["error"]["code"] == "STALE_PAGE_REVISION"
+    assert failed["error"]["code"] == "STALE_ITEM"
     assert _counts(named) == "1 save failed; see review."
     assert _notice_for(vault, sender) is None
+
+
+def test_an_unrelated_observation_on_the_same_note_does_not_clear_a_failed_observation(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a failed observation was cleared by any later observation that landed on the same note, so the reply
+    to that other observation named nothing and the person never learned that the first one was lost."""
+    sender = _login("login-a")
+    _, holder = managers
+    observe = test_write_intake._command("observe_memory")
+    failed = _queue_a_save_that_fails_in_the_replay(
+        vault, holder, monkeypatch, observe,
+        {**test_write_intake._ADD_TO_THE_FLAG_PAGE, "expected_revision": 9, "relation_disposition": "maybe"}, sender)
+
+    test_write_intake._send(observe, vault, {**test_write_intake._ADD_TO_THE_FLAG_PAGE,
+                                              "content": "Roll back within the hour"}, principal=sender)
+
+    notice = _notice_for(vault, sender)
+    assert failed["error"]["code"] == "STALE_PAGE_REVISION"
+    assert _counts(notice) == "1 save failed; see review."
+    named = next(line for line in notice.splitlines() if line.startswith("Not saved"))
+    assert "does not clear this notice" in named and "A later save to the same place clears it" not in named
+
+
+def test_a_queued_add_that_the_collection_held_for_a_value_type_names_its_field_and_release_call(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a queued add whose number field held text was kept as a held candidate, and its notice said only to
+    send it again, so the agent resent the same text and was refused again; it never learned that the candidate
+    was kept or the `held` argument that releases it."""
+    sender = _login("login-a")
+    _, holder = managers
+    test_write_intake.setup_ledger_collection(vault)
+    # The declaration allowed the value when the save queued, so the early check did not refuse it.
+    monkeypatch.setattr(commands, "declared_refusal_before_queueing", lambda *_args, **_kwargs: None)
+    call = {"action": "append", "collection": test_write_intake.LEDGER_COLLECTION_PATH,
+            "item": test_write_intake.ledger_item(word_count="many"), "why": "record an entry"}
+
+    failed = _queue_a_save_that_fails_in_the_replay(
+        vault, holder, monkeypatch, test_write_intake._command("record_memory"), call, sender)
+    _wait_for_recorded_target(vault)
+    held_id = failed["error"]["held"]["held_id"]
+    named = next(line for line in _notice_for(vault, sender).splitlines() if line.startswith("Not saved"))
+
+    assert failed["error"]["code"] == "SCHEMA_FIELD_TYPE"
+    assert "word_count" in named and "kept as a held candidate" in named and f"held={held_id}" in named
+
+
+def test_a_store_that_cannot_be_read_for_queued_failures_logs_it_and_clears_the_rest(
+    vault: Path, managers, drainer, signed_logins, caplog,
+) -> None:
+    """Defect: a store that was locked for the queued-failure read was taken for one with no such index, so a failed
+    save stayed named with no trace of why a later save did not clear it."""
+    who = _login("login-a")
+    principal = write_intake.principal_record(who)
+    _refused_with_target(vault, who, "Field notes")
+    with write_intake._write(vault, create=True) as conn:  # noqa: SLF001
+        conn.execute(
+            "INSERT INTO intake (id, command, principal, state, accepted_at, updated_at, next_attempt_at) "
+            "VALUES ('q1', 'remember', ?, 'failed', 1, 1, 1)", (write_intake._json(principal),))  # noqa: SLF001
+    kept.record_failed_target(vault, "remember", {"title": "Other notes", "content": "# Other notes"}, principal, "q1")
+    scope = write_intake_access.recorded_scope(principal)
+
+    class _Locked:
+        """A connection that finds the queued failures' index locked, as a writer holding the store would."""
+
+        def __init__(self, conn) -> None:
+            self.conn = conn
+
+        def execute(self, sql, *args):
+            if "INDEXED BY intake_failed_target" in sql:
+                raise sqlite3.OperationalError("database is locked")
+            return self.conn.execute(sql, *args)
+
+    with write_intake._store(vault, mode="read", deadline=time.monotonic() + 5) as conn:  # noqa: SLF001
+        queued_key = tuple(conn.execute("SELECT target_collection, target_item FROM intake WHERE id = 'q1'").fetchone())
+        kept_key = tuple(conn.execute("SELECT target_collection, target_item FROM intake WHERE kept_custody = 1")
+                         .fetchone())
+        readable = kept._supersedable(conn, queued_key, scope, None)  # noqa: SLF001
+        with caplog.at_level(logging.WARNING, logger=kept.log.name):
+            locked = kept._supersedable(_Locked(conn), queued_key, scope, None)  # noqa: SLF001
+        kept_alone = kept._supersedable(_Locked(conn), kept_key, scope, None)  # noqa: SLF001
+
+    assert [row for row, _scope in readable] == ["q1"] and locked == []
+    assert len(kept_alone) == 1
+    assert "queued failures at its target could not be read" in caplog.text
 
 
 def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
@@ -521,8 +647,8 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
     notice = _notice_for(vault, sender).splitlines()
 
     said = {line.split('"')[1]: line for line in notice if line.startswith(("Not saved", "Not confirmed"))}
-    assert "send it again" in said["Keyed note"]
-    assert "send it again" not in said["Unkeyed note"] and "must dismiss it" in said["Unkeyed note"]
+    assert "A later save to the same place clears it" in said["Keyed note"]
+    assert "clears it" not in said["Unkeyed note"] and "must dismiss it" in said["Unkeyed note"]
     assert "send it again" not in said["Unconfirmed note"] and "check whether it did" in said["Unconfirmed note"]
     assert not any(code in line for line in said.values() for code in ("SCHEMA_ENUM", keyed, unkeyed, unconfirmed))
     for ref in (keyed, unkeyed, unconfirmed):
