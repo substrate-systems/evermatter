@@ -13,10 +13,12 @@ import os
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO, Literal
 from urllib.request import urlopen
@@ -50,6 +52,10 @@ from .governance.transaction import fsync_directory
 from .vault_store import cli_fence
 
 CHUNK_BYTES = 1024 * 1024
+_IMPORT_KEYS = ".import-keys"
+_IDENTITY_NAME = "identity"
+_IMPORT_IDENTITY_BYTES = 1024
+_RECIPIENT_TIMEOUT_SECONDS = 2
 
 
 class CloudImportRequest(BaseModel):
@@ -106,10 +112,10 @@ def _check_cell(data_root: Path, cell_id: str) -> None:
 
 def prepare(data_root: Path, import_id: str, cell_id: str) -> str:
     _check_cell(data_root, cell_id)
-    directory = data_root / ".import-keys" / _id(import_id)
+    directory = data_root / _IMPORT_KEYS / _id(import_id)
     _ensure_private_directory(directory.parent)
     _ensure_private_directory(directory)
-    identity = directory / "identity"
+    identity = directory / _IDENTITY_NAME
     if not identity.exists():
         # A partial key never becomes the identity used on a later prepare retry.
         temporary = directory / "identity.pending"
@@ -127,6 +133,46 @@ def prepare(data_root: Path, import_id: str, cell_id: str) -> str:
             temporary.unlink(missing_ok=True)
     result = subprocess.run(["age-keygen", "-y", str(identity)], check=True, capture_output=True)
     return result.stdout.decode("ascii").strip()
+
+
+@contextmanager
+def _hold_import_identity(data_root: Path, import_id: str) -> Iterator[int]:
+    with ExitStack() as opened:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        parent = os.open(data_root, flags)
+        opened.callback(os.close, parent)
+        for component in (_IMPORT_KEYS, _id(import_id)):
+            parent = os.open(component, flags, dir_fd=parent)
+            opened.callback(os.close, parent)
+        identity = os.open(_IDENTITY_NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        opened.callback(os.close, identity)
+        if not stat.S_ISREG(os.fstat(identity).st_mode):
+            raise ValueError("the import identity is not a regular file")
+        yield identity
+
+
+def _recipient_of_identity(identity: int) -> str:
+    private_key = os.pread(identity, _IMPORT_IDENTITY_BYTES + 1, 0)
+    if len(private_key) > _IMPORT_IDENTITY_BYTES:
+        raise ValueError("the import identity exceeds its size limit")
+    try:
+        result = subprocess.run(
+            ["age-keygen", "-y"], input=private_key, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            check=True, timeout=_RECIPIENT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("the import identity could not be read") from None
+    recipient = result.stdout.decode("ascii").rstrip("\n")
+    # age-keygen verifies the checksum and emits one X25519 recipient for one identity.
+    if len(recipient) != 62 or not recipient.startswith("age1") or not recipient.isalnum():
+        raise ValueError("the import identity must have one age X25519 recipient")
+    return recipient
+
+
+def read_import_recipient(data_root: Path, import_id: str) -> str:
+    """Derive the public recipient of the prepared key without changing the volume."""
+    with _hold_import_identity(data_root, import_id) as identity:
+        return _recipient_of_identity(identity)
 
 
 def receipt_directory(vault_root: Path) -> Path:
@@ -171,23 +217,38 @@ def _prove_manifest(vault_root: Path, reference: str) -> None:
 
 def run_import(
     request: CloudImportRequest, vault_root: Path, source: Callable[[], BinaryIO],
+    *, protected_recipient: str | None = None,
 ) -> dict:
     """Prove both ciphertext reads and age EOF before the first canonical write."""
     _id(request.import_id)
     _check_cell(vault_root.parent, request.cell_id)
-    receipt_path = receipt_directory(vault_root) / f"{request.import_id}.json"
+    receipts = (receipt_directory(vault_root) if protected_recipient is None else
+                state_paths.vault_state_dir(vault_root) / import_stage.CLOUD_RECEIPTS)
+    receipt_path = receipts / f"{request.import_id}.json"
     with request_scope(RequestPrincipal(audience_id=OWNER_AUDIENCE, surface="cloud-import",
-                                        issuer_family=f"cloud-cell:{request.cell_id}")):
+                                        issuer_family=f"cloud-cell:{request.cell_id}")), ExitStack() as opened:
         if receipt_path.exists():
             receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-            if receipt["request"] != request.model_dump():
+            if receipt["request"] != request.model_dump() or receipt.get("recipient") != protected_recipient:
                 raise ArchiveRefused("IMPORT_RECEIPT_INVALID", "request")
             if request.kind == "archive_members":
                 _prove_manifest(vault_root, receipt["manifest"])
             return receipt["result"]
+        identity = vault_root.parent / _IMPORT_KEYS / request.import_id / _IDENTITY_NAME
+        inherit = ()
+        if protected_recipient is not None:
+            try:
+                held = opened.enter_context(_hold_import_identity(vault_root.parent, request.import_id))
+                if _recipient_of_identity(held) != protected_recipient:
+                    raise ValueError("the grant names a different import recipient")
+            except (OSError, ValueError):
+                raise ArchiveRefused("IMPORT_KEY_UNAVAILABLE", "recipient") from None
+            # age reads the same held inode even if the name changes before it starts.
+            identity = Path("/proc/self/fd") / str(held)
+            inherit = (held,)
+            receipt_directory(vault_root)
         with source() as stream:
             _check_cipher(stream, request)
-        identity = vault_root.parent / ".import-keys" / request.import_id / "identity"
         staging = vault_root.parent / f".import-{request.import_id}"
         shutil.rmtree(staging, ignore_errors=True)
         errors: list[BaseException] = []
@@ -202,7 +263,7 @@ def run_import(
 
         process = subprocess.Popen(
             ["age", "-d", "-i", str(identity)], stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, pass_fds=inherit,
         )
 
         def feed() -> None:
@@ -244,6 +305,8 @@ def run_import(
                 raise ArchiveRefused("ARCHIVE_DIGEST_MISMATCH", "consumed")
             public = {"ok": True, "files": result.files, "bytes": result.bytes}
             receipt = {"request": request.model_dump(), "result": public}
+            if protected_recipient is not None:
+                receipt["recipient"] = protected_recipient
             if request.kind == "archive_members":
                 from . import cloud_import_envelope
 
@@ -399,7 +462,7 @@ def _prove_restore_collections(staging: Path) -> None:
 def discard(vault_root: Path, import_id: str, *, keep_adoption: bool = False, walk_stage: bool = False) -> None:
     """Remove transport/adoption material. Committed RAW sources remain governed data."""
     _id(import_id)
-    if (vault_root / import_stage.STAGE_DIR).is_symlink() or (vault_root.parent / ".import-keys").is_symlink():
+    if (vault_root / import_stage.STAGE_DIR).is_symlink() or (vault_root.parent / _IMPORT_KEYS).is_symlink():
         raise ArchiveRefused("IMPORT_STAGING_UNAVAILABLE", "symlink")
     if walk_stage and keep_adoption:
         raise ArchiveRefused("IMPORT_REQUEST_INVALID", "walk_stage")
@@ -407,7 +470,7 @@ def discard(vault_root: Path, import_id: str, *, keep_adoption: bool = False, wa
         # First, so that a stop between the two steps leaves a stage with no manifest, which nothing consumes.
         _keep_residual(vault_root, import_id, walk_stage=walk_stage)
     for path in [
-        vault_root.parent / ".import-keys" / import_id,
+        vault_root.parent / _IMPORT_KEYS / import_id,
         vault_root.parent / f".import-{import_id}",
     ] + ([] if keep_adoption else [vault_root / import_stage.STAGE_DIR / import_id]):
         if path.is_symlink():
@@ -498,6 +561,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--request")
     parser.add_argument("--url")
     parser.add_argument("--grant")
+    parser.add_argument("--require-recipient-grant", action="store_true")
     parser.add_argument("--keep-adoption", action="store_true")
     parser.add_argument("--walk-stage", action="store_true")
     parser.add_argument("--termination-log", type=Path, default=Path("/dev/termination-log"))
@@ -507,6 +571,8 @@ def main(argv: list[str] | None = None) -> int:
         cli_fence.require("cell-import", args.vault)
         cell_id = os.environ["EXOMEM_CLOUD_CELL_ID"]
         _check_cell(args.vault.parent, cell_id)
+        if args.require_recipient_grant and args.operation != "import":
+            raise ArchiveRefused("IMPORT_REQUEST_INVALID", "grant")
         if args.operation == "prepare":
             result = {"ok": True, "recipient": prepare(args.vault.parent, args.import_id, cell_id)}
         elif args.operation == "discard":
@@ -518,13 +584,15 @@ def main(argv: list[str] | None = None) -> int:
                 raise ArchiveRefused("IMPORT_REQUEST_INVALID", "request")
             try:
                 # Reports, or in enforce mode checks, the grant and the destination before any byte moves.
-                cloud_grant.authorize_operation(
+                recipient = cloud_grant.authorize_operation(
                     operation=cloud_grant.Operation.IMPORT, operation_id=args.import_id, cell_id=cell_id,
                     urls=[args.url], grant=args.grant,
-                    bound={"ciphertext_bytes": request.ciphertext_bytes, "ciphertext_sha256": request.ciphertext_sha256})
+                    bound={"ciphertext_bytes": request.ciphertext_bytes, "ciphertext_sha256": request.ciphertext_sha256},
+                    require_import_recipient=args.require_recipient_grant,
+                )
             except cloud_grant.OperationRefused:
                 raise ArchiveRefused("IMPORT_REQUEST_INVALID", "grant") from None
-            result = run_import(request, args.vault, lambda: urlopen(args.url, timeout=30))
+            result = run_import(request, args.vault, lambda: urlopen(args.url, timeout=30), protected_recipient=recipient)
     except ArchiveRefused as error:
         result = {"ok": False, "error": error.code}
         if error.retry is not None:

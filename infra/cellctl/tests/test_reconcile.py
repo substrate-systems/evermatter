@@ -1480,8 +1480,11 @@ async def test_import_registration_reapplies_the_selected_serving_cell_only(cell
         await _seed_cell(cell_db, cell_id, f"tenant-{cell_id[0]}")
     cluster = FakeClusterGateway()
     connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
-    url = "https://exomem-protected-executor.exomem-cloud.svc:8770/internal/v1/import-recipient/register"
-    configuration = dataclasses.replace(_cluster_config(), enforce_pod_templates=True, import_registration_url=url)
+    url = "https://exomem-protected-executor.exomem-protected-executor.svc:8770/internal/v1/import-recipient/register"
+    configuration = dataclasses.replace(
+        _cluster_config(), enforce_pod_templates=True, import_registration_url=url,
+        protected_executor_namespace="exomem-protected-executor",
+    )
     now = _NOW_DIGEST
 
     async def reconcile_cells() -> None:
@@ -1509,6 +1512,10 @@ async def test_import_registration_reapplies_the_selected_serving_cell_only(cell
                             if e["name"] == "EXOMEM_CLOUD_IMPORT_REGISTRATION_URL")
         assert registration == url
         route = cluster.applied[(namespace_name(selected), "NetworkPolicy", "import-registration")]
+        executor_peer = route["spec"]["egress"][0]["to"][0]
+        assert executor_peer["namespaceSelector"]["matchLabels"] == {
+            "kubernetes.io/metadata.name": "exomem-protected-executor",
+        }
         assert IMPORT_REGISTRATION_LABEL not in cluster.applied[("", "Namespace", namespace_name(selected))]["metadata"]["labels"]
         assert serving(ordinary)["metadata"]["annotations"][RENDER_DIGEST_ANNOTATION] == previous[ordinary]
         assert (namespace_name(ordinary), "NetworkPolicy", "import-registration") not in cluster.applied

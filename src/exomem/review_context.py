@@ -20,6 +20,7 @@ from . import (
     vault,
 )
 from . import find as find_module
+from .cli_ops import OpError
 from .governance import egress
 from .kbdir import managed_join
 
@@ -254,20 +255,29 @@ def _graph_section(
             "truncation": [],
         }
     from .governance import egress
+    from .graph_released import governed_reads
 
     try:
         # The caller's own release decision, before the caps: a page it may not
         # see is never a node, an edge endpoint or a hop (`graph_context`'s
         # `keep`), so the section and its counts read as if that page were
         # absent.
-        raw = epistemic_graph.graph_context(
-            vault_root,
-            path=path,
-            depth=1,
-            max_nodes=max_nodes,
-            max_edges=max_edges,
-            keep=egress.visible_page_filter(vault_root),
-        )
+        with governed_reads(vault_root) as governed:
+            raw = epistemic_graph.graph_context(
+                vault_root,
+                path=path,
+                depth=1,
+                max_nodes=max_nodes,
+                max_edges=max_edges,
+                keep=egress.visible_page_filter(vault_root),
+                governed=governed,
+                refuse_deadline=governed,
+            )
+    except OpError as error:
+        if error.code != epistemic_graph.GRAPH_DEADLINE_CODE:
+            return _unavailable_graph(str(error))
+        # A restricted caller is served no part of a graph read that its deadline cut (D10).
+        return _unavailable_graph(f"{error.message} {error.remediation}")
     except Exception as exc:  # noqa: BLE001 - optional section soft-fails by contract
         return _unavailable_graph(str(exc))
     if not raw.get("available"):

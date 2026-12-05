@@ -42,7 +42,7 @@ from exomem.governance import (
     raw_protection,
     scope_sets,
 )
-from exomem.governance.admitted_view import AdmittedView, AdmittedViewUnbuilt
+from exomem.governance.admitted_view import AdmittedView, AdmittedViewCallerChanged, AdmittedViewUnbuilt
 from exomem.governance.principal import (
     MOST_RESTRICTIVE_AUDIENCE,
     RequestPrincipal,
@@ -246,21 +246,33 @@ def test_a_governed_view_on_a_connection_with_no_binding_raises_and_never_answer
     with request_scope(EXTERNAL), read.request_snapshot(stored), ThreadPoolExecutor(max_workers=1) as pool:
         pool.submit(unbound_worker).result()
     # A snapshot that no request bound says so too, and the same connection reads once a request binds it.
-    with read.snapshot(stored) as snapshot, pytest.raises(governed_views.GovernedViewUnbound):
-        snapshot.governed()
+    with read.snapshot(stored) as snapshot:
+        with pytest.raises(governed_views.GovernedViewUnbound):
+            snapshot.governed()
+        with pytest.raises(governed_views.GovernedViewUnbound), snapshot.governed(principal=OWNER):
+            pass
     assert OPEN in read_as(stored, OWNER, released)
 
 
-def test_a_request_that_changes_its_caller_refuses_the_first_callers_view(stored, writer):  # noqa: F811
-    """Defect: a request that reads as one caller and then as another answers the second with the first's levels."""
+def test_governed_reads_keep_their_own_caller_and_purpose(stored, writer):  # noqa: F811
+    """Defect: one request reuses the owner's release levels or the levels of another declared purpose."""
     restrict_external(stored, 'tags: ["secret"]')
+    rule = stored / "Knowledge Base/_Governance/rules/secret-external.yaml"
+    rule.write_text(rule.read_text() + "purpose: audit\npurpose_condition: matches\n")
     commit(writer, {OPEN: page("title: Open\ntype: note\n"), SECRET: page("title: Secret\ntags: [secret]\n")})
 
     with request_scope(OWNER), read.request_snapshot(stored), read.snapshot(stored) as snapshot:
+        with request_scope(EXTERNAL), pytest.raises(AdmittedViewCallerChanged):
+            named(snapshot)
         assert SECRET in named(snapshot)
         with request_scope(EXTERNAL), pytest.raises(sqlite3.OperationalError):
             named(snapshot)
-        assert SECRET in named(snapshot)  # the owner's own reads still answer
+        with snapshot.governed(principal=EXTERNAL, purpose="audit"):
+            assert OPEN in named(snapshot) and SECRET not in named(snapshot)
+            with snapshot.governed(principal=EXTERNAL, purpose="support"):
+                assert SECRET in named(snapshot)
+            assert SECRET not in named(snapshot)
+        assert SECRET in named(snapshot)
 
 
 def test_a_detached_records_command_reads_pages_and_links_through_the_governed_views(stored, writer):  # noqa: F811

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from array import array
+from contextlib import closing
 from typing import Any
 
 from .. import page_ids
@@ -95,6 +96,66 @@ def readable_matches(writer, manifest, head: str) -> tuple[list[tuple[str, str]]
         for row_id, key, version, payload_hash in found
         if page_ids.part_head(key) == head and readable(row_id, key)
     ], snapshot
+
+
+def read_keyed_row(writer, collection, key, *, profile, columns):
+    """One current row and its projected version, without counting or visiting its siblings."""
+    from .. import (
+        collection_profiles,
+        collection_refs,
+        record_formats,
+        record_governance,
+        request_budget,
+    )
+    from ..structured_collections import CollectionError
+
+    operation = writer._operation
+    collection_row = writer._collection_row(collection, facade_profile=profile)
+    cid = collection_row["collection_id"]
+    head = operation.manifest_subject(cid)
+    if operation.decision(head).level < 6:
+        operation.refuse_manifest(head)
+    manifest = writer._collection_manifest(collection_row)[0]
+    if manifest.semantic_profile != profile:
+        code = "RECORDS_PROFILE_REQUIRED" if profile == "records" else "PLANNING_PROFILE_REQUIRED"
+        raise CollectionError(code, "collection profile is not available")
+    if manifest.derived:
+        return False, None
+    plan = operation.field_plan(manifest)
+    record_formats._validate_query_projection_fields(  # noqa: SLF001 - use the ordinary query's field validation
+        plan.manifest, selected_child=None, filters=None, columns=columns,
+        sort_by=None, aggregate=None, date_column=None,
+    )
+    if plan.item_key_withheld:
+        return True, None
+    with closing(governance.iter_subjects(
+        writer.connection, cid, operation.logical_vault_id, row_key=key, include_held=False,
+    )) as subjects:
+        subject = next(subjects, None)
+    if subject is None or operation.decision(subject).level < 6:
+        return True, None
+    column = collection_profiles.profile_for(profile).item_id_property
+    version_column = collection_refs.ITEM_VERSION_COLUMN
+    metadata = {"collection_id": cid, column: key, "inferred": False, "ambiguous": False}
+    version = tokens.item_version(cid, key, subject.basis.version, subject.basis.payload_hash)
+    fields = None if columns is None else list(dict.fromkeys((*columns, *metadata, version_column)))
+    metadata_only = fields is not None and all(name == version_column or name in metadata for name in fields)
+    if metadata_only and plan.owner:
+        return True, {**metadata, version_column: version}
+    cursor = writer.connection.execute(
+        "SELECT row_id,collection_id,item_key,encoding,values_json FROM items WHERE row_id=?",
+        (subject.row_id,),
+    )
+    row = dict(zip((column[0] for column in cursor.description), cursor.fetchone(), strict=True))
+    operation.field_rows(cid, [row], "", check=request_budget.checkpoint)
+    metadata[version_column] = row.get("public_version", version)
+    if metadata_only:
+        return True, metadata
+    stored = json.loads(row["values_json"])
+    values = {name: stored[name] for name in plan.manifest.schema.fields if name in stored}
+    return True, record_governance.project_keyed_row(
+        writer, plan.manifest, {**values, **metadata}, fields,
+    )
 
 
 def whole_row_at(writer, cid: str, key: str, version: str) -> dict[str, Any] | None:

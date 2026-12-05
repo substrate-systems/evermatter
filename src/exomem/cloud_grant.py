@@ -70,6 +70,8 @@ _PAYLOAD_CLAIMS = {  # nosemgrep: ep-word-set -- the grant's claim names, fixed 
     Operation.IMPORT: frozenset({"ciphertext_bytes", "ciphertext_sha256"}),
     Operation.RESTORE: frozenset({"snapshot_id"}),
 }
+# The encrypted export grant has one additional claim in the D4 wire contract.
+_ENCRYPTED_EXPORT_CLAIMS = _COMMON_CLAIMS | {"recipient"}
 
 
 class Reason(StrEnum):
@@ -195,10 +197,10 @@ def _canonical_sha256(value: object) -> bool:
     return isinstance(value, str) and _SHA256.fullmatch(value) is not None
 
 
-def _grant_reason(
-    token: str, *, key_pem: str, cell_id: str, operation: Operation, operation_id: str, next_key_pem: str = "",
+def _read_grant(
+    token: str, *, key_pem: str, cell_id: str, fields: frozenset[str], next_key_pem: str = "",
 ) -> tuple[dict | None, Reason | None]:
-    """The grant's claims, or the reason they cannot be used for this operation."""
+    """Read exact signed claims and validate the common grant fields."""
     try:
         keys = [cloud_origin.load_public_key(key_pem, GRANT_PUBLIC_KEY_ENV, GRANT_KEY_INVALID)]
         if next_key_pem:
@@ -207,11 +209,28 @@ def _grant_reason(
         return None, Reason.GRANT_UNCONFIGURED
     claims = cloud_origin.signed_claims(
         token, keys=keys, cell_id=cell_id, audience=GRANT_AUDIENCE,
-        fields=_COMMON_CLAIMS | _PAYLOAD_CLAIMS[operation], lifetime=GRANT_MAX_LIFETIME,
+        fields=fields, lifetime=GRANT_MAX_LIFETIME,
     )
-    if (claims is None or not _key_is_own(claims["object_key"], cell_id)
+    if (claims is None
             or not all(cloud_cell.canonical_app_id(claims[name]) for name in ("tenant_id", "operation_id"))
-            or not isinstance(claims["jti"], str) or not claims["jti"]
+            or not isinstance(claims["jti"], str) or not claims["jti"]):
+        return None, Reason.GRANT_INVALID
+    return claims, None
+
+
+def _grant_reason(
+    token: str, *, key_pem: str, cell_id: str, operation: Operation, operation_id: str,
+    require_import_recipient: bool, next_key_pem: str = "",
+) -> tuple[dict | None, Reason | None]:
+    """The grant's claims, or the reason they cannot be used for this operation."""
+    fields = _COMMON_CLAIMS | _PAYLOAD_CLAIMS[operation]
+    if require_import_recipient:
+        fields |= {"recipient"}
+    claims, reason = _read_grant(token, key_pem=key_pem, cell_id=cell_id,
+                                 fields=fields, next_key_pem=next_key_pem)
+    if claims is None:
+        return None, reason or Reason.GRANT_INVALID
+    if (not _key_is_own(claims["object_key"], cell_id)
             or not (operation is not Operation.IMPORT or (
                 type(claims["ciphertext_bytes"]) is int and claims["ciphertext_bytes"] > 0
                 and _canonical_sha256(claims["ciphertext_sha256"])))
@@ -219,18 +238,53 @@ def _grant_reason(
         return None, Reason.GRANT_INVALID
     if claims["operation"] != operation or claims["operation_id"] != operation_id:
         return None, Reason.GRANT_OPERATION
+    if require_import_recipient and (
+        operation is not Operation.IMPORT
+        or claims["object_key"] != f"cells/{cell_id}/imports/{operation_id}.age"
+        or not isinstance(claims["recipient"], str)
+        or len(claims["recipient"]) != 62
+    ):
+        return None, Reason.GRANT_REQUEST
     return claims, None
 
 
-def reasons_for(
-    *, operation: Operation, operation_id: str, cell_id: str, urls: Sequence[str], grant: str | None,
-    bound: Mapping[str, object] | None = None, env: Mapping[str, str] | None = None,
-) -> list[Reason]:
-    """Every distinct reason this operation would be refused, in the order checked; empty when it passes.
+@dataclass(frozen=True, slots=True)
+class EncryptedExportGrant:
+    recipient: str
+    object_key: str
 
-    `bound` names the claims that the controller-supplied request must repeat, such as an import's
-    `ciphertext_sha256`: a grant that disagrees with them is for another payload.
-    """
+
+def authorize_encrypted_export(
+    *, grant: str | None, cell_id: str, operation_id: str, env: Mapping[str, str] | None = None,
+) -> EncryptedExportGrant:
+    """Return the signed recipient and destination for the exact encrypted export or refuse."""
+    values = os.environ if env is None else env
+    key_pem = values.get(GRANT_PUBLIC_KEY_ENV, "").strip()
+    if not key_pem:
+        raise OperationRefused(Reason.GRANT_UNCONFIGURED)
+    if not grant:
+        raise OperationRefused(Reason.GRANT_MISSING)
+    claims, reason = _read_grant(grant, key_pem=key_pem, cell_id=cell_id, fields=_ENCRYPTED_EXPORT_CLAIMS,
+                                 next_key_pem=values.get(GRANT_NEXT_PUBLIC_KEY_ENV, "").strip())
+    if claims is None:
+        raise OperationRefused(reason or Reason.GRANT_INVALID)
+    if claims["operation"] != Operation.EXPORT or claims["operation_id"] != operation_id:
+        raise OperationRefused(Reason.GRANT_OPERATION)
+    object_key = f"exports/{cell_id}/{operation_id}.age"
+    if not re.fullmatch(cloud_cell.CELL_ID_PATTERN, cell_id) or claims["object_key"] != object_key:
+        raise OperationRefused(Reason.GRANT_REQUEST)
+    recipient = claims["recipient"]
+    # The helper parses the native age key before accepting plaintext. Here
+    # it must be a single printable argument from the signed claims.
+    if not isinstance(recipient, str) or not recipient or not recipient.isascii() or not recipient.isprintable():
+        raise OperationRefused(Reason.GRANT_INVALID)
+    return EncryptedExportGrant(recipient, object_key)
+
+
+def _operation_checks(
+    *, operation: Operation, operation_id: str, cell_id: str, urls: Sequence[str], grant: str | None,
+    bound: Mapping[str, object] | None, env: Mapping[str, str] | None, require_import_recipient: bool,
+) -> tuple[dict | None, list[Reason]]:
     values = os.environ if env is None else env
     reasons: dict[Reason, None] = {}
     claims = None
@@ -242,6 +296,7 @@ def reasons_for(
     if key_pem and grant:
         claims, problem = _grant_reason(
             grant, key_pem=key_pem, cell_id=cell_id, operation=operation, operation_id=operation_id,
+            require_import_recipient=require_import_recipient,
             next_key_pem=values.get(GRANT_NEXT_PUBLIC_KEY_ENV, "").strip(),
         )
         if problem is not None:
@@ -259,26 +314,43 @@ def reasons_for(
             problem = destination.reason(url, cell_id=cell_id, grant_key=grant_key)
             if problem is not None:
                 reasons[problem] = None
-    return list(reasons)
+    return claims, list(reasons)
+
+
+def reasons_for(
+    *, operation: Operation, operation_id: str, cell_id: str, urls: Sequence[str], grant: str | None,
+    bound: Mapping[str, object] | None = None, env: Mapping[str, str] | None = None,
+) -> list[Reason]:
+    """Return each reason that would refuse the operation, in the order checked."""
+    _, reasons = _operation_checks(
+        operation=operation, operation_id=operation_id, cell_id=cell_id, urls=urls, grant=grant,
+        bound=bound, env=env, require_import_recipient=False,
+    )
+    return reasons
 
 
 def authorize_operation(
     *, operation: Operation, operation_id: str, cell_id: str, urls: Sequence[str], grant: str | None,
     bound: Mapping[str, object] | None = None, env: Mapping[str, str] | None = None,
     enforce: bool = cloud_containment.ENFORCE,
-) -> None:
+    require_import_recipient: bool = False,
+) -> str | None:
     """Log what would stop this operation from moving data; in enforce mode, refuse it.
 
     Call this before the first byte moves. The log carries the operation, its ID, the cell ID and a
-    reason token, never a URL, a token or a claim. `cloud_containment.emit` logs the IDs only in
-    their canonical form.
+    reason token, never a URL, a token or a claim. A protected import always requires
+    a valid grant and returns the signed recipient for its local identity check.
     """
+    enforce = enforce or require_import_recipient
     try:
-        reasons = reasons_for(operation=operation, operation_id=operation_id, cell_id=cell_id, urls=urls,
-                              grant=grant, bound=bound, env=env)
+        claims, reasons = _operation_checks(
+            operation=operation, operation_id=operation_id, cell_id=cell_id, urls=urls, grant=grant,
+            bound=bound, env=env, require_import_recipient=require_import_recipient,
+        )
     except Exception:  # noqa: BLE001 -- report mode must not change what a Job does; enforce mode fails closed below.
         if enforce:
             raise
+        claims = None
         reasons = [Reason.CHECK_FAILED]
     verdict = cloud_containment.refusal_verdict(enforce) if reasons else cloud_containment.Verdict.PASS
     for reason in reasons or [Reason.NONE]:
@@ -286,6 +358,7 @@ def authorize_operation(
                                operation_id=operation_id, cell_id=cell_id, reason=reason)
     if reasons and enforce:
         raise OperationRefused(reasons[0])
+    return claims["recipient"] if require_import_recipient and claims is not None else None
 
 
 def valid_token_shape(token: str) -> bool:

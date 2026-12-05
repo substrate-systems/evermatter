@@ -9,16 +9,21 @@ from pathlib import Path
 
 
 def _committed_sql(fixtures: Path, key: str) -> str:
-    """One file of the pinned Substrate contract, read from its committed blob."""
+    """One file of the pinned Substrate contract, read from its committed blob.
+
+    A key may name one path or a list of paths; a list reads in order and joins the files.
+    """
     contract = json.loads((fixtures / "substrate-contract.json").read_text(encoding="utf-8"))
     checkout = os.environ["CELLCTL_SUBSTRATE_CONTRACT_ROOT"]
+    revision = contract.get("artifact_refs", {}).get(key, contract["ref"])
+    paths = contract[key] if isinstance(contract[key], list) else [contract[key]]
     # Committed blobs keep dirty or newer checkout files outside the fixture contract.
-    return subprocess.run(
-        ["git", "-C", checkout, "show", f"{contract.get('artifact_refs', {}).get(key, contract['ref'])}:{contract[key]}"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
+    return "\n".join(
+        subprocess.run(
+            ["git", "-C", checkout, "show", f"{revision}:{path}"], check=True, capture_output=True, text=True,
+        ).stdout
+        for path in paths
+    )
 
 
 def control_test_sql(fixtures: Path) -> tuple[str, str]:
@@ -105,6 +110,15 @@ def access_record_test_sql(fixtures: Path) -> str:
     return _committed_sql(fixtures, "access_migration") + "\n" + _committed_sql(fixtures, "access_grants")
 
 
+def executor_test_sql(fixtures: Path) -> str:
+    """The protected executor's migrations 0102 to 0105 and Substrate's grants script, run after every other fixture.
+
+    The grants script is idempotent and converges every role's grants to Substrate's own state, so it runs last:
+    it revokes the earlier grants on the cell table and regrants them, including the executor's.
+    """
+    return _committed_sql(fixtures, "executor_migrations") + "\n" + _committed_sql(fixtures, "executor_grants")
+
+
 def control_database_sql(fixtures: Path) -> list[str]:
     """Every script that builds a disposable control database, in the order they must run.
 
@@ -123,4 +137,5 @@ def control_database_sql(fixtures: Path) -> list[str]:
         deletion_grant_test_sql(fixtures),
         media_usage_test_sql(fixtures),
         key_expiry_test_sql(fixtures),
+        executor_test_sql(fixtures),
     ]

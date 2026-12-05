@@ -12,6 +12,7 @@ from urllib.parse import unquote
 
 from .. import context_refs, memory_refs, semantic_units, vault
 from ..cli_ops import OpError
+from ..governance import trusted_views
 from . import derive, projection, read
 
 EXPORT_NAME = "unit-aliases.jsonl"
@@ -172,9 +173,12 @@ def rewrite_before_projection(root: Path, writer, *, why: str, export_aliased: b
     blocked = []
     with read.snapshot(root, join_request=False) as snapshot:
         view = epistemic_graph.GraphView(root, snapshot.connection)
+        # The offline owner's snapshot is a guarded reader: it reads both tables whole through their trusted sources.
+        reviews = trusted_views.source(snapshot.connection, "store_unit_referrer_reviews")
+        links = trusted_views.source(snapshot.connection, "graph_unit_links_by_authored")
         rows = snapshot.connection.execute(
             "SELECT w.source_path, w.raw_target, w.fragment, l.target_path, l.dst_key, l.embed, count(*) "
-            "FROM store_unit_referrer_reviews AS w CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_authored "
+            f"FROM {reviews} AS w CROSS JOIN {links} AS l "
             "ON l.source_path=w.source_path AND l.raw_target=w.raw_target "
             "WHERE w.kind IN ('alias', 'alias-conflict') AND (l.resolution='unit' OR w.kind='alias-conflict') "
             "GROUP BY w.source_path,w.raw_target,w.fragment,l.target_path,l.dst_key,l.embed "
