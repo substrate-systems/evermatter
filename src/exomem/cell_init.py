@@ -184,7 +184,8 @@ def _ensure_vault(vault_root: Path, *, backed_up: bool) -> bool:
         # unconditionally, against the real (post-rename) `vault_root`.
         # Building state at the staging path here would bind identity to a
         # path this run is about to delete.
-        init_module.init_vault(staging, initialize_state=False)
+        # `vault_layout="nested"`: a new Cloud cell stays nested until task 6.1 of adopt-root-vault-layout moves it to `root`.
+        init_module.init_vault(staging, initialize_state=False, vault_layout="nested")
         vault_root.rmdir()
         os.replace(staging, vault_root)
         # `init_vault` bound the process to the staging path; the vault now lives at `vault_root`.

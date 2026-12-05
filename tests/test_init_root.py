@@ -220,19 +220,27 @@ def test_a_forced_overlay_of_a_root_vault_keeps_root_and_creates_a_vault_defined
     assert not (vault / KB).exists()
 
 
-def test_a_cell_builds_a_root_vault_in_staging_and_recognises_it_on_the_next_run(
+def test_a_new_cell_starts_nested_until_cloud_adopts_root_and_a_root_vault_is_recognised(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The cell builds the vault in a sibling folder and renames it; the next run must not build it again."""
-    monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", Layout.ROOT)
-    vault = tmp_path / "volume" / "vault"
+    """A new Cloud cell keeps the wrapper (task 6.1 of this change moves it), and a cell already in `root` is not built again.
 
-    first = cell_init.run_cell_init(vault)
-    second = cell_init.run_cell_init(vault)
+    The cell builds its vault in a sibling folder and renames it, so the second run must find the first run's vault.
+    The suite starts new vaults nested; this test sets the shipped default, which is `root`.
+    """
+    monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", Layout.ROOT)
+    fresh = tmp_path / "volume" / "vault"
+    first = cell_init.run_cell_init(fresh)
+    second = cell_init.run_cell_init(fresh)
 
     assert (first.vault_created, second.vault_created) == (True, False)
-    assert _record(vault) == {"layout": "root", "unmanaged": []}
-    assert not (vault / KB).exists()
+    assert (fresh / KB).is_dir() and not (fresh / "_Schema" / "vault-layout.yaml").exists()
+
+    flat = tmp_path / "volume" / "flat-vault"
+    init.init_vault(flat, initialize_state=False, vault_layout="root")
+    assert cell_init.run_cell_init(flat).vault_created is False
+    assert _record(flat) == {"layout": "root", "unmanaged": []}
+    assert not (flat / KB).exists()
 
 
 def test_a_new_vaults_top_index_links_only_the_hub_that_its_layout_has(tmp_path: Path) -> None:
