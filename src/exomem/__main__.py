@@ -1316,7 +1316,7 @@ def _serve_main(argv: list[str]) -> int:
     except OpError as error:
         # `str(error)` drops the remedy, and a refusal at start (such as a vault layout that no
         # record settles) is only useful with the change it asks for.
-        print(f"exomem failed: {error}\n{error.remediation}", file=sys.stderr)
+        print(f"evermatter failed: {error}\n{error.remediation}", file=sys.stderr)
         return 1
     except Exception as e:  # noqa: BLE001 — top-level CLI guard: report and exit non-zero
         print(f"evermatter failed: {e}", file=sys.stderr)
