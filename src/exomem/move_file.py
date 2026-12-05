@@ -19,6 +19,7 @@ import datetime as dt
 import hashlib
 import logging
 import time
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from dataclasses import dataclass, field
@@ -1003,6 +1004,11 @@ def _move_file_local(
         new_abs, new_rel = resolve_under_vault(vault_root, new_path)
     except VaultPathError as e:
         raise MoveFileError(code=e.code, reason=e.reason) from e
+    if not store_read.serves(vault_root, new_rel):
+        # The held rename writes the destination under its NFKC spelling (a closed Unicode rule). Name that
+        # path here, so a move onto a full-width page's own path guards the file it writes, not the source.
+        new_rel = unicodedata.normalize("NFKC", new_rel)
+        new_abs = vault_root / new_rel
     respelled = respell_new_path(vault_root, new_rel, replacing=old_rel)
     if respelled == old_rel != new_rel:
         # Re-spelling led back to the file's own folder: only moving that

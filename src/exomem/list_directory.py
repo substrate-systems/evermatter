@@ -12,7 +12,7 @@ import datetime as dt
 import json
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import access, privacy_log, reserved_paths
@@ -51,17 +51,34 @@ class DirectoryEntry:
 
 
 @dataclass
+class SkippedEntry:
+    """An entry the listing could not open, so it is missing from `entries`."""
+
+    name: str
+    path: str  # vault-relative POSIX
+    code: str
+
+    def as_dict(self) -> dict:
+        return {"name": self.name, "path": self.path, "code": self.code}
+
+
+@dataclass
 class ListDirectoryResult:
     path: str
     entries: list[DirectoryEntry]
     #: More visible entries follow this page; always False for a whole listing.
     truncated: bool = False
+    #: Entries that the caller may see but that could not be opened. A listing with any is partial.
+    skipped: list[SkippedEntry] = field(default_factory=list)
 
     def as_dict(self) -> dict:
-        return {
+        payload: dict = {
             "path": self.path,
             "entries": [e.as_dict() for e in self.entries],
         }
+        if self.skipped:
+            payload["diagnostics"] = {"skipped_entries": [entry.as_dict() for entry in self.skipped]}
+        return payload
 
 
 @dataclass
@@ -230,10 +247,18 @@ def list_directory(
         truncated = len(chosen) > limit
         return chosen[:limit]
 
+    skipped: list[SkippedEntry] = []
+
+    def unreadable(relative_path: str, kind: str, code: str) -> None:
+        # A withheld or hidden entry is never named: `listed` hides it from `entries` the same way.
+        # The name is the entry's own path, not its content, so an unreadable page still shows it.
+        if listed(relative_path, kind == "directory"):
+            skipped.append(SkippedEntry(relative_path.rsplit("/", 1)[-1], child_path(relative_path), code))
+
     try:
         held_entries = reserved_paths.list_generic_tree(
             vault_root, rel_path or ".", recursive=recursive,
-            select=None if limit is None else page,
+            select=None if limit is None else page, entry_failed=unreadable,
         )
     except reserved_paths.ReservedPathLeafError:
         raise ListDirectoryError(
@@ -249,7 +274,8 @@ def list_directory(
     ]
     entries.sort(key=lambda e: entry_sort_key(e.type, e.path))
 
-    return ListDirectoryResult(path=rel_path, entries=entries, truncated=truncated)
+    skipped.sort(key=lambda entry: entry.path)
+    return ListDirectoryResult(path=rel_path, entries=entries, truncated=truncated, skipped=skipped)
 
 
 def _resolve_folder(vault_root: Path, path: str, **options):

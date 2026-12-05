@@ -1948,8 +1948,31 @@ def _stored_key(vault_root: Path, value: object) -> str | None:
         raise ReservedPathLeafError("MISSING") from error
 
 
+def physical_spelling(
+    vault_root: Path, value: object
+) -> tuple[str | None, tuple[str, str] | None]:
+    """The on-disk spelling of the page `value` names, or why a write door must not act on it.
+
+    Returns `(physical, None)` when exactly one physical name collapses to `value`'s NFKC
+    leaf, `(None, ("AMBIGUOUS_PATH", reason))` when more than one does -- even if one of them is
+    the NFKC-exact name -- and `(None, None)` for any other lookup outcome: the door's own
+    resolution reports a missing or refused path exactly as before. A door that opens
+    `physical` with `physical=True` reads and writes that page in place, whatever its spelling.
+    """
+
+    try:
+        return resolve_physical_relative(vault_root, value), None
+    except ReservedPathLeafError as error:
+        if error.code == "AMBIGUOUS_PATH":
+            return None, (
+                "AMBIGUOUS_PATH",
+                f"{value} matches more than one on-disk spelling; refusing to guess which",
+            )
+        return None, None
+
+
 def physical_spelling_refusal(vault_root: Path, value: object) -> tuple[str, str] | None:
-    """Why a write door must not act on `value` as named, or ``None``.
+    """Why a write door that cannot act on a page in place must not act on `value`, or ``None``.
 
     `("AMBIGUOUS_PATH", reason)` when more than one physical name collapses to
     `value`'s NFKC leaf, even if one of them is the NFKC-exact name, and
@@ -1961,15 +1984,9 @@ def physical_spelling_refusal(vault_root: Path, value: object) -> tuple[str, str
     missing or refused path exactly as before.
     """
 
-    try:
-        physical = resolve_physical_relative(vault_root, value)
-    except ReservedPathLeafError as error:
-        if error.code == "AMBIGUOUS_PATH":
-            return (
-                "AMBIGUOUS_PATH",
-                f"{value} matches more than one on-disk spelling; refusing to guess which",
-            )
-        return None
+    physical, refusal = physical_spelling(vault_root, value)
+    if refusal is not None or physical is None:
+        return refusal
     if physical == unicodedata.normalize("NFKC", physical):
         return None
     return (
@@ -2959,7 +2976,8 @@ def _read_generic_tree_held(
                 _refuse_private_identity(record.identity, identities)
                 if record.identity.kind != "file":
                     continue
-                parent_path, leaf = _leaf_spelling(child)
+                # The listing found `child` on disk: open that name, as NFKC would name another one.
+                parent_path, leaf = _leaf_spelling(child, physical=True)
                 parent_result = filesystem.parent(parent_path)
                 if not parent_result.ok:
                     code = (
@@ -3157,12 +3175,15 @@ def list_generic_tree(
     require_complete: bool = False,
     checkpoint: request_budget.ReadCheckpoint | None = None,
     stored: bool = True,
+    entry_failed: Callable[[str, str, str], None] | None = None,
 ) -> tuple[GenericTreeEntry, ...]:
     """Enumerate an ordinary tree while structurally removing private state.
 
     `select` receives every releasable `(relative_path, kind)` in walk order and
     returns the relative paths to open, stat and read; None opens them all.
     `require_complete` refuses ordinary omissions rather than reporting a partial census.
+    `entry_failed` receives each entry that cannot be opened or read, as `open_generic_tree` says,
+    so the listing goes on without it.
 
     In a store-mode vault the store lists its pages and the folders that hold them, as
     `read_generic_bytes` reads them: a stored page is an entry with no identity, and its file is
@@ -3176,11 +3197,12 @@ def list_generic_tree(
     if listing is not None:
         return _list_stored_tree(
             vault_root, value, listing, recursive=recursive, identities=identities,
-            select=select, checkpoint=checkpoint,
+            select=select, checkpoint=checkpoint, entry_failed=entry_failed,
         )
     with open_generic_tree(
         vault_root, value, recursive=recursive, identities=identities,
         select=select, require_complete=require_complete, checkpoint=checkpoint,
+        entry_failed=entry_failed,
     ) as entries:
         return tuple(entries)
 
@@ -3205,6 +3227,7 @@ def _list_stored_tree(
     identities: IdentityCatalogue | None,
     select: Callable[[list[tuple[str, str]]], Iterable[str]] | None,
     checkpoint: request_budget.ReadCheckpoint | None,
+    entry_failed: Callable[[str, str, str], None] | None = None,
 ) -> tuple[GenericTreeEntry, ...]:
     """`list_generic_tree` for a store-mode vault: the disk's entries that the store does not own,
     then the store's pages and folders, offered to ``select`` together.
@@ -3248,7 +3271,7 @@ def _list_stored_tree(
         # before it stats it: the listing reads no projection, whether it lags, is absent or is damaged.
         with open_generic_tree(
             root, value, recursive=recursive, identities=identities, select=offered,
-            checkpoint=checkpoint, leave_out=pages.__contains__,
+            checkpoint=checkpoint, leave_out=pages.__contains__, entry_failed=entry_failed,
         ) as walked:
             entries = list(walked)
     except ReservedPathLeafError as error:
@@ -3330,6 +3353,7 @@ def open_generic_tree(
     entry_changed: Callable[[str, str], None] | None = None,
     checkpoint: request_budget.ReadCheckpoint | None = None,
     leave_out: Callable[[str], bool] | None = None,
+    entry_failed: Callable[[str, str, str], None] | None = None,
 ):
     """Yield entries under one held walk; exhaust it before publishing a census.
 
@@ -3349,6 +3373,11 @@ def open_generic_tree(
     caller held it when the caller asks for the next entry. A census (`require_complete`) that passes it
     still refuses every omission, such as a linked file or folder, and takes only change: a name that
     came or went between listings, and an entry replaced, removed or edited. It skips the final re-list.
+
+    An entry that cannot be opened or read ends the walk too, unless the caller passes `entry_failed`: then
+    the walk reports that entry's relative path, its kind and the refusal code to it, yields no entry for it
+    and goes on, so one unreadable file does not hide its siblings. A census keeps the refusal: it never
+    passes it.
     """
     with (request_budget.checking(checkpoint) if checkpoint is not None else nullcontext()), \
             _generic_identity_catalogue_scope(vault_root, value, identities=identities) as current:
@@ -3357,6 +3386,7 @@ def open_generic_tree(
             select=select, require_complete=require_complete, descend=descend,
             markdown_header_limit=markdown_header_limit, markdown_header_failed=markdown_header_failed,
             entry_changed=entry_changed, checkpoint=checkpoint, leave_out=leave_out,
+            entry_failed=entry_failed,
         )
         try:
             yield entries
@@ -3413,6 +3443,7 @@ def _iter_generic_tree_held(
     entry_changed: Callable[[str, str], None] | None = None,
     checkpoint: request_budget.ReadCheckpoint | None = None,
     leave_out: Callable[[str], bool] | None = None,
+    entry_failed: Callable[[str, str, str], None] | None = None,
 ) -> Iterator[GenericTreeEntry]:
 
     if checkpoint is not None:
@@ -3487,15 +3518,20 @@ def _iter_generic_tree_held(
                     checkpoint()
                 if chosen is not None and record.relative_path not in chosen:
                     continue
-                parent_path, leaf = _leaf_spelling(child)
+                # The listing found `child` on disk: open that name, as NFKC would name another one.
+                parent_path, leaf = _leaf_spelling(child, physical=True)
                 if record.identity.kind == "directory":
                     directory_result = filesystem.parent(child)
                     if not directory_result.ok:
-                        raise ReservedPathLeafError(
+                        code = (
                             directory_result.error.code
                             if directory_result.error is not None
                             else "IO_REFUSED"
                         )
+                        if entry_failed is not None:
+                            entry_failed(record.relative_path, "directory", code)
+                            continue
+                        raise ReservedPathLeafError(code)
                     with directory_result.require() as directory:
                         if directory.identity != record.identity:
                             raise ReservedPathLeafError("IDENTITY_CHANGED")
@@ -3524,6 +3560,9 @@ def _iter_generic_tree_held(
                     if entry_changed is not None and code == "MISSING":
                         entry_changed(record.relative_path, "file")  # its folder left since the listing
                         continue
+                    if entry_failed is not None:
+                        entry_failed(record.relative_path, "file", code)
+                        continue
                     raise ReservedPathLeafError(code)
                 with parent_result.require() as parent:
                     file_result = filesystem.file(parent, leaf)
@@ -3531,6 +3570,9 @@ def _iter_generic_tree_held(
                         code = file_result.error.code if file_result.error is not None else "IO_REFUSED"
                         if entry_changed is not None and code == "MISSING":
                             entry_changed(record.relative_path, "file")  # removed since the listing
+                            continue
+                        if entry_failed is not None:
+                            entry_failed(record.relative_path, "file", code)
                             continue
                         raise ReservedPathLeafError(code)
                     with file_result.require() as file:
@@ -3611,11 +3653,15 @@ def _iter_generic_tree_held(
                         if leaf.casefold().endswith(".md"):
                             read_result = filesystem.read(file)
                             if not read_result.ok:
-                                raise ReservedPathLeafError(
+                                code = (
                                     read_result.error.code
                                     if read_result.error is not None
                                     else "IO_REFUSED"
                                 )
+                                if entry_failed is not None:
+                                    entry_failed(record.relative_path, "file", code)
+                                    continue
+                                raise ReservedPathLeafError(code)
                             markdown = read_result.require()
                         if not unchanged():
                             continue
@@ -3639,7 +3685,7 @@ def _iter_generic_tree_held(
                 for child, version in foreground_priority.yielding_in_bulk(selected_versions.items()):
                     if checkpoint is not None:
                         checkpoint()
-                    parent_path, leaf = _leaf_spelling(child)
+                    parent_path, leaf = _leaf_spelling(child, physical=True)
                     with filesystem.parent(parent_path).require() as parent:
                         _refuse_private_identity(parent.identity, identities)
                         _require_current_generic_directory(filesystem, parent)

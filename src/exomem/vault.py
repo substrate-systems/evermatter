@@ -674,14 +674,18 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
     recover.
 
     Applies the union of platform restrictions, never the running host's -- see
-    `_RESERVED_FILENAME_CHARS`. NFC because that is what Obsidian and git expect;
-    HFS+ stores NFD and normalising at the boundary keeps one form on disk.
+    `_RESERVED_FILENAME_CHARS`. NFKC, which is also NFC, because that is what Obsidian and
+    git expect and what every door that opens a page by its path turns the name into:
+    HFS+ stores NFD, and a full-width bracket or colon is a different character on disk
+    from the one the door opens. Normalising at the boundary keeps one form on disk.
 
     Returns "" for a title that is entirely reserved characters, which the caller
     resolves by falling back to the slug style for that note rather than by
     failing the write.
     """
-    normalized = unicodedata.normalize("NFC", title)
+    # NFKC is a closed Unicode rule. It runs before the filter so that a full-width colon
+    # is read as the reserved colon it becomes.
+    normalized = unicodedata.normalize("NFKC", title)
     kept: list[str] = []
     for character in normalized:
         # Whitespace is classified BEFORE the category filter. A tab is category
@@ -696,7 +700,8 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
             continue
         else:
             kept.append(character)
-    collapsed = " ".join("".join(kept).split())
+    # Dropping a character can join a base to a mark that follows it, so normalise again.
+    collapsed = " ".join(unicodedata.normalize("NFKC", "".join(kept)).split())
     if max_length and len(collapsed) > max_length:
         # Word boundary, matching what `slugify_title` does, so a truncated name
         # still ends on something readable.
