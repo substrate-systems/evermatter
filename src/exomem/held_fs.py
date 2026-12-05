@@ -26,6 +26,8 @@ PUBLISH_TEMP_PREFIX = ".exomem-held-publish-"
 FILE_ACCESS_MODES = frozenset({"read", "write", "mutate", "identity"})
 # The name format that publish_temporary_name creates: the prefix and 32 hexadecimal digits.
 _PUBLISH_TEMP_RE = re.compile(rf"{re.escape(PUBLISH_TEMP_PREFIX)}[0-9a-f]{{32}}", re.ASCII)
+#: What `HeldFilesystem.parent` takes for the root anchor itself: both backends read exactly this name.
+ROOT_RELATIVE = "."
 _CAPABILITY_CACHE: dict[tuple[int, str, int, int], Capabilities] = {}
 _CAPABILITY_CACHE_LOCK = threading.Lock()
 _INSTALLATION_SEAL = object()
@@ -503,7 +505,7 @@ def platform_support() -> PlatformSupport:
 PROBE_ENTRY_PREFIX = ".exomem-held-probe-"
 #: The probe's own entry names: the prefix, its 32-hex token and an optional role suffix such
 #: as `-alias`. The probe briefly leaves symlink aliases in its root, which can lie inside the
-#: Knowledge Base, so vault scans skip these names and `reserved_paths` refuses writes under them.
+#: managed root, so vault scans skip these names and `reserved_paths` refuses writes under them.
 PROBE_ENTRY_RE = re.compile(rf"{re.escape(PROBE_ENTRY_PREFIX)}[0-9a-f]{{32}}(?:-[a-z]+)*", re.ASCII)
 
 

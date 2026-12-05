@@ -149,21 +149,30 @@ def product_version(root: Path) -> str:
     return done.stdout.strip()
 
 
+#: The layout of every arm's vault. Arms may be releases from before the `root` layout, which
+#: make only `nested` vaults, and the incident cases name pages by their `nested` paths, so every
+#: arm gets `nested` and the arms differ only in the product under test.
+ARM_VAULT_LAYOUT = "nested"
+
+#: ``init_vault`` with ``ARM_VAULT_LAYOUT`` where the arm's ``init_vault`` takes a layout; an older
+#: arm takes none and makes that layout by default.
+_INIT_VAULT = (
+    "import inspect, sys; from pathlib import Path; from exomem.init import init_vault; "
+    "layout = {'vault_layout': sys.argv[2]} "
+    "if 'vault_layout' in inspect.signature(init_vault).parameters else {}; "
+    "init_vault(Path(sys.argv[1]), **layout)"
+)
+
+
 def fresh_vault(
     root: Path, checkout: Path = REPO_ROOT, arm_env: Mapping[str, str] | None = None
 ) -> Path:
-    """Lay the starter scaffold that ``checkout`` ships into ``root/vault`` once, under the pins."""
+    """Lay the starter scaffold that ``checkout`` ships into ``root/vault`` once, under the pins, as a `nested` vault."""
     vault = root / "vault"
     if not vault.exists():
         vault.mkdir(parents=True)
         subprocess.run(  # noqa: S603 - fixed argv
-            [
-                sys.executable,
-                "-c",
-                "import sys; from pathlib import Path; "
-                "from exomem.init import init_vault; init_vault(Path(sys.argv[1]))",
-                str(vault),
-            ],
+            [sys.executable, "-c", _INIT_VAULT, str(vault), ARM_VAULT_LAYOUT],
             env=child_env(root, checkout, arm_env),
             check=True,
             capture_output=True,

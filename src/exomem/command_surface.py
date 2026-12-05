@@ -602,6 +602,7 @@ def resolve_invocation(
     passthrough: frozenset[str] = frozenset(),
     strict: bool = True,
     subject: str | None = None,
+    sibling: str | None = None,
 ) -> tuple[Command, dict[str, typing.Any]]:
     """Resolve one public call to its command and the arguments a direct call would carry.
 
@@ -613,6 +614,7 @@ def resolve_invocation(
     `passthrough` names transport-owned top-level keys that cross untouched. `strict`
     is the server's `strict_input_validation`, which FastMCP applies to the grouped call.
     `subject` is how a type refusal names the call, for a caller whose tool is not the rendering.
+    `sibling` is the tool that such a caller sends the operation's other side to, which a wrong-side refusal names.
 
     Raises the command's own refusal for arguments the rendering does not carry, and
     `UnresolvedInvocation` for a name nothing resolves: a name that routes no call
@@ -672,7 +674,7 @@ def resolve_invocation(
                     flat.setdefault(constraint.path[0], constraint.value)
     try:
         return _resolve_rendered(command, rendering, arguments, carried, tool_arguments,
-                                 parsed, strict=strict, subject=subject)
+                                 parsed, strict=strict, subject=subject, sibling=sibling)
     except OpError as error:
         error.command = command
         error.arguments = flat
@@ -680,7 +682,8 @@ def resolve_invocation(
         raise
 
 
-def _resolve_rendered(command, rendering, arguments, carried, tool_arguments, parsed, *, strict, subject=None):
+def _resolve_rendered(command, rendering, arguments, carried, tool_arguments, parsed, *, strict, subject=None,
+                      sibling=None):
     """Validate business fields after the public discriminator selects its command."""
     from .cli_ops import argument_misfit_text
 
@@ -695,18 +698,14 @@ def _resolve_rendered(command, rendering, arguments, carried, tool_arguments, pa
     label = operation_entries.OPERATION_KIND
     variant = rendering.variant_for(kind, fields)
     if variant is None:
-        sibling = next(
-            (
-                # The tool that serves the other side on this surface; a grouped call names the rendering.
-                ("/".join(capabilities.active_tools(command.name, other.effect))
-                 if capabilities.current_tool_shape() != "grouped" else "") or other.name
-                for other in command.renderings
-                if other is not rendering and other.variant_for(kind, fields) is not None
-            ),
-            None,
-        )
-        if sibling is not None:
-            rules.refuse(f"{kind} is not a {rendering.effect} operation: send it to {sibling}")
+        other_side = next((other for other in command.renderings
+                           if other is not rendering and other.variant_for(kind, fields) is not None), None)
+        if other_side is not None:
+            # The caller's own other tool when it named one; else the tool that serves the other side on this
+            # surface, and a grouped call names the rendering.
+            to = sibling or ("/".join(capabilities.active_tools(command.name, other_side.effect))
+                             if capabilities.current_tool_shape() != "grouped" else "") or other_side.name
+            rules.refuse(f"{kind} is not a {rendering.effect} operation: send it to {to}")
         if hint := rendering.constraint_hint(kind):
             rules.refuse(hint)
         rules.refuse(f"{subject or rendering.name} takes {label} as one of: {', '.join(rendering.kinds)}")

@@ -10,7 +10,7 @@ the live capture policy. Custom instructions can guide one client, but they do n
 Use native memory only as an explicit fallback when Evermatter cannot capture, and move durable results to
 Evermatter when capture becomes available.
 
-Do not turn transient scratch, reminders, tasks, credentials or every passing chat remark into Knowledge Base
+Do not turn transient scratch, reminders, tasks, credentials or every passing chat remark into the managed root
 material. Capture only raw material worth preserving, or a compiled conclusion that future agents should be
 able to retrieve.
 
@@ -24,7 +24,7 @@ Three locations hold binary files. Pick by origin and purpose, and let MIME play
    `Evidence/<scope>/<category>/`, as the exact bytes you handed over. A draft you never hand over stays
    ephemeral.
 3. Did your own compiled note produce it, as supporting output that you never handed over? It goes to
-   `Notes/<type>/<scope>/_attachments/`, beside that note.
+   `<Area>/<scope>/_attachments/`, beside that note.
 4. Otherwise it is a third-party artifact kept as received. It goes to `Evidence/<scope>/<category>/`:
    append-only, with no analytical processing and no frontmatter.
 
@@ -42,18 +42,19 @@ Never encode a file into a tool argument: the encoding bills as model output. Pa
 `save_source` or `save_evidence`, or hold the bytes with `upload_files` ([tools](tools.md)). Never write into
 `Sources/` or `Evidence/` straight to disk: the governed route records custody.
 
-## Writeable paths (Knowledge Base only)
+## Writeable paths (managed root only)
 
-The skill may write inside `<vault>/Knowledge Base/`, subject to per-tool rules.
+The skill may write inside the managed root, subject to per-tool rules. A path is relative to the managed root,
+where a compiled area is `<Area>/`: below `Notes/` in a `nested` vault, at the top level in a `root` vault.
 
 | Path | Written through | Notes |
 |---|---|---|
-| `Knowledge Base/Sources/**` | `save_source` | Append-only; never edit an existing file. `_attachments/` subfolders may hold binary originals, also append-only |
-| `Knowledge Base/Notes/**` | `create_note`, `edit_note`, `add_observation`, `supersede_note` | Follow the live engagement policy, the operation envelope and the standing authority. `_attachments/` subfolders may hold binary outputs, append-only |
-| `Knowledge Base/Entities/**` | `connections.create_entity`, `edit_note`, `supersede_note` | Same policy as Notes |
-| `Knowledge Base/Evidence/**` | `save_evidence` | Append-only proof-bearing and handed-over artifacts; no frontmatter on binaries |
-| `Knowledge Base/index.md`, `<subfolder>/index.md`, `log.md` | the server | Catalogs and the activity feed. The server updates them on every governed write. Never hand-edit them |
-| `Knowledge Base/_Schema/**` | governed schema and registry writers (`schema.*`) | Follow the operation envelope and any active holds. An instruction change needs an explicit user request; never rewrite the skill autonomously |
+| `Sources/**` | `save_source` | Append-only; never edit an existing file. `_attachments/` subfolders may hold binary originals, also append-only |
+| `<Area>/**` (each compiled area, such as `Insights/` or `Research/`) | `create_note`, `edit_note`, `add_observation`, `supersede_note` | Follow the live engagement policy, the operation envelope and the standing authority. `_attachments/` subfolders may hold binary outputs, append-only |
+| `Entities/**` | `connections.create_entity`, `edit_note`, `supersede_note` | Same policy as the compiled areas |
+| `Evidence/**` | `save_evidence` | Append-only proof-bearing and handed-over artifacts; no frontmatter on binaries |
+| `index.md`, `<subfolder>/index.md`, `log.md` | the server | Catalogs and the activity feed. The server updates them on every governed write. Never hand-edit them |
+| `_Schema/**` | governed schema and registry writers (`schema.*`) | Follow the operation envelope and any active holds. An instruction change needs an explicit user request; never rewrite the skill autonomously |
 
 A subfolder `index.md` is a catalog only: a header, one line on what the folder holds, then the entries.
 Orientation prose belongs in the schema. If audit finds index drift, it proposes a regeneration.
@@ -68,12 +69,12 @@ dated child. Migrate a legacy page into a compiled type only on request, since n
 
 ## Read-only paths (rest of the vault)
 
-The skill reads folders in the vault outside `Knowledge Base/` to inform compiled notes (links, citations,
+The skill reads folders in the vault outside the managed root to inform compiled notes (links, citations,
 context). It never writes to them. They might hold hand-authored reference or strategy material, personal
 trackers, datasets or admin folders, and any other top-level folder.
 
 If you ask the skill to write to one of these paths, it declines, explains that they are read-only inputs, and
-offers to compile the finding into a `Notes/Research/<scope>/` page that links back.
+offers to compile the finding into a `Research/<scope>/` page that links back.
 
 The single exception is an explicit, unambiguous override in the conversation, such as "override write-scope,
 edit that file directly". The skill then complies, but it must (1) show the proposed diff first, (2) say that
@@ -86,22 +87,22 @@ should never modify it.
 
 ## Per-subtree access overrides (`_access.yaml`)
 
-The location rules above are the defaults. To carve out exceptions, add an optional `Knowledge Base/_access.yaml`.
-An exception is a folder inside `Knowledge Base/` that the skill must never write, a read-only sibling outside it,
+The location rules above are the defaults. To carve out exceptions, add an optional `_access.yaml` in the managed root.
+An exception is a folder inside the managed root that the skill must never write, a read-only sibling outside it,
 or a private subtree that should not even be searchable.
 
 ```yaml
 # Both lists are optional. Each entry is a subtree prefix: a top-level sibling folder,
-# or a path relative to the Knowledge Base (a leading "Knowledge Base/" is ignored).
+# or a path relative to the managed root (a leading wrapper folder name is ignored).
 readonly:          # searchable and indexed, but every write is refused
   - Reference
-  - Notes/Research/Frozen Report
+  - Research/Frozen Report
 excluded:          # hidden from search and embeddings, and unwritable
   - Personal/Journal
 ```
 
 - **`readonly`**: pages stay searchable and readable, and any write is a hard refusal with no conversational
-  override. Use it to fold a curated folder into the Knowledge Base without exposing it to edits.
+  override. Use it to fold a curated folder into the managed root without exposing it to edits.
 - **`excluded`**: the subtree leaves search and the embedding index, and it is write-protected. Use it for
   genuinely private material.
 - The server reloads the file on the next call, so no restart is needed.
@@ -112,7 +113,7 @@ excluded:          # hidden from search and embeddings, and unwritable
 
 ## Sources are append-only
 
-Within `Knowledge Base/Sources/`, files are never edited after creation. If a source needs correction:
+Within `Sources/`, files are never edited after creation. If a source needs correction:
 
 - For a factual error, capture a new source and supersede the compiled notes that drew on the old one.
 - For a typo or formatting, leave it. Sources reflect what was captured at capture time.

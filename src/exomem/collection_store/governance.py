@@ -262,7 +262,7 @@ def write_withheld(access_rules, path):
     """The write floor: a read-only access rule or an append-only top folder refuses a change at ``path``."""
     relative = access._kb_relative(path)
     return (access._matches(access_rules["readonly"], relative)
-            or relative.split("/", 1)[0].casefold() in {value.casefold() for value in access._APPEND_ONLY})
+            or relative.split("/", 1)[0].casefold() in {value.casefold() for value in access.append_only_areas()})
 
 
 @dataclass(frozen=True, slots=True)
@@ -1742,7 +1742,11 @@ class OperationAuthorization:
         return decision
 
     def _release_dependency(self):
-        return (self.policy.fingerprint, self.who.audience_id, self.who.resolved, self.purpose,
+        from .. import layout  # a local name here is a collection layout in most of this module
+
+        # A `root` vault reads a governance path selector through its registered areas, which no policy file holds.
+        policy_identity = layout.fold_selector_identity(self.policy.fingerprint)
+        return (policy_identity, self.who.audience_id, self.who.resolved, self.purpose,
                 self.access_fingerprint, self.access_blocked, tuple(sorted(self.tombstones)), self.mutation,
                 connector_boundary.cache_identity(self.root, self.who, self.policy))
 

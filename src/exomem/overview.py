@@ -2,7 +2,7 @@
 
 Answers "what does this vault look like?" in one cheap pass so agents never
 bulk-read a vault for a structural question, and so the setup wizard can scan a
-vault BEFORE `init` lays down `Knowledge Base/` (this module takes a raw path
+vault BEFORE `init` lays down the managed root (this module takes a raw path
 and never goes through `vault.resolve_vault`, which refuses un-initialized
 roots).
 
@@ -32,7 +32,7 @@ from pathlib import Path
 from . import access, published_admission, reserved_paths
 from .collection_store.ownership import reader
 from .governance.policy import GOVERNANCE_DIRNAME, is_governance_path
-from .kbdir import managed_root_rel
+from .kbdir import Layout, bound, managed_root_key, managed_root_label, managed_root_rel
 from .vault_store import directory as store_directory
 from .vault_store import mode as store_mode
 from .vault_store import read as store_read
@@ -64,11 +64,24 @@ _MD_LINK = re.compile(r"(?<!\[)\[[^\]\[]*\]\([^)]+\)")
 _CONFLICT_NAME = re.compile(r"^(?P<base>.+) \d+(?P<ext>\.[^.]+)$")
 _CONFLICT_TOKENS = ("conflicted copy", "sync-conflict")
 
-SCOPE_NOTE = (
-    "Evermatter writes only under 'Knowledge Base/'. Everything else in the vault "
-    "is read-only input — never modified, still searchable via find "
-    "scope=\"vault\"."
-)
+def scope_note(*, layout: Layout | None = None) -> str:
+    """The write boundary, phrased for `layout`, or for the bound layout when none is given.
+
+    A `root` vault has no folder that holds everything the product writes, so the sentence names what is
+    outside it instead: the entries that the layout record lists as `unmanaged`.
+    """
+    if (bound().layout if layout is None else Layout(layout)) is Layout.ROOT:
+        scope = (
+            "Evermatter writes anywhere in the vault except dot-named entries, the import staging folder and "
+            "the entries that init found there, which the layout record lists as `unmanaged`. Those are "
+            "read-only input"
+        )
+    else:
+        scope = (
+            f"Evermatter writes only under {managed_root_label(layout=layout)}. Anything else in the vault "
+            "is read-only input"
+        )
+    return f"{scope} — never modified, still searchable via find scope=\"vault\"."
 
 
 class OverviewError(Exception):
@@ -409,7 +422,7 @@ def overview(
 ) -> dict:
     """Structure report for `root` (or the subtree `path` under it). Read-only.
 
-    Works on vaults with no initialized `Knowledge Base/` — the report simply
+    Works on vaults with no initialized managed root — the report simply
     carries `kb: {present: false}`.
     """
     from .governance import egress as _egress
@@ -604,10 +617,11 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
             }
         )
 
+    kb_key = managed_root_key()
     kb_path = managed_root_rel()
-    kb_stat = dirstats.get(kb_path)
+    kb_stat = dirstats.get(kb_key)
     kb_files = kb_stat.files_rec if kb_stat is not None else 0
-    if restricted_store_read:
+    if restricted_store_read and kb_key:
         if not rel:
             kb_present = kb_files > 0
         else:
@@ -616,7 +630,8 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
                 _walk_enters(root, kb_path, rel, include_hidden) and dirstats[""].files_rec > 0
             ) or _managed_has_file(root, kb_path, include_hidden, release_keep)
     else:
-        kb_present = store_directory.is_dir(root, kb_path)
+        # In `root` the managed root is the vault root, which exists whoever asks, so it hides nothing.
+        kb_present = store_directory.is_dir(root, kb_key)
     kb: dict = {"present": False}
     if kb_present:
         kb = {"present": True, "path": kb_path}
@@ -637,7 +652,7 @@ def _overview_report(root: Path, path: str, max_depth: int, include_hidden: bool
             (st.depth for rp, st in dirstats.items() if rp not in absent), default=0
         )
     return {
-        "scope_note": SCOPE_NOTE,
+        "scope_note": scope_note(),
         "root": rel,
         "totals": {
             "files": root_stat.files_rec,

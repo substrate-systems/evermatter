@@ -51,6 +51,7 @@ from . import (
     capabilities,
     corpus_aware,
     indexes,
+    layout,
     memory_refs,
     note_types,
     relation_registry,
@@ -75,7 +76,7 @@ from . import (
 )
 from . import project_keys as project_keys_module
 from .governance.membership import MembershipUnresolved
-from .kbdir import managed_join, managed_relative
+from .kbdir import managed_join, managed_relative, managed_root, managed_split_parts
 from .vault import (
     MISSING_CONTENT_HASH,
     InvalidSlugError,
@@ -92,6 +93,7 @@ from .vault import (
     escape_wikilinks_for_log,
     filename_adjusted_warning,
     find_body_wikilinks,
+    fit_filename,
     folder_split_warnings,
     governed_frontmatter_reason,
     kb_root,
@@ -134,7 +136,7 @@ def _plan_project_registrations(
     registry = _load_keys(vault_root)
     folders = dict(registry.project_to_folder)
     categories = dict(registry.project_to_category)
-    registry_path = kb_root(vault_root) / "_Schema" / "project-keys.yaml"
+    registry_path = Path(vault_root) / project_keys_module.registry_relpath(vault_root)
     if registry_path.exists():
         original = registry_path.read_bytes().decode("utf-8")
         text = original
@@ -164,10 +166,9 @@ def _plan_project_registrations(
         close = project_keys_module._closest_existing_key(candidate, list(folders))
         if close is not None:
             raise project_keys_module.ProjectKeyTypoError(candidate, close[0], close[1])
-        research_dir = kb_root(vault_root).joinpath(*project_keys_module.RESEARCH_PARENT)
-        folder = project_keys_module._title_case_slug(
-            candidate, [*folders.values(), *project_keys_module.child_folder_names(research_dir)]
-        )
+        parent = project_keys_module.project_folder_parent(vault_root)
+        on_disk = [] if parent is None else project_keys_module.child_folder_names(parent)
+        folder = project_keys_module._title_case_slug(candidate, [*folders.values(), *on_disk])
         if not text.endswith("\n"):
             text += "\n"
         text += (
@@ -178,7 +179,8 @@ def _plan_project_registrations(
         )
         folders[candidate] = folder
         categories[candidate] = category
-        required_project_dirs.append(kb_root(vault_root).joinpath(*project_keys_module.RESEARCH_PARENT, folder))
+        if parent is not None:
+            required_project_dirs.append(parent / folder)
         changed = True
         warnings.append(
             f"Auto-registered project key {candidate!r} (folder: {folder!r}"
@@ -725,7 +727,6 @@ def _legacy_note(
         create_parents=_planned_writes is None,
     )
     rel_note_no_ext = note_path.relative_to(vault_root).with_suffix("").as_posix()
-    new_note_wikilink = f"[[{render_wikilink_target(rel_note_no_ext, vault_root)}]]"
 
     # Resolver: the process-shared, freshness-checked instance (find's graph-
     # lane cache) — a fresh build reads + YAML-parses the whole vault per
@@ -736,6 +737,7 @@ def _legacy_note(
 
     resolver = find_module.shared_resolver(vault_root)
     resolver.add_pending(rel_note_no_ext, title=title)
+    new_note_wikilink = f"[[{render_wikilink_target(rel_note_no_ext, vault_root, resolver=resolver)}]]"
 
     sources_norm, source_warnings = _normalize_sources(
         sources, vault_root=vault_root, resolver=resolver
@@ -830,7 +832,7 @@ def _legacy_note(
         projects=projects,
         status=status,
         date_iso=stamp_iso,
-        sources=[render_wikilink_target(source, vault_root) for source in sources_norm],
+        sources=[render_wikilink_target(source, vault_root, resolver=resolver) for source in sources_norm],
         tags=tags_clean,
         content=body_clean,
         severity=severity,
@@ -1250,8 +1252,13 @@ def _type_default(
     project_registry: project_keys_module.ProjectRegistry | None,
 ) -> _Placement:
     """The folder and stem of the type's own layout: its folder, partition and stem kind."""
-    folder = kb_root(vault_root) / str(definition.folder)
-    if definition.partition == "project":
+    lay = layout.of(vault_root)
+    folder = managed_root(vault_root, layout=lay) / str(layout.area_folder(definition, lay))
+    if lay is layout.Layout.ROOT:
+        # `root` files every page flat in its area: a project, a domain or a medium is
+        # frontmatter there, so a reclassification never moves a file (decision O1).
+        pass
+    elif definition.partition == "project":
         assert project is not None  # validated above
         # Use live registry so auto-registered keys resolve to their folder.
         registry = project_registry or _load_keys(vault_root)
@@ -1275,6 +1282,15 @@ def _home_containing(
     vault_root: Path, folder: Path, home_set: homes_module.HomeSet
 ) -> homes_module.Home | None:
     """The active home whose folder holds `folder`, if any."""
+    managed = layout.managed_of(vault_root)
+    if managed.layout is layout.Layout.ROOT:
+        # A home folder is a vault-root folder in `root`; a leftover `Notes/<X>` folder is no home.
+        try:
+            parts = folder.relative_to(vault_root).parts
+        except ValueError:
+            return None
+        below = managed_split_parts(parts, layout=managed.layout, unmanaged=managed.unmanaged)
+        return None if below is None else home_set.containing(below)
     try:
         below_kb = folder.relative_to(kb_root(vault_root)).parts
     except ValueError:
@@ -1375,7 +1391,6 @@ def _place(
     )
     if home_set is None or not home_set.homes:
         return default
-    kb = kb_root(vault_root)
     if predecessor is not None:
         parent = (vault_root / predecessor).parent
         if _home_containing(vault_root, parent, home_set) is not None:
@@ -1384,7 +1399,10 @@ def _place(
         home = home_set.by_project.get(project) if project else None
     else:
         home = next((home_set.by_topic[topic] for topic in topics if topic in home_set.by_topic), None)
-    return _Placement(kb / home.folder, default.stem) if home is not None else default
+    if home is None:
+        return default
+    lay = layout.of(vault_root)
+    return _Placement(managed_root(vault_root, layout=lay) / layout.home_folder(home, lay), default.stem)
 
 
 def _resolve_path(
@@ -1402,7 +1420,7 @@ def _resolve_path(
     home_set: homes_module.HomeSet | None = None,
     topics: Sequence[str] = (),
     predecessor: str | None = None,
-    title_held: Callable[[str], bool] | None = None,
+    title_check: title_occupancy.TitleCheck | None = None,
 ) -> Path:
     placement = _place(
         vault_root=vault_root,
@@ -1438,7 +1456,11 @@ def _resolve_path(
     if create_parents:
         # The held creator refuses a folder that would sit beside a variant spelling of itself.
         _create_parent_dirs_held(vault_root, folder, [])
-    return unique_path(folder, stem, vault_root=vault_root, title_held=title_held)
+    if title_check is None:
+        return unique_path(folder, stem, vault_root=vault_root)
+    return title_check.unique_page_path(
+        folder, stem, date_prefix=_stem_prefix(definition, started=started, date_iso=date_iso)
+    )
 
 
 def _domain_folder(domain: str) -> str:
@@ -1735,8 +1757,10 @@ def _resolve_source_path(vault_root: Path, kb_relative: str) -> Path | None:
     Returns the first candidate that exists, else the historical candidate so a
     genuinely missing source still reports the path a caller would expect.
     """
-    rel = managed_relative(kb_relative)
-    base = kb_root(vault_root) / rel
+    lay = layout.of(vault_root)
+    # A citation is relative to the managed root; only `nested` spells that root as a folder to drop.
+    rel = kb_relative if lay is layout.Layout.ROOT else managed_relative(kb_relative)
+    base = managed_root(vault_root, layout=lay) / rel
     if base.suffix.lower() == ".md":
         candidates = [base.with_name(f"{base.name[:-3]}-notes.md"), base]
     else:
@@ -1920,10 +1944,17 @@ def _stem_prefix(
     return ""
 
 
-def _numbered_slug(slug: str, name_prefix: str, number: int | None) -> str:
-    """`slug` with the collision number an import plan froze for it, counted in the byte cap with the prefix."""
+def _numbered_slug(slug: str, name_prefix: str, number: int | None, *, vault_wide: bool = False) -> str:
+    """`slug` with the collision number an import plan froze for it, counted in the byte cap with the prefix.
+
+    The number is ` (<n>)` for a name that is unique across a `root` vault, and `-<n>` for every other name.
+    """
     if number is None:
         return slug
+    if vault_wide:
+        fitted = fit_filename(slug, date_prefix=name_prefix, number=number)
+        if fitted is not None:
+            return fitted[0].removeprefix(name_prefix)
     return numbered_stem(name_prefix + slug, number).removeprefix(name_prefix)
 
 
@@ -1937,6 +1968,7 @@ def planned_destination(
     domain: str | None = None,
     date_iso: str | None = None,
     name_number: int | None = None,
+    title_check: title_occupancy.TitleCheck | None = None,
     project_registry: project_keys_module.ProjectRegistry | None = None,
 ) -> str:
     """The vault-relative path `note` would create for these inputs; nothing is written.
@@ -1946,8 +1978,10 @@ def planned_destination(
     `date_iso` is the day a dated folder or name uses, today by default; a caller that
     creates the note later passes the same day to `note` as `_path_date`. `name_number` is the
     collision number that the plan gives a second page of one name, as `unique_path` would add it;
-    the caller passes the same number to `note` as `_name_number`. `project_registry` is the
-    project registry as the caller's plan leaves it, so a key the plan registers places as it will.
+    the caller passes the same number to `note` as `_name_number`. `title_check` is the plan's name
+    check: a `root` vault's page takes a name that is unique across the vault, as `note` gives it.
+    `project_registry` is the project registry as the caller's plan leaves it, so a key the plan
+    registers places as it will.
     """
     root = Path(vault_root)
     date_iso = date_iso or temporal.render_date(temporal.now())
@@ -1956,7 +1990,12 @@ def planned_destination(
     filename_slug, _warnings = resolve_filename_slug(
         title, slug, vault_root=root, date_prefix=name_prefix
     )
-    filename_slug = _numbered_slug(filename_slug, name_prefix, name_number)
+    filename_slug = _numbered_slug(
+        filename_slug,
+        name_prefix,
+        name_number,
+        vault_wide=title_check is not None and title_check.vault_wide,
+    )
     path = _resolve_path(
         vault_root=root,
         definition=definition,
@@ -1969,6 +2008,7 @@ def planned_destination(
         project_registry=project_registry,
         create_parents=False,
         home_set=homes_module.load(root),
+        title_check=title_check,
     )
     return canonical_vault_rel(root, path.relative_to(root).as_posix())
 
@@ -2190,13 +2230,16 @@ def note(
         slug,
         frozen=token_value is not None or _path_date is not None,
         resolver=link_snapshot if has_links else None,
+        title=title,
     )
     if token_value is None:
         note_path = _resolve_path(
             vault_root=root,
             definition=type_definition,
             project=project,
-            slug=_numbered_slug(filename_slug, name_prefix, _name_number),
+            slug=_numbered_slug(
+                filename_slug, name_prefix, _name_number, vault_wide=title_check.vault_wide
+            ),
             domain=placement_domain,
             medium=medium,
             started=started,
@@ -2208,7 +2251,7 @@ def note(
             home_set=home_set,
             topics=topics or (),
             predecessor=_predecessor_path,
-            title_held=title_check.held,
+            title_check=title_check,
         )
         # Re-spell the destination to the real on-disk casing *before* it is
         # bound into the draft token: creating into an existing but
@@ -2270,7 +2313,7 @@ def note(
         projects=projects,
         status=status,
         date_iso=stamp_iso,
-        sources=[render_wikilink_target(item, root) for item in sources_norm],
+        sources=[render_wikilink_target(item, root, resolver=resolver) for item in sources_norm],
         tags=tags_clean,
         content=body_clean,
         severity=severity,
