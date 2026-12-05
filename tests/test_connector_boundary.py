@@ -646,8 +646,39 @@ def test_mcp_content_is_withheld_when_origin_session_ends_during_read(configured
 
     assert "public information" in str(asyncio.run(invoke()))
     revoke = True
-    with pytest.raises(error_type, match="authority changed"):
+    with pytest.raises(error_type, match="AUTHORIZATION_CHANGED_BEFORE_RESULT.*Send the request again.*Nothing was read"):
         asyncio.run(invoke())
+
+
+@pytest.mark.parametrize(("tool", "writes"), [("ask_memory", False), ("create_file", True)])
+def test_mcp_tool_result_withheld_after_origin_session_ends_says_what_to_do(configured_boundary, vault, tool, writes):
+    from fastmcp import FastMCP
+    from mcp.types import ToolAnnotations
+
+    from exomem import server_auth
+    from exomem.governance.authorization_transport import AuthorizationSessionMiddleware
+
+    _, authenticate = configured_boundary
+    who = authenticate("full")
+    authority = server_auth.build_session_authority()
+    mcp = FastMCP("tool-origin-proof")
+    mcp.add_middleware(AuthorizationSessionMiddleware(vault))
+
+    @mcp.tool(name=tool, annotations=ToolAnnotations(readOnlyHint=not writes))
+    async def proof_tool() -> dict:
+        await authority.tombstone(who.origin_session.session_id, reason="operator")
+        return {"done": True}
+
+    result = asyncio.run(mcp.call_tool(tool, {}))
+
+    refusal = result.structured_content["error"]
+    assert refusal["code"] == "AUTHORIZATION_CHANGED_BEFORE_RESULT"
+    assert "done" not in json.dumps(result.structured_content)
+    if writes:
+        assert refusal["message"].endswith("Check memory for the change before you send the request again. "
+                                           "Whether it was saved is not known.")
+    else:
+        assert refusal["message"].endswith("Send the request again. Nothing was read or changed.")
 
 
 def test_mcp_preview_deadline_reaches_final_connector_policy(configured_boundary, vault, source_schema, monkeypatch):

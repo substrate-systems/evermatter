@@ -1275,7 +1275,15 @@ def value_refusal(
 
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
-    """Prove collection spelling for a plain append after its earlier argument checks."""
+    """Prove a held id's shape, or collection spelling for a plain append, after its earlier argument checks."""
+    if (held := arguments.get("held")) is not None:
+        # The leaf's own check of the id, so a busy save refuses a short id now and not at its replay.
+        try:
+            records._validate_held_reference(held)
+        except CollectionError as error:
+            return OpError(error.code, error.reason, collection_remediation(error),
+                           details=_json_safe_details(error.details))
+        return None  # A held id leaves the plain append below.
     # These are the fields of the plain append. Other forms can bind a row, resume a hold or start a collection first.
     plain = {"action", "collection", "item", "why", "new_fields"}  # nosemgrep: ep-word-membership -- closed facade fields.
     if arguments.get("action") != "append" or any(value is not None and key not in plain
