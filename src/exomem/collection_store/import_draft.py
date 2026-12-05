@@ -893,6 +893,7 @@ def _create_draft(root: Path, writer, request, table: _Table, read_from: str, ro
     check = (f"Check the key in the file first, because it can never change: it is {key.path}, and "
              f"{', '.join(column.path for column in others)} could also be. If one of those identifies a row instead, "
              "preview again with natural_key. ") if others and request.natural_key is None else ""
+    capture = _capture(f"{check}To keep this table, send the create call, then the start call.")
     return {
         "operation": "create",
         "from": read_from,
@@ -904,9 +905,12 @@ def _create_draft(root: Path, writer, request, table: _Table, read_from: str, ro
                    for name, spec in fields.types.items()},
         "left_out": {"mixed_types": fields.mixed, "always_empty": fields.empty, "beyond_64": fields.beyond,
                      "nested_tables": sorted(table.nested)},
-        **_capture(f"{check}To keep this table, send the create call, then the start call."),
+        **capture,
+        # Only silent capture starts a collection unasked; under the others the person asked or confirmed the create.
         "create": _route({"action": "create", "manifest_path": path, "manifest_text": text,
-                          "why": f"Records from the saved file {Path(source_ref).name}", "automatic": True}),
+                          "why": f"Records from the saved file {Path(source_ref).name}",
+                          **({"automatic": True} if automatic_collection.allows_automatic(
+                              capture["proactive_capture"]) else {})}),
         "start": _route({"action": "import", "collection": cid, "import_request": start}),
     }
 

@@ -82,7 +82,7 @@ Each call through a saved import SHALL name the fields that the refresh would cl
 
 ### Requirement: A preview drafts a collection from a table
 
-A preview of a table without a `collection` SHALL return a `records.create` call with `automatic: true` that is ready to send as it is, and the start call to send after it. The title SHALL be the preview's `title`, or come from the file's name and the row path.
+A preview of a table without a `collection` SHALL return a `records.create` call that is ready to send as it is, and the start call to send after it. The create SHALL carry `automatic: true` when the effective `proactive_capture` is `silent`, and SHALL NOT carry it otherwise. The title SHALL be the preview's `title`, or come from the file's name and the row path.
 
 #### Scenario: Three calls make a collection
 
@@ -93,6 +93,11 @@ A preview of a table without a `collection` SHALL return a `records.create` call
 
 - **WHEN** an agent drafts a collection from each of the tables `home.players[]` and `away.players[]` of one file and names no title
 - **THEN** the two drafts have different titles and manifest paths
+
+#### Scenario: The person confirms the create
+
+- **WHEN** the effective `proactive_capture` is `advisory`, and the agent sends the drafted create and the start call after the person confirms
+- **THEN** the collection is created and holds the rows
 
 ### Requirement: A preview drafts no create where the rows may be kept
 

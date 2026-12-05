@@ -83,6 +83,11 @@ def _refuse(bound: str, reason: str, **details: Any) -> Never:
     raise collections.CollectionError("AUTOMATIC_CREATION_REFUSED", f"{reason}; {way}", {"bound": bound, **details})
 
 
+def allows_automatic(disposition: str) -> bool:
+    """Whether a create may carry `automatic` under this `proactive_capture`: only silent capture starts one unasked."""
+    return disposition == "silent"
+
+
 def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> None:
     """Refuse an automatic create whose caller or manifest is outside the bounds that read no create record.
 
@@ -91,7 +96,7 @@ def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> 
     from . import envelope
 
     disposition = envelope.active()["proactive_capture"]
-    if disposition != "silent":
+    if not allows_automatic(disposition):
         _refuse(
             "proactive_capture",
             f"automatic creation needs proactive_capture silent, and it is {disposition}",

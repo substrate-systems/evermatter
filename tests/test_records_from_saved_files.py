@@ -397,6 +397,14 @@ def test_under_advisory_capture_the_draft_states_the_save_reply_rule_to_propose_
     assert draft["next"].startswith(table_calls.keep_rule()) and "after they confirm" in draft["next"]
 
 
+def test_under_advisory_capture_the_create_sent_after_the_person_confirms_is_kept(store):
+    """Defect: the drafted create always carried automatic: true, which only silent capture allows, so the create that
+    the person confirmed was refused."""
+    envelope.set_disposition("proactive_capture", "advisory")
+    cid, _draft = keep(store, save(store, "loans.csv", "id,title\n1,Atlas\n2,Herbal\n"))
+    assert sorted(row["title"] for row in stored_rows(store, cid).values()) == ["Atlas", "Herbal"]
+
+
 def test_a_key_named_as_a_list_of_one_field_is_taken(store):
     """Defect: a collection's natural_key is a list, so an agent sends that shape, and the preview refused it."""
     path = save(store, "loans.csv", "id,code,title\n1,A1,Atlas\n2,B2,Herbal\n")
