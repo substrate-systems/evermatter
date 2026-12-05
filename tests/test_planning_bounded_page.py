@@ -223,3 +223,27 @@ def test_an_authorised_body_left_out_of_the_byte_budget_marks_the_page_partial(p
     assert len(reply["rows"]) == 3
     assert sum("body" in row for row in reply["rows"]) == 2
     assert len({row["item_version"] for row in reply["rows"]}) == 3
+
+
+def test_a_window_holds_an_item_timed_during_its_last_day(store, tmp_path):
+    from test_planning_mutation import _manifest
+
+    timed = f"{FIRST}T21:30:00-05:00"
+    manifest = manifest_text("planning").removesuffix("---\n") + "    starts_at: {type: datetime}\n    note: {type: string}\n---\n"
+    store.create_collection(manifest_path("planning"), manifest, why="create the schedule", scaffold=False)
+    store.append_record(CID, item_key=KEY, item={"title": "Call the station", "kind": "outcome", "starts_at": timed,
+                                                  "note": "Saturday"}, why="plan the call")
+    assert [row["plan_id"] for row in window(store, FIRST, column="starts_at")["rows"]] == [KEY]
+    assert window(store, SECOND, column="starts_at")["state"] == "none"
+    with pytest.raises(OpError, match="type date or datetime"):
+        window(store, FIRST, column="note")
+
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
+    path = "Knowledge Base/Planning/Work/_collection.md"
+    planning.create_collection(tmp_path, path, _manifest().replace("    area:\n", "    starts_at:\n      type: datetime\n    area:\n"),
+                               why="create the schedule")
+    planning.add(tmp_path, path, item={"title": "Call the station", "kind": "outcome", "starts_at": timed},
+                 plan_id=KEY, why="plan the call")
+    page = plan_memory(tmp_path, "query", collection=path, bounded=True, date_column="starts_at", date_from=FIRST, date_to=FIRST)
+    assert [row["plan_id"] for row in page["rows"]] == [KEY]

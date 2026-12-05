@@ -106,6 +106,11 @@ The Planning query SHALL accept one collection and either an inclusive absolute 
 - **WHEN** a caller supplies a date window for an authorised Planning collection with a ready index that proves the bounded interval
 - **THEN** the query reads one bounded page with no collection-wide scan
 
+#### Scenario: A timed item on the window's last day is in the window
+
+- **WHEN** the window's field holds a date and time, and an item falls late on the window's last day in its own offset
+- **THEN** the page holds that item, and a field that holds neither a date nor a date and time is refused
+
 ### Requirement: A current read that no seek serves uses the ordinary query
 
 When no ready index proves a window, when release varies by row, or when the collection keeps its items in files, the current read SHALL answer the same scope through the ordinary bounded Planning query, with the same page shape and the authorised bodies from the same snapshot. Where that query refuses, the current read SHALL return its refusal, which names what to change.
@@ -122,7 +127,7 @@ When no ready index proves a window, when release varies by row, or when the col
 
 #### Scenario: A large collection without an index is refused with the remedy
 
-- **WHEN** the ordinary query refuses a window of a stored collection for its cost
+- **WHEN** the ordinary query refuses a window of a stored collection because the window's rows need more visits than one read allows
 - **THEN** the refusal names an index on lifecycle, then the date field, and one release for every item
 
 ### Requirement: Planning returns the current version and authorised detail
