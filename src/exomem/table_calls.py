@@ -130,8 +130,8 @@ def _json_walk_limit(inspection: Inspection) -> str:
             "only the table that mapping.rows names.")
 
 
-def _text_table(content: str) -> tuple[str, int] | None:
-    """`(format, rows)` of text that is one JSON or CSV table as a whole, else None.
+def _text_table(content: str) -> tuple[str, int, int] | None:
+    """`(format, tables, rows of the largest)` of text that is JSON holding tables or one CSV table as a whole, else None.
 
     A text save keeps no file, so nothing names the format: the text counts as a table only when it parses whole as
     JSON that holds a table, or as CSV with a header and at least two rows that all have the same two or more fields.
@@ -151,7 +151,7 @@ def _text_table(content: str) -> tuple[str, int] | None:
         document = None
     if document is not None:
         tables = json_tables(document)
-        return ("json", max(table.rows for table in tables)) if tables else None
+        return ("json", len(tables), max(table.rows for table in tables)) if tables else None
     lines = [line for line in content.splitlines() if line.strip()]
     if len(lines) < 3:  # a header and two rows, as a JSON table needs two: two lines of prose are no table
         return None
@@ -159,11 +159,11 @@ def _text_table(content: str) -> tuple[str, int] | None:
     width = len(rows[0])
     if width < 2 or any(len(row) != width for row in rows):
         return None
-    return "csv", len(rows) - 1
+    return "csv", 1, len(rows) - 1
 
 
 def text_reply(vault_root: Path, content: str) -> dict[str, Any] | None:
-    """The `tables` section of a text save whose content is one JSON or CSV table, or None for any other text.
+    """The `tables` section of a text save whose content is JSON holding tables or one CSV table, or None for other text.
 
     An import reads only a kept file, and a text save keeps none, so the reply names the door that keeps the same text
     as a file: that save's reply then lists the tables with their previews.
@@ -172,14 +172,16 @@ def text_reply(vault_root: Path, content: str) -> dict[str, Any] | None:
         found = _text_table(content)
         if found is None:
             return None
-        fmt, rows = found
-        text = f"This text holds a table of {rows} row{'s' if rows != 1 else ''}, but a text save keeps no file to import."
+        fmt, count, rows = found
+        held = (f"a table of {rows} row{'s' if rows != 1 else ''}" if count == 1
+                else f"{count} tables, the largest of {rows} rows")
+        text = f"This text holds {held}, but a text save keeps no file to import."
         if may_preview(vault_root):
             from . import capabilities
 
             door = capabilities.active_tools_text("preserve_evidence")
             text = (f"{keep_rule()} {text} To keep it as Records, save the same text with {door}, with a file name "
-                    f"ending in .{fmt}; its reply lists the table with its preview.")
+                    f"ending in .{fmt}; its reply lists each table with its preview.")
     except Exception:  # noqa: BLE001 -- a hint about the rows never fails the save that kept the text
         log.warning("checking a saved text for a table failed", exc_info=True)
         return None

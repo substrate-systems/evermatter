@@ -38,8 +38,12 @@ from .importer import (
 SEARCH_ROWS = 500
 #: Key candidates whose values the search looks up.
 SEARCH_CANDIDATES = 5
-#: Most collections that a preview lists, those that hold the most of the looked-up ids first.
+#: Most collections that a preview lists, those whose rows agree most first.
 LISTED_COLLECTIONS = 5
+#: Collections, holding the most of the looked-up ids, whose rows a preview compares before it keeps the listed ones.
+#: Many collections number their rows from 1, so the one that holds these rows need not hold the most ids; each compare
+#: reads a manifest and the matched rows, so the share stays within the lookup's time.
+COMPARED_COLLECTIONS = 12
 #: The lookup's own share of a preview's time: reading the rows it looks up, then searching the stored keys. It counts
 #: from the start of that read, so a slow source resolution cannot use it up; the call's limit still bounds the rest.
 LOOKUP_SECONDS = 0.5
@@ -777,7 +781,10 @@ def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None
         listed = []
         keyed_by_id = {keyed.collection_id: keyed for keyed in inventory.keyed}
         ranked = sorted(best.items(), key=lambda item: -item[1][1])
-        for cid, match in ranked[:LISTED_COLLECTIONS]:
+        for cid, match in ranked[:COMPARED_COLLECTIONS]:
+            if listed and time.monotonic() >= deadline:
+                partial = True  # a collection left uncompared may hold these rows, so no create is drafted
+                break
             row, manifest, _declared = writer._collection(cid, facade_profile="records")
             text = writer.connection.execute(
                 "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
@@ -785,7 +792,9 @@ def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None
             stored = _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(text, strict=True)[0])
             matched = _matched(writer, keyed_by_id[cid], table, match[0])
             listed.append(_listed(stored, table, match, source_ref, fmt, rows, matched))
-    return {"collections": {"listed": listed, "more": max(0, len(ranked) - LISTED_COLLECTIONS), "partial": partial},
+    listed.sort(key=lambda entry: (-entry["agreement"]["agreeing"], -entry["matching"]))
+    return {"collections": {"listed": listed[:LISTED_COLLECTIONS], "more": max(0, len(ranked) - LISTED_COLLECTIONS),
+                            "partial": partial},
             "inventory": inventory}
 
 
