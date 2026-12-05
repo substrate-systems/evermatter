@@ -75,14 +75,10 @@ class Register:
 
 
 def _tieable() -> frozenset[str]:
-    """The registries a tie may name: every registered subject except this one and the domain registry.
-
-    The domain registry holds the domains a tie names, never an entry that a domain ranks.
-    """
-    from . import source_taxonomy
+    """The registries a tie may name: every registered subject except this one."""
     from .vocabulary import registry_specs
 
-    return frozenset(registry_specs()) - {NAME, source_taxonomy.DOMAIN_SPEC.name}
+    return frozenset(registry_specs()) - {NAME}
 
 
 def _tied(entry: registry.Entry) -> tuple[str, str]:
@@ -374,11 +370,12 @@ def tie_offer(spec: registry.RegistrySpec, added: Sequence[str]) -> str | None:
     """The next step that names the call tying a save's new keys to a domain.
 
     An agent that promotes a term rarely ties it unprompted, and the save's response is the one
-    place every promotion reads. Only a registry that `_tieable` names holds tieable terms.
+    place every promotion reads. The domain registry holds the domains a tie names, so its saves
+    carry no step.
     """
-    from . import capabilities
+    from . import capabilities, source_taxonomy
 
-    if not added or spec.name not in _tieable():
+    if not added or spec.name not in _tieable() or spec.name == source_taxonomy.DOMAIN_SPEC.name:
         return None
     scope = {} if spec.instance_id == registry.PUBLIC_INSTANCE else {"registry_scope": spec.instance_id}
     key = added[0] if len(added) == 1 else "<key>"

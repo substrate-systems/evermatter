@@ -714,12 +714,3 @@ def test_domain_ties_add_no_store_statement_to_the_relation_menu(
 
                 mixed_baseline = measure(relation_only)
                 assert measure(read_changed_project) <= mixed_baseline
-
-
-def test_a_tie_to_the_domain_registry_is_refused_with_the_tieable_registries(world: Path) -> None:
-    """The domain registry holds the domains a tie names, so a tie to one of its keys ranks nothing."""
-    with pytest.raises(registry.RegistryError, match="INVALID_TIE_REGISTRY") as refused:
-        _save_tie(world, "health-health", _tie("domains", "health", ["health"]))
-
-    tieable = str(refused.value).split("one of: ")[1].split(", ")
-    assert "relations" in tieable and "domains" not in tieable
