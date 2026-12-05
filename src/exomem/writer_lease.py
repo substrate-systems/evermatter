@@ -6701,9 +6701,9 @@ class LeaseManager:
 
         if not exclusive and not advance_generation:
             # No gate: this owner changes no identity, so no scanner needs ordering against it,
-            # and it holds only its own domains. It never asks for the gate while it holds them
-            # (reserved_paths forbids widening), so no domain-then-gate wait exists to invert the
-            # exclusive scanner's gate-then-domains order.
+            # and it holds only its own domains. It takes them in the exclusive scanner's sorted
+            # order and never asks for the gate while it holds them (reserved_paths forbids
+            # widening), so no wait of its own can close a cycle with the scanner.
             with ExitStack() as domains_stack:
                 for domain, mutation in domain_locks:
                     enter(domains_stack, mutation, domain)
@@ -6712,10 +6712,29 @@ class LeaseManager:
                 yield None
             return
 
+        if exclusive:
+            # Wait for each domain in sorted order and keep each one won, then for the gate. A sample
+            # that released every lock at each busy domain missed its deadline while readers kept
+            # domains busy. Holding won domains while waiting adds no cycle: a name changer only
+            # tries locks while it holds one, every scanner takes this order, and a domain-only
+            # owner never asks for the gate. Until the scanner reaches the gate, owners of domains
+            # it does not hold yet keep publishing.
+            with ExitStack() as domains_stack, ExitStack() as gate_stack:
+                for domain, mutation in domain_locks:
+                    enter(domains_stack, mutation, domain)
+                enter(gate_stack, gate, "gate")
+                generation = _read_reserved_identity_generation(self.config.state_dir, vault_root)
+                if allow_domain_reads:
+                    # Every name changer enters through the gate and keeps its domain
+                    # until publication. Domain-only readers can proceed after the drain.
+                    domains_stack.close()
+                yield generation
+            return
+
         # Try the gate and then the owner domains. A wait for a busy lock starts with nothing
-        # held. Both the scanner and the publishers give other owners room while they wait.
-        # A try never waits, so holding one lock while trying the next adds no wait-for edge. The
-        # lock won by waiting is kept, so a stream of short owners cannot take it back at release.
+        # held, so a name changer gives other owners room while it waits. A try never waits, so
+        # holding one lock while trying the next adds no wait-for edge. The lock won by waiting
+        # is kept, so a stream of short owners cannot take it back at release.
         admission = [("gate", gate), *domain_locks]
         with ExitStack() as domains_stack:
             gate_stack = ExitStack()
@@ -6751,14 +6770,6 @@ class LeaseManager:
                         break
                     else:
                         break
-                if exclusive:
-                    generation = _read_reserved_identity_generation(self.config.state_dir, vault_root)
-                    if allow_domain_reads:
-                        # Every name changer enters through the gate and keeps its domain
-                        # until publication. Domain-only readers can proceed after the drain.
-                        domains_stack.close()
-                    yield generation
-                    return
                 generation = _bump_reserved_identity_generation(self.config.state_dir, vault_root)
                 gate_stack.close()
             yield generation

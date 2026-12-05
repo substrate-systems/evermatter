@@ -1884,8 +1884,10 @@ Both optimistic samples take the gate and every owner
 domain. The final sample also bounds publication. The task walks outside those
 locks and retains its progress when it yields to foreground work. A changed
 generation invalidates the walk. An enumeration failure at an unchanged
-generation remains a failure. At each sample the task releases all locks before
-waiting for a busy domain. The fallback streams directory names and acquires
+generation remains a failure. At each sample the task waits for each owner
+domain in sorted order and keeps each one it wins, then waits for the gate, so
+a stream of readers cannot make the sample miss its deadline. Owners of domains
+that it does not hold yet keep publishing while it waits. The fallback streams directory names and acquires
 identities in bounded batches. At a foreground checkpoint it releases every
 identity lock. It resumes the candidate only when a new all-domain sample
 matches its recorded generation. It discards the candidate when that generation
