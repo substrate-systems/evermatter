@@ -9712,7 +9712,9 @@ _RESERVED_IDENTITY_LOG_LIMIT = 1 << 20
 
 
 def _reserved_identity_log_path(state_dir: Path, vault_or_cell: os.PathLike[str] | str) -> Path:
-    return _reserved_identity_generation_path(state_dir, vault_or_cell).with_suffix(".log")
+    # Tenant state beside the token, like the inventory it carries, not a log or journal: a cloud cell
+    # keeps request content out of its log files, and this file holds only private names.
+    return _reserved_identity_generation_path(state_dir, vault_or_cell).with_suffix(".changes")
 
 
 def _append_reserved_identity_log(

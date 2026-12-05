@@ -1848,6 +1848,9 @@ bounds the miss. A new original's stage is logged by the scope that creates it,
 before the custody step. More than 4,096 names, a logged name that its
 owner cannot hold, or a file that two owners claim also discard it. The log
 restarts after 1 MiB, so a standby stamped before the restart walks again. The
+change log is tenant state beside the token, like the inventory that it
+carries. It holds private names and no request content, so it is not a log or
+journal file under the cloud cell's logging rule, and its name says so. The
 carry rests on the premise of the in-process publication layer: an owner
 publishes every name that it changes before it releases its domain. The first
 promotion from a release without the log still discards the inventory. Every
