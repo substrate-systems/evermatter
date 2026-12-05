@@ -237,6 +237,17 @@ A check before an upload's body, on a store that proves a copy by HEAD, SHALL ev
 - **THEN** the request stays and the worker goes on without a second refusal, checking the copies' coverage no more than once
 - **AND** the request is dropped when its target is reached or ten minutes after its first ask, and a larger target from a later refusal replaces a smaller one without moving that expiry
 
+#### Scenario: The refusal is explained where it is answered
+
+- **WHEN** an allocation is refused inside a lock and the code that answers with the refusal has released its locks
+- **THEN** that code explains the refusal once, which reads the recorded figures and wakes the eviction worker where room may come, and a caller that reads only the code or the exception text meets the explained refusal
+
+#### Scenario: A caller who is not the owner is refused
+
+- **WHEN** a refusal for room reaches a caller whose principal is not the owner
+- **THEN** it keeps the code, the outcome, whether waiting helps, `Retry-After` and who can act, and carries no free bytes, floor, originals' bytes or evictable bytes
+- **AND** it still wakes the eviction worker where room may come
+
 #### Scenario: Eviction cannot run
 
 - **WHEN** an allocation is refused and the vault has no media store, the policy does not authorise eviction, or the store is not mounted
@@ -331,6 +342,12 @@ The media total SHALL count a page that never named a stored original as 0 bytes
 
 - **WHEN** `upload_files` is called with a `size_bytes` while the session holds its quota
 - **THEN** it refuses with `HELD_UPLOAD_QUOTA` and issues no ticket
+
+#### Scenario: A held resumable file meets the session limit
+
+- **WHEN** `upload_files` is called for a file past the one-shot limit that ends as a held file, while the session already holds files
+- **THEN** the hold quota is checked against the session limit that the commit applies, so a file that the commit would hold gets a ticket
+- **AND** one function names the hold limit of each ticket kind for the hold, the quota check, the commit and the issue check
 
 #### Scenario: The collection store is busy
 
@@ -441,6 +458,11 @@ One function SHALL report free space and bytes for originals, state, backups and
 
 - **WHEN** the recorded originals and the state exceed the volume's used bytes
 - **THEN** the other use is null and the originals carry the time of their inventory
+
+#### Scenario: The doctor line
+
+- **WHEN** `evermatter doctor` prints the disk line
+- **THEN** it says when the originals were last counted, and a non-zero size below 0.05 GiB reads "under 0.1 GiB", never "0.0 GiB"
 
 ### Requirement: The owner is warned before saves fail
 
