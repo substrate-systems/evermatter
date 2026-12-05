@@ -157,6 +157,36 @@ def test_one_cases_reads_do_not_reach_the_next_cases_recent_context(tmp_path: Pa
         assert db.execute("SELECT max(seq) FROM events").fetchone() == (2,)
 
 
+def test_one_cases_review_listing_does_not_reach_the_next_case(tmp_path: Path):
+    """Fails when the review ledger a case's queue listing stamped, or created, stays for the next case."""
+    work = tmp_path / "work"
+    kept = work / "exomem-state" / "state" / "vault-1" / state.TURN_FILES[0]
+    kept.parent.mkdir(parents=True)
+    kept.write_text('{"surfaced": {"a:1": {"first_surfaced_at": "2026-01-01T00:00:00Z"}}}')
+    created = work / "exomem-state" / "state" / "vault-2" / state.TURN_FILES[0]
+    created.parent.mkdir(parents=True)
+    settled = state.turn_rows(work)
+    kept.write_text(
+        '{"surfaced": {"a:1": {}, "b:2": {"first_surfaced_at": "2026-02-02T00:00:00Z"}}}'
+    )
+    created.write_text('{"surfaced": {"c:3": {"first_surfaced_at": "2026-02-02T00:00:00Z"}}}')
+
+    reset, differing = state.reset_turn_state(work, settled)
+
+    assert (
+        sorted(reset)
+        == [
+            "exomem-state/state/vault-1/.review-state.json",
+            "exomem-state/state/vault-2/.review-state.json",
+        ]
+        and differing == []
+    )
+    assert (
+        kept.read_text() == '{"surfaced": {"a:1": {"first_surfaced_at": "2026-01-01T00:00:00Z"}}}'
+    )
+    assert not created.exists()
+
+
 def test_a_records_store_of_another_schema_is_refused(tmp_path: Path):
     """Fails when the suite would serve a Records store whose schema this checkout cannot read."""
     from exomem.collection_store import connection, schema
