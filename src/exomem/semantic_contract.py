@@ -2437,35 +2437,58 @@ def _resolve_reference_wikilink_from_context(
     raw_target: str,
     visible: Callable[[str], bool] | None = None,
 ) -> ReferenceWikilinkResolution:
-    """Resolve against immutable context maps, in `normalize_wikilink`'s stage order.
+    """Resolve against immutable context maps, preserving union ambiguity for bare names.
 
-    The stages are the resolver's own list (`vault.wikilink_lookup_stages`): the
-    path as written, its Knowledge-Base-relative form, the stem of a bare name,
-    and the title last — so a slashed name that no path owns still reaches a
-    page titled exactly that way. Each stage decides alone: two admitted
-    matches are ambiguous, one resolves, and only an empty one falls through.
+    A slashed target follows the resolver's own stage list (`vault.wikilink_lookup_stages`):
+    the path as written, its Knowledge-Base-relative form, then the title, so a slashed
+    name that no path owns still reaches a page titled exactly that way. A bare name keeps
+    this copy's own rule: its stem and title matches are one set, so a page whose file name
+    is the name and another whose title is the name make the link ambiguous. A relation's
+    end must name one page, and `normalize_wikilink`'s stem-first answer could pick the
+    wrong one silently.
 
     `visible` restricts every match to the pages it admits (a writer's own
     view, see `vault.writer_link_visibility`); `None` matches every page.
     """
 
-    for axis, key in vault.wikilink_lookup_stages(raw_target):
-        keys: Iterable[str] = (
-            (key,)
-            if axis == "path"
-            else context.resolver_stems.get(key, ())
+    stages = vault.wikilink_lookup_stages(raw_target)
+    if not stages:
+        return ReferenceWikilinkResolution("unresolved")
+    if all(axis != "stem" for axis, _key in stages):
+        for axis, key in stages:
+            keys: Iterable[str] = (
+                (key,) if axis == "path" else context.resolver_titles.get(key, ())
+            )
+            matches = vault.wikilink_candidates(
+                context.resolver_candidates_by_key, keys,
+                title_key=key if axis == "title" else None, visible=visible,
+            )
+            if len(matches) > 1:
+                return ReferenceWikilinkResolution("ambiguous")
+            if matches:
+                return ReferenceWikilinkResolution("resolved", matches[0].path)
+        return ReferenceWikilinkResolution("unresolved")
+
+    found: set[str] = set()
+    for axis, key in stages:
+        if axis == "path":
+            continue  # a bare name's path keys name the same files its stem does
+        keys = (
+            context.resolver_stems.get(key, ())
             if axis == "stem"
             else context.resolver_titles.get(key, ())
         )
-        matches = vault.wikilink_candidates(
-            context.resolver_candidates_by_key, keys,
-            title_key=key if axis == "title" else None, visible=visible,
+        found.update(
+            candidate.path for candidate in vault.wikilink_candidates(
+                context.resolver_candidates_by_key, keys,
+                title_key=key if axis == "title" else None, visible=visible,
+            )
         )
-        if len(matches) > 1:
-            return ReferenceWikilinkResolution("ambiguous")
-        if matches:
-            return ReferenceWikilinkResolution("resolved", matches[0].path)
-    return ReferenceWikilinkResolution("unresolved")
+    if len(found) > 1:
+        return ReferenceWikilinkResolution("ambiguous")
+    if not found:
+        return ReferenceWikilinkResolution("unresolved")
+    return ReferenceWikilinkResolution("resolved", next(iter(found)))
 
 
 def resolve_reference_wikilink(

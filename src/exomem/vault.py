@@ -8639,6 +8639,26 @@ def slashed_target_is_path(vault_root: Path, cleaned: str) -> bool:
     return directory.is_dir(vault_root, managed_join(head))
 
 
+def slashed_path_check(vault_root: Path) -> Callable[[str], bool]:
+    """`slashed_target_is_path` for one sweep or request, probing each first segment once.
+
+    A vault holds a handful of top-level folders, so a page's or a sweep's links share them:
+    one probe per segment keeps the check off the per-link path. Build one per sweep or
+    request; a folder created later is seen by the next one.
+    """
+    heads: dict[str, bool] = {}
+
+    def is_path(cleaned: str) -> bool:
+        if managed_split(cleaned) is not None:
+            return True
+        head = cleaned.split("/", 1)[0]
+        if head not in heads:
+            heads[head] = slashed_target_is_path(vault_root, f"{head}/")
+        return heads[head]
+
+    return is_path
+
+
 def in_append_only_tree(rel_path: str) -> str | None:
     """Return the canonical subpath name ("Sources" or "Evidence") if matched.
 

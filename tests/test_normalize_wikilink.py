@@ -406,7 +406,7 @@ def test_retitle_and_delete_preserve_the_other_owner_of_a_colliding_extension_ke
         )
 
 
-def test_normalizer_and_semantic_references_share_the_one_stage_order(
+def test_normalizer_keeps_stem_priority_while_semantic_references_union_title_matches(
     tmp_path: Path,
 ) -> None:
     from exomem import semantic_contract
@@ -417,11 +417,9 @@ def test_normalizer_and_semantic_references_share_the_one_stage_order(
     corpus = semantic_contract.build_corpus_context(tmp_path)
 
     assert normalize_wikilink("topic", tmp_path, resolver=resolver) == ("topic", None)
-    # The same stage list decides both: the stem `topic` owns `topic.md` before the title
-    # `topic` on `other.md` is ever consulted.
     assert semantic_contract._resolve_reference_wikilink_from_context(
         corpus, "topic"
-    ).status == "resolved"
+    ).status == "ambiguous"
 
 
 def test_on_files_changed_same_rel_in_both_lists_retains_live_file(vault: Path) -> None:

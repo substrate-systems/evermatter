@@ -181,9 +181,7 @@ def test_reference_snapshot_wikilink_resolution_is_unicode_exact_and_io_free(
         ("[[unique-stem]]", "resolved", stem_path),
         (f"[[{explicit_path.removesuffix('.md')}]]", "resolved", explicit_path),
         ("[[ambiguous]]", "ambiguous", None),
-        # The stage list gives the stem precedence over the title: `collision` resolves to
-        # `Area-A/collision.md`, and `Area-B/title-collision.md`'s title is never consulted.
-        ("[[collision]]", "resolved", f"{prefix}/Area-A/collision.md"),
+        ("[[collision]]", "ambiguous", None),
         ("[[Twin Title]]", "ambiguous", None),
         ("[[ÄLPHA COLLISION]]", "ambiguous", None),
         ("[[missing target]]", "unresolved", None),
