@@ -14484,8 +14484,14 @@ class LexicalStore:
         """See the module's `phrase_candidates`; None when this catalogue cannot answer."""
         if self._sidecar_unreadable():
             return None
+        from . import bm25 as bm25_module
+
         # Stems are runs of letters, numbers and marks, so no FTS5 syntax can hide in one; quoting makes each phrase exact.
-        match = " OR ".join('"' + " ".join(phrase) + '"' for phrase in dict.fromkeys(tuple(p) for p in phrases) if phrase)
+        # A phrase spells the index's own stream, where an accented stem stands beside its plain form.
+        match = " OR ".join(
+            '"' + " ".join(form for stem in phrase for form in bm25_module.indexed_forms(stem)) + '"'
+            for phrase in dict.fromkeys(tuple(p) for p in phrases) if phrase
+        )
         if not match:
             return []
         where: list[str] = ["fts MATCH ?"]

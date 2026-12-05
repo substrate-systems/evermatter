@@ -724,6 +724,16 @@ def test_a_document_that_holds_the_talk_is_linked_to_a_recording_transcribed_bef
     assert media_jobs.MediaJobStore(vault).pending_jobs() == []  # the link write queued no comparison
 
 
+def test_a_talk_whose_every_word_carries_an_accent_is_linked(vault, speech):
+    speech["talk"] = [line.translate(str.maketrans("aeiou", "áéíóú")) for line in invented_talk(2)]
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+    subtitles = file(vault, "talk.srt", srt(speech["talk"]).encode())
+    run_worker(vault)
+
+    assert page(vault, recording)[0]["transcripts"] == [link(subtitles)]
+
+
 @needs_decoder
 def test_attached_speech_is_compared_with_the_transcripts_already_filed(vault, speech):
     import hashlib
