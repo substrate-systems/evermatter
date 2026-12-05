@@ -3179,6 +3179,7 @@ class LeaseCoordinatorClient:
             slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=check.wait_for_coordinator_slot,
         )
 
+    @call_spans.timed("coordinator.request")
     def _request_json(
         self,
         method: str,

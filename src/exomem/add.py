@@ -1209,23 +1209,25 @@ def add(
         if defer_fanout_to_terminal:
             publication_intents: list[object] = []
             created_paths = [write.path for write in writes if not os.path.lexists(write.path)]
-            custody = (
-                full_refresh_custody(vault_root, writes) if custody_before_commit and _prepare is None else None
-            )
-            committed = batch_atomic_write(
-                writes,
-                vault_root=vault_root,
-                required_guards=required_guards,
-                post_commit_fanout=False,
-                _retained_original=retained_original,
-                _vocabulary_auxiliaries=bound_outputs,
-                publication_intents_out=publication_intents,
-                _validate_prepared_bindings=validate_bindings,
-                _prepare=prepare_final if _prepare is not None else None,
-                _publish_originals=publish_original,
-                _file_commit_witness=file_commit_witness,
-                **({"_payload_custody": payload_custody} if payload_custody is not None else {}),
-            )
+            with call_spans.span("source.custody"):
+                custody = (
+                    full_refresh_custody(vault_root, writes) if custody_before_commit and _prepare is None else None
+                )
+            with call_spans.span("source.commit"):
+                committed = batch_atomic_write(
+                    writes,
+                    vault_root=vault_root,
+                    required_guards=required_guards,
+                    post_commit_fanout=False,
+                    _retained_original=retained_original,
+                    _vocabulary_auxiliaries=bound_outputs,
+                    publication_intents_out=publication_intents,
+                    _validate_prepared_bindings=validate_bindings,
+                    _prepare=prepare_final if _prepare is not None else None,
+                    _publish_originals=publish_original,
+                    _file_commit_witness=file_commit_witness,
+                    **({"_payload_custody": payload_custody} if payload_custody is not None else {}),
+                )
         else:
             batch_atomic_write(writes, vault_root=vault_root, required_guards=required_guards,
                                _vocabulary_auxiliaries=bound_outputs,
@@ -1287,9 +1289,10 @@ def add(
     from . import due_state
 
     # A new Source is outstanding from the moment it lands, so the backlog counts it now.
-    due_state.refresh_after_writes(
-        vault_root, [due_state.PageWrite(source_path.relative_to(vault_root).as_posix())]
-    )
+    with call_spans.span("source.due_state"):
+        due_state.refresh_after_writes(
+            vault_root, [due_state.PageWrite(source_path.relative_to(vault_root).as_posix())]
+        )
 
     try:
         self_path = source_path.relative_to(vault_root).as_posix()
@@ -1662,6 +1665,7 @@ def known_kind_counts(
     return [{"kind": key, "sources": count} for count, key in rows]
 
 
+@call_spans.timed("source.fanout")
 def deferred_fanout(
     vault_root: Path,
     committed: list[Path],
