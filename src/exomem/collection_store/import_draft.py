@@ -15,7 +15,7 @@ import io
 import json
 import time
 import unicodedata
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -264,44 +264,77 @@ class _Stored:
     front: Mapping[str, Any]
 
 
-def _store_collections(writer) -> Iterator[_Stored]:
-    """Each Records collection of the store whose natural key is one field, with its manifest, in one read."""
+@dataclass(frozen=True)
+class _Keyed:
+    """A Records collection whose natural key is one field: what its rows' stored natural keys are made from."""
+
+    collection_id: str
+    key: str
+    key_type: str
+    schema_version: int
+
+
+@dataclass(frozen=True)
+class _Inventory:
+    keyed: tuple[_Keyed, ...]
+    titles: frozenset[str]
+    paths: frozenset[str]
+
+
+def _inventory(writer) -> _Inventory:
+    """Every collection's title, manifest path and single-field key, from its manifest's frontmatter, in one read.
+
+    Only the frontmatter is parsed: a whole manifest per collection would spend the preview's budget in a large store.
+    """
     rows = writer.connection.execute(
-        "SELECT c.collection_id FROM collections c JOIN collection_manifests m ON m.collection_id=c.collection_id "
-        "AND m.manifest_version=c.manifest_version").fetchall()
-    for (cid,) in rows:
+        "SELECT c.collection_id,c.manifest_path,m.manifest_text FROM collections c JOIN collection_manifests m "
+        "ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version").fetchall()
+    keyed, titles, paths = [], set(), set()
+    for cid, path, text in rows:
+        paths.add(path)
         try:
-            row, manifest, _declared = writer._collection(cid, facade_profile="records")
-        except collections.CollectionError:
+            front = vault.parse_frontmatter(text, strict=True)[0]
+        except (vault.FrontmatterError, ValueError):
             continue
-        if manifest.derived or len(manifest.schema.natural_key) != 1:
+        if isinstance(front.get("title"), str):
+            titles.add(front["title"])
+        schema = front.get("item_schema") if isinstance(front.get("item_schema"), Mapping) else {}
+        key = schema.get("natural_key")
+        fields = schema.get("fields") if isinstance(schema.get("fields"), Mapping) else {}
+        if (front.get("semantic_profile") != "records" or front.get("derived") is True
+                or not (isinstance(key, list) and len(key) == 1 and isinstance(key[0], str))):
             continue
-        text = writer.connection.execute(
-            "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
-            (cid, row["manifest_version"])).fetchone()[0]
-        yield _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(text, strict=True)[0])
+        spec = fields.get(key[0])
+        key_type = spec.get("type") if isinstance(spec, Mapping) else None
+        version = front.get("schema_version")
+        if isinstance(key_type, str) and type(version) is int:
+            keyed.append(_Keyed(cid, key[0], key_type, version))
+    return _Inventory(tuple(keyed), frozenset(titles), frozenset(paths))
 
 
-def _matches(writer, stored: _Stored, values: list) -> int:
-    """How many of `values` name a current row of the collection: their item keys, through its key index."""
-    [name] = stored.manifest.schema.natural_key
-    keys = {collections.derived_item_key(stored.manifest, {name: value}) for value in values}
-    keys.discard(None)
-    if not keys:
-        return 0
-    found = 0
-    listed = sorted(keys)
-    for start in range(0, len(listed), 500):
-        part = listed[start:start + 500]
-        found += writer.connection.execute(
-            f"SELECT COUNT(*) FROM items WHERE collection_id=? AND item_key IN ({','.join('?' * len(part))})",
-            (stored.collection_id, *part)).fetchone()[0]
+def _serialized(keyed: _Keyed, values: list) -> list[str]:
+    """The stored natural keys that `values` would have in a collection keyed like `keyed`."""
+    found = []
+    for value in values:
+        try:
+            found.append(collections.natural_key_serialization(
+                keyed.schema_version, [keyed.key], {keyed.key: value}, field_types={keyed.key: keyed.key_type}))
+        except ValueError:
+            continue
     return found
 
 
-def _key_fits(stored: _Stored, key_type: str) -> bool:
-    [name] = stored.manifest.schema.natural_key
-    declared = stored.manifest.schema.fields[name].type
+def _counts(writer, collection_ids: list[str], keys: list[str]) -> dict[str, int]:
+    """How many of `keys` each collection holds as a current row, through its natural-key index, in one query."""
+    if not keys or not collection_ids:
+        return {}
+    marks = ",".join("?" * len(collection_ids)), ",".join("?" * len(keys))
+    return dict(writer.connection.execute(
+        f"SELECT collection_id,COUNT(*) FROM items WHERE collection_id IN ({marks[0]}) AND natural_key IN ({marks[1]}) "
+        "GROUP BY collection_id", (*collection_ids, *keys)).fetchall())
+
+
+def _key_fits(declared: str, key_type: str) -> bool:
     # `new_collection` types every JSON number as number, and both types store a whole number alike.
     return declared == key_type or (key_type == "integer" and declared == "number")
 
@@ -462,23 +495,13 @@ def _title(source_ref: str, rows: _Rows | None, tables: tuple, requested: Any) -
     return f"{stem} {' '.join(names)}"
 
 
-def _unused_title(writer, title: str) -> tuple[str, bool]:
+def _unused_title(inventory: _Inventory, title: str) -> tuple[str, bool]:
     """`title`, or `title` with a number when a collection has that title or would have its folder."""
-    rows = writer.connection.execute("SELECT manifest_path FROM collections").fetchall()
-    paths = {path for (path,) in rows}
-    titles = {stored.title for stored in _titled(writer)}
     candidate, number = title, 2
-    while candidate in titles or automatic_collection.manifest_path(vault.sanitize_title_filename(candidate)) in paths:
+    while (candidate in inventory.titles
+           or automatic_collection.manifest_path(vault.sanitize_title_filename(candidate)) in inventory.paths):
         candidate, number = f"{title} {number}", number + 1
     return candidate, candidate != title
-
-
-def _titled(writer) -> Iterator[Any]:
-    for (cid,) in writer.connection.execute("SELECT collection_id FROM collections").fetchall():
-        try:
-            yield writer._collection(cid, facade_profile="records")[1]
-        except collections.CollectionError:
-            continue
 
 
 def _route(arguments: Mapping[str, Any]) -> dict[str, Any]:
@@ -581,34 +604,49 @@ def preview(root: Path, writer, request) -> dict[str, Any]:
         "errors": sample.errors,
         "collections": found.get("collections", {"listed": [], "partial": False}),
     })
-    reply["draft"] = _create_draft(root, writer, request, table, complete, rows, tables, fmt, source.ref, mapping)
+    reply["draft"] = _create_draft(root, writer, request, table, complete, rows, tables, fmt, source.ref, mapping,
+                                   found.get("inventory"))
     return reply
 
 
 def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None, deadline: float) -> dict[str, Any]:
-    """The collections whose stored keys match the first values of the table's key candidates."""
+    """The collections whose stored keys match the first values of the table's key candidates.
+
+    Collections whose keys serialize alike share one indexed query per candidate, so the cost grows with the
+    kinds of key in the store, not with the number of collections.
+    """
     candidates = table.candidates()[:SEARCH_CANDIDATES]
-    listed, partial = [], False
     if not candidates:
         return {"collections": {"listed": [], "partial": False}}
+    partial = False
+    best: dict[str, tuple[_Column, int, int]] = {}
     with writer.read_snapshot():
-        for stored in _store_collections(writer):
-            if time.monotonic() >= deadline:
-                partial = True
-                break
-            best = None
+        inventory = _inventory(writer)
+        groups: dict[tuple[int, str, str], list[_Keyed]] = {}
+        for keyed in inventory.keyed:
+            groups.setdefault((keyed.schema_version, keyed.key, keyed.key_type), []).append(keyed)
+        for (_version, _key, key_type), members in groups.items():
             for column in candidates:
-                key_type = _key_type(table, column)
-                if not _key_fits(stored, key_type):
+                if time.monotonic() >= deadline:
+                    partial = True
+                    break
+                if not _key_fits(key_type, _key_type(table, column)):
                     continue
                 values = [_typed(table, column, value) for value in column.values[:SEARCH_ROWS]]
-                count = _matches(writer, stored, values)
-                if count and (best is None or count > best[1]):
-                    best = (column, count, len(values))
-            if best is not None:
-                listed.append(_listed(stored, table, best, source_ref, fmt, rows))
+                found = _counts(writer, [keyed.collection_id for keyed in members], _serialized(members[0], values))
+                for cid, count in found.items():
+                    if count and (cid not in best or count > best[cid][1]):
+                        best[cid] = (column, count, len(values))
+        listed = []
+        for cid, match in best.items():
+            row, manifest, _declared = writer._collection(cid, facade_profile="records")
+            text = writer.connection.execute(
+                "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+                (cid, row["manifest_version"])).fetchone()[0]
+            stored = _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(text, strict=True)[0])
+            listed.append(_listed(stored, table, match, source_ref, fmt, rows))
     listed.sort(key=lambda entry: -entry["matching"])
-    return {"collections": {"listed": listed, "partial": partial}}
+    return {"collections": {"listed": listed, "partial": partial}, "inventory": inventory}
 
 
 def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, rows: _Rows | None) -> dict[str, Any]:
@@ -644,7 +682,8 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
 
 
 def _create_draft(root: Path, writer, request, table: _Table, complete: bool, rows: _Rows | None, tables: tuple,
-                  fmt: str, source_ref: str, mapping: Mapping[str, Any]) -> dict[str, Any]:
+                  fmt: str, source_ref: str, mapping: Mapping[str, Any],
+                  found_inventory: _Inventory | None = None) -> dict[str, Any]:
     named = mapping.get("fields") if isinstance(mapping.get("fields"), Mapping) else {}
     key, others, reason = _key_choice(table, request.natural_key)
     if key is None:
@@ -657,7 +696,11 @@ def _create_draft(root: Path, writer, request, table: _Table, complete: bool, ro
     if named_key is None:
         fields.types[key_name] = _key_type(table, key)
     _with_time(fields, mapping.get("time"))
-    title, renamed = _unused_title(writer, _title(source_ref, rows, tables, request.title))
+    inventory = found_inventory
+    if inventory is None:
+        with writer.read_snapshot():
+            inventory = _inventory(writer)
+    title, renamed = _unused_title(inventory, _title(source_ref, rows, tables, request.title))
     saved = _saved_name(source_ref, {})
     import_mapping: dict[str, Any] = {**({"rows": rows.text} if rows is not None else {}), "fields": fields.mapping,
                                       **({"time": mapping["time"]} if "time" in mapping else {}), "on_invalid": "skip"}
@@ -719,10 +762,12 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
         key = table.columns.get(path) if isinstance(path, str) else None
     else:
         best = 0
+        keyed = _Keyed(cid, key_name, manifest.schema.fields[key_name].type, manifest.schema.version)
         with writer.read_snapshot():
-            for column in table.candidates():
-                if _key_fits(stored, _key_type(table, column)):
-                    count = _matches(writer, stored, [_typed(table, column, value) for value in column.values])
+            for column in table.candidates()[:SEARCH_CANDIDATES]:
+                if _key_fits(keyed.key_type, _key_type(table, column)):
+                    values = [_typed(table, column, value) for value in column.values[:SEARCH_ROWS]]
+                    count = _counts(writer, [cid], _serialized(keyed, values)).get(cid, 0)
                     if count > best:
                         key, best = column, count
     if key is None or key.values is None and key_name not in named:
@@ -740,12 +785,26 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
         if saved is not None:
             revised = automatic_collection.with_saved_import(
                 revised, saved, {"format": request.format, "mapping": import_mapping})
-        guards = writer.validate_revision(cid, manifest_text=revised)["lifecycle_guards"]
+        # The revise itself validates every stored row under the writer's lock. The draft only proves that the
+        # manifest parses with its saved imports, so a large collection's preview stays within its budget.
+        proposed = collections.parse_manifest_bytes(root, root / manifest.path, revised.encode("utf-8"))
+        importer.saved_imports(proposed, vault.parse_frontmatter(revised, strict=True)[0])
+        guards = {"expected_manifest_hash": manifest.manifest_version.hash,
+                  "expected_container_hash": writer._container(row)}
     except collections.CollectionError as error:
         return {"none": f"the collection's manifest cannot be edited in place: {error.reason}"}
-    key_values = [_typed(table, key, value) for value in (key.values or [])]
-    with writer.read_snapshot():
-        matching = _matches(writer, stored, key_values) if key.values is not None else None
+    keyed = _Keyed(cid, key_name, manifest.schema.fields[key_name].type, manifest.schema.version)
+    values = [_typed(table, key, value) for value in (key.values or [])]
+    matching, checked = None, 0
+    if key.values is not None:
+        matching = 0
+        with writer.read_snapshot():
+            # Counted in indexed chunks until the budget ends; a count that it stopped says "at least".
+            while checked < len(values) and (not checked or time.monotonic() < deadline):
+                part = _serialized(keyed, values[checked:checked + 500])
+                matching += _counts(writer, [cid], part).get(cid, 0)
+                checked += len(values[checked:checked + 500])
+    counted = matching is not None and checked == table.rows
     setting, act = _disposition()
     start = {"mode": "start", "source_ref": source.ref,
              **({"mapping": saved} if saved is not None else {"format": request.format, "mapping": import_mapping})}
@@ -753,15 +812,16 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
         "operation": "revise",
         "from": "every row" if complete else f"the first {table.rows} rows, within the time limit",
         "key": {"field": key_name, "path": key.path},
-        "rows": {"read": table.rows, "match_stored": matching,
-                 "would_insert": None if matching is None else table.rows - matching},
+        "rows": {"read": table.rows, "checked": checked, "match_stored": matching if counted else None,
+                 "match_stored_at_least": None if counted else matching,
+                 "would_insert": table.rows - matching if counted else None},
         "added_fields": {name: {"path": fields.paths.get(name), "type": added[name]} for name in added},
         "left_out": {"declared_names": fields.declared, "mixed_types": fields.mixed, "always_empty": fields.empty,
                      "beyond_64": fields.beyond, "nested_tables": sorted(table.nested)},
         **({"saved_imports_full": f"the collection holds {importer.MAX_SAVED_IMPORTS} saved imports, so the start "
                                   "call carries the whole mapping"} if full else {}),
         "proactive_capture": setting,
-        "next": (f"An import inserts the {table.rows - matching} rows that match no stored row. " if matching is not None
+        "next": (f"An import inserts the {table.rows - matching} rows that match no stored row. " if counted
                  and table.rows > matching else "") + f"Review the fields, then {act}. Then send the start call.",
         "revise": _route({"action": "revise", "collection": cid, "manifest_text": revised, **guards,
                           "why": f"Add the fields of the saved file {Path(source.ref).name}"}),

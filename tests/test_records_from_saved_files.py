@@ -128,7 +128,8 @@ def test_an_agent_keeps_an_export_as_records_extends_it_from_a_second_file_and_r
     assert (match["collection_id"], match["matching"], match["looked_up"]) == (cid, 6, 7)
     extended = send(store, match["extension"]["preview"])["draft"]
     assert extended["operation"] == "revise"
-    assert extended["rows"] == {"read": 7, "match_stored": 6, "would_insert": 1}
+    assert extended["rows"] == {"read": 7, "checked": 7, "match_stored": 6, "match_stored_at_least": None,
+                                "would_insert": 1}
     assert "name" in extended["left_out"]["declared_names"]
     assert set(extended["added_fields"]) == {"kind", "hours"}
     send(store, extended["revise"])
