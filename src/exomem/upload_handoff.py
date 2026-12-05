@@ -633,12 +633,15 @@ def prepare_batch(
 def _batch_reply(issued: list[dict], lane: str) -> dict:
     """One reply for a batch: each ticket as its own handoff descriptor, then the steps that send them all."""
     first = issued[0]
+    # Each reply's steps are the closed set this module builds (send, page, save), each at most once,
+    # so they are indexed by their own step token.
+    by_step = [{step["step"]: step for step in reply["next"]} for reply in issued]
     tickets = []
-    for reply in issued:
+    for reply, steps_of in zip(issued, by_step, strict=True):
         ticket = {key: value for key, value in reply.items() if key not in _SHARED_REPLY_PARTS}
-        page = next((step["url"] for step in reply["next"] if step["step"] == "page"), None)
-        tickets.append({**ticket, **({"page": page} if page is not None else {})})
-    sends = [next(step for step in reply["next"] if step["step"] == "send") for reply in issued]
+        page = steps_of.get("page")
+        tickets.append({**ticket, **({"page": page["url"]} if page is not None else {})})
+    sends = [steps_of["send"] for steps_of in by_step]
     count = len(issued)
     shell = " ; ".join(
         send["shell"].replace("<token>", f"<token {number}>").replace("<file>", f"<file {number}>")
@@ -654,7 +657,7 @@ def _batch_reply(issued: list[dict], lane: str) -> dict:
                   f"a send that keeps nothing leaves its upload usable for up to {MAX_SENDS} sends; a send that "
                   "fails after its file arrives uses up only that upload."),
          "shell": shell, "cli": cli},
-        *[step for step in first["next"] if step["step"] == "save"],
+        *([by_step[0]["save"]] if "save" in by_step[0] else []),
     ]
     saved = "saves_to" in first
     return {
