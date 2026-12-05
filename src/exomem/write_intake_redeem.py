@@ -15,7 +15,7 @@ import logging
 import sqlite3
 import time
 from collections.abc import Mapping
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -128,7 +128,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         write_intake_kept,
         writer_lease,
     )
-    from .governance.principal import current_principal
+    from .governance.principal import current_principal, request_scope
 
     if overrides is not None and not isinstance(overrides, Mapping):
         raise OpError(
@@ -211,8 +211,10 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         running.phase = phase
     token = write_intake._REDEEM.set(running)  # noqa: SLF001
     try:
-        # The merged call resolves this row's pinned files, and no others, past the scope check.
-        with write_intake_pins.redeeming(taken.scope, taken.pins):
+        # The merged call runs as the caller whose ownership and claim this redeem checked, and it
+        # resolves this row's pinned files, and no others, past the scope check.
+        caller = request_scope(principal) if principal is not None else nullcontext()
+        with caller, write_intake_pins.redeeming(taken.scope, taken.pins):
             result = writer_lease.invoke_command(
                 command,
                 *injected,
