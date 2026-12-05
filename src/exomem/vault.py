@@ -1153,21 +1153,23 @@ def _first_free_name(
 
 
 def _stored_folder_keys(vault_root: Path, directory: Path, name: str) -> set[str] | None:
-    """The name keys of the folder's entries in the store, or None when ``name`` is no stored page.
+    """The name keys of the folder's entries in the store, or None when the store owns no file named ``name``.
 
-    A stored page may have no file yet, so the disk listing would call its name free. The store
-    lists the pages and the folders that hold pages; a file that the store does not hold as a page
+    A stored page may have no file yet, so the disk listing would call its name free. The store lists
+    the pages, the binaries and the folders that hold either, under every spelling of the folder: its
+    commit refuses a name that matches another spelling's by key. A file that the store does not own
     takes the disk listing, which has it.
     """
-    from .vault_store import read
+    from .vault_store import mode, ownership, read
 
     root = Path(vault_root)
     folder = relative_posix(directory, root)
     folder = "" if folder == "." else folder
-    if not read.serves(root, f"{folder}/{name}" if folder else name):
+    owned = ownership.classify(f"{folder}/{name}" if folder else name)
+    if owned not in (ownership.Ownership.PAGE, ownership.Ownership.BINARY) or not mode.store_mode_for_reads(root):
         return None
     with read.snapshot(root) as view:
-        return {vault_name_key(child.name) for child in view.children(folder)}
+        return set(view.child_keys(folder))
 
 
 @dataclass

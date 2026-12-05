@@ -27,11 +27,13 @@ from .. import epistemic_graph, lexstore, vault
 from ..cli_ops import OpError
 from ..collection_store import connection
 from . import (
+    case_check,
     derivation,
     derive,
     mode,
     name_mention_pass,
     ownership,
+    path_keys,
     read,
     rederive,
     relationships,
@@ -1029,6 +1031,8 @@ def commit(
         revision = row[1] + 1
         before = read.vault_triple(tx, row[1])
         check(tx, change.expect)
+        # Read before the statements: once the commit's rows exist, they hide that a folder spelling is new.
+        newly_occupied = case_check.plan(tx, change) if change.origin is Origin.GOVERNED else None
         # Read before the puts land: the overlay's stored bytes are the version this commit replaces.
         settle = overlay and rederive.changes_rows(
             tx, writer.root, change.paths, {put.rel: put.body for put in change.puts},
@@ -1060,6 +1064,20 @@ def commit(
             _delete_binary(tx, binary, audit)
         for binary_move in change.binary_moves:
             _move_binary(tx, binary_move, revision, audit)
+        path_keys.record(
+            tx,
+            added=(
+                *(put.rel for put in change.puts), *(move.dst for move in change.moves),
+                *(record.rel for record in change.binaries), *(move.dst for move in change.binary_moves),
+            ),
+            removed=(
+                *(page.rel for page in change.deletes), *(move.src for move in change.moves),
+                *(binary.rel for binary in change.binary_deletes), *(move.src for move in change.binary_moves),
+            ),
+        )
+        if newly_occupied is not None:
+            # An outside edit imports at the person's path, so only a governed commit is refused.
+            case_check.verify(tx, newly_occupied)
         relationship_paths: list[str] = []
         if change.relationship_change is not None:
             affected = relationships.apply(

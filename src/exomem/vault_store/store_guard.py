@@ -93,6 +93,8 @@ REGISTRY: dict[str, Mapped | Excluded] = {
     **_mapped("released_links", "wikilink_keys"),
     **_mapped("released_units", "semantic_units", "unit_row_keys", "unit_revisions"),
     # Excluded.
+    **_excluded("holds a path and its case key and no text; the case check and the live twin count read it on trusted connections",
+                "store_path_keys"),
     **_excluded("holds a unit ref or id and no path; a reader reaches the unit through store_unit_ids",
                 "store_unit_aliases", "store_unit_anchor_requests"),
     **_excluded("holds path, hash and size and no text; trusted readers and the per-path chain decide it",

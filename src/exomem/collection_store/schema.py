@@ -103,6 +103,7 @@ VAULT_STORE_TABLES = (
     "store_mode_objects",
     "store_pages",
     "store_binaries",
+    "store_path_keys",
     "store_manifest",
     "store_projection_queue",
     "store_held",
@@ -1518,6 +1519,16 @@ HELD_BY_COLLECTION_INDEX = (
     "CREATE INDEX IF NOT EXISTS held_candidates_by_collection ON held_candidates(collection_id, held_id)")
 
 
+#: The case key of each stored page and binary path (design D15 step 1). A side table that is not a revision:
+#: no column joins the page or binary tables, so a release without it reads and writes them as before, and
+#: its next start's fill (`vault_store.path_keys.fill`) catches up. The index serves the case check's seeks.
+STORE_PATH_KEYS = (
+    "CREATE TABLE IF NOT EXISTS store_path_keys("
+    "path TEXT PRIMARY KEY, path_key TEXT NOT NULL) STRICT, WITHOUT ROWID",
+    "CREATE INDEX IF NOT EXISTS store_path_keys_by_key ON store_path_keys(path_key, path)",
+)
+
+
 def ensure_schema(conn: Connection) -> int:
     """Apply packaged revisions in one writer-owned immediate transaction."""
     # Store libraries load with the first store, not with every CLI import.
@@ -1557,6 +1568,10 @@ def ensure_schema(conn: Connection) -> int:
             # release without it reads and writes the same rows (design D14). It lives with the idempotent
             # statements, so a writer of any release that opens the store may create it.
             raw.execute(HELD_BY_COLLECTION_INDEX)
+            if target >= VAULT_STORE_SCHEMA_VERSION:
+                from ..vault_store import path_keys
+
+                path_keys.ensure(raw)
             if target >= 5:
                 from . import typed_storage
 
