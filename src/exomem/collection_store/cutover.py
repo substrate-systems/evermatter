@@ -40,6 +40,7 @@ from pathlib import Path
 from .. import records, state_paths, writer_lease
 from .. import structured_collections as collections
 from ..maintenance_jobs import plan_identity, require_current_plan
+from ..vault_store import availability
 from . import (
     admission,
     capability,
@@ -75,6 +76,9 @@ BACKUP_CHANGED = "COLLECTIONS_CUTOVER_BACKUP_CHANGED"
 BACKUP_EXISTS = "COLLECTIONS_CUTOVER_BACKUP_EXISTS"
 MIGRATION_INCOMPLETE = "COLLECTIONS_CUTOVER_MIGRATION_INCOMPLETE"
 STORE_MODE_MIGRATE = "COLLECTIONS_CUTOVER_STORE_MODE_MIGRATE"
+#: How a store-mode vault brings a collection that is still in files into the store.
+FILE_COLLECTION_REMEDY = (f"run {availability.ROLLBACK}, then `evermatter collections migrate`, then "
+                          "`evermatter store-mode migrate`")
 #: Why the backup records the derived rows' file and does not copy it.
 DERIVED_NOT_COPIED = ("its rows rebuild from the store's import log and the sources the vault preserves, so the "
                       "backup names the file by size and sha256 and copies nothing")
@@ -141,10 +145,8 @@ def _steps(row, store_mode):
         if strategy != conversion.MARKDOWN_ITEMS:
             return [], None
         if store_mode:
-            from ..vault_store import cli_fence
-
             return [], _blocker(STORE_MODE_MIGRATE, "the collection is still in files, and a store-mode vault cannot "
-                                f"migrate it: {cli_fence.FILE_COLLECTION_REMEDY}, then preview again", row["path"])
+                                f"migrate it: {FILE_COLLECTION_REMEDY}, then preview again", row["path"])
         return [MIGRATE, CONVERT], None
     if strategy == conversion.MARKDOWN_ITEMS:
         return [CONVERT if row["view_mode"] != summary_module.SUMMARY else REWRITE], None

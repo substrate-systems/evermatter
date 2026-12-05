@@ -52,10 +52,6 @@ _SELF_FENCED = Declaration(VaultAccess.SELF_FENCED)
 _STORE = Declaration(VaultAccess.STORE)
 _STORE_WITH_LEASE = Declaration(VaultAccess.STORE, lease=True)
 _ROLLBACK = "Run `evermatter store-mode rollback` to return the pages to files, then run this command again."
-#: What the owner runs to bring a collection that is still in files into the store of a vault that keeps its pages there.
-FILE_COLLECTION_REMEDY = (
-    "run `evermatter store-mode rollback`, then `evermatter collections migrate`, then `evermatter store-mode migrate`"
-)
 
 
 def _pages(remedy: str = _ROLLBACK) -> Declaration:
@@ -128,12 +124,10 @@ ACCESS: dict[str, Declaration] = {
     "intake": _NONE,
     # Reads the governance store and its custody, not pages.
     "governance-schema status": _NONE,
-    # They build the catalogue that the target holds from the pages: a store-mode vault's from the store, through the
-    # corpus listing that every page reader uses. The governance authoring tree stays on disk, which the store does
-    # not own.
-    "governance-schema plan-migration": _STORE,
-    "governance-schema stage-migration": _STORE,
-    "governance-schema commit-migration": _STORE,
+    # Walks the vault's Markdown to build the catalogue that the target holds.
+    "governance-schema plan-migration": _pages(),
+    "governance-schema stage-migration": _pages(),
+    "governance-schema commit-migration": _pages(),
     # Restore and downmigrate rewrite the governance store from its own backup, not from pages.
     "governance-schema restore-migration-backup": _NONE,
     "governance-schema downmigrate": _NONE,
@@ -147,11 +141,7 @@ ACCESS: dict[str, Declaration] = {
     ),
     "collections create": _retired("Call `manage_memory` with operation `records.create` to create the collection."),
     "collections rollback": _pages(),
-    # A store-mode vault's collections already live in the store, and the migration's staged store holds no pages.
-    "collections migrate": _retired(
-        "The collections of a store-mode vault are already in the store: call `manage_memory` with operation "
-        f"`records.create` to create one. For a collection left in files, {FILE_COLLECTION_REMEDY}."
-    ),
+    "collections migrate": _pages(),
     "collections export": _SELF_FENCED,
     # It converts collections inside the live store; a plan that needs the migration step blocks itself in store mode
     # (`collection_store.cutover`), before it changes anything.

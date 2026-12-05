@@ -7,13 +7,10 @@ file itself: the store holds those pages and its projector writes their files.
 
 from __future__ import annotations
 
-import contextlib
 import json
-import os
 import shutil
 import zipfile
 
-import httpx
 import pytest
 import test_vault_store_migration as migration_suite
 import test_vault_store_read_write as read_write
@@ -27,7 +24,6 @@ from test_collection_store_cutover import (
 from test_collection_store_migration import LEDGER_ID, X3, start_service
 from test_collection_store_s1_gate import _until
 from test_collection_store_writer import CID, OTHER, manifest_path, manifest_text
-from test_governance_schema_migration_plan import NOTE_BYTES, POLICY_BYTES
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_availability import _entry_arguments
 from test_vault_store_marker import as_root, refused, service_migrated_and_other_root_released
@@ -40,8 +36,6 @@ from exomem import record_formats
 from exomem import structured_collections as collections
 from exomem.collection_store import capability, connection
 from exomem.collection_store.writer import CollectionWriter
-from exomem.governance import authorization_custody
-from exomem.governance import store as governance_store
 from exomem.vault_store import cli_fence, ownership, write
 
 # The migration suite's store-mode vault, re-exported by assignment: a test that takes it is then no redefinition.
@@ -245,26 +239,6 @@ def test_a_command_that_reads_collection_ownership_names_the_lease_environment_t
     assert run(capsys, "import", str(tmp_path / "folder"), "--vault", str(stored))[0] == 0
 
 
-def test_collections_migrate_is_retired_on_a_store_mode_vault_and_names_the_store_route_and_the_file_route(
-    stored, capsys
-):
-    """Defect: a store-mode owner is offered a migration that its prepare and apply always refuse, with the
-    rollback as the only remedy, and no word about creating a collection in the store."""
-    before = tree(stored)
-
-    status, out, err = run(capsys, "collections", "migrate", "--dry-run", "--vault", str(stored))
-
-    assert status == 1
-    assert cli_fence.REFUSED in err
-    assert "operation `records.create`" in err
-    assert (
-        "`evermatter store-mode rollback`, then `evermatter collections migrate`, then `evermatter store-mode migrate`"
-        in err
-    )
-    assert len(err.strip().splitlines()) == 1
-    assert tree(stored) == before
-
-
 def change_legacy_vault(monkeypatch, change):
     """Make the migration suite's ``vault`` fixture apply ``change`` to its legacy vault before it migrates and indexes it."""
     build = migration_suite.legacy_vault
@@ -378,81 +352,3 @@ def test_a_cutover_plan_that_needs_the_migration_step_refuses_a_store_mode_vault
     assert not backup.exists()
     assert tree(root) == before
 
-
-GOVERNANCE_SCOPE = "Knowledge Base/_Governance/scopes/migration.yaml"
-GOVERNED = "Knowledge Base/Notes/Governed.md"
-
-
-@contextlib.contextmanager
-def governance_custody(tmp_path, monkeypatch):
-    """The standalone custody that the governance migration stages, in this test's own folders.
-
-    It covers the governance commands only: with the custody environment set, the store-mode migration reads a
-    vocabulary authority that this vault does not hold.
-    """
-    external = tmp_path / "external"
-    external.mkdir(mode=0o700, exist_ok=True)
-    with monkeypatch.context() as patch:
-        patch.setattr(authorization_custody, "_standalone_host_control_root", lambda: tmp_path / "host-control")
-        for variable, name in (
-            (authorization_custody.KEYRING_FILE_ENV, "authorization-keyring.json"),
-            (authorization_custody.CONTROL_FILE_ENV, "authorization-control.json"),
-            (authorization_custody.MEMBERSHIP_FILE_ENV, "authorization-serving-membership.json"),
-        ):
-            patch.setenv(variable, str(external / name))
-        patch.setenv(authorization_custody.REPLICA_ID_ENV, "standalone")
-        # The coordinator that a store-mode vault always has holds the schema fence, which only its operator moves.
-        patch.setenv("EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN", OPERATOR_SECRET)
-        yield
-
-
-def governance(capsys, root, command, *arguments):
-    status, out, err = run(capsys, "governance-schema", command, "--vault", str(root), *arguments, "--json")
-    assert status == 0, out + err
-    return json.loads(out)
-
-
-@pytest.fixture
-def governed_vault(monkeypatch):
-    """The vault with a governance policy and one governed note, which the migration indexes with the rest."""
-
-    def govern(built):
-        (built / GOVERNANCE_SCOPE).parent.mkdir(parents=True)
-        (built / GOVERNANCE_SCOPE).write_bytes(POLICY_BYTES)
-        (built / GOVERNED).write_bytes(NOTE_BYTES)
-
-    change_legacy_vault(monkeypatch, govern)
-
-
-def test_governance_migration_on_a_store_mode_vault_catalogues_the_pages_that_file_mode_catalogues(
-    governed_vault, vault, coordinator_url, tmp_path, monkeypatch, capsys  # noqa: F811, ARG001
-):
-    """Defect: the catalogue that the irreversible governance upgrade commits comes from the projected files,
-    so a page that only the store holds (its file not written yet, or gone) is missing from it, or the command
-    refuses the vault."""
-    governance_store.open_connection(vault).close()
-    with governance_custody(tmp_path, monkeypatch):
-        in_files = governance(capsys, vault, "plan-migration")
-    assert in_files["item_count"] >= 2
-    assert migrate_apply(vault) == 0
-    (vault / GOVERNED).unlink()  # the store holds the page; its projected file is not there
-
-    with governance_custody(tmp_path, monkeypatch):
-        in_store = governance(capsys, vault, "plan-migration")
-        digest = in_store["plan_digest"]
-        # The operator enrols the coordinator's schema fence at v3 before the commit moves it to v4.
-        enrolled = httpx.put(
-            f"{coordinator_url}/v1/vaults/{os.environ['EXOMEM_WRITER_LEASE_VAULT_ID']}/schema-fence",
-            headers={"Authorization": f"Bearer {OPERATOR_SECRET}"},
-            json={"expected_generation": 0, "schema_version": 3},
-        )
-        assert enrolled.status_code == 200, enrolled.text
-        staged = governance(capsys, vault, "stage-migration", "--expected-plan-digest", digest, "--yes")
-        committed = governance(capsys, vault, "commit-migration", "--expected-plan-digest", digest, "--yes")
-
-    assert in_store == in_files
-    assert (staged["projection_rows_digest"], staged["item_count"]) == (
-        in_files["projection_rows_digest"], in_files["item_count"],
-    )
-    assert committed["migrated"] is True
-    assert committed["projection_namespace_id"] == in_files["projection_namespace_id"]
