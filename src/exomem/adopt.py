@@ -1570,8 +1570,8 @@ def adopt(
         "scope_note": overview_module.scope_note(),
         "write_contract": (
             "Default adoption is read-only. Originals stay where they are. "
-            f"Governed Evermatter writes happen only under {managed_root_label()} after an "
-            "explicit save/copy/compile action."
+            "Governed Evermatter writes happen only after an explicit save/copy/compile action. "
+            f"{overview_module.scope_note()}"
         ),
         "governance": governance,
         "summary": {

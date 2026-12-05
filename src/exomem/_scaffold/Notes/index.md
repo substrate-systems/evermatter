@@ -1,8 +1,8 @@
 # Notes — Index
 
-LLM-compiled, structured material. Governed by [[_Schema/SKILL]].
+LLM-compiled, structured material. Governed by the Evermatter skill.
 
-See [[_Schema/references/page-types|page-types]] for shape and [[_Schema/references/operations|operations § note]] for procedure.
+See the skill's `page-types` reference for shape and its `writing` reference for procedure.
 
 ## By type
 

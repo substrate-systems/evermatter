@@ -1,6 +1,6 @@
 # Index
 
-Compiled, structured layer of your markdown vault (Obsidian optional). Governed by [[_Schema/SKILL]].
+Compiled, structured layer of your markdown vault (Obsidian optional). Governed by the Evermatter skill.
 
 ## Sections
 
