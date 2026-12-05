@@ -797,6 +797,47 @@ def test_a_hook_service_run_lets_the_native_activation_hook_reach_the_arms_own_s
         session_close.run_all([], model="unused", repeats=1, out=tmp_path / "out", arms=[], client_mode="tool-only", hook_service=True)
 
 
+@pytest.mark.timeout(300)
+def test_the_method_activation_seed_takes_a_records_write_and_a_plan_write_through_the_actors_server_entry(tmp_path: Path) -> None:
+    """A real run refused every Records and plan call on the seed's collections, on both arms, with COLLECTION_STORE_REQUIRED.
+
+    The seed declares its collections as sqlite, which the product keeps only in a collection store, and the seeded vault had
+    none. The run now enrols one. Only a write through the entry that the actor's own server uses can show it, and no model
+    is needed for that.
+    """
+    import asyncio
+
+    from fastmcp import Client
+    from fastmcp.client.transports import StdioTransport
+    from import_guidance.recording import Arm
+    from import_guidance.session_seed import OPERATOR_ENV
+
+    from exomem.kbdir import kb_dirname
+
+    arm = Arm("test", Path(__file__).resolve().parents[1])
+    case = session_close.load_cases("m01", session_close.suite_dir().parent / "method-activation")[0]
+    for name in ("cwd", "hook-home", "logs", "scratch"):
+        (tmp_path / name).mkdir()
+    env = session_close.pinned_env(arm, tmp_path, case)
+    signals = f"{kb_dirname()}/Records/Engineering/Technology Signals/_collection.md"
+    experiments = f"{kb_dirname()}/Planning/Engineering/Experiments/_collection.md"
+    signal = {"signal_key": "rspack-cache", "title": "Rspack persistent cache", "discovered_on": "2026-12-05", "project": "Fernwatch", "state": "observed"}
+
+    async def write(entry: dict) -> list[dict]:
+        transport = StdioTransport(command=entry["command"], args=entry["args"], env=entry["env"], cwd=str(tmp_path))
+        calls = (("add_record", {"collection": signals, "item": signal, "why": "seed check"}),
+                 ("add_plan_item", {"collection": experiments, "item": {"title": "Try the cache on CI"}, "why": "seed check"}))
+        async with Client(transport, timeout=120) as client:
+            return [json.loads((await client.call_tool(tool, arguments, raise_on_error=False)).content[0].text) for tool, arguments in calls]
+
+    with session_close.collection_store(case, arm, tmp_path, env) as (served, seed_env):
+        session_close.seed_vault(case, arm, tmp_path, seed_env, ready_graph=True)
+        entry = json.loads(session_close.stage_agent_files(arm, tmp_path, served, "tool-only")["mcp"].read_text())["mcpServers"][checks.SERVER]
+        assert OPERATOR_ENV not in entry["env"], "the operator credential enrols the store and never reaches the actor's server"
+        record, plan = asyncio.run(write(entry))
+    assert (record.get("outcome"), plan.get("outcome")) == ("committed", "committed"), (record, plan)
+
+
 # --- Image turns and the evidence-custody checks --------------------------------------------------------------------
 
 LABEL = session_close.suite_dir() / "fixtures" / "label.png"

@@ -52,6 +52,7 @@ from exomem import activation_result, context_fit, memory_refs, note_types, prom
 from membench.outcome.incidents.server import _await_ready as await_ready
 from membench.outcome.incidents.server import _stop as stop_server
 from membench.outcome.incidents.server import free_port
+from membench.outcome.incidents.store import store_unit
 from membench.skills_client import (
     CLIENT_TOOLS,
     INSTRUCTIONLESS_SERVER,
@@ -63,7 +64,7 @@ from membench.skills_client import (
 from . import checks
 from .recording import Arm, checkout_sha, worker_env
 from .scripted_replies import SCENARIO_DIR
-from .session_seed import READY_SECONDS
+from .session_seed import OPERATOR_ENV, READY_SECONDS, store_manifests
 
 SUITE = "session-close"
 # Client modes are a closed harness protocol, not vault vocabulary. The skills-only modes are
@@ -260,6 +261,23 @@ def seed_vault(case: Case, arm: Arm, work: Path, env: dict[str, str], ready_grap
     if done.returncode != 0:
         raise RuntimeError(f"seeding failed: {(done.stderr or done.stdout).strip()[-400:]}")
     return json.loads(done.stdout.strip().splitlines()[-1]) if ready_graph else None
+
+
+@contextmanager
+def collection_store(case: Case, arm: Arm, work: Path, env: dict[str, str]) -> Iterator[tuple[dict[str, str], dict[str, str]]]:
+    """Run the lease coordinator that a seed with store collections needs, and stop it when the block ends.
+
+    Yields the environment of every process that serves or reads the vault, with the lease settings added, and the seed
+    worker's, which adds the operator credential that enrols the store (`session_seed.py` says how). A seed that keeps
+    no row in the store gets `env` twice and no coordinator. Without the store every Records and plan call on a sqlite
+    collection is refused with `COLLECTION_STORE_REQUIRED`, which no actor can repair.
+    """
+    if not store_manifests(case.seed):
+        yield env, env
+        return
+    with store_unit(work / "store", arm.root, env) as unit:
+        served = unit.environment(env)
+        yield served, served | {OPERATOR_ENV: unit.operator}
 
 
 def knowledge_base(vault: Path) -> Path:
@@ -956,65 +974,66 @@ def run_session(
     for name in ("cwd", "hook-home", "logs", "scratch"):
         (work / name).mkdir(parents=True)
     env = pinned_env(arm, work, case, activation_packet)
-    files = stage_agent_files(arm, work, env, client_mode, service)
-    argv = agent_argv(executable, files, model, credits, client_mode)
-    row: dict = {
-        "scenario": case.id,
-        "repeat": repeat,
-        "model": model,
-        "arm": arm.label,
-        "client_mode": client_mode,
-        "hook_inject": hook_inject,
-        "hook_service": hook_service,
-        **({"activation_packet": activation_packet} if activation_packet is not None else {}),
-        **transport_metadata(credits),
-        "argv": argv,
-        "settings": json.loads(files["settings"].read_text(encoding="utf-8")),
-        "hook_invocations": None,
-        "hook_starts": None,
-        "product_sha": stamp["product_shas"][arm.label],
-        "skill_sha256": hashlib.sha256(skill.read_bytes()).hexdigest() if (skill := files.get("skill") or files.get("project_skill")) else None,
-        "engagement": case.engagement,
-        "turns": list(case.turns),
-        # Which turns carried images, as file names; left out when none did, so the row of a text-only case keeps its shape.
-        **({"turn_images": [[path.name for path in images] for images in case.turn_images]} if case.turn_images else {}),
-        "hooked": hooked,
-        "stream": str(work / "stream.jsonl"),
-        "recall_enabled": case.recall_turn is not None,
-        #: The graph state the seeding saw; None when the run did not ask for the graph to be built.
-        "ready": None,
-        "fresh": None,
-        "error": None,
-        **{k: v for k, v in stamp.items() if k != "product_shas"},
-    }
-    try:
-        row["ready"] = seed_vault(case, arm, work, env, ready_graph)
-        before = snapshot(work / "vault")
-        with serving(service, env, work / "logs" / "hook-service.log"):
-            done = drive_session(
-                argv,
-                work / "cwd",
-                agent_env(work, case, hook_inject, env, service),
-                case.turns,
-                work / "stream.jsonl",
-                hook_turn=(lambda session_id: hook_ask(arm, session_id)) if hooked else None,
-                **({"turn_images": case.turn_images} if case.turn_images else {}),
+    with collection_store(case, arm, work, env) as (env, seed_env):
+        files = stage_agent_files(arm, work, env, client_mode, service)
+        argv = agent_argv(executable, files, model, credits, client_mode)
+        row: dict = {
+            "scenario": case.id,
+            "repeat": repeat,
+            "model": model,
+            "arm": arm.label,
+            "client_mode": client_mode,
+            "hook_inject": hook_inject,
+            "hook_service": hook_service,
+            **({"activation_packet": activation_packet} if activation_packet is not None else {}),
+            **transport_metadata(credits),
+            "argv": argv,
+            "settings": json.loads(files["settings"].read_text(encoding="utf-8")),
+            "hook_invocations": None,
+            "hook_starts": None,
+            "product_sha": stamp["product_shas"][arm.label],
+            "skill_sha256": hashlib.sha256(skill.read_bytes()).hexdigest() if (skill := files.get("skill") or files.get("project_skill")) else None,
+            "engagement": case.engagement,
+            "turns": list(case.turns),
+            # Which turns carried images, as file names; left out when none did, so the row of a text-only case keeps its shape.
+            **({"turn_images": [[path.name for path in images] for images in case.turn_images]} if case.turn_images else {}),
+            "hooked": hooked,
+            "stream": str(work / "stream.jsonl"),
+            "recall_enabled": case.recall_turn is not None,
+            #: The graph state the seeding saw; None when the run did not ask for the graph to be built.
+            "ready": None,
+            "fresh": None,
+            "error": None,
+            **{k: v for k, v in stamp.items() if k != "product_shas"},
+        }
+        try:
+            row["ready"] = seed_vault(case, arm, work, seed_env, ready_graph)
+            before = snapshot(work / "vault")
+            with serving(service, env, work / "logs" / "hook-service.log"):
+                done = drive_session(
+                    argv,
+                    work / "cwd",
+                    agent_env(work, case, hook_inject, env, service),
+                    case.turns,
+                    work / "stream.jsonl",
+                    hook_turn=(lambda session_id: hook_ask(arm, session_id)) if hooked else None,
+                    **({"turn_images": case.turn_images} if case.turn_images else {}),
+                )
+            after = snapshot(work / "vault")
+            row.update(session_result(done, len(case.turns) + hooked, client_mode))
+            row.update(
+                hook_turn=done.hook_turn,
+                capture_before=before,
+                capture_after=after,
+                observed=diff_vault(before, after),
             )
-        after = snapshot(work / "vault")
-        row.update(session_result(done, len(case.turns) + hooked, client_mode))
-        row.update(
-            hook_turn=done.hook_turn,
-            capture_before=before,
-            capture_after=after,
-            observed=diff_vault(before, after),
-        )
-        if case.recall_turn is not None:
-            row["fresh"] = fresh_recall(case, arm, work, model=model, executable=executable, env=env, client_mode=client_mode, credits=credits, hook_inject=hook_inject, hook_service=hook_service)
-            if row["fresh"].get("session_id") == row.get("session_id") and row.get("session_id"):
-                row["fresh"]["error"] = "the fresh actor reused the capture session identity"
-    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
-        row["error"] = f"{type(error).__name__}: {error}"
-    return row
+            if case.recall_turn is not None:
+                row["fresh"] = fresh_recall(case, arm, work, model=model, executable=executable, env=env, client_mode=client_mode, credits=credits, hook_inject=hook_inject, hook_service=hook_service)
+                if row["fresh"].get("session_id") == row.get("session_id") and row.get("session_id"):
+                    row["fresh"]["error"] = "the fresh actor reused the capture session identity"
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            row["error"] = f"{type(error).__name__}: {error}"
+        return row
 
 
 def init_field(stdout: str, name: str) -> object:
@@ -1133,14 +1152,15 @@ def dry_run(
         (work / name).mkdir(parents=True)
     env = pinned_env(arm, work, case, activation_packet)
     try:
-        seed_vault(case, arm, work, env, ready_graph)
-        stage_agent_files(arm, work, env, client_mode, service)
-        if hooked:
-            hook_ask(arm, "dry-run")
-        if service is not None:
-            with serving(service, env, work / "logs" / "hook-service.log"):
-                if (problem := hook_service_probe(arm, work, case, env, hook_inject, service)) is not None:
-                    problems.append(problem)
+        with collection_store(case, arm, work, env) as (env, seed_env):
+            seed_vault(case, arm, work, seed_env, ready_graph)
+            stage_agent_files(arm, work, env, client_mode, service)
+            if hooked:
+                hook_ask(arm, "dry-run")
+            if service is not None:
+                with serving(service, env, work / "logs" / "hook-service.log"):
+                    if (problem := hook_service_probe(arm, work, case, env, hook_inject, service)) is not None:
+                        problems.append(problem)
     except (OSError, RuntimeError, KeyError, AttributeError, subprocess.TimeoutExpired) as error:
         return [f"{type(error).__name__}: {error}"]
     seeded = snapshot(work / "vault")

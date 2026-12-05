@@ -34,6 +34,7 @@ import re
 import shutil
 import sys
 import time
+from collections.abc import Collection
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
@@ -515,16 +516,25 @@ def collections(vault: Path) -> dict:
     return {"collections": described}
 
 
-def lay_seed_dir(seed: Path, kb_root: Path) -> None:
+def lay_seed_dir(seed: Path, kb_root: Path, skip: Collection[Path] = ()) -> None:
     """Copy one seed directory's pages into the knowledge base, over what it holds.
 
     The one copier the session-close seed worker shares: a later directory's file replaces an
     earlier one at the same relative path. A copied manifest's item directory is created too:
     git keeps no empty folder, and an arm that queries the collection needs the directory its
-    ``storage.source`` names.
+    ``storage.source`` names. ``skip`` names files of ``seed`` to leave out, with the item
+    directory of a skipped manifest: the caller creates those through the arm's own commands.
     """
-    shutil.copytree(seed, kb_root, dirs_exist_ok=True)
+    left_out = set(skip)
+    shutil.copytree(
+        seed,
+        kb_root,
+        dirs_exist_ok=True,
+        ignore=lambda folder, names: [name for name in names if Path(folder, name) in left_out],
+    )
     for manifest in seed.rglob("*_collection.md"):
+        if manifest in left_out:
+            continue
         source = None
         in_storage = False
         for line in manifest.read_text(encoding="utf-8").splitlines():

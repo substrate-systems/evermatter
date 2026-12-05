@@ -7,6 +7,13 @@ The caller pins every state root and the vault path in the environment (`session
 reaches no real state. The scaffold comes from the arm's `init_vault`, so each arm's vault carries that arm's own
 `_Schema` and registries; the pages are the same files for both arms.
 
+A seed whose collections keep their rows in the collection store (`storage.strategy: sqlite`) needs that store, or every
+Records and plan call on them is refused with `COLLECTION_STORE_REQUIRED`. The caller enrols it: it runs the vault's lease
+coordinator, puts the lease settings in this process's environment and hands this process the operator credential
+(`OPERATOR_ENV`). With that credential this process lays the seed without those manifests and creates each through the arm's
+own owner command, `exomem collections create`, which also enrols the store on the first one. Without it the manifests are
+laid as pages, for a reader that never writes a row (`method_check.py`).
+
 A seeded vault has no relation graph, and the product marks nothing from relations while the graph is unknown.
 A live vault has one because its writes build it. `--ready-graph` prepares that state before anything reads the seed.
 The arm's own `exomem maintain --reconcile` builds derived state without rewriting seed pages.
@@ -33,6 +40,49 @@ from pathlib import Path
 #: loaded machine. Measure again on other hardware.
 READY_SECONDS = 900.0
 READY_INTERVAL = 2.0
+#: The owner's operator credential, which the arm requires to enrol the collection store. It reaches this process alone,
+#: never the actor's server (`membench.outcome.incidents.store`).
+OPERATOR_ENV = "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN"
+#: How long one `collections create` may take; a measured create takes seconds, and the first also enrols the store.
+CREATE_SECONDS = 300.0
+
+
+def store_manifests(seed: Path) -> list[Path]:
+    """The collection manifests of a seed whose rows live only in the collection store, in a stable order.
+
+    The arm's own parser reads each manifest and the arm's own constant names the strategy, so no word of the
+    manifest's text is matched here.
+    """
+    from exomem.structured_collections import MANIFEST_FILENAME, SQLITE_STORAGE
+    from exomem.vault import parse_frontmatter
+
+    found = []
+    for manifest in sorted(seed.rglob(MANIFEST_FILENAME)):
+        meta = parse_frontmatter(manifest.read_text(encoding="utf-8"))[0]
+        storage = meta.get("storage")
+        if meta.get("type") == "collection" and isinstance(storage, dict) and storage.get("strategy") == SQLITE_STORAGE:
+            found.append(manifest)
+    return found
+
+
+def create_store_collection(vault: Path, seed: Path, manifest: Path) -> None:
+    """The arm's own owner command for one store collection, as the owner of a store vault runs it offline."""
+    from exomem.kbdir import kb_dirname
+
+    done = subprocess.run(  # noqa: S603 - fixed argv; the interpreter and arm are the runner's own
+        [
+            sys.executable, "-m", "exomem", "collections", "create", "--vault", str(vault),
+            "--manifest-path", f"{kb_dirname()}/{manifest.relative_to(seed).as_posix()}",
+            "--manifest-file", str(manifest), "--why", "seed the vault's collection store",
+        ],
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+        timeout=CREATE_SECONDS,
+    )
+    if done.returncode != 0:
+        tail = (done.stderr.strip() or done.stdout.strip())[-400:]
+        raise SystemExit(f"creating the store collection {manifest.relative_to(seed).as_posix()} failed: {tail}")
 
 
 def main(seed: Path, vault: Path, product_root: Path, ready_graph: bool = False) -> dict | None:
@@ -47,7 +97,10 @@ def main(seed: Path, vault: Path, product_root: Path, ready_graph: bool = False)
     from membench.outcome.incidents.arm_side import lay_seed_dir
 
     init_vault(vault)
-    lay_seed_dir(seed, vault / kb_dirname())
+    stored = store_manifests(seed) if os.environ.get(OPERATOR_ENV) else []
+    lay_seed_dir(seed, vault / kb_dirname(), skip=stored)
+    for manifest in stored:
+        create_store_collection(vault, seed, manifest)
     if not ready_graph:
         return None
     started = time.monotonic()
