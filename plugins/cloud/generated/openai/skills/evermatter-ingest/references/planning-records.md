@@ -110,9 +110,9 @@ relation that may target a collection. A plain link or another relation to a col
 relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
 
 **A saved file that holds tables.** When a save reply lists `tables`, the section's `text` leads with which
-tables to keep under the vault's capture setting: follow it. To keep one, send the table's `preview`, then its
-drafted `create` and `start` as the draft's `next` says. When the preview names a collection that holds the same
-ids, send its refresh or extension call instead.
+tables to keep under the vault's capture setting: follow it. To keep one, send the table's `preview`, then the
+calls that the draft's `next` names: its `create` and `start`, or the call of a collection that already holds these
+rows.
 
 **Migrating a Markdown table into Records.** A page that holds a table of past entries, such as a ledger,
 imports as rows without retyping a cell. `read_instructions(topic="records.import")` gives the full contract.
