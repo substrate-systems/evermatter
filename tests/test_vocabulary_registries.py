@@ -812,6 +812,9 @@ def test_taxonomy_restore_reports_both_axes_it_removes(vault):
         "source-kinds": ["field-notebook"],
         "domains": ["ornithology"],
     }
+    # The agent reads the receipt line, so it names the domain the restore also removed.
+    [line] = restored["vocabulary_receipt"]
+    assert "domains ornithology" in line and "source-kinds field-notebook" in line
 
 
 def test_legacy_relation_inference_save_queues_a_remote_nonowner(vault):

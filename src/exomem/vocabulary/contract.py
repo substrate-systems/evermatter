@@ -1273,7 +1273,13 @@ def restore(
         "findings": [*(dict(item) for item in after.findings), *notices],
         "vocabulary_receipt": [
             f"{spec.name}: restored version {version}"
-            + (f"; removed {', '.join(removed)}" if removed else "")
+            # Registries that share this overlay lose keys too, so the line names every one.
+            + (
+                "; removed " + "; ".join(
+                    f"{name} {', '.join(keys)}" for name, keys in sorted(removed_by_registry.items())
+                )
+                if removed_by_registry else (f"; removed {', '.join(removed)}" if removed else "")
+            )
             + ". Pages keep their bytes; a page using a removed key is now unregistered debt. "
             f"Undo: {_restore_route(spec, history['version'])}"
         ],
