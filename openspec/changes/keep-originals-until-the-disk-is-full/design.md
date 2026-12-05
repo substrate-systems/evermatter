@@ -48,10 +48,11 @@ A ticket is a one-shot or resumable record that `claim_upload` deletes before th
   seconds before the next, which is how a store that did not answer is asked again. A served cell's woken pass
   honours the target the same way. This is what makes "waiting helps" true.
 - **A request is served by a worker in the same process.** The registry of requests lives in the process that holds
-  the media supervisor. A refusal raised elsewhere, such as in a media child or a command, or in a process whose
-  media runtime is off, wakes no one, so it never says that eviction is under way: it says that no worker in this
-  process can take the request and that the worker evicts on its own schedule, about every minute, down to its own
-  target, and reports whether waiting helps as unknown, with no `Retry-After`.
+  the media supervisor; the inline worker of a test setup evicts after a job and is not woken. A refusal raised
+  elsewhere, such as in a media child or a command, or in a process whose media runtime is off, wakes no one, so it
+  never says that eviction is under way: it says that no worker in this process can take the request and that the
+  worker evicts on its own schedule, about every minute, down to its own target, and reports whether waiting helps
+  as unknown, with no `Retry-After`.
 - **Waiting can help only when eviction can run and its copies cover the shortfall.** The shortfall is the bytes
   needed plus the reserved bytes plus the floor, less the free bytes. The evictable bytes apply the worker's own
   gate: the vault has a media store, the owner's protection policy authorises eviction, the store is mounted and
