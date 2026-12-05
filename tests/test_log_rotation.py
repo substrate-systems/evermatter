@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from exomem import add as add_module
+from exomem import adopt as adopt_module
 from exomem import preserve as preserve_module
 from exomem import schema as schema_module
 from exomem import vault as vault_module
@@ -143,6 +144,19 @@ def test_an_evidence_capture_rotates_a_log_past_the_threshold(vault: Path, monke
     live = log_file.read_text(encoding="utf-8")
     assert live.count("## [") == LOG_ROTATE_KEEP_ENTRIES
     assert "tide-notice.txt" in live  # the new entry stays live
+    assert len(list((vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md"))) == 1
+
+
+def test_an_adoption_manifest_rotates_a_log_past_the_threshold(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Adoption writes the log on its own path; one that skipped rotation left an outgrown log in place."""
+    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    log_file, _ = _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, "\n")
+
+    report = adopt_module.adopt(vault, mode="save-manifest", today=dt.date(2026, 1, 2))
+
+    live = log_file.read_text(encoding="utf-8")
+    assert live.count("## [") == LOG_ROTATE_KEEP_ENTRIES
+    assert report["manifest"]["path"].removeprefix("Knowledge Base/").removesuffix(".md") in live
     assert len(list((vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md"))) == 1
 
 
