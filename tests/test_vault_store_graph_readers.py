@@ -2523,6 +2523,10 @@ def admission_sample(root, caller, operation, anchor=CLAIM):
                                 resolver=lambda: find.recall_resolver_snapshot(root),
                             )
                         size = len(answer.paths)
+                    elif operation == "unit_find":
+                        # The semantic lane, whose parents come from the page cut; keyword mode, since the drill runs without embeddings.
+                        size = len(find.find(root, query="lantern", mode="keyword", scope="kb-only",
+                                             result_level="unit", limit=15))
                     else:
                         size = len(GRAPH_CALLS["find relation_of"](root))
                     owned.finish()

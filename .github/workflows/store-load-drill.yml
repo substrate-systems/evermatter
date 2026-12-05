@@ -64,7 +64,7 @@ jobs:
           EXOMEM_ADMISSION_DRILL_LINKS: ${{ inputs.hub_links }}
           EXOMEM_ADMISSION_DRILL_REPEATS: ${{ inputs.repeats }}
           EXOMEM_ADMISSION_DRILL_UNITS: "5"
-          EXOMEM_ADMISSION_DRILL_OPERATIONS: participants,find,recall_context
+          EXOMEM_ADMISSION_DRILL_OPERATIONS: participants,find,unit_find,recall_context
           EXOMEM_ADMISSION_DRILL_ASSERT_BUDGETS: "1"
           EXOMEM_ADMISSION_DRILL_TIMEOUT_SECONDS: "13800"
           EXOMEM_ADMISSION_DRILL_REPORT: ${{ runner.temp }}/store-load-drill.json
