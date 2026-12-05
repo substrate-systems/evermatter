@@ -793,6 +793,12 @@ _DECLARED_UNBOUNDED_JOINS = {
         "request.done.wait",
     ): "accepted audited reads stop at their next bounded checkpoint; retain ownership "
     "until worker cleanup sets done in finally instead of abandoning the accepted work",
+    (
+        "due_state_queue.py",
+        "_Projection._drain",
+        "self.lock.wait",
+    ): "the due-state drainer is a background thread per vault that idles until an append, a due "
+    "replay or the stop notifies it; no request thread runs it",
 
 }
 

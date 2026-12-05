@@ -47,10 +47,12 @@ from . import (
     call_spans,
     context_refs,
     durable_write,
+    identity_change_log,
     mutation_journal,
     mutation_lock,
     request_budget,
     save_answer,
+    write_advice,
 )
 from . import capabilities as capabilities_module
 from . import curation as curation_module
@@ -88,6 +90,7 @@ from .mutation_terminal import (
     valid_structured_files_receipt,
     with_fast_acknowledgement,
     with_leaf_index_observed,
+    with_unavailable_worker_advice,
 )
 from .mutation_terminal import (
     COMMITTED_FAILURE_CODE as _COMMITTED_FAILURE_CODE,
@@ -5030,7 +5033,7 @@ class IdempotencyStore:
                     and leaf.get("outcome") == "committed"
                 ):
                     stored_request_id = stored.get("request_id")
-                    return replayed_terminal(
+                    return self._with_replay_advice_state(stored, replayed_terminal(
                         leaf,
                         request_id=(
                             stored_request_id
@@ -5043,8 +5046,8 @@ class IdempotencyStore:
                         idempotency_key=stored.get("idempotency_key")
                         if isinstance(stored.get("idempotency_key"), str)
                         else None,
-                    )
-            return as_replay(stored)
+                    ))
+            return self._with_replay_advice_state(stored, as_replay(stored))
         if disposition == "committed_failure":
             raise stored
         if disposition in ("committed_uncertain", "refused"):
@@ -5176,6 +5179,29 @@ class IdempotencyStore:
                 "recorded_at=excluded.recorded_at",
                 (request_id, reason, now),
             )
+
+    def _with_replay_advice_state(self, stored: Any, result: Any) -> Any:
+        """Recover an earlier save's advice state, including after a worker rollback."""
+        if not (is_canonical_terminal(stored) and stored.get("state") == "committed"):
+            return result
+        reason = stored.get("_worker_advice_unavailable")
+        if not isinstance(reason, str):
+            return result
+        if reason != write_advice.NOT_ATTACHED:
+            return with_unavailable_worker_advice(result, reason)
+        request_id = stored.get("request_id")
+        if not isinstance(request_id, str):
+            return with_unavailable_worker_advice(result, reason)
+        try:
+            with self._connect(timeout=0.1, read_only=True) as conn:
+                entry = conn.execute(
+                    "SELECT reason FROM terminal_withheld WHERE request_id = ? AND recorded_at > ?",
+                    (request_id, self.clock() - _EXPLICIT_RETRY_TTL_SECONDS),
+                ).fetchone()
+        except (OSError, sqlite3.Error, RuntimeError) as error:
+            logger.warning("replay advice state unavailable (%s)", type(error).__name__)
+            return with_unavailable_worker_advice(result, "advice_state_unavailable")
+        return with_unavailable_worker_advice(result, entry[0] if entry is not None else reason)
 
     def _replace_completed(self, key: str, digest: str, result: Any) -> None:
         """Advance a durably committed canonical terminal with derived progress."""
@@ -6701,9 +6727,9 @@ class LeaseManager:
 
         if not exclusive and not advance_generation:
             # No gate: this owner changes no identity, so no scanner needs ordering against it,
-            # and it holds only its own domains. It never asks for the gate while it holds them
-            # (reserved_paths forbids widening), so no domain-then-gate wait exists to invert the
-            # exclusive scanner's gate-then-domains order.
+            # and it holds only its own domains. It takes them in the exclusive scanner's sorted
+            # order and never asks for the gate while it holds them (reserved_paths forbids
+            # widening), so no wait of its own can close a cycle with the scanner.
             with ExitStack() as domains_stack:
                 for domain, mutation in domain_locks:
                     enter(domains_stack, mutation, domain)
@@ -6712,10 +6738,29 @@ class LeaseManager:
                 yield None
             return
 
+        if exclusive:
+            # Wait for each domain in sorted order and keep each one won, then for the gate. A sample
+            # that released every lock at each busy domain missed its deadline while readers kept
+            # domains busy. Holding won domains while waiting adds no cycle: a name changer only
+            # tries locks while it holds one, every scanner takes this order, and a domain-only
+            # owner never asks for the gate. Until the scanner reaches the gate, owners of domains
+            # it does not hold yet keep publishing.
+            with ExitStack() as domains_stack, ExitStack() as gate_stack:
+                for domain, mutation in domain_locks:
+                    enter(domains_stack, mutation, domain)
+                enter(gate_stack, gate, "gate")
+                generation = _read_reserved_identity_generation(self.config.state_dir, vault_root)
+                if allow_domain_reads:
+                    # Every name changer enters through the gate and keeps its domain
+                    # until publication. Domain-only readers can proceed after the drain.
+                    domains_stack.close()
+                yield generation
+            return
+
         # Try the gate and then the owner domains. A wait for a busy lock starts with nothing
-        # held. Both the scanner and the publishers give other owners room while they wait.
-        # A try never waits, so holding one lock while trying the next adds no wait-for edge. The
-        # lock won by waiting is kept, so a stream of short owners cannot take it back at release.
+        # held, so a name changer gives other owners room while it waits. A try never waits, so
+        # holding one lock while trying the next adds no wait-for edge. The lock won by waiting
+        # is kept, so a stream of short owners cannot take it back at release.
         admission = [("gate", gate), *domain_locks]
         with ExitStack() as domains_stack:
             gate_stack = ExitStack()
@@ -6751,14 +6796,6 @@ class LeaseManager:
                         break
                     else:
                         break
-                if exclusive:
-                    generation = _read_reserved_identity_generation(self.config.state_dir, vault_root)
-                    if allow_domain_reads:
-                        # Every name changer enters through the gate and keeps its domain
-                        # until publication. Domain-only readers can proceed after the drain.
-                        domains_stack.close()
-                    yield generation
-                    return
                 generation = _bump_reserved_identity_generation(self.config.state_dir, vault_root)
                 gate_stack.close()
             yield generation
@@ -7404,7 +7441,12 @@ class LeaseManager:
                     receipt_id=receipt,
                     principal=effective_principal(),
                 ) as gate_context:
-                    leaf_result = command.leaf(*injected, **kwargs)
+                    # Only the save that its request worker sends here leaves advice to that worker.
+                    with (
+                        nullcontext() if worker_terminal else write_advice.suspended(),
+                        write_advice.unserved() as unserved,
+                    ):
+                        leaf_result = command.leaf(*injected, **kwargs)
                     if vocabulary_binding is not None and not _ACTIVE_MUTATION_COMMITTED.get():
                         from . import vocabulary_application
 
@@ -7417,6 +7459,16 @@ class LeaseManager:
                             idempotency_key=effective_public_idempotency_key,
                         )
                         _note_committed_terminal_targets(terminal)
+                        advice = write_advice.current(injected[0]) if worker_terminal else None
+                        if advice is not None and advice.deferred():
+                            advice.trace = _ACTIVE_MUTATION_TRACE.get()
+                            # A crash before the worker attaches the advice leaves this mark.
+                            terminal = with_unavailable_worker_advice(
+                                terminal, write_advice.NOT_ATTACHED
+                            )
+                        elif unserved:
+                            # Advice that no request worker computes for this leaf is marked, not dropped.
+                            terminal = with_unavailable_worker_advice(terminal, unserved[0])
                         return attach_evidence(terminal, gate_context)
                     if isinstance(leaf_result, _CanonicalRequestReplay) or ((
                         command.name in {"record_memory", "plan_memory"}
@@ -7677,9 +7729,14 @@ class LeaseManager:
             )
             terminal = wait_for_graph_sync(acknowledged)
             if receipt_vault_root is not None:
-                from .vocabulary_delivery import after_commit
+                from .vocabulary_delivery import after_commit, committed_page
 
-                terminal = after_commit(receipt_vault_root, terminal)
+                advice = write_advice.current(receipt_vault_root) if worker_terminal else None
+                if advice is None:
+                    terminal = after_commit(receipt_vault_root, terminal)
+                elif committed_page(terminal) is not None:
+                    advice.vocabulary = True
+                    terminal = with_unavailable_worker_advice(terminal, write_advice.NOT_ATTACHED)
             if vocabulary_binding is not None and isinstance(terminal, Mapping):
                 # This hook is reached only after IdempotencyStore persisted
                 # the canonical mutation. A correlation write must never turn
@@ -8418,21 +8475,23 @@ class LeaseManager:
             targets=[str(mutation_subject)],
             wide_hold=wide_hold,
         )
-        # Reclassify and its revert relocate through `move_file`, so they rewrite
-        # the same withheld linking pages a move does.
-        if receipt_vault_root is not None and (
-            command.name == "move_file"
-            or (
-                command.name == "manage_memory_file"
-                and kwargs.get("operation")  # nosemgrep: ep-word-membership -- closed manage_memory_file operation selectors that relocate pages.
-                in {"move", "reclassify", "revert-reclassification"}
-            )
-        ):
+        def caller_view(terminal: Any) -> Any:
+            # Reclassify and its revert relocate through `move_file`, so they rewrite
+            # the same withheld linking pages a move does.
+            if receipt_vault_root is None or not (
+                command.name == "move_file"
+                or (
+                    command.name == "manage_memory_file"
+                    and kwargs.get("operation")  # nosemgrep: ep-word-membership -- closed wire enum
+                    in {"move", "reclassify", "revert-reclassification"}
+                )
+            ):
+                return terminal
             from . import move_file as move_file_module
 
-            result = move_file_module.restricted_mover_terminal(
+            return move_file_module.restricted_mover_terminal(
                 receipt_vault_root,
-                result,
+                terminal,
                 committed=lambda leaf: committed_terminal(
                     leaf,
                     request_id=request_id,
@@ -8440,38 +8499,55 @@ class LeaseManager:
                     idempotency_key=effective_public_idempotency_key,
                 ),
             )
-        from .command_surface import outcome_verb_of
 
-        projected = project_terminal(
-            result, response_detail, outcome_verb=outcome_verb_of(command, kwargs)
-        )
+        # The stored outcome, before the mover's view drops what its caller may not see.
+        stored_result = result
+        result = caller_view(result)
+        from .command_surface import outcome_verb_of
         from .governance import scrubber as governance_scrubber
 
-        public = governance_scrubber._trusted_issuance_projection(
-            command.name,
-            kwargs,
-            result,
-            projected,
-        )
+        def present(terminal: Any) -> Any:
+            projected = project_terminal(
+                terminal, response_detail, outcome_verb=outcome_verb_of(command, kwargs)
+            )
+            return governance_scrubber._trusted_issuance_projection(
+                command.name,
+                kwargs,
+                terminal,
+                projected,
+            )
+
         resend_commit = _RESEND_COMMIT.get()
         redeeming = write_intake._REDEEM.get()  # noqa: SLF001 - the intake owns the redeem claim
         if not worker_terminal and resend_commit is None and redeeming is None:
-            return public
+            return present(result)
         # A legacy result and a Records replay can omit commit evidence from their public
         # projection.
-        effect = _write_effect(result)
+        effect = _write_effect(stored_result)
         if resend_commit is not None:
             resend_commit.complete = effect is WriteEffect.COMPLETE
         if (redeeming is not None and key is not None and redeeming.claim == key
                 and redeeming.vault_root == receipt_vault_root):
             redeeming.effect = effect
         if not worker_terminal:
-            return public
+            return present(result)
         committed = effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL)
         canonical_request = result.get("request_id") if committed else None
+        advice = write_advice.current(injected[0])
+        deferred = None
+        if committed and advice is not None and advice.deferred():
+            # The worker projects the terminal once its advice is in it (`_worker_write_reply`).
+            deferred = _DeferredAdvice(
+                advice, stored_result, present, caller_view, key, digest
+            )
+        # Projected here, where the leaf's request-local bindings and seals are still live.
+        public = present(result) if deferred is None else None
         return _WorkerTerminal(
-            public, committed, result.get("advisory_result_ref") if committed else None,
+            lambda: public,
+            committed,
+            result.get("advisory_result_ref") if committed else None,
             canonical_request if isinstance(canonical_request, str) else request_id,
+            deferred,
         )
 
     def _record_mutation_journal(
@@ -9707,62 +9783,6 @@ def _read_reserved_identity_generation(
     return value
 
 
-#: The change log restarts past this size, so a standby stamped before then walks again at promotion.
-_RESERVED_IDENTITY_LOG_LIMIT = 1 << 20
-
-
-def _reserved_identity_log_path(state_dir: Path, vault_or_cell: os.PathLike[str] | str) -> Path:
-    # Tenant state beside the token, like the inventory it carries, not a log or journal: a cloud cell
-    # keeps request content out of its log files, and this file holds only private names.
-    return _reserved_identity_generation_path(state_dir, vault_or_cell).with_suffix(".changes")
-
-
-def _append_reserved_identity_log(
-    state_dir: Path, vault_or_cell: os.PathLike[str] | str, record: Mapping[str, object], *, restart: bool = False,
-) -> None:
-    """Append one record to the token's change log; a lost record only costs a promotion its carry.
-
-    ``restart`` empties a full log; only a caller holding the identity gate passes it.
-    """
-
-    path = _reserved_identity_log_path(state_dir, vault_or_cell)
-    line = (json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
-    try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            if restart and os.fstat(descriptor).st_size > _RESERVED_IDENTITY_LOG_LIMIT:
-                os.ftruncate(descriptor, 0)
-            os.write(descriptor, line)
-        finally:
-            os.close(descriptor)
-    except OSError as error:
-        logger.warning("reserved identity change log could not record: %s", type(error).__name__)
-
-
-def _read_reserved_identity_log(
-    state_dir: Path, vault_or_cell: os.PathLike[str] | str
-) -> list[dict[str, object]] | None:
-    """Every whole record in the change log, or None when it cannot be read."""
-
-    path = _reserved_identity_log_path(state_dir, vault_or_cell)
-    try:
-        with path.open("rb") as log:
-            data = log.read(2 * _RESERVED_IDENTITY_LOG_LIMIT)
-    except FileNotFoundError:
-        return []
-    except OSError:
-        return None
-    records = []
-    for line in data.splitlines():
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue  # A record torn by a crash proves nothing.
-        if isinstance(record, dict):
-            records.append(record)
-    return records
-
-
 def _bump_reserved_identity_generation(
     state_dir: Path, vault_or_cell: os.PathLike[str] | str
 ) -> str:
@@ -9789,7 +9809,7 @@ def _bump_reserved_identity_generation(
         except OSError:
             pass
         raise RuntimeError("reserved identity generation could not advance") from error
-    _append_reserved_identity_log(state_dir, vault_or_cell, {"from": previous, "to": token}, restart=True)
+    identity_change_log.append_link(path, previous, token)
     return token
 
 
@@ -10404,11 +10424,26 @@ class _WorkerWriteRoute:
 
 
 @dataclass(frozen=True)
+class _DeferredAdvice:
+    """What the request worker needs to run a save's advice, project its reply and store both."""
+
+    collector: write_advice.Collector
+    #: The stored outcome as the leaf left it, with a slot where each commit's advice goes.
+    stored: Mapping[str, Any]
+    present: Callable[[Any], Any]
+    #: What the caller may see of a terminal: a move's caller sees less than the stored outcome.
+    caller_view: Callable[[Any], Any]
+    key: str | None
+    digest: str
+
+
+@dataclass(frozen=True)
 class _WorkerTerminal:
-    public: Any
+    present: Callable[[], Any]
     committed: bool
     advisory_ref: str | None
     canonical_request_id: str
+    advice: _DeferredAdvice | None = None
 
 
 _WORKER_WRITE_ROUTE: ContextVar[_WorkerWriteRoute | None] = ContextVar(
@@ -10521,31 +10556,30 @@ def _collection_store_thread(func):
                         postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
                     raise
                 write = not (read_only or import_status)
-                if write:
-                    from .commands import refusal_before_store_queue
+                from . import write_intake
 
-                    try:
-                        refusal_before_store_queue(command, Path(injected[0]), kwargs)
-                    except Exception as error:
-                        _record_store_queue_refusal(command, kwargs, Path(injected[0]).resolve(), error,
+                # The intake's own replay answered its caller at queueing, so nothing waits on it. A redeem's
+                # caller waits for its outcome, so a redeem is checked like any other write.
+                if write and not write_intake.intake_replay_running():
+                    from .commands import refusal_before_waiting
+                    from .reserved_paths import reserved_preflight
+
+                    control = invoke_control_arguments()
+                    arguments = {key: value for key, value in kwargs.items() if key not in control}
+                    # `invoke_command` refuses a reserved path before any dispatch, and that refusal comes first.
+                    refusal = None if reserved_preflight(command, arguments) else refusal_before_waiting(
+                        command, Path(injected[0]), arguments
+                    )
+                    if refusal is not None:
+                        _record_store_queue_refusal(command, kwargs, Path(injected[0]).resolve(), refusal,
                                                     time.monotonic() - entry)
                         from .governance.egress import postfilter_error
 
-                        postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
-                        raise
+                        postfilter_error(command.name, refusal, injected[0], request_kwargs=kwargs)
+                        raise refusal
                 routing = None
-                if write and store_runtime.worker_writes_enabled():
-                    routing = store_runtime.route_with_proof(
-                        command.name, injected[0], kwargs, write=True
-                    )
-                    if routing.store_mode_write:
-                        assert routing.server is not None
-                        token = _WORKER_WRITE_ROUTE.set(_WorkerWriteRoute(routing.server, kwargs))
-                        try:
-                            return func(command, *injected, **kwargs)
-                        finally:
-                            _WORKER_WRITE_ROUTE.reset(token)
-                if command.name == "schema_memory" and write and not store_runtime.worker_writes_enabled():
+                # Both arms prepare a reviewed heading interpretation beside the store thread, before the write.
+                if command.name == "schema_memory" and write:
                     from . import kind_takeover
                     from .governance.principal import effective_principal
                     from .governance.raw_protection import is_owner
@@ -10562,6 +10596,18 @@ def _collection_store_thread(func):
                                 _record_store_queue_refusal(command, kwargs, root, error, time.monotonic() - entry)
                                 raise
                             _prepare_heading_registry(root, subject, kwargs, routing.server)
+                if write and store_runtime.worker_writes_enabled():
+                    if routing is None:
+                        routing = store_runtime.route_with_proof(
+                            command.name, injected[0], kwargs, write=True
+                        )
+                    if routing.store_mode_write:
+                        assert routing.server is not None
+                        token = _WORKER_WRITE_ROUTE.set(_WorkerWriteRoute(routing.server, kwargs))
+                        try:
+                            return func(command, *injected, **kwargs)
+                        finally:
+                            _WORKER_WRITE_ROUTE.reset(token)
                 if write and _writes_absorb_contention():
                     routed = (
                         routing.server
@@ -10684,8 +10730,15 @@ def _foreground_priority_request(func):
     return wrapped
 
 
-def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwargs, request_id):
-    """Filter the returned or raised leaf payload in the post-write store context."""
+def _worker_write_reply(
+    server: StoreServer, run, command_name, vault_root, kwargs, request_id, collector, leaf_started
+):
+    """Filter the returned or raised leaf payload in the post-write store context.
+
+    A save whose leaf left its advice in ``collector`` runs it in the snapshot that releases the
+    reply, and attaches it to the stored outcome before the reply leaves (``write_advice``).
+    ``leaf_started`` is non-empty once the store thread has started the leaf.
+    """
     from . import foreground_priority
     from .collection_store import connection as store_connection
     from .collection_store import ownership
@@ -10700,6 +10753,9 @@ def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwar
                 return work()
 
         return server.read_write_terminal(filter_bound)
+
+    def unavailable_reason(failure):
+        return failure.reason if isinstance(failure, TerminalReadUnavailable) else None
 
     def withheld(failure, *, committed, advisory_ref=None, canonical_request_id=request_id):
         reason = (
@@ -10740,6 +10796,17 @@ def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwar
         terminal = run()
         call_spans.mark("command.write_leaf_returned")
     except BaseException as leaf_error:
+        if not leaf_started:
+            # The store queue refused the write before its leaf ran, as on a replica without the
+            # writer lease. Nothing committed and no commit's snapshot exists to filter it in, so
+            # it is filtered here, as the store-thread route filters a refusal before its store call.
+            postfilter_error(command_name, leaf_error, vault_root, request_kwargs=kwargs)
+            raise
+        if isinstance(leaf_error, Exception) and collector.deferred():
+            # A commit before the failure still owes its review-state writes. After a pending
+            # outcome the leaf may still run on the store thread, so the collector closes first.
+            collector.close()
+            write_advice.Run(collector, {}).before()
         committed = leaf_error.details.get("committed") if isinstance(leaf_error, OpError) else None
         if getattr(leaf_error, "committed", None) is True or isinstance(
             leaf_error, _ReceiptOnlyCleanupFailure
@@ -10753,18 +10820,53 @@ def _worker_write_reply(server: StoreServer, run, command_name, vault_root, kwar
             )
         except (Exception, request_budget.ReadBudgetExhausted) as failure:  # noqa: BLE001 - never emit an unfiltered error
             if committed is False and not isinstance(failure, TerminalReadUnavailable):
-                # A filter fault fails each retry the same way; answer as the store-thread path.
+                # A filter fault fails each retry the same way. Use the store-thread behavior.
                 raise
             return withheld(failure, committed=committed)
         raise
-    result = terminal.public if isinstance(terminal, _WorkerTerminal) else terminal
+    deferred = terminal.advice if isinstance(terminal, _WorkerTerminal) else None
+    #: The stored outcome with this save's advice in it, once the worker has built it.
+    advised = None
+    if deferred is None:
+        def reply():
+            result = terminal.present() if isinstance(terminal, _WorkerTerminal) else terminal
+            return postfilter(command_name, result, vault_root, request_kwargs=kwargs)
+    else:
+        advice = write_advice.Run(deferred.collector, deferred.stored)
+        # Writes of review state, then the wait for the save's projection items. No snapshot.
+        advice.before()
+
+        def reply():
+            nonlocal advised
+            # The advice decides what this caller may see, so it runs in the reply's snapshot.
+            with call_spans.span("command.write_advice"):
+                advice.inside()
+            advised = advice.merged(with_due=True)
+            return postfilter(
+                command_name,
+                deferred.present(deferred.caller_view(advised)),
+                vault_root,
+                request_kwargs=kwargs,
+            )
+
     try:
-        return release(partial(postfilter, command_name, result, vault_root, request_kwargs=kwargs))
+        return release(reply)
     except (Exception, request_budget.ReadBudgetExhausted) as failure:  # noqa: BLE001 - preserve the write's outcome
+        if deferred is not None and advised is None:
+            advised = advice.merged(
+                with_due=False, mark=unavailable_reason(failure) or "terminal_filter_failed"
+            )
         if isinstance(terminal, _WorkerTerminal) and terminal.committed:
             return withheld(failure, committed=True, advisory_ref=terminal.advisory_ref,
                             canonical_request_id=terminal.canonical_request_id)
         return withheld(failure, committed=None)
+    finally:
+        if deferred is not None and deferred.key is not None and advised is not None:
+            # The outcome lives in the state directory, not in the store, so the attach needs no
+            # store-thread unit. A replay then returns the advice this reply carries.
+            server.manager.idempotency._advance_completed_terminal(
+                deferred.key, deferred.digest, advised
+            )
 
 
 @_invocation_provenance
@@ -10789,6 +10891,8 @@ def invoke_command(
     **kwargs: Any,
 ) -> Any:
     worker_route = _WORKER_WRITE_ROUTE.get()
+    #: Set when the store thread starts the leaf of a worker write (`_worker_write_reply`).
+    leaf_started: list[bool] = []
     if worker_route is not None:
         # Consume this dispatch's route before any command can invoke another command in the
         # same context.
@@ -10952,6 +11056,7 @@ def invoke_command(
                 from . import foreground_priority
 
                 def run(_command, *_injected, **_kwargs):
+                    leaf_started.append(True)
                     with foreground_priority.request_foreground():
                         return _invoke_leaf()
 
@@ -11021,14 +11126,19 @@ def invoke_command(
                     with body_meter as measured, call_spans.span("command.body", measured):
                         return _invoke()
 
-                return _worker_write_reply(
-                    worker_route.server,
-                    run_leaf,
-                    command.name,
-                    injected[0],
-                    kwargs,
-                    mutation_request_id,
-                )
+                # The store thread runs the leaf in a copy of this context, so its commits find
+                # this collector and leave their advice to this worker.
+                with write_advice.collecting(injected[0]) as collector:
+                    return _worker_write_reply(
+                        worker_route.server,
+                        run_leaf,
+                        command.name,
+                        injected[0],
+                        kwargs,
+                        mutation_request_id,
+                        collector,
+                        leaf_started,
+                    )
             try:
                 # The same fixed phase labels as the read-only path below.
                 with body_meter as measured, call_spans.span("command.body", measured):

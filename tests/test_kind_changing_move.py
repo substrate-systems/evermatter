@@ -17,7 +17,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_relation_endpoints import _entity, _save_extension, _served
 from test_vault_store_migration import vault  # noqa: F401  (the store-mode vault)
 
-from exomem import memory_refs, move_file, page_lineage, pointer_write
+from exomem import memory_refs, move_file, note_types, page_lineage, pointer_write
 from exomem import vault as vault_module
 from exomem.init import init_vault
 from exomem.vault_store import read
@@ -241,7 +241,9 @@ def test_a_governed_value_is_validated_as_edit_note_validates_it(
 ) -> None:
     root, call = _served(tmp_path, monkeypatch)
     _profile(root)
-    experiment = "Knowledge Base/Notes/Experiments/Cy Dock.md"
+    # The experiment folder depends on the vault's layout, so ask the vault where an experiment goes.
+    folder = note_types.Basis(root).resolve("experiment").require().folder
+    experiment = f"Knowledge Base/{folder}/Cy Dock.md"
 
     refusal = _refused_alike(
         call, root, experiment, {"type": "experiment", "outcome": "it felt right"}, "INVALID_OUTCOME"

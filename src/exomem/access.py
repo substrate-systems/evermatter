@@ -5,17 +5,17 @@ A path resolves to exactly one tier:
 - ``excluded``    — invisible to find/embedding AND unwritable (truly private).
 - ``readonly``    — findable, but every write is refused (no override). The
                     "off-limits" marker: lets a curated-thinking folder be
-                    folded into ``Knowledge Base/`` and stay write-protected
+                    folded into the managed root and stay write-protected
                     without moving it back out of the search corpus.
 - ``append-only`` — ``Sources/`` and ``Evidence/`` (add/preserve only).
 - ``read-write``  — the default (Notes/, compiled material, data subtrees).
 
-Tiers come from a live-loaded ``Knowledge Base/_access.yaml`` (folder paths, one
+Tiers come from a live-loaded ``<managed root>/_access.yaml`` (folder paths, one
 subtree per entry) layered over built-in defaults. The config is read fresh when
 its mtime changes — edit it desk-side and the next call sees the new policy, no
 restart (mirrors ``project-keys.yaml``). Decoupling *capability* from *location*
 is the same move as decoupling *searchability* from a folder: a single
-``Knowledge Base/`` boundary, with per-subtree access governed by this file.
+the managed root boundary, with per-subtree access governed by this file.
 
 This layer is ADDITIVE and back-compatible: with no ``_access.yaml`` present,
 only ``Sources/``/``Evidence/`` differ from ``read-write`` — the existing
@@ -26,6 +26,7 @@ untouched. The migration that folds the curated trees into the KB seeds
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import logging
 from collections.abc import Callable, Iterator
@@ -45,9 +46,24 @@ TIER_READONLY = "readonly"
 TIER_APPEND_ONLY = "append-only"
 TIER_READ_WRITE = "read-write"
 
-# Append-only KB subtrees — kept here (not just vault.py) so access_tier is the
-# single source of truth for the tier of a path.
-_APPEND_ONLY = ("Sources", "Evidence")
+
+@functools.cache
+def append_only_areas() -> frozenset[str]:
+    """The append-only KB subtrees: the areas of the shipped raw (source and evidence) note types.
+
+    Kept here (not just vault.py) so access_tier is the single source of truth for the tier of a
+    path. A raw type's area sits at the managed root in every layout.
+    """
+    # layout imports modules that import access, so the registry waits for the first call.
+    from . import layout, note_types
+
+    areas = (
+        # A raw type's area does not depend on the layout, so no vault is read for it.
+        layout.area_folder(note_type, layout.Layout.NESTED)
+        for note_type in note_types.shipped(note_types.raw)
+    )
+    return frozenset(area for area in areas if area is not None)
+
 
 # (stat signature, byte fingerprint, parsed config) per config-file path. Find
 # refreshes the byte fingerprint once before its hot-cache lookup; page-level
@@ -76,8 +92,12 @@ class PublicationPolicySnapshot:
     fingerprint: str
 
 
+#: The access file's name at the managed root, for the code that must tell a user's file from the policy file.
+ACCESS_FILENAME = "_access.yaml"
+
+
 def access_config_path(vault_root: Path) -> Path:
-    return managed_root(vault_root) / "_access.yaml"
+    return managed_root(vault_root) / ACCESS_FILENAME
 
 
 def _load_config(vault_root: Path) -> dict[str, list[str]]:
@@ -97,7 +117,9 @@ def policy_fingerprint(vault_root: Path) -> str:
 
     This is intentionally content-based rather than mtime-based: access policy
     changes are security boundaries and must invalidate find's hot result cache
-    even after a same-size or timestamp-preserving replacement.
+    even after a same-size or timestamp-preserving replacement. In a `root` vault
+    the identity also follows the registered areas that read the tiers' paths, so a
+    registry save that adds an area moves it while the bytes stay as they were.
 
     A transient stat/read failure deliberately reports the LAST GOOD identity.
     Moving it would flip ``recall_policy.recall_policy_identity``, which makes
@@ -167,7 +189,8 @@ def _publication_policy_evidence(vault_root: Path) -> tuple[PublicationPolicySna
         )
     except (OSError, ValueError):
         return None
-    return PublicationPolicySnapshot(hashlib.sha256(raw).hexdigest()), raw
+    # The same identity as `policy_fingerprint`: a recall checkpoint is published only while the two agree.
+    return PublicationPolicySnapshot(_bound_to_areas(hashlib.sha256(raw).hexdigest())), raw
 
 
 def _policy_signature(path: Path) -> _PolicySignature:
@@ -179,6 +202,14 @@ def _policy_signature(path: Path) -> _PolicySignature:
         stat.st_dev,
         stat.st_ino,
     )
+
+
+def _bound_to_areas(fingerprint: str) -> str:
+    """The identity of exact policy bytes, bound to the areas that read its tiers in a `root` vault."""
+    # layout imports modules that import access, so it waits for the first call.
+    from . import layout
+
+    return layout.fold_selector_identity(fingerprint)
 
 
 def _empty_policy() -> dict[str, list[str]]:
@@ -197,7 +228,7 @@ def _degraded_state(key: str) -> tuple[str, dict[str, list[str]], bool]:
     """
     cached = _CACHE.get(key)
     if cached is not None:
-        return cached[1], cached[2], False
+        return _bound_to_areas(cached[1]), cached[2], False
     return UNAVAILABLE_POLICY_FINGERPRINT, _empty_policy(), True
 
 
@@ -243,7 +274,7 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
         return _degraded_state(key)
     cached = _CACHE.get(key)
     if cached is not None and cached[0] == signature:
-        return cached[1], cached[2], False
+        return _bound_to_areas(cached[1]), cached[2], False
     try:
         raw = path.read_bytes()
     except OSError as error:
@@ -263,20 +294,20 @@ def _policy_state(vault_root: Path) -> tuple[str, dict[str, list[str]], bool]:
     fingerprint = hashlib.sha256(raw).hexdigest()
     if cached is not None and cached[1] == fingerprint:
         _CACHE[key] = (signature, fingerprint, cached[2])
-        return fingerprint, cached[2], False
+        return _bound_to_areas(fingerprint), cached[2], False
     try:
         cfg = parse_config(raw)
     except (UnicodeError, yaml.YAMLError) as error:
         log.warning("could not parse %s (%s); treating as no access policy", path.name, error)
         cfg = _empty_policy()
     _CACHE[key] = (signature, fingerprint, cfg)
-    return fingerprint, cfg, False
+    return _bound_to_areas(fingerprint), cfg, False
 
 
 def _kb_relative(rel_path: str) -> str:
-    """Strip a leading ``Knowledge Base/`` so config entries are KB-relative.
+    """Strip a leading `<managed root>/` so config entries are KB-relative.
 
-    Callers pass either form (``Knowledge Base/Reference/x.md`` or
+    Callers pass either form (``<managed root>/Reference/x.md`` or
     ``Reference/x.md``); both normalize to the same KB-relative key.
     """
     rel = rel_path.replace("\\", "/").strip("/")
@@ -294,7 +325,11 @@ def _under(prefix: str, kb_rel: str) -> bool:
 
 
 def _matches(prefixes: list[str], kb_rel: str) -> bool:
-    return any(_under(p, kb_rel) for p in prefixes)
+    # layout imports modules that import access, so it waits for the first call.
+    from . import layout
+
+    # A tier is authored against the wrapper; the served layout reads it, and the file stays as written.
+    return any(_under(p, kb_rel) for p in layout.read_selectors(tuple(prefixes)))
 
 
 def matches_below(prefixes: list[str], folder: str) -> bool | None:
@@ -303,10 +338,14 @@ def matches_below(prefixes: list[str], folder: str) -> bool | None:
 
     A path below `folder`, which ends with ``/``, starts with it and ends with a file name.
     """
+    # layout imports modules that import access, so it waits for the first call.
+    from . import layout
+
     form = _kb_relative(folder + "x")[:-1]
     if form and _matches(prefixes, form.rstrip("/")):
         return True
-    inside = (prefix.replace("\\", "/").strip("/") for prefix in prefixes)
+    # A tier is authored against the wrapper: its prefixes are read in the served layout, as `_matches` reads them.
+    inside = (prefix.replace("\\", "/").strip("/") for prefix in layout.read_selectors(tuple(prefixes)))
     return None if any(prefix and prefix.startswith(form) for prefix in inside) else False
 
 
@@ -332,7 +371,7 @@ def tier_in(cfg: dict[str, list[str]], rel_path: str) -> str:
     head = kb_rel.split("/", 1)[0]
     # Case-insensitive: an uppercase `SOURCES/` aliases the real `Sources/` on a
     # case-insensitive filesystem, and the tier must not depend on path casing.
-    if any(head.casefold() == a.casefold() for a in _APPEND_ONLY):
+    if any(head.casefold() == a.casefold() for a in append_only_areas()):
         return TIER_APPEND_ONLY
     return TIER_READ_WRITE
 

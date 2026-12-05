@@ -1,7 +1,7 @@
 """Homes: shared folders where compiled notes of any type live, chosen by topic or project.
 
-A type folder holds the pages of one note type's default layout. A home is the
-owner's own grouping: one folder under the Notes root and the topic and project
+A type folder holds the pages of a single note type's default layout. A home is the
+owner's own grouping: a folder under the Notes root and the topic and project
 keys it serves, so an insight and a failure about the same subject sit together.
 The registry is overlay-only, `_Schema/homes.yaml`, with an empty shipped pack. Typed
 creation reads it to choose a destination; the index counts read it to give each
@@ -18,7 +18,6 @@ from types import MappingProxyType
 from typing import Any
 
 from . import note_types
-from .vault import kb_root
 from .vocabulary import registry
 
 PACK = "homes.yaml"
@@ -27,7 +26,9 @@ MAX_SEGMENT_BYTES = 255
 
 
 def registry_path(root: Path) -> Path:
-    return kb_root(root) / "_Schema" / "homes.yaml"
+    from . import layout  # imported here: `layout` imports this module
+
+    return Path(root) / layout.schema_relpath(root, PACK)
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,8 +45,8 @@ class Home:
 
     @property
     def parts(self) -> tuple[str, ...]:
-        """The folder's segments below the Notes root."""
-        return PurePosixPath(self.folder).parts[1:]
+        """The folder's segments below the Notes root, whether or not the value spells the root."""
+        return note_types.folder_below_notes(self.folder)
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,11 +91,17 @@ def _keys(entry: registry.Entry, name: str) -> tuple[str, ...]:
 
 
 def _folder_parts(entry: registry.Entry) -> tuple[str, ...]:
+    """The folder's segments with the Notes root in front, from `Notes/<Name>...` or an area name alone.
+
+    A bare value names the area alone, so `Equipment` reads as `Notes/Equipment`. A deeper home
+    keeps its `Notes/` parent, and a deeper bare path stays refused as a path outside Notes.
+    """
     folder = entry.attributes.get("folder")
     parts = PurePosixPath(folder).parts if isinstance(folder, str) else ()
+    below = note_types.folder_below_notes(folder) if isinstance(folder, str) else ()
     if (
-        len(parts) < 2
-        or parts[0] != note_types.NOTES_FOLDER
+        not below
+        or (parts[0] != note_types.NOTES_FOLDER and len(parts) != 1)
         or "/".join(parts) != folder
         or any(part in {".", ".."} or "\\" in part or len(part.encode()) > MAX_SEGMENT_BYTES
                for part in parts)
@@ -103,9 +110,9 @@ def _folder_parts(entry: registry.Entry) -> tuple[str, ...]:
     ):
         raise registry.RegistryError(
             f"INVALID_HOME_FOLDER: {entry.key} needs a canonical {note_types.NOTES_FOLDER}/<Name> "
-            "folder path without '.', '..' or a leading underscore"
+            "folder path, or <Name> alone, without '.', '..' or a leading underscore"
         )
-    return parts
+    return (note_types.NOTES_FOLDER, *below)
 
 
 def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None:
@@ -133,7 +140,7 @@ def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None
         if other_key == entry.key:
             continue
         other_folder = other.attributes.get("folder")
-        if isinstance(other_folder, str) and other_folder.casefold() == folded:
+        if isinstance(other_folder, str) and note_types.nested_folder(other_folder).casefold() == folded:
             raise registry.RegistryError(
                 f"HOME_FOLDER_TAKEN: {folder} already belongs to home {other_key}"
             )
@@ -154,11 +161,49 @@ def _usage(vault_root: Path, snapshot: registry.Snapshot) -> Any:
     return usage.homes(vault_root, snapshot)
 
 
+class _Adapter(registry.FixedPackAdapter):
+    """The fixed-pack grammar plus the check that reads the vault's layout, for the homes a save touches."""
+
+    def admission(
+        self, vault_root: Path, candidate: Any, touched: Mapping[str, registry.Entry]
+    ) -> list[dict[str, str]]:
+        """Refuse a home whose folder another role holds in a `root` vault, where homes, areas and group folders share a single namespace."""
+        from . import layout  # imported here: `layout` imports this module
+
+        if layout.of(vault_root) is not layout.Layout.ROOT:
+            return []
+        try:
+            types = registry.load(note_types.SPEC, vault_root).typed.types
+        except registry.RegistryError:
+            types = note_types.shipped_registry().types
+        findings: list[dict[str, str]] = []
+        for key in touched:
+            entry = self.entries(candidate).get(key)
+            if entry is None or entry.status != "active":
+                continue
+            below = _folder_parts(entry)[1:]
+            holder = layout.area_holder(
+                vault_root, below[0], types=types, own_key=key, role=None, deep=len(below) > 1
+            )
+            if holder is not None:
+                findings.append({
+                    "code": "HOME_AREA_COLLIDES",
+                    "path": f"entries.{key}",
+                    "severity": "error",
+                    "detail": (
+                        f"home {key} files its pages in {below[0]}/, which is {holder}, and a root "
+                        f"vault has a single folder namespace. Change `attributes.folder` of {key} to a "
+                        "folder that no other role uses."
+                    ),
+                })
+        return findings
+
+
 SPEC: registry.RegistrySpec = registry.RegistrySpec(
     name="homes",
     stem="homes",
     overlay=registry_path,
-    adapter=registry.FixedPackAdapter(PACK, lambda: SPEC, _check),
+    adapter=_Adapter(PACK, lambda: SPEC, _check),
     fields=frozenset({"label", "description", "status", "attributes"}),
     # The homes registry schema fixes these attribute names.
     attributes=frozenset({"folder", "topics", "projects"}),

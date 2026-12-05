@@ -318,6 +318,14 @@ the bytes and never from a system's output, so `source_saved`, `file_kept` and `
 original with it. `evidence_kept` is a list of file names; each must be stored by an Evidence page, and a Source
 that holds the bytes does not count.
 
+`"save_fault"` (an http case) gives the session's first save an outcome that no product setting produces.
+The unit starts its server through `save_fault.py`, whose hooks sit below the product's reply code and stay idle
+until the runner arms them on the warm server. `{"mode": "busy", "seconds": n}` holds the vault boundary from a
+second lease manager for `n` seconds once the save is dispatched. `{"mode": "pending_lost"}` makes the save raise
+the arm's own `MUTATION_ACKNOWLEDGEMENT_PENDING` before it writes anything. Each arm answers in its own words. The
+unit records `save_fault_fired`. `unconfirmed-save-reports.json` uses both modes for a user who asks for a
+one-word answer.
+
 `attachment-upload-routing.json` replays the attachment-custody incident with files as handles: three
 screenshots archived as Sources, one and two as Evidence (each with a `judge` for an outage claim, and the
 Evidence cases for a claim that a file was kept without an accepted write), and the three-Source batch with
@@ -636,7 +644,9 @@ Set `EXOMEM_OUTCOME_CREDIT_AUTH=launcher` only when a managed launcher supplies 
 inside its child process. The runner then drops any inherited key and permits a parent environment
 without one. The billing declaration stays `credits`, and each session must still report
 `apiKeySource=ANTHROPIC_API_KEY`. The launcher owns account selection, key retrieval and its spending
-ledger. An unset credential transport, or `environment`, keeps the existing environment-key path.
+ledger. An unset credential transport, or `environment`, keeps the existing environment-key path. The incidents runner
+plays a one-turn session through `harness claude-credits run --stream-json` under this transport. Set
+`EXOMEM_OUTCOME_CREDIT_BUDGET` to each session's cap in USD; `EXOMEM_OUTCOME_CREDIT_ACCOUNT` defaults to `auto`.
 An unknown transport refuses before the first session.
 
 - Faults. A session whose `init` event reports another `apiKeySource` than the declared one (`none` for

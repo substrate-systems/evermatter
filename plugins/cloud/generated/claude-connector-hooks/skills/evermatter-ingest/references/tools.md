@@ -10,7 +10,7 @@ has the same name as the write, call it first: it previews the write.
 
 | Intent | Call | Rule or home |
 |---|---|---|
-| See how a vault or folder is organized, also outside the Knowledge Base | `inspect_memory(operation="files.overview", arguments={"path": "<folder>"})` | Read-only; works before the Knowledge Base exists |
+| See how a vault or folder is organized, also outside the managed root | `inspect_memory(operation="files.overview", arguments={"path": "<folder>"})` | Read-only; works before the managed root exists |
 | List the folders or files under a path | `files.folders` (paged), `files.list` | Read-only |
 | Write a file that no typed tool writes, such as an owner skill | `manage_memory(operation="files.create", arguments={"path": "<path>", "content": "<text>"})` | Use a typed tool when one fits; Sources and Evidence refuse it |
 | Add text to the end of a file | `manage_memory(operation="files.append", arguments={"path": "<path>", "content": "<text>"})` | Sources and Evidence refuse it |

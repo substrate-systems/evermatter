@@ -299,13 +299,16 @@ asyncio.run(main())
 """
 
 INIT_VAULT = """
+import inspect
 import sys
 from pathlib import Path
 from exomem import init
 from exomem.governance.principal import library_scope
+# Both arms seed the nested vault the fixtures name; a base release older than the layout choice has no argument for it.
+layout = {'vault_layout': 'nested'} if 'vault_layout' in inspect.signature(init.init_vault).parameters else {}
 # Trusted offline fixture setup needs an explicit owner binding.
 with library_scope():
-    init.init_vault(Path(sys.argv[1]), force=sys.argv[2:] == ['overlay'])
+    init.init_vault(Path(sys.argv[1]), force=sys.argv[2:] == ['overlay'], **layout)
 """
 INIT_STATE = ("import sys; from pathlib import Path; from exomem import state_migration as m; "
               "Path(sys.argv[1]).mkdir(parents=True, exist_ok=True); m.migrate_vault_state_offline(Path(sys.argv[1]), "

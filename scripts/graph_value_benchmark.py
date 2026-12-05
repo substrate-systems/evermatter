@@ -1295,12 +1295,17 @@ def evaluate_local_core_gates(
 
 
 def render_exomem(manifest: dict[str, Any], root: Path) -> RenderedCorpus:
+    from exomem import init
+    from exomem.kbdir import Layout
+
     root = Path(root)
-    shutil.copytree(
-        REPO_ROOT / "src" / "exomem" / "_scaffold",
-        root / "Knowledge Base",
-        dirs_exist_ok=True,
-    )
+    scaffold = REPO_ROOT / "src" / "exomem" / "_scaffold"
+    shutil.copytree(scaffold, root / "Knowledge Base", dirs_exist_ok=True)
+    # The corpus is a `nested` vault, so its scaffold pages hold the links that `init` writes there.
+    for page in scaffold.rglob("*.md"):
+        (root / "Knowledge Base" / page.relative_to(scaffold)).write_text(
+            init.scaffold_markdown(page, Layout.NESTED), encoding="utf-8", newline="\n"
+        )
     notes = {str(note["id"]): note for note in manifest["notes"]}
     id_to_path = {note_id: _exomem_path(note) for note_id, note in notes.items()}
     title_to_id = {str(note["title"]): note_id for note_id, note in notes.items()}

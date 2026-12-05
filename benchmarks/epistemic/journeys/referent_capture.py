@@ -201,7 +201,7 @@ def seed_inputs(root: Path, *, repo_root: Path | str = REPO_ROOT) -> None:
     from exomem.init import init_vault
 
     seed = json.loads(_read_verified(SEED_PATH, repo_root))
-    init_vault(root)
+    init_vault(root, vault_layout="nested")
     for page in seed["pages"]:
         path = root / page["path"]
         path.parent.mkdir(parents=True, exist_ok=True)
