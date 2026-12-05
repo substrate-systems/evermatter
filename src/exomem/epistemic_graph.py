@@ -4788,16 +4788,18 @@ class EpistemicGraphIndex:
             current = current and graph_sync_current
         if current and require_current_projection and values.get(_READ_BARRIER_KEY) is not None:
             current = False
+        adopted_current = False
         if current and require_current_projection:
             if bounded_checkpoint is not None:
                 current_checkpoint = bounded_checkpoint
                 # Enrichment trusts only the exact checkpoint this process published,
                 # or an inherited one it adopted that no change has moved past since.
-                if (
+                adopted_current = (
                     live_only
                     and stored_checkpoint != bounded_checkpoint
-                    and not _adopted_checkpoint_current(self.vault_root, stored_checkpoint)
-                ):
+                    and _adopted_checkpoint_current(self.vault_root, stored_checkpoint)
+                )
+                if live_only and stored_checkpoint != bounded_checkpoint and not adopted_current:
                     conn.close()
                     return None
                 current_identity = (
@@ -4828,7 +4830,9 @@ class EpistemicGraphIndex:
             # canonical source bytes and resolver topology directly before
             # trusting the derived sidecar.  Live readers at the exact stored
             # checkpoint retain the event-maintained fast path.
-            exact_live_checkpoint = (
+            # An adopted checkpoint with an empty complete delta is the same proof,
+            # so a live-only read never starts the cold source proof for it.
+            exact_live_checkpoint = adopted_current or (
                 stored_checkpoint is not None
                 and current_checkpoint is not None
                 and (live_only or freshness.recall_is_live(self.vault_root, "vault"))
