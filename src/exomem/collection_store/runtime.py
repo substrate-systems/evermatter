@@ -1291,9 +1291,10 @@ def route_with_proof(command, vault_root, arguments, *, write=False):
             refuse_unserved_create(root, None)
     elif progress_review or selector is None and (
         arguments.get("action") == "inspect"
-        or (command == "record_memory" and arguments.get("action") == "describe")
+        or (command == "record_memory" and arguments.get("action") in {"describe", "import"})
     ):
-        # Inventory and composite review need the writer for every collection they select.
+        # Inventory and composite review need the writer for every collection they select; an import preview without a
+        # collection needs it to search every collection for the file's ids and to draft the one to create.
         server = None if proof.marker is None else _server(root)
         return Routed(server, proof) if server is not None and server.runtime is not None else Routed(None)
     elif selector is None or (

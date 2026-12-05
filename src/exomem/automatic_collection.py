@@ -33,11 +33,14 @@ import yaml
 
 from . import kbdir, memory_refs, vault
 from . import structured_collections as collections
+from .collection_store import import_time
 
-#: Most item fields of an automatic collection: a minimal schema, since a speculative field costs every later row.
+#: Most item fields of an automatic collection that no saved import fills: a minimal schema, since a speculative field
+#: costs every later row. A field that a saved import fills holds the file's real values, so it does not count.
 MAX_FIELDS = 12
-#: Most automatic creations per vault in `WINDOW`: stops an agent that loops from scattering collections.
-MAX_PER_WINDOW = 3
+#: Most automatic creations per vault in `WINDOW`: stops an agent that loops from scattering collections. One saved
+#: export often holds several tables, so the bound leaves room for them; it is a judgement, not a measurement.
+MAX_PER_WINDOW = 10
 WINDOW = dt.timedelta(hours=24)
 
 #: SQL for "this create transaction's receipt carries the automatic flag", on a `txns` row aliased `t`.
@@ -80,6 +83,11 @@ def _refuse(bound: str, reason: str, **details: Any) -> Never:
     raise collections.CollectionError("AUTOMATIC_CREATION_REFUSED", f"{reason}; {way}", {"bound": bound, **details})
 
 
+def allows_automatic(disposition: str) -> bool:
+    """Whether a create may carry `automatic` under this `proactive_capture`: only silent capture starts one unasked."""
+    return disposition == "silent"
+
+
 def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> None:
     """Refuse an automatic create whose caller or manifest is outside the bounds that read no create record.
 
@@ -88,7 +96,7 @@ def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> 
     from . import envelope
 
     disposition = envelope.active()["proactive_capture"]
-    if disposition != "silent":
+    if not allows_automatic(disposition):
         _refuse(
             "proactive_capture",
             f"automatic creation needs proactive_capture silent, and it is {disposition}",
@@ -100,13 +108,14 @@ def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> 
         _refuse("profile", "automatic creation is for Records collections", semantic_profile=manifest.semantic_profile)
     if not manifest.schema.natural_key:
         _refuse("natural_key", "an automatic collection declares a natural key, so a repeated item updates its row")
-    total = field_count(manifest.schema.fields)
+    front = vault.parse_frontmatter(manifest_text)[0]
+    total = field_count(manifest.schema.fields, imported=imported_fields(front))
     if total > MAX_FIELDS:
         _refuse(
-            "fields", f"an automatic collection has at most {MAX_FIELDS} item fields", fields=total, maximum=MAX_FIELDS
+            "fields", f"an automatic collection has at most {MAX_FIELDS} item fields that no saved import fills",
+            fields=total, maximum=MAX_FIELDS,
         )
-    front = vault.parse_frontmatter(manifest_text)[0]
-    # An allowlist of the keys `minimal_manifest` emits: the manifest grows keys (views, rollups, claims, capture,
+    # An allowlist of the keys `minimal_manifest` and a drafted import emit: the manifest grows keys (views, rollups, claims, capture,
     # templates, presentation) that a denylist would miss, and each one is structure that a confirmed create makes.
     declared = [
         *sorted(set(front) - _MANIFEST_KEYS),
@@ -117,13 +126,34 @@ def require_bounds(vault_root: Path, manifest_path: str, manifest_text: str) -> 
         _refuse("authored_features", f"an automatic collection declares no {', '.join(declared)}", declared=declared)
 
 
-def field_count(fields: Mapping[str, collections.FieldSpec]) -> int:
-    """Every declared item field: each one counts, and so does each property of an object field or of an array's items."""
+def field_count(fields: Mapping[str, collections.FieldSpec], *, imported: frozenset[str] = frozenset()) -> int:
+    """Every declared item field that a saved import does not fill (`imported`): each one counts, and so does each
+    property of an object field or of an array's items."""
 
     def nested(spec: collections.FieldSpec) -> int:
         return field_count(spec.properties) + (nested(spec.items) if spec.items is not None else 0)
 
-    return sum(1 + nested(spec) for spec in fields.values())
+    return sum(1 + nested(spec) for name, spec in fields.items() if name not in imported)
+
+
+def imported_fields(front: Mapping[str, Any]) -> frozenset[str]:
+    """The item fields that a saved import of this manifest fills: every target that one of its mappings names.
+
+    The manifest answers it, at creation and at each later addition; a create or revise has already proved each
+    saved import against the fields (`importer.saved_imports`).
+    """
+    names: set[str] = set()
+    declared = front.get(IMPORTS_KEY)
+    for spec in declared.values() if isinstance(declared, Mapping) else ():
+        mapping = spec.get("mapping") if isinstance(spec, Mapping) else None
+        if not isinstance(mapping, Mapping):
+            continue
+        fields = mapping.get("fields")
+        names.update(name for name in (fields if isinstance(fields, Mapping) else ()) if isinstance(name, str))
+        time = mapping.get("time")
+        if isinstance(time, Mapping):
+            names.update(time[key] for key in import_time.TIME_TARGETS if isinstance(time.get(key), str))
+    return frozenset(names)
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,8 +186,20 @@ def _field_type(value: Any) -> str | None:
     return None
 
 
+#: The manifest key of a collection's saved imports, the one key beyond a minimal manifest's that an automatic create
+#: may declare: a drafted import saves its mapping there, so a newer file of the same kind imports by name.
+IMPORTS_KEY = "imports"
+
+
+def _field_spec(field_type: str | Mapping[str, Any], required: bool) -> dict[str, Any]:
+    """One declared field: a type name, or a whole declaration such as an array's with its items."""
+    spec = {"type": field_type} if isinstance(field_type, str) else dict(field_type)
+    return {**spec, **({"required": True} if required else {})}
+
+
 def _minimal_front(
-    title: str, collection_id: str, storage: str, natural_key: Sequence[str], fields: Mapping[str, str]
+    title: str, collection_id: str, storage: str, natural_key: Sequence[str],
+    fields: Mapping[str, str | Mapping[str, Any]], imports: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The frontmatter of a minimal collection: the only structure an automatic create may declare."""
     return {
@@ -171,17 +213,15 @@ def _minimal_front(
         "storage": {"strategy": storage, "source": _ROWS_SOURCE, "format_version": collections.STORAGE_FORMAT_VERSION},
         "item_schema": {
             "natural_key": list(natural_key),
-            "fields": {
-                name: {"type": field_type, **({"required": True} if name in natural_key else {})}
-                for name, field_type in fields.items()
-            },
+            "fields": {name: _field_spec(field_type, name in natural_key) for name, field_type in fields.items()},
         },
+        **({IMPORTS_KEY: dict(imports)} if imports is not None else {}),
     }
 
 
 #: The manifest keys, and the `item_schema` keys, that an automatic create may declare: read from the draft itself,
 #: so the allowlist and what `minimal_manifest` writes cannot drift apart.
-_DRAFT_SHAPE = _minimal_front("", "", "", (), {})
+_DRAFT_SHAPE = _minimal_front("", "", "", (), {}, imports={})
 _MANIFEST_KEYS = frozenset(_DRAFT_SHAPE) | set(memory_refs.IDENTITY_KEYS)
 _ITEM_SCHEMA_KEYS = frozenset(_DRAFT_SHAPE["item_schema"])
 
@@ -210,12 +250,7 @@ def minimal_manifest(
     store, Markdown items without one (`records.require_create_storage` is the authority). The bounds
     stay `require_bounds` and the daily count's: this only drafts.
     """
-    from .collection_store import ownership
-
-    folder = vault.sanitize_title_filename(title)
-    # The title is kept verbatim in the manifest: a control character or a line or paragraph separator would start a
-    # second line. Other spaces and format characters (a no-break space, a right-to-left mark) are ordinary text.
-    if not folder or any(unicodedata.category(character) in _LINE_BREAKING for character in title):
+    if not usable_title(title):
         raise collections.CollectionError(
             "INVALID_COLLECTION_REFERENCE", "`collection` is not a usable collection title: name it in plain words"
         )
@@ -231,12 +266,38 @@ def minimal_manifest(
         fields[name] = field_type or "string"
     for name in natural_key:
         fields.setdefault(name, "string")
-    storage = "markdown-items" if ownership.file_only(vault_root) else collections.SQLITE_STORAGE
-    manifest = _minimal_front(title, memory_refs.new_id(), storage, natural_key, fields)
-    text = "---\n" + yaml.safe_dump(manifest, sort_keys=False, allow_unicode=True) + "---\n"
+    manifest = _minimal_front(title, memory_refs.new_id(), create_storage(vault_root), natural_key, fields)
     return MinimalCollection(
-        kbdir.managed_join(f"Records/{folder}/_collection.md"), text, tuple(natural_key), fields
+        manifest_path(vault.sanitize_title_filename(title)), manifest_text(manifest), tuple(natural_key), fields
     )
+
+
+def usable_title(title: str) -> bool:
+    """Whether `title` can name a minimal collection: it gives a folder name, and it stays on one line.
+
+    The title is kept verbatim in the manifest: a control character or a line or paragraph separator would start a
+    second line. Other spaces and format characters (a no-break space, a right-to-left mark) are ordinary text.
+    """
+    return bool(vault.sanitize_title_filename(title)) and not any(
+        unicodedata.category(character) in _LINE_BREAKING for character in title
+    )
+
+
+def create_storage(vault_root: Path) -> str:
+    """The storage that a minimal collection takes here: sqlite beside a collection store, Markdown items without one."""
+    from .collection_store import ownership
+
+    return "markdown-items" if ownership.file_only(vault_root) else collections.SQLITE_STORAGE
+
+
+def manifest_path(folder: str) -> str:
+    """Where a minimal collection's manifest lives, from its title made a folder name."""
+    return kbdir.managed_join(f"Records/{folder}/_collection.md")
+
+
+def manifest_text(front: Mapping[str, Any]) -> str:
+    """A minimal manifest's text: its frontmatter and no body."""
+    return "---\n" + yaml.safe_dump(dict(front), sort_keys=False, allow_unicode=True) + "---\n"
 
 
 def create_line(collection_id: str) -> str:
@@ -352,7 +413,8 @@ def created_automatically(vault_root: Path, collection_id: str, *, store_created
 
 
 def require_field_bounds(
-    vault_root: Path, manifest: collections.CollectionManifest, added: Mapping[str, str], *, store_created: bool | None
+    vault_root: Path, manifest: collections.CollectionManifest, manifest_text: str, added: Mapping[str, str], *,
+    store_created: bool | None,
 ) -> None:
     """Refuse an automatic addition of `added` to `manifest` unless the disposition allows it and the field bound holds.
 
@@ -370,17 +432,19 @@ def require_field_bounds(
             f"adding a field automatically needs proactive_capture silent, and it is {disposition}",
             disposition=disposition,
         )
-    total = field_count(manifest.schema.fields) + len(added)
+    imported = imported_fields(vault.parse_frontmatter(manifest_text)[0])
+    total = field_count(manifest.schema.fields, imported=imported) + len(added)
     if total > MAX_FIELDS and created_automatically(vault_root, manifest.collection_id, store_created=store_created):
         _refuse_fields(
             "fields",
-            f"an automatic collection holds at most {MAX_FIELDS} item fields, and this addition would leave {total}",
+            f"an automatic collection holds at most {MAX_FIELDS} item fields that no saved import fills, "
+            f"and this addition would leave {total}",
             fields=total,
             maximum=MAX_FIELDS,
         )
 
 
-def with_added_fields(manifest_text: str, added: Mapping[str, str]) -> str:
+def with_added_fields(manifest_text: str, added: Mapping[str, str | Mapping[str, Any]]) -> str:
     """`manifest_text` with one declaration per `added` field at the end of `item_schema.fields`, every other byte kept.
 
     The manifest is YAML frontmatter and a collection may carry comments and saved views, so this edits
@@ -402,7 +466,7 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str]) -> str:
     newline = "\r\n" if "\r\n" in front_text else "\n"
     indent = " " * declared.value[0][0].start_mark.column
     entries = "".join(
-        textwrap.indent(yaml.safe_dump({name: {"type": field_type}}, sort_keys=False), indent)
+        textwrap.indent(yaml.safe_dump({name: _field_spec(field_type, False)}, sort_keys=False), indent)
         for name, field_type in added.items()
     ).replace("\n", newline)
     # The `fields` mapping ends where the next token starts (a sibling key, a later top-level key), or at the document
@@ -416,11 +480,43 @@ def with_added_fields(manifest_text: str, added: Mapping[str, str]) -> str:
         revised = front_text[:line_start] + entries + front_text[line_start:]
     # The edit is checked against the document it edits, so a layout this does not foresee is refused, never written.
     expected = yaml.safe_load(front_text)
-    expected["item_schema"]["fields"].update({name: {"type": field_type} for name, field_type in added.items()})
+    expected["item_schema"]["fields"].update({name: _field_spec(field_type, False) for name, field_type in added.items()})
     try:
         intact = yaml.safe_load(revised) == expected
     except yaml.YAMLError:
         intact = False
     if not intact:
         _refuse_fields("layout", "a field cannot be added in place to this collection's manifest without moving other content")
+    return manifest_text.replace(front_text, revised, 1)
+
+
+def with_saved_import(manifest_text: str, name: str, spec: Mapping[str, Any]) -> str:
+    """`manifest_text` with one more saved import under `imports`, every byte outside that key's value kept.
+
+    The value is written again as one JSON flow mapping, which YAML reads as it reads the block form, and a manifest
+    without `imports` gains the key at the end of its frontmatter. The edit is checked against the document it edits.
+    """
+    _front, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
+    document = yaml.compose(front_text or "")
+    current = yaml.safe_load(front_text) or {}
+    merged = {**(current.get(IMPORTS_KEY) or {}), name: dict(spec)}
+    value = json.dumps(merged, ensure_ascii=False)
+    node = next((value_node for key_node, value_node in document.value
+                 if getattr(key_node, "value", None) == IMPORTS_KEY), None) if isinstance(document, yaml.MappingNode) else None
+    newline = "\r\n" if "\r\n" in front_text else "\n"
+    if node is None:
+        revised = (front_text if front_text.endswith("\n") else front_text + newline) + f"{IMPORTS_KEY}: {value}{newline}"
+    else:
+        start, end = node.start_mark.index, node.end_mark.index
+        # A block mapping ends where the next key starts, so its own trailing line break stays in place.
+        tail = front_text[start:end]
+        kept = tail[len(tail.rstrip()):]
+        revised = front_text[:start] + value + kept + front_text[end:]
+    expected = {**current, IMPORTS_KEY: merged}
+    try:
+        intact = yaml.safe_load(revised) == expected
+    except yaml.YAMLError:
+        intact = False
+    if not intact:
+        _refuse_fields("layout", "a saved import cannot be added in place to this collection's manifest")
     return manifest_text.replace(front_text, revised, 1)

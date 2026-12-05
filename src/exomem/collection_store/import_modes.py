@@ -10,13 +10,17 @@ from __future__ import annotations
 READ_ONLY_MODES = frozenset({"preview", "status"})
 #: Each mode's required and optional request fields.
 MODE_FIELDS = {
-    "preview": ({"source_ref", "format"}, {"mapping", "members", "check_sum"}),
+    # A preview derives the format from the file when it names none, and only a preview without a collection takes
+    # `title` or `natural_key`, for the collection it drafts. `draft` asks for a draft.
+    "preview": ({"source_ref"}, {"format", "mapping", "members", "check_sum", "title", "natural_key", "draft"}),
     "start": ({"source_ref", "format", "mapping"}, {"members", "reimport"}),
     "status": ({"continuation"}, set()),
     "cancel": ({"continuation"}, set()),
 }
 #: Every mode an import request may name; the Records tool entries must cover each one.
 MODES = frozenset(MODE_FIELDS)
+#: Longest source path or row path, in UTF-8 bytes, that a mapping may name.
+PATH_BYTES = 256
 #: Formats whose source paths are single header names, not dotted JSON paths: a header may contain a dot.
 # nosemgrep: ep-word-set -- The request grammar fixes these source formats.
 HEADER_FORMATS = frozenset({"csv", "markdown-table"})
