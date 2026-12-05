@@ -36,7 +36,7 @@ The page's relations SHALL be judged under the new kind. An inbound relation tha
 - **THEN** the move is refused with the same name check that entity creation applies
 
 #### Scenario: A value edit_note refuses is refused
-- **WHEN** the move's `fields` sets `created`, a schema-excluded key, or an alias that another page claims
+- **WHEN** the move's `fields` sets `exomem_id`, a schema-excluded key, or an alias that another page claims
 - **THEN** the preview and the commit refuse it with the code `edit_note` gives, and nothing moves
 
 #### Scenario: A relation the new kind's scope refuses

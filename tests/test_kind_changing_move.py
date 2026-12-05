@@ -206,7 +206,6 @@ def test_a_key_the_system_owns_is_refused_with_the_code_edit_note_gives(
     _profile(root)
 
     for key, value in (
-        ("created", "2020-01-01"),
         ("updated", "2020-01-01"),
         ("exomem_id", "another-page"),
         (page_lineage.LINEAGE_FIELD, []),

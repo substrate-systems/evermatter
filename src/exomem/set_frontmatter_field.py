@@ -35,7 +35,6 @@ from . import (
 )
 from .vault import _FM_PATTERN as _VAULT_FM_PATTERN
 from .vault import (
-    CREATED_FIELD,
     EXCLUDED_FIELD_CODE,
     UPDATED_FIELD,
     PlannedWrite,
@@ -376,14 +375,6 @@ def require_writable_field(field: str) -> None:
             reason=(
                 f"cannot set `{field}:` directly — a page's lineage is written only by the move, "
                 "undo or reclassification that relocates it"
-            ),
-        )
-    if field == CREATED_FIELD:
-        raise SetFrontmatterError(
-            code="INVALID_SET",
-            reason=(
-                f"cannot set `{field}:` directly — it records when the page was first written "
-                "and never changes"
             ),
         )
     if field in memory_refs.IDENTITY_KEYS:
