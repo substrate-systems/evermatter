@@ -100,6 +100,7 @@ from . import episode_workflow as episode_workflow_module
 from . import epistemic_graph as epistemic_graph_module
 from . import evolution as evolution_module
 from . import find as find_module
+from . import find_corpus as find_corpus_module
 from . import foreground_priority as foreground_priority_module
 from . import freshness as freshness_module
 from . import get_page as get_page_module
@@ -8392,8 +8393,11 @@ def _op_activate_context_body(
     #   - LIVE and MATCHING: `require_live_recall=True` resolves from the live
     #     registry with no walk — the ordinary fast path, unchanged.
     managed_runtime = readiness_module.runtime_managed()
-    event_indexes_on = freshness_module.event_indexes_enabled()
-    recall_live = freshness_module.recall_is_live(vault_root, "kb")
+    # A store-mode vault's snapshot is its recall projection: it has no registry to seed, wait
+    # for or prove live, so none of the three cases above applies (D3).
+    store_mode = find_corpus_module.store_serves(vault_root)
+    event_indexes_on = not store_mode and freshness_module.event_indexes_enabled()
+    recall_live = not store_mode and freshness_module.recall_is_live(vault_root, "kb")
     # One warm-up deadline for this turn, shared by the seed wait here and the identity wait in
     # readiness below, so the two waits never add up to more than it. It is set by the first wait
     # that needs it, so a warm process reads nothing more of its budget than before.

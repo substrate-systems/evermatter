@@ -340,6 +340,8 @@ class _CardCache(NamedTuple):
     # on the next search
     unread: tuple[str, ...]
     missed: frozenset[str] = frozenset()  # card paths that gave no page after start-up, read again on a key move
+    # a store-mode vault's audit point, read before the cards: its audit trail names what changed since
+    audit: int | None = None
 
 
 _CARDS: dict[tuple[str, str], _CardCache] = {}
@@ -412,8 +414,9 @@ def _cards_in_scope(
         # every card when the registry cannot name what changed. The delta is trusted only for
         # cards already read: a card path the cache has never seen is always read.
         checkpoint = snapshot.recall_checkpoint(walk_scope)
+        audit = _store_audit_point(vault_root, checkpoint)
         paths = frozenset(p for p in projected if p.lower().endswith(_CARD_SUFFIXES) and p.startswith(prefix))
-        touched = None if known is None else _touched_since(vault_root, walk_scope, known, version, checkpoint)
+        touched = None if known is None else _touched_since(vault_root, walk_scope, known, version, checkpoint, audit)
         if touched is None:
             reread, kept = paths, ()
         else:
@@ -426,6 +429,7 @@ def _cards_in_scope(
         _CARDS[key] = known = _CardCache(
             version, checkpoint, paths, cards,
             (() if settled else tuple(unread)) + tuple(cut), frozenset(unread) if settled else frozenset(),
+            audit,
         )
     elif known.unread:
         found, unread, cut = _qualify(vault_root, known.unread)
@@ -443,8 +447,19 @@ def _cards_in_scope(
     return cards, projected, prefix, bool(known.unread)
 
 
+def _store_audit_point(vault_root: Path, checkpoint: freshness.RecallFreshnessCheckpoint) -> int | None:
+    """The store's audit point when ``checkpoint`` is a store checkpoint, else None (file mode)."""
+    from .vault_store import read
+
+    if checkpoint.instance_id != read.STORE_CHECKPOINT:
+        return None
+    with read.snapshot(vault_root) as view:
+        return view.audit_point()
+
+
 def _touched_since(
-    vault_root: Path, scope: str, known: _CardCache, version: tuple, checkpoint: object
+    vault_root: Path, scope: str, known: _CardCache, version: tuple, checkpoint: object,
+    audit: int | None,
 ) -> frozenset[str] | None:
     """The paths changed or deleted since the cards were last read, or None to read every card.
 
@@ -454,6 +469,18 @@ def _touched_since(
     """
     if known.version[1:] != version[1:]:
         return None
+    if audit is not None:
+        # A store-mode vault has no freshness registry: its audit trail names the changed pages.
+        # Cards that file mode read carry no audit point, so they are all read again.
+        if known.audit is None:
+            return None
+        from .vault_store import read
+
+        with read.snapshot(vault_root) as view:
+            named = view.pages_changed_since(known.audit)
+        return None if named is None else named[1]
+    if known.audit is not None:
+        return None  # cards that the store served, now in file mode: no registry history reaches them
     delta = freshness.recall_delta_since_live(vault_root, scope, known.checkpoint)
     if delta is None or not delta.complete or delta.requires_source_proof or delta.to != checkpoint:
         return None

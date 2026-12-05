@@ -1,0 +1,63 @@
+"""A store-mode read takes what changed from the store, not from file mode's freshness registry.
+
+OpenSpec make-vault-store-canonical 3.2. The registered read surface records each freshness
+witness that a store-mode read consults (`tests/test_vault_store_read_surface.py`); this file
+holds the behaviour that a witness hid.
+"""
+
+from __future__ import annotations
+
+from contextlib import closing
+
+import pytest
+from test_dataset_value_search import ACCOUNT, PROFILE, _find, _paths, _preserve
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
+from test_vault_store_read_write import put
+
+from exomem import dataset_values, find
+from exomem.collection_store import connection
+from exomem.collection_store.writer import CollectionWriter
+from exomem.vault_store import write
+
+pytestmark = pytest.mark.timeout(300)
+
+
+def test_a_store_commit_to_another_page_makes_the_next_search_read_no_dataset_card(vault, monkeypatch):  # noqa: F811
+    """A store-mode vault has no freshness registry to name what a commit changed. Without the
+    store's audit trail every commit moves the projection key and the next search reads every
+    dataset card again."""
+    first = _preserve(vault, "supplier-profile.json", PROFILE)
+    _preserve(vault, "carrier-profile.json", PROFILE.replace(b"Brightwater", b"Northgate"))  # a card no write touches
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    find.clear_cache()
+    assert first.path in _paths(_find(vault, ACCOUNT))
+
+    card_reads = []
+    original_qualify = dataset_values._qualify
+
+    def counted_qualify(vault_root, paths):
+        paths = list(paths)
+        card_reads.extend(paths)
+        return original_qualify(vault_root, paths)
+
+    monkeypatch.setattr(dataset_values, "_qualify", counted_qualify)
+    card = first.sidecar_path
+    with connection.open_writer(connection.store_path(vault), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault, handle)
+        write.commit(writer, put(
+            "Knowledge Base/Notes/Insights/Unrelated.md",
+            b"---\ntype: insight\n---\n\nAn unrelated insight.\n",
+        ))
+        assert first.path in _paths(_find(vault, ACCOUNT))
+        assert card_reads == [], "a commit that touched no card read the cards again"
+
+        # A changed card is read again and drops the value it no longer vouches for.
+        with closing(connection.open_reader(connection.store_path(vault), governed=False)) as reader:
+            (body,) = reader.execute("SELECT body FROM store_pages WHERE path = ?", (card,)).fetchone()
+        changed = body.replace(b"inspection_status: ready", b"inspection_status: invalid_data")
+        assert changed != body
+        write.commit(writer, put(card, changed))
+    assert first.path not in _paths(_find(vault, ACCOUNT))
+    assert card_reads == [card]
