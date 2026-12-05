@@ -311,7 +311,7 @@ LABEL org.opencontainers.image.source="https://github.com/substrate-systems/ever
 # it only applies to the long-running HTTP deployment.
 VOLUME /data
 EXPOSE 8765
-ENTRYPOINT ["exomem"]
+ENTRYPOINT ["evermatter"]
 CMD ["--transport", "http", "--port", "8765"]
 
 ########################################################################
@@ -342,7 +342,7 @@ LABEL org.opencontainers.image.source="https://github.com/substrate-systems/ever
 # server to probe. The healthcheck lives in compose.yaml instead.
 VOLUME /data
 EXPOSE 8765
-ENTRYPOINT ["exomem"]
+ENTRYPOINT ["evermatter"]
 CMD ["--transport", "http", "--port", "8765"]
 
 ########################################################################
@@ -387,7 +387,7 @@ ENV PATH=/app/.venv/bin:$PATH \
 
 USER 10001:10001
 EXPOSE 8765
-ENTRYPOINT ["exomem"]
+ENTRYPOINT ["evermatter"]
 CMD ["--transport", "http", "--port", "8765"]
 
 ########################################################################
@@ -589,7 +589,7 @@ LABEL org.opencontainers.image.source="https://github.com/substrate-systems/ever
 # above; cellctl reads readiness from the pod's own probes, not from Docker.
 USER 10001:10001
 EXPOSE 8765
-ENTRYPOINT ["exomem"]
+ENTRYPOINT ["evermatter"]
 CMD ["--transport", "http", "--host", "0.0.0.0", "--port", "8765"]
 
 ########################################################################
@@ -650,5 +650,5 @@ LABEL org.opencontainers.image.source="https://github.com/substrate-systems/ever
 # above; the healthcheck lives in compose.yaml.
 VOLUME /data
 EXPOSE 8765
-ENTRYPOINT ["exomem"]
+ENTRYPOINT ["evermatter"]
 CMD ["--transport", "http", "--port", "8765"]

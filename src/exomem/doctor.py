@@ -2510,7 +2510,7 @@ def _list_exomem_processes() -> list[dict[str, object]]:
         if pid == current_pid:
             continue
         command_l = command.lower()
-        if "exomem" not in command_l:
+        if "exomem" not in command_l and "evermatter" not in command_l:
             continue
         if "exomem.media_worker_child" in command_l:
             continue
