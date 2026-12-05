@@ -32,3 +32,15 @@ def test_a_read_sent_to_the_write_tool_names_the_read_tool_the_client_has(mcp):
     message = (result.structured_content or json.loads(result.content[0].text))["error"]["message"]
     named = message.split("send it to ")[1].split(".")[0].split(" ")[0]
     assert named in listed, message
+
+
+def test_an_import_in_a_vault_without_a_collection_store_does_not_send_the_agent_to_a_second_refusal(mcp):
+    """Defect: the refusal said to create the collection and preview the file into it, and in a vault without a
+    collection store that preview is refused as well."""
+    with request_scope(local_owner_principal(surface="mcp")):
+        result = asyncio.run(mcp.call_tool("inspect_memory", {"operation": "records.import", "arguments": {
+            "import_request": {"mode": "preview", "source_ref": "Knowledge Base/Evidence/club/loans.csv"}}},
+            run_middleware=True))
+    error = (result.structured_content or json.loads(result.content[0].text))["error"]
+    assert error["code"] == "IMPORT_UNAVAILABLE"
+    assert "create the collection" not in error["message"] and "with or without a collection" in error["message"]
