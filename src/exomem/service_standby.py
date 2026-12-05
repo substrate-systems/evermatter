@@ -288,10 +288,10 @@ def waiting_component() -> str | None:
     return None
 
 
-def readiness_payload() -> dict[str, Any]:
+def readiness_payload(vault_root: Path | None = None) -> dict[str, Any]:
     """The ``cutover`` block published beside the serving readiness status."""
     components = cutover_components()
-    return {
+    payload = {
         "components": components,
         "cutover_ready": all(state == "ready" for state in components.values()),
         "standby": in_standby(),
@@ -304,6 +304,14 @@ def readiness_payload() -> dict[str, Any]:
         # are not.
         "carried_from_standby": sorted(carried_warm_components()),
     }
+    if vault_root is not None:
+        from . import reserved_paths
+
+        # Serving stays ready during the proof; this names what waits and whether the walk keeps failing.
+        proof = reserved_paths.identity_proof_state(vault_root)
+        if proof is not None:
+            payload["identity_proof"] = proof
+    return payload
 
 
 def snapshot_token(vault_root: Path) -> str | None:
@@ -369,8 +377,11 @@ def _prove_store_graph(vault_root: Path) -> bool | None:
                 # Each commit publishes the store's graph in its own transaction. The old epoch
                 # has no authority here, and an empty store can still open a valid snapshot.
                 with read.snapshot(vault_root, join_request=False) as view:
-                    view.connection.execute("SELECT node_key FROM graph_nodes LIMIT 1").fetchone()
-                    view.connection.execute("SELECT edge_key FROM graph_edges LIMIT 1").fetchone()
+                    # A readiness probe: it serves no row, so it reads each table through its trusted source.
+                    nodes = epistemic_graph.trusted_source(view.connection, "graph_nodes")
+                    edges = epistemic_graph.trusted_source(view.connection, "graph_edges")
+                    view.connection.execute(f"SELECT node_key FROM {nodes} LIMIT 1").fetchone()
+                    view.connection.execute(f"SELECT edge_key FROM {edges} LIMIT 1").fetchone()
             except (
                 CollectionStoreError, CollectionStoreUnavailable, StateMigrationManifestError,
                 OSError, sqlite3.Error,
@@ -1282,24 +1293,23 @@ def _promote_owned(
     )
     if catalogue is not None:
         record["lexical_catalogue"] = catalogue
-    # The private-identity inventory this process built while warming was proved
-    # against a generation the outgoing worker was still advancing, and that
-    # worker's publications are invisible here. The shared token is the only
-    # evidence the carried inventory still covers the vault; when it disagrees
-    # the inventory is dropped and rebuilt off the request thread, so the first
-    # interactive caller after promotion does not pay for a whole-vault walk.
+    # The outgoing worker may have changed private identities during standby, and a previous
+    # release can change a private name without advancing the token, so every promotion proves
+    # the inventory again in the background. At an equal generation the standby's inventory
+    # serves until that proof replaces it, so the first write does not wait for a whole-vault
+    # walk. Any other cause drops it, and writes wait for the proof.
+    # Arm the pause before starting any store publisher. Durable queues wait for a
+    # catalogue proved against a sample the promoted worker began after arming.
     from . import reserved_paths
 
     identity_cause = reserved_paths.identity_catalogue_refusal(Path(vault_root))
     if identity_cause is None:
-        record["identity_catalogue"] = "current"
+        record["identity_catalogue"] = "carried-until-proved"
+        reserved_paths.prove_carried_identity_catalogue(Path(vault_root))
     else:
-        # Name the cause: a vault that moved under the standby and a gate that
-        # was merely busy refuse identically, and the record is the only place
-        # the difference survives.
         record["identity_catalogue"] = "rebuild-after-promotion"
         record["identity_catalogue_cause"] = identity_cause
-        reserved_paths.schedule_identity_catalogue_warm(Path(vault_root))
+        reserved_paths.schedule_identity_catalogue_warm(Path(vault_root), defer_projections=True)
     # Only now, after the graph seal: the store's takeover holds the boundary
     # and its view passes advance the commit generation, both of which the
     # sample and the seal compare. Nothing above this point uses the store.

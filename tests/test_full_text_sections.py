@@ -19,6 +19,7 @@ from exomem import (
     find_parts,
     media_processing,
     media_worker,
+    memory_refs,
     preserve,
     reconcile,
     vault_portability,
@@ -138,7 +139,8 @@ def test_reading_a_part_page_returns_its_source_as_one_document(vault, monkeypat
     from_source = commands.op_read_memory(vault, path=stub.sidecar_path, offset=0)
 
     assert from_part["path"] == stub.sidecar_path
-    assert from_part["frontmatter"]["exomem_id"] == from_source["frontmatter"]["exomem_id"]
+    identity = memory_refs.read_identity(from_source["frontmatter"]).id
+    assert identity and memory_refs.read_identity(from_part["frontmatter"]).id == identity
     assert from_part["body"] == from_source["body"]
 
 
@@ -337,7 +339,7 @@ def test_a_part_belongs_to_the_scopes_of_its_source(vault, monkeypatch) -> None:
 
     stub, _text = _small_parted_source(vault, monkeypatch)
     page = vault / stub.sidecar_path
-    identity = parse_frontmatter(page.read_text(encoding="utf-8"))[0]["exomem_id"]
+    identity = memory_refs.read_identity(parse_frontmatter(page.read_text(encoding="utf-8"))[0]).id
     scope_file = vault / "Knowledge Base" / "_Governance" / "scopes" / "client.yaml"
     scope_file.parent.mkdir(parents=True)
     scope_file.write_text(

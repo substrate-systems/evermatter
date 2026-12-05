@@ -77,6 +77,8 @@ _RECORD_RECEIPT_FIELDS = (
     # The write's own recurrence advisory (`due_state.recurrence_advisory`), which
     # only a committed record mutation can carry.
     "recurrence",
+    # Each supplied value that the write stored in its field's type (`records.with_coerced`).
+    "coerced",
 )
 _RECORD_RECEIPT_MARKER = "exomem.records-mutation"
 _RECORD_RECEIPT_VERSION = 1
@@ -123,6 +125,8 @@ _PLAN_RECEIPT_FIELDS = (
     "payload_hash",
     "outcome",
     "audit_correlation",
+    # Each supplied value that the write stored in its field's type (`records.with_coerced`).
+    "coerced",
 )
 
 #: The closed mutation state machine. A client may branch on exactly these values and
@@ -704,13 +708,14 @@ def settled_media_terminal(
     return terminal
 
 
+def matched_earlier_capture(result: Any) -> bool:
+    """Whether a capture or file hand-over matched an earlier copy (`capture_outcome` is a closed protocol value)."""
+    return isinstance(result, Mapping) and result.get("capture_outcome") == "reused"
+
+
 def is_reused_capture(leaf_result: Any) -> bool:
-    """Whether a capture or file hand-over matched an earlier copy and wrote nothing (`capture_outcome` is a closed protocol value)."""
-    return (
-        isinstance(leaf_result, Mapping)
-        and leaf_result.get("mutated") is False
-        and leaf_result.get("capture_outcome") == "reused"
-    )
+    """Whether a capture or file hand-over matched an earlier copy and wrote nothing."""
+    return matched_earlier_capture(leaf_result) and leaf_result.get("mutated") is False
 
 
 def as_reused(result: Mapping[str, Any]) -> dict[str, Any]:
@@ -1207,10 +1212,15 @@ def _review_identity(value: Mapping[str, Any]) -> tuple[str, str] | None:
     """The validated `(ref, fingerprint)` of the review item a suggestion names, or None."""
     from . import review_state
 
+    given = str(value.get("ref") or "").strip()
     try:
-        ref = review_state.review_ref(review_state.parse_review_ref(str(value.get("ref") or "")))
+        ref = review_state.review_ref(review_state.parse_review_ref(given))
     except ValueError:
         return None
+    # A suggestion that names its review item in the stored spelling keeps it; the writer
+    # switch moves this replay to the emitter (rename-stored-identifiers task 4.1).
+    if context_refs.stored(given) == given:
+        ref = context_refs.stored(ref)
     fingerprint = value.get("fingerprint")
     if (
         not isinstance(fingerprint, str)

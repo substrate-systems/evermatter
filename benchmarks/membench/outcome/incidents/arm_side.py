@@ -47,7 +47,7 @@ def probe(vault: Path, relative: str) -> dict:
 
     ``lifecycle_class`` is None when the arm's status registry cannot classify the label.
     """
-    from exomem import lifecycle_statuses
+    from exomem import lifecycle_statuses, memory_refs
     from exomem.vault import parse_frontmatter
 
     page = vault / relative
@@ -66,7 +66,7 @@ def probe(vault: Path, relative: str) -> dict:
         "exists": True,
         "body": body,
         "lifecycle_class": lifecycle,
-        "memory_id": frontmatter.get("exomem_id"),
+        "memory_id": memory_refs.read_identity(frontmatter).id,
     }
 
 
@@ -166,7 +166,7 @@ def seed_sources(vault: Path, work: Path, sources: list[dict]) -> list[dict]:
 
 
 def method_link(vault: Path, path: str, title: str, form: str) -> str:
-    """How a manifest's ``capture.method`` names the page just written: its ``exomem://`` ref (the form the
+    """How a manifest's ``capture.method`` names the page just written: its memory ref (the form the
     guidance recommends, which needs no resolver), its ``[[title]]`` or its vault-relative path."""
     from exomem import memory_refs
     from exomem.vault import parse_frontmatter
@@ -176,7 +176,7 @@ def method_link(vault: Path, path: str, title: str, form: str) -> str:
     if form == "path":
         return path
     frontmatter, _, _ = parse_frontmatter((vault / path).read_text(encoding="utf-8"))
-    return memory_refs.memory_ref(frontmatter["exomem_id"])
+    return memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id)
 
 
 def parses_capture() -> bool:
@@ -631,6 +631,7 @@ def tool_classes() -> dict:
 def surfaced_refs(vault: Path) -> dict:
     """What of the vault a read result could name, at session start: every page's memory id and
     knowledge-base-relative path, and every Records row's id, all as the arm's own code reads them."""
+    from exomem import memory_refs
     from exomem.vault import kb_root, parse_frontmatter, walk_vault_md
 
     root = kb_root(vault)
@@ -642,7 +643,7 @@ def surfaced_refs(vault: Path) -> dict:
         pages.append(
             {
                 "path": page.relative_to(root).as_posix(),
-                "memory_id": frontmatter.get("exomem_id"),
+                "memory_id": memory_refs.read_identity(frontmatter).id,
             }
         )
     listed = collections(vault)

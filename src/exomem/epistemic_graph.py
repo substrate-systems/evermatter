@@ -71,6 +71,7 @@ from . import find as find_module
 from . import vault as vault_module
 from .cli_ops import OpError
 from .find_types import ParsedPage
+from .graph_released import Released
 from .kbdir import (
     managed_form,
     managed_join,
@@ -2940,7 +2941,8 @@ def _indexed_entity_name_spellings(conn: sqlite3.Connection) -> dict[str, frozen
     return {
         path: frozenset(json.loads(spellings))
         for path, spellings in conn.execute(
-            "SELECT path, json_extract(metadata, ?) FROM graph_nodes "
+            "SELECT path, json_extract(metadata, ?) FROM "
+            f"{trusted_source(conn, 'graph_node_rows')} "
             "WHERE node_key >= ? AND node_key < ?",
             (f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}", prefix, prefix[:-1] + "0"),
         ) if spellings is not None
@@ -3004,8 +3006,8 @@ class _FileNameCandidates:
             else ""
         )
         return [(path, f"{name_mention_pass.SCAN}{path}") for (path,) in self.conn.execute(
-            "SELECT path FROM graph_nodes WHERE node_key > ? AND node_key < ? "
-            "ORDER BY node_key LIMIT ?",
+            f"SELECT path FROM {trusted_source(self.conn, 'graph_nodes')} "
+            "WHERE node_key > ? AND node_key < ? ORDER BY node_key LIMIT ?",
             (f"file:{position}" if position else prefix, prefix[:-1] + "0", size),
         )]
 
@@ -3895,7 +3897,7 @@ class EpistemicGraphIndex:
             source_hashes = {
                 path: row[0] for path in paths
                 if (row := conn.execute(
-                    "SELECT source_hash FROM graph_nodes "
+                    f"SELECT source_hash FROM {trusted_source(conn, 'graph_nodes')} "
                     "WHERE node_key = ? AND path = ? AND kind = 'file'",
                     ("file:" + path, path),
                 ).fetchone()) is not None and row[0]
@@ -5577,7 +5579,8 @@ class EpistemicGraphIndex:
                 resolver_membership, indexed_membership = memberships
             with _observe_fatal_graph_read(fatal_read_out):
                 stored_rows = conn.execute(
-                    "SELECT path, source_hash FROM graph_nodes WHERE kind = 'file'"
+                    f"SELECT path, source_hash FROM {trusted_source(conn, 'graph_nodes')} WHERE "
+                    "kind = 'file'"
                 ).fetchall()
             stored_hashes = {str(path): str(source_hash) for path, source_hash in stored_rows}
             admitted = resolver_membership | indexed_membership
@@ -5714,7 +5717,7 @@ class EpistemicGraphIndex:
                         rel
                         for rel in created
                         if conn.execute(
-                            "SELECT 1 FROM graph_dependency_coverage "
+                            f"SELECT 1 FROM {trusted_source(conn, 'graph_dependency_coverage')} "
                             "WHERE source_path = ? AND source_hash = ?",
                             (rel, current_hashes[rel]),
                         ).fetchone()
@@ -5894,7 +5897,8 @@ class EpistemicGraphIndex:
         # By path, not key: a sidecar written before file rows took exact keys
         # stores a page whose name holds `#` under a collapsed key.
         row = conn.execute(
-            "SELECT title FROM graph_nodes WHERE path = ? AND kind = 'file'",
+            f"SELECT title FROM {trusted_source(conn, 'graph_nodes')} WHERE path = ? AND kind = "
+            "'file'",
             (rel,),
         ).fetchone()
         if row is None:
@@ -5936,7 +5940,7 @@ class EpistemicGraphIndex:
 
         rows: dict[str, tuple[bool, str | None]] = {}
         for path, title in conn.execute(
-            "SELECT path, title FROM graph_nodes WHERE kind = 'file'"
+            f"SELECT path, title FROM {trusted_source(conn, 'graph_nodes')} WHERE kind = 'file'"
         ).fetchall():
             text = str(title).strip().lower() if title is not None else ""
             rows[str(path)] = (True, text or None)
@@ -7480,7 +7484,9 @@ class EpistemicGraphIndex:
         created = {rel for rel in differing if rel.removesuffix(".md") not in resolver.full_paths}
         rows = {
             str(path)
-            for (path,) in conn.execute("SELECT path FROM graph_nodes WHERE kind = 'file'")
+            for (path,) in conn.execute(
+                f"SELECT path FROM {trusted_source(conn, 'graph_nodes')} WHERE kind = 'file'"
+            )
         }
         under = managed_splitter()
         vanished = [
@@ -8463,7 +8469,8 @@ class EpistemicGraphIndex:
                 )
                 return None
             row = conn.execute(
-                "SELECT title FROM graph_nodes WHERE node_key = ? AND kind = 'file'",
+                f"SELECT title FROM {trusted_source(conn, 'graph_nodes')} WHERE node_key = ? AND "
+                "kind = 'file'",
                 (_file_key(rel),),
             ).fetchone()
             if row is None:
@@ -8554,20 +8561,22 @@ class EpistemicGraphIndex:
             files = {
                 str(path): str(source_hash)
                 for path, source_hash in conn.execute(
-                    "SELECT path, source_hash FROM graph_nodes WHERE kind = 'file'"
+                    f"SELECT path, source_hash FROM {trusted_source(conn, 'graph_nodes')} WHERE "
+                    "kind = 'file'"
                 )
             }
             coverage = {
                 str(source_path): (str(source_hash), int(dependency_format), int(expected_count))
                 for source_path, source_hash, dependency_format, expected_count in conn.execute(
                     "SELECT source_path, source_hash, dependency_format, expected_count "
-                    "FROM graph_dependency_coverage"
+                    f"FROM {trusted_source(conn, 'graph_dependency_coverage')}"
                 )
             }
             counts = {
                 str(source_path): int(count)
                 for source_path, count in conn.execute(
-                    "SELECT source_path, COUNT(*) FROM graph_dependencies GROUP BY source_path"
+                    "SELECT source_path, COUNT(*) "
+                    f"FROM {trusted_source(conn, 'graph_dependencies')} GROUP BY source_path"
                 )
             }
         except (sqlite3.Error, TypeError, ValueError):
@@ -8587,7 +8596,7 @@ class EpistemicGraphIndex:
                 files.update(
                     (str(path), str(source_hash))
                     for path, source_hash in conn.execute(
-                        "SELECT path, source_hash FROM graph_nodes "
+                        f"SELECT path, source_hash FROM {trusted_source(conn, 'graph_nodes')} "
                         f"WHERE kind = 'file' AND path IN ({marks})",
                         batch,
                     )
@@ -8596,14 +8605,16 @@ class EpistemicGraphIndex:
                     (str(source_path), (str(source_hash), int(dependency_format), int(expected)))
                     for source_path, source_hash, dependency_format, expected in conn.execute(
                         "SELECT source_path, source_hash, dependency_format, expected_count "
-                        f"FROM graph_dependency_coverage WHERE source_path IN ({marks})",
+                        f"FROM {trusted_source(conn, 'graph_dependency_coverage')} "
+                        f"WHERE source_path IN ({marks})",
                         batch,
                     )
                 )
                 counts.update(
                     (str(source_path), int(count))
                     for source_path, count in conn.execute(
-                        "SELECT source_path, COUNT(*) FROM graph_dependencies "
+                        "SELECT source_path, COUNT(*) FROM "
+                        f"{trusted_source(conn, 'graph_dependencies')} "
                         f"WHERE source_path IN ({marks}) GROUP BY source_path",
                         batch,
                     )
@@ -8656,7 +8667,8 @@ class EpistemicGraphIndex:
             rows.update(
                 (str(source_path), str(raw_target))
                 for source_path, raw_target in conn.execute(
-                    "SELECT DISTINCT source_path, raw_target FROM graph_dependencies "
+                    "SELECT DISTINCT source_path, raw_target "
+                    f"FROM {trusted_source(conn, 'graph_dependencies')} "
                     f"WHERE lookup_key IN ({placeholders})",
                     batch,
                 )
@@ -9554,7 +9566,8 @@ class EpistemicGraphIndex:
             return None
         stored: set[tuple[str, object, object]] = set()
         for node_key, raw_metadata in conn.execute(
-            "SELECT node_key, metadata FROM graph_nodes WHERE path = ? AND kind = ?",
+            f"SELECT node_key, metadata FROM {trusted_source(conn, 'graph_node_rows')} WHERE path "
+            "= ? AND kind = ?",
             (rel, CANDIDATE_KIND),
         ):
             try:
@@ -9658,7 +9671,8 @@ class EpistemicGraphIndex:
                 except OSError:
                     return None
                 row = conn.execute(
-                    "SELECT source_hash FROM graph_nodes WHERE path = ? AND kind = 'file'",
+                    f"SELECT source_hash FROM {trusted_source(conn, 'graph_nodes')} WHERE path = ? "
+                    "AND kind = 'file'",
                     (rel,),
                 ).fetchone()
                 indexed = (
@@ -9750,7 +9764,8 @@ class EpistemicGraphIndex:
                         "'recall_access_fingerprint', 'recall_resolver_topology')"
                     ))
                     source = conn.execute(
-                        "SELECT source_hash FROM graph_nodes WHERE kind = 'file' AND path = ?",
+                        f"SELECT source_hash FROM {trusted_source(conn, 'graph_nodes')} WHERE kind "
+                        "= 'file' AND path = ?",
                         (rel,),
                     ).fetchone()
                     if (
@@ -9805,7 +9820,8 @@ class EpistemicGraphIndex:
             return set()
         with _observe_fatal_graph_read(fatal_read_out):
             rows = dict(conn.execute(
-                "SELECT path, source_hash FROM graph_nodes WHERE kind = 'file' "
+                f"SELECT path, source_hash FROM {trusted_source(conn, 'graph_nodes')} WHERE kind = "
+                "'file' "
                 "AND path IN (SELECT value FROM json_each(?))",
                 (json.dumps(tuple(proofs)),),
             ))
@@ -9988,7 +10004,8 @@ class EpistemicGraphIndex:
         old_titles: dict[str, str] = {}
         for rel in rels:
             row = conn.execute(
-                "SELECT title FROM graph_nodes WHERE path = ? AND kind = 'file'", (rel,)
+                f"SELECT title FROM {trusted_source(conn, 'graph_nodes')} WHERE path = ? AND kind "
+                "= 'file'", (rel,)
             ).fetchone()
             indexed = row is not None
             if row is not None and row[0] is not None and str(row[0]).strip():
@@ -10021,7 +10038,7 @@ class EpistemicGraphIndex:
             affected.update(
                 str(row[0])
                 for row in conn.execute(
-                    "SELECT DISTINCT source_path FROM graph_edges "
+                    f"SELECT DISTINCT source_path FROM {trusted_source(conn, 'graph_edges')} "
                     "WHERE dst_page_key = ? AND origin != ?",
                     (_file_key(rel), relation_registry.NAME_MENTION_ORIGIN),
                 )
@@ -10608,10 +10625,7 @@ class EpistemicGraphIndex:
         *,
         path: str | None = None,
     ) -> list[dict[str, Any]]:
-        select = (
-            "SELECT node_key, kind, path, anchor, title, text, source_hash, "
-            "line_start, line_end, metadata FROM graph_nodes"
-        )
+        select = node_select(conn)
         if path is None:
             rows = conn.execute(select + " ORDER BY node_key").fetchall()
         else:
@@ -10646,7 +10660,8 @@ class EpistemicGraphIndex:
         try:
             return conn.execute(
                 "SELECT COUNT(*) FROM json_each(?) AS entity WHERE EXISTS ("
-                "SELECT 1 FROM graph_edges WHERE dst_page_key = entity.value AND origin = ?)",
+                f"SELECT 1 FROM {trusted_source(conn, 'graph_edges')} "
+                "WHERE dst_page_key = entity.value AND origin = ?)",
                 (
                     json.dumps([_file_key(path) for path in paths]),
                     relation_registry.NAME_MENTION_ORIGIN,
@@ -10657,9 +10672,15 @@ class EpistemicGraphIndex:
 
     def inbound_name_mentions(
         self, path: str, *, after: str, limit: int,
-        reader: Callable[[str], bool] | None,
+        reader: Callable[[str], bool] | None, governed: bool = False,
     ) -> dict[str, Any]:
         """Page the admitted sources of derived mentions to an Entity.
+
+        `governed` is for a restricted store caller (`graph_released.governed_reads`): the statement
+        then
+        reads only the mentions that caller is released, and a read that the request budget cuts
+        refuses
+        (`graph_deadline_error`) instead of serving the part of the page that it reached.
 
         The status is ``pending`` while a name walk for one of the Entity's names, or one that its
         own change started, still runs, and ``incomplete`` once such a walk has failed on a page:
@@ -10678,7 +10699,9 @@ class EpistemicGraphIndex:
         size = limit + 1
         mentions: list[dict[str, Any]] = []
         try:
-            view = GraphView(self.vault_root, conn, keep=reader)
+            view = GraphView(self.vault_root, conn, keep=reader, governed=governed)
+            edge_cut = "" if view.released is None else f" AND {view.released.edge('e')}"
+            edges = trusted_source(conn, "graph_edges")
             pinned = store_read.request_memo(self.vault_root) is not None
             if pinned:
                 view.admit([path])
@@ -10700,8 +10723,8 @@ class EpistemicGraphIndex:
                     previous = last[target]
                     seek = after if previous is None else previous[0]
                     return {target: conn.execute(
-                        "SELECT source_path, json_extract(metadata, '$.line') FROM graph_edges "
-                        "WHERE dst_page_key = ? AND origin = ? AND source_path > ? "
+                        f"SELECT source_path, json_extract(metadata, '$.line') FROM {edges} AS e "
+                        f"WHERE dst_page_key = ? AND origin = ? AND source_path > ?{edge_cut} "
                         "ORDER BY source_path LIMIT ?",
                         (target, origin, seek, size),
                     ).fetchall()}
@@ -10727,6 +10750,8 @@ class EpistemicGraphIndex:
                     raise request_budget.ReadBudgetExhausted()
             return _name_mentions_page(status, mentions)
         except request_budget.ReadBudgetExhausted:
+            if governed:
+                raise graph_deadline_error() from None
             # Resume after the last admitted row; a withheld path never becomes a cursor.
             if status not in _NAME_MENTIONS_OUTCOMES:
                 status = "partial"
@@ -10741,7 +10766,8 @@ class EpistemicGraphIndex:
         from .vault_store import name_mention_pass
 
         row = conn.execute(
-            "SELECT json_extract(metadata, ?) FROM graph_nodes WHERE node_key = ?",
+            f"SELECT json_extract(metadata, ?) FROM {trusted_source(conn, 'graph_node_rows')} "
+            "WHERE node_key = ?",
             (f"$.{STRUCTURAL_METADATA}.{_ENTITY_MENTION_NAMES}", _file_key(path)),
         ).fetchone()
         spellings = json.loads(row[0]) if row is not None and row[0] is not None else []
@@ -10760,7 +10786,8 @@ class EpistemicGraphIndex:
         select = (
             "SELECT edge_key, src_key, dst_key, relation_type, raw_relation, "
             "parent_relation, registry_status, registry_version, registry_hash, "
-            "origin, source_path, source_anchor, metadata FROM graph_edges"
+            "origin, source_path, source_anchor, metadata FROM "
+            f"{trusted_source(conn, 'graph_edges')}"
         )
         if source_path is None:
             rows = conn.execute(select + " ORDER BY edge_key").fetchall()
@@ -10993,6 +11020,7 @@ class EpistemicGraphIndex:
         derived_per_seed: int = 0,
         truncated: set[str] | None = None,
         admits: Callable[[str], bool] | None = None,
+        governed: bool = False,
     ) -> list[GraphNeighbor]:
         """Typed edges touching `seeds` in both directions, batched over SQL.
 
@@ -11042,6 +11070,16 @@ class EpistemicGraphIndex:
         ranking, find's graph hits and referent corroboration read only what
         pages wrote, so they keep the default; a reader that serves each edge
         with its origin asks for as many as it can serve.
+
+        `governed` is for a restricted store caller (`graph_released.governed_reads`): every
+        statement
+        then takes only the rows that caller is released, so a withheld page's rows spend none of
+        the
+        derived seek's page. A caller that has not bound the caller's views gets an error, never an
+        unfiltered read. Every reader that serves a restricted store caller sets it. A deadline that
+        stops a governed read refuses it (`graph_deadline_error`): what the stop left out could
+        depend
+        on rows that the caller is not released, so no part of it is served.
         """
         from .vault_store import read as store_read
 
@@ -11071,9 +11109,15 @@ class EpistemicGraphIndex:
             return []
         rows: list[tuple[int, tuple[str, int], GraphNeighbor]] = []
         try:
+            released = Released.of(conn) if governed else None
+            nodes = trusted_source(conn, "graph_nodes")
+            edges = trusted_source(conn, "graph_edges")
+            seed_cut = "" if released is None else f" AND {released.node('n.node_key')}"
+            edge_cut = "" if released is None else f" AND {released.edge('e')}"
             path_placeholders = ",".join("?" for _ in seed_paths)
             node_rows = conn.execute(
-                f"SELECT node_key, path FROM graph_nodes WHERE path IN ({path_placeholders})",
+                f"SELECT n.node_key, n.path FROM {nodes} AS n "
+                f"WHERE n.path IN ({path_placeholders}){seed_cut}",
                 seed_paths,
             ).fetchall()
             seed_rel_by_key: dict[str, str] = {node_key: path for node_key, path in node_rows}
@@ -11111,17 +11155,17 @@ class EpistemicGraphIndex:
 
             # These reads only bound the fetch. The checks below hold for every row served, a row
             # that the reader's view re-derived too.
-            written = f" AND NOT {derived_edge_sql('e')}"
+            written = f" AND NOT {derived_edge_sql('e')}{edge_cut}"
             batches = {
                 "outbound": conn.execute(
                     f"SELECT e.source_path, e.rowid, e.src_key, n.path, {EDGE_COLUMNS} "
-                    "FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.dst_key "
+                    f"FROM {edges} e JOIN {nodes} n ON n.node_key = e.dst_key "
                     f"WHERE e.src_key IN ({key_placeholders}){written}",
                     keys,
                 ).fetchall(),
                 "inbound": conn.execute(
                     f"SELECT e.source_path, e.rowid, e.dst_key, n.path, {EDGE_COLUMNS} "
-                    "FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.src_key "
+                    f"FROM {edges} e JOIN {nodes} n ON n.node_key = e.src_key "
                     f"WHERE e.dst_key IN ({key_placeholders}){written}",
                     keys,
                 ).fetchall(),
@@ -11142,6 +11186,7 @@ class EpistemicGraphIndex:
                     found, stopped = _seek_admitted(
                         functools.partial(
                             _derived_neighbour_pages, conn, direction, size=size, pin=pin,
+                            released=released,
                         ),
                         functools.partial(
                             _derived_neighbours_seen, seed_of, _serves, admits,
@@ -11149,6 +11194,11 @@ class EpistemicGraphIndex:
                         ),
                         seed_of, want=want, size=size,
                     )
+                    if released is not None and stopped:
+                        # A restricted caller is served no part of a read that its deadline cut:
+                        # what the
+                        # cut leaves out could depend on rows it was not released (D10).
+                        raise graph_deadline_error()
                     for seek_key, found_rows in found.items():
                         batches[direction].extend(found_rows)
                         if truncated is not None and (
@@ -11228,7 +11278,8 @@ class EpistemicGraphIndex:
         try:
             # Drive the supplied file keys: the kind-leading index otherwise scans every file node.
             rows = conn.execute(
-                "SELECT n.path FROM json_each(?) requested CROSS JOIN graph_nodes n "
+                "SELECT n.path FROM json_each(?) requested CROSS JOIN "
+                f"{trusted_source(conn, 'graph_nodes')} n "
                 "ON n.node_key = json_extract(requested.value, '$[0]') "
                 "WHERE n.kind = 'file' AND n.path = json_extract(requested.value, '$[1]')",
                 (json.dumps([(_file_key(rel), rel) for rel in rels]),),
@@ -11271,6 +11322,7 @@ class EpistemicGraphIndex:
         keep: Callable[[str], bool] | None = None,
         resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
         reader: Callable[[str], bool] | None = None,
+        governed: bool = False,
     ) -> RelationFilterResult:
         """Pages participating in a typed edge whose canonical `relation_type` or
         `parent_relation` is in `keys` (extension parent roll-up).
@@ -11313,6 +11365,9 @@ class EpistemicGraphIndex:
         opens). Without such a resolver the read is temporarily unavailable.
         In store mode the rows and the request's resolver read one store
         snapshot, so there is no lag to bridge (`_store_reader_resolver`).
+
+        `governed` is for a restricted store caller (`graph_released.governed_reads`): the candidate
+        edges are then the ones that caller is released, taken in the statement itself.
         """
         from .vault_store import mode as store_mode
 
@@ -11395,7 +11450,7 @@ class EpistemicGraphIndex:
                 self.vault_root, conn, keep=keep, admitted=allowed_paths, resolver=link_resolver,
                 # A link whose candidates are all withheld still reaches a
                 # withheld page, and `_add` drops that edge.
-                reads_placeholders=False,
+                reads_placeholders=False, governed=governed,
             )
             meaning = _relation_meaning(view, anchor=anchor_rel, registry_scope=registry_scope)
             if meaning is None:
@@ -11409,9 +11464,11 @@ class EpistemicGraphIndex:
             if not plan.exact_keys and anchor_rel is None:
                 return RelationFilterResult(status="available")
             candidates = (
-                _relation_candidates(conn, view, plan, registry, slim=True, written=True)
+                _relation_candidates(
+                    conn, view, plan, registry, slim=True, written=True, released=view.released,
+                )
                 if plan.exact_keys
-                else _anchor_candidates(conn, anchor_rel)
+                else _anchor_candidates(conn, anchor_rel, view.released)
             )
             # Without a re-derived page, the stored rows already are the reader's view.
             rederived = view.changed_sources() if keep is not None else set()
@@ -11697,6 +11754,7 @@ class EpistemicGraphIndex:
         resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
         reader: Callable[[str], bool] | None = None,
         check: Callable[[], None] | None = None,
+        governed: bool = False,
     ) -> UnitEdgeResult:
         """Every typed edge of `keys`, with each end at the grain the graph holds it, in one read.
 
@@ -11727,6 +11785,9 @@ class EpistemicGraphIndex:
         joins the request's own). Its rows are current at its revision, so there is no lag to
         bridge, and the request's resolver is the one at that revision: a resolver of another
         revision is another `find.recall_resolver_snapshot` identity.
+
+        `governed` is for a restricted store caller (`graph_released.governed_reads`): the candidate
+        edges are then the ones that caller is released, taken in the statement itself.
         """
         from .vault_store import mode as store_mode
         from .vault_store import read as store_read
@@ -11734,7 +11795,9 @@ class EpistemicGraphIndex:
         if not store_mode.store_mode_for_reads(self.vault_root):
             return self._unit_edges(keys, pages, keep, resolver, reader, stored=False, check=check)
         with store_read.request_snapshot(self.vault_root, holder="epistemic_graph"):
-            return self._unit_edges(keys, pages, keep, resolver, reader, stored=True, check=check)
+            return self._unit_edges(
+                keys, pages, keep, resolver, reader, stored=True, check=check, governed=governed,
+            )
 
     def _unit_edges(
         self,
@@ -11746,6 +11809,7 @@ class EpistemicGraphIndex:
         *,
         stored: bool,
         check: Callable[[], None] | None = None,
+        governed: bool = False,
     ) -> UnitEdgeResult:
         from .collection_store.connection import checked_sql
 
@@ -11823,6 +11887,7 @@ class EpistemicGraphIndex:
                     resolver=link_resolver,
                     reads_placeholders=False,
                     check=check,
+                    governed=governed,
                 )
                 meaning = _relation_meaning(view, anchor=None, registry_scope=None)
                 if meaning is None:
@@ -11835,7 +11900,9 @@ class EpistemicGraphIndex:
                 )
                 if not plan.exact_keys:
                     return UnitEdgeResult(status="available")
-                candidates = _relation_candidates(conn, view, plan, registry, pages=pages)
+                candidates = _relation_candidates(
+                    conn, view, plan, registry, pages=pages, released=view.released,
+                )
                 rederived: set[str] = set()
                 if keep is not None:
                     if pages is None:
@@ -12002,12 +12069,16 @@ class EpistemicGraphIndex:
                 ),
             )
             source_rows: list[tuple[Any, ...]] = []
+            # This owner read serves its pages after the caller's aggregate admission, so it reads
+            # each stored row.
+            nodes = trusted_source(conn, "graph_node_rows")
+            edges = trusted_source(conn, "graph_edges")
             rows = conn.execute(
                 "SELECT n.path, n.title, n.source_hash, n.activation_signal_version, "
                 "n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
-                "(SELECT COUNT(*) FROM graph_nodes ids WHERE ids.kind = 'file' "
+                f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
                 "AND ids.exomem_id = n.exomem_id) END, n.page_type, n.tags_json, n.metadata "
-                "FROM graph_nodes n WHERE n.kind = 'file' ORDER BY n.path"
+                f"FROM {nodes} n WHERE n.kind = 'file' ORDER BY n.path"
             ).fetchall()
             # Retain these already-read endpoints for menus; no extra query or page read.
             menu_rows = {str(row[0]): row for row in rows}
@@ -12092,7 +12163,7 @@ class EpistemicGraphIndex:
             placeholders = ",".join("?" for _ in selected)
             target_identity = (
                 "d.exomem_id, CASE WHEN d.exomem_id IS NULL THEN 0 ELSE "
-                "(SELECT COUNT(*) FROM graph_nodes ids WHERE ids.kind = 'file' "
+                f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
                 "AND ids.exomem_id = d.exomem_id) END"
             )
             # Debt (wikilink producer): the authored-match check names the plain link's raw label.
@@ -12101,14 +12172,14 @@ class EpistemicGraphIndex:
                 "SELECT 0 AS candidate_kind, e.source_path AS source_path, "
                 "d.path AS target_path, e.review_evidence AS review_evidence, "
                 "e.raw_relation AS raw_relation, COALESCE(CAST(json_extract("
-                "e.review_evidence, '$.internal.occurrence') AS INTEGER), e.rowid) "
-                "AS producer_order, EXISTS (SELECT 1 FROM graph_edges p "
+                f"e.review_evidence, '$.internal.occurrence') AS INTEGER), e.rowid) "
+                f"AS producer_order, EXISTS (SELECT 1 FROM {edges} p "
                 "WHERE p.origin = 'markdown_relation' "
                 "AND p.src_key = ('file:' || e.source_path) "
                 "AND p.dst_page_key = e.dst_key AND p.raw_relation = 'links_to') "
                 "AS authored_match, "
-                f"{target_identity} FROM graph_edges e "
-                "JOIN graph_nodes d ON d.node_key = e.dst_key AND d.kind = 'file' "
+                f"{target_identity} FROM {edges} e "
+                f"JOIN {nodes} d ON d.node_key = e.dst_key AND d.kind = 'file' "
                 f"WHERE e.origin = 'wikilink' AND e.source_path IN ({placeholders})), "
                 "ranked AS (SELECT *, ROW_NUMBER() OVER ("
                 "PARTITION BY source_path "
@@ -12119,7 +12190,7 @@ class EpistemicGraphIndex:
                 "SELECT candidate_kind, source_path, target_path, review_evidence, "
                 "raw_relation, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
-                "(SELECT COUNT(*) FROM graph_nodes ids WHERE ids.kind = 'file' "
+                f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
                 "AND ids.exomem_id = ranked.exomem_id) END, authored_match, source_total "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, candidate_kind, source_rank, target_path LIMIT ?",
@@ -12221,21 +12292,21 @@ class EpistemicGraphIndex:
                 "COALESCE(d.path, SUBSTR(e.dst_key, 6)) AS target_path, "
                 "d.exomem_id, "
                 "CASE WHEN d.exomem_id IS NULL THEN 0 ELSE "
-                "(SELECT COUNT(*) FROM graph_nodes ids WHERE ids.kind = 'file' "
+                f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
                 "AND ids.exomem_id = d.exomem_id) END, "
                 "CASE WHEN d.node_key IS NULL THEN 0 ELSE 1 END AS target_exists, "
-                "EXISTS (SELECT 1 FROM graph_edges p "
+                f"EXISTS (SELECT 1 FROM {edges} p "
                 "WHERE p.origin = 'markdown_relation' "
                 "AND p.src_key = ('file:' || e.source_path) "
                 f"AND p.dst_page_key = e.dst_key AND p.raw_relation IN ({_marks(sources_labels)})) "
                 "AS authored_match, "
                 "ROW_NUMBER() OVER (PARTITION BY e.source_path ORDER BY "
                 "COALESCE(CAST(json_extract(e.review_evidence, "
-                "'$.internal.occurrence') AS INTEGER), e.rowid), "
+                f"'$.internal.occurrence') AS INTEGER), e.rowid), "
                 "COALESCE(d.path, SUBSTR(e.dst_key, 6))) "
                 "AS source_rank, COUNT(*) OVER ("
                 "PARTITION BY e.source_path) AS source_total "
-                "FROM graph_edges e LEFT JOIN graph_nodes d "
+                f"FROM {edges} e LEFT JOIN {nodes} d "
                 "ON d.node_key = e.dst_key AND d.kind = 'file' "
                 f"WHERE e.source_path IN ({placeholders}) AND e.origin = 'frontmatter' "
                 "AND e.source_anchor = ? AND e.relation_type = ? "
@@ -12245,7 +12316,7 @@ class EpistemicGraphIndex:
                 "AND p.core_relation = ?)) "
                 "SELECT source_path, target_path, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
-                "(SELECT COUNT(*) FROM graph_nodes ids WHERE ids.kind = 'file' "
+                f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
                 "AND ids.exomem_id = ranked.exomem_id) END, target_exists, "
                 "authored_match, source_total "
                 "FROM ranked WHERE source_rank <= ? "
@@ -12260,9 +12331,9 @@ class EpistemicGraphIndex:
                 f"WITH {authored_cte}, ranked AS (SELECT e1.source_path, "
                 "e2.source_path AS target_path, e1.dst_key, d.exomem_id, "
                 "CASE WHEN d.exomem_id IS NULL THEN 0 ELSE "
-                "(SELECT COUNT(*) FROM graph_nodes ids WHERE ids.kind = 'file' "
+                f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
                 "AND ids.exomem_id = d.exomem_id) END, "
-                "EXISTS (SELECT 1 FROM graph_edges p "
+                f"EXISTS (SELECT 1 FROM {edges} p "
                 "WHERE p.origin = 'markdown_relation' "
                 "AND p.src_key = ('file:' || e1.source_path) "
                 "AND p.dst_page_key = ('file:' || e2.source_path) "
@@ -12270,8 +12341,8 @@ class EpistemicGraphIndex:
                 "ROW_NUMBER() OVER (PARTITION BY e1.source_path "
                 "ORDER BY e2.source_path, e1.dst_key) AS source_rank, "
                 "COUNT(*) OVER (PARTITION BY e1.source_path) AS source_total "
-                "FROM graph_edges e1 JOIN graph_edges e2 ON e2.dst_key = e1.dst_key "
-                "JOIN graph_nodes d ON d.node_key = ('file:' || e2.source_path) "
+                f"FROM {edges} e1 JOIN {edges} e2 ON e2.dst_key = e1.dst_key "
+                f"JOIN {nodes} d ON d.node_key = ('file:' || e2.source_path) "
                 f"WHERE e1.source_path IN ({placeholders}) "
                 "AND e1.origin = 'frontmatter' AND e1.source_anchor = ? "
                 "AND e1.relation_type = ? "
@@ -12284,7 +12355,7 @@ class EpistemicGraphIndex:
                 "AND p.relation_type = ?)) "
                 "SELECT source_path, target_path, dst_key, exomem_id, "
                 "CASE WHEN exomem_id IS NULL THEN 0 ELSE "
-                "(SELECT COUNT(*) FROM graph_nodes ids WHERE ids.kind = 'file' "
+                f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
                 "AND ids.exomem_id = ranked.exomem_id) END, authored_match, source_total "
                 "FROM ranked WHERE source_rank <= ? "
                 "ORDER BY source_path, target_path, dst_key LIMIT ?",
@@ -13154,17 +13225,22 @@ def family_proposal(
         registry, families, semantic_index.Interpretations(vault_root)
     )
     link = registry.family_of(registry.link_key) in families
-    plain = " UNION SELECT {} FROM graph_dependencies WHERE body_link = 1" if link else ""
+    edges = trusted_source(conn, "graph_edges")
+    plain = (
+        f" UNION SELECT {{}} FROM {trusted_source(conn, 'graph_dependencies')} WHERE body_link = "
+        "1" if link else ""
+    )
     pages = {str(path) for (path,) in conn.execute(
-        "SELECT n.path FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.src_key "
-        f"WHERE {relation} UNION SELECT substr(e.dst_page_key, 6) FROM graph_edges e "
+        f"SELECT n.path FROM {edges} e JOIN {trusted_source(conn, 'graph_nodes')} n ON n.node_key "
+        "= e.src_key "
+        f"WHERE {relation} UNION SELECT substr(e.dst_page_key, 6) FROM {edges} e "
         f"WHERE substr(e.dst_page_key, 1, 5) = 'file:' AND {relation}"
         + plain.format("source_path"),
         [*bound, *bound],
     ) if path is not None}
     stages: dict[str, set[str]] = {}
     for (raw,) in conn.execute(
-        f"SELECT e.raw_target FROM graph_edges e WHERE e.raw_target IS NOT NULL AND {relation}"
+        f"SELECT e.raw_target FROM {edges} e WHERE e.raw_target IS NOT NULL AND {relation}"
         + plain.format("raw_target"),
         bound,
     ):
@@ -13184,9 +13260,14 @@ def family_proposal(
 def stored_family_edges(
     vault_root: Path, conn: sqlite3.Connection, pages: Collection[str], lookups: Any, *,
     keep: Callable[[str], bool] | None = None, behaviours: Collection[str] = (),
-    view: GraphView | None = None,
+    view: GraphView | None = None, governed: bool = False,
 ) -> Iterator[UnitEdge]:
-    """Selected edges of an explicit candidate batch, from neutral stored inputs alone."""
+    """Selected edges of an explicit candidate batch, from neutral stored inputs alone.
+
+    `governed` is for a restricted store caller (`graph_released.governed_reads`): the graph rows
+    are
+    then the ones that caller is released. A `view` that the caller passes carries its own choice.
+    """
     from . import lexstore
     from .governance import egress
     from .vault_store import read as store_read
@@ -13207,8 +13288,15 @@ def stored_family_edges(
     if not pages:
         return
     view = view or GraphView(
-        vault_root, conn, keep=egress.edge_view(vault_root, keep), reads_placeholders=False
+        vault_root, conn, keep=egress.edge_view(vault_root, keep), reads_placeholders=False,
+        governed=governed,
     )
+    released = view.released
+    edges = trusted_source(conn, "graph_edges")
+    nodes = trusted_source(conn, "graph_nodes")
+    links = trusted_source(conn, "graph_dependencies")
+    link_cut = "" if released is None else f" AND {released.author('d')}"
+    edge_cut = "" if released is None else f" AND {released.edge('e')}"
     registry = lookups.relations
     relation, bound = _family_relation_predicate(
         registry, lookups.by_family, view.interpretations, behaviours
@@ -13223,20 +13311,22 @@ def stored_family_edges(
     plain_links = registry.family_of(
         registry.link_key
     ) in lookups.by_family or not registry.behaviours_of(registry.link_key).isdisjoint(behaviours)
+    # The author of a link is cut here; the edge it holds is read by that author, so it needs no cut
+    # of its own.
     incoming = conn.execute(
-        "SELECT DISTINCT d.source_path FROM graph_dependencies d "
-        "WHERE d.lookup_key IN (SELECT value FROM json_each(?)) "
-        "AND ((d.body_link = 1 AND ?) OR EXISTS(SELECT 1 FROM graph_edges e "
+        f"SELECT DISTINCT d.source_path FROM {links} d "
+        f"WHERE d.lookup_key IN (SELECT value FROM json_each(?)){link_cut} "
+        f"AND ((d.body_link = 1 AND ?) OR EXISTS(SELECT 1 FROM {edges} e "
         "WHERE e.source_path = d.source_path "
         "AND e.raw_target = d.raw_target "
         f"AND {relation}))",
         (json.dumps(dependency_keys), int(plain_links), *bound),
     ).fetchall()
     near = conn.execute(
-        "SELECT e.source_path FROM graph_nodes n JOIN graph_edges e ON e.src_key = n.node_key "
-        f"WHERE n.path IN (SELECT value FROM json_each(?)) AND {relation} UNION "
-        "SELECT e.source_path FROM graph_edges e WHERE e.dst_page_key IN "
-        f"(SELECT 'file:' || value FROM json_each(?)) AND {relation}",
+        f"SELECT e.source_path FROM {nodes} n JOIN {edges} e ON e.src_key = n.node_key "
+        f"WHERE n.path IN (SELECT value FROM json_each(?)) AND {relation}{edge_cut} UNION "
+        f"SELECT e.source_path FROM {edges} e WHERE e.dst_page_key IN "
+        f"(SELECT 'file:' || value FROM json_each(?)) AND {relation}{edge_cut}",
         (json.dumps(sorted(pages)), *bound, json.dumps(sorted(pages)), *bound),
     ).fetchall()
     authors = {str(path) for (path,) in (*incoming, *near)} | set(pages)
@@ -13244,12 +13334,13 @@ def stored_family_edges(
     view.prefetch(authors)
     authors = {path for path in authors if view.allowed(path)}
     rows = [_edge_row_to_dict(row) for row in conn.execute(
-        f"SELECT {EDGE_COLUMNS} FROM graph_edges e "
-        f"WHERE e.source_path IN (SELECT value FROM json_each(?)) AND {relation}",
+        f"SELECT {EDGE_COLUMNS} FROM {edges} e "
+        f"WHERE e.source_path IN (SELECT value FROM json_each(?)) AND {relation}{edge_cut}",
         (json.dumps(sorted(authors)), *bound),
     )]
+    # The authors were admitted above, so their links are read by key.
     body_targets = conn.execute(
-        "SELECT DISTINCT source_path, raw_target FROM graph_dependencies "
+        f"SELECT DISTINCT source_path, raw_target FROM {links} "
         "WHERE source_path IN (SELECT value FROM json_each(?)) AND body_link = 1",
         (json.dumps(sorted(authors)),),
     ).fetchall() if plain_links else []
@@ -13278,9 +13369,10 @@ def stored_family_edges(
     target_pages = set(authors) | {value.candidate.path for value in resolutions.values()
                                   if value.status == "resolved"}
     endpoint_keys = {str(row[end]) for row in rows for end in ("src_key", "dst_key")}
+    node_cut = "" if released is None else f" AND {released.node('graph_nodes.node_key')}"
     node_rows = conn.execute(
-        f"{NODE_SELECT} WHERE node_key IN (SELECT value FROM json_each(?)) "
-        "OR path IN (SELECT value FROM json_each(?))",
+        f"{node_select(conn)} WHERE (node_key IN (SELECT value FROM json_each(?)) "
+        f"OR path IN (SELECT value FROM json_each(?))){node_cut}",
         (json.dumps(sorted(endpoint_keys)), json.dumps(sorted(target_pages))),
     ).fetchall()
     paths = {str(row[2]) for row in node_rows}
@@ -13384,21 +13476,27 @@ def _relation_candidates(
     pages: Collection[str] | None = None,
     slim: bool = False,
     written: bool = False,
+    released: Released | None = None,
 ) -> list[_RelationCandidate]:
     """Stored edges that could match `plan` under some authoring page's own meaning.
 
     Core rows match by indexed relation columns; candidate rows by indexed raw
     label. `_matched_rows` interprets each one before it is ranked. `pages`, when
     given, keeps only the edges with an end on one of those pages. `written` keeps
-    only the edges a page wrote, never one derived from an Entity's name.
+    only the edges a page wrote, never one derived from an Entity's name. With `released` an
+    edge is a candidate only when its caller is released it.
     """
     columns = _RELATION_MATCH_COLUMNS if slim else EDGE_COLUMNS
+    edges = trusted_source(conn, "graph_edges")
+    nodes = trusted_source(conn, "graph_nodes")
     select = (
-        f"SELECT s.path, d.path, e.rowid, {columns} FROM graph_edges e "
-        "JOIN graph_nodes s ON s.node_key = e.src_key "
-        "JOIN graph_nodes d ON d.node_key = e.dst_key "
+        f"SELECT s.path, d.path, e.rowid, {columns} FROM {edges} e "
+        f"JOIN {nodes} s ON s.node_key = e.src_key "
+        f"JOIN {nodes} d ON d.node_key = e.dst_key "
     )
     narrow = f" AND NOT {derived_edge_sql('e')}" if written else ""
+    if released is not None:
+        narrow += f" AND {released.edge('e')}"
     narrow_params: list[str] = []
     if pages is not None:
         if not pages:
@@ -13430,36 +13528,43 @@ def _relation_candidates(
         )
         params.extend((CANDIDATE_STATUS, *labels, *narrow_params))
     raw_rows = conn.execute(" UNION ".join(branches), params).fetchall() if branches else []
-    return _stored_candidates(raw_rows, conn=conn if slim else None)
+    return _stored_candidates(raw_rows, conn=conn if slim else None, released=released)
 
 
 def _anchor_candidates(
-    conn: sqlite3.Connection, anchor_rel: str | None
+    conn: sqlite3.Connection, anchor_rel: str | None, released: Released | None = None,
 ) -> list[_RelationCandidate]:
     """Every typed edge touching the anchor that a page wrote, never an unfiltered edge scan.
 
     A derived mention is not a relation (find reads only written edges), and a hub Entity's
-    mention fan-in grows with the vault, so the read leaves those rows out.
+    mention fan-in grows with the vault, so the read leaves those rows out. With `released` the
+    anchor's nodes and the edges are the ones its caller is released.
     """
+    edges = trusted_source(conn, "graph_edges")
+    nodes = trusted_source(conn, "graph_nodes")
+    anchor_cut = "" if released is None else f" AND {released.node('n.node_key')}"
+    edge_cut = "" if released is None else f" AND {released.edge('e')}"
     anchor_node_keys = [
         row[0]
-        for row in conn.execute("SELECT node_key FROM graph_nodes WHERE path = ?", (anchor_rel,))
+        for row in conn.execute(
+            f"SELECT n.node_key FROM {nodes} AS n WHERE n.path = ?{anchor_cut}", (anchor_rel,),
+        )
     ]
     if not anchor_node_keys:
         return []
     marks = ",".join("?" for _ in anchor_node_keys)
     select = (
-        f"SELECT s.path, d.path, e.rowid, {_RELATION_MATCH_COLUMNS} FROM graph_edges e "
-        "JOIN graph_nodes s ON s.node_key = e.src_key "
-        "JOIN graph_nodes d ON d.node_key = e.dst_key "
+        f"SELECT s.path, d.path, e.rowid, {_RELATION_MATCH_COLUMNS} FROM {edges} e "
+        f"JOIN {nodes} s ON s.node_key = e.src_key "
+        f"JOIN {nodes} d ON d.node_key = e.dst_key "
         "WHERE (e.relation_type IS NOT NULL OR e.registry_status = ?) "
-        f"AND NOT {derived_edge_sql('e')} "
+        f"AND NOT {derived_edge_sql('e')}{edge_cut} "
     )
     raw_rows = conn.execute(
         f"{select}AND e.src_key IN ({marks}) UNION {select}AND e.dst_key IN ({marks})",
         (CANDIDATE_STATUS, *anchor_node_keys, CANDIDATE_STATUS, *anchor_node_keys),
     ).fetchall()
-    return _stored_candidates(raw_rows, conn=conn)
+    return _stored_candidates(raw_rows, conn=conn, released=released)
 
 
 # Only schema columns needed to match a core row; candidate rows still need the full edge.
@@ -13468,16 +13573,20 @@ _RELATION_MATCH_COLUMNS = "e.source_path, e.relation_type, e.parent_relation, e.
 
 def _stored_candidates(
     raw_rows: list[tuple[Any, ...]], *, conn: sqlite3.Connection | None = None,
+    released: Released | None = None,
 ) -> list[_RelationCandidate]:
     full = {}
     if conn is not None:
         candidate_ids = [row[2] for row in raw_rows if row[-1] == CANDIDATE_STATUS]
         if candidate_ids:
+            # The ids come from rows that the caller's cut already took, so this keyed read needs
+            # none.
+            edges = trusted_source(conn, "graph_edges")
             full = {
-                rowid: _edge_row_to_dict(edge_row)
-                for rowid, *edge_row in conn.execute(
-                    f"SELECT e.rowid, {EDGE_COLUMNS} FROM graph_edges e "
-                    "WHERE e.rowid IN (SELECT value FROM json_each(?))",
+                key: _edge_row_to_dict(edge_row)
+                for key, *edge_row in conn.execute(
+                    f"SELECT e.rowid, {EDGE_COLUMNS} FROM {edges} e "
+                    f"WHERE e.rowid IN (SELECT value FROM json_each(?))",
                     (json.dumps(candidate_ids),),
                 )
             }
@@ -13572,6 +13681,19 @@ def _matched_rows(
     return [row for _priority, _position, row in matched]
 
 
+#: The code of the refusal that a deadline cut gives a restricted caller's graph read.
+GRAPH_DEADLINE_CODE = "GRAPH_READ_DEADLINE_REACHED"
+
+
+def graph_deadline_error() -> OpError:
+    return OpError(
+        GRAPH_DEADLINE_CODE,
+        "The graph read exceeded its deadline.",
+        "Retry once. If it reaches the deadline again, narrow the read with a lower limit, depth "
+        "or max_nodes.",
+    )
+
+
 def graph_context(
     vault_root: Path,
     *,
@@ -13591,6 +13713,8 @@ def graph_context(
     seed_keep: Callable[[str], bool] | None = None,
     registry_scope: str | None = None,
     include_lag: bool = True,
+    refuse_deadline: bool = False,
+    governed: bool = False,
 ) -> dict[str, Any]:
     """Return a bounded, read-only graph neighborhood for a path or query.
 
@@ -13604,14 +13728,26 @@ def graph_context(
     owner paths can report drift without admitting their stored summaries.
     `include_lag` controls the unavailable-graph explanation; activation does
     not consume it and must not wait for its queue reads.
+    `refuse_deadline` makes a budget cut discard the result for a filtering store caller.
+    `governed` reads owned rows through the caller's bound store views, so a page the caller is not
+    released
+    spends no limit or count (`graph_released.governed_reads` binds them and says when to).
     """
 
     def _allowed(rel_path: str) -> bool:
         return _recall_path_allowed(vault_root, rel_path) and (keep is None or keep(rel_path))
 
+    budget = request_budget.current() if refuse_deadline else None
+
+    def check_deadline() -> None:
+        if budget is not None and budget.remaining() <= 0:
+            raise graph_deadline_error()
+
+    check_deadline()
     idx = EpistemicGraphIndex(vault_root)
     conn = idx._open_read_snapshot()
     if conn is None:
+        check_deadline()
         unavailable: dict[str, Any] = {
             "available": False,
             "reason": "graph sidecar unavailable",
@@ -13642,12 +13778,16 @@ def graph_context(
     try:
         from .vault_store import mode as store_mode
 
+        if budget is not None:
+            conn.set_progress_handler(lambda: int(budget.remaining() <= 0), 1000)
         parent_records = (
             semantic_index.StoredParentRecords(vault_root)
             if store_mode.store_mode_for_reads(Path(vault_root)) else None
         )
         view = GraphView(
             vault_root, conn, keep=keep, seed_keep=seed_keep, parent_records=parent_records,
+            check=check_deadline if budget is not None else None,
+            governed=governed,
         )
         query_instance, query_definitions = _query_meaning(
             view, registry_scope=registry_scope, path=path, unit_ref=unit_ref
@@ -13905,7 +14045,7 @@ def graph_context(
                 endpoints = {edge[key] for edge in rows for key in ("src_key", "dst_key")}
                 endpoint_paths = [
                     str(path) for path, in conn.execute(
-                        "SELECT DISTINCT path FROM graph_nodes "
+                        f"SELECT DISTINCT path FROM {trusted_source(conn, 'graph_nodes')} "
                         "WHERE node_key IN (SELECT value FROM json_each(?)) AND kind = ?",
                         (json.dumps(sorted(endpoints)), CANDIDATE_KIND),
                     )
@@ -14100,7 +14240,12 @@ def graph_context(
             result["unit_status"] = unit_status
         if unit_filter_status is not None:
             result["unit_filter_status"] = unit_filter_status
+        check_deadline()
         return result
+    except sqlite3.OperationalError as error:
+        if budget is not None and error.sqlite_errorcode == sqlite3.SQLITE_INTERRUPT:
+            raise graph_deadline_error() from error
+        raise
     finally:
         conn.close()
 
@@ -16793,7 +16938,26 @@ _QUERY_SEED_LIMIT = 5
 NODE_COLUMNS = (
     "node_key, kind, path, anchor, title, text, source_hash, line_start, line_end, metadata"
 )
-NODE_SELECT = f"SELECT {NODE_COLUMNS} FROM graph_nodes"
+
+
+def trusted_source(conn: sqlite3.Connection, table: str) -> str:
+    """The name that `conn` reads the stored `table` through: its trusted view, or the table on a
+    connection with none.
+
+    Every graph reader names its tables through this, so a caller's read cut by `Released` and an
+    owner's whole read
+    pass the store guard the same way. An owner or keyed read decides each row it serves after this
+    read.
+    """
+    from .governance import trusted_views
+
+    return trusted_views.source(conn, table)
+
+
+def node_select(conn: sqlite3.Connection) -> str:
+    """The statement head that reads whole node rows. The alias keeps
+    `released.node('graph_nodes.node_key')` valid."""
+    return f"SELECT {NODE_COLUMNS} FROM {trusted_source(conn, 'graph_node_rows')} AS graph_nodes"
 
 
 def _seed_nodes(
@@ -16803,10 +16967,15 @@ def _seed_nodes(
     path: str | None,
     query: str | None,
 ) -> list[dict[str, Any]]:
-    """Seeds for a path or a text query, as the operation's view serves them."""
+    """Seeds for a path or a text query, as the operation's view serves them.
+
+    A governed view takes only nodes its caller is released, so a withheld page's text spends none
+    of the query's transport batches.
+    """
+    cut = "" if view.released is None else f" AND {view.released.node('graph_nodes.node_key')}"
     if path:
         rows = conn.execute(
-            NODE_SELECT + " WHERE path = ? ORDER BY node_key", (_page_rel(path),)
+            node_select(conn) + " WHERE path = ?" + cut + " ORDER BY node_key", (_page_rel(path),)
         ).fetchall()
         served = [
             node for node in (view.serve(_node_row_to_dict(row)) for row in rows)
@@ -16821,7 +16990,7 @@ def _seed_nodes(
     while len(seeds) < _QUERY_SEED_LIMIT:
         cursor = "" if after is None else " AND (kind, path, node_key) > (?, ?, ?)"
         rows = conn.execute(
-            NODE_SELECT + " WHERE (title LIKE ? OR text LIKE ?)" + cursor
+            node_select(conn) + " WHERE (title LIKE ? OR text LIKE ?)" + cut + cursor
             + " ORDER BY kind, path, node_key LIMIT ?",
             (like, like, *(after or ()), _SEED_TRANSPORT_BATCH),
         ).fetchall()
@@ -16861,11 +17030,13 @@ def _planned_unit_rows(
     predicate, labels = plan.predicate("unit_category", "unit_kind")
     clauses.append(predicate)
     params.extend(labels)
+    if view.released is not None:
+        clauses.append(view.released.node("graph_nodes.node_key"))
     after: tuple[str, str] | None = None
     while True:
         cursor = [] if after is None else ["(path, node_key) > (?, ?)"]
         rows = conn.execute(
-            NODE_SELECT + " WHERE " + " AND ".join((*clauses, *cursor))
+            node_select(conn) + " WHERE " + " AND ".join((*clauses, *cursor))
             + " ORDER BY path, node_key LIMIT ?",
             (*params, *(after or ()), _SEED_TRANSPORT_BATCH),
         ).fetchall()
@@ -17119,41 +17290,48 @@ def _neighbor_edges(
     limit: int,
     end_types: frozenset[str] = frozenset(),
     beyond: frozenset[str] = frozenset(),
+    released: Released | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Up to `limit` edges touching `frontier` in edge-key order, and whether more remain.
 
     With `end_types` a row counts only when the page at its far end has one of those page types
     and is none of the pages in `beyond`, so rows that cannot reach a new page of the wanted kind
-    spend none of the limit.
+    spend none of the limit. With `released` a row counts only when its caller is released it.
     """
     if not frontier:
         return [], False
-    sql, params = _neighbor_edges_query(frontier, relation_filter, end_types, beyond)
+    sql, params = _neighbor_edges_query(
+        conn, frontier, relation_filter, end_types, beyond, released
+    )
     rows = conn.execute(sql + " LIMIT ?", (*params, limit + 1)).fetchall()
     overflow = len(rows) > limit
     return [_edge_row_to_dict(row) for row in rows[:limit]], overflow
 
 
 def _neighbor_edges_query(
+    conn: sqlite3.Connection,
     frontier: set[str],
     relation_filter: set[str],
     end_types: frozenset[str],
     beyond: frozenset[str] = frozenset(),
+    released: Released | None = None,
 ) -> tuple[str, list[Any]]:
-    """The statement and parameters of `_neighbor_edges`, in edge-key order and without a limit."""
-    select = (
-        "SELECT edge_key, src_key, dst_key, relation_type, raw_relation, "
-        "parent_relation, registry_status, registry_version, registry_hash, "
-        "origin, source_path, source_anchor, metadata FROM graph_edges"
-    )
+    """The statement and parameters of `_neighbor_edges`, in edge-key order and without a limit.
+
+    With `released` the rows are cut to what the caller is released in the statement itself, so
+    the caller's limit counts released rows alone.
+    """
+    source = trusted_source(conn, "graph_edges")
+    nodes = trusted_source(conn, "graph_nodes")
+    select = f"SELECT {EDGE_COLUMNS} FROM {source} AS e"
     keys = sorted(frontier)
     placeholders = ",".join("?" for _ in keys)
-    where = f" WHERE (src_key IN ({placeholders}) OR dst_key IN ({placeholders}))"
+    where = f" WHERE (e.src_key IN ({placeholders}) OR e.dst_key IN ({placeholders}))"
     params: list[Any] = [*keys, *keys]
     if relation_filter:
         relations = sorted(relation_filter)
         relation_placeholders = ",".join("?" for _ in relations)
-        where += f" AND relation_type IN ({relation_placeholders})"
+        where += f" AND e.relation_type IN ({relation_placeholders})"
         params.extend(relations)
     if end_types:
         kinds = sorted(end_types)
@@ -17169,24 +17347,33 @@ def _neighbor_edges_query(
         )
         far_kind = f"far.page_type IN ({kind_placeholders}){near}"
         where += (
-            f" AND ((src_key IN ({placeholders}) AND EXISTS (SELECT 1 FROM graph_nodes AS far"
-            f" WHERE far.node_key = graph_edges.dst_page_key AND {far_kind}))"
-            f" OR (dst_key IN ({placeholders}) AND EXISTS (SELECT 1 FROM graph_nodes AS far"
-            f" WHERE far.node_key = 'file:' || graph_edges.source_path AND {far_kind})))"
+            f" AND ((e.src_key IN ({placeholders}) AND EXISTS (SELECT 1 FROM {nodes} AS far"
+            f" WHERE far.node_key = e.dst_page_key AND {far_kind}))"
+            f" OR (e.dst_key IN ({placeholders}) AND EXISTS (SELECT 1 FROM {nodes} AS far"
+            f" WHERE far.node_key = 'file:' || e.source_path AND {far_kind})))"
         )
         params.extend([*keys, *kinds, *pages, *keys, *kinds, *pages])
-    return select + where + " ORDER BY edge_key", params
+    if released is not None:
+        where += f" AND {released.edge('e')}"
+    return select + where + " ORDER BY e.edge_key", params
 
 
-def _rows_within(conn: sqlite3.Connection, frontier: set[str], limit: int) -> bool:
-    """Whether at most `limit` rows touch `frontier`: an indexed read that stops at one more."""
+def _rows_within(
+    conn: sqlite3.Connection, frontier: set[str], limit: int, released: Released | None = None,
+) -> bool:
+    """Whether at most `limit` rows touch `frontier`: an indexed read that stops at one more.
+
+    With `released` it counts only the rows its caller is released.
+    """
     if not frontier:
         return True
     keys = sorted(frontier)
     placeholders = ",".join("?" for _ in keys)
+    source = trusted_source(conn, "graph_edges")
+    cut = "" if released is None else f" AND {released.edge('e')}"
     found = conn.execute(
-        "SELECT 1 FROM graph_edges"
-        f" WHERE src_key IN ({placeholders}) OR dst_key IN ({placeholders}) LIMIT ?",
+        f"SELECT 1 FROM {source} AS e"
+        f" WHERE (e.src_key IN ({placeholders}) OR e.dst_key IN ({placeholders})){cut} LIMIT ?",
         (*keys, *keys, limit + 1),
     ).fetchall()
     return len(found) <= limit
@@ -17423,12 +17610,18 @@ class GraphView:
         summary_limit: int | None = None,
         preparation_limit: int | None = None,
         parent_records: semantic_index.StoredParentRecords | None = None,
+        governed: bool = False,
     ) -> None:
         self.vault_root = Path(vault_root)
         self.conn = conn
         self.parent_records = parent_records
         self.keep = keep
         self.seed_keep = seed_keep if seed_keep is not None else keep
+        #: For a restricted store caller (`graph_released.governed_reads`): each read of owned rows
+        #: is cut
+        #: to what the caller is released before any limit or count. An unbound connection raises
+        #: here.
+        self.released = Released.of(conn) if governed else None
         self._unit_parents: dict[str, tuple[list[str], bool]] = {}
         self.interpretations = interpretations or semantic_index.Interpretations(vault_root)
 
@@ -17479,7 +17672,7 @@ class GraphView:
             return self._bounded_summaries(paths)
         summaries: dict[str, Mapping[str, Any]] = {}
         for path, metadata in self.conn.execute(
-            "SELECT path, metadata FROM graph_nodes "
+            f"SELECT path, metadata FROM {trusted_source(self.conn, 'graph_node_rows')} "
             "WHERE node_key IN (SELECT 'file:' || value FROM json_each(?))",
             (json.dumps(paths),),
         ):
@@ -17541,7 +17734,8 @@ class GraphView:
             for path, size, metadata in self.conn.execute(
                 "SELECT path, length(CAST(metadata AS BLOB)), "
                 "CASE WHEN length(CAST(metadata AS BLOB)) <= ? THEN metadata END "
-                "FROM graph_nodes WHERE node_key IN (SELECT 'file:' || value FROM json_each(?))",
+                f"FROM {trusted_source(self.conn, 'graph_node_rows')} "
+                "WHERE node_key IN (SELECT 'file:' || value FROM json_each(?))",
                 (self.summary_limit, json.dumps(list(sizes))),
             ):
                 self._check()
@@ -17714,6 +17908,27 @@ class GraphView:
             },
         }
 
+    def _unit_parent_rows(self, parent_ref: str) -> sqlite3.Cursor:
+        from .governance import trusted_views
+
+        source = trusted_views.source(self.conn, "graph_parent_refs")
+        if self.released is None:
+            return self.conn.execute(
+                f"SELECT path FROM {source} WHERE parent_ref = ? ORDER BY path", (parent_ref,),  # noqa: S608
+            )
+        from .vault_store import governed_views
+
+        conn = governed_views.ready(self.conn)
+        pages = trusted_views.source(conn, "store_pages_meta")
+        # A parent reference is an indexed hypothesis. Keep the existing admission and byte proof
+        # for eligible unowned parents, and test owned parents before their rows reach the cap.
+        return conn.execute(
+            "SELECT path FROM released_unit_parents WHERE parent_ref = ? "
+            f"UNION ALL SELECT u.path FROM {source} AS u WHERE u.parent_ref = ? "  # noqa: S608
+            f"AND NOT EXISTS (SELECT 1 FROM {pages} AS p WHERE p.path = u.path) ORDER BY path",
+            (parent_ref, parent_ref),
+        )
+
     def unit_parent_candidates(self, unit_ref: str) -> tuple[list[str], bool]:
         """Admit indexed parents before interpretation, diagnostics, or the cap."""
         self._require_current_parser()
@@ -17724,10 +17939,8 @@ class GraphView:
         if parent_ref not in self._unit_parents:
             candidates: list[str] = []
             overflow = False
-            for (path,) in self.conn.execute(
-                "SELECT path FROM graph_parent_refs WHERE parent_ref = ? ORDER BY path",
-                (parent_ref,),
-            ):
+            for (path,) in self._unit_parent_rows(parent_ref):
+                self._check()
                 rel = str(path)
                 try:
                     vault_module.resolve_under_vault(self.vault_root, rel)
@@ -17757,10 +17970,12 @@ class GraphView:
         """Stored candidates the stored interpretation places at `unit_ref`."""
         candidates, _overflow = self.unit_parent_candidates(unit_ref)
         found: list[dict[str, Any]] = []
+        # A caller may hold a reference from before the emitted scheme changed.
+        wanted = context_refs.stored(unit_ref)
         for path in candidates:
             parent = self.parent(path)
             for unit in parent.structure.units if parent is not None else ():
-                if unit.unit_ref != unit_ref:
+                if context_refs.stored(unit.unit_ref) != wanted:
                     continue
                 row = _node_by_key(
                     self.conn, _candidate_key(path, unit.occurrence_key, unit.form)
@@ -17781,7 +17996,8 @@ class GraphView:
         pages = json.dumps(dict(predecessors.values()))
         different = self.conn.execute(
             "SELECT 1 FROM json_each(?) AS predecessor "
-            "LEFT JOIN graph_nodes AS page ON page.node_key = 'file:' || predecessor.key "
+            f"LEFT JOIN {trusted_source(self.conn, 'graph_nodes')} AS page "
+            "ON page.node_key = 'file:' || predecessor.key "
             "WHERE page.source_hash IS NOT predecessor.value LIMIT 1",
             (pages,),
         ).fetchone()
@@ -17794,7 +18010,8 @@ class GraphView:
         # The neutral row can land elsewhere. The selected parser owns the exact end.
         rows = self.conn.execute(
             f"SELECT predecessor.key, {EDGE_COLUMNS} FROM json_each(?) AS predecessor "
-            "CROSS JOIN graph_edges AS e ON e.dst_page_key = 'file:' || predecessor.key "
+            f"CROSS JOIN {trusted_source(self.conn, 'graph_edges')} AS e "
+            "ON e.dst_page_key = 'file:' || predecessor.key "
             "WHERE e.origin = 'semantic_relation' AND e.source_path <> predecessor.key "
             f"AND {replacing} "
             "AND json_extract(e.metadata, '$.target_fragment') IS NOT NULL "
@@ -17809,7 +18026,8 @@ class GraphView:
         paths = sources | {str(row[0]) for row in rows}
         # The source-count cap cannot bound the combined parser summaries.
         sizes = self.conn.execute(
-            "SELECT length(CAST(metadata AS BLOB)) FROM graph_nodes "
+            "SELECT length(CAST(metadata AS BLOB)) FROM "
+            f"{trusted_source(self.conn, 'graph_node_rows')} "
             "WHERE node_key IN (SELECT 'file:' || value FROM json_each(?))",
             (json.dumps(sorted(paths)),),
         )
@@ -17906,7 +18124,7 @@ class GraphView:
         return frozenset(replaced)
 
     def node_row(self, row: tuple[Any, ...]) -> dict[str, Any] | None:
-        """Serve one row selected as `NODE_SELECT`."""
+        """Serve one row selected as `node_select`."""
         return self.serve(_node_row_to_dict(row))
 
     def register_relation_functions(self) -> None:
@@ -18151,6 +18369,10 @@ class GraphView:
         if not self.allowed(path):
             return
         shared = self._shared_resolver()
+        # Left uncut for a governed view: a page that waits for derivation is absent from the
+        # released pages
+        # until it is derived (D1), so a cut would turn this lag check off. Its rows follow the lag,
+        # not the vault.
         pending = self.conn.execute("SELECT path FROM store_derivation_queue ORDER BY path")
         while pending_paths := [row[0] for row in pending.fetchmany(_SQL_PARAMETER_BATCH)]:
             if self.keep is None or path in pending_paths:
@@ -18170,24 +18392,35 @@ class GraphView:
             # An existence proof can stop in either indexed branch. A page needs both in order.
             combine = " UNION " if ordered else " UNION ALL "
             order = " ORDER BY l.source_path, l.occurrence" if ordered else ""
-            # Use the name and destination indexes even when statistics are skewed by hubs.
+            released = self.released
+            by_target, by_name = ("", "") if released is None else (
+                f" AND {released.page('graph_unit_links.source_path')}",
+                f" AND {released.page('l.source_path')}",
+            )
+            # Use the name and destination indexes even when statistics are skewed by hubs. Each
+            # branch is cut to
+            # the released pages before the combined rows are ordered or fetched.
+            by_target_links = trusted_source(self.conn, "graph_unit_links_by_target")
+            by_authored_links = trusted_source(self.conn, "graph_unit_links_by_authored")
+            fragment_dependencies = trusted_source(self.conn, "graph_dependencies_by_fragment")
             candidates = self.conn.execute(
                 "WITH candidates AS ("
-                " SELECT source_path, occurrence FROM graph_unit_links"
-                " INDEXED BY idx_graph_unit_links_target WHERE target_path = ?" + combine +
-                " SELECT l.source_path, l.occurrence FROM graph_dependencies AS d"
-                " INDEXED BY idx_graph_fragment_dependencies"
-                " CROSS JOIN graph_unit_links AS l INDEXED BY idx_graph_unit_links_authored"
+                f" SELECT source_path, occurrence FROM {by_target_links} AS graph_unit_links"
+                " WHERE target_path = ?" + by_target + combine +
+                f" SELECT l.source_path, l.occurrence FROM {fragment_dependencies} AS d"
+                f" CROSS JOIN {by_authored_links} AS l"
                 " ON l.source_path = d.source_path AND l.raw_target = d.raw_target"
                 " WHERE d.lookup_key IN (SELECT value FROM json_each(?))"
-                " AND instr(d.raw_target, '#') > 0"
-                ") SELECT l.* FROM candidates AS c"
-                " CROSS JOIN graph_unit_links AS l USING(source_path, occurrence)" + order,
+                " AND instr(d.raw_target, '#') > 0" + by_name +
+                f") SELECT l.* FROM candidates AS c"
+                f" CROSS JOIN {trusted_source(self.conn, 'graph_unit_links')} AS l "
+                "USING(source_path, occurrence)" + order,
                 (path, json.dumps(keys)),
             )
         else:
             candidates = self.conn.execute(
-                "SELECT * FROM graph_unit_links WHERE source_path = ? ORDER BY occurrence", (path,),
+                f"SELECT * FROM {trusted_source(self.conn, 'graph_unit_links')} "
+                "WHERE source_path = ? ORDER BY occurrence", (path,),
             )
         destinations: dict[str, str | None] = {}
         landed: dict[tuple[str, str], tuple[str, str] | None] = {}
@@ -18278,7 +18511,9 @@ class GraphView:
     ) -> None:
         from .vault_store import unit_anchors
 
-        aliases = unit_anchors.lookup_many(self.conn, references)
+        aliases = unit_anchors.lookup_many(
+            self.conn, references, governed=self.released is not None
+        )
         paths = {identity.parent_path for identity in aliases.values()}
         self.parents.admit(paths)
         self.parents.prefetch(path for path in paths if self.allowed(path))
@@ -18347,7 +18582,9 @@ class GraphView:
             self._changes[raw_target] = changed
         return changed
 
-    def authored_edges(self, rel_path: str) -> list[dict[str, Any]] | None:
+    def authored_edges(
+        self, rel_path: str, *, dependencies: Iterable[tuple[str, str]] | None = None,
+    ) -> list[dict[str, Any]] | None:
         """Every edge `rel_path` authors in the reader's view, in authoring order.
 
         `None` when the page's links resolve as over the whole vault. The
@@ -18362,12 +18599,15 @@ class GraphView:
             self.preflight([rel_path])
             if rel_path in self.interrupted:
                 return []
+            if dependencies is None:
+                dependencies = self.conn.execute(
+                    "SELECT lookup_key, raw_target FROM "
+                    f"{trusted_source(self.conn, 'graph_dependencies')} "
+                    "WHERE source_path = ? ORDER BY raw_target",
+                    (rel_path,),
+                )
             changed = False
-            for key, target in self.conn.execute(
-                "SELECT lookup_key, raw_target FROM graph_dependencies WHERE source_path = ? "
-                "ORDER BY raw_target",
-                (rel_path,),
-            ):
+            for key, target in dependencies:
                 self._check()
                 # A derived name is no link: the vault-wide name index, not the reader, decides it.
                 if is_name_mention_dependency(str(key), str(target)):
@@ -18411,7 +18651,8 @@ class GraphView:
         source_hash = None
         if bounded:
             row = self.conn.execute(
-                "SELECT source_hash FROM graph_nodes WHERE node_key = ? AND kind = 'file'",
+                f"SELECT source_hash FROM {trusted_source(self.conn, 'graph_nodes')} "
+                "WHERE node_key = ? AND kind = 'file'",
                 (_file_key(rel_path),),
             ).fetchone()
             if row is None:
@@ -18485,9 +18726,10 @@ class GraphView:
                     rows.append(json.loads(json.dumps(edge.as_dict(), sort_keys=True)))
                 # Name mentions come from the vault-wide name index, not from the reader's view of
                 # links, so the page's stored rows carry through, after its written edges as stored.
+                stored_edges = trusted_source(self.conn, "graph_edges")
                 rows.extend(_edge_row_to_dict(row) for row in self.conn.execute(
-                    f"SELECT {EDGE_COLUMNS} FROM graph_edges e "
-                    f"WHERE e.source_path = ? AND {derived_edge_sql('e')} ORDER BY e.rowid",
+                    f"SELECT {EDGE_COLUMNS} FROM {stored_edges} e WHERE e.source_path = ? "
+                    f"AND {derived_edge_sql('e')} ORDER BY e.rowid",
                     (rel_path,),
                 ))
                 if prepared is not None:
@@ -18529,7 +18771,8 @@ class GraphView:
         """
         if key not in self._node_paths:
             row = self.conn.execute(
-                "SELECT path FROM graph_nodes WHERE node_key = ?", (key,)
+                f"SELECT path FROM {trusted_source(self.conn, 'graph_nodes')} WHERE node_key = "
+                "?", (key,)
             ).fetchone()
             self._node_paths[key] = str(row[0]) if row is not None else None
         return self._node_paths[key]
@@ -18612,19 +18855,21 @@ class GraphView:
         end_types: frozenset[str] = frozenset(),
         beyond: frozenset[str] = frozenset(),
     ) -> tuple[list[dict[str, Any]], bool]:
-        """Rows touching `frontier`, in edge-key order, whose other end the reader may see.
+        """Rows touching `frontier`, in edge-key order, with an admitted author and other end.
 
         Takes at most `row_limit` rows, counting only rows whose far page has one of `end_types`
         when it names any. A frontier with no more rows than that gives all of them.
-        Otherwise the rows come in batches and each batch's other ends are decided as one set before
-        its rows count, so the read stops after `row_limit` visible rows and costs what they cost,
+        Otherwise each batch's other ends and authors are decided as one set before its rows count,
+        so the read stops after `row_limit` visible rows and costs what they cost,
         not the frontier's degree. A link to a placeholder is no page, and a reader
         that drops placeholders does not count it.
         """
         rows: list[dict[str, Any]] = []
         if not frontier:
             return rows, False
-        sql, params = _neighbor_edges_query(frontier, set(), end_types, beyond)
+        sql, params = _neighbor_edges_query(
+            self.conn, frontier, set(), end_types, beyond, self.released
+        )
         # One statement, read in batches: the rows are sorted once, so a frontier whose rows are
         # mostly withheld costs one pass over them, not one sorted query per batch.
         cursor = self.conn.execute(sql, params)
@@ -18664,13 +18909,16 @@ class GraphView:
                 keys = ends[start : start + _VIEW_ROW_BATCH]
                 marks = ",".join("?" for _ in keys)
                 found = dict(self.conn.execute(
-                    f"SELECT node_key, path FROM graph_nodes WHERE node_key IN ({marks})", keys
+                    f"SELECT node_key, path FROM {trusted_source(self.conn, 'graph_nodes')} "
+                    f"WHERE node_key IN ({marks})", keys
                 ))
                 self._node_paths.update({key: found.get(key) for key in keys})
-            self.parents.admit(
-                path for key in ends if (path := self._node_paths[key]) is not None
-            )
+            authors = {str(row["source_path"]) for row in batch}
+            paths = {path for key in ends if (path := self._node_paths[key]) is not None}
+            self.parents.admit(paths | authors)
             for row in batch:
+                if not self.parents.allowed(str(row["source_path"])):
+                    continue
                 other = row["dst_key"] if row["src_key"] in frontier else row["src_key"]
                 if other not in frontier:
                     path = self._node_paths[other]
@@ -18690,7 +18938,7 @@ class GraphView:
         A bounded read of such a frontier cuts nothing, so a caller that splits its reads by
         `end_types` to keep one kind from crowding out another has nothing to split.
         """
-        return _rows_within(self.conn, frontier, row_limit)
+        return _rows_within(self.conn, frontier, row_limit, self.released)
 
     def neighbor_edges(
         self, frontier: set[str], *, limit: int,
@@ -18721,7 +18969,7 @@ class GraphView:
         if row_limit is None:
             # `_serve_edges` stops after `limit` live rows, so the stored rows are read as it takes
             # them and a hub's rows are not all read.
-            rows = _read_edges(self.conn, frontier, limit=_VIEW_ROW_LIMIT)
+            rows = _read_edges(self.conn, frontier, limit=_VIEW_ROW_LIMIT, released=self.released)
             if (rederived := self._rederived_rows(frontier)) is not None:
                 rows = _merge_rederived(rows, *rederived)
             return self._serve_edges(rows, limit=limit, accept=accept)
@@ -18729,6 +18977,7 @@ class GraphView:
         if self.keep is None:
             found, overflow = _neighbor_edges(
                 self.conn, frontier, set(), limit=row_limit, end_types=end_types, beyond=beyond,
+                released=self.released,
             )
         else:
             found, overflow = self._visible_rows(frontier, row_limit, end_types, beyond)
@@ -18796,15 +19045,16 @@ class GraphView:
 
 
 def _read_edges(
-    conn: sqlite3.Connection, frontier: set[str], *, limit: int,
+    conn: sqlite3.Connection, frontier: set[str], *, limit: int, released: Released | None = None,
 ) -> Generator[dict[str, Any], None, bool]:
     """Up to `limit` edges touching `frontier` in edge-key order, one batch of rows at a time.
 
-    The generator returns whether more edges remain beyond `limit`.
+    The generator returns whether more edges remain beyond `limit`. With `released` it counts only
+    the rows its caller is released.
     """
     if not frontier:
         return False
-    sql, params = _neighbor_edges_query(frontier, set(), frozenset())
+    sql, params = _neighbor_edges_query(conn, frontier, set(), frozenset(), released=released)
     cursor = conn.execute(sql + " LIMIT ?", (*params, limit + 1))
     try:
         taken = 0
@@ -18874,9 +19124,13 @@ def _derived_neighbour_pages(
     *,
     size: int,
     pin: bool,
+    released: Released | None = None,
 ) -> dict[str, list[tuple[Any, ...]]]:
     """Each seed's next `size` derived edges in one direction after the last row read for it, in
     neighbour order.
+
+    With `released` the page holds only edges its caller is released, so a withheld page's mentions
+    spend none of `size`. The partial index is named by a trusted source that carries the hint.
 
     An edge derives from its own page's text and lands on its target's page key, so each seed reads
     one index range. A row is `neighbors_for`'s (source path, rowid, seed key, other path, edge
@@ -18893,19 +19147,23 @@ def _derived_neighbour_pages(
     # rows are read, only slower. The pin needs the equality form of `derived_edge_sql`: a second
     # derived origin makes it an IN list, which the partial index does not serve, and the pinned
     # statement fails with "no query solution".
-    indexed = f" INDEXED BY {_NAME_MENTIONS_INDEX}" if direction == "inbound" and pin else ""
+    seeked = trusted_source(
+        conn, "graph_edges_by_name_mention" if direction == "inbound" and pin else "graph_edges"
+    )
+    edges = trusted_source(conn, "graph_edges")
     seeks = [[key, *(("", 0) if row is None else row[:2])] for key, row in last.items()]
+    cut = "" if released is None else f" AND {released.edge('d')}"
     pages: dict[str, list[tuple[Any, ...]]] = {}
     for seek_key, *row in conn.execute(
-        "SELECT json_extract(seek.value, '$[0]'), e.source_path, e.rowid, "
+        f"SELECT json_extract(seek.value, '$[0]'), e.source_path, e.rowid, "
         f"e.{seed_end}, n.path, {EDGE_COLUMNS} "
-        "FROM json_each(?) seek JOIN graph_edges e ON e.rowid IN "
-        f"(SELECT d.rowid FROM graph_edges d{indexed} "
+        f"FROM json_each(?) seek JOIN {edges} e ON e.rowid IN "
+        f"(SELECT d.rowid FROM {seeked} d "
         f"WHERE d.{column} = json_extract(seek.value, '$[0]') AND {derived_edge_sql('d')} "
-        "AND (d.source_path, d.rowid) > "
-        "(json_extract(seek.value, '$[1]'), json_extract(seek.value, '$[2]')) "
-        "ORDER BY d.source_path, d.rowid LIMIT ?) "
-        f"LEFT JOIN graph_nodes n ON n.node_key = e.{other_end}",
+        f"AND (d.source_path, d.rowid) > "
+        f"(json_extract(seek.value, '$[1]'), json_extract(seek.value, '$[2]')){cut} "
+        f"ORDER BY d.source_path, d.rowid LIMIT ?) "
+        f"LEFT JOIN {trusted_source(conn, 'graph_nodes')} n ON n.node_key = e.{other_end}",
         (json.dumps(seeks), size),
     ):
         pages.setdefault(seek_key, []).append(tuple(row))
@@ -19019,15 +19277,15 @@ def _edge_priority(
 
 def _node_by_key(conn: sqlite3.Connection, key: str) -> dict[str, Any] | None:
     row = conn.execute(
-        "SELECT node_key, kind, path, anchor, title, text, source_hash, line_start, "
-        "line_end, metadata FROM graph_nodes WHERE node_key = ?",
-        (key,),
+        f"{node_select(conn)} WHERE node_key = ?", (key,),
     ).fetchone()
     return _node_row_to_dict(row) if row else None
 
 
 def _path_for_node_key(conn: sqlite3.Connection, key: str) -> str | None:
-    row = conn.execute("SELECT path FROM graph_nodes WHERE node_key = ?", (key,)).fetchone()
+    row = conn.execute(
+        f"SELECT path FROM {trusted_source(conn, 'graph_nodes')} WHERE node_key = ?", (key,),
+    ).fetchone()
     if row is not None:
         return str(row[0])
     if key.startswith("file:"):
@@ -19174,15 +19432,16 @@ def _shared_source_candidates(vault_root: Path, rel_path: str) -> list[dict[str,
         # means what its key says, so SQL joins and bounds those. An extension is stored as a
         # candidate by its raw label, and only the authoring page's own registry says what it
         # means, so each candidate row is interpreted.
+        edges = trusted_source(conn, "graph_edges")
         mine = {
             str(row[0])
             for row in conn.execute(
-                "SELECT dst_key FROM graph_edges WHERE src_key = ? AND relation_type = ?",
+                f"SELECT dst_key FROM {edges} WHERE src_key = ? AND relation_type = ?",
                 (src_key, relation),
             )
         }
         for row in conn.execute(
-            f"SELECT {EDGE_COLUMNS} FROM graph_edges e WHERE e.src_key = ? "
+            f"SELECT {EDGE_COLUMNS} FROM {edges} e WHERE e.src_key = ? "
             f"AND e.registry_status = ? AND e.raw_relation IN ({_marks(labels)})",
             (src_key, CANDIDATE_STATUS, *labels),
         ):
@@ -19193,14 +19452,14 @@ def _shared_source_candidates(vault_root: Path, rel_path: str) -> list[dict[str,
         if mine:
             others = f"e.dst_key IN ({_marks(mine)}) AND e.src_key LIKE 'file:%' AND e.src_key != ?"
             rows = conn.execute(
-                f"SELECT e.src_key, e.dst_key FROM graph_edges e WHERE e.relation_type = ? "
+                f"SELECT e.src_key, e.dst_key FROM {edges} e WHERE e.relation_type = ? "
                 f"AND {others} ORDER BY e.src_key LIMIT 10",
                 (relation, *sorted(mine), src_key),
             ).fetchall()
             # Candidates arrive in source order, so ten that mean the relation end the reading.
             accepted = 0
             for row in conn.execute(
-                f"SELECT {EDGE_COLUMNS} FROM graph_edges e WHERE e.registry_status = ? "
+                f"SELECT {EDGE_COLUMNS} FROM {edges} e WHERE e.registry_status = ? "
                 f"AND e.raw_relation IN ({_marks(labels)}) AND {others} ORDER BY e.src_key",
                 (CANDIDATE_STATUS, *labels, *sorted(mine), src_key),
             ):
@@ -19558,7 +19817,7 @@ def _authored_relations(
     if not sources:
         return authored, raw
     found = conn.execute(
-        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM graph_edges e "
+        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM {trusted_source(conn, 'graph_edges')} e "
         f"WHERE e.source_path IN ({_marks(sources)}) AND e.src_key = ('file:' || e.source_path)",
         sources,
     ).fetchall()
@@ -19589,7 +19848,7 @@ def _specific_pairs(
         return set()
     keys = [_file_key(page) for page in pages]
     found = conn.execute(
-        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM graph_edges e "
+        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM {trusted_source(conn, 'graph_edges')} e "
         "WHERE e.origin = 'markdown_relation' AND e.src_key = ('file:' || e.source_path) "
         f"AND (e.source_path IN ({_marks(pages)}) OR e.dst_page_key IN ({_marks(keys)}))",
         [*pages, *keys],
@@ -19640,8 +19899,9 @@ def _unit_relation_rows(
             clauses.append(f"{column} IN ({_marks(values)})")
             params.extend(values)
     rows: list[dict[str, Any]] = []
+    edges = trusted_source(conn, "graph_edges")
     found = conn.execute(
-        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM graph_edges e WHERE "
+        f"SELECT {EDGE_COLUMNS}, e.dst_page_key FROM {edges} e WHERE "
         + " AND ".join(clauses) + " ORDER BY e.rowid",
         params,
     ).fetchall()
@@ -19735,7 +19995,7 @@ def _question_units(
         values.extend(wanted)
     found: list[tuple[str, str, str | None, str | None]] = []
     rows = conn.execute(
-        f"SELECT {NODE_COLUMNS}, {norm} FROM graph_nodes WHERE "
+        f"SELECT {NODE_COLUMNS}, {norm} FROM {trusted_source(conn, 'graph_node_rows')} WHERE "
         + " AND ".join(clauses) + " ORDER BY path, node_key",
         values,
     ).fetchall()
@@ -19755,10 +20015,11 @@ def _question_units(
 
 def _page_identity(conn: sqlite3.Connection, path: str) -> tuple[bool, Any, int]:
     """Whether the page has a file node, and its exomem id and id multiplicity."""
+    nodes = trusted_source(conn, "graph_nodes")
     row = conn.execute(
         "SELECT n.exomem_id, CASE WHEN n.exomem_id IS NULL THEN 0 ELSE "
-        "(SELECT COUNT(*) FROM graph_nodes ids WHERE ids.kind = 'file' "
-        "AND ids.exomem_id = n.exomem_id) END FROM graph_nodes n "
+        f"(SELECT COUNT(*) FROM {nodes} ids WHERE ids.kind = 'file' "
+        f"AND ids.exomem_id = n.exomem_id) END FROM {nodes} n "
         "WHERE n.node_key = ? AND n.kind = 'file'",
         (_file_key(path),),
     ).fetchone()

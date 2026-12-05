@@ -586,6 +586,8 @@ class ClusterConfig:
     enforce_pod_templates: bool = False
     require_qualified_images: bool = False
     import_registration_url: str = ""
+    # The namespace of the protected executor, which the import registration policy names as its one peer.
+    protected_executor_namespace: str = ""
     dedicated_cell_ids: tuple[str, ...] = ()
     # cloud-multimodal-processing D7: engine name -> the cells it is switched on in.
     # A selection, not a chart-wide value, so an engine can canary in one cell.
@@ -3778,6 +3780,7 @@ async def _reconcile_row(
             grant_next_public_key=cluster_config.grant_next_public_key,
             enforce_pod_templates=cluster_config.enforce_pod_templates,
             import_registration_url=registration_url,
+            protected_executor_namespace=cluster_config.protected_executor_namespace,
             media_engines=cluster_config.media_engines_for_cell(row.cell_id),
             source_erasure_policy=cluster_config.source_erasure_policy_for_cell(row.cell_id),
             faces_hosted=cluster_config.faces_hosted_for_cell(row.cell_id),

@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import curation, relation_review, semantic_contract, semantic_writes
+from exomem import curation, memory_refs, relation_review, semantic_contract, semantic_writes
 from exomem import edit as edit_module
 from exomem import note as note_module
 from exomem.cli_ops import OpError
@@ -31,7 +31,7 @@ def _note(vault: Path, title: str, body: str, **kwargs: object) -> tuple[str, st
         **kwargs,
     )
     fields, _body, _raw = parse_frontmatter((vault / created.path).read_text(encoding="utf-8"))
-    return created.path, str(fields["exomem_id"])
+    return created.path, str(memory_refs.read_identity(fields).id)
 
 
 def _link(rel: str) -> str:

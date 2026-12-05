@@ -1902,10 +1902,16 @@ def _store_census(vault_root: Path, path: Path) -> bool:
 
 
 def _sidecar_rows(
-    vault_root: Path, path: Path, query: str, *, after: str, limit: int
+    vault_root: Path, path: Path, query: str, *, after: str, limit: int, trusted_table: str | None = None
 ) -> tuple[list[tuple[object, ...]], int, str | None, str | None]:
-    """Read at most one bounded census page without creating a sidecar."""
+    """Read at most one bounded census page without creating a sidecar.
+
+    A query that reads a graph table of the store names it `{source}` and passes it as `trusted_table`: the census
+    inventories suppressed rows that no request's visibility may cut, so it reads the table's trusted source.
+    """
     import sqlite3
+
+    from .governance import trusted_views
 
     binding = None
     if _store_census(vault_root, path):
@@ -1926,6 +1932,8 @@ def _sidecar_rows(
             binding.close()
             return [], 0, None, "sidecar_unreadable"
     try:
+        if trusted_table is not None:
+            query = query.format(source=trusted_views.source(conn, trusted_table))
         cursor = conn.execute(query, (after,))
         rows: list[tuple[object, ...]] = []
         while len(rows) < limit:
@@ -2042,43 +2050,50 @@ def semantic_recall_isolation_census(
             "lexical",
             lexstore.lexical_path(vault_root),
             "SELECT DISTINCT path FROM pages WHERE path > ? ORDER BY path",
+            None,
         ),
         (
             "lexical_units",
             lexstore.lexical_path(vault_root),
             "SELECT DISTINCT parent_path FROM semantic_units WHERE parent_path > ? ORDER BY parent_path",
+            None,
         ),
         (
             "vector",
             index_paths.sidecar_path(vault_root),
             "SELECT DISTINCT file_path FROM chunks WHERE file_path > ? ORDER BY file_path",
+            None,
         ),
         (
             "vector_units",
             index_paths.sidecar_path(vault_root),
             "SELECT DISTINCT parent_path FROM semantic_unit_vectors WHERE parent_path > ? ORDER BY parent_path",
+            None,
         ),
         (
             "graph",
             epistemic_graph.sidecar_path(vault_root),
-            "SELECT DISTINCT path FROM graph_nodes WHERE path > ? ORDER BY path",
+            "SELECT DISTINCT path FROM {source} WHERE path > ? ORDER BY path",
+            "graph_nodes",
         ),
         (
             "claims",
             claims.sidecar_path(vault_root),
             "SELECT DISTINCT file_path FROM claims WHERE file_path > ? ORDER BY file_path",
+            None,
         ),
         (
             "deferred_semantic",
             deferred_index.store_path(vault_root),
             "SELECT DISTINCT rel_path FROM semantic_upserts WHERE rel_path > ? ORDER BY rel_path",
+            None,
         ),
     )
     rows: list[_SemanticIsolationRow] = []
     truncation: dict[str, int] = {}
     continuation: dict[str, dict[str, str]] = {}
     incomplete: dict[str, str] = {}
-    for component, sidecar, query in sources:
+    for component, sidecar, query, trusted_table in sources:
         signature = (
             _deferred_sidecar_signature(vault_root, sidecar)
             if component == "deferred_semantic"
@@ -2087,7 +2102,7 @@ def semantic_recall_isolation_census(
         stored = cursors.get(component, {})
         cursor = stored.get("cursor", "") if stored.get("signature") == signature else ""
         values, truncated, last, failure = _sidecar_rows(
-            vault_root, sidecar, query, after=cursor, limit=limit
+            vault_root, sidecar, query, after=cursor, limit=limit, trusted_table=trusted_table
         )
         truncation[component] = truncated
         if failure is not None:
@@ -2130,10 +2145,11 @@ def semantic_recall_isolation_census(
     values, truncated, last, failure = _sidecar_rows(
         vault_root,
         graph_sidecar,
-        "SELECT edge_key, source_path, src_key, dst_key, dst_page_key FROM graph_edges "
+        "SELECT edge_key, source_path, src_key, dst_key, dst_page_key FROM {source} "
         "WHERE edge_key > ? ORDER BY edge_key",
         after=stored.get("cursor", "") if stored.get("signature") == signature else "",
         limit=limit,
+        trusted_table="graph_edges",
     )
     truncation["graph_edges"] = truncated
     if failure is not None:
@@ -2172,7 +2188,7 @@ def semantic_recall_isolation_census(
     values, truncated, last, failure = _sidecar_rows(
         vault_root,
         graph_sidecar,
-        "SELECT rowid, source_path FROM graph_dependency_coverage "
+        "SELECT rowid, source_path FROM {source} "
         "WHERE rowid > CAST(? AS INTEGER) ORDER BY rowid",
         after=(
             stored.get("cursor", "")
@@ -2181,6 +2197,7 @@ def semantic_recall_isolation_census(
             else ""
         ),
         limit=limit,
+        trusted_table="graph_dependency_coverage",
     )
     truncation["graph_dependency_coverage"] = truncated
     if failure is not None:
@@ -2213,7 +2230,7 @@ def semantic_recall_isolation_census(
     values, truncated, last, failure = _sidecar_rows(
         vault_root,
         graph_sidecar,
-        "SELECT rowid, source_path, lookup_key, raw_target FROM graph_dependencies "
+        "SELECT rowid, source_path, lookup_key, raw_target FROM {source} "
         "WHERE rowid > CAST(? AS INTEGER) ORDER BY rowid",
         after=(
             stored.get("cursor", "")
@@ -2222,6 +2239,7 @@ def semantic_recall_isolation_census(
             else ""
         ),
         limit=limit,
+        trusted_table="graph_dependencies",
     )
     truncation["graph_dependencies"] = truncated
     if failure is not None:
@@ -4261,14 +4279,14 @@ def _check_reference_identity(vault_root: Path) -> list[AuditFinding]:
             detail=(
                 f"the note holds two different identities, so it resolves under neither: {value}"
                 if conflict
-                else f"{kind} exomem_id: {value}"
+                else f"{kind} identity: {value}"
             ),
             proposed_fix=(
                 f"Keep one value: delete {' or '.join(f'`{key}`' for key in memory_refs.IDENTITY_KEYS)} "
                 "from the note, so one identity remains."
                 if conflict
-                else "Assign a unique UUID in `exomem_id` and run `maintain_memory` "
-                "with mode `reconcile`."
+                else f"Give the note one identity key, `{memory_refs.ID_FIELD}`, with a unique "
+                "UUID, then run `maintain_memory` with mode `reconcile`."
             ),
             meta=item,
             )
@@ -4323,7 +4341,7 @@ def _prior_path_findings(vault_root: Path) -> list[AuditFinding]:
             fix = "Repoint the links to the page they mean, then move or correct the other claimant."
         elif item["kind"] == "reserved_path_identified":
             detail = (
-                f"reserved_path_identified: {item['path']} holds its own exomem_id and sits where "
+                f"reserved_path_identified: {item['path']} holds its own identity and sits where "
                 f"{', '.join(paths)} moved from; links written before that move now resolve to it"
             )
             fix = (
@@ -4332,7 +4350,7 @@ def _prior_path_findings(vault_root: Path) -> list[AuditFinding]:
             )
         else:
             detail = (
-                f"reserved_path_occupied: {item['path']} has no exomem_id and sits where "
+                f"reserved_path_occupied: {item['path']} has no identity and sits where "
                 f"{', '.join(paths)} moved from; links to it resolve to the moved page"
             )
             fix = "Move or remove the file at the reserved path, or give it its own name."
@@ -6010,7 +6028,14 @@ def unreflected_observation_component(
 
     signal_version = hashlib.sha256(
         json.dumps(
-            [collection_id, observation_ref, terms, *([predicates] if predicates else [])],
+            # The ref hashes in its stored spelling, so a decision about an observation holds
+            # when the emitted scheme changes.
+            [
+                collection_id,
+                context_refs.stored(observation_ref),
+                terms,
+                *([predicates] if predicates else []),
+            ],
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode("utf-8")
@@ -6284,8 +6309,9 @@ def _link_targets_observation(
     observation_aliases: Iterable[str] = (),
 ) -> bool:
     values = value if isinstance(value, (list, tuple)) else [value]
+    # A record may hold a reference written under the earlier scheme, so references compare stored.
     aliases = {
-        text
+        context_refs.stored(text)
         for raw in (page_path, observation_ref, *observation_aliases)
         if (text := str(raw or "").strip())
     }
@@ -6298,7 +6324,7 @@ def _link_targets_observation(
         text = str(raw or "").strip()
         if not text:
             continue
-        if text in aliases or _relevance_canon(text) in path_keys:
+        if context_refs.stored(text) in aliases or _relevance_canon(text) in path_keys:
             return True
         wikilinks = WIKILINK_PATTERN.findall(text)
         if any(_relevance_canon(target) in path_keys for target in wikilinks):
@@ -6385,7 +6411,10 @@ def _check_unreflected_observations(
         for entry in due_state._unbucket(bucket)
         if isinstance((component := entry.get("component")), Mapping)
     ]
-    tracked = {str(component.get("observation_ref") or "") for component in stored_components}
+    tracked = {
+        context_refs.stored(str(component.get("observation_ref") or ""))
+        for component in stored_components
+    }
     collection_cache: dict[str, tuple[Any, Any]] = {}
 
     def collection_state(collection: str) -> tuple[Any, Any] | None:
@@ -6462,7 +6491,7 @@ def _check_unreflected_observations(
             continue
         historical = (
             age > dt.timedelta(days=due_state.OBSERVATION_LOOKBACK_DAYS)
-            and observation_ref not in tracked
+            and context_refs.stored(observation_ref) not in tracked
         )
         charged: set[str] = set()
         if historical:
@@ -6577,7 +6606,9 @@ def _check_unreflected_observations(
                 if scan["start"] < path and (end is None or path <= end):
                     continue  # re-scanned this time; the fresh answer stands
                 known = historical_pages.get(path)
-                if known is None or known[0] != row.get("ref"):
+                if known is None or context_refs.stored(known[0]) != context_refs.stored(
+                    row.get("ref")
+                ):
                     continue
                 cached = collection_state(collection)
                 if cached is None:

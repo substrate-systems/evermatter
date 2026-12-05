@@ -5495,6 +5495,7 @@ def _resolve_relation_filter(
     _validate_relation_direction(relation_direction)
     from . import epistemic_graph, traversal_profiles
     from .governance import egress
+    from .graph_released import governed_reads
 
     if relation_of:
         relation_of = epistemic_graph._page_rel(relation_of)
@@ -5513,14 +5514,16 @@ def _resolve_relation_filter(
     _validate_relation_keys(registry, relations)
     plan = traversal_profiles.relation_query_plan(registry, relations or [])
     view = egress.edge_view(vault_root, keep)
-    result = graph_index.relation_participants(
-        relations or (),
-        anchor=relation_of,
-        direction=relation_direction,
-        keep=view,
-        resolver=_request_resolver(vault_root, snapshot) if view is not None else None,
-        reader=egress.visible_page_filter(vault_root) if view is not None else None,
-    )
+    with governed_reads(vault_root) as governed:
+        result = graph_index.relation_participants(
+            relations or (),
+            anchor=relation_of,
+            direction=relation_direction,
+            keep=view,
+            resolver=_request_resolver(vault_root, snapshot) if view is not None else None,
+            reader=egress.visible_page_filter(vault_root) if view is not None else None,
+            governed=governed,
+        )
     if result.status == "temporarily_unavailable":
         raise RetrievalIndexWarming(
             site="relation_graph",
@@ -5606,21 +5609,26 @@ def _dimension_edges(
     if lexstore.store_catalogue() and pages is not None:
         import sqlite3
 
+        from .graph_released import governed_reads
         from .vault_store import read as store_read
         from .vocabulary.registry import RegistryError
 
-        conn = store_read.lend(vault_root)
-        try:
-            with call_spans.span("dimension.display", {"pages": len(pages)}):
-                return epistemic_dimensions.DimensionEdges("available", tuple(epistemic_graph.stored_family_edges(
-                    vault_root, conn, pages, lookups, keep=keep, behaviours=behaviours,
-                )))
-        except (RetrievalIndexWarming, RegistryError, sqlite3.Error, TimeoutError):
-            # Stored eligibility already checked its required edges; optional display keeps an unknown outcome.
-            return epistemic_dimensions.DimensionEdges("temporarily_unavailable")
-        finally:
-            if conn is not None:
-                conn.close()
+        with governed_reads(vault_root) as governed:
+            conn = store_read.lend(vault_root)
+            try:
+                with call_spans.span("dimension.display", {"pages": len(pages)}):
+                    return epistemic_dimensions.DimensionEdges(
+                        "available", tuple(epistemic_graph.stored_family_edges(
+                            vault_root, conn, pages, lookups, keep=keep, behaviours=behaviours,
+                            governed=governed,
+                        )),
+                    )
+            except (RetrievalIndexWarming, RegistryError, sqlite3.Error, TimeoutError):
+                # Stored eligibility already checked its required edges; optional display keeps an unknown outcome.
+                return epistemic_dimensions.DimensionEdges("temporarily_unavailable")
+            finally:
+                if conn is not None:
+                    conn.close()
 
     edges = epistemic_dimensions.read_edges(
         vault_root,

@@ -44,8 +44,8 @@ def _require_target(operation, declaration: collections.ReferenceDeclaration) ->
     cid = declaration.collection
     generic = collections.CollectionError(
         "INVALID_REFERENCE_TARGET",
-        "the target must be the exomem_id of a collection in this vault that you can read",
-        {"field": field, "received": cid, "expected": "the exomem_id of a collection you can read",
+        "the target must be the identity of a collection in this vault that you can read",
+        {"field": field, "received": cid, "expected": "the identity of a collection you can read",
          "example": "references: {collection: 15dd81cd-9ae2-488c-bd9e-14771d86343e}"},
     )
     # A missing collection, one the author cannot read and one whose key the author cannot read

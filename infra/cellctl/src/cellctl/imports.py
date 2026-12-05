@@ -62,6 +62,7 @@ class ImportRow:
     required_storage_gib: int | None = None
     staged_files: int | None = None
     staged_bytes: int | None = None
+    import_storage_binding_id: uuid.UUID | None = None
     # contain-cloud-controller-compromise D4: the grant Substrate signed when the upload completed. cellctl
     # only relays it, so it stays out of the row's repr and any log line that prints the row.
     operation_grant: str | None = field(default=None, repr=False)
@@ -69,6 +70,10 @@ class ImportRow:
     def __post_init__(self):
         if str(uuid.UUID(self.import_id)) != self.import_id:
             raise ValueError("invalid import UUID")
+
+    @property
+    def protected(self) -> bool:
+        return self.import_storage_binding_id is not None
 
     def request(self) -> dict:
         return {name: getattr(self, name) for name in (
@@ -197,8 +202,10 @@ def decide_import(row: CellRow, item: ImportRow, observation: ClusterObservation
     cleanup_started = cleanup_job.exists or cleanup_job.active or cleanup_job.succeeded or cleanup_job.failed
     running = item.observed_state == "cleanup_running"
     failure = item.error_code
+    # Protected imports use the prepare observation, never the controller's recipient field.
+    key_prepared = (item.observed_state in ("key_ready", "importing") if item.protected else item.recipient is not None)
     waiting_for_storage = False
-    if item.recipient is None and item.required_storage_gib is not None:
+    if not key_prepared and item.required_storage_gib is not None:
         required = item.required_storage_gib
         waiting_for_storage = (
             (row.observed_storage_capacity_bytes or 0) < required * GIB
@@ -258,8 +265,12 @@ def decide_import(row: CellRow, item: ImportRow, observation: ClusterObservation
     if waiting_for_storage:
         return None  # Ordinary reconciliation keeps the runtime mounted and grows the claim.
     decision = held()
-    if item.recipient is None:
+    if not key_prepared:
         if prepared.succeeded:
+            if item.protected:
+                decision = release()
+                decision.import_updates["observed_state"] = "key_ready"
+                return decision
             recipient = prepared.report.get("recipient")
             # age validates the recipient; this checks its fixed X25519 wire shape.
             if not isinstance(recipient, str) or not recipient.startswith("age1") or len(recipient) != 62:

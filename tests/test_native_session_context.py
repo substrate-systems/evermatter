@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 from hook_requests import answer_requests
 
-from exomem import server
+from exomem import context_refs, server
 from exomem._hooks import exomem_retrieve_nudge as hook
 
 SESSION = "native-session"
@@ -321,7 +321,9 @@ def test_a_tight_ceiling_still_delivers_the_map_ref_before_the_token_names_it_he
     first = _prompt(monkeypatch, capsys)
     second = _prompt(monkeypatch, capsys, "And what about the winter schedule for the depot")
 
-    assert "[exomem://map]" in first and "exomem://map/unfiled" in first
+    # The real service serves the map under the scheme the release emits.
+    served_map = f"{context_refs.SCHEME}://map"
+    assert f"[{served_map}]" in first and f"{served_map}/unfiled" in first
     assert served_vault[1].get("continuity"), "the map reached the agent, so its token is kept"
     assert RULE in first + second, "a stance the map's room displaced arrives on the next prompt"
 
@@ -341,7 +343,7 @@ def test_a_changed_map_that_renders_in_no_form_keeps_the_old_token(
     third = _prompt(monkeypatch, capsys, "And the spring schedule")
     _prompt(monkeypatch, capsys, "And the summer schedule")
 
-    assert "exomem://map" not in second + third
+    assert not any(f"{scheme}://map" in second + third for scheme in context_refs.SCHEMES)
     assert [body.get("continuity") for body in bodies[1:]] == ["token-1", "token-1", "token-1"]
 
 

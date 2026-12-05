@@ -631,6 +631,17 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "S1 startup, standby and link-index warms join the store corpus build's lifetime; only "
     "warm_corpus_context passes wait=True, and no request thread calls it",
     (
+        "cloud_export_client.py",
+        "_run_age",
+        "process.wait",
+    ): "CLI-owned export decryption reaping a child it has just killed, outside request serving",
+    (
+        "cloud_export_pack.py",
+        "run_protected_pack",
+        "watcher.join",
+    ): "export-pack Job joins its deadline watcher after setting the event that ends its poll; "
+    "the controller supplies the Job's activeDeadlineSeconds",
+    (
         "cloud_import_client.py",
         "_ciphertext",
         "process.wait",

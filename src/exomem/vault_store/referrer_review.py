@@ -9,6 +9,8 @@ from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING
 
+from ..governance import trusted_views
+
 if TYPE_CHECKING:
     from ..attention import AttentionItem
     from ..epistemic_graph import UnitLink
@@ -133,7 +135,7 @@ def _source_page(tx: Connection, subject: Subject, after: str, limit: int, *, th
     if through is not None:
         arguments = (*arguments, through)
     return [source for (source,) in tx.execute(
-        f"SELECT DISTINCT source_path FROM {TABLE} {_SUBJECT_WHERE} AND source_path > ?"
+        f"SELECT DISTINCT source_path FROM {trusted_views.source(tx, TABLE)} {_SUBJECT_WHERE} AND source_path > ?"
         + upper_bound + " ORDER BY source_path LIMIT ?", (*arguments, limit),
     )]
 
@@ -149,7 +151,7 @@ def _subject_paths(tx: Connection, subjects: set[Subject]) -> dict[Subject, set[
         return paths
     parents = dict(tx.execute(
         "SELECT p.path, p.parent_ref FROM json_each(?) AS wanted "
-        "CROSS JOIN graph_parent_refs AS p ON p.path = wanted.value",
+        f"CROSS JOIN {trusted_views.source(tx, 'graph_parent_refs')} AS p ON p.path = wanted.value",
         (json.dumps(sorted({subject.path for subject in alias_subjects})),),
     ))
     references = {
@@ -174,7 +176,7 @@ def _one_page(root: Path, tx: Connection, subject: Subject, *, filter_sources: b
         return None
     if not filter_sources:
         (count,) = tx.execute(
-            f"SELECT count(*) FROM (SELECT DISTINCT source_path FROM {TABLE} {_SUBJECT_WHERE})",
+            f"SELECT count(*) FROM (SELECT DISTINCT source_path FROM {trusted_views.source(tx, TABLE)} {_SUBJECT_WHERE})",
             (subject.kind, subject.path, subject.fragment),
         ).fetchone()
         return Page(subject, tuple(_source_page(tx, subject, after, PAGE_SIZE + 1)), count) if count else None
@@ -205,7 +207,7 @@ def _inventory_batches(tx: Connection, *, owner: bool, batch_size: int) -> Itera
     cursor = "", "", "", ""
     selected = "" if owner else " AND kind = 'detached'"
     while batch := tx.execute(
-        f"SELECT DISTINCT kind, target_path, fragment, source_path FROM {TABLE} "
+        f"SELECT DISTINCT kind, target_path, fragment, source_path FROM {trusted_views.source(tx, TABLE)} "
         "WHERE (kind, target_path, fragment, source_path) > (?, ?, ?, ?)" + selected +
         " ORDER BY kind, target_path, fragment, source_path LIMIT ?", (*cursor, batch_size),
     ).fetchall():

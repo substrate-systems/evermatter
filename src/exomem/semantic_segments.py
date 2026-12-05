@@ -116,6 +116,25 @@ def render_timed_lines(segs: list[tuple[float, float, str, str | None]]) -> str:
     return "\n".join(out)
 
 
+def without_held_lines(
+    segs: list[tuple[float, float, str, str | None]],
+) -> list[tuple[float, float, str, str | None]]:
+    """`segs` with each caption that stays on screen across several cues written once.
+
+    Such a cue repeats the words and voice of the cue before it and starts when that one ends.
+    The same words later, or from another voice, were spoken again and stay.
+    """
+    kept: list[tuple[float, float, str, str | None]] = []
+    for start, end, text, speaker in segs:
+        if not text:
+            continue
+        if kept and kept[-1][2:] == (text, speaker) and start <= kept[-1][1]:
+            kept[-1] = (kept[-1][0], max(end, kept[-1][1]), text, speaker)
+        else:
+            kept.append((start, end, text, speaker))
+    return kept
+
+
 def _render_line(line: TimedLine) -> str:
     if line.speaker:
         return f"[{format_ts(line.ts)}] [{line.speaker}]: {line.text}"

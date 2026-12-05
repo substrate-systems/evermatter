@@ -99,7 +99,7 @@ def test_record_memory_saved_view_validation_create_inspect_and_query_share_norm
 
 def test_a_manifest_without_an_id_creates_and_the_receipt_names_the_assigned_id(tmp_path: Path) -> None:
     """A client with no shell cannot mint a UUID; refusing its manifest left it writing blank rows instead."""
-    from exomem import vault
+    from exomem import memory_refs, vault
     from exomem.record_memory import record_memory
 
     _activity_log(tmp_path)
@@ -115,7 +115,7 @@ def test_a_manifest_without_an_id_creates_and_the_receipt_names_the_assigned_id(
 
     assert "COLLECTION_ID_ASSIGNED_AT_CREATE" in [warning["code"] for warning in validated["warnings"]]
     written, _body, _raw = vault.parse_frontmatter((tmp_path / manifest_path).read_text(encoding="utf-8"))
-    assert created["collection_id"] == written["exomem_id"]
+    assert created["collection_id"] == memory_refs.read_identity(written).id
 
 
 def test_a_collection_created_without_an_id_revises_with_the_same_text(tmp_path: Path) -> None:

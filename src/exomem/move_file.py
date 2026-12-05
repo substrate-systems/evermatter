@@ -676,7 +676,7 @@ def iter_inbound_rewrites(
                 if error.code == "APPEND_ONLY" and not identified:
                     reason = (
                         f"updating inbound wikilinks would rewrite {rel} in append-only "
-                        f"{append_tree}/, and {old_rel} has no `exomem_id` to prove that a "
+                        f"{append_tree}/, and {old_rel} has no identity to prove that a "
                         "repointed link still names it. Retry with `update_wikilinks=false` to "
                         "preserve exact bytes and run final-corpus semantic evaluation."
                     )

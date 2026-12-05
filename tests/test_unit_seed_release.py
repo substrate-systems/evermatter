@@ -27,7 +27,7 @@ from test_semantic_unit_graph import (
     _unit_context_fixture,
 )
 
-from exomem import commands, epistemic_graph, semantic_index, server
+from exomem import commands, context_refs, epistemic_graph, semantic_index, server
 from exomem.governance import egress, membership, policy
 from exomem.governance import principal as principal_module
 
@@ -372,7 +372,7 @@ def _idless_seeds(vault: Path) -> list[str]:
     _reset_caches()
     state = semantic_index.current_parent_index_state(vault, NOID)
     real = [unit.unit_ref for unit in state.document.units if unit.unit_ref]
-    assert real and real[0].startswith("exomem://vault/"), real
+    assert real and real[0].startswith(f"{context_refs.SCHEME}://vault/"), real
     return [
         *real,
         f"exomem://vault/{quote(NOID)}#nope",

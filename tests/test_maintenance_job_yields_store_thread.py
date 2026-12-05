@@ -21,7 +21,7 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_served import store_thread
 
-from exomem import capabilities, commands, maintenance_jobs, schema, writer_lease
+from exomem import capabilities, commands, context_refs, maintenance_jobs, schema, writer_lease
 from exomem import structured_collections as collections
 from exomem.cli_ops import OpError
 from exomem.governance import lifecycle
@@ -107,7 +107,9 @@ def test_a_job_beside_the_store_thread_still_refuses_a_vault_with_a_view_that_th
     """The store thread's writer proves every collection view fully released before a whole-vault
     job serves the owner. A leaf that skipped that proof beside the store thread would reconcile
     over the view of a record that the owner deleted."""
-    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({collections.record_ref(CID, KEY)}))
+    # The tombstone set holds the stored spelling of each reference, as lifecycle builds it.
+    withdrawn = context_refs.stored(collections.record_ref(CID, KEY))
+    monkeypatch.setattr(lifecycle, "tombstoned_paths", lambda root: frozenset({withdrawn}))
     with store_thread(stored):
         ended = _run_previewed_job(stored, "reconcile")
 

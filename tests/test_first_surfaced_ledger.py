@@ -598,6 +598,7 @@ def test_a_ref_carrying_two_fingerprints_stamps_neither(vault: Path) -> None:
     is to say what a person was shown. Dropping the ref leaves a measurement
     gap instead, which is recoverable and honest.
     """
+    from exomem import context_refs
     from exomem import due_state as due_state_module
 
     overdue_prediction(vault)
@@ -615,7 +616,7 @@ def test_a_ref_carrying_two_fingerprints_stamps_neither(vault: Path) -> None:
     assert rows, projection
     ref = rows[0]["ref"]
     finger = rows[0]["fingerprint"]
-    assert due_state_module._fingerprints_by_ref(projection)[ref][0] == finger
+    assert due_state_module._fingerprints_by_ref(projection)[context_refs.stored(ref)][0] == finger
 
     # The same ref appearing again under a DIFFERENT fingerprint.
     collided = {
@@ -637,4 +638,22 @@ def test_a_ref_carrying_two_fingerprints_stamps_neither(vault: Path) -> None:
         },
     }
 
-    assert ref not in due_state_module._fingerprints_by_ref(collided)
+    assert context_refs.stored(ref) not in due_state_module._fingerprints_by_ref(collided)
+
+
+@pytest.mark.parametrize("written_scheme", ["exomem", "evermatter"])
+def test_a_projection_row_is_found_by_its_review_ref_in_either_scheme(written_scheme: str) -> None:
+    """A later release finds a row by the ref that the release that wrote the projection stored."""
+    from exomem import context_refs
+    from exomem import due_state as due_state_module
+
+    projection = {"categories": {"stale": {"Notes/a.md": {"open": [{
+        "ref": f"{written_scheme}://review/0123456789abcdef01234567",
+        "fingerprint": "f" * 24, "path": "Notes/a.md",
+    }]}}}}
+
+    found = due_state_module._fingerprints_by_ref(projection)
+
+    for scheme in context_refs.SCHEMES:
+        key = context_refs.stored(f"{scheme}://review/0123456789abcdef01234567")
+        assert found[key] == ("f" * 24, "stale", "Notes/a.md")

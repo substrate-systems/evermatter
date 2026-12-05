@@ -13,6 +13,7 @@ from exomem import (
     epistemic_graph,
     mutation_lock,
     mutation_terminal,
+    review_state,
     vocabulary_projection,
     vocabulary_recovery,
     vocabulary_review,
@@ -20,6 +21,8 @@ from exomem import (
 )
 from exomem.governance.principal import library_scope, owner_principal, request_scope
 from exomem.vocabulary_state import VocabularyState
+
+VOCABULARY_REVIEW = f"{review_state.REVIEW_PREFIX}vocabulary/"
 
 
 def terminal(path):
@@ -365,7 +368,7 @@ def test_one_notice_is_projected_on_compact_and_replay(tmp_path):
     assert calls == 1
     full = mutation_terminal.project_terminal(result, "full")
     assert full["diagnostics"]["operational"]["state"] == "committed"
-    assert compact["vocabulary_advisory"]["ref"].startswith("exomem://review/vocabulary/")
+    assert compact["vocabulary_advisory"]["ref"].startswith(VOCABULARY_REVIEW)
     assert len(json.dumps(compact["vocabulary_advisory"]).encode()) <= 1024
     assert str(tmp_path) not in json.dumps(compact)
 
@@ -492,7 +495,7 @@ def test_saves_that_overlap_a_short_hold_of_the_review_state_both_keep_their_adv
     assert sorted(replies) == sorted([first, second])
     for reply in replies.values():
         assert reply["vocabulary_sync"]["state"] == "current"
-        assert reply["vocabulary_advisory"]["ref"].startswith("exomem://review/vocabulary/")
+        assert reply["vocabulary_advisory"]["ref"].startswith(VOCABULARY_REVIEW)
     assert not vocabulary_recovery.page(tmp_path, limit=4)
 
 
@@ -527,7 +530,7 @@ def test_canonical_command_boundary_delivers_guidance_after_commit(tmp_path):
     with library_scope():
         first = manager.invoke(command, (tmp_path,), {}, idempotency_key="canonical-write")
         replay = manager.invoke(command, (tmp_path,), {}, idempotency_key="canonical-write")
-    assert first["vocabulary_advisory"]["ref"].startswith("exomem://review/vocabulary/")
+    assert first["vocabulary_advisory"]["ref"].startswith(VOCABULARY_REVIEW)
     assert replay == {**first, "replayed": True}
     assert calls == 1
 

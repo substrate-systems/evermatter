@@ -140,7 +140,9 @@ def test_a_saved_reference_uses_its_savers_current_authority(stored, monkeypatch
             with principal.request_scope(who):
                 assert served_context.append(stored, packet) is not None
             assert paused.wait(15)
-            assert rows(stored, "SELECT unit_ref FROM store_unit_anchor_requests") == [(first.unit_ref,)]
+            # The request table and the alias table key a unit ref by its stored spelling.
+            saved_ref = context_refs.stored(first.unit_ref)
+            assert rows(stored, "SELECT unit_ref FROM store_unit_anchor_requests") == [(saved_ref,)]
             assert stored_body(stored, path) == original
             if saver == "local-writer":
                 target.write_bytes(unimported)
@@ -168,8 +170,8 @@ def test_a_saved_reference_uses_its_savers_current_authority(stored, monkeypatch
             SELECT a.old_ref, u.parent_path, u.anchor
             FROM store_unit_aliases AS a JOIN store_unit_ids AS u ON a.unit_id = u.id
             WHERE a.old_ref = ?
-        """, first.unit_ref)
-        assert (saved, anchored_path) == (first.unit_ref, path)
+        """, saved_ref)
+        assert (saved, anchored_path) == (saved_ref, path)
         assert stored_body(stored, path) == original.replace(
             b"Check the tide.\r\n", f"Check the tide. ^{anchor}\r\n".encode(), 1,
         )
@@ -363,7 +365,7 @@ def test_update_pins_an_unanchored_reference_in_the_page_commit(served, writer):
     [(anchor, unit_id)] = rows(served, """
         SELECT u.anchor, u.id FROM store_unit_aliases a JOIN store_unit_ids u ON u.id = a.unit_id
         WHERE a.old_ref = ?
-    """, old.unit_ref)
+    """, context_refs.stored(old.unit_ref))
     assert anchor == found["unit"]["anchor"]
 
     write.commit(writer, write.StoreChange(

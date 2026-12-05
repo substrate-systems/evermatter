@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 from record_fixtures import copy_vehicle_maintenance_fixture
 
-from exomem import record_governance, vault, working_set_resolve, working_set_state
+from exomem import context_refs, record_governance, vault, working_set_resolve, working_set_state
 from exomem import structured_collections as collections
 
 
@@ -133,7 +133,7 @@ def test_current_state_never_scans_the_vault_for_an_unrelated_link_field(
     assert entry["as_of"] == "2026-07-15"
     assert "completed" in entry["statement"]
     assert "Vehicle" not in entry["statement"]
-    assert "exomem://memory" not in entry["statement"]
+    assert not any(f"{scheme}://memory" in entry["statement"] for scheme in context_refs.SCHEMES)
 
 
 def test_profile_state_carries_its_source_path(tmp_path: Path) -> None:

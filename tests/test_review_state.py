@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import attention, commands, review_state
+from exomem import attention, commands, memory_refs, review_state
 
 IDENTITY = "11111111-1111-4111-8111-111111111111"
 
@@ -40,8 +40,8 @@ def test_attention_adds_stable_review_and_target_refs_without_a_decision(
     second = attention.attention(tmp_path, categories=["relation_debt"])
 
     item = first.items[0]
-    assert item.ref.startswith("exomem://review/")
-    assert item.target_ref == f"exomem://memory/{IDENTITY}"
+    assert item.ref.startswith(review_state.REVIEW_PREFIX)
+    assert item.target_ref == memory_refs.memory_ref(IDENTITY)
     assert item.state == "open"
     assert (item.ref, item.fingerprint) == (
         second.items[0].ref,

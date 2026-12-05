@@ -10,8 +10,17 @@
   "access_grants": "scripts/exomem-cloud-access-grants.sql",
   "key_expiry_migration": "migrations/0100_exomem_cloud_key_expiry_evidence.sql",
   "artifact_refs": {
-    "access_migration": "8d296fd65d720420b8d268a4e066d0672014342f",
-    "access_grants": "cd2dedd6b02e2fe49f92c5f12a27a9d7d58aa8fe",
-    "key_expiry_migration": "325c7a687565ae574377cf0c7822c8dd9ee7dbc5"
-  }
+    "access_migration": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
+    "access_grants": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
+    "key_expiry_migration": "325c7a687565ae574377cf0c7822c8dd9ee7dbc5",
+    "executor_migrations": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
+    "executor_grants": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c"
+  },
+  "executor_migrations": [
+    "migrations/0102_exomem_cloud_encrypted_export_requests.sql",
+    "migrations/0103_exomem_protect_import_recipients.sql",
+    "migrations/0104_exomem_cloud_restore_requests.sql",
+    "migrations/0105_exomem_cloud_writer_fences.sql"
+  ],
+  "executor_grants": "scripts/exomem-cloud-grants.sql"
 }

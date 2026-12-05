@@ -350,6 +350,49 @@ def test_extract_eml_pulls_headers_and_body(tmp_path) -> None:
     assert r.media_type == "email"
 
 
+def test_a_subtitle_file_reads_as_the_timed_lines_of_transcribed_speech(tmp_path) -> None:
+    srt = tmp_path / "talk.srt"
+    srt.write_bytes(
+        b"1\r\n00:00:01,000 --> 00:00:02,500\r\n<font color=\"#ffff00\"><i>Welcome</i> to</font>\r\nthe garden\r\n\r\n"
+        b"2\r\n01:02:03,000 --> 01:02:04,000\r\nWater the beans\r\n"
+    )
+    vtt = tmp_path / "talk.vtt"
+    vtt.write_text(
+        "WEBVTT\n\nNOTE a comment\n\n00:01.000 --> 00:02.000 align:start\n<v Ann>Salt &amp; pepper?</v> <v Bob>Yes</v>\n\n"
+        # A caption that stays on screen is one line; another voice, or the same words later, is another.
+        "00:02.000 --> 00:03.000\n<v Bob>Yes</v>\n\n00:03.000 --> 00:04.000\n<v Ann>Yes</v>\n\n"
+        "00:09.000 --> 00:10.000\n<v Ann>Yes</v>\n\n00:11.000 --> 00:12.000\n<v Ann>Thanks</v> (bell)\n",
+        encoding="utf-8",
+    )
+
+    assert extract.extract_text(srt).text == "[0:01] Welcome to the garden\n[1:02:03] Water the beans"
+    read = extract.extract_text(vtt)
+    assert read.text == (
+        "[0:01] [Ann]: Salt & pepper?\n[0:01] [Bob]: Yes\n[0:03] [Ann]: Yes\n[0:09] [Ann]: Yes\n[0:11] [Ann]: Thanks\n[0:11] (bell)"
+    )
+    assert (read.media_type, read.engine) == ("subtitles", "subtitles")
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        # The reader refuses the first two and skips text in the others.
+        ("notes.srt", "Just a page of notes\n\nwith no cues"),
+        ("empty.vtt", "WEBVTT\n"),
+        ("cut.srt", "1\n00:00:01,000 --> 00:00:02,000\nFirst words\n\n2\n00:00:03,000 --> 0"),
+        ("bad.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nFirst words\n\n00:03.000 --> later\nLast words"),
+        ("stray.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nFirst words\n\nLast words"),
+    ],
+)
+def test_a_subtitle_file_with_an_unreadable_cue_keeps_all_its_text(tmp_path, name, body) -> None:
+    path = tmp_path / name
+    path.write_text(body, encoding="utf-8")
+
+    read = extract.extract_text(path)
+
+    assert (read.text, read.media_type, read.engine) == (body.strip(), "subtitles", "text")
+
+
 def test_extract_eml_with_only_an_html_body_files_its_text_not_its_markup(tmp_path) -> None:
     from email.message import EmailMessage
 

@@ -12,7 +12,7 @@ import pytest
 import yaml
 from starlette.testclient import TestClient
 
-from exomem import access, commands, mutation_lock, server, writer_lease
+from exomem import access, commands, mutation_lock, review_state, server, writer_lease
 from exomem import commands as commands_module
 from exomem import find as find_module
 from exomem import vault as vault_module
@@ -1139,7 +1139,7 @@ def test_review_memory_activation_route(vault, monkeypatch: pytest.MonkeyPatch) 
     data = response.json()["data"]
     assert data["coverage"]["eligible_pages"] > 0
     assert data["shown"] == len(data["items"]) <= 3
-    assert all(item["ref"].startswith("exomem://review/") for item in data["items"])
+    assert all(item["ref"].startswith(review_state.REVIEW_PREFIX) for item in data["items"])
 
 
 def test_review_item_context_route_and_openapi(vault, monkeypatch: pytest.MonkeyPatch) -> None:

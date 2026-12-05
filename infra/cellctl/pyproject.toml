@@ -22,9 +22,12 @@ exomem-cellctl = "cellctl.main:run"
 
 [tool.uv.sources]
 evermatter-key-custodian = { path = "../key-custodian" }
+# The executor's stores and their database tests live in Evermatter; editable so a test run reads the source tree.
+evermatter = { path = "../..", editable = true }
 
 [dependency-groups]
 dev = [
+    "evermatter[cloud-executor]",
     "pytest>=8,<10",
     "pytest-asyncio>=1,<2",
     "pytest-split>=0.11,<1",

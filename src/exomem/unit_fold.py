@@ -78,7 +78,9 @@ def prepare(
         if not shared:
             if not tx.execute("SELECT 1 FROM sqlite_schema WHERE name = 'store_unit_ids'").fetchone():
                 return None
-            if not tx.execute("SELECT 1 FROM store_unit_ids WHERE parent_path = ? LIMIT 1", (copy_path,)).fetchone():
+            if not tx.execute(
+                f"SELECT 1 FROM {relationships.unit_source(tx)} WHERE parent_path = ? LIMIT 1", (copy_path,),
+            ).fetchone():
                 return None
         if rederive.owner_schema_behind(tx, required_version=rederive.UNIT_ANCHORS_OWNER_VERSION):
             raise fold_leaf.refuse(read.DERIVED_BEHIND, "retry after the store has derived its unit identities")
