@@ -6719,7 +6719,12 @@ def _annotate_page(
             decision.release_strip,
             direct_page=True,
         )
-    return _attach_raw_content(out, snapshot_content) if include_raw and not origin_redacted else out
+    if origin_redacted or any(out.get(part) != page.get(part) for part in ("frontmatter", "body")):
+        # The raw text is the whole file, so it still names what this read withheld from the page's
+        # frontmatter or body: a read that withheld anything there is never an exact raw read.
+        out.pop("content", None)
+        return out
+    return _attach_raw_content(out, snapshot_content) if include_raw else out
 
 
 def _iter_reference_targets(value: Any) -> Iterable[str]:
