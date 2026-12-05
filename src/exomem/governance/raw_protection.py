@@ -16,7 +16,7 @@ from urllib.parse import unquote
 
 import yaml
 
-from .. import memory_refs, request_budget, reserved_paths, vault
+from .. import context_refs, memory_refs, request_budget, reserved_paths, vault
 from . import (
     authorization_custody,
     authorization_session_authority,
@@ -144,7 +144,8 @@ def binding(root: Path, path: str, *, artifact_copy: reserved_paths.GenericFileC
             if (type(block["version"]) is not int or block["version"] != 1
                     or not isinstance(original, str) or not marked(original)
                     or path not in {original, candidate}
-                    or memory_refs.ref_from_markdown(raw.decode("utf-8")) != block["original_ref"]
+                    or context_refs.stored(memory_refs.ref_from_markdown(raw.decode("utf-8")))
+                    != context_refs.stored(block["original_ref"])
                     or memory_refs.parse_memory_ref(block["original_ref"]) is None
                     or not isinstance(block["artifact_sha256"], str)
                     or not _DIGEST.fullmatch(block["artifact_sha256"])
@@ -258,7 +259,8 @@ def permits(
     block, companion, companion_hash = found
     for grant in grants:
         spec = grant.raw_protection
-        if (grant.ref != block["original_ref"] or grant.path != companion
+        if (context_refs.stored(grant.ref) != context_refs.stored(block["original_ref"])
+                or grant.path != companion
                 or grant.content_hash != companion_hash
                 or spec["artifact_sha256"] != block["artifact_sha256"]
                 or spec["revision"] != block["revision"]):

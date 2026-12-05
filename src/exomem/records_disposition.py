@@ -52,7 +52,7 @@ from typing import Any
 
 from filelock import FileLock, Timeout
 
-from . import capabilities
+from . import capabilities, context_refs
 from .collection_store.preview import canonical_read, selected_writer
 
 log = logging.getLogger(__name__)
@@ -343,7 +343,8 @@ def _occurrence_call(
         cited = list(current)
     else:
         return None
-    if observation_ref in cited:
+    # A record may cite the page by a reference written under the earlier scheme.
+    if context_refs.stored(observation_ref) in {context_refs.stored(value) for value in cited}:
         return None
     container = (
         snapshot.source_versions[-1].hash

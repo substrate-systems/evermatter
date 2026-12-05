@@ -7,7 +7,6 @@ import time
 from dataclasses import replace
 
 import pytest
-from test_identity_readers import flip_the_emitted_scheme
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, stored_body, writer  # noqa: F401
@@ -16,6 +15,7 @@ from test_vault_store_write_path import served  # noqa: F401
 
 from exomem import (
     commands,
+    context_refs,
     find,
     held_operation,
     memory_refs,
@@ -251,7 +251,10 @@ def test_assess_anchors_the_far_end_and_later_changes_only_relationships(
     assert set(rows(served, """
         SELECT alias.old_ref FROM store_unit_aliases AS alias
         JOIN store_relationships AS edge ON alias.unit_id = edge.target_unit_id
-    """)) == {(old.unit_ref,), (f"{old.parent_ref}#unit-{old.fingerprint}",)}
+    """)) == {
+        (context_refs.stored(old.unit_ref),),
+        (context_refs.stored(f"{old.parent_ref}#unit-{old.fingerprint}"),),
+    }
     assert rows(served, "SELECT reason FROM store_relationship_history") == [("Record the support.",)]
     page_revisions = "SELECT path,revision,sha256 FROM store_pages WHERE path IN (?,?) ORDER BY path"
     before = rows(served, page_revisions, source_path, target_path)
@@ -1023,11 +1026,15 @@ def test_a_rename_into_a_vacant_path_preserves_both_old_and_current_targets(serv
     assert page.total == 2
     assert {edge.relationship.id for edge in page.edges} == {"new-unit", "new-page"}
     assert {(item.path, item.meta.get("unit_id"), item.meta.get("page_ref"))
-            for item in orphaned} == {(BETA, "old-lamp", None), (BETA, None, beta_ref)}
+            for item in orphaned} == {
+        (BETA, "old-lamp", None),
+        (BETA, None, context_refs.stored(beta_ref)),
+    }
     with (served / relationship_files.path_for(ALPHA)).open("rb") as encoded:
         portable = relationship_files.parse(encoded)
     assert {(end.parent_path, end.anchor, end.parent_ref) for end in portable.target_units} == {
-        (BETA, "lamp", beta_ref), (BETA, "lamp", other_ref),
+        (BETA, "lamp", context_refs.stored(beta_ref)),
+        (BETA, "lamp", context_refs.stored(other_ref)),
     }
 
 
@@ -1081,8 +1088,8 @@ def test_relationships_can_read_endpoints_on_a_read_only_reference(served, write
     }
 
 
-def test_after_the_scheme_flips_a_linked_unit_keeps_its_stored_identity(
-    served, writer, monkeypatch,  # noqa: F811
+def test_a_unit_linked_before_the_writer_changed_keeps_its_stored_identity(
+    served, writer,  # noqa: F811
 ):
     ids = {ALPHA: memory_refs.new_id(), BETA: memory_refs.new_id()}
     write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "Record the rules.", puts=(
@@ -1091,13 +1098,13 @@ def test_after_the_scheme_flips_a_linked_unit_keeps_its_stored_identity(
     )))
     vault_module.batch_atomic_write((), vault_root=served, _relationship_change=relationships.Change(
         actor="owner",
-        identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide", memory_refs.memory_ref(ids[ALPHA])),
-                    relationships.UnitIdentity("lamp-id", BETA, "lamp", memory_refs.memory_ref(ids[BETA]))),
+        # The identities an earlier release stored, in the scheme it wrote.
+        identities=(relationships.UnitIdentity("tide-id", ALPHA, "tide", f"exomem://memory/{ids[ALPHA]}"),
+                    relationships.UnitIdentity("lamp-id", BETA, "lamp", f"exomem://memory/{ids[BETA]}")),
         added=(relationships.Relationship("edge-id", "tide-id", "supports", "lamp-id"),),
         reason="Link the two rules.",
     ))
 
-    flip_the_emitted_scheme(monkeypatch)
     plan = unit_edges.plan_change(
         served, source=unit_edges.End(ALPHA, "tide", memory_refs.memory_ref(ids[ALPHA])),
         targets=(("supports", unit_edges.End(BETA, "lamp", memory_refs.memory_ref(ids[BETA]))),),

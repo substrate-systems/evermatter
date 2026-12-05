@@ -39,6 +39,8 @@ from typing import Any, Literal
 
 import yaml
 
+from exomem import memory_refs
+
 KB = "Knowledge Base"
 _CORPUS_DATE = "2026-09-01"
 
@@ -551,7 +553,8 @@ def _add_relation(root: Path, path: str, relation: str, target: str) -> None:
 
 
 _VOLATILE_LINES = (
-    re.compile(r"(?m)^exomem_id:\s*[^\n]+\n"),
+    # Either identity key holds a page's id.
+    re.compile(rf"(?m)^(?:{'|'.join(map(re.escape, memory_refs.IDENTITY_KEYS))}):\s*[^\n]+\n"),
     re.compile(r"(?m)^(?:created|updated):\s*[^\n]+\n"),
     re.compile(r"(?m)^(?:plan|record)_audit:\s*[^\n]+\n"),
     re.compile(r"(?m)^# exomem-(?:plan|record)-audit:\s*[^\n]+\n"),
@@ -566,7 +569,7 @@ _WORLD_REGISTRIES = frozenset(
 def logical_state_sha256(root: Path, key_to_path: Mapping[str, str], *, world_id: str) -> str:
     """Digest the canonical pages a world build produced, minus minted ids and clocks.
 
-    Writers mint ``exomem_id`` values, stamp wall-clock ``updated`` times on
+    Writers mint page-id values, stamp wall-clock ``updated`` times on
     frontmatter edits and chain Records audit receipts; none of those are
     fixture semantics, so they are dropped. Paths, titles, types, aliases,
     bodies, Records manifests and item fields all remain covered.

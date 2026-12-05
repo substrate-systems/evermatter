@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from exomem import recall_summary
+from exomem import context_refs, recall_summary
 from exomem.env_compat import SETTING_PREFIXES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -2586,7 +2586,8 @@ def _studio_and_review_checks(base_url: str, *, token: str, timeout: float) -> N
     missing = required_sections - set(context)
     if missing:
         raise RuntimeError(f"review_item_context omitted sections: {sorted(missing)}")
-    if not str(context["target"].get("ref", "")).startswith(("exomem://", "vault://")):
+    schemes = tuple(f"{scheme}://" for scheme in context_refs.SCHEMES)
+    if not str(context["target"].get("ref", "")).startswith((*schemes, "vault://")):
         raise RuntimeError("review_item_context target lost its canonical reference")
     if not isinstance(context["truncation"], list):
         raise RuntimeError("review_item_context truncation is not an explicit list")

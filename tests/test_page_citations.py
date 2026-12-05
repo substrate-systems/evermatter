@@ -72,7 +72,7 @@ def test_a_ready_page_lists_each_citing_row_with_what_a_reader_needs(world):
     assert (reply["state"], reply["count"]) == ("ready", 2)
     [first] = reply["items"]
     assert first == {"profile": "records", "collection": LOG, "collection_title": "Log", "label": "c1",
-                     "ref": f"exomem://record/{LOG}/{K1}", "field": "page", "relation": "cites"}
+                     "ref": collections.record_ref(LOG, K1), "field": "page", "relation": "cites"}
     second = cited(world, limit=1, more=reply["more"])
     assert [item["label"] for item in second["items"]] == ["c2"]
     assert second["count"] == 2 and second["more"] is None

@@ -25,9 +25,10 @@ pytestmark = [
     pytest.mark.usefixtures("anchors_packet"),
 ]
 
-#: Re-pinned when corpus v5 relabelled the corpus (the digest covers `corpus_id`);
-#: the cases, checks and scorer source are unchanged.
-CONTINUITY_SHA256 = "f5c3ce85e042bdf908c1737530dbb7500fc542256174fa5893e01bbf6e6cb72b"
+#: Re-pinned when corpus v5 relabelled the corpus (the digest covers `corpus_id`), and
+#: again when the scorer read page identities through `memory_refs.read_identity`;
+#: the cases and checks are unchanged.
+CONTINUITY_SHA256 = "9817b3d44f5620f135a3a1a385dd4205d635d64c21d23fa01f1721292b6679b7"
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 #: v1 (digest ``de5e7900…``, scorer too lenient per the integrity review),

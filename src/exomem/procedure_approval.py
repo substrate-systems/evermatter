@@ -93,7 +93,7 @@ _INELIGIBLE = {
         "approve its new content_hash.",
     ),
     NO_STABLE_ID: (
-        "The page has no stable exomem_id.",
+        "The page has no stable identity.",
         "Run maintain_memory with mode backfill-ids and apply its plan, then approve the page by "
         "the ref it now holds.",
     ),
@@ -102,8 +102,9 @@ _INELIGIBLE = {
         "Check the ref in the page's frontmatter, then approve again.",
     ),
     DUPLICATE_ID: (
-        "More than one page repeats this exomem_id.",
-        "Give the copy a new exomem_id, then approve the page again.",
+        "More than one page repeats this identity.",
+        f"Give the copy one identity key, {memory_refs.ID_FIELD}, with a new value, then approve "
+        "the page again.",
     ),
 }
 

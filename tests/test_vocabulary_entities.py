@@ -4,7 +4,7 @@ from test_entity_lifecycle_surface import _entity, _hydration, _promotion
 
 import pytest
 
-from exomem import attention, commands
+from exomem import attention, commands, context_refs
 from exomem.vocabulary_state import VocabularyState
 
 
@@ -117,7 +117,9 @@ def test_legacy_origin_binding_requires_context_refresh_then_preserves_dismissal
         )
         owner = review_state.ReviewStateStore(tmp_path)
         canonical = owner.load()
-        canonical["vocabulary"]["items"][ref]["projection"]["currency"].pop("review_fingerprint")
+        # The store keys each item by the stored spelling of its ref.
+        stored_ref = context_refs.stored(ref)
+        canonical["vocabulary"]["items"][stored_ref]["projection"]["currency"].pop("review_fingerprint")
         owner._write(canonical)
         assert VocabularyState(tmp_path).rebuild_review_projection()["state"] == "current"
 

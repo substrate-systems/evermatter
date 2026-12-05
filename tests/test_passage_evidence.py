@@ -844,7 +844,7 @@ def test_frontmatter_size_is_independent_of_declaration_and_capture_text_is_exac
         assert "error" not in saved, saved
         page = find_corpus.CACHE.get(vault / saved["source"]["path"], vault)
         fields = dict(page.frontmatter)
-        fields.pop("exomem_id")  # Each capture has its own immutable identity.
+        fields.pop(memory_refs.ID_FIELD)  # Each capture has its own immutable identity.
         assert fields.pop("declared_passages") == count
         assert "passage_keys" not in fields
         frontmatters.append(fields)
@@ -1324,7 +1324,7 @@ def test_passage_request_reads_only_selected_sources_and_observes_new_capture(
     assert "error" not in saved, saved
     first = vault / saved["source"]["path"]
     template = first.read_text()
-    identity = vault_module.parse_frontmatter(template)[0]["exomem_id"]
+    identity = memory_refs.read_identity(vault_module.parse_frontmatter(template)[0]).id
     for number in range(1, 200):
         (first.parent / f"reference-{number}.md").write_text(
             template.replace(identity, str(uuid4()))

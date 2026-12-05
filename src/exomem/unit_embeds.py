@@ -12,6 +12,7 @@ from pathlib import Path
 from sqlite3 import Connection
 
 from . import (
+    context_refs,
     edit,
     epistemic_graph,
     markdown_regions,
@@ -53,7 +54,10 @@ def _choose_block(
     used = physical.keys() | other_names
     name = anchor
     if not markdown_regions.is_block_name(name) or name in used or historical.contains(name):
-        base = "block-" + hashlib.sha256(str(unit.unit_ref).encode()).hexdigest()[:12]
+        # Hashed in the stored spelling, so a unit gets the same block name before and after the
+        # emitted scheme changed.
+        stored = context_refs.stored(str(unit.unit_ref))
+        base = "block-" + hashlib.sha256(stored.encode()).hexdigest()[:12]
         [name] = historical.allocate((base,), used)
     start = unit.span.start_offset + body_offset
     marker = blocks.first_paragraph_marker

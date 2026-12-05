@@ -294,10 +294,15 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
         ],
         "properties": {
             "type": {"const": "collection"},
-            "exomem_id": {
-                "type": "string",
-                "format": "uuid",
-                "description": "Leave it out of a new collection: create assigns one and returns it as collection_id.",
+            # An older manifest holds its identity under the earlier key, which stays valid.
+            **{
+                key: {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Leave it out of a new collection: create assigns one and returns it as "
+                                   "collection_id.",
+                }
+                for key in memory_refs.IDENTITY_KEYS
             },
             "title": {"type": "string", "minLength": 1},
             "semantic_profile": {"enum": profiles},
@@ -2295,10 +2300,10 @@ def _manifest_from_frontmatter(
             "INVALID_COLLECTION_ID",
             "manifest requires a UUID exomem_id",
             {
-                "field": "exomem_id",
+                "field": memory_refs.ID_FIELD,
                 "received": held.raw if held.present else None,
                 "expected": "UUID string",
-                "example": "exomem_id: 15dd81cd-9ae2-488c-bd9e-14771d86343e",
+                "example": f"{memory_refs.ID_FIELD}: 15dd81cd-9ae2-488c-bd9e-14771d86343e",
             },
         )
     title = _nonempty_string(frontmatter.get("title"), "title")

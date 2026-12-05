@@ -148,8 +148,8 @@ def test_backfill_inserts_only_the_identity_field(tmp_path: Path, original: byte
 
     installed = path.read_bytes()
     frontmatter, _, _ = vault_module.parse_frontmatter(installed.decode("utf-8"))
-    identity = frontmatter["exomem_id"]
-    inserted = f"\r\nexomem_id: {identity}".encode("utf-8")
+    identity = memory_refs.read_identity(frontmatter).id
+    inserted = f"\r\n{memory_refs.ID_FIELD}: {identity}".encode("utf-8")
     assert installed.count(inserted) == 1
     assert installed.replace(inserted, b"", 1) == original
     rel = applied["updated"][0]
