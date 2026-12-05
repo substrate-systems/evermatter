@@ -1,4 +1,4 @@
 ---
-title: Save errors say what to do next
+title: Saves go through and say what to do next
 ---
-Your assistant can now cite a source it just saved, and when a save or read is refused, Evermatter says what to send instead and whether anything was saved.
+Saves no longer fail with a login error when Evermatter is busy, your assistant can cite a source it just saved, and a refused save says what to send instead and whether anything was saved.
