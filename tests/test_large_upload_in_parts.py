@@ -247,3 +247,15 @@ def test_a_file_declared_above_the_old_2_gib_session_limit_gets_a_session(upload
     opened = asyncio.run(open_session())
     assert opened.status_code == 201, opened.text
     assert opened.headers["location"].startswith(upload_sessions.SESSIONS_PATH + "/")
+
+
+def test_an_import_archive_larger_than_an_import_unpacks_is_refused_at_its_ticket(upload_env, monkeypatch):  # noqa: F811
+    """Catches an import ticket that takes an archive which imports.file must refuse after every byte is sent."""
+    monkeypatch.delenv(import_upload.MAX_EXPANDED_ENV, raising=False)
+    vault, who, *_ = upload_env
+    with principal.request_scope(who), pytest.raises(ValueError) as refused:
+        upload_handoff.prepare_upload(vault, lane="import", expected_sha256="ab" * 32,
+                                      size_bytes=import_upload.DEFAULT_MAX_EXPANDED_BYTES + 1, filename="folder.tgz")
+
+    assert str(refused.value).startswith("ARCHIVE_TOO_LARGE: ")
+    assert "EVERMATTER_IMPORT_MAX_EXPANDED_BYTES" in str(refused.value)

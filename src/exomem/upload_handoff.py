@@ -470,6 +470,11 @@ def prepare_upload(
                                      or filename.splitlines() != [filename] or "\0" in filename):
             raise ValueError("INVALID_UPLOAD_HANDOFF: give size_bytes with a single-line filename without folders or "
                              "surrounding spaces, or omit both fields")
+        if lane == held_uploads.IMPORT_LANE and size_bytes is not None:
+            from .import_upload import too_large_to_import
+
+            if (refusal := too_large_to_import(size_bytes)) is not None:
+                raise ValueError(refusal)
         # A file larger than one request goes in parts through a session, on every lane of a personal server.
         # A Cloud cell has only the gateway's one byte route, and a caller's own `max_bytes` stays a ceiling.
         resumable = size_bytes is not None and size_bytes > limit and not cloud and max_bytes is None
