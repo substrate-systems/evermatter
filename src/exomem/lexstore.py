@@ -6657,7 +6657,8 @@ def phrase_candidates(
     `other_than` drops those; `among` keeps only the named paths, `sources_only` keeps the pages that declare a source
     type (Sources, whatever their kind), and `excluded_status` drops the pages with that status.
     """
-    if not phrases or limit <= 0 or not _page_catalogue_answers(vault_root):
+    # The store chooses its rows or the sidecar file itself (`_sidecar_unreadable`), so only the switch is checked here.
+    if not phrases or limit <= 0 or not _catalog_usable():
         return None
     return get_store(vault_root).phrase_candidates(
         phrases, file_types=file_types, other_than=other_than, among=among,
@@ -6670,7 +6671,7 @@ def pages_of_types(vault_root: Path, file_types: Collection[str], *, after: str 
 
     The caller pages by keyset, so no one read grows with the library.
     """
-    if not file_types or not _page_catalogue_answers(vault_root):
+    if not file_types or not _catalog_usable():  # the store chooses its rows, as in `phrase_candidates`
         return None
     return get_store(vault_root).pages_of_types(file_types, after=after, limit=limit)
 
