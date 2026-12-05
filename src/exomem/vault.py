@@ -8614,6 +8614,51 @@ def _is_curated_top_level(vault_root: Path, head: str) -> bool:
         return False
 
 
+def slashed_target_is_path(vault_root: Path, cleaned: str) -> bool:
+    """Whether a slashed wikilink page part reads as a path under a folder the vault holds.
+
+    `cleaned` is the link's page part (`wikilink_page_key`). A target written under the
+    managed root (``Knowledge Base/People/x``) is a path. Otherwise its first segment decides:
+    one that names a folder under ``Knowledge Base/`` or a curated sibling tree makes
+    ``Projects/new-plan`` a path; anything else is a title that happens to hold a slash, like
+    ``Tidal / Ledger Works``. The check is one directory probe or one stored folder listing — never a vault
+    walk — so it is the same datum `_normalize_wikilink`'s fallback and `parse_link`'s name
+    can both read.
+    """
+    below = managed_split(cleaned)
+    if below is not None:
+        # Written under the managed root, the link is a path whether or not its folder exists yet.
+        return True
+    head = cleaned.split("/", 1)[0]
+    if not head:
+        return False
+    if _is_curated_top_level(vault_root, head):
+        return True
+    from .vault_store import directory
+
+    return directory.is_dir(vault_root, managed_join(head))
+
+
+def slashed_path_check(vault_root: Path) -> Callable[[str], bool]:
+    """`slashed_target_is_path` for one sweep or request, probing each first segment once.
+
+    A vault holds a handful of top-level folders, so a page's or a sweep's links share them:
+    one probe per segment keeps the check off the per-link path. Build one per sweep or
+    request; a folder created later is seen by the next one.
+    """
+    heads: dict[str, bool] = {}
+
+    def is_path(cleaned: str) -> bool:
+        if managed_split(cleaned) is not None:
+            return True
+        head = cleaned.split("/", 1)[0]
+        if head not in heads:
+            heads[head] = slashed_target_is_path(vault_root, f"{head}/")
+        return heads[head]
+
+    return is_path
+
+
 def in_append_only_tree(rel_path: str) -> str | None:
     """Return the canonical subpath name ("Sources" or "Evidence") if matched.
 
@@ -10561,15 +10606,21 @@ class WikilinkResolution:
         return {"status": self.status, count: len(witnesses), "witnesses": [item.path for item in witnesses]}
 
 
+def wikilink_key_stages(cleaned: str) -> list[tuple[str, str]]:
+    """The `(axis, key)` lookups that resolve the page key `cleaned` (`wikilink_page_key`), in order."""
+    stages = [("path", cleaned), ("path", managed_join(cleaned))]
+    if "/" not in cleaned:
+        stages.append(("stem", cleaned))
+    # A title may hold "/" ("Garden / greenhouse plan"), so a slashed name that names no path is
+    # tried as a title too; a file stem never holds one.
+    stages.append(("title", title_key(cleaned)))
+    return stages
+
+
 def wikilink_lookup_stages(target: str) -> list[tuple[str, str]]:
     """The `(axis, key)` lookups that resolve `target`, in precedence order; none for a blank one."""
     cleaned = wikilink_page_key(split_wikilink_target(target)[0])
-    if not cleaned:
-        return []
-    stages = [("path", cleaned), ("path", managed_join(cleaned))]
-    if "/" not in cleaned:
-        stages.extend((("stem", cleaned), ("title", title_key(cleaned))))
-    return stages
+    return wikilink_key_stages(cleaned) if cleaned else []
 
 
 def select_wikilink(
@@ -11368,6 +11419,9 @@ def _normalize_wikilink(
 
     if not targeted:
         def prepared(axis: str, key: str) -> WikilinkMatches:
+            if axis == "title" and "/" in cleaned:
+                # The spec tries a slashed name's title after its prior and retired paths (below).
+                return WikilinkMatches((), True)
             return WikilinkMatches(tuple(_stage_candidates(resolver, contains, axis, key, visible=visible)), True)
 
         selected = select_wikilink(target, prepared)
@@ -11396,6 +11450,15 @@ def _normalize_wikilink(
         if found is not None:
             return _wikilink_path_key(found) + anchor, None, None
 
+    # A title that holds "/" comes after every path step, so a path that a page left or a collection
+    # retired is never taken by a page titled like it.
+    if not targeted and "/" in cleaned:
+        for axis, key in wikilink_lookup_stages(target):
+            if axis == "title":
+                titled = _stage_candidates(resolver, contains, axis, key, visible=visible)
+                if titled:
+                    return _selected(titled, axis)
+
     # 3. Bare name (no `/`): stem match first, then frontmatter title, then a prior stem,
     # which never wins over a live name.
     if "/" not in cleaned:
@@ -11408,8 +11471,9 @@ def _normalize_wikilink(
     # directly without prefix manipulation:
     # - already starts with `Knowledge Base/` → keep
     # - already starts with a read-only sibling tree (per _access.yaml) → keep
-    # - has a path separator → promote to `Knowledge Base/<rest>`
-    # - bare name → leave as-is (audit's bare-name lookup will try later)
+    # - a path under a folder the vault holds → promote to `Knowledge Base/<rest>`
+    # - otherwise (a bare name, or a title that holds a slash) → leave as-is: it is a
+    #   forward reference to a title, which the title lookup tries later
     if strict:
         raise UnresolvedWikilinkError(
             f"wikilink {target!r} does not resolve to any file in the vault"
@@ -11418,7 +11482,7 @@ def _normalize_wikilink(
         fallback = cleaned
     elif "/" in cleaned and _is_curated_top_level(vault_root, cleaned.split("/", 1)[0]):
         fallback = cleaned
-    elif "/" in cleaned:
+    elif "/" in cleaned and slashed_target_is_path(vault_root, cleaned):
         fallback = managed_join(cleaned)
     else:
         fallback = cleaned

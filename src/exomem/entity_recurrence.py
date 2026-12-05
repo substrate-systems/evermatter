@@ -63,6 +63,7 @@ from .vault import (
     _mask_code_spans,
     find_body_wikilinks,
     normalize_wikilink,
+    slashed_path_check,
 )
 
 #: The audit category this sensor feeds. Defined here, imported by the composer;
@@ -278,10 +279,12 @@ class Wikilink:
 
     `target` is the whole link as written (minus display alias, heading anchor
     and `.md`), because THAT is what decides whether a page already exists.
-    `name` is its last path segment, because that is what a registry resolves on
-    and what a candidate would be created under. `suffix` is the extension the
-    target carries, and it is carried rather than acted on: a dot in a name is
-    not evidence of a file (design D2).
+    `name` is its last path segment when the target is a path under a folder the
+    vault holds, and the whole target otherwise — a title can hold `/`, so
+    `[[Tidal / Ledger Works]]` names `Tidal / Ledger Works`. The name is what a
+    registry resolves on and what a candidate would be created under. `suffix`
+    is the extension the target carries, and it is carried rather than acted on:
+    a dot in a name is not evidence of a file (design D2).
     """
 
     target: str
@@ -497,7 +500,7 @@ def identity_tokens(value: str) -> frozenset[str]:
     return frozenset(identity_key(value).split())
 
 
-def parse_link(raw_target: str) -> Wikilink | None:
+def parse_link(raw_target: str, is_path: Callable[[str], bool] | None = None) -> Wikilink | None:
     """Reduce one raw wikilink target to the page identity it names, or None.
 
     `None` means "this link names no page identity", and there are exactly two
@@ -515,6 +518,12 @@ def parse_link(raw_target: str) -> Wikilink | None:
     has suffix `.0`, and so do `Dr. Ines Roth`, `U.S. Navy` and `Node.js` — four
     of five reviewer probes produced zero findings for names a vault genuinely
     reaches for. The dot is punctuation far more often than it is a file.
+
+    `is_path` tells a path from a title that holds `/` (`vault.slashed_path_check`,
+    the folder check `_normalize_wikilink`'s fallback applies, built once per sweep or
+    request): with it, `[[Tidal / Ledger Works]]` names the whole spelling, not a last
+    segment that no folder vouches for. Without it a slashed target reads as a path,
+    the historical default.
     """
     cleaned = str(raw_target or "").strip()
     if not cleaned or cleaned.endswith("/"):
@@ -528,9 +537,12 @@ def parse_link(raw_target: str) -> Wikilink | None:
     target = cleaned.removesuffix(".md").strip().strip("/")
     if not target:
         return None
+    name = target
+    if "/" in target and (is_path is None or is_path(target)):
+        name = target.rsplit("/", 1)[-1]
     return Wikilink(
         target=target,
-        name=target.rsplit("/", 1)[-1],
+        name=name,
         suffix="" if suffix == ".md" else suffix,
     )
 
@@ -1352,11 +1364,13 @@ def _target_dict(entry: RegistryEntry) -> dict[str, Any]:
     }
 
 
-def _segment_link_keys(raw_segment: str) -> set[str]:
+def _segment_link_keys(
+    raw_segment: str, is_path: Callable[[str], bool] | None = None
+) -> set[str]:
     """The normalised name and target of every link in one Markdown segment."""
     keys: set[str] = set()
     for match in find_body_wikilinks(raw_segment):
-        link = parse_link(match.group(1))
+        link = parse_link(match.group(1), is_path)
         if link is not None:
             keys.add(identity_key(link.name))
             keys.add(identity_key(link.target))
@@ -1396,7 +1410,9 @@ def _wanted_excerpt(excerpt: str) -> str:
     return " ".join(excerpt.split())
 
 
-def _excerpt_link_keys(body: str, wanted: set[str]) -> dict[str, tuple[str, ...]]:
+def _excerpt_link_keys(
+    body: str, wanted: set[str], is_path: Callable[[str], bool] | None = None
+) -> dict[str, tuple[str, ...]]:
     """For each wanted excerpt, the link keys of every line or clause that shows it."""
     found: dict[str, set[str]] = {}
 
@@ -1406,7 +1422,7 @@ def _excerpt_link_keys(body: str, wanted: set[str]) -> dict[str, tuple[str, ...]
             return
         excerpt = _visible_excerpt(segment)
         if excerpt in wanted:
-            keys = _segment_link_keys(segment)
+            keys = _segment_link_keys(segment, is_path)
             if keys:
                 found.setdefault(excerpt, set()).update(keys)
 
@@ -1488,7 +1504,9 @@ def _wanted_excerpts(
     return wanted
 
 
-def connection_keys(page: Any, evidence: PageEvidence) -> PageEvidence:
+def connection_keys(
+    page: Any, evidence: PageEvidence, *, is_path: Callable[[str], bool] | None = None
+) -> PageEvidence:
     """`evidence` with the keys `_connected` reads, from the same page's body."""
     from . import provenance
 
@@ -1497,11 +1515,17 @@ def connection_keys(page: Any, evidence: PageEvidence) -> PageEvidence:
     return replace(
         evidence,
         relation_keys=_relation_target_keys(body),
-        excerpt_keys=_excerpt_link_keys(body, wanted),
+        excerpt_keys=_excerpt_link_keys(body, wanted, is_path),
     )
 
 
-def page_evidence(page: Any, *, cues: CueGrammar, keys: bool = True) -> PageEvidence:
+def page_evidence(
+    page: Any,
+    *,
+    cues: CueGrammar,
+    keys: bool = True,
+    is_path: Callable[[str], bool] | None = None,
+) -> PageEvidence:
     """Everything one sweep reads from one page's own bytes (see `PageEvidence`).
 
     `keys=False` leaves the connection keys empty for a caller that adds them with
@@ -1529,7 +1553,7 @@ def page_evidence(page: Any, *, cues: CueGrammar, keys: bool = True) -> PageEvid
         # never anchors a finding -- and left alone for the ordinary-text
         # grammar lane, whose gates this change does not touch.
         for match in find_body_wikilinks(body):
-            link = parse_link(match.group(1))
+            link = parse_link(match.group(1), is_path)
             if link is None:
                 continue
             identity = identity_key(link.name)
@@ -1543,7 +1567,7 @@ def page_evidence(page: Any, *, cues: CueGrammar, keys: bool = True) -> PageEvid
         relation_clauses=relation_clauses,
         frames=frames,
     )
-    return connection_keys(page, evidence) if keys else evidence
+    return connection_keys(page, evidence, is_path=is_path) if keys else evidence
 
 
 def collect_evidence(
@@ -1629,10 +1653,12 @@ def collect_pages(
     cues = cue_grammar(entity_types)
     by_path = {str(page.rel_path): page for page in pages}
 
+    is_path = slashed_path_check(vault_root)
+
     def complete(head: PageEvidence) -> PageEvidence:
         # One unit per eligible page. The sweep holds only pages it already read, so a review pass may wait here.
         foreground_priority.yield_in_bulk()
-        return page_evidence(by_path[head.path], cues=cues, keys=False)
+        return page_evidence(by_path[head.path], cues=cues, keys=False, is_path=is_path)
 
     return collect_evidence(
         [page_head(page) for page in by_path.values()],
@@ -1646,7 +1672,9 @@ def collect_pages(
         complete=complete,
         attachment_probe=attachment_probe,
         registry=registry,
-        connection=lambda evidence: connection_keys(by_path[evidence.path], evidence),
+        connection=lambda evidence: connection_keys(
+            by_path[evidence.path], evidence, is_path=is_path
+        ),
     )
 
 

@@ -128,9 +128,9 @@ For material that truly stands alone, send `unlinked_reason` with the creation c
 relation over that reason. A later edit needs no new reason, but an edit that removes a page's last
 qualifying relation is refused.
 
-When a write lists `undeclared_referents`, each name is a link to nothing. Create the entity when
-the name is a durable referent: stable, recurring and useful beyond this source. Otherwise dismiss
-it with `decide_review_item` and a reason.
+When a write lists `undeclared_referents`, each name is a link to nothing. Resolve it first, then
+create the entity when the name is a durable referent: stable, and central to the text or recurring.
+Otherwise dismiss it with `decide_review_item` and a reason.
 
 ### Held Record candidates
 

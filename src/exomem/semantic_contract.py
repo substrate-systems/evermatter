@@ -2437,53 +2437,58 @@ def _resolve_reference_wikilink_from_context(
     raw_target: str,
     visible: Callable[[str], bool] | None = None,
 ) -> ReferenceWikilinkResolution:
-    """Resolve against immutable context maps, preserving union ambiguity.
+    """Resolve against immutable context maps, preserving union ambiguity for bare names.
+
+    A slashed target follows the resolver's own stage list (`vault.wikilink_lookup_stages`):
+    the path as written, its Knowledge-Base-relative form, then the title, so a slashed
+    name that no path owns still reaches a page titled exactly that way. A bare name keeps
+    this copy's own rule: its stem and title matches are one set, so a page whose file name
+    is the name and another whose title is the name make the link ambiguous. A relation's
+    end must name one page, and `normalize_wikilink`'s stem-first answer could pick the
+    wrong one silently.
 
     `visible` restricts every match to the pages it admits (a writer's own
     view, see `vault.writer_link_visibility`); `None` matches every page.
     """
 
-    cleaned = str(raw_target or "").strip()
-    if cleaned.startswith("[[") and cleaned[-2:] == "]]":
-        cleaned = cleaned[2:-2].strip()
-    cleaned = cleaned.split("|", 1)[0].split("#", 1)[0]
-    cleaned = cleaned.removesuffix(".md").strip().strip("/")
-    if not cleaned:
+    stages = vault.wikilink_lookup_stages(raw_target)
+    if not stages:
         return ReferenceWikilinkResolution("unresolved")
-
-    if "/" in cleaned:
-        for key in (cleaned, managed_join(cleaned)):
+    if all(axis != "stem" for axis, _key in stages):
+        for axis, key in stages:
+            keys: Iterable[str] = (
+                (key,) if axis == "path" else context.resolver_titles.get(key, ())
+            )
             matches = vault.wikilink_candidates(
-                context.resolver_candidates_by_key, (key,), visible=visible
+                context.resolver_candidates_by_key, keys,
+                title_key=key if axis == "title" else None, visible=visible,
             )
             if len(matches) > 1:
                 return ReferenceWikilinkResolution("ambiguous")
             if matches:
                 return ReferenceWikilinkResolution("resolved", matches[0].path)
-        # No Knowledge-Base-relative step follows: `normalize_wikilink` matches that form
-        # by `managed_join(cleaned)` in `full_paths`, which the second candidate above
-        # already tried. Testing `kb_stripped` instead would let a hidden vault-root page
-        # with the same name decide the result.
         return ReferenceWikilinkResolution("unresolved")
 
-    matches = {
-        candidate.path for candidate in vault.wikilink_candidates(
-            context.resolver_candidates_by_key,
-            context.resolver_stems.get(cleaned, ()), visible=visible,
+    found: set[str] = set()
+    for axis, key in stages:
+        if axis == "path":
+            continue  # a bare name's path keys name the same files its stem does
+        keys = (
+            context.resolver_stems.get(key, ())
+            if axis == "stem"
+            else context.resolver_titles.get(key, ())
         )
-    }
-    matches.update(
-        candidate.path for candidate in vault.wikilink_candidates(
-            context.resolver_candidates_by_key,
-            context.resolver_titles.get(vault.title_key(cleaned), ()),
-            title_key=vault.title_key(cleaned), visible=visible,
+        found.update(
+            candidate.path for candidate in vault.wikilink_candidates(
+                context.resolver_candidates_by_key, keys,
+                title_key=key if axis == "title" else None, visible=visible,
+            )
         )
-    )
-    if len(matches) > 1:
+    if len(found) > 1:
         return ReferenceWikilinkResolution("ambiguous")
-    if not matches:
+    if not found:
         return ReferenceWikilinkResolution("unresolved")
-    return ReferenceWikilinkResolution("resolved", next(iter(matches)))
+    return ReferenceWikilinkResolution("resolved", next(iter(found)))
 
 
 def resolve_reference_wikilink(

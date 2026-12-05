@@ -1115,3 +1115,27 @@ def test_pending_evidence_does_not_supply_spread_but_abandoned_evidence_does(
         status="planned",
     )
     assert _findings(tmp_path) == []
+
+
+def test_a_sweep_probes_each_first_folder_once(tmp_path: Path, monkeypatch) -> None:
+    """Telling a path from a slashed title costs one folder probe per first segment,
+    not one per link: a sweep reads thousands of links over a handful of folders."""
+    from exomem import entity_recurrence, vault
+    from exomem.vault_store import directory
+
+    (tmp_path / "Knowledge Base" / "Projects").mkdir(parents=True)
+    probes: list[str] = []
+    real_is_dir = directory.is_dir
+
+    def counting_is_dir(root, rel, *args, **kwargs):
+        probes.append(rel)
+        return real_is_dir(root, rel, *args, **kwargs)
+
+    monkeypatch.setattr(directory, "is_dir", counting_is_dir)
+    is_path = vault.slashed_path_check(tmp_path)
+
+    names = [entity_recurrence.parse_link(f"Projects/plan-{i}", is_path).name for i in range(200)]
+    names += [entity_recurrence.parse_link(f"Tidal / Ledger {i}", is_path).name for i in range(200)]
+
+    assert names[0] == "plan-0" and names[-1] == "Tidal / Ledger 199"
+    assert len(probes) == 2
