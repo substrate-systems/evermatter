@@ -1012,12 +1012,12 @@
     }
   },
   "query_plan_items": {
-    "description": "Read the person's plans: tasks, goals and intentions. Without collection, list the plans; with one, filter its items.",
+    "description": "Read the person's plans: tasks, goals and intentions. Use current before answering about a date or one plan.",
     "inputSchema": {
       "properties": {
         "collection": {
           "type": "string",
-          "description": "Omit to list plan collections."
+          "description": "Admitted collection ref. Omit to list."
         },
         "filters": {
           "items": {
@@ -1072,6 +1072,44 @@
         "more": {
           "type": "string",
           "description": "Continuation token."
+        },
+        "current": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "date_column": {
+                  "description": "Declared scheduling field.",
+                  "type": "string"
+                },
+                "date_from": {
+                  "type": "string"
+                },
+                "date_to": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "date_column",
+                "date_from",
+                "date_to"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "plan_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "plan_id"
+              ],
+              "type": "object"
+            }
+          ],
+          "description": "Local date bounds or a stable plan_id. Say when a read is incomplete. Leave out superseded details unless asked."
         },
         "options": {
           "type": "object",

@@ -1145,15 +1145,50 @@ def _edit_record(wire: dict[str, Any], ctx: Context) -> Translated:
     return "record_memory", _leaf_call(wire, "options", ctx, "record_memory", "edit_record", leaf)
 
 
+class PlanDateWindow(Wire):
+    date_column: str = Field(description="Declared scheduling field.")
+    date_from: str
+    date_to: str
+
+
+class PlanItemIdentity(Wire):
+    plan_id: str
+
+
 class QueryPlanItems(Wire):
-    collection: str | None = Field(default=None, description="Omit to list plan collections.")
+    collection: str | None = Field(default=None, description="Admitted collection ref. Omit to list.")
     filters: Filters = None
     columns: list[str] | None = None
     sort_by: str | None = None
     descending: bool | None = None
     limit: int | None = None
     more: str | None = Field(default=None, description="Continuation token.")
-    options: dict[str, Any] | None = Field(default=None, description="Rare settings: lifecycle, hierarchy_mode, aggregate, view, output_format.")
+    current: PlanDateWindow | PlanItemIdentity | None = Field(
+        default=None,
+        description="Local date bounds or a stable plan_id. Say when a read is incomplete. "
+        "Leave out superseded details unless asked.",
+    )
+    options: dict[str, Any] | None = Field(
+        default=None, description="Rare settings: lifecycle, hierarchy_mode, aggregate, view, output_format.")
+
+
+def _query_plan_items(wire: dict[str, Any], ctx: Context) -> Translated:
+    current = wire.pop("current", None)
+    if current is None:
+        if (wire.get("options") or {}).get("bounded") is not None:
+            raise Refusal("INVALID_ARGUMENT", "For current Planning details, use current with collection and limit.")
+        return _query_collection("plan_memory", "query_plan_items", "plan_id")(wire, ctx)
+    if "collection" not in wire or set(wire) - {"collection", "limit"}:  # nosemgrep: ep-word-set -- Closed companions.
+        raise Refusal("INVALID_ARGUMENT", "Use current with one collection. Remove settings other than limit.")
+    return "plan_memory", {"action": "query", **wire, "bounded": True, **current}
+
+
+def _spell_current_plans(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
+    if arguments.get("bounded") is not True:
+        return None
+    current = {name: arguments[name] for name in (*PlanDateWindow.model_fields, *PlanItemIdentity.model_fields)
+               if arguments.get(name) is not None}
+    return _given({"collection": arguments.get("collection"), "limit": arguments.get("limit"), "current": current})
 
 
 class AddPlanItem(Wire):
@@ -1452,9 +1487,10 @@ TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict --
           claims=(("record_memory", "update"),),
           captures=True),
     _tool("query_plan_items", "Query plan items",
-          "Read the person's plans: tasks, goals and intentions. Without collection, list the plans; with one, filter its items.",
-          QueryPlanItems, "read", _query_collection("plan_memory", "query_plan_items", "plan_id"),
-          [Route("plan_memory", when={"action": "query"}, inverse={"continuation": "more"}, bag="options"),
+          "Read the person's plans: tasks, goals and intentions. Use current before answering about a date or one plan.",
+          QueryPlanItems, "read", _query_plan_items,
+          [Route("plan_memory", when={"action": "query", "bounded": True}, reverse=_spell_current_plans),
+           Route("plan_memory", when={"action": "query"}, inverse={"continuation": "more"}, bag="options"),
            Route("plan_memory", when={"action": "inspect"}, reverse=_spell_collection_list)], idempotent=True,
           claims=(("plan_memory", "query"),)),
     _tool("add_plan_item", "Add plan item", "Add an item to a plan the person owns.",

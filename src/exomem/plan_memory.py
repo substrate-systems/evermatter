@@ -16,6 +16,7 @@ _QueryFilters = public_filter_annotation()
 
 #: The Planning spec caps every Planning refusal message at 512 UTF-8 bytes.
 _REFUSAL_MESSAGE_MAX_BYTES = 512
+_REFUSAL_PREFIX = "arguments do not match the selected Planning action"
 
 # A busy save may spend this much SQL proving its first refusal. Full collection authorisation
 # can grow with held candidates. If it needs more work, leave the refusal to the normal writer.
@@ -86,6 +87,7 @@ def plan_memory(
     transition: dict[str, Any] | None = None,
     expected_item_version: str | None = None,
     item_id: str | None = None,
+    bounded: bool | None = None,
 ) -> dict[str, Any]:
     """Manage intent; record_memory holds outcomes.
 
@@ -139,6 +141,10 @@ def plan_memory(
         selected, result = preview.dispatch(vault_root, "planning", action, values)
         if selected:
             return structured_collections.note_assigned_id(result, action, assigned_id)
+        if bounded is True:
+            from .collection_store import planning_page
+
+            return planning_page.read_files(vault_root, {name: value for name, value in values.items() if value is not None})
         if action == "inspect":
             assert collection is not None
             return planning.inspect(vault_root, collection)
@@ -331,11 +337,14 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     missing = _REQUIRED_FIELDS[action] - supplied
     surplus = supplied - _ACTION_FIELDS[action]
     if missing or surplus:
+        missing_part = f"missing for {action}: " + ", ".join(sorted(missing)) if missing else ""
         parts = []
         if surplus:
-            parts.append(f"unexpected for {action}: " + ", ".join(sorted(surplus)))
+            lead = f"unexpected for {action}: "
+            used = f"{_REFUSAL_PREFIX}: {lead}" + (f"; {missing_part}" if missing else "")
+            parts.append(lead + _names_within(sorted(surplus), _REFUSAL_MESSAGE_MAX_BYTES - len(used.encode())))
         if missing:
-            parts.append(f"missing for {action}: " + ", ".join(sorted(missing)))
+            parts.append(missing_part)
         _invalid_arguments(
             "; ".join(parts),
             accepted=action_argument_contract(
@@ -351,7 +360,11 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
         _invalid_arguments("validate requires exactly one of: collection, manifest_path")
     if action == "update" and values["changes"] is None and values["body"] is None:
         _invalid_arguments("update requires at least one of: changes, body")
-    if action == "query" and values["plan_id"] is not None and supplied - {"collection", "plan_id"}:
+    if action == "query" and values.get("bounded") is not None:
+        from .collection_store import planning_page
+
+        planning_page.validate_request(values, supplied)
+    elif action == "query" and values["plan_id"] is not None and supplied - {"collection", "plan_id"}:
         _invalid_arguments("a query with plan_id reads that one item and its body, so it takes only collection; "
                            "remove " + ", ".join(sorted(supplied - {"collection", "plan_id"})))
 
@@ -475,8 +488,18 @@ def refuse_arguments(detail: str) -> Never:
     _invalid_arguments(detail)
 
 
+def _names_within(names: list[str], room: int) -> str:
+    """Name as many arguments as fit in room bytes and count the rest, so the refusal keeps the cap."""
+    for keep in range(len(names), 0, -1):
+        rest = len(names) - keep
+        text = ", ".join(names[:keep]) + (f", and {rest} more" if rest else "")
+        if len(text.encode()) <= room:
+            return text
+    return f"{len(names)} arguments"
+
+
 def _invalid_arguments(detail: str | None = None, *, accepted: str | None = None) -> Never:
-    message = "arguments do not match the selected Planning action"
+    message = _REFUSAL_PREFIX
     if detail:
         message = f"{message}: {detail}"
     # The accepted-argument list is help, not the refusal itself: drop it

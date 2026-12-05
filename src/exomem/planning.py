@@ -633,8 +633,15 @@ def query(
     lifecycle: str = "active",
     include_agent_history: bool = False,
     authorize_path: Callable[[str], bool] | None = None,
+    bodies: dict[str, str] | None = None,
+    reply_bound: bool = True,
 ) -> dict[str, Any]:
-    """Run the shared bounded query evaluator over current Planning files."""
+    """Run the shared bounded query evaluator over current Planning files.
+
+    ``bodies``, when given, receives the body of each returned file item by plan id, from the same snapshot.
+    ``reply_bound=False`` is for a caller that never sends this reply and sizes a smaller page of its own: the reply
+    leaves out its rendered table and its own size bound, and every other check of the reply still runs.
+    """
     from .collection_store.preview import selected_writer
 
     writer = selected_writer(vault_root, collection)
@@ -648,7 +655,7 @@ def query(
                 output_format=output_format, view=view, hierarchy_mode=hierarchy_mode,
                 hierarchy_depth=hierarchy_depth, hierarchy_limit=hierarchy_limit,
                 lifecycle=lifecycle, include_agent_history=include_agent_history,
-                authorize_path=authorize_path,
+                authorize_path=authorize_path, bodies=bodies, reply_bound=reply_bound,
             )
     # Share ownership through validation, evaluation and projection before the receipt.
     with egress.disclosure_boundary(vault_root, QUERY_RECEIPT_BOUNDARY, join_existing=True) as collector:
@@ -730,6 +737,11 @@ def query(
                     view=view,
                     authorize_path=authorize_path,
                 )
+            if bodies is not None and writer is None:
+                returned = {row.get("plan_id") for row in result.rows}
+                # The generated presentation repeats the fields; the body is what the person wrote.
+                bodies.update((record.identity.key, record_formats.remove_item_presentation(record.body).strip())
+                              for record in authorized if record.identity.key in returned)
             hierarchy = _hierarchy(
                 authorized,
                 result.rows,
@@ -769,7 +781,8 @@ def query(
                 "continuation": result.continuation,
                 "derived": result.derived,
                 "generated_at": dt.datetime.now(tz=dt.UTC).isoformat().replace("+00:00", "Z"),
-                "rendered": result.rendered,
+                # A caller that sizes its own page never sends the rendered table, which can outgrow a string.
+                "rendered": result.rendered if reply_bound else "",
                 "output_format": output_format,
                 "aggregate": result.aggregate,
                 "query": {
@@ -793,6 +806,7 @@ def query(
                 ),
                 },
                 manifest,
+                bound=reply_bound,
             )
             # The ids go on before the projection is sealed: a sealed payload that changes is refused.
             projected = collection_refs.mark_rows(projected, profile="planning")
@@ -804,9 +818,9 @@ def query(
 
 
 def _project_query(
-    payload: Mapping[str, Any], manifest: collections.CollectionManifest
+    payload: Mapping[str, Any], manifest: collections.CollectionManifest, *, bound: bool = True
 ) -> dict[str, Any]:
-    if not _valid_query_payload(payload, manifest):
+    if not _valid_query_payload(payload, manifest, bound=bound):
         raise CollectionError(
             "PLAN_RESPONSE_TOO_LARGE", "Planning response is not safely representable"
     )
@@ -866,7 +880,7 @@ _PLANNING_SYSTEM_FIELDS = frozenset(
 
 
 def _valid_query_payload(
-    payload: Mapping[str, Any], manifest: collections.CollectionManifest
+    payload: Mapping[str, Any], manifest: collections.CollectionManifest, *, bound: bool = True
 ) -> bool:
     if set(payload) != _QUERY_EGRESS_KEYS:
         return False
@@ -915,12 +929,10 @@ def _valid_query_payload(
     ):
         return False
     try:
-        return (
-            len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-            <= 64 * 1024
-        )
+        size = len(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     except (TypeError, ValueError, UnicodeEncodeError):
         return False
+    return not bound or size <= 64 * 1024
 
 
 def _valid_query_descriptor(value: Any, manifest: collections.CollectionManifest) -> bool:

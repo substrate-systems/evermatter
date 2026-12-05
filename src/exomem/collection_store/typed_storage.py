@@ -39,6 +39,7 @@ import math
 import sqlite3
 import struct
 from collections.abc import Mapping
+from contextlib import closing
 from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
@@ -488,23 +489,55 @@ def selected_current_values(conn, layout: Layout, row_id: int, selection, *, max
 
         return native_rows.selected_current_values(conn, layout, row_id, selection, max_bytes=max_bytes,
                                                    check=check, database=layout.database)
-    from io import BytesIO
+    with closing(selected_page_values(conn, layout, [row_id], selection, max_bytes=max_bytes, check=check)) as rows:
+        return next(rows)[1]
 
+
+def selected_page_values(conn, layout, row_ids, selection, *, max_bytes, check):
+    """Decode one known page without a statement per row or fetching withheld columns."""
     from ..query_engine.selected_values import read_selected_tree
-    from .field_admission import WHOLE_SUBTREE
 
+    if layout is None:
+        for row_id in row_ids:
+            check()
+            with conn.blobopen("item_rows", "values_json", row_id, readonly=True) as blob:
+                yield row_id, read_selected_tree(blob, selection, max_bytes=max_bytes, check=check)
+        return
+    if layout.encoding == TYPED_V2:
+        from . import native_rows
+
+        yield from native_rows.selected_page_values(conn, layout, row_ids, selection, max_bytes=max_bytes,
+                                                    check=check, database=layout.database)
+        return
     selected = [(ordinal, name) for ordinal, name in enumerate(layout.fields) if name in selection]
     columns = [f"t.{part}{ordinal}" for ordinal, _ in selected for part in "tvk"]
     residual = {name: tree for name, tree in selection.items() if name not in layout.fields}
     if residual:
         columns.append("t.r")
-    values = conn.execute(
-        f"SELECT i.row_version,t.row_version{',' if columns else ''}{','.join(columns)} FROM {layout.items} i "
-        f"LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id WHERE i.row_id=? AND i.collection_id=?",
-        (row_id, layout.collection_id),
-    ).fetchone()
-    if values is None or values[0] != values[1]:
-        raise TypedStorageError("typed current row is missing or stale")
+    extra = "," + ",".join(columns) if columns else ""
+    with closing(conn.execute(
+        f"SELECT i.row_id,i.row_version,t.row_version{extra} FROM json_each(?) p CROSS JOIN {layout.items} i "
+        f"LEFT JOIN {layout.current_relation} t ON t.row_id=i.row_id "
+        "WHERE i.row_id=p.value AND i.collection_id=? ORDER BY p.key", (json.dumps(row_ids), layout.collection_id),
+    )) as cursor:
+        found = 0
+        for row_id, *values in cursor:
+            check()
+            if values[0] != values[1]:
+                raise TypedStorageError("typed current row is stale")
+            found += 1
+            yield row_id, _decode_selected_legacy(values, selected, residual, selection,
+                                                  max_bytes=max_bytes, check=check)
+        if found != len(row_ids):
+            raise TypedStorageError("typed current row is missing")
+
+
+def _decode_selected_legacy(values, selected, residual, selection, *, max_bytes, check):
+    from io import BytesIO
+
+    from ..query_engine.selected_values import read_selected_tree
+    from .field_admission import WHOLE_SUBTREE
+
     result = {}
     for index, (_, name) in enumerate(selected):
         tag, value, key = values[2 + index * 3:5 + index * 3]
