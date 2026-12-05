@@ -58,12 +58,17 @@ For a listed collection the reply SHALL carry one preview call through each save
 
 ### Requirement: A preview drafts a collection from a table
 
-A preview of a table without a `collection` SHALL return a `records.create` call with `automatic: true` that is ready to send as it is, and the start call to send after it. The title SHALL be the preview's `title`, or come from the file's name and the row path.
+A preview of a table without a `collection` SHALL return a `records.create` call with `automatic: true` that is ready to send as it is, and the start call to send after it. While the list of matching collections is partial, it SHALL draft no create and SHALL give the same preview call to send again. The title SHALL be the preview's `title`, or come from the file's name and the row path.
 
 #### Scenario: Three calls make a collection
 
 - **WHEN** an agent previews a table of 18 fixtures, sends the drafted create and then the start call, changing nothing
 - **THEN** the collection holds the 18 rows, and a newer file imports through the saved import by name
+
+#### Scenario: The search does not finish
+
+- **WHEN** the time limit stops the search for collections that hold the table's ids
+- **THEN** the reply says that the search did not finish, drafts no create and gives the same preview call
 
 #### Scenario: Two tables of one file
 

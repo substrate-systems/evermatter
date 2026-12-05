@@ -7,10 +7,14 @@ reaches it.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
+import pytest
 from test_collection_store_service import call as served_call
 from test_collection_store_service import service as service  # noqa: F401 - the fixture, by name
+
+from exomem.collection_store import import_draft, importer
 
 EXPORT = "id,name,fee\n" + "".join(f"{n},Member {n},{n % 3}\n" for n in range(101, 113))
 
@@ -34,3 +38,68 @@ def test_a_preview_without_a_collection_drafts_the_create_on_a_served_store_vaul
 
     assert reply["rows"]["total"] == 12
     assert reply["draft"]["operation"] == "create" and reply["draft"]["key"]["field"] == "id"
+
+
+def send(root: Path, route: dict) -> dict:
+    """Send one drafted call as the preview spelled it, through the served route."""
+    from exomem.operation_entries import unspell_call
+
+    tool, arguments = route["tool"], route["args"]
+    if tool != "record_memory":
+        tool, arguments = unspell_call(tool, arguments, "public")
+    return served_call(root, tool, **arguments)
+
+
+@pytest.fixture
+def kept(service):
+    """The first export kept as Records by its drafted calls, as an agent keeps it; returns the collection id."""
+    root = service.root
+    draft = preview(root, saved(root, "members-2026-11.csv", EXPORT))["draft"]
+    send(root, draft["create"])
+    job = send(root, draft["start"])
+    cid = draft["start"]["args"].get("collection") or draft["start"]["args"]["arguments"]["collection"]
+    deadline = time.monotonic() + 30
+    while True:
+        status = served_call(root, "record_memory", action="import", collection=cid,
+                             import_request={"mode": "status", "continuation": job["continuation"]})
+        if status["state"] != "running" or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
+    assert status["state"] == "complete", status
+    return cid
+
+
+def slow_resolution(monkeypatch, seconds: float) -> None:
+    """Resolving the saved file takes `seconds`, as it can on a loaded host."""
+    resolve = importer.resolve_source
+
+    def slow(*args, **kwargs):
+        time.sleep(seconds)
+        return resolve(*args, **kwargs)
+
+    monkeypatch.setattr(importer, "resolve_source", slow)
+
+
+def test_a_slow_source_resolution_leaves_the_search_its_own_time(service, kept, monkeypatch):
+    """Defect: resolving the file used the preview's second, so the search never ran and a duplicate was drafted."""
+    newer = saved(service.root, "members-2026-12.csv", EXPORT.replace("Member", "Player"))
+    slow_resolution(monkeypatch, importer.PREVIEW_HOLD_SECONDS)
+
+    collections = preview(service.root, newer)["collections"]
+
+    assert collections["partial"] is False
+    assert [entry["collection_id"] for entry in collections["listed"]] == [kept]
+
+
+def test_a_search_that_does_not_finish_drafts_no_collection_and_gives_the_call_again(service, kept, monkeypatch):
+    newer = saved(service.root, "members-2026-12.csv", EXPORT.replace("Member", "Player"))
+    slow_resolution(monkeypatch, importer.PREVIEW_HOLD_SECONDS)
+    monkeypatch.setattr(import_draft, "LOOKUP_SECONDS", 0.0, raising=False)
+
+    reply = preview(service.root, newer)
+
+    assert reply["collections"]["partial"] is True
+    assert "create" not in reply["draft"] and "did not finish" in reply["draft"]["none"]
+    request = reply["draft"]["retry"]["args"].get("import_request") or reply["draft"]["retry"]["args"]["arguments"][
+        "import_request"]
+    assert request == {"mode": "preview", "source_ref": newer}

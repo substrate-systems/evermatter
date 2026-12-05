@@ -46,7 +46,7 @@ The dataset card does not change. A nested path can hold data, such as an addres
 
 A count from a read that the time limit stopped says "at least".
 
-`collections` lists the Records collections that already hold some of these rows. The server takes the first 500 values of each key candidate, for at most 5 candidates. It looks them up in each collection whose natural key is one field of the same type, through the natural-key index. An integer candidate also matches a key of type `number`, because `new_collection` types every JSON number as `number` and both types store a whole number alike. The search runs as soon as the first 500 rows are read, before the rest of the file, so a long file cannot use up the time that the search needs. It lists a collection only when values match, with the count: "Modules holds 24 of 24 ids". A file of another shape that shares the ids is found this way, and two unrelated lists of one shape are not, unless their ids are equal by accident. Nothing is refused because of the list.
+`collections` lists the Records collections that already hold some of these rows. The server takes the first 500 values of each key candidate, for at most 5 candidates. It looks them up in each collection whose natural key is one field of the same type, through the natural-key index. An integer candidate also matches a key of type `number`, because `new_collection` types every JSON number as `number` and both types store a whole number alike. The search runs as soon as the first 500 rows are read, before the rest of the file, so a long file cannot use up the time that the search needs. Reading those rows and searching have their own half second from their start, or the rest of the call's second when that is longer, so a slow resolution of the file cannot use it up either. It lists a collection only when values match, with the count: "Modules holds 24 of 24 ids". A file of another shape that shares the ids is found this way, and two unrelated lists of one shape are not, unless their ids are equal by accident. Nothing is refused because of the list.
 
 Each listed collection has the ready preview calls that could be right, and the facts to choose by:
 
@@ -76,7 +76,7 @@ The server drafts from every row that it reads within the preview's time limit. 
 - **Invalid rows.** The drafted import has `on_invalid: skip`, so one bad row does not stop the others. The job already counts and lists rejected rows.
 - **The saved name** is the file's name without its extension, made a valid name, with a number when it is taken. A collection holds at most 16 saved imports. When it is full, the reply says so and gives the start call with the whole mapping instead of a name.
 
-The reply says "no draft" with the reason when the server cannot make one: the collection has a key of several fields, is derived, or has a manifest whose fields cannot be edited in place; or no candidate matches a stored key.
+The reply says "no draft" with the reason when the server cannot make one: the collection has a key of several fields, is derived, or has a manifest whose fields cannot be edited in place; or no candidate matches a stored key. Without a collection, it drafts no create while the search for matching collections is partial, because a collection that the search did not reach may hold these rows. It says that the search did not finish and gives the same preview call to send again.
 
 The reply ends with the `records.import` start call that uses the saved name, to send after the create or the revise.
 
@@ -111,7 +111,7 @@ The save reply's text carries the rule for the vault's capture setting and leads
 
 ## Running and maintenance cost
 
-The save reply costs one walk over a document that is already parsed, and a Source save one read of its stored copy, at most 1 MiB. The `imports.file` reply reads at most 8 MiB more, once per run. A preview keeps its limit of one second for the whole call. `collections` is the new cost: at most 2,500 indexed lookups for each collection with a matching key type, and one read of the stored manifests. It stops at the time limit and says which part it did not check. `records.revise` validates every stored row once under the writer's lock, as it does today.
+The save reply costs one walk over a document that is already parsed, and a Source save one read of its stored copy, at most 1 MiB. The `imports.file` reply reads at most 8 MiB more, once per run. A preview keeps its limit of one second for the whole call, except that the lookup keeps its own half second when resolving the file used the second. `collections` is the new cost: at most 2,500 indexed lookups for each collection with a matching key type, and one read of the stored manifests. It stops at the time limit and says which part it did not check. `records.revise` validates every stored row once under the writer's lock, as it does today.
 
 The build measures a save with a 1 MiB data file, and a preview in a generated vault with 20,000 pages and 300 collections, before and after on the same instrument. It also runs a drafted revise on a collection of 50,000 rows, to see what the existing operation costs there.
 
