@@ -485,9 +485,13 @@ def test_the_service_starts_the_projector_only_for_a_store_mode_vault(vault, mon
     # opens its own.
     with connection.open_writer(path, lease_check=lambda: True) as handle:
         commit(CollectionWriter(vault, handle), **put(NEW, b"# Gamma\n"))
-    with reserved_paths._subsystem_authority_scope("vault_store.relationships"):
-        with reserved_paths._identity_coordination_scope(vault):
-            pass
+    # An advance that the change log does not explain, as a scope that failed leaves, makes the
+    # inventory stale.
+    from exomem import writer_lease
+
+    writer_lease._bump_reserved_identity_generation(
+        writer_lease.active_manager().config.state_dir, vault
+    )
     assert reserved_paths.identity_catalogue_refusal(vault) is not None
     release_scan = threading.Event()
     projection_waited = threading.Event()
