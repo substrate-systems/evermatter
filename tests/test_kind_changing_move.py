@@ -424,3 +424,98 @@ def test_store_mode_moves_the_page_as_file_mode_does(served, tmp_path: Path) -> 
     assert read.owned_bytes(served, TEA_HABITS) == (files / TEA_HABITS).read_bytes()
     assert b"[[Knowledge Base/Entities/People/Cy Dock]]" in read.owned_bytes(served, TEA_HABITS)
     assert (in_store.undeclared_fields, in_store.inbound_debt) == (in_files.undeclared_fields, in_files.inbound_debt)
+
+
+def _set_field(call, fields: dict, **arguments) -> dict:
+    return call(
+        "edit_note",
+        {"note": PROFILE, "why": "change the kind", "action": "set_fields", "fields": fields, **arguments},
+    )
+
+
+def test_set_fields_naming_the_kind_alone_and_the_folder_fields_together_name_the_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    before = (root / PROFILE).read_bytes()
+
+    refusal = _set_field(call, AS_PERSON)["error"]
+
+    assert refusal["code"] == "INVALID_ARGUMENT"
+    assert "files.move" in refusal["message"]
+    assert f"'old_path': '{PROFILE}'" in refusal["message"]
+    assert "'fields': {'type': 'entity', 'entity_type': 'person'}" in refusal["message"]
+    assert (root / PROFILE).read_bytes() == before
+
+
+def test_one_kind_field_that_leaves_the_pages_folder_is_refused_with_the_move_in_preview_and_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    before = (root / PROFILE).read_bytes()
+
+    for refusal in (
+        _set_field(call, {"type": "entity"}, preview=True),
+        _set_field(call, {"type": "entity"}),
+    ):
+        assert "review_token" not in refusal
+        error = refusal["error"]
+        assert error["code"] == "KIND_CHANGE_NEEDS_MOVE"
+        assert "files.move" in error["message"]
+        assert f"'old_path': '{PROFILE}'" in error["message"]
+        assert "'new_path': 'Knowledge Base/Entities/<folder of the entity type>/Cy Dock.md'" in error["message"]
+        assert "'fields': {'type': 'entity', 'entity_type': '<entity type>'}" in error["message"]
+        assert "`person` under `Knowledge Base/Entities/People/`" in error["message"]
+    assert (root / PROFILE).read_bytes() == before
+
+
+def test_an_entity_type_on_a_page_that_is_no_entity_is_refused_with_the_move_for_that_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    before = (root / PROFILE).read_bytes()
+
+    for refusal in (
+        _set_field(call, {"entity_type": "person"}, preview=True),
+        _set_field(call, {"entity_type": "person"}),
+    ):
+        error = refusal["error"]
+        assert error["code"] == "KIND_CHANGE_NEEDS_MOVE"
+        assert f"'new_path': '{PERSON}'" in error["message"]
+        assert "'fields': {'type': 'entity', 'entity_type': 'person'}" in error["message"]
+    assert (root / PROFILE).read_bytes() == before
+
+
+def test_an_entity_page_set_to_a_compiled_type_is_told_to_move_to_the_compiled_folder_and_drop_its_entity_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    assert "error" not in _move(call, PERSON, fields=AS_PERSON)
+
+    error = call(
+        "edit_note",
+        {"note": PERSON, "why": "back", "action": "set_fields", "fields": {"type": "profile"}, "preview": True},
+    )["error"]
+
+    assert error["code"] == "KIND_CHANGE_NEEDS_MOVE"
+    assert f"'old_path': '{PERSON}'" in error["message"]
+    assert "'new_path': 'Knowledge Base/Notes/Profiles/Cy Dock.md'" in error["message"]
+    assert "'fields': {'type': 'profile', 'entity_type': None}" in error["message"]
+
+
+def test_one_compiled_type_for_another_inside_its_folder_stays_an_ordinary_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+
+    preview = _set_field(call, {"type": "insight"}, preview=True)
+
+    # The preview carries the page's own review (a relation it lacks), as any edit of this page does.
+    assert "error" not in preview, preview
+    assert (preview["old_value"], preview["new_value"]) == ("profile", "insight")
+    assert preview["semantic"]["transition_token"]

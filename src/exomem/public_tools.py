@@ -592,6 +592,23 @@ class EditNote(Wire):
     detail: Detail | None = _DETAIL
 
 
+def _one_field_per_call(wire: Mapping[str, Any]) -> str:
+    """Why set_fields refused several fields; a call that names the page's kind also gets the move that changes it."""
+    from . import kind_move
+
+    refusal = "set_fields changes one field per call."
+    if not kind_move.names_kind(wire["fields"]):
+        return refusal
+    # A translation reads no page and has no bound surface: the call keeps the new kind's folder open,
+    # in the shape of the typed tools. A single-field call reads the page: a `type` that stays in its
+    # folder edits, and one that leaves it is refused with the move filled in.
+    call = kind_move.move_call(wire["note"], kind_move.NEW_KIND_PATH, wire["fields"], shape="public")
+    return (
+        f"{refusal} To change the page's kind, whose folder changes with it, use one move: {call}. "
+        "To keep the page in its folder, send each field in its own call."
+    )
+
+
 def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
     action = wire["action"]
     sent = {key for key, value in wire.items() if value is not None} - _EDIT_SHARED
@@ -680,7 +697,7 @@ def _edit_note(wire: dict[str, Any], ctx: Context) -> Translated:
         operation = {"kind": "replace_tags", "tags": wire["tags"]}
     elif action == "set_fields":
         if len(wire["fields"]) != 1:
-            raise Refusal("INVALID_ARGUMENT", "set_fields changes one field per call.")
+            raise Refusal("INVALID_ARGUMENT", _one_field_per_call(wire))
         ((name, value),) = wire["fields"].items()
         operation = {"kind": "patch_frontmatter", "field": name, "value": value}
     else:

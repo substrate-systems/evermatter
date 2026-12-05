@@ -34,6 +34,7 @@ from . import (
     find_corpus,
     foreground_priority,
     freshness,
+    kind_move,
     lifecycle_statuses,
     memory_refs,
     memory_schema,
@@ -1021,6 +1022,11 @@ def _route_name(path: str) -> str | None:
     return below[1]
 
 
+def compiled_route_name(path: str) -> str | None:
+    """The casefolded `Notes/<Name>` folder that holds this page path, or None where the router selects none."""
+    return _route_name(path)
+
+
 def _type_basis(page: SemanticPageState) -> note_types.Basis:
     return page.type_basis or note_types.Basis(None)
 
@@ -1092,15 +1098,7 @@ def compiled_intent(page: SemanticPageState) -> bool:
 # is refused in the old folder, and the old type is refused in the new folder.
 def _retype_across_folders() -> str:
     """The move that changes a page's kind, spelled for the surface serving this call."""
-    move = capabilities.active_call_text(
-        "manage_memory_file",
-        {
-            "operation": "move",
-            "old_path": "<from>",
-            "new_path": "<folder of the new kind>/<name>.md",
-            "fields": {"type": "entity", "entity_type": "<type>"},
-        },
-    )
+    move = kind_move.move_call("<from>", kind_move.NEW_KIND_PATH, {"type": "entity", "entity_type": "<type>"})
     return (
         "To change the page's kind, change its folder and its fields in one move: "
         f"{move}, where `fields` sets the new kind, as `type: entity` and `entity_type` do for an "

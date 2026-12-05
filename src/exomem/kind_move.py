@@ -18,9 +18,18 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import note_types, page_lineage, vault
+from .kbdir import managed_join, managed_split_parts
 
 #: The frontmatter key that names an entity's type: the entity schema fixes it, not a vocabulary.
 _ENTITY_TYPE_FIELD = "entity_type"
+#: The page keys that make its kind. The page schema fixes both, so they are protocol keys, not vocabulary.
+KIND_FIELDS = (vault.TYPE_FIELD, _ENTITY_TYPE_FIELD)
+#: What a move call shows for the destination of a page whose new kind is not yet chosen.
+NEW_KIND_PATH = "<folder of the new kind>/<name>.md"
+#: What a move call shows for an entity type, and its folder, that the caller has not chosen.
+_ENTITY_TYPE_PLACEHOLDER = "<entity type>"
+_ENTITY_FOLDER_PLACEHOLDER = "<folder of the entity type>"
+
 
 class KindMoveError(ValueError):
     """A `fields` value, or a page the new kind's checks refuse."""
@@ -93,6 +102,109 @@ def normalize(fields: object) -> dict[str, Any] | None:
             "it, then set it with `edit_note`, which registers new topic keys.",
         )
     return dict(fields) or None
+
+
+def names_kind(fields: Mapping[str, Any]) -> bool:
+    """Whether `fields` names a key that makes a page's kind."""
+    return any(key in fields for key in KIND_FIELDS)
+
+
+def move_call(old_path: str, new_path: str, fields: Mapping[str, Any], *, shape: str | None = None) -> str:
+    """The move that changes a page's kind, spelled for the surface serving this call.
+
+    A caller that runs before a surface is bound, as a typed tool's translation does, names the `shape`.
+    """
+    from . import capabilities, operation_entries
+
+    call = {"operation": "move", "old_path": old_path, "new_path": new_path, "fields": dict(fields)}
+    if shape is None:
+        return capabilities.active_call_text("manage_memory_file", call)
+    return operation_entries.format_call(*operation_entries.spell_call("manage_memory_file", call, shape))
+
+
+def refuse_kind_change(
+    vault_root: Path, *, rel_path: str, front: Mapping[str, Any], field: str, value: Any
+) -> None:
+    """Refuse a one-field edit that changes the page's kind across folders: the move makes that change.
+
+    A page's kind decides its folder. `type` set to an entity for a page outside the entity folders, or
+    to a compiled type for a page outside `Notes/<Folder>`, needs the folder to change with it, and so
+    does `entity_type` on a page that is no entity. One compiled type for another inside `Notes/<Folder>`
+    stays an ordinary edit. The refusal names the move, filled in for this page.
+    """
+    if field not in KIND_FIELDS or value is None:
+        return
+    from . import entity_types
+
+    basis = note_types.Basis(vault_root)
+    if field == vault.TYPE_FIELD:
+        kind = basis.resolve(value).note_type
+    else:
+        current = basis.resolve(front.get(vault.TYPE_FIELD)).note_type
+        if current is not None and note_types.entity_role(current):
+            return
+        kind = next(iter(note_types.shipped(note_types.entity_role)), None)
+    if kind is None or _folder_holds(rel_path, kind):
+        return
+    entity = note_types.entity_role(kind)
+    definitions = entity_types.load_entity_types(vault_root) if entity else None
+    held = value if field == _ENTITY_TYPE_FIELD else front.get(_ENTITY_TYPE_FIELD)
+    definition = definitions.resolve(held) if definitions is not None and isinstance(held, str) else None
+    fields: dict[str, Any] = {vault.TYPE_FIELD: kind.key}
+    if entity:
+        fields[_ENTITY_TYPE_FIELD] = definition.id if definition is not None else _ENTITY_TYPE_PLACEHOLDER
+        folder = f"{entity_types.ENTITIES_FOLDER}/{definition.folder if definition is not None else _ENTITY_FOLDER_PLACEHOLDER}"
+    elif kind.folder:
+        # A page that leaves the entities drops the key that only an entity holds.
+        if _ENTITY_TYPE_FIELD in front:
+            fields[_ENTITY_TYPE_FIELD] = None
+        folder = kind.folder
+    else:
+        return
+    stem = PurePosixPath(rel_path).stem
+    call = move_call(rel_path, managed_join(f"{folder}/{stem}.md"), fields)
+    named = f"`type: {kind.key}`" if field == vault.TYPE_FIELD else f"`{field}: {value}`"
+    reason = (
+        f"{named} changes this page's kind, and a page of type `{kind.key}` belongs under "
+        f"`{managed_join(folder)}/`, so `set_fields` cannot make that change. Change the page's folder "
+        f"and its fields in one move: {call}."
+        + (f" `None` removes `{_ENTITY_TYPE_FIELD}`." if None in fields.values() else "")
+    )
+    if entity and definition is None and definitions is not None:
+        reason += " The entity type decides the folder: " + _entity_folders(definitions) + "."
+    raise KindMoveError("KIND_CHANGE_NEEDS_MOVE", reason)
+
+
+def _folder_holds(rel_path: str, kind: note_types.NoteType) -> bool:
+    """Whether `rel_path` sits in a folder that pages of `kind` live in; true for a kind with no folder here."""
+    if note_types.entity_role(kind):
+        from . import entity_types
+
+        below = managed_split_parts(PurePosixPath(rel_path).parts, key=str.casefold)
+        # An entity's folder is its entity type's, so a page one level under the entities folder is held.
+        return below is not None and len(below) >= 3 and below[0].casefold() == entity_types.ENTITIES_FOLDER.casefold()
+    if note_types.writable(kind):
+        from . import semantic_contract
+
+        return semantic_contract.compiled_route_name(rel_path) is not None
+    return True
+
+
+#: The most entity types a refusal lists with their folders; a longer registry shows the rest as a count.
+_MOST_LISTED_ENTITY_TYPES = 8
+
+
+def _entity_folders(registry: Any) -> str:
+    """The registry's active entity types, each with the folder its pages live in."""
+    from . import entity_types
+
+    listed = registry.active_definitions
+    shown = [
+        f"`{definition.id}` under `{managed_join(f'{entity_types.ENTITIES_FOLDER}/{definition.folder}')}/`"
+        for definition in listed[:_MOST_LISTED_ENTITY_TYPES]
+    ]
+    more = len(listed) - len(shown)
+    return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
 
 
 def plan(

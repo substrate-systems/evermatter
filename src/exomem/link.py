@@ -40,6 +40,7 @@ from . import (
     vocabulary_resolution,
 )
 from .entity_types import (
+    ENTITIES_FOLDER,
     ENTITY_WRITER_OPTIONAL_FRONTMATTER,
     MAX_FACET_TEXT_CHARS,
     MAX_FACET_VALUES,
@@ -808,7 +809,7 @@ def entity_definition(registry: EntityTypeRegistry, entity_type: object) -> Enti
 
 def entity_folder(vault_root: Path, definition: EntityTypeDefinition) -> Path:
     """The folder that holds the entities of one type."""
-    return kb_root(vault_root) / "Entities" / definition.folder
+    return kb_root(vault_root) / ENTITIES_FOLDER / definition.folder
 
 
 def _without_path(resolution: dict[str, Any], path: str | None) -> dict[str, Any]:

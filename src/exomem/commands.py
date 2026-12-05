@@ -5182,6 +5182,10 @@ def op_edit(
         (snippet not unique and replace_all=False); ALREADY_SUPERSEDED;
         STALE_EDIT (expected_hash mismatch — file changed since read);
         FRONTMATTER_REQUIRED (a metadata operation targeted ordinary Markdown);
+        KIND_CHANGE_NEEDS_MOVE (a frontmatter patch of `type` or `entity_type`
+        that changes the page's kind, which changes its folder: preview and
+        commit refuse alike, and the message gives the `files.move` call with
+        `fields` for this page);
         UNREADABLE.
     """
     path = page_names_module.resolve_page(

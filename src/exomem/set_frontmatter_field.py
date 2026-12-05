@@ -21,6 +21,7 @@ from typing import Any
 
 from . import (
     capabilities,
+    kind_move,
     memory_refs,
     page_fields,
     page_ids,
@@ -191,6 +192,14 @@ def set_frontmatter_field(
         )
     fm_text = m.group(1)
     body = m.group(2)
+    front = parse_frontmatter(text)[0]
+
+    # Before any other check, preview and commit alike: a change of kind is a move, so no preview of
+    # it offers a review token that the commit would then refuse.
+    try:
+        kind_move.refuse_kind_change(vault_root, rel_path=rel_path, front=front, field=field, value=value)
+    except kind_move.KindMoveError as error:
+        raise SetFrontmatterError(code=error.code, reason=error.reason) from error
 
     if field == sensitivity_classes.FIELD and value is not None:
         # The same registered keys that a capture and `files.classify` accept, so a plain edit
@@ -215,7 +224,7 @@ def set_frontmatter_field(
         field,
         value,
         page_type=_read_yaml_field(fm_text, "type"),
-        page=(vault_root, rel_path, parse_frontmatter(text)[0]),
+        page=(vault_root, rel_path, front),
     )
 
     topic_writes: tuple[PlannedWrite, ...] = ()
