@@ -678,9 +678,16 @@ def test_a_commit_that_becomes_retryable_does_not_wait_for_its_expiry(vault, mon
 def test_a_new_owner_floor_applies_to_the_next_chunk_of_an_open_stage(vault, local_store, monkeypatch):
     from exomem import media_capacity
 
-    store, _path = local_store
+    _store, path = local_store
     floor = 1024**2
     unit = media_capacity._allocation_unit(vault)
+
+    def set_hard_floor(value):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        document["vaults"][str(vault)]["small_save_floor_bytes"] = value
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+    set_hard_floor(1)  # a floor that stops nothing on this invented volume: the owner has not set a real one yet
     assert media_capacity.upload_floor(vault) is None
     free = [floor * 3]
     monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(total=8 * floor, free=free[0]))
@@ -688,7 +695,7 @@ def test_a_new_owner_floor_applies_to_the_next_chunk_of_an_open_stage(vault, loc
     class PartInterruptedByPolicy(io.BytesIO):
         def read(self, _length):
             if self.tell() == unit:
-                personal_eviction.enable(vault, store, free_bytes=2 * floor, upload_floor_bytes=floor)
+                set_hard_floor(floor)
                 free[0] = floor
             return super().read(unit)
 

@@ -603,7 +603,7 @@ def commit_session(vault_root: Path, part: Path, record: dict) -> dict:
             if capture is not None and capture.committed_upload_receipt(vault_root, size=record["length"]):
                 return _commit_session(vault_root, part, record)
             try:
-                if media_capacity.upload_floor(vault_root) is not None:
+                if media_capacity.managed_allocations(vault_root):
                     copies = upload_sessions.commit_copy_count(vault_root, record["target"])
                     if copies:
                         extra_sizes = ()

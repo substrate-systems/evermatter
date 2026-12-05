@@ -102,14 +102,49 @@ def test_the_hard_floor_is_sized_from_the_real_volume_and_the_owner_can_set_it(
     assert media_capacity.floors(vault) == (UPLOAD_FLOOR, expected)
 
 
-def test_a_vault_without_an_upload_floor_applies_no_floor(vault, monkeypatch):  # noqa: F811
-    """Catches a hard floor that stops saves for an owner who set no floor."""
-    personal_vault_with_floor(vault, monkeypatch, free=MiB)
+def set_policy(vault, entry):  # noqa: F811
     config = originals.local_configuration_path(vault)
-    config.write_text(json.dumps({"vaults": {str(vault): {"store": "test"}}}))
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps({"vaults": {str(vault): entry}}))
 
-    assert media_capacity.floors(vault) is None
+
+@pytest.mark.parametrize("entry", [{"store": "test"}, None], ids=["policy-without-a-floor", "no-policy-at-all"])
+def test_a_personal_vault_without_an_upload_floor_still_meets_the_hard_floor(vault, monkeypatch, entry):  # noqa: F811
+    """Catches a vault whose owner set no floor filling its disk: the key is optional, the hard floor is not."""
+    personal_vault_with_floor(vault, monkeypatch, free=HARD_FLOOR - GiB)
+    set_policy(vault, entry) if entry is not None else originals.local_configuration_path(vault).unlink()
+
+    assert media_capacity.floors(vault) == media_capacity.Floors(None, HARD_FLOOR)
+    with pytest.raises(OpError, match=f"{HARD_FLOOR:,}-byte floor") as refused:
+        save_evidence(vault, b"x" * MiB)
+    assert refused.value.code == media_capacity.UPLOAD_SPACE_BUSY
+    assert not list(vault.rglob("recording.bin*"))
+
+
+def test_a_vault_without_an_upload_floor_keeps_an_original_above_the_hard_floor(vault, monkeypatch):  # noqa: F811
+    """Catches a hard floor that turns an owner's save away while the disk has real headroom."""
+    personal_vault_with_floor(vault, monkeypatch, free=HARD_FLOOR + GiB)
+    set_policy(vault, {"store": "test"})
+
     assert (vault / save_evidence(vault, b"x" * MiB).path).read_bytes() == b"x" * MiB
+
+
+def test_a_hydration_with_no_upload_floor_meets_the_hard_floor(vault, monkeypatch):  # noqa: F811
+    """Catches a large hydration that no floor stops on a vault whose owner set none: it meets the hard floor."""
+    personal_vault_with_floor(vault, monkeypatch, free=HARD_FLOOR + GiB)
+    set_policy(vault, {"store": "test"})
+    with media_capacity.upload_room(vault, device=vault.stat().st_dev) as room:
+        assert room.floor_for(2 * MiB, hydration=True) == HARD_FLOOR
+        assert room.floor_for(2 * MiB, hydration=False) == HARD_FLOOR
+
+
+def test_a_hard_floor_of_zero_switches_the_floor_off(vault, monkeypatch):  # noqa: F811
+    """Catches an owner who cannot turn the volume-sized floor off: 0 is the documented switch."""
+    personal_vault_with_floor(vault, monkeypatch, free=MiB)
+    set_policy(vault, {"store": "test", "small_save_floor_bytes": 0})
+
+    assert media_capacity.floors(vault) == media_capacity.Floors(None, 0)
+    assert (vault / save_evidence(vault, b"x" * 100).path).read_bytes() == b"x" * 100
 
 
 @pytest.mark.parametrize(("size", "refused"), [(MiB, False), (2 * MiB, True)],

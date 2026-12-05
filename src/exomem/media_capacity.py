@@ -16,7 +16,7 @@ from contextlib import closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, NamedTuple
 
 log = logging.getLogger(__name__)
 
@@ -33,11 +33,12 @@ AGE_TAG_BYTES = 16
 AGE_HEADER_BYTES = 1024
 # The store policy's default volume fraction (D12, choice 3); cellctl may render another.
 DEFAULT_VOLUME_FRACTION = 0.25
-# Every original, whatever its size, meets only the hard floor, which stops the disk filling. Hydration of an
-# evicted original larger than `small_save_bytes` keeps the upload floor; a smaller one meets the hard floor. The
-# unset hard floor is 1 % of the volume, never below one GiB or below `max_temporary_bytes` (offload writes one
-# temporary file of up to that size), and never above ten GiB; the owner's policy overrides it with
-# `small_save_floor_bytes`.
+# Every original, whatever its size, meets only the hard floor, which stops the disk filling, on every vault that
+# is metered: a personal install, and any vault with an upload floor. Hydration of an evicted original larger than
+# `small_save_bytes` keeps the upload floor, or the hard floor where the owner set none; a smaller one meets the hard
+# floor. The unset hard floor is 1 % of the volume, never below one GiB or below `max_temporary_bytes` (offload
+# writes one temporary file of up to that size), and never above ten GiB; the owner's policy overrides it with
+# `small_save_floor_bytes`, and `0` there switches the hard floor off.
 HARD_FLOOR_VOLUME_FRACTION = 0.01
 HARD_FLOOR_MINIMUM_BYTES = 1024**3
 HARD_FLOOR_MAXIMUM_BYTES = 10 * 1024**3
@@ -162,23 +163,28 @@ def require_room(vault: Path, size: int | None, *, more: tuple[int, ...] = ()) -
 
 
 def upload_floor(vault: Path) -> int | None:
-    """The configured physical vault-volume floor, if the owner set one."""
+    """The configured physical vault-volume upload floor, if the owner set one."""
     policy = _floor_policy(vault)
     return None if policy is None else policy.upload
 
 
 @dataclass(frozen=True, slots=True)
 class FloorPolicy:
-    """The owner's floors: the upload floor, the hard floor they set (None: sized from the volume), the largest
-    temporary file that offload writes, and the size up to which a hydration meets the hard floor."""
+    """The owner's floors: the upload floor (None: none set), the hard floor they set (None: sized from the
+    volume), the largest temporary file that offload writes, and the size up to which a hydration meets the hard
+    floor."""
 
-    upload: int
+    upload: int | None
     hard: int | None
     temporary_bytes: int
     small_save_bytes: int = DEFAULT_SMALL_SAVE_BYTES
 
     def hard_for(self, total: int) -> int:
-        """The hard floor on a volume of ``total`` bytes: the owner's value, else 1 % of it within its bounds."""
+        """The hard floor on a volume of ``total`` bytes: the owner's value, else 1 % of it within its bounds.
+
+        The larger of the lower bound and the lesser of 1 % of the volume and the upper bound, so a lower bound
+        above the upper one wins. A smaller upload floor still holds: callers take the lesser of the two.
+        """
         if self.hard is not None:
             return self.hard
         minimum = max(HARD_FLOOR_MINIMUM_BYTES, self.temporary_bytes)
@@ -186,19 +192,30 @@ class FloorPolicy:
 
 
 def _floor_policy(vault: Path) -> FloorPolicy | None:
-    """The owner's floors, or None without an upload floor, which applies no floor at all."""
+    """The owner's floors, or None for a vault that is not metered: a served cell without an upload floor.
+
+    A personal install is always metered: its disk is the owner's own, so the hard floor applies even when the
+    policy sets no upload floor or no media store. A served cell's disk belongs to its platform, which sets
+    `upload_floor_bytes` where it wants a floor.
+    """
     from . import originals
 
     config = originals.configuration(vault)
     floor = config.get("upload_floor_bytes") if config is not None else None
     if floor is None:
-        return None
+        return _policy(config or {}, None) if _personal_install() else None
     if type(floor) is not int or floor < 0:
         raise ValueError("upload_floor_bytes must be a nonnegative integer")
     return _policy(config, floor)
 
 
-def _policy(config: dict[str, object], upload: int) -> FloorPolicy:
+def _personal_install() -> bool:
+    from .cloud_cell import store_identity
+
+    return store_identity()["kind"] == "personal"
+
+
+def _policy(config: dict[str, object], upload: int | None) -> FloorPolicy:
     limits = hydration_limits(config)
     small = _byte_setting(config, "small_save_bytes", "the default applies")
     return FloorPolicy(upload, _byte_setting(config, "small_save_floor_bytes", "the hard floor is sized from the volume"),
@@ -220,27 +237,26 @@ def _byte_setting(config: dict[str, object], key: str, fallback: str) -> int | N
     return value
 
 
-def volume_hard_floor(vault: Path) -> int:
-    """The hard floor of the vault's volume, whether or not the owner set an upload floor: what a warning measures."""
-    from . import originals
+class Floors(NamedTuple):
+    """The floors an original meets on the vault's volume: the owner's upload floor (None when none is set) and the
+    hard floor, which never exceeds the upload floor."""
 
-    return _policy(originals.configuration(vault) or {}, 0).hard_for(shutil.disk_usage(vault).total)
+    upload: int | None
+    hard: int
 
 
-def floors(vault: Path) -> tuple[int, int] | None:
-    """The upload floor and the hard floor an original meets on the vault's volume, or None when no floor applies."""
+def floors(vault: Path) -> Floors | None:
+    """The floors an original meets on the vault's volume, or None when the vault is not metered."""
     policy = _floor_policy(vault)
     if policy is None:
         return None
     hard = policy.hard_for(shutil.disk_usage(vault).total)
-    return policy.upload, min(policy.upload, hard)
+    return Floors(policy.upload, hard if policy.upload is None else min(policy.upload, hard))
 
 
 def managed_allocations(vault: Path) -> bool:
-    """Keep allocations in the gate when an owner can set a floor while they run."""
-    from . import originals
-
-    return originals.uses_local_configuration() or upload_floor(vault) is not None
+    """Whether allocations meet a floor: a personal install always, and any vault whose owner set an upload floor."""
+    return _personal_install() or upload_floor(vault) is not None
 
 
 @contextmanager
@@ -257,7 +273,6 @@ def upload_room(vault: Path, *, device: int | None = None, reserve: bool = False
         if policy is None:
             yield None
             return
-        floor = policy.upload
         credits_path = directory / "upload-commit-credit.sqlite"
         store = closing(_open_credits(credits_path, create=reserve)) if reserve or credits_path.exists() else nullcontext()
         with store as credits:
@@ -275,8 +290,9 @@ def upload_room(vault: Path, *, device: int | None = None, reserve: bool = False
                 pending = max(0, target - _file_size(database))
                 reserved += -(-pending // allocation_unit) * allocation_unit
             usage = shutil.disk_usage(vault)
-            yield UploadRoom(usage.free, floor, allocation_unit, credits, reserved, store_pages,
-                             policy.hard_for(usage.total), vault, policy.small_save_bytes)
+            hard = policy.hard_for(usage.total)
+            yield UploadRoom(usage.free, hard if policy.upload is None else policy.upload, allocation_unit, credits,
+                             reserved, store_pages, hard, vault, policy.small_save_bytes)
 
 
 @contextmanager

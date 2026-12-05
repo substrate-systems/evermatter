@@ -48,7 +48,8 @@ def test_other_is_the_rest_of_the_used_bytes_as_of_the_inventory_it_rests_on(vau
     """Catches an 'other' figure that reads as current when it rests on an inventory taken earlier."""
     personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
     recorded(monkeypatch, originals_bytes=300 * GiB)
-    monkeypatch.setattr(disk_report, "_state_bytes", lambda _vault: disk_report._State(20 * GiB, 5 * GiB, True))
+    monkeypatch.setattr(disk_report, "_state_bytes", lambda _vault: disk_report._State(20 * GiB, True))
+    monkeypatch.setattr(disk_report, "_backup_bytes", lambda _vault: disk_report._Backups(5 * GiB, True))
 
     figures = disk_report.report(vault)
 
@@ -61,7 +62,7 @@ def test_other_is_unknown_when_the_inventory_and_the_volume_disagree(vault, monk
     """Catches a negative or invented 'other' when the inventory is older than a deletion the volume already shows."""
     personal_vault_with_floor(vault, monkeypatch, free=900 * GiB)  # the volume uses 100 GiB
     recorded(monkeypatch, originals_bytes=300 * GiB)
-    monkeypatch.setattr(disk_report, "_state_bytes", lambda _vault: disk_report._State(1 * GiB, 0, True))
+    monkeypatch.setattr(disk_report, "_state_bytes", lambda _vault: disk_report._State(1 * GiB, True))
 
     figures = disk_report.report(vault)
 
@@ -89,6 +90,57 @@ def test_state_on_another_volume_is_not_taken_from_this_volumes_used_bytes(vault
     assert figures["categories"]["other"] == TOTAL - 200 * GiB - 300 * GiB
 
 
+def backup_configuration(vault, monkeypatch, repository: str) -> None:  # noqa: F811
+    """Point the owner's backup configuration at ``repository`` for this vault, outside the vault as it must be."""
+    password = vault.parent / "backup-password"
+    password.write_text("an invented secret")
+    config = vault.parent / "backup.json"
+    config.write_text(json.dumps({"vaults": {str(vault.resolve()): {
+        "repository": repository, "password_file": str(password)}}}))
+    monkeypatch.setenv("EXOMEM_VAULT_BACKUP_CONFIG", str(config))
+
+
+def test_backups_are_the_local_repository_that_the_backup_configuration_names(vault, monkeypatch):  # noqa: F811
+    """Catches a backups figure guessed from a directory name instead of read from the configured repository."""
+    repository = vault.parent / "snapshots"
+    repository.mkdir()
+    (repository / "pack.bin").write_bytes(b"x" * 20_000)
+    (vault.parent / "backups").mkdir()  # a directory with a backup-like name that the configuration does not name
+    (vault.parent / "backups" / "stray.bak").write_bytes(b"x" * 90_000)
+    backup_configuration(vault, monkeypatch, str(repository))
+    personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
+    recorded(monkeypatch, originals_bytes=300 * GiB)
+    monkeypatch.setattr(disk_report, "_state_bytes", lambda _vault: disk_report._State(0, True))
+
+    figures = disk_report.report(vault)
+
+    assert 20_000 <= figures["categories"]["backups"] < 90_000
+    assert figures["backups_unknown_reason"] is None
+
+
+@pytest.mark.parametrize(("repository", "reason"), [
+    (None, "no backup is configured"),
+    ("s3:storage.invalid/bucket", "remote"),
+], ids=["not-configured", "remote"])
+def test_backups_that_use_none_of_this_disk_are_unknown_with_a_reason_and_leave_other_whole(
+    vault, monkeypatch, repository, reason,  # noqa: F811
+):
+    """Catches a backups figure of 0 for a repository that was never measured, or taken from a remote store."""
+    if repository is None:
+        monkeypatch.delenv("EXOMEM_VAULT_BACKUP_CONFIG", raising=False)
+    else:
+        backup_configuration(vault, monkeypatch, repository)
+    personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
+    recorded(monkeypatch, originals_bytes=300 * GiB)
+    monkeypatch.setattr(disk_report, "_state_bytes", lambda _vault: disk_report._State(20 * GiB, True))
+
+    figures = disk_report.report(vault)
+
+    assert figures["categories"]["backups"] is None and reason in figures["backups_unknown_reason"]
+    assert figures["categories"]["other"] == TOTAL - 200 * GiB - 320 * GiB
+    assert "Backups unknown" in disk_report.describe(figures)
+
+
 def test_the_cached_originals_are_reported_as_a_part_of_the_originals_not_a_category(vault, monkeypatch):  # noqa: F811
     """Catches cached copies counted twice: once in the originals and again as a category of their own."""
     personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
@@ -111,7 +163,7 @@ def test_the_owner_is_warned_before_writes_are_refused_and_not_before(vault, mon
     assert line == "Evermatter's disk has 25 GB free; saves stop at 10 GB."
 
 
-def test_a_vault_with_no_upload_floor_is_warned_from_the_volume_sized_floor_without_a_stop_promised(
+def test_a_vault_with_no_upload_floor_is_warned_from_the_volume_sized_floor(
     vault, monkeypatch,  # noqa: F811
 ):
     """Catches a vault with no floor, whose volume fills with nothing said, because the owner set no floor."""
@@ -122,8 +174,58 @@ def test_a_vault_with_no_upload_floor_is_warned_from_the_volume_sized_floor_with
 
     line = disk_report.warning(vault)
 
-    assert line is not None and "1.0 GB free" in line and "no floor is set" in line
+    assert line == "Evermatter's disk has 1.0 GB free; saves stop at 10 GB."
     monkeypatch.setattr(shutil, "disk_usage", lambda _path: SimpleNamespace(free=200 * GiB, total=TOTAL, used=0))
+    assert disk_report.warning(vault) is None
+
+
+def queue_open_saves(vault, *, ages_seconds):  # noqa: F811
+    """Leave one queued save per age, oldest first, in the vault's real intake store."""
+    import time
+
+    from exomem import write_intake
+
+    now = time.time()
+    with write_intake._write(vault, create=True) as database:
+        for number, age in enumerate(ages_seconds):
+            accepted_at = now - age
+            database.execute(
+                "INSERT INTO intake (id, command, arguments, principal, state, accepted_at, updated_at, next_attempt_at) "
+                "VALUES (?, 'remember', '{}', '{}', 'queued', ?, ?, ?)",
+                (f"{number:032x}", accepted_at, accepted_at, accepted_at))
+
+
+def test_the_warning_reads_the_oldest_open_save_without_counting_the_queue(vault, monkeypatch):  # noqa: F811
+    """Catches a warning that pays for the queue's full status on every recall: it must read the oldest save only."""
+    from exomem import write_intake
+
+    personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
+    queue_open_saves(vault, ages_seconds=[900, 40, 10])
+    monkeypatch.setattr(write_intake, "status", lambda *a, **k: pytest.fail("the warning counted the queue"))
+
+    assert disk_report.warning(vault) == "A queued save has waited 15 minutes."
+
+
+def test_the_oldest_open_save_is_found_by_two_index_seeks_whatever_the_queue_length(vault):  # noqa: F811
+    """Catches a rewrite of the queue-age read into a scan that grows with the queue."""
+    from exomem import write_intake
+
+    queue_open_saves(vault, ages_seconds=[30, 20])
+    with write_intake._store(vault, mode="read") as conn:
+        plan = [row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + write_intake._OLDEST_OPEN_SQL,
+                                               write_intake._OPEN_STATES)]
+
+    assert plan and not any(step.startswith("SCAN intake") for step in plan), plan
+
+
+def test_a_queue_that_cannot_be_read_raises_no_alarm(vault, monkeypatch):  # noqa: F811
+    """Catches an alarm built on an unreadable queue: an unknown reading must stay silent, not read as 0 or old."""
+    from exomem import write_intake
+
+    personal_vault_with_floor(vault, monkeypatch, free=200 * GiB)
+    monkeypatch.setattr(write_intake, "_store", lambda *a, **k: (_ for _ in ()).throw(OSError("unreadable")))
+
+    assert write_intake.oldest_open_age(vault) is None
     assert disk_report.warning(vault) is None
 
 

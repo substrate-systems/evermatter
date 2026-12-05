@@ -28,9 +28,6 @@ QUEUE_WARNING_SECONDS = 300.0
 #: The owner is warned before the floor refuses a write: below this many floors, or this fraction of the volume.
 WARNING_FLOOR_MULTIPLE = 2
 WARNING_VOLUME_FRACTION = 0.03
-#: The state directory keeps a backup copy under one of these names; every other entry is state.
-_BACKUP_DIRECTORY = "backups"
-_BACKUP_SUFFIX = ".bak"
 #: A statvfs block count is in 512-byte units, whatever the filesystem's block size.
 _BLOCK_UNIT = 512
 #: Each walk of the status report (the state directory, the cached copies) stops after this long; its figure is then unknown.
@@ -207,12 +204,25 @@ def _allocated(path: Path, deadline: float) -> int:
 
 @dataclass(frozen=True, slots=True)
 class _State:
-    """The allocated bytes of the machine-local state and of the backups within it, and whether they share the
-    vault's volume; None where the walk failed or ran out of time."""
+    """The allocated bytes of the machine-local state, and whether they share the vault's volume; None where the
+    walk failed or ran out of time."""
 
     state: int | None
-    backups: int | None
     on_vault_volume: bool | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Backups:
+    """The allocated bytes of the configured local backup repository when it is on the vault's volume.
+
+    ``bytes`` is None with a ``reason`` when the figure is not this volume's: no backup is configured, the
+    repository is remote or on another volume, or the walk failed. ``on_vault_volume`` is False for the cases that
+    put no backup byte on this volume, so they leave the other use whole, and None where it is unknown.
+    """
+
+    bytes: int | None
+    on_vault_volume: bool | None
+    reason: str | None = None
 
 
 def _state_bytes(vault: Path) -> _State:
@@ -222,20 +232,39 @@ def _state_bytes(vault: Path) -> _State:
     try:
         directory = vault_state_dir(vault)
         if not directory.is_dir():
-            return _State(0, 0, True)
+            return _State(0, True)
         same = directory.stat().st_dev == vault.stat().st_dev
-        state = backups = 0
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                size = _allocated(Path(entry.path), deadline) if entry.is_dir(follow_symlinks=False) \
-                    else entry.stat(follow_symlinks=False).st_blocks * _BLOCK_UNIT
-                if entry.name == _BACKUP_DIRECTORY or entry.name.endswith(_BACKUP_SUFFIX):
-                    backups += size
-                else:
-                    state += size
-        return _State(state, backups, same)
+        return _State(_allocated(directory, deadline), same)
     except (OSError, ValueError, TimeoutError):
-        return _State(None, None, None)
+        return _State(None, None)
+
+
+def _backup_bytes(vault: Path) -> _Backups:
+    """The configured local backup repository's allocated bytes, when it is on the vault's volume.
+
+    The repository is the backup configuration's `repository`. A remote repository, one on another volume and the
+    lack of a backup put no backup byte on this disk, and the figure is then null with the reason, never 0.
+    """
+    from . import vault_backup
+    from .backup_repository import require_external_repository
+
+    deadline = time.monotonic() + STATUS_WALK_SECONDS
+    try:
+        config = vault_backup.load_config(vault)
+        if config is None:
+            return _Backups(None, False, "no backup is configured for this vault")
+        repository = require_external_repository(vault, config.repository)
+        if repository is None:
+            return _Backups(None, False, "the backup repository is remote, so it uses none of this disk")
+        if repository.stat().st_dev != vault.stat().st_dev:
+            return _Backups(None, False, "the backup repository is on another volume")
+        return _Backups(_allocated(repository, deadline), True)
+    except FileNotFoundError:
+        return _Backups(None, None, "the backup repository does not exist yet")
+    except vault_backup.ConfigError:
+        return _Backups(None, None, "the backup configuration cannot be read")
+    except (OSError, ValueError, TimeoutError):
+        return _Backups(None, None, "the backup repository could not be measured in time")
 
 
 def refusal_facts(vault: Path | None) -> RefusalFacts:
@@ -262,9 +291,11 @@ def report(vault: Path) -> dict[str, object]:
 
     The categories are disjoint. `originals` is the plaintext bytes that the last inventory recorded for the bound
     originals on the volume, as of `originals_observed_at`; `state` and `backups` are allocated bytes read now.
-    `other` is the volume's used bytes now less those, so it counts everything else on the disk. It is None when
-    an input is unknown or the inputs disagree (they sum to more than the used bytes), and `other_as_of` names
-    the inventory time that it rests on. State on another volume is not subtracted from this one.
+    `backups` is the configured local backup repository when it is on this volume, else None with
+    `backups_unknown_reason`. `other` is the volume's used bytes now less those, so it counts everything else on
+    the disk. It is None when an input is unknown or the inputs disagree (they sum to more than the used bytes),
+    and `other_as_of` names the inventory time that it rests on. State or backups on another volume are not
+    subtracted from this one.
     `cached_originals_bytes` is a part of `originals` that eviction can free, not a category.
     """
     from . import media_store
@@ -282,30 +313,31 @@ def report(vault: Path) -> dict[str, object]:
     except (OSError, ValueError):
         pass
     recorded = media_store.recorded_local_originals(vault)
-    state = _state_bytes(vault)
+    state, backups = _state_bytes(vault), _backup_bytes(vault)
     try:
         cached: int | None = media_store.cached_bytes(vault, seconds=STATUS_WALK_SECONDS)
     except (media_store.MediaStoreError, OSError, TimeoutError):
         cached = None
     originals = None if recorded is None else recorded["bytes"]
-    if used is None or originals is None or state.on_vault_volume is None:
+    if used is None or originals is None or state.on_vault_volume is None or backups.on_vault_volume is None:
         other = None
     else:
-        counted = originals + (state.state + state.backups if state.on_vault_volume else 0)
+        counted = originals + (state.state if state.on_vault_volume else 0) + (backups.bytes or 0)
         other = used - counted if used >= counted else None
     return {
         "measured_at": measured_at,
         "total_bytes": total,
         "free_bytes": free,
         "used_bytes": used,
-        "hard_floor_bytes": None if floors is None else floors[1],
-        "upload_floor_bytes": None if floors is None else floors[0],
+        "hard_floor_bytes": None if floors is None else floors.hard,
+        "upload_floor_bytes": None if floors is None else floors.upload,
         "categories": {
             "originals": originals,
             "state": state.state,
-            "backups": state.backups,
+            "backups": backups.bytes,
             "other": other,
         },
+        "backups_unknown_reason": backups.reason,
         "cached_originals_bytes": cached,
         "state_on_vault_volume": state.on_vault_volume,
         "originals_observed_at": None if recorded is None else recorded["observed_at"],
@@ -317,9 +349,9 @@ def warning(vault: Path) -> str | None:
     """One line telling the owner that the disk is close to refusing writes, or that a save has waited too long.
 
     None when nothing is wrong or the figures are unknown: an unknown reading never raises an alarm. The line
-    leads with the outcome. A vault with no upload floor is measured against the volume-sized hard floor anyway,
-    though nothing stops its saves; below its upload floor, a vault that has evicted originals also hears that
-    they cannot come back until space frees.
+    leads with the outcome. Each recall asks for it, so it reads the volume, the owner's policy, one recorded
+    inventory and the oldest open save by two index seeks, and never counts the queue. Below its upload floor, a
+    vault that has evicted originals also hears that they cannot come back until space frees.
     """
     from . import media_store, write_intake
 
@@ -327,21 +359,21 @@ def warning(vault: Path) -> str | None:
     try:
         floors = media_capacity.floors(vault)
         usage = shutil.disk_usage(vault)
-        hard = floors[1] if floors is not None else media_capacity.volume_hard_floor(vault)
     except (OSError, ValueError):
-        floors, usage, hard = None, None, 0
-    if usage is not None:
+        floors = usage = None
+    if usage is not None and floors is not None:
         free = usage.free
-        if free < max(WARNING_FLOOR_MULTIPLE * hard, WARNING_VOLUME_FRACTION * usage.total):
-            lines.append(f"Evermatter's disk has {_gb(free)} free; saves stop at {_gb(hard)}." if floors is not None
-                         else f"Evermatter's disk has {_gb(free)} free and no floor is set, so nothing stops saves "
-                              "before it fills.")
-        recorded = media_store.recorded_local_originals(vault) if floors is not None and free < floors[0] else None
+        if free < max(WARNING_FLOOR_MULTIPLE * floors.hard, WARNING_VOLUME_FRACTION * usage.total):
+            lines.append(f"Evermatter's disk has {_gb(free)} free; saves stop at {_gb(floors.hard)}." if floors.hard
+                         else f"Evermatter's disk has {_gb(free)} free and its hard floor is off, so nothing stops "
+                              "saves before it fills.")
+        # A hydration of a large original meets the upload floor, or the hard floor where none is set.
+        hydration = floors.hard if floors.upload is None else floors.upload
+        recorded = media_store.recorded_local_originals(vault) if free < hydration else None
         if recorded is not None and recorded["evicted"]:
-            lines.append(f"Files that Evermatter moved off this disk cannot come back until {_gb(floors[0])} is free.")
-    queued = write_intake.status(vault)
-    age = queued.get("oldest_open_age_seconds") if isinstance(queued, dict) else None
-    if isinstance(age, (int, float)) and age > QUEUE_WARNING_SECONDS:
+            lines.append(f"Files that Evermatter moved off this disk cannot come back until {_gb(hydration)} is free.")
+    age = write_intake.oldest_open_age(vault)
+    if age is not None and age > QUEUE_WARNING_SECONDS:
         lines.append(f"A queued save has waited {int(age // 60)} minutes.")
     return " ".join(lines) or None
 
@@ -360,5 +392,7 @@ def describe(figures: dict[str, object]) -> str:
     assert isinstance(categories, dict)
     parts = ", ".join(f"{name} {size(categories[name])}" for name in ("originals", "state", "backups", "other"))
     floor = "no floor set" if figures["hard_floor_bytes"] is None else f"saves stop at {size(figures['hard_floor_bytes'])}"
+    why = f" Backups unknown: {figures['backups_unknown_reason']}." if categories["backups"] is None and \
+        figures.get("backups_unknown_reason") else ""
     return (f"{size(figures['free_bytes'])} free of {size(figures['total_bytes'])}; {floor}. "
-            f"In use: {parts}; {size(figures['cached_originals_bytes'])} of the originals are cached copies.")
+            f"In use: {parts}; {size(figures['cached_originals_bytes'])} of the originals are cached copies.{why}")

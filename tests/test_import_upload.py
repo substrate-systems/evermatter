@@ -33,6 +33,7 @@ from exomem import (
     held_uploads,
     import_stage,
     import_upload,
+    media_capacity,
     server,
     server_auth,
     server_transfer,
@@ -489,6 +490,8 @@ def test_the_import_runs_on_a_platform_without_statvfs_or_sync(agent, duplicate_
     monkeypatch.delattr(os, "sync", raising=False)
     # Windows answers `shutil.disk_usage` itself; the POSIX version needs `os.statvfs`.
     monkeypatch.setattr(shutil, "disk_usage", lambda path: types.SimpleNamespace(total=1 << 40, used=0, free=1 << 40))
+    # Windows reads the allocation unit through its own API, which a Linux run cannot call.
+    monkeypatch.setattr(media_capacity, "_allocation_unit", lambda _vault: 4096)
 
     done = _journey_to_done(agent, pack({f"doc{n}.pdf": PDF + bytes([n]) for n in range(3)}))[-1]
 
