@@ -490,8 +490,9 @@ def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(s
     listings = {
         f"{kb}/index.md": (
             "# Index\n\n## Counts\n\n- Sources: 3 (papers: 2, sealed: 1)\n\n## Recent activity\n\n"
-            f"- 2026-01-02 — Added [[{kb}/Sources/Papers/Withheld study]]\n"
-            f"- 2026-01-01 — Added [[{kb}/Sources/Papers/Open study]]\n"
+            # The format that `add` writes: the page's path as inline code and its title in quotes.
+            '- 2026-01-02 — `Sources/Papers/Withheld study` (source, papers, mobile capture via exomem) — "Withheld study"\n'
+            '- 2026-01-01 — `Sources/Papers/Open study` (source, papers, mobile capture via exomem) — "Open study"\n'
         ),
         f"{kb}/Sources/index.md": (
             "# Sources\n\n## By type\n\n"
@@ -506,7 +507,7 @@ def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(s
             "# Log\n\n---\n\n"
             "## [2026-01-03] edit | Notes/Reading list\n\n> Linked `Sources/Papers/Withheld study`.\n\n"
             "## [2026-01-02] add | Sources/Papers/Withheld study\n\n> Captured a study.\n\n"
-            "## [2026-01-01] add | Sources/Papers/Open study\n\n> Captured a study.\n"
+            "## [2026-01-01] add | Sources/Papers/Open study\n\n> Linked `Sources/Papers/Open study`.\n"
         ),
     }
     write.commit(writer, write.StoreChange(
@@ -567,10 +568,14 @@ def test_a_restricted_listing_shows_no_count_or_old_name_of_a_withheld_page(stor
     listings = {
         f"{kb}/index.md": (
             "# Index\n\n## Counts\n\n- Notes (research): 2\n- Notes: 2\n\n## Recent activity\n\n"
-            f"- 2026-01-02 — Moved [[{kb}/Notes/Research/Old plan]]\n"
+            # The format that `note` writes, for a page that has since moved away.
+            '- 2026-01-02 — `Notes/Research/Old plan` (research, mobile via exomem) — "Old plan"\n'
             f"- 2026-01-01 — Added [[{kb}/Sources/Papers/Open study]]\n"
         ),
-        f"{kb}/Notes/index.md": "# Notes\n\n## By type\n\n### Research — project-scoped synthesis (2)\n",
+        f"{kb}/Notes/index.md": (
+            "# Notes\n\n## By type\n\n### Research — project-scoped synthesis (2)\n\n"
+            "### Retired folder — no longer registered (3)\n"
+        ),
         f"{kb}/log.md": (
             "# Log\n\n---\n\n"
             "## [2026-01-02] add | Notes/Research/Old plan\n\n> Captured a plan.\n\n"
@@ -593,6 +598,7 @@ def test_a_restricted_listing_shows_no_count_or_old_name_of_a_withheld_page(stor
 
     assert "- Notes (research): 0" in external[f"{kb}/index.md"]
     assert "### Research — project-scoped synthesis (0)" in external[f"{kb}/Notes/index.md"]
+    assert "### Retired folder — no longer registered (0)" in external[f"{kb}/Notes/index.md"]
     for body in external.values():
         assert "Old plan" not in body
     assert "Open study" in external[f"{kb}/index.md"] and "Open study" in external[f"{kb}/log.md"]

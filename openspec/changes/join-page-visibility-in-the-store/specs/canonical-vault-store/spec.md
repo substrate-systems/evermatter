@@ -371,6 +371,35 @@ A sidecar file that a batch adds SHALL get its own registry and the same schema-
 - **WHEN** a sidecar file that a batch added holds a table that its registry does not list
 - **THEN** the schema-walk check fails and names the table
 
+### Requirement: A restricted request takes one page cut per floor
+
+A filtering caller's store-mode request SHALL decide each stored page by membership in one page cut per floor (D9). A kept cut SHALL serve only while every input it was read from is unchanged.
+
+#### Scenario: A kept cut is read again after any input changes
+
+- **WHEN** one input of a kept cut changes, such as a commit, a scope-set pass, a policy edit or another caller term
+- **THEN** the next request reads the cut again instead of reusing it
+
+#### Scenario: A stored page costs no release decision of its own
+
+- **WHEN** a filtering caller's `find`, unit lane, activation or listing reads pages that the store holds
+- **THEN** no stored page is decided one by one before the terminal postfilter
+
+### Requirement: A restricted caller reads the generated listings without withheld pages
+
+A filtering caller SHALL read a generated listing without entries that name a withheld page or no page, with counts of released pages only, under the hash of that text (D9).
+
+#### Scenario: A withheld page leaves no trace in a restricted caller's listing
+
+- **WHEN** a restricted caller reads the top index, whose recent activity names a withheld page as inline code, and its Notes counts include withheld pages
+- **THEN** the answer holds no entry for the withheld page and counts only released pages
+- **AND** its hash differs from the stored listing's, so a write that guards on it does not overwrite the stored listing
+
+#### Scenario: A moved page's old name stays out
+
+- **WHEN** a listing entry names a page under a name that no page answers to any more
+- **THEN** a restricted caller's listing omits the entry
+
 ### Requirement: StoreSnapshot methods read by their use
 
 Governance, builders, writer checks and reads of caller-named paths MAY use trusted views. `children`, `page_paths` and `page_bodies_before` SHALL use trusted views. Shared listings SHALL keep trusted views for writers and builders. Caller-facing trusted reads SHALL filter each page before returning or counting it. Task 6.4 SHALL move caller-facing listings to governed views.

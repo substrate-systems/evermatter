@@ -1315,9 +1315,10 @@ def released_listing(
 
     The generated listings are the top ``index.md``, ``log.md`` and the ``index.md`` of Sources, Notes and Entities.
     An entry is a ``log.md`` section or a list item of an index. Each entry that ``withholds`` refuses is omitted, and
-    so is each entry whose page names ``undecided`` finds withheld or answered by no page (a page that moved or went),
-    and each item that links a folder holding no page that ``keep`` admits. ``undecided`` takes each name as the
-    spellings it may have: as written, and under the managed root. Each count is taken again over only the pages that
+    so is each entry with a page name that ``undecided`` finds withheld or answered by no page (a page that moved or
+    went, or inline code that names no page), and each item that links a folder holding no page that ``keep`` admits.
+    An entry's names are its wikilinks, its inline-code spans and a log entry's heading path; a link to a folder that
+    holds a released page names no page. ``undecided`` takes each name as written and under the managed root. Each count is taken again over only the pages that
     ``keep`` admits, with the rewriters that keep the stored counts; a count row of a type with no such page reads 0.
     ``keep`` decides vault-relative paths.
     In file mode the listing stays as stored: file mode has no page cut, and D15 retires it (task 6.2).
@@ -1378,6 +1379,14 @@ def released_listing(
                 entities_counts=entities_counts,
             )
         if kind == "notes":
+            owners = _notes_owners(home_set, vault_root)
+            titled = {title.casefold() for owner in owners for title in owner.titles}
+            # A heading of no registered folder keeps its stored count in the refresh; here it reads 0.
+            logical = _NOTES_H3_COUNT.sub(
+                lambda m: m.group(0) if m.group("name").strip().casefold() in titled
+                else f"{m.group(1)}{m.group(3) or ''} (0)",
+                logical,
+            )
             return _refresh_notes_subindex_text(
                 logical,
                 counts_by_type=notes_counts,
@@ -1445,9 +1454,11 @@ def _released_items(
 
     kept = []
     for line in text.split("\n"):
-        # An index's entries are its generated list items; headings, prose and counts rows stay.
+        # An index's entries are its generated list items; headings, prose and counts rows stay. A writer names an
+        # entry's page as a wikilink or as inline code (`add`, `note` and `preserve` write its path in backticks).
         if line.lstrip().startswith("- "):
             targets = [match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)]
+            targets += _code_spans(line)
             if (
                 withholds(line)
                 or any(_folder(target) in hidden_folders for target in targets)
@@ -1456,6 +1467,11 @@ def _released_items(
                 continue
         kept.append(line)
     return "\n".join(kept)
+
+
+def _code_spans(text: str) -> list[str]:
+    """The inline-code spans of ``text``, line by line: the odd pieces between backticks."""
+    return [piece.strip() for line in text.split("\n") for piece in line.split("`")[1::2] if piece.strip()]
 
 
 def _spellings(name: str) -> tuple[str, ...]:
@@ -1467,11 +1483,10 @@ def _spellings(name: str) -> tuple[str, ...]:
 def _released_log(
     text: str, *, withholds: Callable[[str], bool], undecided: Callable[[Iterable[tuple[str, ...]]], bool],
 ) -> str:
-    """``log.md`` without the entries that name a page the caller may not read.
+    """``log.md`` without the entries that name a page the caller may not read or that no page answers.
 
     An entry is a ``## [<stamp>] <op> | <title>`` section, as ``vault.prepend_log_entry`` writes it. Its title is the
-    page's path, and its body's wikilinks are escaped as inline code (``escape_wikilinks_for_log``), so the entry is
-    decided with each of those spans read as the wikilink it was.
+    page's path, and its body's wikilinks are escaped as inline code (``escape_wikilinks_for_log``).
     """
     sep = text.find(LOG_SEPARATOR)
     start = 0 if sep == -1 else sep + len(LOG_SEPARATOR)
@@ -1481,13 +1496,11 @@ def _released_log(
     for section in sections[1:]:
         heading, _, body = section.partition("\n")
         title = heading.partition(" | ")[2].strip()
-        # Odd pieces between backticks are the escaped wikilinks' targets (`escape_wikilinks_for_log`). The log
-        # writes a managed page's path relative to the managed root, so each name is also read from there.
-        names = [title] if title else []
-        names += [piece.strip() for line in body.split("\n") for piece in line.split("`")[1::2] if piece.strip()]
-        links = [f"[[{form}]]" for name in names for form in (name, managed_join(name))]
-        # The heading names the entry's page, which must still answer; an inline-code span may be any code.
-        if withholds("\n".join((section, *links))) or (title and undecided([_spellings(title)])):
+        # The heading names the entry's page, and its body's escaped wikilinks are inline code
+        # (`escape_wikilinks_for_log`). Each name must answer as a page the caller may read: a span that names no
+        # page, such as other code, withholds the entry too, which only thins a restricted caller's log.
+        names = ([title] if title else []) + _code_spans(body)
+        if withholds(section) or undecided(_spellings(name) for name in names):
             continue
         kept.append(section)
     return head + "".join(kept)
