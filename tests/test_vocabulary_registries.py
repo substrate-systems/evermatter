@@ -1424,3 +1424,23 @@ def test_a_new_relation_under_a_directed_parent_saves_without_a_warning(
     saved = _relation_save(call, "save-relations", "x.endorses", {"parent": "supports", "description": "Backs"})
 
     assert "warnings" not in saved
+
+
+def test_a_relation_saved_through_infer_without_a_direction_warns_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The infer save takes a whole overlay, and it saved a new relation symmetric without a word."""
+    vault, call = _served(tmp_path, monkeypatch)
+    inferred = call("schema_memory", {"subject": "relations", "operation": "infer"})
+    proposal = inferred["proposal"]
+    proposal["extensions"]["x.prescribes"] = dict(_PRESCRIBES)
+
+    saved = call("schema_memory", {
+        "subject": "relations", "operation": "infer", "save": True, "proposal": proposal,
+        "expected_hash": inferred["content_hash"], "why": "promote a relation the pages use",
+    })
+
+    [warning] = saved["warnings"]
+    assert warning.startswith("RELATION_DIRECTION_INHERITED: x.prescribes is symmetric, inherited from relates_to;")
+    assert "`direction: directed`" in warning
+    assert "x.prescribes" in relation_registry.load_registry(vault).extensions

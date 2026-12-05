@@ -14989,6 +14989,9 @@ def op_schema_memory(
                     if current.aliases.get(label) == canonical:
                         observed.add(label)
                 held = _held_snapshots(vault_root, (relation_registry_module.SPEC,))
+                from .vocabulary import load as load_vocabulary
+
+                before = load_vocabulary(relation_registry_module.SPEC, vault_root)
                 result["saved"] = relation_registry_module.save_registry(
                     vault_root,
                     proposal,
@@ -14997,6 +15000,18 @@ def op_schema_memory(
                     why=why,
                     operation="infer",
                 )
+                # The infer save takes a whole overlay: an extension row without `direction` left it unstated.
+                rows = proposal.get("extensions") if isinstance(proposal, dict) else None
+                notices = relation_registry_module.inherited_direction_findings(
+                    before.entries,
+                    load_vocabulary(relation_registry_module.SPEC, vault_root).entries,
+                    [
+                        key for key, row in (rows if isinstance(rows, dict) else {}).items()
+                        if not (isinstance(row, dict) and row.get("direction"))
+                    ],
+                    "direction",
+                )
+                result.update(vocabulary_contract.warnings_of(notices))
                 result.update(_document_receipt(vault_root, held, result["saved"]["history"]["version"]))
             return result
         if save:
