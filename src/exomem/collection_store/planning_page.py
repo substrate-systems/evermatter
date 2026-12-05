@@ -1,4 +1,4 @@
-"""One current Planning page over an admitted store snapshot."""
+"""One current Planning page: a seek over an admitted store snapshot, else the ordinary query for the same scope."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import datetime as dt
 import json
 from contextlib import closing
 
-from .. import memory_refs, planning, record_governance
+from .. import collection_refs, memory_refs, planning, record_governance
 from ..governance import egress
 from ..query_engine import reference_resolution, runtime, typed_rows, validation
 from ..structured_collections import CollectionError
@@ -21,12 +21,8 @@ _SUMMARIES = {
     "items": "Current plans found for this scope.",
     "none": "No matching readable plans were found in this scope.",
     "partial": "I could check part of the current plan. Some items or details are missing from this page.",
-    "unavailable": "I could not check the current plan for this scope.",
-    "timed_out": "The current plan read timed out.",
 }
 _MAX_ROWS = 100
-# Charge the entire unindexed set at a fixed ceiling, independent of the requested page size.
-_MAX_UNINDEXED_ROWS = 32
 _WIRE_LIMIT = runtime.MAX_RESULT_BYTES
 
 
@@ -41,12 +37,12 @@ def validate_request(values, supplied):
         expected.add("limit")
     if (values["bounded"] is not True or supplied != expected
             or type(limit) is not int or not 1 <= limit <= _MAX_ROWS):
-        _invalid_arguments(f"bounded needs a collection and either a date window or a stable plan_id. "
-                           f"A supplied limit must be between 1 and {_MAX_ROWS}.")
+        _invalid_arguments("a current read takes one collection and either a date window or a stable plan_id; "
+                           f"a limit must be between 1 and {_MAX_ROWS}")
     if named:
         identity = values["plan_id"]
         if not isinstance(identity, str) or memory_refs.normalize_id(identity) != identity:
-            _invalid_arguments("bounded plan_id must be the stable plan_id from a Planning row")
+            _invalid_arguments("plan_id must be the stable plan_id from a Planning row")
         return
     try:
         start, end = (dt.date.fromisoformat(values[key]) for key in ("date_from", "date_to"))
@@ -56,7 +52,7 @@ def validate_request(values, supplied):
     except (ValueError, TypeError):
         valid = False
     if not valid:
-        _invalid_arguments("date_from and date_to must be ordered absolute YYYY-MM-DD dates")
+        _invalid_arguments("a date window takes date_column, and date_from and date_to as ordered YYYY-MM-DD dates")
 
 
 def _limit(arguments):
@@ -64,43 +60,129 @@ def _limit(arguments):
     return given if given is not None else (1 if arguments.get("plan_id") is not None else _MAX_ROWS)
 
 
-def outcome(state, *, scope=None):
-    return {"user_summary": _SUMMARIES[state], "state": state, "scope": scope, "rows": [],
-            "generated_at": dt.datetime.now(dt.UTC).isoformat(), "derived": True}
+def _scope(collection_id, args):
+    selected = ("plan_id",) if "plan_id" in args else sorted(_DATE_FIELDS)
+    return {"collection": memory_refs.memory_ref(collection_id), **{name: args[name] for name in selected}}
 
 
 def read(writer, args):
-    """Apply the Planning scope before seeking and before releasing any rows."""
-    scope = None
+    """The page for one scope of a store collection.
+
+    The seek needs a ready index and one release for every row. Where it cannot serve the scope, the
+    ordinary query answers under its own limits or names what to change.
+    """
     try:
-        collection_id = writer._collection_row(args["collection"], facade_profile="planning")["collection_id"]
-        with runtime.read_session(writer.root, writer.handle.path) as session:
-            lookup = session.admit_lookup(collection_id, visit_rows=False)
-            manifest = lookup.manifest
-            planning.require_planning_profile(manifest)
-            if (lookup.source is not derived_rows.STORE or lookup.plan.item_key_withheld
-                    or not capability.summary_route_open(writer.root, manifest)):
-                return outcome("unavailable")
-            if "plan_id" in args:
-                if "lifecycle" not in lookup.plan.whole_fields:
-                    return outcome("unavailable")
-                row_ids = _identity_page(session, lookup, args["plan_id"])
-                more = False
-                scope = {"collection": memory_refs.memory_ref(collection_id), "plan_id": args["plan_id"]}
-            else:
-                date = manifest.schema.fields.get(args["date_column"])
-                if (not lookup.uniform or date is None or date.type != "date"
-                        or {args["date_column"], "lifecycle"} - lookup.plan.whole_fields):
-                    return outcome("unavailable")
-                scope = {"collection": memory_refs.memory_ref(collection_id),
-                         **{name: args[name] for name in sorted(_DATE_FIELDS)}}
-                row_ids, more = _date_page(session, lookup, args)
-            result = _project_page(session, lookup, scope, row_ids, more)
-        return result
-    except runtime.QueryError as error:
-        return outcome("timed_out" if error.code == "QUERY_TIMEOUT" else "unavailable", scope=scope)
-    except (CollectionError, CollectionStoreError, typed_storage.TypedStorageError):
-        return outcome("unavailable", scope=scope)
+        return _seek(writer, args)
+    except (runtime.QueryError, CollectionError, CollectionStoreError, typed_storage.TypedStorageError):
+        return _query_store(writer, args)
+
+
+def read_files(vault_root, args):
+    """The page for one scope of a collection that keeps its items in files."""
+    manifest = record_governance.resolve_collection(vault_root, args["collection"])
+    bodies = {}
+    result = planning.query(vault_root, manifest, **_query_arguments(args), bodies=bodies)
+    # A file item goes only to a reader of the whole file, so each returned row's body is admitted with it.
+    return _page_of(result, manifest, args, (
+        (row, row["item_version"], bodies.get(row["plan_id"]), True) for row in result["rows"]))
+
+
+def _seek(writer, args):
+    collection_id = writer._collection_row(args["collection"], facade_profile="planning")["collection_id"]
+    with runtime.read_session(writer.root, writer.handle.path) as session:
+        lookup = session.admit_lookup(collection_id, visit_rows=False)
+        manifest = lookup.manifest
+        planning.require_planning_profile(manifest)
+        if (lookup.source is not derived_rows.STORE or lookup.plan.item_key_withheld
+                or not capability.summary_route_open(writer.root, manifest)):
+            raise runtime.QueryError("QUERY_UNAVAILABLE")
+        if "plan_id" in args:
+            if "lifecycle" not in lookup.plan.whole_fields:
+                raise runtime.QueryError("QUERY_UNAVAILABLE")
+            row_ids, more = _identity_page(session, lookup, args["plan_id"]), False
+        else:
+            date = manifest.schema.fields.get(args["date_column"])
+            if (not lookup.uniform or date is None or date.type != "date"
+                    or {args["date_column"], "lifecycle"} - lookup.plan.whole_fields):
+                raise runtime.QueryError("QUERY_UNAVAILABLE")
+            row_ids, more = _indexed_date_page(session, lookup, args)
+        return _project_page(session, lookup, _scope(collection_id, args), row_ids, more)
+
+
+def _query_arguments(args):
+    if "plan_id" in args:
+        # One named item is found whatever its lifecycle.
+        return {"filters": [{"column": "plan_id", "op": "eq", "value": args["plan_id"]}], "lifecycle": "all", "limit": 1}
+    return {**{name: args[name] for name in _DATE_FIELDS}, "sort_by": args["date_column"], "limit": _limit(args)}
+
+
+def _query_store(writer, args):
+    with writer.read_collection(args["collection"], facade_profile="planning") as manifest:
+        try:
+            result = planning.query(writer.root, manifest, **_query_arguments(args))
+        except CollectionError as error:
+            if error.code != "QUERY_COST_LIMIT" or "plan_id" in args:
+                raise
+            raise CollectionError(error.code, "a date read of a collection this large needs an index on lifecycle, then "
+                                  f"{args['date_column']}, and the same access to every item", error.details) from error
+        cid, operation = manifest.collection_id, writer._operation
+        with closing(writer.connection.execute(
+            "SELECT i.item_key,i.row_id FROM json_each(?) p CROSS JOIN items i WHERE i.item_key=p.value AND i.collection_id=?",
+            (json.dumps([row["plan_id"] for row in result["rows"]]), cid),
+        )) as cursor:
+            ids = dict(cursor)
+        whole = operation.whole_rows(cid, governance.iter_subjects(
+            writer.connection, cid, operation.logical_vault_id, row_ids=list(ids.values())))
+        admitted = {key: row_id for key, row_id in ids.items() if row_id in whole}
+        bodies = _page_bodies(writer.connection, cid, list(admitted.values()))
+        # A reader of part of a row gets a version of what the page releases, as the seek gives.
+        owner = operation.field_plan(manifest).owner
+        return _page_of(result, manifest, args, (
+            (row, row["item_version"] if owner else None, bodies.get(admitted.get(row["plan_id"])),
+             row["plan_id"] in admitted)
+            for row in result["rows"]
+        ))
+
+
+def _page_of(result, manifest, args, rows):
+    """The compact page of one ordinary Planning reply. ``rows`` gives each row, its version, its body and whether
+    the caller may read that body."""
+    entries = ((row["plan_id"], {name: row[name] for name in manifest.schema.fields if name in row}, version, body, due)
+               for row, version, body, due in rows)
+    more = bool(result["truncated"] or result["unresolved_links"])
+    return _release(_fill(_reply(_scope(manifest.collection_id, args)), manifest.collection_id, entries, more), manifest)
+
+
+def _reply(scope):
+    return {"user_summary": _SUMMARIES["partial"], "state": "partial", "scope": scope, "rows": [],
+            "generated_at": dt.datetime.now(dt.UTC).isoformat(), "derived": True}
+
+
+def _fill(reply, collection_id, entries, more):
+    """Add rows while the reply fits the wire. A row whose body does not fit keeps its fields and marks the page partial.
+
+    An entry without a version is a partial reader's: its version covers only what the row releases here.
+    """
+    size = runtime.wire_bytes(reply)
+    for key, values, version, body, body_due in entries:
+        for part in ((body, None) if body is not None else (None,)):
+            row = {"collection_id": collection_id, "plan_id": key, "values": values, "item_version": version
+                   or governance.released_item_version(collection_id, key, values, body=part)}
+            if version is not None:
+                row["id"] = collection_refs.row_id("planning", row)
+            if part is not None:
+                row["body"] = part
+            entry_size = runtime.wire_bytes(row) + 2
+            if size + entry_size <= _WIRE_LIMIT:
+                break
+        else:
+            more = True
+            break
+        more = more or ("body" not in row and (body_due or body is not None))
+        reply["rows"].append(row)
+        size += entry_size
+    reply["state"] = "partial" if more else "items" if reply["rows"] else "none"
+    return reply
 
 
 def _identity_page(session, lookup, key):
@@ -112,19 +194,6 @@ def _identity_page(session, lookup, key):
     if subject is None or session._authorization.decision(subject).level < egress.LEVEL_FULL:
         return []
     return [subject.row_id]
-
-
-def _date_page(session, lookup, args):
-    """Prefer a ready seek. A fixed current-key probe can qualify a small collection."""
-    try:
-        return _indexed_date_page(session, lookup, args)
-    except runtime.QueryError as error:
-        # These closed query errors mean the ready index path cannot serve this window.
-        if error.code not in {  # nosemgrep: ep-word-membership
-            "QUERY_UNAVAILABLE", "QUERY_UNSUPPORTED", "QUERY_PROJECTION_BUILDING", "QUERY_PROJECTION_FAILED",
-        }:
-            raise
-    return _small_date_page(session, lookup, args)
 
 
 def _indexed_date_page(session, lookup, args):
@@ -151,36 +220,6 @@ def _indexed_date_page(session, lookup, args):
     return typed_rows.bounded_row_ids(admitted)
 
 
-def _small_date_page(session, lookup, args):
-    rows = session.connection.execute(
-        "SELECT row_id,item_key FROM item_rows INDEXED BY item_rows_current "
-        "WHERE collection_id=? AND retracted_txn IS NULL ORDER BY row_id LIMIT ?",
-        (lookup.collection_id, _MAX_UNINDEXED_ROWS + 1),
-    ).fetchall()
-    session.charge_visits(len(rows))
-    if len(rows) > _MAX_UNINDEXED_ROWS:
-        raise runtime.QueryError("QUERY_UNAVAILABLE")
-    keys = dict(rows)
-    column = args["date_column"]
-    fields = {name: lookup.plan.fields[name] for name in (column, "lifecycle")}
-    matches = []
-    with closing(typed_storage.selected_page_values(
-        session.connection, lookup.layout, list(keys), fields, max_bytes=_WIRE_LIMIT, check=session.check,
-    )) as selected:
-        for row_id, values in selected:
-            if values.get("lifecycle") != "active" or values.get(column) is None:
-                continue
-            try:
-                day = dt.date.fromisoformat(values[column]).isoformat()
-            except (TypeError, ValueError) as error:
-                raise runtime.QueryError("QUERY_UNAVAILABLE") from error
-            if args["date_from"] <= day <= args["date_to"]:
-                matches.append((day, keys[row_id], row_id))
-    matches.sort()
-    limit = _limit(args)
-    return [row_id for _, _, row_id in matches[:limit]], len(matches) > limit
-
-
 def _page_metadata(session, lookup, row_ids):
     """Batch current identities and the body permissions for the same selected rows."""
     conn, operation = session.connection, session._authorization
@@ -200,11 +239,11 @@ def _page_metadata(session, lookup, row_ids):
     return found, whole
 
 
-def _page_bodies(session, collection_id, row_ids):
+def _page_bodies(connection, collection_id, row_ids):
     """Read only bodies admitted for this page, with one cumulative byte budget."""
     if not row_ids:
         return {}
-    with closing(session.connection.execute(
+    with closing(connection.execute(
         "WITH candidates AS (SELECT p.key AS position,i.row_id,length(CAST(i.body AS BLOB)) AS bytes "
         "FROM json_each(?) p CROSS JOIN items i WHERE i.row_id=p.value AND i.collection_id=?), "
         "budget AS (SELECT row_id,sum(bytes) OVER (ORDER BY position) AS used "
@@ -217,9 +256,9 @@ def _page_bodies(session, collection_id, row_ids):
 
 
 def _project_page(session, lookup, scope, row_ids, more):
-    reply = outcome("none", scope=scope)
+    reply = _reply(scope)
     if not row_ids:
-        return _release(reply, lookup.manifest)
+        return _release(_fill(reply, lookup.collection_id, (), more), lookup.manifest)
     metadata, whole = _page_metadata(session, lookup, row_ids)
     fields = {}
     field_bytes = 0
@@ -238,7 +277,7 @@ def _project_page(session, lookup, scope, row_ids, more):
         if error.code != "QUERY_RESULT_TOO_LARGE":
             raise
         more = True
-    operation = session._authorization
+    conn, operation = session.connection, session._authorization
     links = record_governance._LinkProjector.create(
         session._root, lookup.manifest, policy=operation.policy, cold_index="never",
         authorize_path=operation.allows_file, authorize_paths=operation.allows_files,
@@ -246,37 +285,18 @@ def _project_page(session, lookup, scope, row_ids, more):
     )
     links.prime(fields.values())
     cid = lookup.collection_id
-    bodies = _page_bodies(session, cid, [row_id for row_id in row_ids if row_id in whole and row_id in fields])
-    reply["state"] = "partial" if more else "items"
-    size = runtime.wire_bytes({**reply, "state": "partial", "user_summary": _SUMMARIES["partial"]})
-    for row_id in row_ids:
-        session.check()
-        if row_id not in fields:
-            break
-        key, version, digest = metadata[row_id]
-        values = links(fields[row_id])
-        body = bodies.get(row_id)
-        row = {
-            "collection_id": cid, "plan_id": key,
-            "item_version": (tokens.item_version(cid, key, version, digest) if lookup.plan.owner
-                             else governance.released_item_version(cid, key, values, body=body)),
-            "values": values,
-        }
-        if body is not None:
-            row["body"] = body
-        entry_size = runtime.wire_bytes(row) + 2
-        if entry_size + size > _WIRE_LIMIT and "body" in row:
-            del row["body"]
-            if not lookup.plan.owner:
-                row["item_version"] = governance.released_item_version(cid, key, values)
-            entry_size = runtime.wire_bytes(row) + 2
-        if entry_size + size > _WIRE_LIMIT:
-            reply["state"] = "partial"
-            break
-        if row_id in whole and "body" not in row:
-            reply["state"] = "partial"
-        reply["rows"].append(row)
-        size += entry_size
+    bodies = _page_bodies(conn, cid, [row_id for row_id in row_ids if row_id in whole and row_id in fields])
+
+    def entries():
+        for row_id in row_ids:
+            session.check()
+            if row_id not in fields:
+                return
+            key, version, digest = metadata[row_id]
+            yield (key, links(fields[row_id]), tokens.item_version(cid, key, version, digest) if lookup.plan.owner else None,
+                   bodies.get(row_id), row_id in whole)
+
+    reply = _fill(reply, cid, entries(), more)
     if links.unchecked:
         reply["state"] = "partial"
     return _release(reply, lookup.manifest)
@@ -290,7 +310,7 @@ def _release(reply, manifest):
         or set(row["values"]) - set(manifest.schema.fields)
         for row in reply["rows"]
     ):
-        raise runtime.QueryError("QUERY_UNAVAILABLE")
+        raise CollectionError("PLAN_RESPONSE_TOO_LARGE", "Planning response is not safely representable")
     return egress.project(planning._PlanningEnvelope(reply), egress.LEVEL_FULL, kind="planning_page")
 
 

@@ -144,7 +144,7 @@ def plan_memory(
         if bounded is True:
             from .collection_store import planning_page
 
-            return planning_page.outcome("unavailable")
+            return planning_page.read_files(vault_root, {name: value for name, value in values.items() if value is not None})
         if action == "inspect":
             assert collection is not None
             return planning.inspect(vault_root, collection)

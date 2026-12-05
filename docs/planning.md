@@ -14,6 +14,9 @@ Markdown views at the existing paths.
 
 Use `query_plan_items`, `add_plan_item` and `edit_plan_item` for the daily work. Use the `plans` operations
 of `inspect_memory` and `manage_memory` to validate, create, revise, rebaseline or read the history of a collection.
+`query_plan_items` with `current` reads one page of current items, with their bodies, for a date window or one
+`plan_id`. A store collection with an index on `lifecycle`, then the date field, answers the window from that index;
+any other collection answers through the ordinary query, under its limits.
 Minimal capture creates a candidate work item in the authored
 `inbox` horizon. `edit_plan_item` is the explicit path for kind, status, priority,
 commitment, horizon, area, and parent changes; time never moves an item.
