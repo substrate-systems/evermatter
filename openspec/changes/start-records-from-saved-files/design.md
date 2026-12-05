@@ -50,7 +50,7 @@ A count from a read that the time limit stopped says "at least".
 
 Each listed collection has the ready preview calls that could be right, and the facts to choose by:
 
-- **A refresh.** One call for each saved import that has the same format and row path and takes its key from the matching path. Each names the mapped paths that this table lacks, and the import with the fewest comes first. An older export's import usually lacks none or a few, because exports often leave out empty values and an import accepts a row without them.
+- **A refresh.** One call for each saved import that has the same format and row path and takes its key from the matching path. Each names the mapped paths that this table lacks, and the import with the fewest comes first. A refresh rewrites every field that its mapping names, so a matched row that lacks a path loses its stored value. Each call therefore names the fields that it would clear and on how many of the matched rows that the lookup read. An older export's import usually lacks none or a few, because exports often leave out empty values and an import accepts a row without them.
 - **An extension.** The preview that drafts one (decision 3), when the table has paths that none of these saved imports maps, or when no saved import fits. The reply names those paths.
 
 Two files about the same rows can share a format, a row path and an id. So the server does not choose between a refresh and an extension. A file of the same kind shows few absent and few new paths, and another file shows many of both. Every call is a preview, so a wrong choice shows its effect before anything is written.
