@@ -386,12 +386,13 @@ async def test_records_wire_disclosure_matches_the_sidecar_commit(
                 else:
                     assert "Witnessed row" in response.text and len(committed_disclosures) <= 1
             elif cut in {"access-after-store-read", "access-during-origin"}:
-                # The fresh snapshot sees the exclusion and refuses for it, never for the lease
-                # (design D8).
-                assert source_proof_attempts == 1
-                assert "Witnessed row" not in response.text
-                assert "QUERY_RELEASE_CHANGED" in response.text
-                assert not committed_disclosures
+                # The exclusion lands after the page's proof, so the page is withheld. Under the exclusion the
+                # read's one fresh snapshot reads by the ordinary release path, beside the held store thread and
+                # never waiting for the lease (task 4.2, design D8). The exclusion names none of the page's rows.
+                assert source_proof_attempts == 1 and not holding.done()
+                assert response.status_code == 200
+                assert "Witnessed row" in response.text and "QUERY_RELEASE_CHANGED" not in response.text
+                assert len(committed_disclosures) == 1
             elif cut == "deadline-in-final-marker-check":
                 assert source_proof_attempts == 1
                 assert "Witnessed row" not in response.text

@@ -43,39 +43,24 @@ def test_default_compute_policy_is_host_cooperative(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.parametrize(
-    ("workers", "admission"), [("2", 1), ("3", 1), ("4", 2), ("8", 4), ("16", 4), ("64", 4)]
+    ("workers", "admission", "store_reads"),
+    [("2", 1, 1), ("3", 1, 1), ("4", 2, 2), ("8", 4, 6), ("16", 4, 13), ("64", 4, 55)],
 )
 def test_sync_override_matrix_preserves_general_capacity(
-    monkeypatch: pytest.MonkeyPatch, workers: str, admission: int
+    monkeypatch: pytest.MonkeyPatch, workers: str, admission: int, store_reads: int
 ) -> None:
     monkeypatch.setenv("EXOMEM_SYNC_WORKERS", workers)
-    monkeypatch.delenv("EXOMEM_STORE_READ_MEMORY_BYTES", raising=False)
 
     policy = runtime_resources.resolve_policy()
 
     assert policy.model_admission == admission
     assert policy.sync_workers - policy.model_admission >= 1
     assert policy.model_admission <= policy.sync_workers // 2
-    # Many workers keep a larger reserve; the default memory bound still leaves store reads a slot. Few
-    # workers bound the slots: store reads and the reserve leave a worker for saves where there are three.
-    assert policy.store_read_slots >= 1
+    # Store reads grow with the workers (design D6), and from three workers the reads that run and the reserve
+    # stay below them.
+    assert policy.store_read_slots == store_reads
     if policy.sync_workers > 2:
         assert policy.store_read_slots + policy.store_read_reserve < policy.sync_workers
-
-
-def test_the_reader_gate_takes_every_slot_that_its_memory_bound_holds(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Defect: the store-read slots stayed at two however much memory the bound left for more, so
-    reads queued at the gate for slots that the cell could hold (design D6)."""
-    monkeypatch.delenv("EXOMEM_STORE_READ_MEMORY_BYTES", raising=False)
-    monkeypatch.delenv("EXOMEM_SYNC_WORKERS", raising=False)
-
-    policy = runtime_resources.resolve_policy()
-
-    held = (policy.store_read_slots + policy.store_read_reserve) * runtime_resources.STORE_READ_SLOT_BYTES
-    assert held <= policy.store_read_memory < held + runtime_resources.STORE_READ_SLOT_BYTES
-    assert policy.store_read_reserve == 1
 
 
 @pytest.mark.parametrize(
@@ -85,8 +70,6 @@ def test_the_reader_gate_takes_every_slot_that_its_memory_bound_holds(
         ("EXOMEM_CPU_THREADS", "nope"),
         ("EXOMEM_SYNC_WORKERS", "1"),
         ("EXOMEM_SYNC_WORKERS", "nope"),
-        # Too little room for the reserve and one store read: no read would ever get a slot.
-        ("EXOMEM_STORE_READ_MEMORY_BYTES", "1"),
     ],
 )
 def test_invalid_budget_values_fail_closed(

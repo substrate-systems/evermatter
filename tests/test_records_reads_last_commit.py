@@ -8,6 +8,7 @@ the way MCP, REST and the CLI do. Invented names only.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import itertools
 import sqlite3
 import threading
@@ -33,11 +34,13 @@ QUERY = dict(action="query", collection=CID, columns=["title"], limit=10)
 
 @pytest.fixture(autouse=True)
 def two_store_read_slots_and_a_reserve(monkeypatch):
-    """These tests fill the reader gate by hand, two clients' reads at a time: size it for two store reads and
-    the reserve, whatever the default bound holds."""
+    """These tests fill the reader gate by hand, two clients' reads at a time: size each gate for two store reads
+    and a reserve of one, as the policy does at four sync workers, and leave every other share of the workers."""
     from exomem import runtime_resources
 
-    monkeypatch.setenv(runtime_resources.STORE_READ_MEMORY_ENV, str(3 * runtime_resources.STORE_READ_SLOT_BYTES))
+    resolve = runtime_resources.resolve_policy
+    monkeypatch.setattr(runtime_resources, "resolve_policy",
+                        lambda: dataclasses.replace(resolve(), store_read_slots=2, store_read_reserve=1))
 
 
 @contextmanager
@@ -694,6 +697,23 @@ def test_an_owner_read_waits_for_the_coordinator_slot_that_another_read_holds(se
             freed.join()
         assert "refused" not in reply and reply.get("coverage") != "unavailable", (name, reply)
 
+
+def test_a_title_lookup_that_the_coordinator_slot_outlasts_names_the_coordinator(service):
+    """Defect: a title lookup that waited out the coordinator slot answered that it could not check Records, with no
+    word of what it waited for. Its answer now names the writer coordinator."""
+    root = service.root
+    a_collection_with_title_lookup(root)
+    slot = writer_lease._PASSIVE_COORDINATOR_READ
+    assert slot.acquire(timeout=5)
+    # Another read's coordinator call holds the slot past the lookup's whole wait.
+    freed = threading.Timer(service.manager.client.config.timeout_seconds + 2, slot.release)
+    freed.start()
+    try:
+        reply = call(root, "record_memory", action="find_title", title="Lead")
+    finally:
+        freed.join()
+    assert reply.get("coverage") == "unavailable", reply
+    assert "writer coordinator" in reply["summary"], reply
 
 @contextmanager
 def governance_store_locked(root, seconds):
@@ -2039,10 +2059,8 @@ def test_a_records_deadline_charges_row_visits_on_the_snapshot_route():
 
 def test_a_queued_read_that_meets_the_held_coordinator_slot_gives_the_store_thread_back(service):
     """A read queued for the store thread never waits there for the sole passive coordinator slot, since every write
-    queued behind it would wait too. Its coordinator sample refuses at once; a read on its caller's thread waits.
-    A title lookup that meets the refusal names the coordinator, not a generic failure to check Records."""
+    queued behind it would wait too. Its coordinator sample refuses at once; a read on its caller's thread waits."""
     from exomem import request_budget
-    from exomem.collection_store import title_lookup
     from exomem.query_engine import runtime as query_runtime
 
     server, slot = runtime._server(service.root), writer_lease._PASSIVE_COORDINATOR_READ
@@ -2055,7 +2073,6 @@ def test_a_queued_read_that_meets_the_held_coordinator_slot_gives_the_store_thre
             sampled.append(("answered", time.monotonic() - started))
         except OpError as error:
             sampled.append((error.code, time.monotonic() - started))
-            sampled.append(title_lookup.unavailable(error.code)["summary"])
 
     assert slot.acquire(timeout=5)
     freed = threading.Timer(2.0, slot.release)  # another read's coordinator call
@@ -2068,7 +2085,6 @@ def test_a_queued_read_that_meets_the_held_coordinator_slot_gives_the_store_thre
         freed.join()
     code, seconds = sampled[0]
     assert code == "WRITER_COORDINATOR_UNAVAILABLE" and seconds < 0.5, sampled
-    assert "writer coordinator" in sampled[1], "the title lookup's answer names what it waited for"
 
 
 @pytest.mark.timeout(180)  # it seeds 100,000 rows, and the stop copies them to the replica

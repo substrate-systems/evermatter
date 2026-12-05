@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import record_formats, request_budget, runtime_resources
+from .. import record_formats, request_budget
 from .. import structured_collections as collections
 from ..collection_store import connection, derived_rows, governance, reader_gate, typed_storage
 from ..governance import membership
@@ -57,9 +57,8 @@ PROFILES = {
                   "max_groups": 1000, "max_state_bytes": 8 * _MIB},
     # The retained Records query (record_formats.query_collection), never a caller's choice: its load
     # target is a filtered page over 100,000 rows within 1 s, which a 200 ms budget cannot scan.
-    "records": {"timeout_ms": 1000, "max_row_visits": 100_000,
-                "max_temp_bytes": runtime_resources.RECORDS_TEMP_BYTES, "max_groups": 1000,
-                "max_state_bytes": 8 * _MIB},
+    "records": {"timeout_ms": 1000, "max_row_visits": 100_000, "max_temp_bytes": 64 * _MIB,
+                "max_groups": 1000, "max_state_bytes": 8 * _MIB},
 }
 #: The wall-clock bound on any query deadline. The budget counts the request thread's CPU, so time
 #: spent waiting for the GIL behind in-process background threads is not the query's cost; this

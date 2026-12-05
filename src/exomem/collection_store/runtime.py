@@ -2586,6 +2586,7 @@ class StoreServer:
         # The snapshot route takes no checkout and no reader of the writer handle (design D2).
         borrow = borrow and not records_query
         snapshot_release = not borrow and not records_query and title_preflight is None
+        restricted = False
         with ExitStack() as scope:
             scope.enter_context(state_paths.resolution_scope())
             if not borrow and not title_preflight:
@@ -2612,19 +2613,10 @@ class StoreServer:
                 wire = current_records_release() if records_query else None
                 # A release that can differ by row, by path or by connector reads by the ordinary release path,
                 # on the read's own snapshot (design D5): the Records snapshot proof covers only the owner's
-                # uniform release.
-                if records_query and (empty_policy is False or access_state[1]["excluded"]
-                                      or not self.permits_records_snapshot()
-                                      or wire is not None and not wire.before[1]):
-                    # Derived and typed-v1 collections queue for every caller until S3 moves them (design D5).
-                    # The read's slot covers this one-row lookup.
-                    entry = None if initial is None or collection is None else initial.selected(self.root, collection)
-                    if entry is not None:
-                        with connection.store_reader(runtime.path) as probe:
-                            off_route = connection.records_snapshot_exit(probe, entry["collection_id"])
-                        if off_route is not None and not off_route.beside:
-                            return ordinary(scope, off_route.reason, bounded_records=True)
-                    return read_inside(scope, "restricted_release")
+                # uniform release. The read first takes the owner's admission and collection check below.
+                restricted = records_query and (empty_policy is False or access_state[1]["excluded"]
+                                                or not self.permits_records_snapshot()
+                                                or wire is not None and not wire.before[1])
                 scope.enter_context(access.bind_bounded_policy(self.root, access_state))
                 if snapshot_release:
                     connector_stamp = connector_boundary.release_stamp(self.root)
@@ -2750,12 +2742,16 @@ class StoreServer:
                         raise connection.readers_busy("no snapshot reader was free; send the same read again") from None
                     refusal = query_runtime.records_refusal(error, deadline)
                     raise OpError(refusal.code, refusal.reason, details=refusal.details) from None
-                if not qualified:
-                    exit = (connection.records_snapshot_exit(reader, entry["collection_id"])
-                            or connection.RecordsSnapshotIneligible("collection_not_served"))
-                    if exit.beside:
-                        return read_inside(scope, exit.reason)
-                    return ordinary(scope, exit.reason, bounded_records=True)
+                # Derived and typed-v1 collections queue for every caller until S3 moves them. A collection
+                # that the snapshot route reads whole, and a restricted read of any collection, read by the
+                # ordinary release path on this commit (design D5).
+                off_route = None if qualified else (
+                    connection.records_snapshot_exit(reader, entry["collection_id"])
+                    or connection.RecordsSnapshotIneligible("collection_not_served"))
+                if off_route is not None and not off_route.beside:
+                    return ordinary(scope, off_route.reason, bounded_records=True)
+                if restricted or off_route is not None:
+                    return read_inside(scope, "restricted_release" if restricted else off_route.reason)
             else:
                 reader = scope.enter_context(connection.store_reader(runtime.path, handle.readers if borrow else None))
             # Read before the snapshot begins; a selection this proof cannot name reads the derived file.
