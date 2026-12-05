@@ -1948,6 +1948,14 @@ def register_transfer_routes(
             with principal_module.request_scope(who):
                 try:
                     await check_destination(held)
+                    if held and (destination := ticket_record.get("destination")) is not None:
+                        # A save on arrival is decided at open, not after every part has arrived. Its name is not
+                        # checked for existence: the save renames a file that clashes.
+                        artifact, _ = preserve_module.evidence_artifact(
+                            vault_root, scope=destination["scope"], category=destination["category"],
+                            filename=target["filename"], raw_protection=False,
+                        )
+                        preserve_module.admit_destination(vault_root, artifact)
                 except (OpError, ValueError) as exc:
                     error = error_dict(exc)
                     raise upload_sessions.SessionError(error["code"], error["message"], 400) from exc

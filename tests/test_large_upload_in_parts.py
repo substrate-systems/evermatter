@@ -174,6 +174,32 @@ def test_evidence_sent_in_parts_to_its_destination_is_saved_on_arrival(upload_en
 
 
 @needs_shell
+def test_a_refused_destination_is_refused_when_its_upload_opens(upload_env, monkeypatch):  # noqa: F811
+    """Catches a save on arrival whose refused destination surfaces only after every part has arrived."""
+    vault, who, *_, receiver = upload_env
+    monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
+    monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
+    scope = preserve.evidence_folder(vault, "Case", "Recordings").parent
+    scope.parent.mkdir(parents=True, exist_ok=True)
+    scope.write_text("a file where the scope folder would go", encoding="utf-8")
+
+    with _listening(receiver) as listener:
+        async def ask():
+            async with Client(server.build_server(require_auth=False)) as client:
+                return (await client.call_tool("upload_files", {
+                    "lane": "evidence", "scope": "Case", "category": "Recordings",
+                    "expected_sha256": hashlib.sha256(_DATA).hexdigest(), "size_bytes": len(_DATA),
+                    "filename": "recording.bin"})).structured_content
+
+        reply = asyncio.run(ask())
+        [opening] = [step for step in reply["next"] if step["step"] == "open"]
+        opened = _shell(opening["shell"], listener, token=reply["token"])
+
+    assert opened.split(None, 2)[1] == "400" and "WRITE_REFUSED" in opened
+
+
+@needs_shell
 def test_a_source_sent_in_parts_keeps_its_import_identity(upload_env, tmp_path, monkeypatch):  # noqa: F811
     """Catches a session hold that drops the import identity, so a replayed import stores the file twice."""
     original = tmp_path / "meeting.bin"
