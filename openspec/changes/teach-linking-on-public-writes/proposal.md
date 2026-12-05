@@ -17,7 +17,7 @@ This reverses one decision of the archived `capture-identities-at-write-time` ch
 
 ## Non-goals
 
-- No new argument on `add_observation` (a declared `mentions` or `referents` list). Neither shape has been measured against wikilinks: one was dropped before measurement, the other stopped after one inconclusive round. It is reopened when either measure stays low over the 4 weeks after release: the share of public-surface writes that introduce a name with no page and wikilink it (below one half), or the share of names offered in `undeclared_referents` blocks that an Entity creation from the same write follows (below one third). Neither has been measured yet; task 3.2 records the baselines.
+- No new argument on `add_observation` (a declared `mentions` or `referents` list). Neither shape has been measured against wikilinks: one was dropped before measurement, the other stopped after one inconclusive round. It is reopened when either measure stays low over the 4 weeks after release: the share of public-surface writes introducing a name with no page that wikilink it, counted by a blind model judge on a sample, since the server never reads prose (below one half), or the share of names offered in `undeclared_referents` blocks that an Entity creation from the same write follows (below one third). Neither has been measured yet; task 3.2 records the baselines.
 - No change to the refusal for an unresolved relationship end. Nothing shows the 2026-12-05 agent used `links`, and the same refusal covers a missing unit fragment, where "create an Entity" would be wrong.
 - The server never reads prose to find names, and never chooses an entity type.
 
