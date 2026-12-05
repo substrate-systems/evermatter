@@ -4174,7 +4174,7 @@ class EpistemicGraphIndex:
             reserved_paths._subsystem_authority_scope("epistemic_graph"),
             reserved_paths._identity_coordination_scope(
                 self.vault_root, descriptor_ids=("graph-store",),
-                identity_may_change=False, deadline=deadline,
+                deadline=deadline,
             ),
         ):
             try:

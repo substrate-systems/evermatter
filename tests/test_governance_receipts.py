@@ -36,6 +36,7 @@ from exomem import (
     request_budget,
     reserved_paths,
     state_paths,
+    writer_lease,
 )
 from exomem import reconcile as reconcile_module
 from exomem.governance import egress, receipts, store
@@ -2178,6 +2179,7 @@ def test_delete_and_recovery_keep_the_warm_private_identity_inventory_current(va
 
 @pytest.mark.parametrize("changed", ["destination", "temporary"])
 def test_lifecycle_replacement_preserves_the_file_changed_during_staging(vault, monkeypatch, changed):
+    from exomem import held_fs
     from exomem.governance import lifecycle
 
     root = lifecycle._tombstone_root(vault)
@@ -2186,20 +2188,17 @@ def test_lifecycle_replacement_preserves_the_file_changed_during_staging(vault, 
     original = b'{"state":"pending"}\n'
     marker.write_bytes(original)
     newer = b'{"state":"resolved by another writer"}\n'
-    name_change = lifecycle._lifecycle_name_change
+    install = held_fs.install_temporary
     edited = None
 
-    @contextmanager
-    def edit_after_staging(vault_root, unchanged):
+    def edit_after_staging(*args, **kwargs):
         nonlocal edited
-        with name_change(vault_root, unchanged):
-            temporary = next((path for path in root.iterdir() if path != marker), None)
-            if edited is None and temporary is not None:
-                edited = marker if changed == "destination" else temporary
-                edited.write_bytes(newer)
-            yield
+        temporary = next(path for path in root.iterdir() if path != marker)
+        edited = marker if changed == "destination" else temporary
+        edited.write_bytes(newer)
+        return install(*args, **kwargs)
 
-    monkeypatch.setattr(lifecycle, "_lifecycle_name_change", edit_after_staging)
+    monkeypatch.setattr(held_fs, "install_temporary", edit_after_staging)
     with pytest.raises(lifecycle.LifecycleError, match="LIFECYCLE_PATH_UNSAFE"):
         lifecycle._write_durable_json(vault, marker, {"state": "committed"})
     assert edited is not None
@@ -2209,6 +2208,40 @@ def test_lifecycle_replacement_preserves_the_file_changed_during_staging(vault, 
     else:
         assert marker.read_bytes() == original
 
+
+
+def test_a_busy_lifecycle_domain_refuses_a_marker_write_as_a_lifecycle_error(vault, monkeypatch, tmp_path):
+    """Delete and recovery roll back on a LifecycleError; a busy domain escaping as another type
+    skipped that rollback and left the marker's temporary file in the governance tree."""
+    from exomem.governance import lifecycle
+
+    root = lifecycle._tombstone_root(vault)
+    root.mkdir(parents=True)
+    marker = root / "marker.json"
+    manager = writer_lease.LeaseManager(
+        writer_lease.LeaseConfig(state_dir=tmp_path / "lease-state"),
+        mutation_timeout_seconds=0.3, mutation_poll_interval_seconds=0.01,
+    )
+    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
+    inside, release = threading.Event(), threading.Event()
+
+    def hold_domain():
+        with manager.reserved_identity_guard(vault, domains={"governance-tree"}, exclusive=False):
+            inside.set()
+            release.wait(5)
+
+    holder = threading.Thread(target=hold_domain, daemon=True)
+    holder.start()
+    try:
+        assert inside.wait(5)
+        with pytest.raises(lifecycle.LifecycleError) as refused:
+            lifecycle._write_durable_json(vault, marker, {"state": "committed"})
+    finally:
+        release.set()
+        holder.join(5)
+
+    assert refused.value.code == "MUTATION_BUSY"
+    assert list(root.iterdir()) == []
 
 def test_lifecycle_removal_preserves_an_in_place_marker_update(vault, monkeypatch):
     from exomem import held_fs

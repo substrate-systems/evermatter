@@ -399,15 +399,24 @@ class PublicationBatch:
             self.identities = reserved_paths._reachable_owner_publications(
                 self.writer.root, _DESCRIPTOR
             )
+            registered, self.unrecorded = dict(self.identities), set()
             try:
                 yield
             finally:
+                # An effect that this registration lacks drops the warm inventory, as
+                # `reserved_paths._effect_registered_or_dropped` does for the other owners.
+                stale = bool(self.unrecorded)
                 try:
                     reserved_paths._publish_owner_identities(
                         self.writer.root, _DESCRIPTOR, self.identities
                     )
+                except BaseException:
+                    stale = stale or self.identities != registered
+                    raise
                 finally:
                     self.identities = None
+                    if stale:
+                        reserved_paths.invalidate_identity_catalogue(self.writer.root)
 
     def _fs(self):
         if self.filesystem is None:
@@ -436,15 +445,18 @@ class PublicationBatch:
             self.identities.pop(path, None)
         else:
             self.identities[path] = identity
+        self.unrecorded.discard(path)
 
-    def _remove(self, parent, leaf):
+    def _remove(self, parent, leaf, path):
         result = self._fs().file(parent, leaf, access="mutate")
         if result.error is not None and result.error.code == "MISSING":
+            self._record(path, None)
             return
         with result.require() as file:
             if file.identity.link_count != 1:
                 raise held_fs.HeldFsError("IDENTITY_CHANGED", "projection scratch has aliases")
             self._fs().unlink(file).require()
+        self._record(path, None)
         self._fs().flush_directory(parent).require()
 
     def previous(self, path):
@@ -684,13 +696,17 @@ class PublicationBatch:
                             version, raw = edit_back._read_render(fs, file)
                             if not plan.native_input(publication.path, None, "offline", raw, version):
                                 raise held_fs.HeldFsError("INPUT_CHANGED", "projection target lacks its admitted native observation")
+                        aside_path = str(Path(publication.path).parent / aside)
                         if os.name == "nt":
                             fs.rename(file, parent, aside).require()
                         else:
                             fs.link(file, parent, aside).require()
+                        # The aside exists from here until `_record` registers it below.
+                        self.unrecorded.add(aside_path)
+                        if os.name != "nt":
                             fs.unlink(file).require()
                     with fs.file(parent, aside).require() as file:
-                        self._record(str(Path(publication.path).parent / aside), file.identity)
+                        self._record(aside_path, file.identity)
                 elif result.error.code != "MISSING":
                     raise result.error
                 if retired:
@@ -872,15 +888,9 @@ class PublicationBatch:
             for publication in self.publications.values():
                 if publication.parent is None or publication.descriptor.get("retired"):
                     continue
+                leaf = STAGE_PREFIX + publication.descriptor["token"]
                 try:
-                    self._remove(publication.parent, STAGE_PREFIX + publication.descriptor["token"])
-                    self._record(
-                        str(
-                            Path(publication.path).parent
-                            / (STAGE_PREFIX + publication.descriptor["token"])
-                        ),
-                        None,
-                    )
+                    self._remove(publication.parent, leaf, str(Path(publication.path).parent / leaf))
                 except (held_fs.HeldFsError, OSError):
                     pass
 
