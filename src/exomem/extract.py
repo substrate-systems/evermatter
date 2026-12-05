@@ -1491,13 +1491,14 @@ def _ocr_png(source: Path, *, combined: bool = True) -> OcrReading:
 
 
 def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
-    from PIL import ImageOps
-
     from . import image_codecs, ocr_models, ocr_second_reader
 
     with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
         source = Path(tmp) / "page.png"
         try:
+            # Pillow belongs to the decoder: without it the picture waits for its codec, as below.
+            from PIL import ImageOps
+
             image = image_codecs.open_image(path)
         except ImportError as error:
             raise ExtractionUnavailable(str(error)) from error
