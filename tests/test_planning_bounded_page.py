@@ -7,7 +7,7 @@ from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifes
 from test_collection_store_writer import store as store
 from test_governance_egress import _external, write_rule, write_scope
 
-from exomem import planning
+from exomem import planning, record_page
 from exomem.cli_ops import OpError
 from exomem.collection_store.preview import preview_store
 from exomem.governance.principal import request_scope
@@ -213,16 +213,18 @@ def test_a_file_collection_answers_a_window_and_an_item(tmp_path):
 
 
 def test_an_authorised_body_left_out_of_the_byte_budget_marks_the_page_partial(planning_store):
+    # Each body fits a flat reply alone; the client sees both the structured copy and the escaped text copy.
     for title in ("Inspect the drive", "Inspect the bearing"):
         planning_store.append_record(
             CID, item={"title": title, "kind": "outcome", "due_on": FIRST},
-            body="Inspect the bolts.\n" * 1700, why="plan the inspection",
+            body="Inspect the bolts.\n" * 650, why="plan the inspection",
         )
     reply = window(planning_store, FIRST)
     assert reply["state"] == "partial"
     assert len(reply["rows"]) == 3
     assert sum("body" in row for row in reply["rows"]) == 2
     assert len({row["item_version"] for row in reply["rows"]}) == 3
+    assert record_page.mcp_bytes(reply) + record_page.wrapper_reserve() <= record_page.BUDGET_BYTES
 
 
 def test_a_window_holds_an_item_timed_during_its_last_day(store, tmp_path):

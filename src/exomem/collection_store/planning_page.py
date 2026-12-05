@@ -6,7 +6,7 @@ import datetime as dt
 import json
 from contextlib import closing
 
-from .. import collection_refs, memory_refs, planning, record_governance
+from .. import collection_refs, memory_refs, planning, record_governance, record_page
 from ..governance import egress
 from ..query_engine import reference_resolution, runtime, typed_rows, validation
 from ..structured_collections import CollectionError
@@ -23,7 +23,8 @@ _SUMMARIES = {
     "partial": "I could check part of the current plan. Some items or details are missing from this page.",
 }
 _MAX_ROWS = 100
-_WIRE_LIMIT = runtime.MAX_RESULT_BYTES
+# A current page shares the flat Records reply budget: a client shows a larger result as a file preview.
+_WIRE_LIMIT = record_page.BUDGET_BYTES
 
 
 def validate_request(values, supplied):
@@ -173,7 +174,7 @@ def _fill(reply, collection_id, entries, more):
 
     An entry without a version is a partial reader's: its version covers only what the row releases here.
     """
-    size = runtime.wire_bytes(reply)
+    size = _result_bytes(reply)
     for key, values, version, body, body_due in entries:
         for part in ((body, None) if body is not None else (None,)):
             row = {"collection_id": collection_id, "plan_id": key, "values": values, "item_version": version
@@ -182,7 +183,7 @@ def _fill(reply, collection_id, entries, more):
                 row["id"] = collection_refs.row_id("planning", row)
             if part is not None:
                 row["body"] = part
-            entry_size = runtime.wire_bytes(row) + 2
+            entry_size = record_page.copy_cost(row) + 2
             if size + entry_size <= _WIRE_LIMIT:
                 break
         else:
@@ -193,6 +194,11 @@ def _fill(reply, collection_id, entries, more):
         size += entry_size
     reply["state"] = "partial" if more else "items" if reply["rows"] else "none"
     return reply
+
+
+def _result_bytes(reply):
+    # The complete MCP result, with what the wrapper adds after the reply leaves here.
+    return record_page.mcp_bytes(reply) + record_page.wrapper_reserve()
 
 
 def _identity_page(session, lookup, key):
@@ -314,7 +320,11 @@ def _project_page(session, lookup, scope, row_ids, more):
 
 def _release(reply, manifest):
     reply["user_summary"] = _SUMMARIES[reply["state"]]
-    if runtime.wire_bytes(reply) > _WIRE_LIMIT or any(
+    # Row sizes are estimates, so the measured result has the last word: a row that does not fit leaves the page.
+    while reply["rows"] and _result_bytes(reply) > _WIRE_LIMIT:
+        reply["rows"].pop()
+        reply["state"], reply["user_summary"] = "partial", _SUMMARIES["partial"]
+    if _result_bytes(reply) > _WIRE_LIMIT or any(
         row["collection_id"] != manifest.collection_id
         or memory_refs.normalize_id(row["plan_id"]) != row["plan_id"]
         or set(row["values"]) - set(manifest.schema.fields)
