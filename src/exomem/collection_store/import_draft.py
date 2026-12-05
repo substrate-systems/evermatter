@@ -22,7 +22,7 @@ from typing import Any
 
 from .. import automatic_collection, vault
 from .. import structured_collections as collections
-from . import import_time, importer
+from . import import_time, importer, typed_storage
 from .importer import (
     _ABSENT,
     _VALUE,
@@ -38,6 +38,8 @@ from .importer import (
 SEARCH_ROWS = 500
 #: Key candidates whose values the search looks up.
 SEARCH_CANDIDATES = 5
+#: Most collections that a preview lists, those that hold the most of the looked-up ids first.
+LISTED_COLLECTIONS = 5
 #: The lookup's own share of a preview's time: reading the rows it looks up, then searching the stored keys. It counts
 #: from the start of that read, so a slow source resolution cannot use it up; the call's limit still bounds the rest.
 LOOKUP_SECONDS = 0.5
@@ -89,13 +91,16 @@ class _Column:
 
 
 class _Table:
-    """The rows read from one table, held as per-path facts: never the rows themselves."""
+    """The rows read from one table, held as per-path facts, and the first `SEARCH_ROWS` rows' scalar values, which the
+    search compares with the stored rows that their ids match."""
 
     def __init__(self, fmt: str) -> None:
         self.fmt = fmt
         self.rows = 0
         self.columns: dict[str, _Column] = {}
         self.nested: set[str] = set()
+        self.head: list[dict[str, Any]] = []
+        self._into: dict[str, Any] | None = None
 
     def column(self, path: str) -> _Column:
         found = self.columns.get(path)
@@ -105,6 +110,7 @@ class _Table:
 
     def add(self, value: Any) -> None:
         self.rows += 1
+        self._into = {} if self.rows <= SEARCH_ROWS else None
         if self.fmt == "csv":
             for header, text in (value or {}).items():
                 if isinstance(header, str) and isinstance(text, str) and text != "":
@@ -113,6 +119,8 @@ class _Table:
             self._json(value, "")
         elif value is not None:
             self._json_value(_VALUE, value)
+        if self._into is not None:
+            self.head.append(self._into)
 
     def _csv_cell(self, header: str, text: str) -> None:
         column = self.column(header)
@@ -121,6 +129,8 @@ class _Table:
         # A cell is a key value as an integer while the column parses as one, else as its text.
         timeish = importer._time_kind(text) is not None
         column.take(text, "string", keyable=not timeish and (integer or "number" not in column.parses))
+        if self._into is not None:
+            self._into[header] = text
 
     def _json(self, value: Mapping[str, Any], prefix: str) -> None:
         for key, member in value.items():
@@ -152,6 +162,8 @@ class _Table:
         kind = importer._json_type(value)
         timeish = kind == "string" and importer._time_kind(value) is not None
         self.column(path).take(value, kind, keyable=kind in ("integer", "string") and not timeish)
+        if self._into is not None:
+            self._into[path] = value
 
     def candidates(self) -> list[_Column]:
         """The key candidates in path order: every row read holds a different integer or text value there."""
@@ -349,6 +361,49 @@ def _counts(writer, collection_ids: list[str], keys: list[str]) -> dict[str, int
     return dict(writer.connection.execute(
         f"SELECT collection_id,COUNT(*) FROM items WHERE collection_id IN ({marks[0]}) AND natural_key IN ({marks[1]}) "
         "GROUP BY collection_id", (*collection_ids, *keys)).fetchall())
+
+
+def _same(table: _Table, value: Any, stored: Any, field_type: Any) -> bool:
+    """Whether a file's value equals a stored one: CSV text is read as the field's type, and a boolean is not a number."""
+    if table.fmt == "csv" and field_type in ("integer", "number", "boolean"):
+        value = importer._coerce(value, "number" if field_type == "integer" else field_type)
+    return isinstance(value, bool) == isinstance(stored, bool) and value == stored
+
+
+def _matched(writer, keyed: _Keyed, table: _Table, column: _Column) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """`(file row, stored values)` of each of the first rows whose id the collection holds, read through its index."""
+    by_key: dict[str, dict[str, Any]] = {}
+    for row in table.head:
+        if row.get(column.path) is not None:
+            for serialized in _serialized(keyed, [_typed(table, column, row[column.path])]):
+                by_key.setdefault(serialized, row)
+    if not by_key:
+        return []
+    marks = ",".join("?" * len(by_key))
+    found = dict(writer.connection.execute(
+        f"SELECT item_key,natural_key FROM items WHERE collection_id=? AND natural_key IN ({marks})",
+        (keyed.collection_id, *by_key)).fetchall())
+    return [(by_key[found[item]], values)
+            for item, values in typed_storage.keyed_values(writer.connection, keyed.collection_id, found)]
+
+
+def _agreement(stored: _Stored, table: _Table, column: _Column, matched) -> dict[str, Any]:
+    """How many matched rows hold the stored row's value in at least one field that both name alike, beside the key.
+
+    Ids that number rows from 1 match any other list numbered so; the values of the fields that both share tell such a
+    list apart from a file about the same rows. A row counts as compared when both sides fill one shared field.
+    """
+    [key_name] = stored.manifest.schema.natural_key
+    fields = stored.manifest.schema.fields
+    shared = {name: path for path, name in _names(list(table.columns), set()).items()
+              if name in fields and name != key_name and path != column.path}
+    compared = agreeing = 0
+    for row, values in matched:
+        pairs = [(row[path], values[name], fields[name].type) for name, path in shared.items()
+                 if row.get(path) is not None and values.get(name) is not None]
+        compared += bool(pairs)
+        agreeing += any(_same(table, value, held, kind) for value, held, kind in pairs)
+    return {"fields": sorted(shared), "compared": compared, "agreeing": agreeing}
 
 
 def _key_fits(declared: str, key_type: str) -> bool:
@@ -640,7 +695,7 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         "nested": sample.nested,
         "time": {"fields": {path: sorted(kinds) for path, kinds in sample.time_fields.items()}},
         "errors": sample.errors,
-        "collections": found.get("collections", {"listed": [], "partial": False}),
+        "collections": found.get("collections", {"listed": [], "more": 0, "partial": False}),
     })
     asked = request.draft == "create"
     lead = next((entry for entry in reply["collections"]["listed"] if entry["refresh"] or "extension" in entry), None)
@@ -690,7 +745,7 @@ def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None
     """
     candidates = table.candidates()[:SEARCH_CANDIDATES]
     if not candidates:
-        return {"collections": {"listed": [], "partial": False}}
+        return {"collections": {"listed": [], "more": 0, "partial": False}}
     partial = False
     best: dict[str, tuple[_Column, int, int]] = {}
     with writer.read_snapshot():
@@ -711,21 +766,35 @@ def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None
                     if count and (cid not in best or count > best[cid][1]):
                         best[cid] = (column, count, len(values))
         listed = []
-        for cid, match in best.items():
+        keyed_by_id = {keyed.collection_id: keyed for keyed in inventory.keyed}
+        ranked = sorted(best.items(), key=lambda item: -item[1][1])
+        for cid, match in ranked[:LISTED_COLLECTIONS]:
             row, manifest, _declared = writer._collection(cid, facade_profile="records")
             text = writer.connection.execute(
                 "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
                 (cid, row["manifest_version"])).fetchone()[0]
             stored = _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(text, strict=True)[0])
-            listed.append(_listed(stored, table, match, source_ref, fmt, rows))
-    listed.sort(key=lambda entry: -entry["matching"])
-    return {"collections": {"listed": listed, "partial": partial}, "inventory": inventory}
+            matched = _matched(writer, keyed_by_id[cid], table, match[0])
+            listed.append(_listed(stored, table, match, source_ref, fmt, rows, matched))
+    return {"collections": {"listed": listed, "more": max(0, len(ranked) - LISTED_COLLECTIONS), "partial": partial},
+            "inventory": inventory}
 
 
-def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, rows: _Rows | None) -> dict[str, Any]:
+def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, rows: _Rows | None,
+            matched) -> dict[str, Any]:
     column, count, looked = best
     paths = set(table.columns)
     [key_name] = stored.manifest.schema.natural_key
+    agreement = _agreement(stored, table, column, matched)
+    text = f"{stored.title} holds {count} of {looked} ids"
+    if agreement["compared"] and not agreement["agreeing"]:
+        # No matched row holds a stored value in a shared field: other rows that share the ids, so no call is offered.
+        return {"collection_id": stored.collection_id, "title": stored.title, "matching": count, "looked_up": looked,
+                "agreement": agreement, "refresh": [],
+                "text": f"{text}, but no matched row agrees on {', '.join(agreement['fields'])}: these look like other "
+                        "rows with the same ids, so no call is offered"}
+    if agreement["compared"]:
+        text += f"; {agreement['agreeing']} of {agreement['compared']} matched rows agree on {', '.join(agreement['fields'])}"
     refreshes, covered = [], set()
     for name, spec in importer.saved_imports(stored.manifest, stored.front).items():
         mapping = spec.get("mapping") if isinstance(spec.get("mapping"), Mapping) else {}
@@ -743,7 +812,7 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
     new = sorted(path for path in paths if path not in covered and table.columns[path].kinds)
     entry: dict[str, Any] = {
         "collection_id": stored.collection_id, "title": stored.title, "matching": count, "looked_up": looked,
-        "text": f"{stored.title} holds {count} of {looked} ids", "refresh": refreshes,
+        "agreement": agreement, "text": text, "refresh": refreshes,
     }
     if new or not refreshes:
         mapping = {"rows": rows.text} if rows is not None else {}

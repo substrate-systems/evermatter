@@ -120,12 +120,15 @@ def test_an_agent_keeps_an_export_as_records_extends_it_from_a_second_file_and_r
         "expected_container_hash": store.inspect_collection(cid)["lifecycle_guards"]["expected_container_hash"],
         "expected_item_version": tokens.item_version(cid, key, version, payload)}})
 
-    # A second file about the same members, in another format and shape: the preview finds the collection.
+    # A second file about the same members, in another format and shape: the preview finds the collection. It names
+    # the members as the first file does, except one that it spells its own way.
     plan = save(store, "training-plan.csv", "member,name,kind,hours\n" + "".join(
-        f"{101 + n},Session {n},{'pool' if n % 2 else 'gym'},{n + 1}\n" for n in range(6)) + "120,Session X,gym,2\n")
+        f"{101 + n},{'Member One' if n == 1 else f'Member {n}'},{'pool' if n % 2 else 'gym'},{n + 1}\n"
+        for n in range(6)) + "120,Member X,gym,2\n")
     found = preview(store, plan)
     [match] = found["collections"]["listed"]
     assert (match["collection_id"], match["matching"], match["looked_up"]) == (cid, 6, 7)
+    assert match["agreement"] == {"fields": ["name"], "compared": 6, "agreeing": 5}
     extended = send(store, match["extension"]["preview"])["draft"]
     assert extended["operation"] == "revise"
     assert extended["rows"] == {"read": 7, "checked": 7, "match_stored": 6, "match_stored_at_least": None,
@@ -148,7 +151,7 @@ def test_an_agent_keeps_an_export_as_records_extends_it_from_a_second_file_and_r
     assert len(rows) == 7
     assert rows[101]["fee"] == 15 and rows[101]["note"] == "brings the whistle"
     assert (rows[101]["kind"], rows[101]["hours"]) == ("gym", 1)
-    assert rows[101]["name"] == "Member 0"  # the plan's own `name` never overwrote the members' one
+    assert rows[102]["name"] == "Member 1"  # the plan's own `name` never overwrote the members' one
 
 
 # --- task 2.1: the preview without a collection ---------------------------------------------------------------------

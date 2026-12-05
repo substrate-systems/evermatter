@@ -25,7 +25,7 @@ A preview without a row path SHALL list the file's tables with the ready preview
 
 ### Requirement: A preview names the collections that hold the same rows
 
-A preview of a table without a `collection` SHALL look up the values of the table's key candidates in the Records collections whose natural key is one field of the same type, or of type `number` for an integer candidate, and SHALL list each collection where values match, with the number that match.
+A preview of a table without a `collection` SHALL look up the values of the table's key candidates in the Records collections whose natural key is one field of the same type, or of type `number` for an integer candidate, and SHALL list at most 5 collections where values match, with the number that match. For the matched rows it SHALL count those that hold the stored value in a field that both name alike, and SHALL offer no call for a collection where none does.
 
 #### Scenario: Another file about the same rows
 
@@ -55,6 +55,11 @@ For a listed collection the reply SHALL carry one preview call through each save
 
 - **WHEN** a collection holds countries as `id` and `name` and an agent previews venues as `id` and `name` with no equal id
 - **THEN** the reply does not name the countries collection
+
+#### Scenario: Two lists numbered from 1
+
+- **WHEN** a collection holds 20 countries with `id` 1 to 20 and a `name`, and an agent previews 4 venues with `id` 1 to 4 and a `name`
+- **THEN** the reply says that no matched row agrees on `name`, offers no call for the countries and drafts the create
 
 ### Requirement: A preview drafts a collection from a table
 
