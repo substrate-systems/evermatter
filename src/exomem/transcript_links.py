@@ -169,6 +169,17 @@ def with_fields(content: str, fields: Mapping[str, Any]) -> str:
     return splice_markdown_frontmatter(content, {name: fields[name] for name in _WRITTEN if name in fields})
 
 
+def with_kept_links(rendered: str, original: str) -> str:
+    """`rendered`, a page drawn again from its facts, with the links that `original` held.
+
+    The links are no extraction fact: a person's choice stands through a repair, so a link that a person
+    removed does not return. `text_from` goes, because the page drawn again holds no published text.
+    """
+    held = parse_frontmatter(original)[0]
+    kept = {name: held[name] for name in (TRANSCRIPTS, MATCHED, MATCHED_AT) if name in held}
+    return with_fields(rendered, kept) if kept else rendered
+
+
 def without_text_from(content: str) -> str:
     """`content` without `text_from`: a publication of any other text clears it (D4)."""
     if TEXT_FROM not in parse_frontmatter(content)[0]:

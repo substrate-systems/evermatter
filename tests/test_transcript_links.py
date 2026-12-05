@@ -88,13 +88,15 @@ class Segment:
 @pytest.fixture
 def speech(monkeypatch: pytest.MonkeyPatch):
     """The scripted engine for samples and for whole transcriptions, and the whole transcriptions it made."""
-    state = {"talk": invented_talk(1), "transcribed": [], "sampled": []}
+    state = {"talk": invented_talk(1), "transcribed": [], "sampled": [], "fails": False}
 
     def transcribe_whole(path, **kwargs):
         media_type = kwargs.get("media_type")
         if media_type not in {"audio", "video"}:
             return real_extract(path, **kwargs)
         state["transcribed"].append(Path(path).name)
+        if state["fails"]:
+            raise RuntimeError("the engine cannot read this recording")
         text = semantic_segments.render_timed_lines(
             [(at * CUE_SECONDS, at * CUE_SECONDS + CUE_SECONDS, line, None) for at, line in enumerate(state["talk"])]
         )
@@ -226,6 +228,36 @@ def test_removing_the_link_that_supplied_the_text_transcribes_the_recording_once
     assert Path(recording.sidecar_path).as_posix() not in {inbound.path for inbound in linking}
 
 
+def test_a_recording_that_fails_after_the_undo_is_not_queued_again(vault, speech):
+    recording, _subtitles, _copy = supplied_recording(vault, speech)
+    speech["fails"] = True
+    unlink(vault, recording, [])
+    run_worker(vault)
+    ledger = media_jobs.MediaJobStore(vault)
+    failed = ledger.get_by_binary(vault / recording.path)
+    assert failed is not None and speech["transcribed"] == ["talk.wav"]
+
+    for _ in range(2):
+        media_processing.reconcile_media(vault, vault / recording.path, explicit=False)
+    after = ledger.get_by_binary(vault / recording.path)
+    assert after is not None and (after.id, after.state, after.attempts) == (failed.id, failed.state, failed.attempts)
+    assert page(vault, recording)[0]["text_from"]  # the supplied text stays while the recording cannot be transcribed
+
+
+def test_a_request_to_transcribe_again_queues_no_comparison(vault, speech, monkeypatch):
+    compared = []
+    real = transcript_links.compare_published
+    monkeypatch.setattr(transcript_links, "compare_published", lambda root, rel: compared.append(rel) or real(root, rel))
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+    assert compared == [Path(recording.sidecar_path).as_posix()]
+
+    media_processing.reprocess_media(vault, vault / recording.path)
+    run_worker(vault)
+    assert speech["transcribed"] == ["talk.wav", "talk.wav"]
+    assert len(compared) == 1
+
+
 def test_removing_the_link_in_the_file_itself_queues_the_same_transcription(vault, speech):
     recording, subtitles, _copy = supplied_recording(vault, speech)
     sidecar = vault / recording.sidecar_path
@@ -236,6 +268,22 @@ def test_removing_the_link_in_the_file_itself_queues_the_same_transcription(vaul
     media_processing.reconcile_media(vault, vault / recording.path, explicit=False)
     queued = media_jobs.MediaJobStore(vault).get_by_binary(vault / recording.path)
     assert queued is not None and queued.do_ocr and queued.reprocess
+
+
+def test_new_bytes_for_a_recording_keep_its_links_and_get_the_speech_engine(vault, speech):
+    recording, subtitles, _copy = supplied_recording(vault, speech)
+    (vault / recording.path).write_bytes(wav(seconds=290))
+
+    media_processing.reconcile_media(vault, vault / recording.path, explicit=False)
+    fields, _body = page(vault, recording)
+    assert fields["extracted_by"] == "pending"
+    assert fields["transcripts"] == [link(subtitles)] and fields["transcripts_matched"] == [link(subtitles)]
+    assert "text_from" not in fields
+
+    run_worker(vault)
+    fields, _body = page(vault, recording)
+    assert speech["transcribed"] == ["talk.wav"]
+    assert fields["transcripts"] == [link(subtitles)]
 
 
 def test_removing_another_link_or_deleting_the_transcript_queues_nothing(vault, speech):
@@ -624,3 +672,43 @@ def test_the_link_reads_as_one_relation_from_both_pages_and_the_page_tells_a_mat
     assert fields["transcripts_matched"] == [link(subtitles)]  # the person's link is in `transcripts` alone
     assert fields["transcripts_matched_at"] and fields["text_from"] == link(subtitles)
     assert (vault / subtitles.sidecar_path).read_text(encoding="utf-8").count("transcripts") == 0  # the transcript's page never changes
+
+
+# --- The search (D2) --------------------------------------------------------------------
+
+
+def test_the_search_ranks_the_right_transcript_first_among_others_that_share_its_words_or_its_opening(tmp_path):
+    """The phrase search returns at most eight pages with the right one first, even beside a short excerpt of the
+    same talk, which ranks higher on the one sample it holds, and a recording whose page holds the same words."""
+    from exomem import lexstore
+    from exomem.init import init_vault
+
+    vault = tmp_path / "vault"
+    init_vault(vault)
+    talk = invented_talk(1)
+    evidence = vault / "Knowledge Base" / "Evidence" / "Generated"
+    evidence.mkdir(parents=True)
+
+    def transcript(name: str, lines: list[str], media_type: str = "subtitles") -> str:
+        text = semantic_segments.render_timed_lines([(at * CUE_SECONDS, 0.0, line, None) for at, line in enumerate(lines)])
+        (evidence / name).write_text(
+            f"---\ntype: source\nsource_type: media\nmedia_type: {media_type}\n---\n\n## Extracted text\n\n{text}\n",
+            encoding="utf-8",
+        )
+        return f"Knowledge Base/Evidence/Generated/{name}"
+
+    target = transcript("talk.srt.md", talk)
+    excerpt = transcript("talk-excerpt.srt.md", talk[15:30])
+    others = [transcript(f"other-{n}.srt.md", invented_talk(10 + n)) for n in range(10)]
+    recording = transcript("talk.wav.md", talk, media_type="audio")
+    assert lexstore.get_store(vault).rebuild_atomic()
+
+    samples = [
+        transcript_match.Sample.of(SECONDS * position, " ".join(talk[int(SECONDS * position / CUE_SECONDS) :][:6]))
+        for position in transcript_match.SAMPLE_POSITIONS
+    ]
+    found = transcript_links.search(vault, samples, file_types={"subtitles"})
+
+    assert found is not None and found[0] == target
+    assert len(found) <= transcript_links.CANDIDATE_LIMIT
+    assert recording not in found and set(found) <= {target, excerpt, *others}
