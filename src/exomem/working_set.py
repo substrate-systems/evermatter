@@ -2357,22 +2357,29 @@ def reach_precedents(
 def _task_entries(vault_root: Path, catalogue: Any, caller: Any) -> list[Any]:
     """The catalogue entries the caller may be offered as task context, in catalogue order.
 
-    The release filter decides each admitted page. The pages are announced first, so the store decides its pages
-    on one request instead of one request per page. Raises `BudgetExhausted` when the request budget runs out.
+    The caller's `released_pages` cut decides each page that the store holds (D9), and the release filter any other
+    admitted page. Those other pages are announced first, so the store decides them on one request instead of one
+    request per page. Raises `BudgetExhausted` when the request budget runs out.
     """
     from . import context_views
     from .governance import egress
 
-    page_visible = egress.release_walk_filter(vault_root, purpose=caller.purpose)
+    keep = egress.release_walk_filter(vault_root, purpose=caller.purpose)
+    cut = None if keep is None else egress.request_caller_cut(vault_root, keep, caller.purpose)
+    page_visible = keep if cut is None else (lambda path: cut.admits(path, keep))
+    visible = caller.visible
+    seen = None if visible is None else egress.request_caller_cut(vault_root, visible, caller.purpose)
+    sees = visible if seen is None else (lambda path: seen.admits(path, visible))
     indexable = _store_indexable(vault_root)
     admitted = []
     for position, entry in enumerate(catalogue.task_entries()):
         if position and not position % request_budget.CHECKPOINT_EVERY:
             budget_checkpoint("working_set.task_context_entries")
-        if entry.path and context_views._admits(entry, caller.visible):
+        if entry.path and context_views._admits(entry, sees):
             admitted.append(entry)
     entries = []
-    with published_admission.deciding(entry.path for entry in admitted) if page_visible is not None else nullcontext():
+    undecided = (entry.path for entry in admitted if cut is None or not cut.decides(entry.path))
+    with published_admission.deciding(undecided) if page_visible is not None else nullcontext():
         for position, entry in enumerate(admitted):
             if position and not position % request_budget.CHECKPOINT_EVERY:
                 budget_checkpoint("working_set.task_context_entries")

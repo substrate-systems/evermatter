@@ -9144,8 +9144,18 @@ def release_generated_listing(
         return None
     keep = cut_release_filter(vault_root, keep)
     gate = _ArtifactReferenceGate(Path(vault_root), principal=principal, purpose=purpose, release=keep)
+
+    def undecided(references: Iterable[tuple[str, ...]]) -> bool:
+        # A listing keeps the name of a page after it moved or went; with no page to decide, the entry is withheld.
+        for forms in references:
+            found = next((paths for form in forms if (paths := gate.resolve(form)) != ()), ())
+            if not found or not all(gate._permits(path) for path in found):
+                return True
+        return False
+
     return indexes.released_listing(
-        Path(vault_root), rel_path, text, keep=keep, withholds=lambda entry: gate.gate_text(entry) != entry,
+        Path(vault_root), rel_path, text, keep=keep,
+        withholds=lambda entry: gate.gate_text(entry) != entry, undecided=undecided,
     )
 
 

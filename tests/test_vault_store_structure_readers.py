@@ -555,3 +555,44 @@ def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(s
     (planned,) = (write for write in plan.writes if write.path == stored / kb / "log.md")
     assert "Recorded a reading." in planned.content
     assert owner[f"{kb}/log.md"]["content"].split("---\n", 1)[1] in planned.content
+
+
+def test_a_restricted_listing_shows_no_count_or_old_name_of_a_withheld_page(stored, writer):  # noqa: F811
+    """A type whose pages are all withheld has no released count, so the count rewriters left the owner's count in
+    its row. A page that moved keeps its old name in the listings, and with no page under that name the gate had
+    nothing to withhold."""
+    kb = "Knowledge Base"
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    restrict_external(stored, 'tags: ["secret"]')
+    listings = {
+        f"{kb}/index.md": (
+            "# Index\n\n## Counts\n\n- Notes (research): 2\n- Notes: 2\n\n## Recent activity\n\n"
+            f"- 2026-01-02 — Moved [[{kb}/Notes/Research/Old plan]]\n"
+            f"- 2026-01-01 — Added [[{kb}/Sources/Papers/Open study]]\n"
+        ),
+        f"{kb}/Notes/index.md": "# Notes\n\n## By type\n\n### Research — project-scoped synthesis (2)\n",
+        f"{kb}/log.md": (
+            "# Log\n\n---\n\n"
+            "## [2026-01-02] add | Notes/Research/Old plan\n\n> Captured a plan.\n\n"
+            "## [2026-01-01] add | Sources/Papers/Open study\n\n> Captured a study.\n"
+        ),
+    }
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut(f"{kb}/Notes/Research/Plan.md", secret),
+            write.PagePut(f"{kb}/Notes/Research/Review.md", secret),
+            *(write.PagePut(path, text.encode()) for path, text in listings.items()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    with request_scope(EXTERNAL):
+        external = {path: invoke_command(read_memory, stored, path=path)["body"] for path in listings}
+
+    assert "- Notes (research): 0" in external[f"{kb}/index.md"]
+    assert "### Research — project-scoped synthesis (0)" in external[f"{kb}/Notes/index.md"]
+    for body in external.values():
+        assert "Old plan" not in body
+    assert "Open study" in external[f"{kb}/index.md"] and "Open study" in external[f"{kb}/log.md"]

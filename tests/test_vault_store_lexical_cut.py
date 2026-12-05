@@ -400,3 +400,36 @@ def test_a_dispatched_restricted_activation_decides_no_withheld_stored_page_on_i
     assert not present[0] and present[1] and CARRY_PAGE in {item["path"] for item in present[2]}
     assert present == absent
     assert asked & withheld.keys() == set()
+
+
+def test_a_restricted_task_discovery_decides_no_stored_page_on_its_own(vault, monkeypatch):  # noqa: F811
+    """Task discovery offers the catalogue's pages that its caller may see. Decided through the
+    release filter, each stored page cost a release decision, withheld pages included; the
+    caller's cut decides the pages that the store holds."""
+    from types import SimpleNamespace
+
+    from exomem import context_catalogue, context_views
+
+    released = {
+        f"Knowledge Base/Notes/Grove/Grove {n:02d}.md": unit_page(f"Grove {n:02d}", f"Orchard note {n}. ^g")
+        for n in range(6)
+    }
+    withheld = {
+        f"Knowledge Base/Notes/Shed/Ledger {n:02d}.md":
+        unit_page(f"Ledger {n:02d}", f"Orchard ledger {n}. ^l", SECRET_TAG)
+        for n in range(6)
+    }
+    store_vault(vault, released, withheld)
+    entries = tuple(
+        context_catalogue.TaskEntry(f"entry-{n}", "page", path, None, path.rsplit("/", 1)[-1][:-3], "active")
+        for n, path in enumerate(sorted({**released, **withheld}))
+    )
+    catalogue = SimpleNamespace(task_entries=lambda: entries)
+
+    decided = decisions_of(monkeypatch)
+    with request_scope(EXTERNAL), read.request_snapshot(vault):
+        caller = context_views.CallerView.current(vault)
+        offered = {entry.path for entry in working_set._task_entries(vault, catalogue, caller)}
+
+    assert offered == set(released)
+    assert [path for path in decided if path.startswith("Knowledge Base/Notes/")] == []

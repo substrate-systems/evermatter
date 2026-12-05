@@ -19,6 +19,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from . import call_spans, homes, markdown_relations, note_types
 from .entity_types import EntityTypeRegistry, core_registry, load_entity_types
@@ -1308,13 +1309,17 @@ def released_listing(
     *,
     keep: Callable[[str], bool],
     withholds: Callable[[str], bool],
+    undecided: Callable[[Iterable[tuple[str, ...]]], bool],
 ) -> str | None:
     """A generated listing's text as a restricted reader may read it, or None when ``rel_path`` is not one.
 
     The generated listings are the top ``index.md``, ``log.md`` and the ``index.md`` of Sources, Notes and Entities.
     An entry is a ``log.md`` section or a list item of an index. Each entry that ``withholds`` refuses is omitted, and
-    so is each item that links a folder holding no page that ``keep`` admits. Each count is taken again over only the
-    pages that ``keep`` admits, with the rewriters that keep the stored counts. ``keep`` decides vault-relative paths.
+    so is each entry whose page names ``undecided`` finds withheld or answered by no page (a page that moved or went),
+    and each item that links a folder holding no page that ``keep`` admits. ``undecided`` takes each name as the
+    spellings it may have: as written, and under the managed root. Each count is taken again over only the pages that
+    ``keep`` admits, with the rewriters that keep the stored counts; a count row of a type with no such page reads 0.
+    ``keep`` decides vault-relative paths.
     In file mode the listing stays as stored: file mode has no page cut, and D15 retires it (task 6.2).
     """
     from .vault_store import mode
@@ -1331,7 +1336,9 @@ def released_listing(
     if kind is None or not mode.store_mode_for_reads(vault_root):
         return None
     if kind == "log":
-        return _rewritten_in_place(text, lambda logical: _released_log(logical, withholds=withholds))
+        return _rewritten_in_place(
+            text, lambda logical: _released_log(logical, withholds=withholds, undecided=undecided)
+        )
 
     sources_dir, notes_dir, entities_dir = kb / "Sources", kb / "Notes", kb / "Entities"
     areas = (sources_dir, notes_dir, entities_dir)
@@ -1339,10 +1346,14 @@ def released_listing(
     every = _stored_index_folders(*areas)
     if released is None or every is None:
         return None
-    hidden_folders = _folders_holding_pages(vault_root, every) - _folders_holding_pages(vault_root, released)
+    shown_folders = _folders_holding_pages(vault_root, released)
+    hidden_folders = _folders_holding_pages(vault_root, every) - shown_folders
 
     def _rewrite(logical: str) -> str:
-        logical = _released_items(logical, vault_root, withholds=withholds, hidden_folders=hidden_folders)
+        logical = _released_items(
+            logical, vault_root, withholds=withholds, undecided=undecided,
+            hidden_folders=hidden_folders, shown_folders=shown_folders,
+        )
         sources_counts = _count_sources(sources_dir, stored_folders=released[sources_dir])
         if kind == "sources":
             return _replace_by_type_section(
@@ -1353,13 +1364,13 @@ def released_listing(
                 vault_root=vault_root,
             )
         home_set = homes.load(vault_root)
-        notes_counts = _count_notes(
+        notes_counts = _ReleasedCounts(_count_notes(
             notes_dir, home_set=home_set, stored_folders=released[notes_dir], vault_root=vault_root
-        )
+        ))
         entity_registry = load_entity_types(vault_root)
-        entities_counts = _count_entities(
+        entities_counts = _ReleasedCounts(_count_entities(
             entities_dir, registry=entity_registry, stored_folders=released[entities_dir]
-        )
+        ))
         if kind == "top":
             return _rewrite_top_index_notes_and_entities_counts(
                 _rewrite_sources_count(logical, counts=sources_counts),
@@ -1370,12 +1381,35 @@ def released_listing(
             return _refresh_notes_subindex_text(
                 logical,
                 counts_by_type=notes_counts,
-                counts_by_subfolder=_count_notes_by_subfolder(notes_dir, stored_folders=released[notes_dir]),
+                counts_by_subfolder=_ReleasedCounts(
+                    {
+                        folder: _ReleasedCounts(inner)
+                        for folder, inner in _count_notes_by_subfolder(
+                            notes_dir, stored_folders=released[notes_dir]
+                        ).items()
+                    },
+                    missing=_ReleasedCounts({}),
+                ),
                 owners=_notes_owners(home_set, vault_root),
             )
         return _refresh_entities_subindex_text(logical, counts_by_type=entities_counts, registry=entity_registry)
 
     return render_wikilinks_for_vault(_rewritten_in_place(text, _rewrite), vault_root)
+
+
+class _ReleasedCounts(dict):
+    """Counts over a restricted caller's released pages. A row of a type or folder that holds none reads 0.
+
+    The count rewriters leave a stored row alone when its key is absent, which keeps the owner's count of a type whose
+    pages are all withheld; here an absent key answers `missing` whatever default the rewriter passes.
+    """
+
+    def __init__(self, counts: Mapping[str, Any], *, missing: Any = 0) -> None:
+        super().__init__(counts)
+        self.missing = missing
+
+    def get(self, key: str, default: Any = None) -> Any:  # noqa: ARG002 - the rewriter's default is the leak
+        return super().get(key, self.missing)
 
 
 def _folders_holding_pages(vault_root: Path, folders: Mapping[Path, Mapping[str, int]]) -> set[str]:
@@ -1393,33 +1427,46 @@ def _folders_holding_pages(vault_root: Path, folders: Mapping[Path, Mapping[str,
 
 
 def _released_items(
-    text: str, vault_root: Path, *, withholds: Callable[[str], bool], hidden_folders: set[str],
+    text: str,
+    vault_root: Path,
+    *,
+    withholds: Callable[[str], bool],
+    undecided: Callable[[Iterable[tuple[str, ...]]], bool],
+    hidden_folders: set[str],
+    shown_folders: set[str],
 ) -> str:
-    """``text`` without the list items that ``withholds`` refuses or that link a folder in ``hidden_folders``."""
+    """``text`` without the list items that ``withholds`` refuses, that name a page ``undecided`` finds withheld or
+    missing, or that link a folder in ``hidden_folders``. A link to a folder in ``shown_folders`` names no page."""
     from .vault import find_body_wikilinks
 
-    kb_rel = kb_root(vault_root).relative_to(vault_root).as_posix()
-
-    def _hidden_folder(target: str) -> bool:
+    def _folder(target: str) -> str:
         target = target.strip().rstrip("/")
-        return target in hidden_folders or f"{kb_rel}/{target}" in hidden_folders
+        return target if target.startswith(managed_join("")) else managed_join(target)
 
     kept = []
     for line in text.split("\n"):
         # An index's entries are its generated list items; headings, prose and counts rows stay.
-        if line.lstrip().startswith("- ") and (
-            withholds(line)
-            or any(
-                _hidden_folder(match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0])
-                for match in find_body_wikilinks(line)
-            )
-        ):
-            continue
+        if line.lstrip().startswith("- "):
+            targets = [match.group(0)[2:-2].split("|", 1)[0].split("#", 1)[0].strip() for match in find_body_wikilinks(line)]
+            if (
+                withholds(line)
+                or any(_folder(target) in hidden_folders for target in targets)
+                or undecided(_spellings(target) for target in targets if _folder(target) not in shown_folders)
+            ):
+                continue
         kept.append(line)
     return "\n".join(kept)
 
 
-def _released_log(text: str, *, withholds: Callable[[str], bool]) -> str:
+def _spellings(name: str) -> tuple[str, ...]:
+    """A listing's page name as written and under the managed root, which a vault opened at that root leaves off."""
+    rooted = managed_join(name)
+    return (name,) if name == rooted or name.startswith(managed_join("")) else (name, rooted)
+
+
+def _released_log(
+    text: str, *, withholds: Callable[[str], bool], undecided: Callable[[Iterable[tuple[str, ...]]], bool],
+) -> str:
     """``log.md`` without the entries that name a page the caller may not read.
 
     An entry is a ``## [<stamp>] <op> | <title>`` section, as ``vault.prepend_log_entry`` writes it. Its title is the
@@ -1439,7 +1486,8 @@ def _released_log(text: str, *, withholds: Callable[[str], bool]) -> str:
         names = [title] if title else []
         names += [piece.strip() for line in body.split("\n") for piece in line.split("`")[1::2] if piece.strip()]
         links = [f"[[{form}]]" for name in names for form in (name, managed_join(name))]
-        if withholds("\n".join((section, *links))):
+        # The heading names the entry's page, which must still answer; an inline-code span may be any code.
+        if withholds("\n".join((section, *links))) or (title and undecided([_spellings(title)])):
             continue
         kept.append(section)
     return head + "".join(kept)
