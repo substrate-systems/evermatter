@@ -918,7 +918,7 @@ def receipt(
     """
     from .. import vocabulary_topics
 
-    # A rename's new key keeps the old key's ties through its replacement chain, so it is not offered.
+    # A rename's new key keeps the old key's ties, or its lack of them, so it is not offered.
     renamed = {entry.replaced_by for key in touched if (entry := after_entries.get(key)) is not None
                and entry.status == "deprecated" and entry.replaced_by}
     added = [key for key in registry.added_keys(before.entries, after_entries)
@@ -928,6 +928,11 @@ def receipt(
         "vocabulary_receipt": receipt_lines(spec, before, after_entries, touched, version, removal),
         **({"next_action": step} if step is not None else {}),
     }
+
+
+def warnings_of(notices: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """A save's notices as the `warnings` its compact response carries, so they reach the agent at default detail."""
+    return {"warnings": [f"{item['code']}: {item['detail']}" for item in notices]} if notices else {}
 
 
 def first_use_lines(added: Mapping[str, Sequence[str]], version: str) -> list[str]:
@@ -1112,8 +1117,7 @@ def save(
         "subject": spec.name,
         "valid": True,
         "findings": notices,
-        # The compact response carries `warnings`, so a notice reaches the agent at default detail.
-        **({"warnings": [f"{item['code']}: {item['detail']}" for item in notices]} if notices else {}),
+        **warnings_of(notices),
         "why": why.strip(),
         "changed_keys": list(touched),
         **({"removal": removal} if removal else {}),

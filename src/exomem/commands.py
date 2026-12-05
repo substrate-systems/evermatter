@@ -14609,12 +14609,18 @@ def op_schema_memory(
                         return preview
                 # Validation leads with the same sentences, read before the save changes the store.
                 outcome = memory_schema_module.kind_label_outcome(vault_root, current, candidate)
+                held = _held_snapshots(vault_root, (
+                    semantic_language_registry_module.CATEGORY_SPEC,
+                    semantic_language_registry_module.KIND_SPEC,
+                    *semantic_language_registry_module.LABEL_SPECS.values(),
+                ))
                 result["saved"] = semantic_language_registry_module.save_registry(
                     vault_root,
                     proposal,
                     expected_hash=expected_hash,
                     why=why,
                 )
+                result.update(_document_receipt(vault_root, held, result["saved"]["history"]["version"]))
                 if outcome:
                     result = {"outcome": outcome, **result}
             return result
@@ -14909,15 +14915,23 @@ def op_schema_memory(
                 set(proposal.get("upsert") or {})
                 | set(proposal.get("deprecate") or {})
             )
+            after = load_vocabulary(relation_registry_module.SPEC, vault_root)
+            upserts = proposal.get("upsert") or {}
+            notices = relation_registry_module.inherited_direction_findings(
+                before.entries, after.entries,
+                [key for key, row in upserts.items() if not (isinstance(row, dict) and row.get("direction"))],
+                "direction",
+            )
             return {
                 "subject": "relations",
                 "valid": True,
                 "why": why.strip(),
                 "changed_keys": changed_keys,
+                **vocabulary_contract.warnings_of(notices),
                 **vocabulary_contract.receipt(
                     relation_registry_module.SPEC,
                     before,
-                    load_vocabulary(relation_registry_module.SPEC, vault_root).entries,
+                    after.entries,
                     tuple(changed_keys),
                     saved["history"]["version"],
                 ),
@@ -14974,6 +14988,7 @@ def op_schema_memory(
                     label = relation_registry_module.normalize_relation(item["raw_relation"])
                     if current.aliases.get(label) == canonical:
                         observed.add(label)
+                held = _held_snapshots(vault_root, (relation_registry_module.SPEC,))
                 result["saved"] = relation_registry_module.save_registry(
                     vault_root,
                     proposal,
@@ -14982,6 +14997,7 @@ def op_schema_memory(
                     why=why,
                     operation="infer",
                 )
+                result.update(_document_receipt(vault_root, held, result["saved"]["history"]["version"]))
             return result
         if save:
             raise ValueError("INVALID_SCHEMA_OPERATION: save is supported only for infer")
@@ -15123,6 +15139,31 @@ def _changed_entries(before: Any, after: Any) -> tuple[str, ...]:
             if before.entries.get(key) != entry
         )
     )
+
+
+def _held_snapshots(vault_root: Path, specs: Iterable[Any]) -> list[tuple[Any, Any]]:
+    """Each registry that a whole-document save may change, as it stands before the save."""
+    from .vocabulary import load as load_vocabulary
+
+    return [(spec, load_vocabulary(spec, vault_root)) for spec in specs]
+
+
+def _document_receipt(vault_root: Path, held: list[tuple[Any, Any]], version: str) -> dict[str, Any]:
+    """The receipt of a whole-document save, as `vocabulary_contract.receipt` builds it for one registry.
+
+    A document can register keys in several registries, so the lines and the tie steps of all of them are joined.
+    """
+    from .vocabulary import contract as vocabulary_contract
+    from .vocabulary import load as load_vocabulary
+
+    lines: list[str] = []
+    steps: list[str] = []
+    for spec, before in held:
+        after = load_vocabulary(spec, vault_root)
+        made = vocabulary_contract.receipt(spec, before, after.entries, _changed_entries(before, after), version)
+        lines.extend(made["vocabulary_receipt"])
+        steps.extend([made["next_action"]] if "next_action" in made else [])
+    return {"vocabulary_receipt": lines, **({"next_action": " ".join(steps)} if steps else {})}
 
 
 #: The generic registry contract (`add-vocabulary-registries`). A registry
