@@ -460,7 +460,7 @@ def test_add_compact_observation_is_canonical_addressable_and_indexed(
     assert result["operation"] == "add"
     assert result["mutated"] is True
     assert result["unit"]["unit_ref"] == result["unit_ref"]
-    assert result["unit_ref"].startswith(f"exomem://memory/{PAGE_ID}#obs-")
+    assert result["unit_ref"].startswith(f"{memory_refs.memory_ref(PAGE_ID)}#obs-")
     state = semantic_index.current_parent_index_state(tmp_path, PAGE)
     assert state.document.resolve_unit(result["unit_ref"]).status == "found"
     assert result["semantic"]["index"]["requested_paths"][-1] == PAGE
@@ -1473,7 +1473,7 @@ def test_observe_accepts_parent_memory_reference(tmp_path: Path) -> None:
     )
 
     assert result["path"] == PAGE
-    assert result["unit_ref"].startswith(f"exomem://memory/{PAGE_ID}#")
+    assert result["unit_ref"].startswith(f"{memory_refs.memory_ref(PAGE_ID)}#")
 
 
 def test_a_ref_addressed_add_with_compact_metadata_is_refused_without_a_vault_walk(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import secrets
 import sqlite3
@@ -20,14 +21,18 @@ from ..cli_ops import OpError
 from ..kbdir import managed_root, managed_root_rel
 from . import authority, connection, legacy_originals, schema, snapshot, tokens
 
+logger = logging.getLogger(__name__)
+
 _OWNER = "collection_store.replica"
-_DESCRIPTOR = "collection-replica"
+_DESCRIPTOR = reserved_paths.REPLICA_DESCRIPTOR_ID
 _TOKEN = snapshot._TOKEN
 _PENDING = schema.META_PENDING_REPLICA_PUBLICATION
 _DIGEST = schema.META_LAST_PUBLISHED_REPLICA_SHA256
 _PUBLISHED = schema.META_PUBLISHED_REPLICA_HEAD
 _EPOCH = schema.META_PUBLISHED_REPLICA_EPOCH
 _INTENT = schema.META_PUBLISHED_INTENT_SHA256
+_HELD = schema.META_REPLICA_PUBLICATION_HELD
+_AMBIGUOUS_REPLICA = "replica file has ambiguous identity"
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,9 +45,28 @@ class PublicationResult:
     reason: str | None = None
 
 
+#: Each publication's private workspace beside the replica is this prefix and its intent token.
+WORKSPACE_PREFIX = ".exomem-collection-replica-work-"
+#: A copy writes its stage within its publication deadline. A workspace that nothing has touched for
+#: this long belongs to no running copy, so doctor reports it as kept.
+KEPT_WORKSPACE_AGE_SECONDS = 60 * 60
+#: Each kept workspace can hold a copy of the store. Publication allocates no new one while this many
+#: stay, so repeated interruptions cannot fill the disk; it resumes once the owner deletes them.
+KEPT_WORKSPACE_CAP = 2
+#: The error code of a publication that kept workspaces hold.
+HELD_CODE = "COLLECTION_STORE_PUBLICATION_HELD"
+
+
 def replica_path(vault_root: Path) -> Path:
     """The fixed vault-side replica; the live store remains external."""
     return managed_root(Path(vault_root)) / "_Collections" / connection.STORE_FILENAME
+
+
+def installed_digests(predecessor, pending):
+    """Only a ready intent can have placed new bytes at the canonical name."""
+    if pending is not None and pending["phase"] == "ready":
+        return (predecessor, pending["sha256"])
+    return (predecessor,)
 
 
 class _Retry(Exception):
@@ -51,6 +75,42 @@ class _Retry(Exception):
 
 class _Diverged(Exception):
     pass
+
+
+class _Held(Exception):
+    """Kept workspaces reached the cap, so publication allocates no new one until the owner deletes them."""
+
+
+def _held_reason(kept):
+    return (f"publication is held by {len(kept)} leftover staging entries under _Collections "
+            f"({', '.join(kept)}); delete them to resume it")
+
+
+def _recorded_hold(raw):
+    """The hold verdict that ``raw`` records, or None when it records none or cannot be read."""
+    try:
+        verdict = None if raw is None else json.loads(raw)
+        if verdict is not None and not (isinstance(verdict["names"], list) and isinstance(verdict["since"], str)):
+            return None
+        return verdict
+    except (ValueError, TypeError, KeyError):
+        # Only publication writes it; an unreadable one is rewritten at the next held attempt.
+        return None
+
+
+def recorded_hold(vault_root):
+    """The hold that the last staging attempt for this vault's live store recorded, else None.
+
+    The verdict names the entries that held it and since when. None also when the vault has no
+    live store. Raises what opening or reading the store raises.
+    """
+    path = connection.store_path(Path(vault_root))
+    if not path.exists():
+        return None
+    reader, _ = connection._open_read_only(path, connection.BUSY_TIMEOUT_MS)
+    with closing(reader):
+        row = reader.execute("SELECT value FROM store_meta WHERE key=?", (_HELD,)).fetchone()
+    return None if row is None else _recorded_hold(row[0])
 
 
 @dataclass(slots=True)
@@ -125,37 +185,47 @@ def published_evidence(metadata):
     return (_json(_head(metadata)), metadata[_DIGEST], metadata.get(_EPOCH), metadata.get(_INTENT))
 
 
-def _read_copied_intent(filesystem, witness, *, digest, head, epoch, deadline=None, progress=None):
-    """Read metadata from a private copy of the authenticated retained descriptor."""
-    check = progress if progress is not None else lambda: None
+def _private_copy_metadata(filesystem, file, version, *, digest=None, deadline=None, check):
+    """The ``store_meta`` of a private copy of the held ``file``, which must stay at ``version``.
+
+    SQLite opens only the private copy, never a vault name. With ``digest``, the copy must hash to it.
+    """
     check()
     with reserved_paths.private_copy_directory() as private:
         with held_fs.acquire(private).require() as private_fs:
             with private_fs.parent(".").require() as parent:
-                if witness.file.version() != witness.version:
-                    raise _Retry("installed copy changed before private copy")
+                if file.version() != version:
+                    raise _Retry("held copy changed before private copy")
                 filesystem.copy(
-                    witness.file, parent, connection.STORE_FILENAME,
-                    max_bytes=witness.version.size, deadline=deadline,
+                    file, parent, connection.STORE_FILENAME, max_bytes=version.size, deadline=deadline,
                 ).require()
                 check()
-                if witness.file.version() != witness.version:
-                    raise _Retry("installed copy changed during private copy")
+                if file.version() != version:
+                    raise _Retry("held copy changed during private copy")
                 with private_fs.file(parent, connection.STORE_FILENAME).require() as copied:
-                    version = copied.version()
-                    if (version.size != witness.version.size
-                            or snapshot._file_sha256(copied.descriptor, check) != digest
-                            or copied.version() != version):
-                        raise _Retry("private copy differs from the published replica")
+                    copied_version = copied.version()
+                    if (copied_version.size != version.size
+                            or (digest is not None and snapshot._file_sha256(copied.descriptor, check) != digest)
+                            or copied.version() != copied_version):
+                        raise _Retry("private copy differs from the held file")
                     reader, _ = connection._open_read_only(private / connection.STORE_FILENAME, 50)
                     try:
                         metadata = legacy_originals.metadata(reader)
                     finally:
                         reader.close()
                     with private_fs.file(parent, connection.STORE_FILENAME).require() as current:
-                        if current.version() != version or copied.version() != version:
+                        if current.version() != copied_version or copied.version() != copied_version:
                             raise _Retry("private copy changed while reading metadata")
     check()
+    return metadata
+
+
+def _read_copied_intent(filesystem, witness, *, digest, head, epoch, deadline=None, progress=None):
+    """Read metadata from a private copy of the authenticated retained descriptor."""
+    metadata = _private_copy_metadata(
+        filesystem, witness.file, witness.version, digest=digest, deadline=deadline,
+        check=progress if progress is not None else lambda: None,
+    )
     try:
         copied_head = _head(metadata)
     except (KeyError, ValueError, TypeError) as error:
@@ -252,17 +322,38 @@ class _Publisher:
         self.patience = 0.0
         self.verifications = {}
         self.locations = {}
+        # The token whose stage a committed ready intent owns. Before that, the stage's own context retires it.
+        self.claimed = None
 
-    def enter_step(self):
+    def enter_step(self, *, advance_identity=True):
         writer, self.authority_check = self.steps.enter_context(
             self.step(self.patience, self.cancelled)
         )
         self.writer = writer
-        self.steps.enter_context(reserved_paths._identity_coordination_scope(
-            self.root, descriptor_ids=(_DESCRIPTOR,)
-        ))
+        if advance_identity:
+            self.enter_identity_step()
+        else:
+            self.steps.enter_context(state_paths.resolution_scope())
+
+    def enter_identity_step(self, *, required=True):
+        # An advancing name operation can try the gate while holding write
+        # admission. A scan holding it must never make that window wait.
+        try:
+            self.steps.enter_context(reserved_paths._identity_coordination_scope(
+                self.root, descriptor_ids=(_DESCRIPTOR,), deadline=time.monotonic()
+            ))
+        except OpError as error:
+            if error.code != "MUTATION_BUSY":
+                raise
+            if not required:
+                return False
+            # Return the idle borrowed writer normally so the next request can reuse it.
+            self.steps.close()
+            self.writer = self.authority_check = None
+            raise _Retry(str(error)) from error
         # Placement is resolved once per step, after the boundary is held, as a request does.
         self.steps.enter_context(state_paths.resolution_scope())
+        return True
 
     def forget(self, leaf, parent=None):
         witness = self.verifications.pop((id(parent or self.parent), leaf), None)
@@ -275,7 +366,7 @@ class _Publisher:
         self.verifications.clear()
 
     @contextmanager
-    def outside(self, *, allow_diverged=False):
+    def outside(self, *, allow_diverged=False, advance_identity=True):
         """Release exclusion for verification, then compare its complete observation."""
         self.check(allow_diverged=allow_diverged, effect=False)
         metadata = _metadata(self.writer)
@@ -285,13 +376,13 @@ class _Publisher:
             schema.META_ADOPTED_FOREIGN_REPLICA,
         )}
         topology = [(parent, set(self.filesystem.iter_names(parent)))
-                    for parent in (self.parent, self.workspace) if parent is not None]
+                    for parent in (self.parent, self.workspace) if parent is not None] if advance_identity else ()
         if self.steps is not None:
             self.steps.close()
             self.writer = self.authority_check = None
         yield
         if self.steps is not None:
-            self.enter_step()
+            self.enter_step(advance_identity=advance_identity)
         self.check(allow_diverged=allow_diverged, effect=False)
         current = _metadata(self.writer)
         if any(current.get(key) != value for key, value in fixed.items()):
@@ -382,7 +473,7 @@ class _Publisher:
                 raise ValueError("unsupported publication intent")
             if not isinstance(value["token"], str) or not _TOKEN.fullmatch(value["token"]):
                 raise ValueError("invalid publication token")
-            if value["workspace_leaf"] != f".exomem-collection-replica-work-{value['token']}":
+            if value["workspace_leaf"] != f"{WORKSPACE_PREFIX}{value['token']}":
                 raise ValueError("invalid owned workspace")
             if value["stage_leaf"] != f"{snapshot._PREFIX}{value['token']}.sqlite":
                 raise ValueError("invalid owned stage")
@@ -495,18 +586,22 @@ class _Publisher:
 
     def file(self, leaf, *, required=False, parent=None, access="mutate"):
         result = self.filesystem.file(parent or self.parent, leaf, access=access)
-        if result.error is not None and result.error.code == "MISSING":
-            if required:
-                raise _Retry("publication file disappeared before verification")
-            return None
+        if result.error is not None:
+            if result.error.code == "MISSING":
+                if required:
+                    raise _Retry("publication file disappeared before verification")
+                return None
+            if (result.error.code == "UNSAFE_PATH" and leaf == connection.STORE_FILENAME
+                    and (parent is None or parent is self.parent)):
+                self.diverge(_AMBIGUOUS_REPLICA)
         file = result.require()
         if file.identity.link_count != 1:
             file.close()
-            self.diverge("replica file has ambiguous identity")
+            self.diverge(_AMBIGUOUS_REPLICA)
         self.locations[id(file)] = (parent or self.parent, leaf)
         return file
 
-    def digest(self, file, *, allow_diverged=False):
+    def digest(self, file, *, allow_diverged=False, advance_identity=True):
         """Keep the verified inode until a coordinated replacement handle compares equal."""
         parent, leaf = self.locations[id(file)]
         key = (id(parent), leaf)
@@ -524,7 +619,7 @@ class _Publisher:
                 raise _Retry("publication name changed before verification")
             witness = _Verification(retained, parent, leaf, version)
             self.verifications[key] = witness
-        with self.outside(allow_diverged=allow_diverged):
+        with self.outside(allow_diverged=allow_diverged, advance_identity=advance_identity):
             found = snapshot._file_sha256(witness.file.descriptor, self._progress)
             if witness.file.version() != version:
                 raise _Retry("publication file changed while hashing")
@@ -634,22 +729,96 @@ class _Publisher:
             self.bookkeeping({_PENDING: _json(pending)})
         self.record(pending["workspace_leaf"], identity)
 
-    def clean_workspace(self, pending, *, staging=False):
+    def retire_staging_workspace(self, pending):
+        """Remove an interrupted stage's workspace when nothing unproven is left; return whether it stays.
+
+        This process first retires a stage that it still holds open; any process retires a stage
+        that its content proves. An empty directory holds no bytes, so its removal needs no
+        allocation proof. Anything else at the name stays for the owner, so that it never stalls
+        the intent's retirement.
+        """
+        self.check()
+        relative = self.relative / pending["workspace_leaf"]
+        result = self.filesystem.parent(relative.as_posix(), access="mutate")
+        if result.error is not None:
+            return result.error.code != "MISSING"
+        with result.require() as workspace:
+            if workspace.parent_identity is None or not held_fs._same_file_identity(
+                workspace.parent_identity, self.parent.identity
+            ):
+                return True
+            self.check()
+            if (snapshot.retire_held_stage(self.root, self.filesystem, workspace, pending["stage_leaf"], self.check)
+                    or self.retire_proven_stage(workspace, pending)):
+                reserved_paths._replace_published_owner_path(
+                    self.root, _DESCRIPTOR, relative / pending["stage_leaf"], None
+                )
+                self.check(effect=False)
+                self.filesystem.flush_directory(workspace).require()
+            with closing(self.filesystem.iter_names(workspace)) as names:
+                if next(names, None) is not None:
+                    return True
+            self.check()
+            # A name created after the listing makes the removal fail, and the workspace stays.
+            if self.filesystem.unlink_directory(workspace).error is not None:
+                return True
+        self.record(pending["workspace_leaf"], None)
+        self.flush(after_name_change=True)
+        return False
+
+    def retire_proven_stage(self, workspace, intent):
+        """Unlink ``intent``'s stage when its content proves that it is the intent's own copy; return whether it did.
+
+        The stage copies the live store's metadata after the intent commits, so it holds the intent's
+        token and the store's identities. A new process proves custody by that content, read from a
+        private copy of the held file, never by inode. A companion file, other bytes, or a stage that
+        does not open as a store stays for the owner.
+        """
+        leaf = intent["stage_leaf"]
+        found = self.filesystem.file(workspace, leaf, access="mutate")
+        if found.error is not None:
+            return False
+        with found.require() as file:
+            identity, version = file.identity, file.version()
+            if identity.link_count != 1:
+                return False
+            metadata = None
+            with self.outside():
+                # Reading many bytes releases the writer, as hashing does.
+                try:
+                    metadata = _private_copy_metadata(
+                        self.filesystem, file, version, deadline=self.deadline, check=self._progress,
+                    )
+                except (sqlite3.DatabaseError, connection.CollectionStoreError, held_fs.HeldFsError, OSError):
+                    pass
+            try:
+                copied = json.loads(metadata.get(_PENDING) or "null") if metadata is not None else None
+            except ValueError:
+                return False
+            if not (isinstance(copied, dict) and copied.get("token") == intent["token"]
+                    and metadata.get(schema.META_STORE_ID) == intent.get("store_id")
+                    and metadata.get(schema.META_INSTANCE_ID) == intent.get("instance_id")):
+                return False
+        # Windows finishes a deletion when the last handle closes, so the proving handle is closed first.
+        # The name must still hold that unchanged file, whose version carries its change time, with no
+        # SQLite companion beside it.
+        return snapshot._unlink_proven_stage(self.filesystem, workspace, leaf, identity, version, self.check)
+
+    def unlink_workspace_file(self, leaf, file, version):
+        self.check()
+        with self.filesystem.file(self.workspace, leaf, access="identity").require() as named:
+            if named.version() != version or file.version() != version:
+                raise _Retry("publication file changed before cleanup")
+        self.filesystem.unlink(file).require()
+        self.forget(leaf, self.workspace)
+
+    def clean_workspace(self, pending):
         if self.workspace is None:
             self.flush()
             return
-        names = set(self.filesystem.iter_names(self.workspace))
-        if staging:
-            allowed = {pending["stage_leaf"] + suffix for suffix in ("", *snapshot._COMPANIONS)}
-            if names - allowed:
-                raise _Retry("publication workspace contains unknown entries")
-            for leaf in names:
-                self.check()
-                with self.file(leaf, required=True, parent=self.workspace) as file:
-                    self.filesystem.unlink(file).require()
-                self.record(leaf, None, parent=self.workspace)
-        elif names:
-            raise _Retry("publication workspace cleanup is incomplete")
+        with closing(self.filesystem.iter_names(self.workspace)) as names:
+            if next(names, None) is not None:
+                raise _Retry("publication workspace cleanup is incomplete")
         self.flush()
         self.check()
         self.filesystem.unlink_directory(self.workspace).require()
@@ -685,12 +854,20 @@ class _Publisher:
                 self.record(leaf, current.identity)
 
     def resolve(self, pending, *, finish_staging=None, artifact=None):
+        if pending["phase"] == "staging":
+            # The stage has no recorded digest. Inode reuse can fool a new process, so
+            # only its content proves it, and an older version's rollback journal keeps it.
+            self.settle_installed()
+            retained = self.retire_staging_workspace(pending)
+            self.bookkeeping({_PENDING: None})
+            if retained:
+                logger.warning(
+                    "Retired an interrupted replica staging intent and kept its workspace under _Collections.",
+                    extra={"fields": {"workspace_leaf": pending["workspace_leaf"]}},
+                )
+            return None
         if self.workspace is None:
             self.open_workspace(pending)
-        if pending["phase"] == "staging":
-            self.clean_workspace(pending, staging=True)
-            self.bookkeeping({_PENDING: None})
-            return None
         predecessor, _ = self.published()
         aside_leaf = f".exomem-collection-replica-aside-{pending['token']}"
         target_leaf = connection.STORE_FILENAME
@@ -846,30 +1023,43 @@ class _Publisher:
         returns why; None means it is gone or never existed.
         """
         if not isinstance(intent.get("token"), str) or not _TOKEN.fullmatch(intent["token"]) or (
-                intent.get("workspace_leaf") != f".exomem-collection-replica-work-{intent['token']}"):
+                intent.get("workspace_leaf") != f"{WORKSPACE_PREFIX}{intent['token']}"):
             return "the abandoned intent names no owned workspace; nothing was removed"
+        if type(intent.get("version")) is not int or intent["version"] != 2:
+            return "the abandoned intent has an unknown version; nothing was removed"
         self.workspace_relative = self.relative / intent["workspace_leaf"]
         result = self.filesystem.parent(self.workspace_relative.as_posix(), access="mutate")
         if result.error is not None and result.error.code == "MISSING":
             return None
         self.workspace = result.require()
+        recorded = intent.get("workspace_identity")
+        if recorded is None or not held_fs._same_file_identity(
+            self.workspace.identity, held_fs.StableIdentity(**recorded)
+        ):
+            return "the abandoned workspace has a different identity; it was kept"
         aside = f".exomem-collection-replica-aside-{intent['token']}"
         names = set(self.filesystem.iter_names(self.workspace))
-        stage = {f"{snapshot._PREFIX}{intent['token']}.sqlite" + suffix for suffix in ("", *snapshot._COMPANIONS)}
-        if names - stage - {aside}:
+        stage = f"{snapshot._PREFIX}{intent['token']}.sqlite"
+        if intent.get("phase") == "staging" and names:
+            if names != {stage} or not self.retire_proven_stage(self.workspace, {**intent, "stage_leaf": stage}):
+                return "the abandoned stage has no verified content; its workspace was kept"
+            self.record(stage, None, parent=self.workspace)
+            names = set()
+        if names - {stage, aside}:
             return "the abandoned workspace holds unknown entries; it was kept"
-        if aside in names:
-            with self.file(aside, required=True, parent=self.workspace) as file:
-                if predecessor is None or self.digest(file) != predecessor:
-                    return "the abandoned workspace holds a replica this store never published; it was kept"
-        for leaf in sorted(names):
-            self.check()
-            try:
-                with self.file(leaf, required=True, parent=self.workspace) as file:
-                    self.filesystem.unlink(file).require()
-            finally:
-                self.forget(leaf, self.workspace)
-            self.record(leaf, None, parent=self.workspace)
+        with ExitStack() as owners:
+            verified = {}
+            for leaf in sorted(names):
+                file = owners.enter_context(self.file(leaf, required=True, parent=self.workspace))
+                version = file.version()
+                expected = predecessor if leaf == aside else intent.get("sha256")
+                if expected is None or self.digest(file) != expected:
+                    return "the abandoned workspace holds unverified replica bytes; it was kept"
+                verified[leaf] = (file, version)
+            for leaf, (file, version) in verified.items():
+                self.unlink_workspace_file(leaf, file, version)
+                file.close()
+                self.record(leaf, None, parent=self.workspace)
         self.flush()
         self.check()
         self.filesystem.unlink_directory(self.workspace).require()
@@ -913,6 +1103,8 @@ class _Publisher:
         self.check()
         requested = _head(_metadata(self.writer))
         with self.bound():
+            if stage_new:
+                self.held_unchanged()
             digest, head = self.settle()
             if (not force and head == requested and self.carries_metadata()) or not stage_new:
                 return self.current(digest, head)
@@ -926,23 +1118,123 @@ class _Publisher:
                         cancelled=self._staging_cancelled,
                         scratch_token=pending["token"],
                         cleanup=False,
+                        workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),
+                        claimed=lambda token=pending["token"]: self.claimed == token,
+                        lease=self.check,
                     ))
                     head = self.install(pending, artifact, staging.close)
                     force = head is None
             return PublicationResult("published", head["commit_seq"], head["head_hash"])
 
-    def prepare(self):
+    def prepare(self, *, stage_new):
         """Concurrent publication, first boundary step: settle and record the staging intent.
 
         Returns the recorded intent, or the outcome when nothing needs copying.
         """
         self.check()
+        if not self.enter_identity_step(required=stage_new):
+            with state_paths.resolution_scope():
+                head = self.verify_installed_without_name_changes()
+            if head is None:
+                raise _Retry("replica publication waits for the identity inventory")
+            # The installed bytes are the recorded publication, so the watch needs no repeat while the scan runs.
+            return PublicationResult("published", head["commit_seq"], head["head_hash"])
         requested = _head(_metadata(self.writer))
         with self.bound():
+            if stage_new:
+                self.held_unchanged()
             digest, head = self.settle()
-            if head == requested and self.carries_metadata():
+            if not stage_new or (head == requested and self.carries_metadata()):
                 return self.current(digest, head)
             return self.begin()
+
+    def verify_installed_without_name_changes(self):
+        """Fence a changed replica while the identity scan excludes vault name changes.
+
+        Returns the published head when the installed bytes are that publication, else None.
+        """
+        expected, published_head = self.published()
+        pending = self.pending()
+        leaf = connection.STORE_FILENAME
+        with (
+            held_fs.acquire(self.root).require() as filesystem,
+            filesystem.parent(managed_root_rel()).require() as kb_parent,
+        ):
+            self.filesystem, self.kb_parent = filesystem, kb_parent
+            try:
+                parent = self.verified_child_directory(self.relative, kb_parent)
+                if parent is None:
+                    if expected is not None:
+                        self.diverge("published replica disappeared")
+                    return None
+                with parent:
+                    self.parent = parent
+                    installed = self.file(leaf, access="read")
+                    if installed is None:
+                        if expected is not None and not self.displaced_predecessor_matches(pending, expected):
+                            self.diverge("published replica disappeared")
+                        return None
+                    with installed:
+                        digest = self.digest(installed, advance_identity=False)
+                        if digest not in installed_digests(expected, pending):
+                            if digest == _metadata(self.writer).get(schema.META_ADOPTED_FOREIGN_REPLICA):
+                                # Owner adopt-local previewed these bytes; settlement keeps them once the gate is free.
+                                return None
+                            reason = "unexpected replica target"
+                            self.bookkeeping({schema.META_REPLICA_DIVERGENCE: _json({
+                                "reason": reason, "source_leaf": self.leaf_relative(leaf).as_posix(),
+                                "sha256": digest,
+                            })})
+                            raise _Diverged(reason)
+                        return published_head if digest == expected else None
+            finally:
+                self.close_verifications()
+                self.filesystem = self.kb_parent = self.parent = None
+
+    def verified_child_directory(self, relative, parent):
+        result = self.filesystem.parent(relative.as_posix())
+        if result.error is not None and result.error.code == "MISSING":
+            # A rooted walk can sample a different tree. Confirm absence in the held parent.
+            probe = self.filesystem.file(parent, relative.name, access="identity")
+            if probe.ok:
+                probe.require().close()
+            if probe.error is not None and probe.error.code == "MISSING":
+                return None
+            raise _Retry("replica directory changed during verification")
+        child = result.require()
+        if child.parent_identity is None or not held_fs._same_file_identity(child.parent_identity, parent.identity):
+            child.close()
+            raise _Retry("replica directory belongs to a different managed tree")
+        return child
+
+    def displaced_predecessor_matches(self, pending, expected):
+        """During a ready swap the predecessor may occupy the operation's aside."""
+        if pending is None or pending["phase"] != "ready":
+            return False
+        relative = self.relative / pending["workspace_leaf"]
+        workspace = self.verified_child_directory(relative, self.parent)
+        if workspace is None:
+            return False
+        with workspace:
+            if not held_fs._same_file_identity(
+                workspace.identity, held_fs.StableIdentity(**pending["workspace_identity"])
+            ):
+                return False
+            self.workspace = workspace
+            try:
+                aside = self.file(f".exomem-collection-replica-aside-{pending['token']}",
+                                  parent=workspace, access="read")
+                if aside is None:
+                    return False
+                with aside:
+                    matches = self.digest(aside, advance_identity=False) == expected
+                leaf = self.file(connection.STORE_FILENAME, access="identity")
+                if leaf is not None:
+                    leaf.close()
+                    raise _Retry("replica appeared during displaced predecessor verification")
+                return matches
+            finally:
+                self.workspace = None
 
     def swap(self, pending, artifact, finish_staging):
         """Concurrent publication, second boundary step: verify the copy and swap it in.
@@ -968,6 +1260,9 @@ class _Publisher:
         pending = self.pending()
         if pending is not None:
             self.resolve(pending)
+        return self.settle_installed()
+
+    def settle_installed(self):
         digest, head = self.published()
         current = self.file(connection.STORE_FILENAME)
         if current is not None:
@@ -999,22 +1294,58 @@ class _Publisher:
             head["head_hash"] if head else None,
         )
 
+    def kept_workspaces(self):
+        with closing(self.filesystem.iter_names(self.parent)) as names:
+            return sorted(name for name in names if name.startswith(WORKSPACE_PREFIX))
+
+    def held_unchanged(self):
+        """Refuse again without hashing the replica while the recorded hold still describes this directory.
+
+        Settlement would find what the held attempt found: no intent waits, the same entries stay,
+        and the installed replica keeps the file version, change time included, that it verified.
+        """
+        verdict = _recorded_hold(self.metadata.get(_HELD))
+        if verdict is None or self.pending_raw is not None or self.kept_workspaces() != verdict["names"]:
+            return
+        current, version = self.file(connection.STORE_FILENAME), None
+        if current is not None:
+            with current:
+                version = asdict(current.version())
+        if version == verdict.get("replica"):
+            raise _Held(_held_reason(verdict["names"]))
+
+    def record_hold(self, kept):
+        """Record the entries that hold this attempt and the replica version that settlement verified."""
+        witness = self.verifications.get((id(self.parent), connection.STORE_FILENAME))
+        replica = None if witness is None else asdict(witness.version)
+        recorded = _recorded_hold(self.metadata.get(_HELD))
+        if recorded is not None and (recorded["names"], recorded.get("replica")) == (kept, replica):
+            return
+        since = (recorded["since"] if recorded is not None and recorded["names"] == kept
+                 else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        self.bookkeeping({_HELD: _json({"names": kept, "replica": replica, "since": since})})
+
     def begin(self):
         """Record a staging intent and create its empty private workspace."""
         self.check(effect=False)
+        # Settlement resolved any intent under the boundary, so no running copy owns a workspace here.
+        kept = self.kept_workspaces()
+        if len(kept) >= KEPT_WORKSPACE_CAP:
+            self.record_hold(kept)
+            raise _Held(_held_reason(kept))
         token = secrets.token_hex(16)
         pending = {
             "version": 2,
             "phase": "staging",
             "token": token,
-            "workspace_leaf": f".exomem-collection-replica-work-{token}",
+            "workspace_leaf": f"{WORKSPACE_PREFIX}{token}",
             "workspace_identity": None,
             "stage_leaf": f"{snapshot._PREFIX}{token}.sqlite",
             "store_id": self.identity["store_id"],
             "instance_id": self.identity["instance_id"],
             "lease_epoch": self.epoch,
         }
-        self.bookkeeping({_PENDING: _json(pending)})
+        self.bookkeeping({_PENDING: _json(pending), _HELD: None})
         self.open_workspace(pending, create=True)
         return pending
 
@@ -1028,7 +1359,7 @@ class _Publisher:
         if artifact.lease_epoch != self.epoch:
             raise _Retry("snapshot lease epoch changed")
         with self.file(artifact.path.name, required=True, parent=self.workspace) as staged:
-            if self.digest(staged) != artifact.file_sha256:
+            if staged.identity != artifact.file_identity or self.digest(staged) != artifact.file_sha256:
                 self.diverge(
                     "verified snapshot changed",
                     foreign=staged,
@@ -1038,7 +1369,13 @@ class _Publisher:
             self.record(artifact.path.name, staged.identity, parent=self.workspace)
         self.flush()
         pending.update(phase="ready", sha256=artifact.file_sha256, **copied)
-        self.bookkeeping({_PENDING: _json(pending)})
+        ready = _json(pending)
+        try:
+            self.bookkeeping({_PENDING: ready})
+        finally:
+            # A committed ready intent owns the stage, even when a later read fails.
+            if self.pending_raw == ready:
+                self.claimed = pending["token"]
         return self.resolve(pending, finish_staging=finish_staging, artifact=artifact)
 
     def _staging_cancelled(self):
@@ -1120,7 +1457,9 @@ def _publisher(root, writer, authority_check, deadline, cancelled):
     return _Publisher(root, writer, authority_check, deadline, cancelled)
 
 
-def publish_replica_concurrently(vault_root, *, step, deadline, cancelled=None, patience=5.0) -> PublicationResult:
+def publish_replica_concurrently(
+    vault_root, *, step, deadline, cancelled=None, lease=None, patience=5.0, stage_new=True,
+) -> PublicationResult:
     """Coalesced publication (A9) with witnessed, optimistic boundary steps.
 
     ``step(patience, cancelled)`` is the caller's context manager for one brief
@@ -1130,6 +1469,9 @@ def publish_replica_concurrently(vault_root, *, step, deadline, cancelled=None, 
     byte verification and file fsync run outside canonical and identity exclusion.
     Each resumed step compares metadata, name topology and exact held versions
     before effects. A changed observation leaves the v2 intent for recovery.
+
+    With stage_new disabled, settle the recorded replica and verify filenames without building another copy.
+    ``lease`` asks the coordinator and raises once the lease is lost; an unclaimed stage is retired only after it passes.
 
     The result can carry a head older than the live one: the next window or orderly
     boundary publishes the newer head. Orderly publication in this process stops the
@@ -1150,14 +1492,12 @@ def publish_replica_concurrently(vault_root, *, step, deadline, cancelled=None, 
                 publisher = _publisher(root, writer, authority_check, deadline, stop)
                 del writer, authority_check
                 publisher.steps, publisher.step, publisher.patience = steps, step, patience
-                steps.enter_context(reserved_paths._identity_coordination_scope(
-                    root, descriptor_ids=(_DESCRIPTOR,)
-                ))
-                steps.enter_context(state_paths.resolution_scope())
-                pending = _outcome(None, publisher.prepare, metadata=lambda: publisher.metadata)
+                pending = _outcome(None, lambda: publisher.prepare(stage_new=stage_new),
+                                   metadata=lambda: publisher.metadata)
                 publisher.writer = publisher.authority_check = None
                 if isinstance(pending, PublicationResult):
                     return pending
+
             with ExitStack() as staging:
                 artifact = staging.enter_context(snapshot.staged_collection_snapshot(
                     root,
@@ -1166,6 +1506,9 @@ def publish_replica_concurrently(vault_root, *, step, deadline, cancelled=None, 
                     cancelled=stop,
                     scratch_token=pending["token"],
                     cleanup=False,
+                    workspace_identity=held_fs.StableIdentity(**pending["workspace_identity"]),
+                    claimed=lambda: publisher.claimed == pending["token"],
+                    lease=lease,
                 ))
                 with ExitStack() as steps:
                     publisher.steps = steps
@@ -1246,6 +1589,8 @@ def _outcome(writer, attempt, *, metadata=None):
     """Run one publication attempt and map its failure to an honest outcome."""
     try:
         return attempt()
+    except _Held as error:
+        return PublicationResult("held", reason=str(error))
     except _Diverged as error:
         return PublicationResult("diverged", reason=str(error))
     except connection.CollectionStoreError as error:

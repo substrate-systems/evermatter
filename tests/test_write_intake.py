@@ -861,6 +861,129 @@ def test_a_replay_after_a_stop_that_followed_the_commit_writes_nothing_new(
     assert len(_pages_titled(vault, "Queued save 3")) == 1
 
 
+def test_a_file_edit_waits_for_the_managed_identity_catalogue(vault, managers, drainer, monkeypatch):
+    from exomem import readiness, reserved_paths
+
+    page = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
+    old, new = "1%, 5%, 25%, 100%", "1%, 10%, 50%, 100%"
+    args = {
+        "path": page,
+        "why": "A source corrected the cohort steps.",
+        "operation": {"kind": "replace_string", "old_string": old, "new_string": new},
+    }
+    edit = _command("edit_memory")
+    reserved_paths.invalidate_identity_catalogue(vault)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    warm = reserved_paths.schedule_identity_catalogue_warm
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda _vault: None)
+
+    queued = _send(edit, vault, args)
+    assert queued["state"] == "queued"
+    assert queued["queued_write"]["status"] == "accepted"
+    ref = queued["queued_write"]["ref"]
+    assert old in (vault / page).read_text(encoding="utf-8")
+    assert _send(edit, vault, args)["queued_write"]["ref"] == ref
+
+    # The service's own warm: it retries while the drainer holds the gate.
+    warm(vault)
+    _wait_for_state(vault, ref, "applied")
+    updated = (vault / page).read_text(encoding="utf-8")
+    assert old not in updated and updated.count(new) == 1
+
+
+@pytest.mark.parametrize("promotion", [False, True], ids=["managed", "promotion"])
+def test_a_save_during_the_managed_identity_warm_is_queued_before_it_writes(
+    vault, managers, drainer, monkeypatch, promotion,
+):
+    from exomem import readiness, reserved_paths
+
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 41)
+    reserved_paths.invalidate_identity_catalogue(vault)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    warm = reserved_paths.schedule_identity_catalogue_warm
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda *_args, **_kwargs: None)
+    if promotion:
+        monkeypatch.setitem(
+            reserved_paths._PROMOTION_IDENTITY_PROOFS, reserved_paths._vault_identity_key(vault), object(),
+        )
+
+    # The reply's disclosure check needs the inventory, so a save admitted cold could not acknowledge its write.
+    receipt = _send(remember, vault, arguments)
+    assert (receipt["state"], receipt["committed"]) == ("queued", False)
+    assert receipt["queued_write"]["status"] == "accepted"
+    assert not _pages_titled(vault, "Queued save 41")
+
+    # The service's own warm: it retries while the drainer holds the gate.
+    warm(vault)
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert len(_pages_titled(vault, "Queued save 41")) == 1
+
+
+def test_a_resent_save_during_the_managed_identity_warm_still_reports_its_commit(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: a client that resends a save it already committed, while the private path check
+    warms, heard that the save's outcome was unknown, and could save it a second time."""
+    from exomem import readiness, reserved_paths
+
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 42)
+    assert _send(remember, vault, arguments)["user_summary"].startswith("Saved")
+    reserved_paths.invalidate_identity_catalogue(vault)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    warm = reserved_paths.schedule_identity_catalogue_warm
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda *_args, **_kwargs: None)
+
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=3))
+    try:
+        with pytest.raises(OpError) as warming:
+            _send(remember, vault, arguments)
+    finally:
+        request_budget.reset_current(token)
+    assert warming.value.code == "MUTATION_WARMING"
+    assert warming.value.details["committed"] is True
+
+    warm(vault)
+    assert reserved_paths.await_identity_catalogue_warm(vault, _LAND_SECONDS)
+    assert _send(remember, vault, arguments)["user_summary"].startswith("Saved")
+    assert len(_pages_titled(vault, "Queued save 42")) == 1
+
+
+def test_a_resent_save_that_committed_and_then_failed_is_not_queued_during_the_identity_warm(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect: the resend heard `committed: false`, so intake queued it, and the queue runs a save again under
+    its own key, which would save the committed page a second time."""
+    from exomem import readiness, reserved_paths
+
+    writer, _holder = managers
+    remember = _command("remember")
+    arguments = _remember_kwargs(vault, 43)
+    assert _send(remember, vault, arguments)["user_summary"].startswith("Saved")
+    with writer.idempotency._connect() as conn:
+        # The first attempt committed and then failed after its commit.
+        assert conn.execute("UPDATE mutations SET state = 'committed_failure' WHERE state = 'completed'").rowcount == 1
+    reserved_paths.invalidate_identity_catalogue(vault)
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    warm = reserved_paths.schedule_identity_catalogue_warm
+    monkeypatch.setattr(reserved_paths, "schedule_identity_catalogue_warm", lambda *_args, **_kwargs: None)
+
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=3))
+    try:
+        with pytest.raises(OpError) as warming:
+            _send(remember, vault, arguments)
+    finally:
+        request_budget.reset_current(token)
+
+    assert warming.value.code == "MUTATION_WARMING"
+    assert warming.value.details["committed"] is True
+    assert write_intake.read(vault)["items"] == []
+    warm(vault)
+    assert reserved_paths.await_identity_catalogue_warm(vault, _LAND_SECONDS)
+    assert len(_pages_titled(vault, "Queued save 43")) == 1
+
+
 def test_a_queued_edit_whose_page_changed_fails_visibly_with_its_arguments(
     vault: Path, managers, drainer
 ) -> None:
@@ -984,9 +1107,24 @@ def test_unsettled_saves_stay_on_every_reply_until_they_settle(vault: Path, mana
     assert _unsettled_refs(recalled) == [ref]
 
     write_intake.stop(vault)
-    write_intake.start(vault)
-    restarted = _send(remember, vault, _remember_kwargs(vault, 44), scope="principal:session-b")
-    assert _unsettled_refs(restarted) == [ref]
+    recovered = threading.Event()
+    continue_recovery = threading.Event()
+    reclaim = write_intake._reclaim_source_inputs
+
+    def finish_first_recovery(vault_root, **kwargs):
+        reclaim(vault_root, **kwargs)
+        recovered.set()
+        continue_recovery.wait(_LAND_SECONDS)
+
+    # Read after startup and between recovery passes. A busy read reports unknown by contract.
+    monkeypatch.setattr(write_intake, "_reclaim_source_inputs", finish_first_recovery)
+    try:
+        write_intake.start(vault)
+        assert recovered.wait(_LAND_SECONDS)
+        restarted = _send(remember, vault, _remember_kwargs(vault, 44), scope="principal:session-b")
+        assert _unsettled_refs(restarted) == [ref]
+    finally:
+        continue_recovery.set()
 
     write_intake.dismiss(vault, ref)
     dismissed = _send(remember, vault, _remember_kwargs(vault, 45), scope="principal:session-b")
@@ -1121,6 +1259,8 @@ def test_a_source_whose_class_the_vault_declares_later_is_accepted_and_applied(
     """Defect: acceptance refused a Source whose sensitivity class an earlier queued save was about to declare."""
     from exomem.governance.principal import library_scope
 
+    # This proves declaration ordering. The interrupted-receipt case checks the deadline separately.
+    monkeypatch.setattr(write_intake, "_ATTACHMENT_RECEIPT_SQL_SECONDS", 1.0)
     caller, retry = _remote_owner(tmp_path, monkeypatch)
     fetched = _fetch_figures(monkeypatch, tmp_path)
     allow_apply = threading.Event()
@@ -1142,6 +1282,45 @@ def test_a_source_whose_class_the_vault_declares_later_is_accepted_and_applied(
     _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
     assert [path.read_bytes() for path in vault.rglob("*.bin")] == [b"quarterly figures"]
     assert len([page for page in vault.rglob("*.md") if "contract-terms" in page.read_text(encoding="utf-8")]) == 1
+
+
+def test_a_source_with_no_kind_is_refused_before_it_is_accepted(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: an accepted receipt promised a Source that every replay then refused for its missing kind."""
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    _fetch_figures(monkeypatch, tmp_path)
+    kindless = {key: value for key, value in _FIGURES_CAPTURE.items() if key not in ("source_kind", "source_type")}
+    with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"), \
+            pytest.raises(OpError) as refused:
+        _send(_command("capture_source"), vault, kindless, principal=caller, scope=retry,
+              injected=(schema_module.load_source_schema(vault),))
+    assert refused.value.code == "SOURCE_KIND_REQUIRED"
+    # The refused input may be kept for a corrected retry, but no receipt promises the save.
+    assert all(item["status"] == "failed" for item in write_intake.read(vault)["items"])
+
+
+def test_an_interrupted_source_receipt_write_can_retry_the_same_save(vault, tmp_path, drainer, monkeypatch):
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    _fetch_figures(monkeypatch, tmp_path)
+    capture = _command("capture_source")
+    schema = schema_module.load_source_schema(vault)
+    insert = write_intake.Admission._insert_row
+
+    def interrupt_insert(self, conn, *args, **kwargs):
+        conn.set_progress_handler(lambda: 1, 1)
+        return insert(self, conn, *args, **kwargs)
+
+    with write_intake.receipt_delivery(managed_receipts=True, source_mode="accept"):
+        with monkeypatch.context() as fault:
+            fault.setattr(write_intake.Admission, "_insert_row", interrupt_insert)
+            with pytest.raises(OpError) as refused:
+                _send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,))
+        assert refused.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert refused.value.details == {"status": "retryable", "committed": None}
+        receipt = _send(capture, vault, _FIGURES_CAPTURE, principal=caller, scope=retry, injected=(schema,))
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert [path.read_bytes() for path in vault.rglob("*.bin")] == [b"quarterly figures"]
 
 
 @pytest.mark.parametrize("signed", [False, True], ids=["local-command", "owner-login"])
@@ -1809,7 +1988,7 @@ def test_a_malformed_record_key_keeps_the_missing_collection_refusal(vault: Path
     with pytest.raises(OpError) as direct:
         _send(record, vault, call)
     assert direct.value.code == "COLLECTION_NOT_FOUND"
-    assert commands.refusal_before_queueing(record, call) is None
+    assert commands.refusal_before_queueing(record, vault, call) is None
     assert commands.declared_refusal_before_queueing(record, call, vault) is None
 
 
@@ -1826,7 +2005,7 @@ def test_a_busy_check_reads_an_omitted_argument_from_the_signature_the_replay_ru
     drops an argument that equals its default, so a changed default would be judged by the old one.
     Both argument checks read only the request."""
     def busy_refusal() -> Exception | None:
-        return commands.refusal_before_queueing(_command(command), call) or (
+        return commands.refusal_before_queueing(_command(command), vault, call) or (
             commands.declared_refusal_before_queueing(_command(command), call, vault)
         )
 
@@ -2611,8 +2790,12 @@ def test_a_busy_save_reads_no_more_of_the_queue_behind_a_longer_backlog(
 
     def queue_reads_of_a_valid_append(slug: str) -> int:
         steps[0] = 0
-        receipt = _send(record, vault, _status_call(collection, "append", "draft", slug=slug), scope="principal:session-b")
+        # The measured save must count as old in both replies, regardless of runner timing.
+        with monkeypatch.context() as measured:
+            measured.setenv("EXOMEM_BUSY_INTAKE_AFTER_SECONDS", "0")
+            receipt = _send(record, vault, _status_call(collection, "append", "draft", slug=slug), scope="principal:session-b")
         assert receipt["state"] == "queued"
+        assert len(_unsettled_refs(receipt)) == limit
         return steps[0]
 
     def queue_reads_of_a_refused_append() -> int:
@@ -2623,8 +2806,10 @@ def test_a_busy_save_reads_no_more_of_the_queue_behind_a_longer_backlog(
         return steps[0]
 
     # A refused save keeps its input as a row of its own scope. The first one adds that scope to the receipt counts,
-    # which a reply reads, so it comes before both measurements: they compare queue length alone.
+    # which a reply reads, so it comes before both measurements: they compare queue length alone. Its row then leaves
+    # the intake wait, as the backlog's rows do, so neither measurement counts it row by row.
     queue_reads_of_a_refused_append()
+    time.sleep(write_intake.intake_wait_seconds() + 0.1)
     behind_short = queue_reads_of_a_valid_append("ship-the-release")
     refused_behind_short = queue_reads_of_a_refused_append()
     queue_backlog(range(limit, limit + 25))
@@ -2929,13 +3114,15 @@ def test_the_busy_record_check_holds_none_of_the_queued_arguments_in_memory(
                 "item": ledger_item(slug=f"long-note-{number}", exact_text=long_text),
             }, scope=f"principal:session-{number}")
             assert receipt["state"] == "queued"
-    tracemalloc.start()
-    try:
-        refusal = commands.declared_refusal_before_queueing(
-            _command("record_memory"), _status_call(collection, "append", "resolved"), vault)
-        _, peak = tracemalloc.get_traced_memory()
-    finally:
-        tracemalloc.stop()
+        # Tracing allocations can push the read past the ordinary request budget on a busy runner.
+        monkeypatch.setattr(commands, "_DECLARED_REFUSAL_SECONDS", _LAND_SECONDS)
+        tracemalloc.start()
+        try:
+            refusal = commands.declared_refusal_before_queueing(
+                _command("record_memory"), _status_call(collection, "append", "resolved"), vault)
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
     assert refusal is not None and refusal.code == "SCHEMA_ENUM"
     assert peak < len(long_text), f"the check held {peak} bytes while 4 saves of {len(long_text)} bytes waited"
 
@@ -4920,7 +5107,9 @@ def test_stalled_exact_issuer_checks_do_not_take_other_logins_or_clients_receipt
         assert all(event.wait(2) for event in exited.values())
 
 
-def test_a_stalled_retry_cannot_take_its_logins_exact_receipt_slot(monkeypatch):
+def test_a_stalled_retry_cannot_take_its_logins_exact_receipt_slot(monkeypatch, caplog):
+    from exomem.command_surface import mcp_request_correlation
+
     first = replace(local_owner_principal(surface="mcp"),
                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
@@ -4944,11 +5133,17 @@ def test_a_stalled_retry_cannot_take_its_logins_exact_receipt_slot(monkeypatch):
         held = workers.submit(write_intake_access.can_release, first)
         try:
             assert entered.wait(2)
-            assert not write_intake_access.can_release(second)
+            with mcp_request_correlation() as request_id, caplog.at_level("INFO", logger=write_intake_access.__name__):
+                assert not write_intake_access.can_release(second)
             assert write_intake_access.can_release(first, exact=True)
         finally:
             finish.set()
         held.result(timeout=2)
+
+    failures = [record.fields for record in caplog.records if record.msg == "receipt_issuer_unavailable"]
+    assert len(failures) == 1
+    assert failures[0]["request_id"] == request_id
+    assert failures[0]["phase"] == "slot"
 
 
 @pytest.mark.anyio
@@ -6006,8 +6201,16 @@ def test_a_resend_of_a_known_save_is_answered_from_the_index_when_its_row_cannot
     (receipt,) = _hold_and_queue(holder, vault, lambda: _send(remember, vault, kwargs, principal=administrator))
     ref = receipt["queued_write"]["ref"]
     _wait_for_state(vault, ref, "applied")
+    # The drainer commits the row first and notes the terminal in its index just after.
+    intake_id = ref.removeprefix(write_intake.REF_PREFIX)
+    with write_intake._store(vault, mode="read") as database:
+        (origin,) = database.execute("SELECT origin FROM intake WHERE id = ?", (intake_id,)).fetchone()
+    deadline = time.monotonic() + _LAND_SECONDS
+    while drainer.retained_origin(origin) != (intake_id, "applied"):
+        assert time.monotonic() < deadline, drainer.retained_origin(origin)
+        time.sleep(0.05)
 
-    def unreadable(_self, _intake_id):
+    def unreadable(_self, _now, _observed_open):
         raise OSError("intake store unreadable")
 
     monkeypatch.setattr(write_intake.Admission, "_stored_answer", unreadable)

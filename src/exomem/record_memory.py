@@ -11,6 +11,7 @@ from typing import Any, Literal, Never
 
 from . import (
     automatic_collection,
+    capabilities,
     collection_refs,
     kbdir,
     memory_refs,
@@ -18,6 +19,7 @@ from . import (
     query_data,
     record_governance,
     record_history,
+    record_page,
     records,
     request_budget,
     structured_collections,
@@ -46,6 +48,7 @@ _QUERY_SHAPING_FIELDS = frozenset(
         "date_column",
         "expand_children",
         "expand_child",
+        "detail",
     }
 )
 
@@ -90,6 +93,7 @@ def record_memory(
     continuation: str | None = None,
     include_agent_history: bool | None = None,
     output_format: Literal["json", "markdown", "csv"] | None = None,
+    detail: Literal["full"] | None = None,
     item: dict[str, Any] | None = None,
     item_key: str | None = None,
     expected_container_hash: str | None = None,
@@ -146,6 +150,8 @@ def record_memory(
         continuation: Snapshot-bound query continuation.
         include_agent_history: Include bounded governed agent mutation history.
         output_format: Query output format.
+        detail: "full" returns every released column of a flat structured query exactly, including the
+            long-text columns that a plain browse omits.
         item: Item values for append.
         item_key: The item's internal UUID identity, required for update. Omit it
             on append and identity derives from the collection's declared natural
@@ -260,6 +266,7 @@ def record_memory(
         "continuation": continuation,
         "include_agent_history": include_agent_history,
         "output_format": output_format,
+        "detail": detail,
         "item": item,
         "item_key": item_key,
         "expected_container_hash": expected_container_hash,
@@ -341,7 +348,7 @@ def record_memory(
             if query is None:
                 raise CollectionError(
                     "QUERY_UNAVAILABLE", "a query with item_key reads a store-routed collection; this one keeps "
-                    "each body in its item file, so read that file with read_memory"
+                    f"each body in its item file, so read that file with {capabilities.active_tools_text('read_memory')}"
                 )
             raise CollectionError(
                 "QUERY_UNAVAILABLE", "a v1 query runs only on a store-routed Records collection"
@@ -380,7 +387,7 @@ def record_memory(
             manifest = structured_collections.parse_manifest_bytes(
                 root, root / manifest_path, manifest_text.encode("utf-8")
             )
-            record_governance.require_records_profile(manifest)
+            record_governance.require_records_profile(manifest, action, authoring=True)
             records.require_file_create(root, manifest)
             return records.create_collection(
                 vault_root,
@@ -393,7 +400,7 @@ def record_memory(
         if action == "query":
             assert collection is not None
             manifest = record_governance.require_records_profile(
-                record_governance.resolve_collection(vault_root, collection)
+                record_governance.resolve_collection(vault_root, collection), action
             )
             result = record_governance.query_collection(
                 vault_root,
@@ -411,6 +418,9 @@ def record_memory(
                 expand_children=False if expand_children is None else expand_children,
                 expand_child=expand_child,
                 continuation=continuation,
+                page=record_page.flat_request(
+                    manifest=manifest, detail=detail, view=view, aggregate=aggregate, output_format=output_format,
+                    include_agent_history=include_agent_history),
             )
             history = None
             if include_agent_history is True:
@@ -440,7 +450,7 @@ def record_memory(
             assert collection is not None
             assert why is not None
             manifest = record_governance.require_records_profile(
-                record_governance.resolve_collection_for_mutation(vault_root, collection)
+                record_governance.resolve_collection_for_mutation(vault_root, collection), action
             )
             append_kwargs: dict[str, Any] = {
                 "item": item,
@@ -462,7 +472,7 @@ def record_memory(
             assert rows is not None
             assert expected_container_hash is not None
             manifest = record_governance.require_records_profile(
-                record_governance.resolve_collection_for_mutation(vault_root, collection)
+                record_governance.resolve_collection_for_mutation(vault_root, collection), action
             )
             return _name_unapplied_rows(records.bulk_upsert_records(
                 vault_root,
@@ -478,7 +488,7 @@ def record_memory(
             assert held is not None
             assert why is not None
             manifest = record_governance.require_records_profile(
-                record_governance.resolve_collection_for_mutation(vault_root, collection)
+                record_governance.resolve_collection_for_mutation(vault_root, collection), action
             )
             return records.discard_held(vault_root, manifest, held=held, why=why)
         if action == "revise":
@@ -516,7 +526,7 @@ def record_memory(
         assert expected_item_version is not None
         assert why is not None
         manifest = record_governance.require_records_profile(
-            record_governance.resolve_collection_for_mutation(vault_root, collection)
+            record_governance.resolve_collection_for_mutation(vault_root, collection), action
         )
         return records.update_record(
             vault_root,
@@ -643,7 +653,7 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
 
 
 def _current_manifest(
-    vault_root: Path, collection: Any
+    vault_root: Path, collection: Any, action: str
 ) -> tuple[structured_collections.CollectionManifest, str, bool | None]:
     """The Records collection `collection` names, with its manifest text, from the store that owns it or from its file.
 
@@ -656,7 +666,7 @@ def _current_manifest(
     if selected:
         return found
     manifest = record_governance.require_records_profile(
-        record_governance.resolve_collection_for_mutation(vault_root, collection)
+        record_governance.resolve_collection_for_mutation(vault_root, collection), action
     )
     return manifest, records.manifest_text(vault_root, manifest), None
 
@@ -715,7 +725,7 @@ def _with_new_fields(
     commit before the row, and a failure of the row leaves them declared; the retry adds nothing twice.
     """
     carried = _validate_new_fields(action, values, names, new_collection)
-    manifest, text, store_created = _current_manifest(vault_root, values["collection"])
+    manifest, text, store_created = _current_manifest(vault_root, values["collection"], action)
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
     if added:
         try:
@@ -754,7 +764,7 @@ def _unknown_field_route(
         # The undeclared field came from a held candidate, whose values this call does not carry.
         return details, reason
     try:
-        manifest, text, store_created = _current_manifest(vault_root, values["collection"])
+        manifest, text, store_created = _current_manifest(vault_root, values["collection"], action)
         added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, added, store_created=store_created)
@@ -1146,6 +1156,14 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
         _invalid_arguments("view excludes shaping fields: " + ", ".join(offending))
     if action == "query" and values["expand_children"] is True and values["expand_child"] is not None:
         _invalid_arguments("expand_children and expand_child are mutually exclusive")
+    if action == "query" and values["detail"] is not None:
+        if values["detail"] != record_page.DETAIL_FULL:
+            _invalid_arguments(f'detail takes only "{record_page.DETAIL_FULL}"')
+        # Explicit columns and exports already name exactly what they return, and the other forms
+        # select by their own grammar.
+        if conflicting := sorted(supplied & {"columns", "output_format", "aggregate"}):
+            _invalid_arguments("detail excludes " + ", ".join(conflicting)
+                               + '; "full" returns every released column, and columns or an export name what they return')
     if action == "query" and values["item_key"] is not None and supplied - {"collection", "item_key"}:
         _invalid_arguments("a query with item_key reads that one row and its body, so it takes only collection; "
                            "remove " + ", ".join(sorted(supplied - {"collection", "item_key"})))
@@ -1209,7 +1227,7 @@ def value_refusal(
     root = Path(vault_root)
 
     def decide(selector, manifest):
-        expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest), values)
+        expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest, action), values)
         served = preview.selected_writer(root, manifest) is not None
         call = dict(arguments)
         del call["action"]

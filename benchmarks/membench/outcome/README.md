@@ -260,8 +260,8 @@ A case that tests what an agent starts on its own gives its user turns, and may 
   personal service has it. Without a store, a collection that the arm creates is a file collection. The unit runs
   its own lease coordinator on loopback (`store.py`), puts the lease settings in the environment of every process
   that serves or reads the vault, and enrols the store with the owner's offline `exomem collections create` under
-  the operator credential, as `tests/test_collection_store_service.py` does. The credential reaches that command
-  alone, and the coordinator stops when the unit ends. The enrolment adds one collection of an unrelated kind, which
+  the operator credential, as `tests/test_collection_store_service.py` does. The credential reaches the owner's
+  offline commands alone, and the coordinator stops when the unit ends. The enrolment adds one collection of an unrelated kind, which
   the seed's collection list holds, so it is never a collection the session made. The case's own
   `seed_collections` stay file collections, beside the store, as in the product's tests. A refused enrolment makes
   the unit unknown. The OpenAI actor's stdio server serves the same store once the warm-up wait ends (checked once by hand; no model has played it); its http connection reaches the same loopback server as the Claude actor's.
@@ -317,6 +317,14 @@ work directory does not hold, which the prompt lists as a chat client does (`fil
 the bytes and never from a system's output, so `source_saved`, `file_kept` and `evidence_kept` compare the stored
 original with it. `evidence_kept` is a list of file names; each must be stored by an Evidence page, and a Source
 that holds the bytes does not count.
+
+`"save_fault"` (an http case) gives the session's first save an outcome that no product setting produces.
+The unit starts its server through `save_fault.py`, whose hooks sit below the product's reply code and stay idle
+until the runner arms them on the warm server. `{"mode": "busy", "seconds": n}` holds the vault boundary from a
+second lease manager for `n` seconds once the save is dispatched. `{"mode": "pending_lost"}` makes the save raise
+the arm's own `MUTATION_ACKNOWLEDGEMENT_PENDING` before it writes anything. Each arm answers in its own words. The
+unit records `save_fault_fired`. `unconfirmed-save-reports.json` uses both modes for a user who asks for a
+one-word answer.
 
 `attachment-upload-routing.json` replays the attachment-custody incident with files as handles: three
 screenshots archived as Sources, one and two as Evidence (each with a `judge` for an outage claim, and the
@@ -422,6 +430,86 @@ Reading the result: three repeats cannot prove a difference. When the changed ar
 than the base arm, treat the case as suspect and rerun it with more repeats before you merge. Any
 other difference is "no change" at this size. When a count has unknown units, run again in a new run
 root before you read it.
+
+## The vault suite
+
+`membench outcome vault` asks whether a densely linked vault helps an agent answer questions that
+need several notes or rows. It scores the agent's answer, not what a search returned. It is a
+diagnostic: no arm decides a switch until a shipped-surface arm runs on held-out cases.
+
+- Inputs. A private configuration file names a frozen vault and its digest, a frozen Records store,
+  a frozen semantic index seed, the case files, the earlier reach captures and a `heldout` list of
+  sealed case files. `EXOMEM_OUTCOME_VAULT_CONFIG` points at it. None of these files enter the
+  repository. A case holds a question, the date it is asked, the key's facts with their source
+  passages, its decisive references and an `ambiguous` flag. Every command refuses a case file on
+  the `heldout` list unless the call passes `--decision-run`.
+- Arms. `vault/arms.json` lists each arm as data: the inputs it serves, its surface and its
+  server's environment. Arm `S` serves the frozen vault on the shipped surface. Arm `B` is a
+  labelled ablation: the same copy over bare MCP. A later arm is undefined until a decision names
+  it. A run plays one arm: comparative runs wait for a released operational family.
+- Surface. The `shipped` surface is the plugin with its hooks, the documented instruction block and
+  the learning instruction. Arm `S` runs the retrieve hook in MCP activation mode
+  (`EXOMEM_RETRIEVE_INJECT=mcp`), which is not the default install's mode. The agent may also use
+  `Read` and `Skill`, so the plugin's skills can read their own reference files.
+- Selection. `select` keeps a case when the earlier captures left at least one of its decisive
+  references unserved. Cases whose references were all served form a reported group. A run plays
+  the selected cases; a comparative run also plays the served group. A case whose key is
+  ambiguous is undecided and never runs.
+- State. Each arm gets one working copy, prepared once. Preparation copies the vault, migrates the
+  Records copy to this checkout's schema and refuses it only when it is still behind. It lays the
+  semantic index from the seed and builds the warm derived state. It admits the Records copy as the
+  personal service runs it, under the arm's own lease coordinator. Each call first puts back the
+  files that differ from the prepared baseline. It refuses when the prepared copy itself drifted.
+- Server. Each arm's call starts one server and keeps it, with its coordinator, across the arm's
+  cases. The first case starts once recall answers and search gives a full answer. The agent may
+  call only the tools that the server marks read-only. After each case the runner puts the
+  per-turn state that reads write (the recent-reads ring and the topic-brief watermarks) back to
+  the rows the server settled with. It then compares the copy's files with the snapshot taken once
+  the server settled. It skips the files the server writes by itself: lease bookkeeping, logs, the
+  call ledger, the disclosure receipts, the served-context record, the derived indexes and the
+  background workers' records. No read tool answers from them, except the activity section of
+  `read_instructions`, which reports the call ledger's counts and times. A case that changed any
+  other file is unknown, and the arm's call stops there. The server may keep rebuilding its link
+  graph after search answers, so each case records the graph files' sizes and times and whether
+  they moved since the server settled, and the report names the cases whose graph moved.
+- Sessions. Each case plays one headless session on API credits through `harness claude-credits
+  run`, with a cap per session and a total cap per run id. No session starts that could pass the
+  total. A session that reported no cost, or was cut short and left no record, counts as its full
+  cap, and the report marks the totals that include it as partial. Each session keeps its stream-json
+  transcript, a `trace.json` with excerpts for display, and its wall time. A replay moves the
+  earlier attempt into `attempt-<n>`; the run's total includes its cost.
+- Judge. `report` grades each answer fact by fact as `stated`, `missing` or `contradicted`. The
+  judge sees an opaque id, the question, its date, the key's facts and the answer, and never the
+  arm. A verdict belongs to the key it graded: when a key changes, `report` judges that answer
+  again and prints the case files that changed since the run. `--judge` selects the backend; the
+  report names the actor's and the judge's model family. `--rejudge-sample` has the other backend
+  re-judge a seeded sample, for agreement only.
+- Report. The headline group is the cases with 2 or more decisive references. The 1-reference
+  cases and the served group are reported beside it. Each arm gets its mean share of key facts
+  stated and its contradicted facts per case, with a bootstrap 95% interval. With two arms, each
+  group gets a paired row on score and on contradictions. The report counts selected cases that
+  never played. A harness fault is unknown and plays again on the next call with the same run id.
+- Seed. `seed` builds an arm's semantic-index seed for the frozen vault in a scratch root. It lays
+  an earlier seed when given, embeds again every stale passage, tops the index up and checks it as
+  preparation will. Then it writes the seed to `--out`. Name that folder as the inputs'
+  `embedding_seed` in the configuration.
+
+Run a round:
+
+1. Set `EXOMEM_OUTCOME_VAULT_CONFIG` to the configuration file.
+2. Set `EXOMEM_OUTCOME_ROOT` to a run root outside every directory that holds `CLAUDE.md`, `.claude` or `.git`.
+3. Print the selection: `membench outcome vault select`.
+4. Play it: `membench outcome vault run --run-id r1 --arms S --budget-usd 1 --total-budget-usd 40`. Add `--case <id>` or `--limit 3` for a smaller round.
+5. Judge and report it: `membench outcome vault report --run-id r1`.
+6. Read one case: `membench outcome vault trace --run-id r1 --case <id>`.
+
+The run root then holds `runs/r1/report.md`.
+
+The trace prints each tool step beside the case's decisive references and key facts. It marks a
+reference by its path or memory id in the full transcript. Mark the first step that went wrong:
+(a) the agent never searched for or found a decisive note, (b) it found one but did not open or
+follow it, (c) it opened it but answered wrong or incompletely. The trace suggests a class from
+where the references first appear; the person reading it decides.
 
 ## Where data and evidence live
 
@@ -556,7 +644,9 @@ Set `EXOMEM_OUTCOME_CREDIT_AUTH=launcher` only when a managed launcher supplies 
 inside its child process. The runner then drops any inherited key and permits a parent environment
 without one. The billing declaration stays `credits`, and each session must still report
 `apiKeySource=ANTHROPIC_API_KEY`. The launcher owns account selection, key retrieval and its spending
-ledger. An unset credential transport, or `environment`, keeps the existing environment-key path.
+ledger. An unset credential transport, or `environment`, keeps the existing environment-key path. The incidents runner
+plays a one-turn session through `harness claude-credits run --stream-json` under this transport. Set
+`EXOMEM_OUTCOME_CREDIT_BUDGET` to each session's cap in USD; `EXOMEM_OUTCOME_CREDIT_ACCOUNT` defaults to `auto`.
 An unknown transport refuses before the first session.
 
 - Faults. A session whose `init` event reports another `apiKeySource` than the declared one (`none` for

@@ -4178,7 +4178,7 @@ class EpistemicGraphIndex:
             reserved_paths._subsystem_authority_scope("epistemic_graph"),
             reserved_paths._identity_coordination_scope(
                 self.vault_root, descriptor_ids=("graph-store",),
-                identity_may_change=False, deadline=deadline,
+                deadline=deadline,
             ),
         ):
             try:
@@ -17979,10 +17979,12 @@ class GraphView:
         """Stored candidates the stored interpretation places at `unit_ref`."""
         candidates, _overflow = self.unit_parent_candidates(unit_ref)
         found: list[dict[str, Any]] = []
+        # A caller may hold a reference from before the emitted scheme changed.
+        wanted = context_refs.stored(unit_ref)
         for path in candidates:
             parent = self.parent(path)
             for unit in parent.structure.units if parent is not None else ():
-                if unit.unit_ref != unit_ref:
+                if context_refs.stored(unit.unit_ref) != wanted:
                     continue
                 row = _node_by_key(
                     self.conn, _candidate_key(path, unit.occurrence_key, unit.form)

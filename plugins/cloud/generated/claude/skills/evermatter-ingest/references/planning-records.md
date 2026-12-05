@@ -41,6 +41,13 @@ Raw Records items do not appear in search.
    `edit_record(collection=..., record=<row id>, changes={...}, why=...)`. Copy the row `id` that `query_records`
    returned into `record`.
 
+A flat structured `query_records` page holds at most 32 KiB. When it carries `continuation`, send the same query again with
+`more=<continuation>` until it is empty. A plain browse leaves out a collection's long-text columns and reports how many
+in `projection.omitted_columns`: name `columns` or pass `options={"detail": "full"}` to read them. A row too large for
+one reply arrives as a `fragment` with an empty `rows`: join the `text` of the fragments in order of `start`, then parse
+the JSON. The row is its `row` member. Exports, saved views, aggregates, datasets, keyed row-and-body reads and typed
+queries keep their own reply formats and bounds.
+
 An empty ordinary search does not establish that no matching Record exists. If inspection or a query refuses,
 report that unavailable boundary, not absence. The server checks the row version and the collection state, and a
 stale id refuses with the current one. Preserve provenance and verify the updated row. Do not infer that a
@@ -86,6 +93,15 @@ guards, and never replay an obsolete intent blindly.
 - `plans.rebaseline` and `records.rebaseline` take the exact inspect-reported codes as `acknowledged_gap_codes`.
 - Renaming, retyping or removing a field, a merge, a deletion and a migration of a collection are confirmed
   `revise` or `rebaseline` calls.
+
+**Authoring a Planning manifest.** `records.describe` carries a known-good example under
+`examples.planning_work`. A Planning manifest declares `semantic_profile: planning` and eight core
+`item_schema.fields`: a required `title` plus `kind`, `status`, `lifecycle`, `priority`, `commitment`,
+`horizon`, and `health`, each `type: string`. The vault's planning-values registry governs the values of
+all but `title` and `lifecycle`, a fixed `active`/`archived` set. `scaffold: true`, the create and validate
+default, supplies any of the eight a draft omits and lists them in a warning; it rebuilds the frontmatter, so
+comments in it are not kept. Validate it with `plans.validate`, create it with `plans.create`, never the
+`records.*` route.
 
 **Linking a page to its collection.** When a page's subject has its entries in a Records or Planning collection,
 name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. Copy `manifest_path` from

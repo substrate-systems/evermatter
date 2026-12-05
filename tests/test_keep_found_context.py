@@ -88,9 +88,11 @@ def test_a_deadline_during_the_guard_serves_the_leads_it_rechecked_and_resets_no
     assert context_task.GUARD_STAGE in budget.truncated
 
 
-def test_a_changed_source_still_withholds_the_whole_block_and_resets(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_changed_source_still_withholds_the_whole_block_and_resets(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     """Keeping a checked prefix on a deadline must not keep one on a mismatch: a lead that changed after compile
-    means the block is stale as a whole, as it was before."""
+    means the block is stale as a whole, as it was before. The block says why, and the log names the failed recheck."""
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
     monkeypatch.setenv("EXOMEM_ACTIVATION_TURN_SLICE", "off")
     _alignment_pages(vault)
@@ -102,10 +104,13 @@ def test_a_changed_source_still_withholds_the_whole_block_and_resets(vault: Path
         return guard(root, caller, block, **kwargs)
 
     monkeypatch.setattr(context_task, "guarded", last_lead_changes_first)
-    task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]
+    with caplog.at_level("WARNING", logger="exomem.context_task"):
+        task = _activate(vault, turn=ALIGNMENT_TURN, max_chars=8000)["task_context"]
 
     assert task["candidates"] == [] and task["methods"]["items"] == []
     assert task["methods"]["reset"] is True
+    assert task["state"] == "partial" and {"role": "task_context", "reason": "lane_failed"} in task["missing"]
+    assert "withheld at the final guard: item" in caplog.text and "PATH_GUARD" in caplog.text
 
 
 def _held_method(vault: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[str, dict]:

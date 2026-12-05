@@ -15,6 +15,7 @@ from exomem import (
     activation_manifest,
     commands,
     index_sync,
+    memory_refs,
     memory_schema,
     relation_review,
     semantic_contract,
@@ -2471,7 +2472,7 @@ def test_a_decision_made_through_an_edit_stays_in_force_on_later_edits(tmp_path:
         relation_review_reason="Nothing in the vault fits the second page",
     )
     first_source = (tmp_path / first.path).read_text(encoding="utf-8")
-    identity = first_source.split("exomem_id: ", 1)[1].splitlines()[0]
+    identity = memory_refs.read_identity(vault.parse_frontmatter(first_source)[0]).id
 
     with pytest.raises(edit_module.EditError) as refused:
         edit_module.edit(
@@ -5027,3 +5028,22 @@ def test_a_denied_writer_cannot_tell_how_the_owner_classed_a_recorded_label(
         None: (True, ()),
         "live": (True, ()),
     }
+
+
+def test_a_move_preview_refuses_what_its_commit_refuses(tmp_path: Path) -> None:
+    """A compiled page moved out of Notes is refused at the preview, as at the commit."""
+    page = _write(tmp_path, _PAGE, _source("A compiled insight."))
+    destination = "Knowledge Base/Entities/People/lifecycle.md"
+
+    refusals = []
+    for preview in (True, False):
+        with pytest.raises(move_module.MoveFileError) as refused:
+            move_module.move_file(
+                tmp_path, old_path=_PAGE, new_path=destination, preview=preview
+            )
+        refusals.append((refused.value.code, refused.value.reason))
+
+    assert refusals[0] == refusals[1]
+    assert "COMPILED_DESTINATION_MISMATCH" in " ".join(refusals[0])
+    assert page.read_text(encoding="utf-8") == _source("A compiled insight.")
+    assert not (tmp_path / destination).exists()

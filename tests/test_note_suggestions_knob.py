@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from exomem import commands, corpus_aware
+from exomem import commands, context_refs, corpus_aware
 from exomem import note as note_module
 
 _TOOL_SCHEMAS = Path(__file__).resolve().parent / "fixtures" / "mcp_tool_schemas.json"
@@ -265,7 +265,9 @@ def test_fast_ack_delivers_the_dedupe_sweep_through_its_deferred_result(
 
     assert terminal["status"] == "committed"
     assert terminal["advisory_sync"] == "pending"
-    assert terminal["advisory_result_ref"].startswith("exomem://write-advisory-result/")
+    assert terminal["advisory_result_ref"].startswith(
+        f"{context_refs.SCHEME}://{context_refs.WRITE_ADVISORY_RESULT}"
+    )
     assert corpus_spies == {"suggest": 0, "cosine": 0}
 
 

@@ -439,6 +439,25 @@ def test_a_busy_redeem_is_refused_kept_and_never_queued_then_lands_once(
     assert _rows(vault) == [("applied", 2, 0)]
 
 
+def test_a_busy_redeem_that_still_names_no_kind_is_refused_at_once(vault: Path, managers, drainer, monkeypatch) -> None:
+    """Defect: the redeem skipped the early check, so its caller waited out the busy boundary for a busy answer."""
+    from exomem import schema as schema_module
+
+    _writer, holder = managers
+    # Set the wait long so a redeem that waits shows as a busy answer, not a refusal.
+    monkeypatch.setenv("EXOMEM_CAPTURE_WAIT_SECONDS", "5")
+    capture, schema = _command("capture_source"), schema_module.load_source_schema(vault)
+    with pytest.raises(OpError) as refused:
+        _send(capture, vault, {"title": "Pasted terms", "content": "The terms."}, injected=(schema,))
+    ref = refused.value.kept["ref"]
+
+    with _Hold(holder, vault), pytest.raises(OpError) as again:
+        _send(_command("triage_memory"), vault,
+              {"ref": ref, "action": "redeem-save", "overrides": {"title": "Pasted terms, again"}})
+
+    assert again.value.code == "SOURCE_KIND_REQUIRED"
+
+
 def test_an_entry_whose_outcome_nobody_knows_is_not_sent_again(vault: Path) -> None:
     """An append that may have landed would land twice; only the owner can settle it."""
     principal = write_intake.principal_record(local_owner_principal(surface="mcp"))

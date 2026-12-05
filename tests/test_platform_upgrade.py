@@ -79,6 +79,38 @@ metadata:
   namespace: exo-cell-aaaaaaaaaaaaaaaa
 """
 
+LOCALHOST_MANIFEST = """\
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cellctl
+  namespace: exomem-cloud
+spec:
+  template:
+    spec:
+      securityContext:
+        seccompProfile:
+          type: Localhost
+          localhostProfile: exomem/cellctl-0123456789ab.json
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: "true"
+        kubernetes.io/arch: amd64
+        node-restriction.kubernetes.io/exomem-seccomp-cellctl-0123456789ab: installed
+      containers:
+        - name: cellctl
+          image: cellctl@sha256:2222
+"""
+# The rendered Deployment's whole nodeSelector, which the check passes to `kubectl get nodes -l`.
+LOCALHOST_SELECTOR = ("kubernetes.io/arch=amd64,"
+                      "node-restriction.kubernetes.io/exomem-seccomp-cellctl-0123456789ab=installed,"
+                      "node-role.kubernetes.io/control-plane=true")
+
+
+def seccomp_node(ready: str, *, unschedulable: bool = False) -> dict:
+    return {"metadata": {"name": "node-1"}, "spec": {"unschedulable": unschedulable},
+            "status": {"conditions": [{"type": "Ready", "status": ready}]}}
+
+
 OPERATOR_STEP = {"id": "secret-matrix-0.172.0", "version": "0.172.0", "scope": "platform",
                  "kind": "operator-step", "summary": "apply the re-signed active secrets first."}
 ONE_WAY = {"id": "key-conversion-0.173.0", "version": "0.173.0", "scope": "platform",
@@ -108,7 +140,8 @@ class Recorded:
                  failures=(), cronjobs=None, storage_class=True,
                  status_fails=None, manifest_exists=None, schema_exit=0,
                  live_manifest=LIVE_MANIFEST, new_manifest=NEW_MANIFEST,
-                 csi_rollout=None) -> None:
+                 csi_rollout=None, seccomp_nodes=()) -> None:
+        self.seccomp_nodes = list(seccomp_nodes)
         self.checkout = tmp_path / "upgrade" / "checkout"
         self.barriers = list(barriers)
         self.schema_check = schema_check
@@ -224,6 +257,8 @@ class Recorded:
                 return pu.Completed(0, self.cronjobs)
             case "kubectl" if "get" in argv and "daemonset/exomem-platform-hcloud-csi-node" in argv:
                 return pu.Completed(0, json.dumps({"status": self.csi_rollout}))
+            case "kubectl" if "nodes" in argv:
+                return pu.Completed(0, json.dumps({"items": self.seccomp_nodes}))
             case "kubectl" if "storageclass" in argv:
                 return pu.Completed(
                     0 if self.storage_class else 1, "",
@@ -302,6 +337,31 @@ def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:
         result, runner, _ = run_upgrade(tmp_path / f"case{index}", failures=[failure])
         assert result == 1, failure
         assert runner.mutating() == [], (failure, runner.calls)
+
+
+def test_a_localhost_cellctl_profile_with_no_ready_labelled_node_stops_before_any_change(
+    tmp_path: Path, capsys
+) -> None:
+    """Defect: the upgrade deploys cellctl under a profile no Ready, schedulable node holds, so Recreate removes the
+    running controller and its replacement stays Pending."""
+    result, runner, calls = run_upgrade(tmp_path, new_manifest=LOCALHOST_MANIFEST, seccomp_nodes=[
+        seccomp_node("False"), seccomp_node("True", unschedulable=True)])
+
+    refusal = capsys.readouterr().err.splitlines()[-1]
+    assert result == 1
+    assert runner.mutating() == []
+    assert ["kubectl", "get", "nodes", "-l", LOCALHOST_SELECTOR, "-o", "json", "--request-timeout=5s"] in calls
+    assert refusal.startswith("cellctl-seccomp: ")
+    assert "no Ready, schedulable node matches" in refusal and "--tags cellctl_seccomp" in refusal
+
+
+def test_a_localhost_cellctl_profile_goes_ahead_when_a_ready_node_carries_the_label(tmp_path: Path) -> None:
+    """Defect: the check refuses an upgrade whose node holds the profile, or reads the Ready condition wrongly."""
+    result, runner, _ = run_upgrade(
+        tmp_path, new_manifest=LOCALHOST_MANIFEST, seccomp_nodes=[seccomp_node("False"), seccomp_node("True")])
+
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
 
 
 def test_qualification_review_refuses_a_narrowed_scratch_binding() -> None:

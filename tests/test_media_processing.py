@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib
+import io
 import logging
 import os
 import sqlite3
@@ -19,7 +20,7 @@ import pytest
 import yaml
 
 from exomem import commands as commands_module
-from exomem import graph_sync, media_jobs, media_worker
+from exomem import graph_sync, media_jobs, media_worker, memory_refs
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 
@@ -258,12 +259,71 @@ def test_dated_evidence_tags_do_not_rewrite_pending_recording(vault: Path) -> No
 
     assert after["tags"] == ["evidence", "audio", captured.isoformat()]
     assert after["captured"] == captured
-    assert after["exomem_id"] == before["exomem_id"]
+    assert memory_refs.read_identity(after).id == memory_refs.read_identity(before).id
     assert reconciled_body == body
     assert binary.read_bytes() == original
     canonical = sidecar.read_bytes()
     processing.reconcile_media(vault, binary)
     assert sidecar.read_bytes() == canonical
+
+
+@pytest.mark.parametrize(
+    ("tree", "supplied", "names_original", "jobs"),
+    [
+        ("Sources", None, True, 1),
+        ("Sources", "My own notes", True, 1),
+        # Text that the person supplied stands; the reader runs only where there is none.
+        ("Sources", "## Extracted text\n\nWater the beans", True, 0),
+        ("Evidence", None, True, 1),
+        ("Evidence", "Water the beans", True, 0),
+        # The oldest Evidence pages name no original.
+        ("Evidence", None, False, 1),
+    ],
+)
+def test_a_page_captured_before_its_extension_had_a_reader_keeps_what_the_capture_wrote(
+    vault: Path, source_schema, monkeypatch: pytest.MonkeyPatch,
+    tree: str, supplied: str | None, names_original: bool, jobs: int,
+) -> None:
+    from exomem import add, media_types, preserve
+    from exomem.governance import companions
+
+    payload = b"1\n00:00:01,000 --> 00:00:02,000\nWater the beans\n"
+    with monkeypatch.context() as earlier:
+        earlier.delitem(media_types._KIND_BY_EXT, ".srt")
+        if tree == "Sources":
+            saved = add.add(
+                vault, source_schema, title="Garden walk", content=supplied or "", source_type="session",
+                artifact=add.SourceArtifact(io.BytesIO(payload), "walk.srt", "application/x-subrip"),
+            )
+            page, binary = vault / saved.path, vault / saved.artifact_path
+        else:
+            kept = preserve.preserve(
+                vault, scope="garden", category="talks", filename="walk.srt", content=payload.decode(),
+                description="A walk around the beds", text=supplied,
+            )
+            page, binary = vault / kept.sidecar_path, vault / kept.path
+    if not names_original:
+        page.write_text(
+            preserve._remove_frontmatter_fields(page.read_text(encoding="utf-8"), "governance_companion".__eq__),
+            encoding="utf-8",
+        )
+    before, body_before = _frontmatter_and_body(page)
+    assert "media_type" not in before
+
+    _media_processing().reconcile_media(vault, binary)
+
+    after, body = _frontmatter_and_body(page)
+    descriptor = before.pop("governance_companion", None)
+    assert {key: after[key] for key in before} == before
+    assert after["media_type"] == "subtitles"
+    assert body.strip().startswith(body_before.strip())
+    if descriptor is not None:
+        assert after["governance_companion"]["semantics"] == descriptor["semantics"]
+        companions.classify_proposed_sibling(
+            binary.relative_to(vault).as_posix(), artifact_sha256=hashlib.sha256(payload).hexdigest(),
+            artifact_size=len(payload), companion=page.read_bytes(),
+        )
+    assert _job_count(vault) == jobs
 
 
 def _handle_stat(path: Path) -> os.stat_result:
@@ -385,7 +445,7 @@ def test_partial_pending_sidecar_is_canonically_repaired_with_prose(vault: Path)
     media_processing.reconcile_media(vault, binary)
 
     frontmatter, body = _frontmatter_and_body(sidecar)
-    assert uuid.UUID(str(frontmatter["exomem_id"]))
+    assert uuid.UUID(str(memory_refs.read_identity(frontmatter).id))
     assert frontmatter["title"] == "Evidence: partial.m4a"
     assert frontmatter["source_type"] == "unclassified"
     assert frontmatter["captured"]

@@ -148,7 +148,8 @@ def validate_new_entry(
         name = registry_history.version_id(moment, entry["transition_id"]) + ".json"
         if (
             type(entry["version"]) is not int or entry["version"] != ENTRY_VERSION
-            or parent_ref is None or entry["parent_ref"] != parent_ref
+            or parent_ref is None
+            or context_refs.stored(entry["parent_ref"]) != context_refs.stored(parent_ref)
             or path != f"{history_dir(parent_ref)}/{name}"
             or entry["path"] != primary_path
             or entry["prior"]["source"] != before_source

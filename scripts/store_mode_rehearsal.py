@@ -2003,6 +2003,7 @@ def synthesise(args: argparse.Namespace) -> int:
     adopt_isolation(rig)
     from markdown_it import MarkdownIt
 
+    from exomem import memory_refs
     from exomem.vault import parse_frontmatter
 
     made = rig.cli("init", "--vault", str(layout.vault))
@@ -2039,7 +2040,7 @@ def synthesise(args: argparse.Namespace) -> int:
         path.write_text(
             text[: len(text) - len(body)] + "\n".join(body_lines) + "\n", encoding="utf-8"
         )
-        facts.append((rel, front["title"], front["exomem_id"]))
+        facts.append((rel, front["title"], memory_refs.read_identity(front).id))
     cases = []
     for number, (rel, title, ident) in enumerate(rng.sample(facts, 8), start=1):
         cases.append(

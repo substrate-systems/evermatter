@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from .vocabulary_state import VocabularyState
+from .vocabulary_state import VocabularyState, currency
 from .vocabulary_workflow import Evidence, WorkItem, _hash, make_item
 
 _SEAL = object()
@@ -395,10 +395,7 @@ def bind(
             current_item, _pages = vocabulary_review._fresh(vault_root, view)
         except (OSError, ValueError) as exc:
             raise ValueError("VOCABULARY_DECISION_STALE: refresh vocabulary review before application") from exc
-        current_currency = {
-            key: current_item.to_dict()[key]
-            for key in ("fingerprint", "registry_hashes", "target_versions")
-        }
+        current_currency = currency(current_item.to_dict())
         registration = (
             next(
                 (
@@ -411,11 +408,7 @@ def bind(
             if relation_step == "edge"
             else None
         )
-        stale = (
-            current_item.fingerprint != item.fingerprint
-            or current_item.registry_hashes != item.registry_hashes
-            or current_item.target_versions != item.target_versions
-        )
+        stale = current_currency != currency(item.to_dict())
         if stale and not (
             isinstance(registration, Mapping) and registration.get("result_currency") == current_currency
         ):

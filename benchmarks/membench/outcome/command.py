@@ -849,6 +849,14 @@ def register(sub) -> None:
     _judge_args(p_panel)
     p_panel.set_defaults(func=_cmd_panel)
 
+    # The vault suite keeps its own subcommands: its cases and frozen inputs are private and named by a
+    # configuration file, so the shared run, report and gate steps above do not apply to it.
+    from .vault import __main__ as vault_cli
+
+    p_vault = commands.add_parser("vault", help="the private vault suite's commands")
+    vault_cli.add(p_vault)
+    p_vault.set_defaults(func=vault_cli.dispatch)
+
 
 def _judge_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(

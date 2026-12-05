@@ -19,6 +19,7 @@ from exomem import (
     context_pack,
     corpus_aware,
     epistemic_graph,
+    memory_refs,
     semantic_blocks,
     semantic_index,
 )
@@ -709,7 +710,7 @@ def test_pack_includes_bounded_citable_compact_and_rich_semantic_units(
     assert "text" not in compact["source_span"]
     assert entry["parent"] == {
         "path": UNIT_CONTEXT_P,
-        "ref": "exomem://memory/11111111-1111-4111-8111-111111111111",
+        "ref": memory_refs.memory_ref("11111111-1111-4111-8111-111111111111"),
         "title": "Cache Policy",
         "type": "insight",
         "status": "superseded",

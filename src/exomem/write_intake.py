@@ -252,10 +252,9 @@ def _store(
 ) -> Iterator[sqlite3.Connection]:
     """Open the intake store under the private-state ceremony.
 
-    ``create`` makes the store and may change the vault's private identities, so it advances
-    the identity generation; only the first acceptance on a vault needs it. ``write`` opens
-    the existing store read-write and ``read`` opens it read-only; neither changes an identity,
-    and both raise ``FileNotFoundError`` when no store exists yet. A ``deadline`` (a
+    ``create`` can make the external store. ``write`` opens the existing store read-write
+    and ``read`` opens it read-only. Both raise ``FileNotFoundError`` when no store exists.
+    All modes keep custody in the external state directory. A ``deadline`` (a
     ``time.monotonic()`` value) bounds the waits for the identity coordination and for SQLite's
     locks: a wait that would pass it raises instead.
     """
@@ -292,24 +291,9 @@ def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None
 
 
 @contextmanager
-def _bounded_receipt_snapshot(
-    vault_root: Path, *, seconds: float | None = None,
-) -> Iterator[sqlite3.Connection]:
-    """Keep the retained claim and caller-scope reads within one snapshot and allowance."""
-    deadline = time.monotonic() + (_RECEIPT_SNAPSHOT_SECONDS if seconds is None else seconds)
-    if time.monotonic() >= deadline:
-        raise _scoped_retry_unavailable()
+def _receipt_store_contention() -> Iterator[None]:
     try:
-        with _store(vault_root, mode="read", deadline=deadline) as conn:
-            remaining_ms = math.floor((deadline - time.monotonic()) * 1000)
-            if remaining_ms <= 0:
-                raise _scoped_retry_unavailable()
-            conn.execute(f"PRAGMA busy_timeout={remaining_ms}")
-            _limit_sqlite_work(conn, deadline)
-            conn.execute("BEGIN")
-            yield conn
-            if time.monotonic() >= deadline:
-                raise _scoped_retry_unavailable()
+        yield
     except TimeoutError:
         raise _scoped_retry_unavailable() from None
     except OpError as error:
@@ -321,6 +305,31 @@ def _bounded_receipt_snapshot(
         if primary not in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise
         raise _scoped_retry_unavailable() from None
+
+
+@contextmanager
+def _bounded_receipt_snapshot(
+    vault_root: Path, *, seconds: float | None = None,
+) -> Iterator[sqlite3.Connection]:
+    """Keep the retained claim and caller-scope reads within one snapshot and allowance."""
+    deadline = time.monotonic() + (_RECEIPT_SNAPSHOT_SECONDS if seconds is None else seconds)
+    with _receipt_store_contention(), _store(vault_root, mode="read", deadline=deadline) as conn:
+        remaining_ms = math.floor((deadline - time.monotonic()) * 1000)
+        if remaining_ms <= 0:
+            raise _scoped_retry_unavailable()
+        conn.execute(f"PRAGMA busy_timeout={remaining_ms}")
+        _limit_sqlite_work(conn, deadline)
+        conn.execute("BEGIN")
+        yield conn
+        if time.monotonic() >= deadline:
+            raise _scoped_retry_unavailable()
+
+
+@contextmanager
+def _bounded_attachment_receipt_write(vault_root: Path) -> Iterator[sqlite3.Connection]:
+    deadline = time.monotonic() + _ATTACHMENT_RECEIPT_SQL_SECONDS
+    with _receipt_store_contention(), _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
+        yield conn
 
 
 @contextmanager
@@ -697,6 +706,11 @@ def busy_wait_cap(*, initial_attempt: bool = False) -> float | None:
     if initial_attempt and deadline == started:
         return None
     return deadline
+
+
+def intake_replay_running() -> bool:
+    """Whether this call is the intake's own replay of a queued save, whose caller was answered at queueing."""
+    return _REPLAY.get() is not None
 
 
 def replay_stop_event() -> threading.Event | None:
@@ -2596,7 +2610,8 @@ class Admission:
 
         It is raised in place of the call, outside `invoke_command`'s terminal filter, so it leaves through
         that filter here, as the same refusal from the call does. An argument refusal quotes only the
-        caller's own arguments, so a filter fault still raises it, as before the declared check existed. A
+        caller's own arguments, or, for a capture that names no kind, the kinds this caller may see, so a
+        filter fault still raises it, as before the declared check existed. A
         declared refusal quotes the vault's own declaration, so one that the filter cannot release is
         dropped: the save goes on as if none were known, and its own refusal comes from the call or the
         replay.
@@ -2961,8 +2976,7 @@ class Admission:
     def _link_source_alias(self, content: str) -> str | None:
         from . import write_intake_inputs as inputs
 
-        deadline = time.monotonic() + _ATTACHMENT_RECEIPT_SQL_SECONDS
-        with _write(self.drainer.vault_root, deadline=deadline, work_deadline=deadline) as conn:
+        with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
             winner = inputs.bind_source_receipt(conn, self.origin, content, None)
             if winner is not None:
                 self._require_source_binding(conn, winner)
@@ -3003,10 +3017,9 @@ class Admission:
         _check_admission_authority(effective_principal(), accepted=False)
         intake_id = uuid.uuid4().hex
         now, inserted = time.time(), False
-        deadline = time.monotonic() + _ATTACHMENT_RECEIPT_SQL_SECONDS
         self.drainer.begin_insert()
         try:
-            with _write(self.drainer.vault_root, deadline=deadline, work_deadline=deadline) as conn:
+            with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
                 winner = inputs.bind_source_receipt(conn, self.origin, content, intake_id)
                 if winner != intake_id:
                     # Do not create an alias to another login's receipt.
@@ -3536,7 +3549,7 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         surface=surface_record(),
         origin=origin.intake_key,
         origin_ttl=origin.expires_after,
-        refusal=None if claim_only else refusal_before_queueing(command, jsonable),
+        refusal=None if claim_only else refusal_before_queueing(command, drainer.vault_root, jsonable),
         declared_refusal=None if claim_only else (
             lambda: declared_refusal_before_queueing(command, jsonable, drainer.vault_root)
         ),

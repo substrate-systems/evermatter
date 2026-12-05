@@ -1133,7 +1133,7 @@ def read_published_identity(vault_root: Path, *, wait_seconds: float = 0.0) -> r
     try:
         path = index_paths.sidecar_path(vault_root, nonblocking=True)
         with reserved_paths._subsystem_authority_scope("embedding_index"), reserved_paths._identity_coordination_scope(
-            vault_root, descriptor_ids=("embeddings-store",), identity_may_change=False,
+            vault_root, descriptor_ids=("embeddings-store",),
             deadline=time.monotonic() + wait_seconds,
         ), reserved_paths._sqlite_owner_target_scope(vault_root, path, "embeddings-store", create=False) as retained:
             with contextlib.closing(_sqlite_connect_owned(
@@ -1247,7 +1247,6 @@ class EmbeddingIndex:
                     with reserved_paths._identity_coordination_scope(
                         self.vault_root,
                         descriptor_ids=("embeddings-store",),
-                        identity_may_change=False,
                     ):
                         return self._connect_owned(path, create=False)
                 except FileNotFoundError:

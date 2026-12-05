@@ -13,6 +13,7 @@ from exomem import (
     epistemic_graph,
     mutation_lock,
     mutation_terminal,
+    review_state,
     vocabulary_projection,
     vocabulary_recovery,
     vocabulary_review,
@@ -20,6 +21,8 @@ from exomem import (
 )
 from exomem.governance.principal import library_scope, owner_principal, request_scope
 from exomem.vocabulary_state import VocabularyState
+
+VOCABULARY_REVIEW = f"{review_state.REVIEW_PREFIX}vocabulary/"
 
 
 def terminal(path):
@@ -365,7 +368,7 @@ def test_one_notice_is_projected_on_compact_and_replay(tmp_path):
     assert calls == 1
     full = mutation_terminal.project_terminal(result, "full")
     assert full["diagnostics"]["operational"]["state"] == "committed"
-    assert compact["vocabulary_advisory"]["ref"].startswith("exomem://review/vocabulary/")
+    assert compact["vocabulary_advisory"]["ref"].startswith(VOCABULARY_REVIEW)
     assert len(json.dumps(compact["vocabulary_advisory"]).encode()) <= 1024
     assert str(tmp_path) not in json.dumps(compact)
 
@@ -410,6 +413,32 @@ def test_a_long_hold_of_the_review_state_costs_the_advice_and_not_the_replys_wai
     assert result["vocabulary_sync"]["state"] == "unavailable"
     assert "vocabulary_advisory" not in result
     assert not [record for record in caplog.records if record.getMessage() == "mutation_lock_refused"]
+
+
+def test_a_worker_carrier_notice_probes_a_held_review_state_once_and_never_waits(tmp_path, monkeypatch):
+    """Defect that this guards: a store-mode save's request worker waits out a held review state
+    for the carrier's optional notice, so the reply waits for a scan that it does not need."""
+    from test_vocabulary_projection import fixture_graph
+
+    from exomem import topic_carrier_considerations, vocabulary_delivery, vocabulary_projection
+
+    path, _ = fixture_graph(tmp_path)
+    manager = writer_lease.active_manager()
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 12.0)
+    # The advice's own allowance is long: a carrier that waited for the hold would use all of it.
+    monkeypatch.setattr(mutation_lock, "OPTIONAL_WAIT_SECONDS", 6.0)
+    monkeypatch.setattr(vocabulary_projection, "proven_empty_for_write", lambda *a, **k: True)
+    monkeypatch.setattr(topic_carrier_considerations, "after_write", lambda *a, **k: object())
+    with library_scope():
+        delivery = vocabulary_delivery.WorkerDelivery(tmp_path, terminal(path))
+        delivery.notice()
+        delivery.carrier_work()
+        with a_holder_of_the_review_state(manager, tmp_path):
+            started = time.monotonic()
+            delivery.take_carrier()
+            waited = time.monotonic() - started
+    assert waited < 3.0
+    assert "vocabulary_advisory" not in delivery.result
 
 
 def test_a_reply_without_its_advice_has_its_recovery_row(tmp_path, monkeypatch):
@@ -466,7 +495,7 @@ def test_saves_that_overlap_a_short_hold_of_the_review_state_both_keep_their_adv
     assert sorted(replies) == sorted([first, second])
     for reply in replies.values():
         assert reply["vocabulary_sync"]["state"] == "current"
-        assert reply["vocabulary_advisory"]["ref"].startswith("exomem://review/vocabulary/")
+        assert reply["vocabulary_advisory"]["ref"].startswith(VOCABULARY_REVIEW)
     assert not vocabulary_recovery.page(tmp_path, limit=4)
 
 
@@ -501,7 +530,7 @@ def test_canonical_command_boundary_delivers_guidance_after_commit(tmp_path):
     with library_scope():
         first = manager.invoke(command, (tmp_path,), {}, idempotency_key="canonical-write")
         replay = manager.invoke(command, (tmp_path,), {}, idempotency_key="canonical-write")
-    assert first["vocabulary_advisory"]["ref"].startswith("exomem://review/vocabulary/")
+    assert first["vocabulary_advisory"]["ref"].startswith(VOCABULARY_REVIEW)
     assert replay == {**first, "replayed": True}
     assert calls == 1
 

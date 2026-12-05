@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
-from .. import provenance, record_source_custody, source_capture
+from .. import context_refs, provenance, record_source_custody, source_capture
 from .version_sources import _reference
 
 
@@ -54,6 +54,8 @@ def raw_facts(raw: bytes) -> record_source_custody.Facts:
         document = provenance.parse_origin(raw.decode("utf-8"), managed=True, authoring=True)
     except UnicodeError:
         return record_source_custody.Facts((), False)
+    # In the stored scheme, like `record_source_custody.facts`, so a Source matches its admission.
     references = () if document.payload is None else tuple(dict.fromkeys(
-        value["reference"].partition("#")[0] for value in document.payload["inputs"].values()))
+        context_refs.stored(value["reference"].partition("#")[0])
+        for value in document.payload["inputs"].values()))
     return record_source_custody.Facts(references[:record_source_custody.MAX_PAYLOAD_REFERENCES], False)

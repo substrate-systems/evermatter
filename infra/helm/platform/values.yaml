@@ -289,6 +289,11 @@ cellctl:
   # so this selects "the server node" only while the foundation has exactly one.
   nodeSelector:
     node-role.kubernetes.io/control-plane: "true"
+  # RuntimeDefault, or Localhost for the static profile in files/seccomp/cellctl.json. Localhost
+  # adds a node selector for the node label that the k3s role puts on each node holding that exact
+  # file (tag cellctl_seccomp). Install the file on every node before you switch it on; with no
+  # such node, cellctl stays Pending and the cells keep serving. Amd64 nodes only.
+  seccompProfile: RuntimeDefault
   # memoryLimit is 3Gi because the first index build over a large restored vault
   # peaked above 1.2 GiB and was OOM-killed at 1536Mi. The requests are what an
   # idle 0.108+ cell needs: about 226 MiB private memory with the model weights

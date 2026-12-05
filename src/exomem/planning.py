@@ -15,6 +15,7 @@ import yaml
 
 from . import (
     collection_refs,
+    context_refs,
     memory_refs,
     query_compat,
     query_data,
@@ -22,6 +23,7 @@ from . import (
     record_governance,
     records,
     state_paths,
+    vault,
 )
 from . import structured_collections as collections
 from .collection_store import ownership
@@ -31,6 +33,21 @@ from .planning_values import PlanningValues, Unavailable
 from .structured_collections import CollectionError, parse_plan_ref
 
 _LIFECYCLES = frozenset({"active", "archived"})
+#: The eight core fields every Planning item schema declares, as their manifest specs: `title` is
+#: required and each is `type: string`. The vault's Planning values registry governs the values of
+#: all but `title` and `lifecycle`, whose `_LIFECYCLES` set is fixed. The scaffold, its summary list
+#: and the profile check read this one definition.
+# nosemgrep: ep-word-set -- The Planning core-field contract, shared by the scaffold and the check.
+PLANNING_CORE_FIELDS: Mapping[str, Mapping[str, Any]] = {
+    "title": {"type": "string", "required": True},
+    "kind": {"type": "string"},
+    "status": {"type": "string"},
+    "lifecycle": {"type": "string"},
+    "priority": {"type": "string"},
+    "commitment": {"type": "string"},
+    "horizon": {"type": "string"},
+    "health": {"type": "string"},
+}
 #: The roles a progress-evidence descriptor may carry; `plan_progress.ROLES` is this tuple.
 EVIDENCE_ROLES = ("progress", "completion")
 _RELATION_REFUSAL = "Planning relationship is not available"
@@ -235,30 +252,67 @@ def _registered(planning_values: PlanningValues, name: str, value: Any) -> Any:
         ) from None
 
 
-def require_planning_profile(
-    manifest: collections.CollectionManifest,
-) -> collections.CollectionManifest:
-    """Keep Planning operations from mutating observed-state collections."""
+def _require_planning_semantics(
+    manifest: collections.CollectionManifest, action: str | None, *, authoring: bool = False
+) -> None:
+    """The profile and storage a Planning `action` needs; the core fields follow."""
     if manifest.semantic_profile != "planning":
         raise CollectionError(
-            "PLANNING_PROFILE_REQUIRED", "Planning actions require a planning semantic profile"
+            "PLANNING_PROFILE_REQUIRED",
+            collections.profile_route_reason(manifest, "planning", action, authoring=authoring),
         )
     if not manifest.storage.item_rows:
         raise CollectionError("INVALID_PLAN", "Planning requires sqlite or markdown-items storage")
-    required_types = {
-        "title": "string",
-        "kind": "string",
-        "status": "string",
-        "lifecycle": "string",
-        "priority": "string",
-        "commitment": "string",
-        "horizon": "string",
-        "health": "string",
-    }
-    for name, field_type in required_types.items():
+
+
+def require_planning_profile(
+    manifest: collections.CollectionManifest, action: str | None = None, *, authoring: bool = False
+) -> collections.CollectionManifest:
+    """Keep Planning operations from mutating observed-state collections.
+
+    `action` is the Planning action attempted. A check that no Planning action prompts, such as one inside the
+    store writer on a collection already known to be Planning, leaves it None.
+    """
+    _require_planning_semantics(manifest, action, authoring=authoring)
+    problems: list[dict[str, str]] = []
+    for name, spec in PLANNING_CORE_FIELDS.items():
         field = manifest.schema.fields.get(name)
-        if field is None or field.type != field_type or (name == "title" and not field.required):
-            raise CollectionError("INVALID_PLAN", "Planning manifest has incompatible core fields")
+        if field is None:
+            declaration = yaml.safe_dump(dict(spec), default_flow_style=True, sort_keys=False)
+            problems.append(
+                {"field": name, "problem": "missing", "fix": f"add `{name}: {declaration.strip()}`"}
+            )
+        elif field.type != spec["type"]:
+            problems.append(
+                {
+                    "field": name,
+                    "problem": "type",
+                    "received": field.type,
+                    "fix": f"`{name}` is {field.type}; declare `type: {spec['type']}`",
+                }
+            )
+        elif spec.get("required") and not field.required:
+            problems.append(
+                {
+                    "field": name,
+                    "problem": "required",
+                    "fix": f"`{name}` is not required; declare `required: true`",
+                }
+            )
+    if problems:
+        governed = PlanningValues(None).fields()
+        retyped = [p["field"] for p in problems if p["problem"] == "type" and p["field"] in governed]
+        raise CollectionError(
+            "INVALID_PLAN",
+            "Planning manifest has incompatible core fields: "
+            + collections.listed_within(problem["fix"] for problem in problems)
+            + (
+                f" (the vault's Planning values registry governs the values of {', '.join(retyped)})"
+                if retyped
+                else ""
+            ),
+            {"fields": problems},
+        )
     return manifest
 
 
@@ -269,18 +323,24 @@ def create_collection(
     _validate_public_text(why, "why")
     root = Path(vault_root)
     record_governance.require_candidate_manifest_visibility(root, manifest_path)
+    # The core fields come first: a view or presentation that names an omitted one then parses.
+    manifest_text, supplied = _with_core_fields(manifest_text) if scaffold else (manifest_text, ())
     manifest = collections.parse_manifest_bytes(root, manifest_path, manifest_text.encode("utf-8"))
-    require_planning_profile(manifest)
-    records.require_file_create(root, manifest)
+    _require_planning_semantics(manifest, "create", authoring=True)
     if scaffold:
         manifest_text = _with_default_scaffold(manifest_text, manifest, vault_root=root)
         manifest = collections.parse_manifest_bytes(
             root, manifest_path, manifest_text.encode("utf-8")
         )
-        require_planning_profile(manifest)
+    manifest = require_planning_profile(manifest, "create")
+    records.require_file_create(root, manifest)
     record_governance.require_proposed_manifest_visibility(root, manifest)
-    return records.create_collection(
+    receipt = records.create_collection(
         vault_root, manifest_path, manifest_text, why=why, scaffold=scaffold
+    )
+    return records._with_warnings(
+        receipt,
+        [*receipt.get("warnings", ()), *(f"{w['code']}: {w['message']}" for w in core_fields_warnings(supplied))],
     )
 
 
@@ -299,14 +359,16 @@ def validate(
         # The caller's text gets the create preflight alone. The commit names its log archive from
         # the scaffolded manifest, so only that manifest's validation plans and authorizes the log
         # writes; planning them for the caller's text too would authorize another archive.
+        manifest_text, supplied = (
+            _with_core_fields(manifest_text) if scaffold else (manifest_text, ())
+        )
         records._preflight_collection_create(
             root, root / manifest_path, manifest_text, scaffold=scaffold, commit=False
         )
-        manifest = require_planning_profile(
-            collections.parse_manifest_bytes(
-                root, root / manifest_path, manifest_text.encode("utf-8")
-            )
+        manifest = collections.parse_manifest_bytes(
+            root, root / manifest_path, manifest_text.encode("utf-8")
         )
+        _require_planning_semantics(manifest, "validate", authoring=True)
         effective_text = (
             _with_default_scaffold(manifest_text, manifest, vault_root=root)
             if scaffold
@@ -323,9 +385,12 @@ def validate(
         require_planning_profile(
             collections.parse_manifest_bytes(
                 root, root / manifest_path, effective_text.encode("utf-8")
-            )
+            ),
+            "validate",
         )
-        return result
+        return records._with_warnings(
+            result, [*result["warnings"], *core_fields_warnings(supplied)]
+        )
     if mode == "revision" and collection is not None and manifest_path is None:
         result = records._validate_collection_revision_for_profile(
             root,
@@ -337,7 +402,8 @@ def validate(
         require_planning_profile(
             collections.parse_manifest_bytes(
                 root, root / current.path, manifest_text.encode("utf-8")
-            )
+            ),
+            "validate",
         )
         return result
     raise CollectionError(
@@ -395,12 +461,63 @@ def rebaseline(
     )
 
 
+def _with_core_fields(manifest_text: str) -> tuple[str, tuple[str, ...]]:
+    """`manifest_text` with the `PLANNING_CORE_FIELDS` its Planning `item_schema.fields` omits, and their names.
+
+    It runs before the manifest is parsed, so a view or an item presentation that names an omitted field
+    parses. PyYAML cannot round-trip comments or flow style, so the frontmatter is rebuilt from the parsed
+    mapping, as `automatic_collection.minimal_manifest` writes one, and the body is kept byte for byte. It
+    happens only when a core field is missing: a manifest that declares all eight keeps its bytes. A field the
+    draft declared, whatever its type, stays as written for the profile check. A text that is not a Planning
+    manifest with a mapping for `item_schema` stays as it is, for the manifest parser to name its defect.
+    """
+    try:
+        frontmatter, _body, front_text = vault.parse_frontmatter(manifest_text, strict=True)
+    except vault.FrontmatterError:
+        return manifest_text, ()
+    schema = frontmatter.get("item_schema")
+    if frontmatter.get("semantic_profile") != "planning" or not isinstance(schema, dict):
+        return manifest_text, ()
+    declared = schema.setdefault("fields", {})
+    if not isinstance(declared, dict):
+        return manifest_text, ()
+    missing = {name: dict(spec) for name, spec in PLANNING_CORE_FIELDS.items() if name not in declared}
+    if not missing:
+        return manifest_text, ()
+    declared.update(missing)
+    newline = "\r\n" if "\r\n" in front_text else "\n"
+    rebuilt = yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True).rstrip("\n")
+    return manifest_text.replace(front_text, rebuilt.replace("\n", newline), 1), tuple(missing)
+
+
+def core_fields_warnings(supplied: tuple[str, ...]) -> list[dict[str, str]]:
+    """The one warning that tells a caller which core fields the scaffold added, none when it added none."""
+    if not supplied:
+        return []
+    return [
+        {
+            "code": "PLANNING_CORE_FIELDS_ADDED",
+            "message": (
+                f"the scaffold added the Planning core fields {', '.join(f'`{name}`' for name in supplied)} "
+                "to `item_schema.fields`; comments in the manifest's frontmatter were not kept"
+            ),
+        }
+    ]
+
+
 def _with_default_scaffold(
     manifest_text: str,
     manifest: collections.CollectionManifest,
     *,
     vault_root: Path | None,
 ) -> str:
+    """`manifest_text` with the item filename, item presentation and horizon views a draft omits.
+
+    The core fields are in already (`_with_core_fields`). Each addition is appended as text and only when
+    the draft's own frontmatter lacks its key, so a key the draft declared, even one that parsed to nothing, is
+    never declared twice.
+    """
+    declared = vault.parse_frontmatter(manifest_text, strict=True)[0]
     newline = "\r\n" if "\r\n" in manifest_text else "\n"
     closing = list(re.finditer(r"(?m)^---\r?$", manifest_text))
     if len(closing) < 2:
@@ -411,19 +528,8 @@ def _with_default_scaffold(
     if per_item and manifest.item_filename is None and manifest.schema.natural_key == ("title",):
         additions.extend(("item_filename:", "  version: 1", "  fields: [title]"))
     if per_item and manifest.item_presentation is None:
-        summary = [
-            name
-            for name in (
-                "kind",
-                "status",
-                "lifecycle",
-                "priority",
-                "commitment",
-                "horizon",
-                "health",
-            )
-            if name in manifest.schema.fields
-        ]
+        # `title` is the presentation's own title; the other core fields the manifest declares are its summary.
+        summary = [name for name in PLANNING_CORE_FIELDS if name != "title" and name in manifest.schema.fields]
         long_text = [
             name
             for name in ("context", "description", "success_criteria", "notes")
@@ -444,7 +550,7 @@ def _with_default_scaffold(
             additions.append(f"  long_text: [{', '.join(long_text)}]")
         if relationships:
             additions.append(f"  relationships: [{', '.join(relationships)}]")
-    if not manifest.views:
+    if "views" not in declared:
         # Kept explicit so the ordinary YAML remains obvious to a human editor.
         additions.append("views:")
         for value in PlanningValues(vault_root).values("horizon"):
@@ -492,7 +598,7 @@ def add(
 ) -> dict[str, Any]:
     """Capture one Planning item through the shared Markdown-item writer."""
     manifest = record_governance.resolve_collection_for_mutation(vault_root, collection)
-    require_planning_profile(manifest)
+    require_planning_profile(manifest, "add")
     record_governance.require_mutation_visibility(vault_root, manifest)
     _validate_public_text(why, "why")
     _validate_public_text(body, "body")
@@ -544,7 +650,9 @@ def prepare(vault_root: Path, action: str, args: Mapping[str, Any], *, _validate
         result["store"] = {"collection_id": manifest.collection_id, "expected_container_hash": result.pop("container_hash")}
         if "item_version" in result:
             result["store"]["expected_item_version"] = result.pop("item_version")
-        result["path"] = collections.plan_ref(manifest.collection_id, result["item_key"])
+        own_ref = collections.plan_ref(manifest.collection_id, result["item_key"])
+        # A sealed curation plan and its witness keep this ref, so it takes the stored spelling.
+        result["path"] = context_refs.stored(own_ref)
     if result["semantic_profile"] != "planning":
         raise CollectionError("PLANNING_PROFILE_REQUIRED", "Planning collection is required")
     values = result.pop("values")
@@ -567,7 +675,9 @@ def prepare(vault_root: Path, action: str, args: Mapping[str, Any], *, _validate
 def add_receipt(vault_root: Path, collection, *, item_key: str, payload_hash: str) -> dict | None:
     """Authenticate exactly one native Planning add through its audit owner."""
     try:
-        manifest = require_planning_profile(record_governance.resolve_collection_for_mutation(vault_root, collection))
+        manifest = require_planning_profile(
+            record_governance.resolve_collection_for_mutation(vault_root, collection), "add"
+        )
     except CollectionError:
         return None
     return records.append_receipt(vault_root, manifest, item_key=item_key, payload_hash=payload_hash)
@@ -591,6 +701,7 @@ def store_receipt(writer, request_id: str, *, prepared: Mapping, after: Mapping,
             cid, key = prepared["collection_id"], prepared["item_key"]
             writer._collection(cid, facade_profile="planning")  # noqa: SLF001
             item = writer._item(cid, key)  # noqa: SLF001
+            own_ref = context_refs.stored(collections.plan_ref(cid, key))
             return bool(
                 item is not None and receipt.get("_plan_receipt") == "exomem.planning-mutation"
                 and receipt.get("operation") == action and receipt.get("collection_id") == cid
@@ -598,7 +709,9 @@ def store_receipt(writer, request_id: str, *, prepared: Mapping, after: Mapping,
                 and receipt.get("before_container_hash") == prepared["store"]["expected_container_hash"]
                 and (action == "add" or receipt.get("before_item_hash") == prepared["store"]["expected_item_version"])
                 and item["payload_hash"] == prepared["payload_hash"]
-                and after == {"path": collections.plan_ref(cid, key), "content_hash": receipt.get("after_item_hash")}
+                and set(after) == {"path", "content_hash"}
+                and context_refs.stored(after["path"]) == own_ref
+                and after["content_hash"] == receipt.get("after_item_hash")
                 and writer.current_guards(cid, key)[1] == receipt["after_item_hash"]
             )
     except (CollectionError, KeyError, TypeError):
@@ -633,7 +746,7 @@ def query(
 
     writer = selected_writer(vault_root, collection)
     if writer is not None and writer._operation is None:
-        with writer.read_collection(collection, facade_profile="planning") as manifest:
+        with writer.read_collection(collection, facade_profile="planning", action="query") as manifest:
             return query(
                 vault_root, manifest, filters=filters, columns=columns,
                 sort_by=sort_by, descending=descending, limit=limit,
@@ -663,7 +776,7 @@ def query(
                     vault_root, selector, authorize_path=authorize_path
                 )
                 adapter_authorize_path = authorize_path
-            require_planning_profile(manifest)
+            require_planning_profile(manifest, "query")
             # nosemgrep: ep-word-membership -- The public lifecycle selector has these fixed protocol values.
             if lifecycle not in {"active", "archived", "all"}:
                 raise CollectionError("INVALID_PLAN_ARGUMENTS", "lifecycle selector is invalid")
@@ -1255,14 +1368,14 @@ def inspect(vault_root: Path, collection: str | collections.CollectionManifest) 
     manifest = record_governance.resolve_collection(vault_root, collection)
     if manifest.semantic_profile != "planning":
         raise CollectionError(
-            "PLANNING_PROFILE_REQUIRED", "Planning actions require a planning semantic profile"
+            "PLANNING_PROFILE_REQUIRED", collections.profile_route_reason(manifest, "planning", "inspect")
         )
     authorize_path = record_governance.full_release_filter(vault_root)
     result = record_governance.inspect_collection(vault_root, manifest)
     diagnostics = result["diagnostics"]
     assert isinstance(diagnostics, list)
     try:
-        require_planning_profile(manifest)
+        require_planning_profile(manifest, "inspect")
     except CollectionError as error:
         diagnostics.append({"code": error.code, "reason": error.reason})
         return _project_inspection(
@@ -1612,7 +1725,7 @@ def update(
 ) -> dict[str, Any]:
     """Apply a guarded authored-property update through the shared writer."""
     manifest = record_governance.resolve_collection_for_mutation(vault_root, collection)
-    require_planning_profile(manifest)
+    require_planning_profile(manifest, "update")
     record_governance.require_mutation_visibility(vault_root, manifest)
     _validate_public_text(why, "why")
     if body is not None:
@@ -1633,7 +1746,9 @@ def update(
     for name in deleted:
         final.pop(name, None)
     final.update(changed)
-    if final == dict(matches[0].values) and (body is None or body == matches[0].body):
+    # A ref that an earlier release stored in the other scheme is no change either.
+    unchanged = context_refs.stored_values(final) == context_refs.stored_values(dict(matches[0].values))
+    if unchanged and (body is None or body == matches[0].body):
         raise CollectionError("INVALID_PLAN", "Planning update does not change authored state")
     _require_same_area_side(matches[0].values, final)
     normalize_item(
@@ -1682,7 +1797,7 @@ def triage(
     if not transition or set(transition) - TRIAGE_FIELDS:
         raise CollectionError("INVALID_PLAN_ARGUMENTS", "triage transition is invalid")
     manifest = record_governance.resolve_collection_for_mutation(vault_root, collection)
-    require_planning_profile(manifest)
+    require_planning_profile(manifest, "triage")
     record_governance.require_mutation_visibility(vault_root, manifest)
     _validate_public_text(why, "why")
     snapshot = record_formats.load_adapter(
@@ -1706,7 +1821,7 @@ def triage(
             final.pop(name, None)
         else:
             final[name] = value
-    if final == dict(matches[0].values):
+    if context_refs.stored_values(final) == context_refs.stored_values(dict(matches[0].values)):
         raise CollectionError("INVALID_PLAN", "Planning triage does not change authored state")
     _require_same_area_side(matches[0].values, final)
     normalize_item(

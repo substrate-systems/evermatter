@@ -1395,9 +1395,49 @@ Neither identity proves the other.
 The `exomem.canary_systemd` adapter installs only `exomem-recall-canary.service` and `exomem-recall-canary.timer`.
 The oneshot has a finite timeout, and systemd prevents concurrent executions of that service.
 It has no runtime dependency, restart policy or repair action.
-An observer update requires an explicit install; worker upgrades never change its interpreter.
+The observer never shares the worker's interpreter.
 
-1. Choose an independent interpreter with a noneditable observer wheel, so its version stays pinned through worker upgrades.
+After an upgrade installs a release and the service passes its health check, `scripts/upgrade.sh` moves an installed observer to that release.
+A host with no installed observer skips this step.
+The host has one observer, and it watches the default service.
+An upgrade of another unit, named with `--unit-file`, leaves the observer alone.
+The step runs the new release's `exomem.canary_systemd upgrade` command, which does five things:
+
+1. It builds a new virtual environment named for the release, beside the installed observer's environment.
+2. It installs the released package into that environment without editing it, with the checkout's pinned uv or else the uv on `PATH`.
+3. It runs that environment's own `refresh` command.
+4. `refresh` reads the installed unit and writes it again with the new interpreter, and every other setting stays as it was.
+5. After `refresh` moves the unit to the new observer, it removes older observer environments, as described below.
+
+`refresh` checks the new interpreter before it changes the unit.
+The interpreter must report a noneditable observer package, and systemd must load the credential for it when the timer is enabled.
+If either check fails, the unit and the timer stay as they were.
+Otherwise `refresh` writes the unit and reloads systemd, and it never disables, stops or enables the timer.
+The command rebuilds only an observer whose interpreter is `bin/python` of a virtual environment.
+Any other layout needs the explicit install below.
+
+A failure in this step never fails or rolls back the upgrade.
+The script prints one warning with the command to retry, and the installed observer keeps its previous interpreter.
+The command removes the environment it built for the failed move, also a partial one from a failed install, unless the unit runs from it.
+It keeps a directory with that release name that existed before the command ran.
+
+While the observer runs another release than the service, `status` reports `not-measuring`, with `observer_release` and `serving_release`.
+It reports `not-measuring` too when the last report came from an earlier observer than the installed one.
+In that state doctor's `recall.canary` check warns "not measuring the serving release" and names the command that moves the observer.
+A failed report from the observer of the serving release still fails the check.
+`serving_release` comes from the managed-install manifest; without one, `status` compares no releases.
+
+Retention keeps the environment the unit now uses and the one it used before.
+It removes every other release-named environment in the same directory that it can prove is an observer environment.
+Such an environment is an owned directory, never a symlink, with a `pyvenv.cfg` and an installed, noneditable package that reports the directory's own release.
+It keeps any other release-named directory and names it, with its reason, under `retention` in the result.
+It never touches a name that is not a release, such as the case files.
+A removal failure appears under `retention` too and never fails the refresh.
+It skips retention when the unit's two environments do not share one directory that only its owner can write.
+
+An explicit install still works for a first install, a changed configuration or another layout.
+
+1. Choose an independent interpreter with a noneditable observer wheel, so its version stays pinned until the next refresh.
 2. Prepare owner-only environment and case files, so credentials and source truth stay outside repositories.
 3. Run the adapter's `install` command with its configuration options; the timer stays disabled.
 4. Run the adapter's `enable` command; systemd loads the named credential before it enables the timer.

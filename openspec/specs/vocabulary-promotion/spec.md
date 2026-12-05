@@ -1,4 +1,10 @@
-## ADDED Requirements
+# vocabulary-promotion Specification
+
+## Purpose
+
+How a vault adds its own vocabulary entries (entity types, relations, semantic kinds and labels) so that each one behaves like a shipped entry, and how a domain tie lets agents working in that domain find and reuse the entry instead of promoting a duplicate.
+
+## Requirements
 
 ### Requirement: A promoted entry behaves like a shipped one
 
@@ -127,8 +133,8 @@ A topic that names no registered domain SHALL produce a finding and SHALL NOT re
 
 ### Requirement: A promotion names the tie step
 
-When a `save`, `save-relations` or `save-entity-types` call registers a key in a registry other than `vocabulary-topics` and the domain registry, its response SHALL carry `next_action` naming the `vocabulary-topics` save that ties the key to a domain, with the key filled in.
-A key that replaces a key deprecated in the same save SHALL NOT be offered, because the replaced key's ties already reach it.
+When a `save`, `save-relations`, `save-entity-types` or `infer` save of `relations` or `categories` registers a key in a registry other than `vocabulary-topics` and the domain registry, its response SHALL carry `next_action` naming the `vocabulary-topics` save that ties the key to a domain, with the key filled in.
+A key that replaces a key deprecated in the same save SHALL NOT be offered, because the new key keeps the old key's ties, or its lack of them.
 The receipt lines SHALL be unchanged.
 
 #### Scenario: A promoted relation names its tie
@@ -145,6 +151,18 @@ The receipt lines SHALL be unchanged.
 
 - **WHEN** an agent saves `x.calms` and deprecates `x.soothes` in favour of `x.calms` in one save
 - **THEN** the response carries no tie step
+
+### Requirement: A relation save states the direction it inherited
+
+When a `save` or `save-relations` call registers a new relation whose proposal sets no `direction`, the call SHALL commit and its response SHALL carry a warning.
+The warning SHALL name the key, the direction the saved entry carries, and its parent.
+The warning SHALL say to set `direction: directed` when one side acts on the other, and that a saved relation keeps its direction, so the owner reverts the save first.
+A new relation that inherits `directed` SHALL carry no such warning.
+
+#### Scenario: A relation under the generic parent warns
+
+- **WHEN** an agent saves the new relation `x.prescribes` with the parent `relates_to` and no `direction`
+- **THEN** the save commits and the response carries a warning that names `x.prescribes`, `symmetric` and `relates_to`, and says to set `direction: directed` if one side acts on the other
 
 ### Requirement: A tie follows its entry
 

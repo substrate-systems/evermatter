@@ -27,8 +27,8 @@ env:
   EXOMEM_TEST_OLDER_READER_SHA256: "a3d18d3abbfcf93b4831950c033197b5ca3f6aecdd89756e6359ca5b51cba626"
   # The newest release one store schema back; move it to the next one with each schema bump.
   # Each pinned release comes with its published wheel's SHA-256 (scripts/ci_install_release.py).
-  EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION: "0.212.0"
-  EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256: "5c6cc6dec64f536f346b8c07ca4c2a4e0a55d13922cdbbb7d9c2491adf828705"
+  EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION: "0.226.0"
+  EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256: "222452c9ce3a291349123841c69ed61d7c162cdecb1abce4a0c9a66d174f60e7"
   # The earlier release that full runs qualify as the rollback application on a migrated store,
   # with its published wheel's SHA-256: any published release that reads the current store schema. A store schema bump empties both, because no earlier
   # release reads the new schema; the next release that ships that schema sets them again.
@@ -555,7 +555,8 @@ jobs:
           tests/test_collection_store_replica.py::test_install_crash_reopens_without_foreign_divergence
           tests/test_collection_store_replica.py::test_displacement_crash_with_missing_stage_restores_predecessor_then_flushes_new_head
           tests/test_collection_store_replica.py::test_failed_foreign_stage_relocation_cannot_delete_changed_bytes_on_context_exit
-          tests/test_collection_store_replica.py::test_unresolved_staging_preserves_workspace_without_allocating_again
+          tests/test_collection_store_replica.py::test_hard_death_before_ready_retires_the_intent_and_its_proven_stage
+          tests/test_collection_store_replica.py::test_recovery_leaves_an_unproved_directory_and_its_contents_untouched
           tests/test_collection_store_replica.py::test_abandoned_predecessor_aside_releases_owners_before_workspace_removal
           tests/test_collection_store_runtime.py::test_coalesced_publication_keeps_warm_release_work_bounded
           tests/test_collection_store_runtime.py::test_external_sql_during_publication_invalidates_warm_data_without_a_head_change

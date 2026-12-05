@@ -1295,7 +1295,7 @@ def op_bootstrap(
         ),
         "review_route": {"default_limit": 4, **vocabulary_operation("review_memory", {"mode": "vocabulary"})},
         "context": vocabulary_operation(
-            "review_item_context", {"ref": "exomem://review/vocabulary/<item>"}
+            "review_item_context", {"ref": f"{context_refs.SCHEME}://review/vocabulary/<item>"}
         ),
         "question": vocabulary_operation(
             "review_memory",
@@ -1316,7 +1316,7 @@ def op_bootstrap(
         "decision": {
             **vocabulary_operation(
                 "triage_memory",
-                {"action": "decide-vocabulary", "ref": "exomem://review/vocabulary/<item>"},
+                {"action": "decide-vocabulary", "ref": f"{context_refs.SCHEME}://review/vocabulary/<item>"},
             ),
             "fields": [
                 "item_ref",
@@ -2133,7 +2133,7 @@ def op_bootstrap(
                     + (
                         f"{call_text('memory_settings', {'change': {'notices': {'<family>': 'quiet'}, }, })}, or 'off' or 'normal'"
                         if public
-                        else f"{call_text('triage_memory', {'ref': 'exomem://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'"
+                        else f"{call_text('triage_memory', {'ref': f'{context_refs.SCHEME}://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'"
                     )
                     + ". quiet drops it from the default review union and every carrier; off also drops it from explicit category review; normal restores it"
                 ),
@@ -4148,12 +4148,21 @@ def _resolve_source_kind_argument(
 ) -> str:
     """Collapse the two names for the source-kind axis into the kind to file under.
 
+    Neither supplied is refused for an agent and recorded as `unclassified` when no
+    agent is in the loop (`add.capture_kind`).
+    """
+    return add_module.capture_kind(
+        vault_root, _supplied_source_kind(source_type, source_kind), unattended=_unattended_capture()
+    )
+
+
+def _supplied_source_kind(source_type: str | None, source_kind: str | None) -> str | None:
+    """The kind a capture names, from either of its two names, or None when it names none.
+
     `source_kind` is the preferred name and `source_type` the original; they are
     the same axis, so a conflict between them cannot be resolved by preferring
     one. Refusing is the only honest answer — silently ignoring an explicit
-    argument is worse than a visible error. Neither supplied is refused for an
-    agent and recorded as `unclassified` when no agent is in the loop
-    (`add.capture_kind`).
+    argument is worse than a visible error. It reads no vault state.
     """
     supplied_type = (source_type or "").strip()
     supplied_kind = (source_kind or "").strip()
@@ -4171,9 +4180,7 @@ def _resolve_source_kind_argument(
                 )
         except source_taxonomy.TaxonomyError as exc:
             raise ValueError(f"INVALID_SOURCE: {exc}") from exc
-    return add_module.capture_kind(
-        vault_root, supplied_kind or supplied_type or None, unattended=_unattended_capture()
-    )
+    return supplied_kind or supplied_type or None
 
 
 def _unattended_capture() -> bool:
@@ -5914,11 +5921,8 @@ def op_preserve(
     # The facets the sidecar's own frontmatter carries, so `claims.match`
     # decides an Evidence write exactly as the recompute will.
     routing_facets = {"type": ["source"], "tags": routing_tags}
-    with call_spans_module.span("post_commit.records_routing"):
-        routing = semantic_writes._records_routing_from_terms(
-            vault_root, routing_terms, routing_facets
-        )
-    try:
+
+    def observe(routing: Mapping[str, Any] | None) -> None:
         from . import due_state
 
         with (
@@ -5934,8 +5938,32 @@ def op_preserve(
                 observation_aliases=(str(result.path or ""),),
                 facets=routing_facets,
             )
-    except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
-        log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
+
+    from . import due_state_queue, write_advice
+
+    # On the S1 arm the drainer routes the observation as the owner, so its stored route is
+    # owner-level, as a rebuild stores it. There a failure is a lost update, which starts the rebuild.
+    queued = due_state_queue.offer(
+        vault_root,
+        lambda: observe(
+            semantic_writes._records_routing_from_terms(vault_root, routing_terms, routing_facets)
+        ),
+    )
+    if queued and (collector := write_advice.current(vault_root)) is not None:
+        # A store-mode save routes its reply on its request worker, after the commit.
+        payload[write_advice.SLOT_KEY] = collector.defer(
+            semantic_writes.TermsRoutingAdvice(vault_root, routing_terms, routing_facets)
+        )
+        return payload
+    with call_spans_module.span("post_commit.records_routing"):
+        routing = semantic_writes._records_routing_from_terms(
+            vault_root, routing_terms, routing_facets
+        )
+    if not queued:
+        try:
+            observe(routing)
+        except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
+            log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
     delivered_routing = semantic_writes._records_routing_for_delivery(
         vault_root, routing
     )
@@ -7102,8 +7130,7 @@ def op_get_video_frames(
     `clip_match_at`/`scene_match_at` timestamp.
 
     Args:
-        path: Vault-relative path to a video file
-            (`.mp4 .mov .mkv .webm .avi .m4v .wmv .flv .mpeg .mpg`).
+        path: Vault-relative path to a video file.
         max_frames: Maximum frames to return. Default 8, capped by the
             `video_frames_tool_cap` setting (16); out-of-range values clamp
             silently and the metadata reports `max_frames_effective`. Each
@@ -12264,6 +12291,12 @@ def _carrying_due_state(vault_root: Path, result: Any) -> Any:
         return result
     if not active_mutation_committed():
         return result
+    from . import due_state_queue
+
+    if due_state_queue.serves(vault_root):
+        # The batch's deltas apply on the drainer, so a block here would count before them, and
+        # no reply carries a batch's due block.
+        return result
     try:
         from . import due_state as due_state_module
 
@@ -14617,12 +14650,18 @@ def op_schema_memory(
                         return preview
                 # Validation leads with the same sentences, read before the save changes the store.
                 outcome = memory_schema_module.kind_label_outcome(vault_root, current, candidate)
+                held = _held_snapshots(vault_root, (
+                    semantic_language_registry_module.CATEGORY_SPEC,
+                    semantic_language_registry_module.KIND_SPEC,
+                    *semantic_language_registry_module.LABEL_SPECS.values(),
+                ))
                 result["saved"] = semantic_language_registry_module.save_registry(
                     vault_root,
                     proposal,
                     expected_hash=expected_hash,
                     why=why,
                 )
+                result.update(_document_receipt(vault_root, held, result["saved"]["history"]["version"]))
                 if outcome:
                     result = {"outcome": outcome, **result}
             return result
@@ -14917,15 +14956,23 @@ def op_schema_memory(
                 set(proposal.get("upsert") or {})
                 | set(proposal.get("deprecate") or {})
             )
+            after = load_vocabulary(relation_registry_module.SPEC, vault_root)
+            upserts = proposal.get("upsert") or {}
+            notices = relation_registry_module.inherited_direction_findings(
+                before.entries, after.entries,
+                [key for key, row in upserts.items() if not (isinstance(row, dict) and row.get("direction"))],
+                "direction",
+            )
             return {
                 "subject": "relations",
                 "valid": True,
                 "why": why.strip(),
                 "changed_keys": changed_keys,
+                **vocabulary_contract.warnings_of(notices),
                 **vocabulary_contract.receipt(
                     relation_registry_module.SPEC,
                     before,
-                    load_vocabulary(relation_registry_module.SPEC, vault_root).entries,
+                    after.entries,
                     tuple(changed_keys),
                     saved["history"]["version"],
                 ),
@@ -14982,6 +15029,7 @@ def op_schema_memory(
                     label = relation_registry_module.normalize_relation(item["raw_relation"])
                     if current.aliases.get(label) == canonical:
                         observed.add(label)
+                held = _held_snapshots(vault_root, (relation_registry_module.SPEC,))
                 result["saved"] = relation_registry_module.save_registry(
                     vault_root,
                     proposal,
@@ -14990,6 +15038,7 @@ def op_schema_memory(
                     why=why,
                     operation="infer",
                 )
+                result.update(_document_receipt(vault_root, held, result["saved"]["history"]["version"]))
             return result
         if save:
             raise ValueError("INVALID_SCHEMA_OPERATION: save is supported only for infer")
@@ -15131,6 +15180,31 @@ def _changed_entries(before: Any, after: Any) -> tuple[str, ...]:
             if before.entries.get(key) != entry
         )
     )
+
+
+def _held_snapshots(vault_root: Path, specs: Iterable[Any]) -> list[tuple[Any, Any]]:
+    """Each registry that a whole-document save may change, as it stands before the save."""
+    from .vocabulary import load as load_vocabulary
+
+    return [(spec, load_vocabulary(spec, vault_root)) for spec in specs]
+
+
+def _document_receipt(vault_root: Path, held: list[tuple[Any, Any]], version: str) -> dict[str, Any]:
+    """The receipt of a whole-document save, as `vocabulary_contract.receipt` builds it for one registry.
+
+    A document can register keys in several registries, so the lines and the tie steps of all of them are joined.
+    """
+    from .vocabulary import contract as vocabulary_contract
+    from .vocabulary import load as load_vocabulary
+
+    lines: list[str] = []
+    steps: list[str] = []
+    for spec, before in held:
+        after = load_vocabulary(spec, vault_root)
+        made = vocabulary_contract.receipt(spec, before, after.entries, _changed_entries(before, after), version)
+        lines.extend(made["vocabulary_receipt"])
+        steps.extend([made["next_action"]] if "next_action" in made else [])
+    return {"vocabulary_receipt": lines, **({"next_action": " ".join(steps)} if steps else {})}
 
 
 #: The generic registry contract (`add-vocabulary-registries`). A registry
@@ -16009,6 +16083,7 @@ def op_record_memory(
     continuation: str | None = None,
     include_agent_history: bool | None = None,
     output_format: Literal["json", "markdown", "csv"] | None = None,
+    detail: Literal["full"] | None = None,
     item: dict[str, Any] | None = None,
     item_key: str | None = None,
     expected_container_hash: str | None = None,
@@ -16094,6 +16169,7 @@ def op_record_memory(
         continuation=continuation,
         include_agent_history=include_agent_history,
         output_format=output_format,
+        detail=detail,
         item=item,
         item_key=item_key,
         expected_container_hash=expected_container_hash,
@@ -16936,38 +17012,64 @@ def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
     return None if error is None else ValueError(_leaf_error_message(error))
 
 
-#: The request-only check of each command whose own arguments can condemn a save before it queues. The keys
-#: are the registry's own command names; each check reads no page.
-_ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
-    "remember": _note_argument_refusal,
-    "observe_memory": _observation_argument_refusal,
-    "episode_memory": lambda arguments: episode_memory_module.argument_refusal(dict(arguments)),
-    operation_entries.RECORDS.command: record_memory_module.reference_refusal,
-    operation_entries.PLANS.command: plan_memory_module.reference_refusal,
+def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The leaf's refusal of a capture whose kind names conflict or that names no kind, or None.
+
+    Only those two are decided here: whether a named kind records a choice depends on the vault's
+    taxonomy, which a queued save could change, so the leaf decides that. A correction keeps its
+    predecessor's kind, which only the leaf reads. The missing-kind refusal lists the kinds with
+    counts taken only over the pages this caller may see, so it carries nothing the caller may not see.
+    """
+    if arguments.get("correction") is not None:
+        return None
+    try:
+        supplied = _supplied_source_kind(arguments.get("source_type"), arguments.get("source_kind"))
+    except ValueError as error:
+        return error
+    if supplied is not None:
+        return None
+    from .cli_ops import OpError
+
+    try:
+        add_module.capture_kind(vault_root, None, unattended=_unattended_capture())
+    except OpError as error:
+        return error
+    return None
+
+
+#: The request-only check of each command whose own arguments can condemn a save before it waits. The keys
+#: are the registry's own command names. A check decides from the arguments alone; a refusal may read the
+#: vault only to list the caller's choices.
+_ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
+    "remember": lambda _vault, arguments: _note_argument_refusal(arguments),
+    "observe_memory": lambda _vault, arguments: _observation_argument_refusal(arguments),
+    "episode_memory": lambda _vault, arguments: episode_memory_module.argument_refusal(dict(arguments)),
+    operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),
+    operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
+    "capture_source": _source_kind_refusal,
+    "add": _source_kind_refusal,
 })
 
 
-def refusal_before_store_queue(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> None:
-    """Raise the refusal a write would get on the store thread, when it is certain before the write queues.
+def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The refusal that a busy save's arguments alone are certain to get, or None.
 
-    A refusal raised behind a long write reaches a caller whose wait ran out as an unknown outcome,
-    which it cannot act on. A capture with no kind is refused by the same rule the leaf applies.
-    """
-    if command.name != "capture_source" or arguments.get("correction") is not None:
-        # A correction keeps its predecessor's kind, which only the leaf reads.
-        return
-    _resolve_source_kind_argument(vault_root, arguments.get("source_type"), arguments.get("source_kind"))
-
-
-def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> Exception | None:
-    """The refusal that a save's arguments alone are certain to get, or None.
-
-    A queued receipt promises a save, and a replay that the arguments already condemn would
-    fail only later. Each check reads no page, so a save that depends on an earlier queued
-    save is never refused for what that save has not written yet.
+    A queued receipt promises a save, and a replay that the arguments already condemn would fail only
+    later. A reserved path comes first, as `invoke_command` checks it first.
     """
     if reserved := reserved_paths_module.reserved_preflight(command, arguments):
         return reserved_paths_module.mutation_refusal(reserved)
+    return refusal_before_waiting(command, vault_root, arguments)
+
+
+def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The refusal that a write's own arguments are certain to get, or None.
+
+    A write that waits, in the intake queue or behind a long write on the store thread, reaches a
+    caller whose wait ran out as an unknown outcome. So the intake and the store-thread hop both ask
+    here first. Each check decides from the arguments alone, so a save that depends on an earlier
+    queued save is never refused for what that save has not written yet.
+    """
     # The tool's own presentation arguments (`response_detail`) sit beside the leaf's arguments on the wire, and
     # the leaf never sees them, so no early check may read them as a leaf argument.
     presentation = {name for rendering in _renderings_for(command.name) for name in rendering.tool_arguments}
@@ -16983,7 +17085,7 @@ def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> E
             return error
     if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
         try:
-            return check(arguments)
+            return check(vault_root, arguments)
         except Exception:  # noqa: BLE001 - the leaf handles input that the early check cannot judge
             log.debug("a busy %s save could not be checked before queueing", command.name, exc_info=True)
     return None
@@ -17011,7 +17113,7 @@ def declared_refusal_before_queueing(
 ) -> Exception | None:
     """The refusal that a save's values get from what the vault declares, or None.
 
-    `refusal_before_queueing` reads nothing. This one reads a declaration (a collection's manifest, and for
+    `refusal_before_queueing` decides from the arguments alone. This one reads a declaration (a collection's manifest, and for
     Planning the vault's Planning values), so the intake runs it only for a save that is about to queue.
     A refusal for a collection's values holds only while no queued save can
     change that declaration before this one replays: a save of a

@@ -27,6 +27,7 @@ from types import SimpleNamespace
 import pytest
 
 from exomem import (
+    context_refs,
     deferred_write_advisory,
     derived_drain,
     derived_receipts,
@@ -39,6 +40,9 @@ from exomem import (
 from exomem import find as find_module
 from exomem import vault as vault_module
 from exomem.derived_receipts import DerivedComponent
+
+#: The emitted prefix of a write-advisory result reference.
+_ADVISORY_RESULT = f"{context_refs.SCHEME}://{context_refs.WRITE_ADVISORY_RESULT}"
 
 pytestmark = pytest.mark.skipif(
     not lexstore.fts5_available(), reason="SQLite build lacks FTS5"
@@ -395,9 +399,7 @@ def test_pending_advisory_result_ref_resolves_pending_before_the_worker_runs(
         source=_compiled_page("Lane5 advisory pending", "lane5advisorypending"),
     )
     ref = terminal.get("advisory_result_ref")
-    assert isinstance(ref, str) and ref.startswith(
-        "exomem://write-advisory-result/"
-    ), terminal
+    assert isinstance(ref, str) and ref.startswith(_ADVISORY_RESULT), terminal
     assert terminal["advisory_sync"] == "pending"
 
     resolved = deferred_write_advisory.resolve_result(vault, ref=ref)
@@ -1092,9 +1094,7 @@ def test_advisory_applies_to_a_compiled_page(vault: Path, tmp_path: Path) -> Non
         source=_compiled_page("Lane5 applies", "lane5applies", page_type="insight"),
     )
     assert terminal["advisory_sync"] == "pending"
-    assert terminal["advisory_result_ref"].startswith(
-        "exomem://write-advisory-result/"
-    )
+    assert terminal["advisory_result_ref"].startswith(_ADVISORY_RESULT)
 
 
 def test_advisory_never_applies_to_a_page_type_outside_its_vocabulary(
@@ -1376,7 +1376,7 @@ def test_superseded_batch_releases_the_session_advisory_claim(
     assert terminal["status"] == "committed", terminal
     assert terminal["advisory_sync"] == "pending", terminal
     ref = terminal["advisory_result_ref"]
-    assert ref.startswith("exomem://write-advisory-result/")
+    assert ref.startswith(_ADVISORY_RESULT)
 
     ids = _batch_ids(vault)
     assert len(ids) == 3, ids

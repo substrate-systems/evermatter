@@ -231,9 +231,13 @@ def _originals(
     if proof.origin_path is not None:
         page = after.pages.get(proof.origin_path)
         coverage = proof.origin_coverage or {}
-        bound_ref = f"exomem://memory/{page.frontmatter.get('exomem_id')}" if page else None
+        from exomem import context_refs, memory_refs
+
+        identity = memory_refs.read_identity(page.frontmatter).id if page else None
+        bound_ref = context_refs.stored(memory_refs.memory_ref(identity)) if identity else None
         if (page is None or not proof.origin_path.startswith("Knowledge Base/Sources/")
-            or coverage.get("input", {}).get("ref") != bound_ref
+            or bound_ref is None
+            or context_refs.stored(coverage.get("input", {}).get("ref")) != bound_ref
             or not any(row.get("path") == item_path for row in coverage.get("receipts", ()))):
             return False, "The retained episode input is not bound to this row's effect."
         source_text += " " + page.body

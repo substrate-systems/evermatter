@@ -773,7 +773,9 @@ def normalize_target_path(
     if _planning_identity is not None:
         from . import structured_collections
 
-        if path != structured_collections.plan_ref(*_planning_identity):
+        # A sealed plan holds the stored spelling; an earlier release may have sealed either one.
+        expected = structured_collections.plan_ref(*_planning_identity)
+        if context_refs.stored(path) != context_refs.stored(expected):
             raise _error("CURATION_TARGET_PROTECTED", "Planning store identity changed")
         return path
     raw = _confined_path(path, field)
@@ -2464,7 +2466,9 @@ def _prepare_step(
                 if error.code == "COLLECTION_STORE_UNAVAILABLE":
                     raise _records_store_unsupported(kind) from error
                 raise
-            manifest = record_governance.require_records_profile(resolved)
+            manifest = record_governance.require_records_profile(
+                resolved, "append" if kind == RECORDS_STEP_KIND else "update"
+            )
             if kind == RECORDS_STEP_KIND:
                 appended = records_module.prepare_append(
                     vault_root,
@@ -4344,7 +4348,8 @@ def _dispatch_step(
             )
             return {**result, "path": prepared["destination"]}
         manifest = record_governance.require_records_profile(
-            record_governance.resolve_collection_for_mutation(vault_root, args["collection"])
+            record_governance.resolve_collection_for_mutation(vault_root, args["collection"]),
+            "append" if kind == RECORDS_STEP_KIND else "update",
         )
         if (manifest.collection_id, manifest.path) != (
             prepared["collection_id"],
