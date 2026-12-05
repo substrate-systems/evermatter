@@ -1436,6 +1436,38 @@ def test_dark_text_on_a_transparent_image_reaches_tesseract_dark_on_white(tmp_pa
     assert seen == {"background": (255, 255, 255), "text": (0, 0, 0)}
 
 
+def test_a_phone_photo_stored_sideways_reaches_tesseract_upright(tmp_path, monkeypatch) -> None:
+    # A phone stores a portrait shot as landscape pixels with EXIF orientation 6. Read as stored, the
+    # text lies on its side and both OCR readers lose most of it.
+    PIL = pytest.importorskip("PIL")
+    from PIL import Image
+
+    from exomem import ocr_models
+
+    stored = Image.new("RGB", (300, 100), (255, 255, 255))
+    stored.paste((0, 0, 0), (0, 0, 30, 100))  # the top of the upright picture is the stored left edge
+    exif = Image.Exif()
+    exif[0x0112] = 6  # rotate 90 degrees clockwise to view
+    stored.save(tmp_path / "receipt.jpg", exif=exif)
+    seen: dict[str, object] = {}
+
+    def read_image(_cmd: str, image: Path, **_options) -> ocr_models.OcrReading:
+        with PIL.Image.open(image) as page:
+            rgb = page.convert("RGB")
+            seen["size"] = rgb.size
+            seen["top"] = rgb.getpixel((50, 5))
+            seen["bottom"] = rgb.getpixel((50, 295))
+        return ocr_models.OcrReading("receipt", ())
+
+    monkeypatch.setattr(extract, "resolve_tesseract_cmd", lambda: "tesseract")
+    monkeypatch.setattr(ocr_models, "read_image", read_image)
+
+    extract.extract_text(tmp_path / "receipt.jpg")
+
+    assert seen["size"] == (100, 300)
+    assert max(seen["top"]) < 64 and min(seen["bottom"]) > 192
+
+
 _FAKE_TESSERACT = '''
 import pathlib, sys
 args = sys.argv[1:]

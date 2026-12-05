@@ -1491,6 +1491,8 @@ def _ocr_png(source: Path, *, combined: bool = True) -> OcrReading:
 
 
 def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
+    from PIL import ImageOps
+
     from . import image_codecs, ocr_models, ocr_second_reader
 
     with tempfile.TemporaryDirectory(prefix="exomem-ocr-") as tmp:
@@ -1500,8 +1502,10 @@ def _ocr_image(path: Path, *, scene_frame: bool = False) -> ExtractResult:
         except ImportError as error:
             raise ExtractionUnavailable(str(error)) from error
         # Pillow's `with image` closes the file, not the decoded pixels, so `closing` does.
+        # A phone photo stores its pixels sideways with an EXIF orientation; neither reader applies it,
+        # so the picture is turned upright here, as `read_media` shows it.
         with closing(image) as img:
-            _save_png_for_ocr(img, source)
+            _save_png_for_ocr(ImageOps.exif_transpose(img), source)
         # The decoded image is closed before Tesseract starts: each process has its own
         # VmData limit, so holding both would let one job take two budgets of the cell.
         reading = _ocr_png(source)
