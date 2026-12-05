@@ -4508,8 +4508,13 @@ _EVICTION_BATCH = 64
 # order total, so a pass reads past the candidates it keeps by their count.
 def _cache_selection(
     vault: Path, conn, parameters: dict[str, object], *, check_shared_bindings: bool = True,
+    window: int | None = None,
 ) -> tuple[str, str, dict[str, object]]:
-    """Select physical candidates without treating unknown or resident shared bytes as reclaimable room."""
+    """Select physical candidates without treating unknown or resident shared bytes as reclaimable room.
+
+    With ``window`` the selection reads only that many of the largest cached copies, a seek over the
+    `media_cache_candidates` index, and the order and eligibility apply inside them.
+    """
     from . import media_bindings, original_pool
 
     physical = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'media_bindings'").fetchone()
@@ -4536,13 +4541,16 @@ def _cache_selection(
         lifetime += "))"
         parameters = {**parameters, "pool_prefix": original_pool.pool_root(vault).relative_to(vault).as_posix() + "/",
                       "bindings_current": media_bindings.current(vault, conn)}
-    eligible = ("FROM media_cache WHERE evicted = 0 AND size IS NOT NULL AND size <= :hydration "
+    source = "media_cache" if window is None else (
+        "(SELECT * FROM media_cache WHERE evicted = 0 AND size IS NOT NULL AND size <= :hydration "
+        "ORDER BY size DESC LIMIT :window) AS media_cache")
+    eligible = (f"FROM {source} WHERE evicted = 0 AND size IS NOT NULL AND size <= :hydration "
                 "AND (owner_read IS NULL OR owner_read <= :idle_before) "
                 f"AND NOT EXISTS (SELECT 1 FROM media_access WHERE ({access})) "
                 f"AND NOT EXISTS (SELECT 1 FROM jobs WHERE ({jobs}) AND {_JOB_PINS})" + lifetime)
     order = (f"ORDER BY owner_read IS NOT NULL, CASE WHEN owner_read IS NULL THEN {queued} ELSE 0 END, "
              "size DESC, owner_read, binary_rel")
-    return eligible, order, parameters
+    return eligible, order, parameters if window is None else {**parameters, "window": window}
 
 
 def _occupancy_paths(vault: Path, conn, *, pinned: bool):
@@ -4809,17 +4817,42 @@ def _refresh_candidates(ledger: MediaJobStore) -> None:
         conn.close()
 
 
+# The physical row owns age and size; an indexed representative supplies the logical access path.
+_LOGICAL_CANDIDATE = ("SELECT COALESCE((SELECT b.binary_rel FROM media_bindings b "
+                      "WHERE b.object_key = media_cache.binary_rel ORDER BY b.binary_rel LIMIT 1), binary_rel) "
+                      "AS logical_rel, size ")
+
+
 def _candidates(ledger: MediaJobStore, parameters: dict[str, object], offset: int) -> list[tuple[str, int]]:
     from . import media_bindings
 
     with closing(ledger._connect(readonly=True)) as conn, media_bindings.ledger_snapshot(conn):
         eligible, order, parameters = _cache_selection(ledger.vault_root, conn, parameters)
-        # The physical row owns age and size; an indexed representative supplies the logical access path.
-        rows = conn.execute("SELECT COALESCE((SELECT b.binary_rel FROM media_bindings b "
-                            "WHERE b.object_key = media_cache.binary_rel ORDER BY b.binary_rel LIMIT 1), binary_rel) "
-                            "AS logical_rel, size " + eligible + " " + order + " LIMIT :batch OFFSET :offset",
+        rows = conn.execute(_LOGICAL_CANDIDATE + eligible + " " + order + " LIMIT :batch OFFSET :offset",
                             {**parameters, "batch": _EVICTION_BATCH, "offset": offset}).fetchall()
         return [(row["logical_rel"], int(row["size"])) for row in rows]
+
+
+# A refusal for room reads this many of the largest cached copies, so its cost does not grow with the ledger.
+_REQUEST_WINDOW = 4 * _EVICTION_BATCH
+
+
+def _window_candidates(ledger: MediaJobStore, parameters: dict[str, object]) -> tuple[list[tuple[str, int]], bool]:
+    """The eligible copies among the largest cached ones, in the worker's order, and whether more copies lie beyond.
+
+    Both reads seek at most `_REQUEST_WINDOW` rows (plus one to see beyond) over the candidate index. Copies
+    outside the window are for the worker's own pass.
+    """
+    from . import media_bindings
+
+    with closing(ledger._connect(readonly=True)) as conn, media_bindings.ledger_snapshot(conn):
+        eligible, order, selected = _cache_selection(ledger.vault_root, conn, parameters, window=_REQUEST_WINDOW)
+        rows = conn.execute(_LOGICAL_CANDIDATE + eligible + " " + order, selected).fetchall()
+        reached = conn.execute(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM media_cache WHERE evicted = 0 AND size IS NOT NULL "
+            "AND size <= :hydration ORDER BY size DESC LIMIT :beyond)",
+            {"hydration": parameters["hydration"], "beyond": _REQUEST_WINDOW + 1}).fetchone()[0]
+    return [(row["logical_rel"], int(row["size"])) for row in rows], reached > _REQUEST_WINDOW
 
 
 def _personal_candidate_page(
@@ -5022,27 +5055,84 @@ def recorded_local_originals(vault: Path) -> dict[str, object] | None:
     return {"bytes": local["bytes"], "observed_at": observed, "evicted": count if type(count) is int else None}
 
 
-def evictable_bytes(vault: Path) -> int | None:
-    """The cached original bytes that eviction could free now, at most; 0 when eviction is off, None when unreadable.
+#: Why eviction cannot free room now: the policy asks for none, the protection policy has not authorised it, the
+#: store holding the verified copies cannot be reached, or a retained store has drained its evicted originals.
+EVICTION_OFF, EVICTION_NOT_AUTHORISED = "off", "not_authorised"
+EVICTION_STORE_UNAVAILABLE, EVICTION_DRAINED = "store_unavailable", "drained"
 
-    One sum over the ledger's cached-copy rows, with no file read: a refusal for room asks it after the lock is released.
+
+@dataclass(frozen=True, slots=True)
+class Evictable:
+    """The cached original bytes that eviction could free now, as far as one bounded read can tell.
+
+    ``at_least`` marks a lower bound: the read stopped at its window, and more copies lie beyond it. ``blocked``
+    names why eviction cannot run at all, in which case ``bytes`` is 0.
     """
-    from . import media_bindings
 
+    bytes: int
+    at_least: bool = False
+    blocked: str | None = None
+
+
+def _retained_store_drained(vault: Path, config: dict[str, object]) -> bool:
+    """Whether a retained store holds no more evicted originals than fit below its growth threshold (D12).
+
+    A copy that fits stays, so eviction stops. An unknown figure does not stop it: `evict` re-confirms the
+    stored version first. The figure is one sum over the evicted rows, and only a retained store asks it.
+    """
+    if config["enabled"] is not False:
+        return False
+    try:
+        return _retained_gap(vault, config, margin=False) == 0
+    except MediaStoreError:
+        return False
+
+
+def _eviction_blocked(vault: Path, config: dict[str, object]) -> str | None:
+    """Why the eviction worker would free nothing now, or None. The refusal for room and the worker agree on it.
+
+    A personal install's copies are verified by a filesystem store, so its root must answer for itself within a
+    bounded read; another store's check is a HEAD, which the eviction itself makes and a refusal does not.
+    """
+    from . import media_protection
+
+    if not _may_evict(config):
+        return EVICTION_OFF
+    if not media_protection.eviction_eligible(config):
+        return EVICTION_NOT_AUTHORISED
+    if _retained_store_drained(vault, config):
+        return EVICTION_DRAINED
+    if _personal_install():
+        try:
+            backend = _eviction_backend(vault, config, personal=True)
+            wait_store_read(vault, backend.name, backend.require_identity, timeout=_PERSONAL_EVICTION_PROBE_SECONDS)
+        except MediaStoreError:
+            return EVICTION_STORE_UNAVAILABLE
+    return None
+
+
+def evictable_room(vault: Path) -> Evictable | None:
+    """What the eviction worker could free now, or None when the ledger or configuration cannot be read.
+
+    It applies the worker's own gate (the policy, the owner's authority, the store and a retained store's drain)
+    and then reads at most `_REQUEST_WINDOW` of the largest cached copies by the candidate index. No file is
+    read and no row beyond the window, so a refusal for room asks it at a cost that does not grow with the
+    ledger. A refusal asks it after its lock is released.
+    """
     vault = Path(vault).resolve()
     try:
         config = originals.configuration(vault)
-        if config is None or not _may_evict(config):
-            return 0
+        if config is None:
+            return Evictable(0, blocked=EVICTION_OFF)
+        if (blocked := _eviction_blocked(vault, config)) is not None:
+            return Evictable(0, blocked=blocked)
         bounds = media_capacity.bounds_for(config, vault)
         ledger = MediaJobStore(vault, create=False)
         if bounds is None or not ledger.path.exists():
-            return 0
-        with closing(ledger._connect(readonly=True)) as conn, media_bindings.ledger_snapshot(conn):
-            eligible, _order, parameters = _cache_selection(
-                vault, conn, {"hydration": bounds.hydration_bytes,
-                              "idle_before": time.time() - float(config["minimum_idle_seconds"])})
-            return int(conn.execute("SELECT COALESCE(SUM(size), 0) " + eligible, parameters).fetchone()[0])
+            return Evictable(0, blocked=EVICTION_OFF)
+        rows, beyond = _window_candidates(ledger, {"hydration": bounds.hydration_bytes,
+                                                   "idle_before": time.time() - float(config["minimum_idle_seconds"])})
+        return Evictable(sum(size for _relative, size in rows), at_least=beyond)
     except (MediaStoreError, *_LEDGER_UNREADABLE, OSError, ValueError, TypeError, KeyError):
         return None
 
@@ -5056,11 +5146,16 @@ _REQUEST_EVICTION = threading.Lock()
 def evict_for_room(vault: Path, shortfall: int, *, seconds: float = REQUEST_EVICTION_SECONDS) -> int:
     """Evict idle cached copies, the least valuable first, until ``shortfall`` bytes are free; the bytes freed.
 
-    A refused upload calls it with no lock held. It unlinks copies that the store already holds and copies
-    nothing. The pass runs on its own thread and the caller waits at most ``seconds``: the pass takes no candidate
-    after that, and a store call already under way may end later. The order is the worker's: unread copies
-    first, those with no pending job before those with one, each largest first.
+    A refused upload calls it with no lock held. A personal install frees nothing here: it verifies each copy by
+    hashing the whole stored ciphertext, which no request can wait for, so the refusal only wakes the worker
+    (the refusal does that when it is raised). A store that verifies with a HEAD check unlinks copies that it
+    already holds and copies nothing. That pass runs on its own thread and the caller waits at most ``seconds``:
+    the pass takes no candidate after that, and a HEAD call already under way may end later. It reads only the
+    largest `_REQUEST_WINDOW` cached copies, in the worker's order: unread copies first, those with no pending
+    job before those with one, each largest first.
     """
+    if _personal_install():
+        return 0
     deadline = time.monotonic() + seconds
     freed = [0]
     worker = threading.Thread(target=_evict_for_room, args=(Path(vault).resolve(), shortfall, deadline, freed),
@@ -5075,25 +5170,21 @@ def _evict_for_room(vault: Path, shortfall: int, deadline: float, freed: list[in
         return
     try:
         config = originals.configuration(vault)
-        bounds = None if config is None or not _may_evict(config) else media_capacity.bounds_for(config, vault)
+        bounds = None if config is None or _eviction_blocked(vault, config) is not None \
+            else media_capacity.bounds_for(config, vault)
         ledger = MediaJobStore(vault, create=False)
         if bounds is None or not ledger.path.exists():
             return
-        parameters = {"hydration": bounds.hydration_bytes,
-                      "idle_before": time.time() - float(config["minimum_idle_seconds"])}
-        kept = 0
-        while freed[0] < shortfall and time.monotonic() < deadline:
-            if not (page := _candidates(ledger, parameters, kept)):
+        candidates, _beyond = _window_candidates(
+            ledger, {"hydration": bounds.hydration_bytes,
+                     "idle_before": time.time() - float(config["minimum_idle_seconds"])})
+        for relative, size in candidates:
+            if freed[0] >= shortfall or time.monotonic() >= deadline:
                 return
-            for relative, size in page:
-                if freed[0] >= shortfall or time.monotonic() >= deadline:
-                    return
-                outcome = _evict_one(vault, vault / relative)
-                if outcome in (UNAVAILABLE, BUSY):
-                    return  # Each later candidate would wait for the same store or boundary.
-                freed[0] += size if outcome == EVICTED else 0
-                # An evicted or pruned row leaves the candidates; a kept one stays, so the next page starts after it.
-                kept += outcome not in (EVICTED, PRUNED)
+            outcome = _evict_one(vault, vault / relative)
+            if outcome in (UNAVAILABLE, BUSY):
+                return  # Each later candidate would wait for the same store or boundary.
+            freed[0] += size if outcome == EVICTED else 0
     except Exception:  # noqa: BLE001 - a refused request still answers, and the worker's own pass evicts later
         log.warning("request-time eviction stopped early", exc_info=True)
     finally:
@@ -5127,15 +5218,9 @@ def evict_to_target(vault: Path) -> int:
 
 
 def _eviction_pass(vault: Path, config: dict[str, object], *, personal: bool) -> tuple[int, str | None]:
-    if config["enabled"] is False:
-        # A retained store drains once its evicted originals fit, so a copy that fits stays (D12). Eviction stops
-        # without the margin, which leaves the drain's band. An unknown figure evicts as a served cell does:
-        # `evict` re-confirms the stored version first.
-        try:
-            if _retained_gap(vault, config, margin=False) == 0:
-                return 0, None
-        except MediaStoreError:
-            pass
+    # A retained store stops evicting without the margin, which leaves the drain's band.
+    if _retained_store_drained(vault, config):
+        return 0, None
     bounds = media_capacity.bounds_for(config, vault)
     if bounds is None:
         return 0, None

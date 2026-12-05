@@ -2117,7 +2117,7 @@ def test_a_refusal_for_room_asks_for_a_retry_only_when_waiting_can_help(
     _disk(vault, monkeypatch, free=free)
     descriptor = _prepare(upload_env, _TWO_MIB)
     free[0] = _HARD_FLOOR - _GiB
-    monkeypatch.setattr(media_store, "evictable_bytes", lambda _vault: evictable)
+    monkeypatch.setattr(media_store, "evictable_room", lambda _vault: media_store.Evictable(evictable))
 
     refused = _post(upload_env, descriptor, _TWO_MIB)
 
@@ -2133,7 +2133,7 @@ def test_a_hold_refused_for_room_answers_with_the_retry_hint_and_the_figures(upl
     vault, who, *_ = upload_env
     free = [_HARD_FLOOR - _GiB]
     _disk(vault, monkeypatch, free=free)
-    monkeypatch.setattr(media_store, "evictable_bytes", lambda _vault: 10 * _GiB)
+    monkeypatch.setattr(media_store, "evictable_room", lambda _vault: media_store.Evictable(10 * _GiB))
 
     with principal.request_scope(who), pytest.raises(held_uploads.HeldUploadError) as refused:
         held_uploads.hold(vault, BytesIO(_TWO_MIB), lane="source", filename="big.bin", content_type=None,

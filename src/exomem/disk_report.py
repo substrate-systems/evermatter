@@ -40,11 +40,26 @@ STATUS_WALK_SECONDS = 1.0
 @dataclass(frozen=True, slots=True)
 class RefusalFacts:
     """What a refused write says about the disk besides the floor, all recorded: the originals' bytes and when
-    they were counted, and the cached bytes that eviction could free."""
+    they were counted, and what eviction could free. ``evictable_bytes`` is None when unknown, and a lower
+    bound when ``evictable_at_least``; ``eviction_blocked`` names why no eviction can run (a `media_store`
+    `EVICTION_*` reason)."""
 
     originals_bytes: int | None
     originals_as_of: str | None
     evictable_bytes: int | None
+    evictable_at_least: bool = False
+    eviction_blocked: str | None = None
+
+
+#: What a person can do when eviction cannot run, by the reason `media_store` gives; each ends the advice sentence.
+_EVICTION_BLOCKED = {
+    "off": "Eviction of local originals is turned off in the media store policy; turn it on, or",
+    "not_authorised": "The storage protection policy does not authorise eviction of local originals; "
+                      "authorise it there, or",
+    "store_unavailable": "The store that holds the verified copies cannot be reached, so no original can be evicted; "
+                         "reconnect it (a drive must be mounted), or",
+    "drained": "Evermatter has paused eviction while this store hands its originals back; to make room,",
+}
 
 
 def _explained(name: str) -> property:
@@ -128,16 +143,21 @@ class SpaceRefusal(OpError):
                 else "An upload" if size is None else f"The {size:,}-byte original" if files == 1
                 else f"The {files} files, {size:,} bytes together,")
         evictable = None if facts is None else facts.evictable_bytes
-        waiting = evictable is not None and evictable >= self.shortfall
-        if evictable is None:
+        blocked = None if facts is None else facts.eviction_blocked
+        at_least = facts is not None and facts.evictable_at_least
+        waiting = blocked is None and evictable is not None and evictable >= self.shortfall
+        free_space = "free disk space on the vault's volume, or lower the floor."
+        if blocked is not None:
+            advice = f"{_EVICTION_BLOCKED[blocked]} {free_space}"
+        elif evictable is None:
             advice = "Free disk space on the vault's volume, or lower the floor."
         elif waiting:
             advice = "Eviction of local originals is freeing space now; retry shortly."
         elif evictable > 0:
-            advice = (f"Eviction can free at most {evictable:,} of the {self.shortfall:,} bytes this needs; "
-                      "free disk space on the vault's volume, or lower the floor.")
+            advice = (f"Eviction can free {'at least ' if at_least else 'at most '}{evictable:,} of the "
+                      f"{self.shortfall:,} bytes this needs{', and more may follow' if at_least else ''}; {free_space}")
         else:
-            advice = "No stored original can be evicted to free space; free disk space on the vault's volume, or lower the floor."
+            advice = f"No stored original can be evicted to free space; {free_space}"
         self._message = (f"Not kept: the vault has {free:,} bytes free and keeps a {floor:,}-byte floor.{held}{freed}{used} "
                         f"{what}{allocation}. {advice}")
         # The advice is the message's last sentence; a second copy would be rendered after it.
@@ -145,6 +165,8 @@ class SpaceRefusal(OpError):
         self._details = {"free_bytes": free, "floor_bytes": floor, "size_bytes": size,
                         "shortfall_bytes": self.shortfall, "evicted_bytes": self.evicted,
                         "evictable_bytes": evictable,
+                        "evictable_is_lower_bound": at_least and evictable is not None,
+                        "eviction_blocked": blocked,
                         "originals_bytes": None if facts is None else facts.originals_bytes,
                         "originals_as_of": None if facts is None else facts.originals_as_of,
                         "waiting_can_help": waiting}
@@ -219,17 +241,20 @@ def _state_bytes(vault: Path) -> _State:
 def refusal_facts(vault: Path | None) -> RefusalFacts:
     """The recorded figures a refused write reports.
 
-    Every figure is a recorded one: the last inventory of the originals and one sum over the ledger's cached-copy
-    rows. Nothing walks the state directory or reads a file, so a refusal answers at once.
+    Every figure is a recorded one: the last inventory of the originals and a bounded read of the ledger's
+    cached-copy rows, after the check that eviction can run at all. Nothing walks the state directory or reads a
+    file, so a refusal answers at once.
     """
     if vault is None:
         return RefusalFacts(None, None, None)
     from . import media_store
 
     recorded = media_store.recorded_local_originals(vault)
+    room = media_store.evictable_room(vault)
     return RefusalFacts(None if recorded is None else recorded["bytes"],
                         None if recorded is None else recorded["observed_at"],
-                        media_store.evictable_bytes(vault))
+                        None if room is None else room.bytes, room is not None and room.at_least,
+                        None if room is None else room.blocked)
 
 
 def report(vault: Path) -> dict[str, object]:
