@@ -236,6 +236,116 @@ def test_fixity_restores_a_damaged_pool_object_inside_the_pool_from_its_store_co
     assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
 
 
+def _offer(vault: Path, data: bytes = TRANSCRIPT) -> Path:
+    """What an operator's offer leaves in private state: the original's plaintext, named by its digest."""
+    kept = original_fixity.kept_path(vault, hashlib.sha256(data).hexdigest())
+    kept.write_bytes(data)
+    return kept
+
+
+def _trashed(vault: Path) -> list[bytes]:
+    root = vault / "Knowledge Base" / "_trash"
+    return [found.read_bytes() for found in root.rglob("*")
+            if found.is_file() and not found.name.endswith(".meta.json")] if root.is_dir() else []
+
+
+def test_a_deleted_pool_object_is_published_again_from_a_kept_copy_and_both_filings_read_it(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """Writing the bytes at each logical path would leave two ordinary files beside an empty pool."""
+    first = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    second = _pooled_capture(vault, tmp_path, monkeypatch, "side-b.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 2}
+    original_pool.object_path(vault, digest).unlink()
+    kept = _offer(vault)
+
+    result = original_fixity.run_pass(vault)
+
+    assert set(result.outcomes) <= {"restored", "verified"} and sum(result.outcomes.values()) == 2
+    assert original_pool.object_path(vault, digest).read_bytes() == TRANSCRIPT
+    for added in (first, second):
+        assert not (vault / added.artifact_path).exists()
+        assert hashlib.sha256(originals.pooled(vault, added.artifact_path).local_path.read_bytes()).hexdigest() == digest
+    assert not kept.exists()
+    assert original_fixity.readiness(vault) == {"state": "measured", "unresolved": 0}
+
+
+def test_a_damaged_pool_object_is_replaced_from_a_kept_copy_and_the_damaged_bytes_are_in_trash(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    _damage(vault, digest)
+    kept = _offer(vault)
+
+    assert original_fixity.run_pass(vault).outcomes == {"restored": 1}
+
+    assert original_pool.object_path(vault, digest).read_bytes() == TRANSCRIPT
+    assert _trashed(vault) == [DAMAGED]
+    assert not kept.exists()
+
+
+def test_a_damaged_file_that_hides_a_good_pool_object_goes_to_trash_and_the_filing_reads_the_object(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """A copy written over the file would keep an ordinary original that the pool already holds, whole."""
+    added = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    path = vault / added.artifact_path
+    path.write_bytes(DAMAGED)  # an ordinary file at a pooled filing's path hides the object
+
+    assert original_fixity.run_pass(vault).outcomes == {"restored": 1}
+
+    assert not path.exists()
+    assert _trashed(vault) == [DAMAGED]
+    assert originals.pooled(vault, added.artifact_path).local_path.read_bytes() == TRANSCRIPT
+    assert original_pool.object_path(vault, digest).read_bytes() == TRANSCRIPT
+    [finding] = original_fixity.attention_findings(vault)[0]
+    assert [step["source"] for step in finding.meta["route"]] == ["shared_original"]
+
+
+def test_a_deleted_suffixless_original_is_restored_at_its_path_and_never_into_the_pool(
+        vault: Path, monkeypatch) -> None:
+    """A suffix-less filing keeps an ordinary file: pool-only, its companion would read as a note."""
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    original_pool.enable(vault)
+    plain = vault / preserve.preserve(vault, scope="Test", category="legal", filename="LICENSE",
+                                      content=TRANSCRIPT.decode()).path
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    plain.unlink()
+    _offer(vault)
+
+    assert original_fixity.run_pass(vault).outcomes == {"restored": 1}
+
+    assert plain.read_bytes() == TRANSCRIPT
+    assert not original_pool.object_path(vault, hashlib.sha256(TRANSCRIPT).hexdigest()).exists()
+
+
+def test_a_missing_pooled_filing_whose_companion_was_retired_refuses_the_kept_copy_and_publishes_nothing(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    """Another filing may pool the same bytes later: a retired companion still reads none of them."""
+    from exomem import trash_metadata
+
+    added = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original_pool.object_path(vault, digest).unlink()
+    monkeypatch.setattr(trash_metadata, "retired_companion", lambda *args, **kwargs: True)  # its verdict is tested there
+    kept = _offer(vault)
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+
+    [finding] = original_fixity.attention_findings(vault)[0]
+    assert [step["refused"] for step in finding.meta["route"] if step["source"] == "kept_copy"] == ["companion_retired"]
+    assert not original_pool.object_path(vault, digest).exists() and not (vault / added.artifact_path).exists()
+    assert not kept.exists()
+
+
 def test_fixity_reports_a_pool_object_of_the_wrong_size_as_damaged_instead_of_retiring_its_row(
         vault: Path, tmp_path: Path, monkeypatch) -> None:
     """A truncated shared object read as no pooled original: unreadable each pass and never reported as damaged, and

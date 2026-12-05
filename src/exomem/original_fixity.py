@@ -9,8 +9,9 @@ One daemon thread walks the bindings into this module's table at start and then 
 and runs a pass every hour. A pass stats every known original, hashes at once a file whose
 identity changed, and re-hashes the rest, oldest verification first, within a byte budget and
 under a read-rate cap. A damaged original is restored only from a copy whose bytes hash to its
-binding; its changed bytes go to Trash. A missing original and a damaged text original are
-reported and never restored.
+binding; its changed bytes go to Trash. A missing original is restored only from a kept copy that an
+operator's offer left in private state, at the place its filing reads it (OpenSpec change
+`restore-original-from-operator-offer`). A damaged text original is reported and never restored.
 
 The table is private state of the vault, keyed by vault path and payload SHA-256. It never
 holds the expected hash: that always comes from the binding, so a lost table costs only
@@ -20,6 +21,7 @@ verification times, and the next walk rebuilds it.
 from __future__ import annotations
 
 import datetime as dt
+import errno
 import gzip
 import hashlib
 import json
@@ -81,7 +83,8 @@ REPLICA = "replica"
 POOL_BLOB = "pool_blob"
 STORED_ORIGINAL = "stored_original"
 LOCAL_IMPORT = "local_import"
-KEPT_COPY = "kept_copy"  # the verified copy that an earlier attempt could not put in place, kept in private state
+KEPT_COPY = "kept_copy"  # the copy kept in private state: one that an attempt could not put in place, or an operator's offer
+SHARED_ORIGINAL = "shared_original"  # the shared pool object that a filing reads once its damaged file is in Trash
 IMPORT_AGAIN = "import_again"  # a text original's outside file, which only a new import brings back
 VAULT_STORE = "vault_store"  # in store mode, the store's own page, which still fences the expected text
 # The copies whose path is a vault path; the others name a file outside the vault.
@@ -111,6 +114,16 @@ _CHUNK = 1024 * 1024
 _SQLITE_TIMEOUT_SECONDS = 5.0
 #: A kept copy is named by the binding SHA-256 it hashes to, so a row has at most one.
 _KEPT_SUFFIX = ".kept"
+#: The codes of a route's `refused` field, why fixity will not use a kept copy again (design D5): the failures of the
+#: copy below, and these two.
+COMPANION_RETIRED = "companion_retired"  # the missing row's filing was retired to Trash, so no filing reads its bytes
+READ_BACK_FAILED = "read_back_failed"  # the restore completed, but the original did not hash to its binding afterwards
+_HASH_MISMATCH = "hash_mismatch"
+_UNREADABLE = "unreadable"
+_NOT_REGULAR = "not_regular"
+#: The failures of a kept copy itself: one that fails the same way again, so fixity refuses it until a new offer.
+#: Any other failure to stage it (a full disk, say) is no fault of the copy and is tried again.
+_KEPT_FAULTS = frozenset({_HASH_MISMATCH, _UNREADABLE, _NOT_REGULAR})
 
 
 class _Undecodable(Exception):
@@ -121,15 +134,19 @@ class _Undecodable(Exception):
 _UNDECODABLE = (_Undecodable, UnicodeError, EOFError, zlib.error, gzip.BadGzipFile)
 
 _ROW_COLUMNS = "path, sha256, kind, binding, size, stored, identity, state, cause, route, verified_at"
+#: The rows that a kept copy can serve. The one literal that the index and `_KEPT_NEEDED` share: SQLite uses a partial
+#: index only when the query states its condition.
+_RESTORABLE = f"state IN ('{CORRUPT_NO_COPY}', '{MISSING}')"
 _SCHEMA = (
     "CREATE TABLE IF NOT EXISTS originals ("
     " path TEXT NOT NULL, sha256 TEXT NOT NULL, kind TEXT NOT NULL, binding TEXT NOT NULL,"
     " size INTEGER, stored INTEGER NOT NULL DEFAULT 0, identity TEXT, state TEXT NOT NULL,"
     " cause TEXT, route TEXT NOT NULL DEFAULT '[]', verified_at REAL, PRIMARY KEY (path, sha256))",
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
-    # The rows that hold a kept copy, by digest: the few unresolved ones, so it costs the walk's inserts nothing. The
-    # literal is the one `_KEPT_NEEDED` repeats: SQLite uses a partial index only when the query states its condition.
-    f"CREATE INDEX IF NOT EXISTS originals_unresolved ON originals(sha256) WHERE state = '{CORRUPT_NO_COPY}'",
+    # The rows that hold a kept copy, by digest: the few unresolved ones, so it costs the walk's inserts nothing. A
+    # change of this index is no change of the schema version, which would re-hash every original in every cell.
+    "DROP INDEX IF EXISTS originals_unresolved",
+    f"CREATE INDEX IF NOT EXISTS originals_restorable ON originals(sha256) WHERE {_RESTORABLE}",
 )
 
 
@@ -410,12 +427,19 @@ def _still_bound(vault: Path, row: Row, reads: _Reads | None = None) -> bool | N
 
 
 class _Reads:
-    """What one pass reads once however many rows ask: member manifests and the import journals."""
+    """What one pass reads once however many rows ask: member manifests, import journals and kept copies."""
 
     def __init__(self, vault: Path) -> None:
         self.vault = vault
         self.manifests: dict[str, Any] = {}
         self.journals: list[tuple[Path, str, int]] | None = None
+        self._offers: dict[str, Identity] | None = None
+
+    def offers(self) -> dict[str, Identity]:
+        """The kept copies as the pass starts, by digest. A copy that arrives later waits for the next pass."""
+        if self._offers is None:
+            self._offers = _offers(self.vault)
+        return self._offers
 
     def manifest(self, binding: str) -> Any:
         from . import archive_members
@@ -572,7 +596,7 @@ def run_pass(vault: Path, *, budget: int | None = None, rate: float | None = Non
         try:
             info = _stat(vault, row, shared)
         except FileNotFoundError:
-            _absent(vault, row, result, reads)
+            _absent(vault, row, result, pace, reads)
             continue
         except (OSError, _Unreadable):
             result.unreadable += 1
@@ -584,7 +608,9 @@ def run_pass(vault: Path, *, budget: int | None = None, rate: float | None = Non
             # The media store brought it back after checking its digest; it waits for its turn like any other.
             row = replace(row, state=UNVERIFIED)
             _record(vault, row, state=UNVERIFIED, identity=row.identity)
-        moved = row.state == MISSING or (row.identity is not None and Identity.of(info) != row.identity)
+        # A row that a kept copy can repair is read outside the budget, as the operator's offer asks for (design D6).
+        moved = (row.state == MISSING or (row.identity is not None and Identity.of(info) != row.identity)
+                 or (row.state in UNRESOLVED and _offer(row, reads) is not None))
         (changed if moved else steady).append((row, info.st_size))
     for row, size in changed:
         if _verify(vault, row, pace, result, reads):
@@ -650,23 +676,87 @@ def _count(result: PassResult, state: str) -> None:
     result.outcomes[state] = result.outcomes.get(state, 0) + 1
 
 
-def _absent(vault: Path, row: Row, result: PassResult, reads: _Reads) -> None:
-    if row.state in (EVICTED, MISSING):
+def _absent(vault: Path, row: Row, result: PassResult, pace: _Pace, reads: _Reads) -> None:
+    """Record a missing original, and restore it from the kept copy that an operator's offer left, when one serves it."""
+    if row.state == EVICTED:
         _count(result, row.state)  # Reading an evicted original would download it, and the store holds it.
         return
-    bound = _still_bound(vault, row, reads)
-    if bound is None:
-        result.rescheduled += 1  # The binding could not be read; the next pass asks again.
+    if row.state != MISSING:
+        bound = _still_bound(vault, row, reads)
+        if bound is None:
+            result.rescheduled += 1  # The binding could not be read; the next pass asks again.
+            return
+        if not bound:
+            _retire(vault, row)
+            return
+        if row.kind == FILE and originals.original_state(vault, row.path).state == "evicted":
+            _record(vault, row, state=EVICTED, identity=row.identity)
+            _count(result, EVICTED)
+            return
+        route = _copies(vault, row, reads)
+        _record(vault, row, state=MISSING, identity=row.identity, route=route)
+        row = replace(row, state=MISSING, route=route)
+    offered = _offer(row, reads)
+    if offered is None:
+        _count(result, MISSING)
+    else:
+        _restore_missing(vault, row, offered, pace, result)
+
+
+def _restore_missing(vault: Path, row: Row, offered: Identity, pace: _Pace, result: PassResult) -> None:
+    """Restore a missing original from its kept copy where its filing reads it, or record why not (design D2, D3, D5).
+
+    Every outcome is counted: a restore, or the row still missing with the kept copy refused or the pass rescheduled.
+    """
+    reading = _reading(vault, row)
+    if reading is None:
+        result.rescheduled += 1  # The binding changed or cannot be read: the next pass decides afresh.
+    elif reading == originals.POOL_RETIRED:
+        _refuse(vault, row, COMPANION_RETIRED, offered)  # No filing reads these bytes: writing them would revive a deletion.
+    elif _restore_from_kept(vault, row, offered, reading, pace, result):
         return
-    if not bound:
-        _retire(vault, row)
-        return
-    if row.kind == FILE and originals.original_state(vault, row.path).state == "evicted":
-        _record(vault, row, state=EVICTED, identity=row.identity)
-        _count(result, EVICTED)
-        return
-    _record(vault, row, state=MISSING, identity=row.identity, route=_copies(vault, row, reads))
     _count(result, MISSING)
+
+
+def _restore_from_kept(vault: Path, row: Row, offered: Identity, reading: str, pace: _Pace, result: PassResult) -> bool:
+    """Stage the kept copy, place it where the filing reads it and read it back; whether the row is restored."""
+    copy = {"source": KEPT_COPY}
+    try:
+        staged = _stage(vault, row, copy, pace, offered=offered)
+    except _Changed:
+        result.rescheduled += 1  # A newer offer replaced the copy since the pass began.
+        return False
+    if isinstance(staged, str):
+        if staged in _KEPT_FAULTS:
+            _refuse(vault, row, staged, offered)
+        else:
+            result.rescheduled += 1  # No fault of the copy: the next pass tries it again.
+        return False
+    try:
+        if reading == originals.POOL_OBJECT:
+            _publish_pool_object(vault, row, staged)
+        else:
+            _place_at_path(vault, row, staged)
+    except _Changed:
+        result.rescheduled += 1  # The path or binding changed since the check: nothing moved.
+        return False
+    except (OSError, ValueError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError, OpError) as error:
+        # The copy verified but could not be put in place: the row stays missing and the next pass tries again.
+        code = getattr(error, "code", None) or type(error).__name__
+        log.warning("original fixity: a restore failed: %s", code)
+        result.rescheduled += 1
+        _record(vault, row, state=MISSING, identity=row.identity, route=[
+            *(step for step in row.route if step.get("source") != KEPT_COPY), {**copy, "code": str(code)}])
+        return False
+    finally:
+        staged.unlink(missing_ok=True)
+    if (identity := _read_back(vault, row, pace)) is None:
+        _refuse(vault, row, READ_BACK_FAILED, offered)  # Only an original that hashes to its binding is restored.
+        return False
+    _after_restore(vault, row)
+    _record(vault, row, state=RESTORED, identity=identity, route=[copy], verified=True)
+    _count(result, RESTORED)
+    return True
 
 
 def _verify(vault: Path, row: Row, pace: _Pace, result: PassResult, reads: _Reads) -> bool:
@@ -674,7 +764,7 @@ def _verify(vault: Path, row: Row, pace: _Pace, result: PassResult, reads: _Read
     try:
         hashed = _hash(vault, row, pace)
     except _Absent:
-        _absent(vault, row, result, reads)
+        _absent(vault, row, result, pace, reads)
         return False
     except _Unreadable:
         result.unreadable += 1
@@ -786,7 +876,7 @@ def _repair_replicas(
             versions[None] = snapshot.reference
         damaged = media_replicas.damaged_among(vault, versions.values())
     except (ValueError, reserved_paths.ReservedPathLeafError, sqlite3.Error):
-        return {}, None, "unreadable"
+        return {}, None, _UNREADABLE
     return {key: (replica, (replica.store, replica.object, replica.version) in damaged)
             for key, replica in versions.items()}, snapshot.binary_size, "no_longer_listed"
 
@@ -798,7 +888,7 @@ def _replica_unusable(vault: Path, replica: originals.StoredObject) -> str | Non
     try:
         return media_store.replica_unusable(vault, replica)
     except (ValueError, reserved_paths.ReservedPathLeafError, sqlite3.Error):
-        return "unreadable"
+        return _UNREADABLE
     except media_store.MediaStoreError as error:
         return error.code
 
@@ -860,8 +950,13 @@ def _note_temporaries(vault: Path, add: list[list[str]], drop: list[list[str]]) 
 
 
 @contextmanager
-def _copy_parts(vault: Path, copy: dict[str, str]) -> Iterator[Iterable[bytes]]:
-    """The uncompressed bytes of a vault or journal copy."""
+def _copy_parts(vault: Path, row: Row, copy: dict[str, str], offered: Identity | None) -> Iterator[Iterable[bytes]]:
+    """The uncompressed bytes of a vault, journal or kept copy; `offered` is the identity that the pass saw of a kept one."""
+    if copy["source"] == KEPT_COPY:
+        assert offered is not None  # a kept copy is a candidate only when the pass saw one
+        with _kept_stream(kept_path(vault, row.sha256), offered) as chunks:
+            yield chunks
+        return
     if copy["source"] == LOCAL_IMPORT:
         descriptor = os.open(copy["path"], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
         with os.fdopen(descriptor, "rb") as stream:
@@ -874,15 +969,14 @@ def _copy_parts(vault: Path, copy: dict[str, str]) -> Iterator[Iterable[bytes]]:
 
 
 def _stage(vault: Path, row: Row, copy: dict[str, str], pace: _Pace, *,
-           reference: originals.StoredObject | None = None) -> Path | str:
+           reference: originals.StoredObject | None = None, offered: Identity | None = None) -> Path | str:
     """Write one candidate into private state as the row's file bytes; keep it only if it hashes to the binding.
 
-    Returns the staged file, or the token that says why the candidate did not verify.
+    A kept copy is hashed as it is copied (design D9), so no later change of it reaches the vault. Returns the staged
+    file, or the token that says why the candidate did not verify.
     """
     from . import archive_members, media_replicas, media_store
 
-    if copy["source"] == KEPT_COPY:
-        return _rehash_kept(vault, row, pace)
     staged = private_state.store(vault, STORE_DIRNAME) / f"{secrets.token_hex(16)}.part"
     damage = None
     try:
@@ -894,7 +988,7 @@ def _stage(vault: Path, row: Row, copy: dict[str, str], pace: _Pace, *,
                     sha256, size = head.sha256, head.size
                 else:
                     digest, size = hashlib.sha256(), 0
-                    with _copy_parts(vault, copy) as parts:
+                    with _copy_parts(vault, row, copy, offered) as parts:
                         for chunk in pace.chunks(parts):
                             digest.update(chunk)
                             target.write(chunk)
@@ -904,12 +998,12 @@ def _stage(vault: Path, row: Row, copy: dict[str, str], pace: _Pace, *,
             os.fsync(sink.fileno())
         if sha256 == row.sha256 and (row.size is None or size == row.size):
             return staged
-        failure, damage = "hash_mismatch", media_replicas.PLAINTEXT_MISMATCH
+        failure, damage = _HASH_MISMATCH, media_replicas.PLAINTEXT_MISMATCH
     except _Changed:
         staged.unlink(missing_ok=True)
         raise
     except (OSError, ValueError, reserved_paths.ReservedPathLeafError, media_store.MediaStoreError, _Unreadable,
-            *_UNDECODABLE) as error:
+            _KeptRefused, *_UNDECODABLE) as error:
         log.info("original fixity: a %s copy could not be read: %s", copy["source"], type(error).__name__)
         failure = (error.failure if isinstance(error, media_store.ReplicaAbsent)
                    else str(getattr(error, "code", None) or type(error).__name__))
@@ -935,56 +1029,135 @@ def kept_path(vault: Path, sha256: str) -> Path:
     return private_state.store(vault, STORE_DIRNAME) / f"{sha256}{_KEPT_SUFFIX}"
 
 
-def _rehash_kept(vault: Path, row: Row, pace: _Pace) -> Path | str:
-    """The copy that an earlier attempt kept, when it still hashes to the binding; else the token, and it is dropped."""
-    kept = kept_path(vault, row.sha256)
-    digest, size = hashlib.sha256(), 0
+def _offers(vault: Path) -> dict[str, Identity]:
+    """The kept copies in private state, by digest, each with the identity it has now.
+
+    The stat does not follow a link, so a link reads as its own file and a read of it refuses it.
+    """
+    folder = table_path(vault).parent
+    found: dict[str, Identity] = {}
+    for kept in folder.glob(f"*{_KEPT_SUFFIX}") if folder.is_dir() else ():
+        digest = kept.name.removesuffix(_KEPT_SUFFIX)
+        if originals.is_sha256(digest):
+            with suppress(OSError):
+                found[digest] = Identity.of(kept.lstat())
+    return found
+
+
+def _token(identity: Identity) -> str:
+    """A kept copy's file identity as the text that a route records and the sweep compares."""
+    return json.dumps(identity.record(), sort_keys=True, separators=(",", ":"))
+
+
+def _refused(row: Row, kept: Identity) -> bool:
+    """Whether the row refused this very kept copy: a new offer is a new file, so it is tried again (design D5)."""
+    return any(step.get("source") == KEPT_COPY and "refused" in step and step.get("kept") == _token(kept)
+               for step in row.route)
+
+
+def _offer(row: Row, reads: _Reads) -> Identity | None:
+    """The kept copy that serves the row: its digest's, for a file or member, unless the row refused it."""
+    kept = reads.offers().get(row.sha256)
+    return kept if kept is not None and row.kind in (FILE, BLOB) and not _refused(row, kept) else None
+
+
+def _refuse(vault: Path, row: Row, code: str, kept: Identity) -> None:
+    """Keep the row unresolved and name the kept copy that it refuses, so no later pass stages that copy again."""
+    route = [step for step in row.route if step.get("source") != KEPT_COPY]
+    _record(vault, row, state=row.state, identity=row.identity, cause=row.cause,
+            route=[*route, {"source": KEPT_COPY, "refused": code, "kept": _token(kept)}])
+
+
+class _KeptRefused(Exception):
+    """The kept copy is no regular file; `code` says why it is refused."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+@contextmanager
+def _kept_stream(path: Path, offered: Identity) -> Iterator[Iterator[bytes]]:
+    """The kept copy as untrusted input (design D1): a regular file, opened without following a link.
+
+    A file that is not the one the pass saw is a newer offer, which the next pass reads: `_Changed`, no refusal.
+    """
     try:
-        for chunk in pace.chunks(_file_parts(kept)):
-            digest.update(chunk)
-            size += len(chunk)
-        if digest.hexdigest() == row.sha256 and (row.size is None or size == row.size):
-            return kept
-        failure = "hash_mismatch"
+        before = os.lstat(path)
+    except FileNotFoundError:
+        raise _Changed from None
     except OSError:
-        failure = "unreadable"
-    kept.unlink(missing_ok=True)
-    return failure
+        raise _KeptRefused(_UNREADABLE) from None
+    if not stat.S_ISREG(before.st_mode):
+        raise _KeptRefused(_NOT_REGULAR)
+    if Identity.of(before) != offered:
+        raise _Changed
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError:
+        raise _Changed from None
+    except OSError as error:
+        raise _KeptRefused(_NOT_REGULAR if error.errno == errno.ELOOP else _UNREADABLE) from None
+    with os.fdopen(descriptor, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise _KeptRefused(_NOT_REGULAR)
+        if Identity.of(info) != offered:
+            raise _Changed
+
+        def chunks() -> Iterator[bytes]:
+            try:
+                while chunk := stream.read(_CHUNK):
+                    yield chunk
+            except OSError:
+                raise _KeptRefused(_UNREADABLE) from None
+
+        yield chunks()
 
 
 def _keep(vault: Path, row: Row, staged: Path) -> None:
     """Keep a verified copy that could not be put in place, so the next attempt downloads nothing."""
-    kept = kept_path(vault, row.sha256)
-    if staged != kept:
-        try:
-            os.replace(staged, kept)
-        except OSError:
-            log.warning("original fixity: a verified copy could not be kept", exc_info=True)
-            staged.unlink(missing_ok=True)
+    try:
+        os.replace(staged, kept_path(vault, row.sha256))
+    except OSError:
+        log.warning("original fixity: a verified copy could not be kept", exc_info=True)
+        staged.unlink(missing_ok=True)
 
 
 #: The kept digests that one lookup of `_KEPT_NEEDED` carries: far under SQLite's limit on bound values.
 _KEPT_BATCH = 200
-#: The kept digests that an unresolved row needs: at most one row for each digest asked about, however many rows share
-#: it, because each digest is one probe of `originals_unresolved` and not a scan of its matches.
-_KEPT_NEEDED = ("WITH kept(sha256) AS (VALUES {values}) SELECT sha256 FROM kept WHERE EXISTS "
-                f"(SELECT 1 FROM originals WHERE originals.state = '{CORRUPT_NO_COPY}' AND originals.sha256 = kept.sha256)")
+#: The kept digests that a row still needs, with the identity of each copy: at most one row for each digest asked
+#: about, however many rows share it, because each digest is one probe of `originals_restorable` and not a scan of its
+#: matches. A row that refused this copy (its route names the copy's identity) no longer needs it; the route is read
+#: with SQLite's JSON functions.
+_KEPT_NEEDED = ("WITH kept(sha256, token) AS (VALUES {values}) SELECT sha256 FROM kept WHERE EXISTS "
+                f"(SELECT 1 FROM originals WHERE originals.{_RESTORABLE} AND originals.sha256 = kept.sha256 "
+                f"AND originals.kind IN ('{FILE}', '{BLOB}') AND NOT EXISTS "
+                f"(SELECT 1 FROM json_each(originals.route) AS step WHERE json_extract(step.value, '$.source') = "
+                f"'{KEPT_COPY}' AND json_extract(step.value, '$.refused') IS NOT NULL "
+                "AND json_extract(step.value, '$.kept') = kept.token))")
 
 
 def _drop_unneeded_kept_copies(vault: Path, connection: sqlite3.Connection) -> None:
-    """Remove each kept copy whose row restored, changed its hash or retired: only an unresolved row uses one.
+    """Remove each kept copy that no row still needs: the rows restored, changed their hash, retired or refused it.
 
-    The table is asked about the kept digests only, a bounded batch at a time, never for every unresolved row.
+    The table is asked about the kept digests only, a bounded batch at a time, never for every unresolved row. A copy
+    goes by the identity it had when the sweep read it, so an offer that arrives meanwhile stays (design D9).
     """
-    folder = table_path(vault).parent
-    kept_copies = list(folder.glob(f"*{_KEPT_SUFFIX}")) if folder.is_dir() else []
-    for start in range(0, len(kept_copies), _KEPT_BATCH):  # almost every pass has none: the table is not queried at all
-        batch = {kept.name.removesuffix(_KEPT_SUFFIX): kept for kept in kept_copies[start:start + _KEPT_BATCH]}
+    kept_copies = _offers(vault)
+    digests = list(kept_copies)
+    for start in range(0, len(digests), _KEPT_BATCH):  # almost every pass has none: the table is not queried at all
+        batch = digests[start:start + _KEPT_BATCH]
         needed = {sha256 for (sha256,) in connection.execute(
-            _KEPT_NEEDED.format(values=", ".join("(?)" for _ in batch)), list(batch))}
-        for sha256, kept in batch.items():
+            _KEPT_NEEDED.format(values=", ".join("(?, ?)" for _ in batch)),
+            [value for sha256 in batch for value in (sha256, _token(kept_copies[sha256]))])}
+        for sha256 in batch:
             if sha256 not in needed:
-                kept.unlink(missing_ok=True)
+                kept = kept_path(vault, sha256)
+                with suppress(OSError):
+                    if Identity.of(kept.lstat()) == kept_copies[sha256]:
+                        kept.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -1003,15 +1176,21 @@ def _repair(vault: Path, row: Row, hashed: _Hashed, cause: str, pace: _Pace, res
         copies = [copy for copy in copies if copy["source"] != STORED_ORIGINAL or originals.pooled(vault, copy["path"]) is None]
         install = _install_pooled
     kept = _kept_trash(vault, row, hashed)
-    if row.kind == FILE and kept_path(vault, row.sha256).is_file():
-        copies = [{"source": KEPT_COPY}, *copies]  # verified by an earlier attempt: it costs no download
+    offered = _offer(row, reads)
+    if offered is not None:
+        copies = [{"source": KEPT_COPY}, *copies]  # verified by an earlier attempt or offered by an operator: no download
+    if row.kind == FILE and install is _install and _hides_pool_object(vault, row, pace):
+        # A good shared object needs no copy and no kept copy: the damaged file only moves to Trash (design D4).
+        copies, install, offered = [{"source": SHARED_ORIGINAL}], _trash_over_pool_object, None
     # The replicas this pass named and did not restore from, with why: the route records them (D8).
     tried: list[dict[str, str]] = []
     replica_inputs = None
     damaged_digests: set[str] = set()
     for copy in copies:
-        replica = copy["source"] in (MEDIA_STORE, REPLICA)
-        downloaded = replica or copy["source"] == KEPT_COPY  # a copy that cost a download, now or before
+        source = copy["source"]
+        replica = source in (MEDIA_STORE, REPLICA)
+        # A copy that cost a download, now or before. A member keeps no replicas, so its kept copy re-reads no binding.
+        downloaded = replica or (source == KEPT_COPY and row.kind == FILE)
         try:
             reference = None
             expected = row
@@ -1019,12 +1198,12 @@ def _repair(vault: Path, row: Row, hashed: _Hashed, cause: str, pace: _Pace, res
                 if replica_inputs is None:
                     replica_inputs = _repair_replicas(vault, row)
                 versions, bound_size, unreadable = replica_inputs
-                if not replica and unreadable == "unreadable":
+                if not replica and unreadable == _UNREADABLE:
                     result.rescheduled += 1  # Keep the download until the current binding can be read.
                     return
                 expected = replace(row, size=bound_size)
             if replica:
-                key = None if copy["source"] == MEDIA_STORE else (copy["store"], copy["object"], copy["version"])
+                key = None if source == MEDIA_STORE else (copy["store"], copy["object"], copy["version"])
                 if (entry := versions.get(key)) is None:
                     tried.append({**copy, "failed": unreadable})
                     continue
@@ -1035,21 +1214,26 @@ def _repair(vault: Path, row: Row, hashed: _Hashed, cause: str, pace: _Pace, res
                 if (reason := _replica_unusable(vault, reference)) is not None:
                     tried.append({**copy, "failed": reason})
                     continue
-            staged = _stage(vault, expected, copy, pace, reference=reference)
+            # The shared object is read in place: nothing is staged, and the install only moves the damaged file away.
+            staged = None if source == SHARED_ORIGINAL else _stage(
+                vault, expected, copy, pace, reference=reference, offered=offered if source == KEPT_COPY else None)
         except _Changed:
             result.rescheduled += 1  # The binding was rebound since the row was read: the next pass decides afresh.
             return
         if isinstance(staged, str):
-            if reference is not None and staged == "hash_mismatch":
+            if reference is not None and staged == _HASH_MISMATCH:
                 # This pass already proved that this ciphertext decrypts to the wrong bytes.
                 damaged_digests.add(reference.ciphertext_sha256)
-            if downloaded:
+            if source == KEPT_COPY and staged in _KEPT_FAULTS:
+                assert offered is not None  # a kept copy is a candidate only when the pass saw one
+                tried.append({**copy, "refused": staged, "kept": _token(offered)})
+            elif downloaded:
                 tried.append({**copy, "failed": staged})
             continue
         trashed: list[str] = []
         keep = False
         try:
-            identity = install(vault, row, hashed, staged, cause, kept=kept, trashed=trashed)
+            install(vault, row, hashed, staged, cause, kept=kept, trashed=trashed)
         except _Changed:
             result.rescheduled += 1  # The next pass hashes the file again and decides afresh.
             return
@@ -1059,7 +1243,7 @@ def _repair(vault: Path, row: Row, hashed: _Hashed, cause: str, pace: _Pace, res
             ):
                 result.rescheduled += 1
                 return
-            keep = downloaded
+            keep = replica  # A kept copy is already kept, and a copy staged from the vault costs no download.
             # The copy verified but could not be put in place. The row keeps its last identity and
             # verification time, so the next pass finds it changed or due, and tries again.
             code = getattr(error, "code", None) or type(error).__name__
@@ -1072,16 +1256,80 @@ def _repair(vault: Path, row: Row, hashed: _Hashed, cause: str, pace: _Pace, res
             _count(result, CORRUPT_NO_COPY)
             return
         finally:
-            if keep:
+            if keep and staged is not None:
                 _keep(vault, row, staged)
-            else:
+            elif staged is not None:
                 staged.unlink(missing_ok=True)
+        if (identity := _read_back(vault, row, pace)) is None:
+            # Only an original that hashes to its binding is restored (design D5). A kept copy is not tried again.
+            step = ({**copy, "refused": READ_BACK_FAILED, "kept": _token(offered)}
+                    if source == KEPT_COPY and offered is not None else {**copy, "code": READ_BACK_FAILED})
+            _record(vault, row, state=CORRUPT_NO_COPY, identity=row.identity, cause=cause, route=[*tried, step])
+            _count(result, CORRUPT_NO_COPY)
+            return
         _after_restore(vault, row)
         _record(vault, row, state=RESTORED, identity=identity, cause=cause, route=[*tried, copy], verified=True)
         _count(result, RESTORED)
         return
     _record(vault, row, state=CORRUPT_NO_COPY, identity=hashed.identity, cause=cause, route=tried, verified=True)
     _count(result, CORRUPT_NO_COPY)
+
+
+def _read_back(vault: Path, row: Row, pace: _Pace) -> Identity | None:
+    """The identity of the original read again through its filing, when its bytes hash to the binding (design D5)."""
+    try:
+        hashed = _hash(vault, row, pace)
+    except (_Absent, _Unreadable):
+        return None
+    return hashed.identity if hashed.sha256 == row.sha256 else None
+
+
+def _reading(vault: Path, row: Row) -> str | None:
+    """Where the row's filing reads its bytes once its file is gone, or None when it names this original no longer.
+
+    The answer is one of `originals.POOL_OBJECT`, `POOL_RETIRED` and `NO_POOL` (the filing's own path), by the rule of
+    `originals.original_state` (design D2), factored as `originals.pool_reading` and asked as if the pool object
+    existed. A restore adds `may_share_bytes`: a suffix-less filing keeps an ordinary file, never a pool-only one.
+    A member blob is read at its own path. A companion retired to Trash is read nowhere, whatever the archive.
+    """
+    from .trash_metadata import retired_companion
+
+    if row.kind == BLOB:
+        return originals.NO_POOL
+    try:
+        found = originals.bound_companion(vault, row.path)
+        binding = originals.binary_binding(found[1]) if found is not None else None
+        if found is None or binding is None or binding.sha256 != row.sha256:
+            return None
+        companion, fields, data = found
+        reads = (originals.pool_reading(vault, row.path, binding, companion, fields, data, once_published=True)
+                 if originals.may_share_bytes(row.path) else originals.NO_POOL)
+        if reads == originals.NO_POOL and retired_companion(vault, companion, fields, hashlib.sha256(data).hexdigest()):
+            reads = originals.POOL_RETIRED
+    except (ValueError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError):
+        return None  # Unreadable now, or a retirement that Trash no longer confirms: the next pass asks again.
+    return reads
+
+
+def _hides_pool_object(vault: Path, row: Row, pace: _Pace) -> bool:
+    """Whether a damaged file at the row's path hides a shared object that hashes to the binding (design D4).
+
+    The filing reads that object once the file is gone. The object is read in full, since only its hash tells it
+    from damage.
+    """
+    from . import original_pool
+
+    if _reading(vault, row) != originals.POOL_OBJECT:
+        return False
+    digest = hashlib.sha256()
+    try:
+        with original_pool.open_object(vault, row.sha256, None) as shared:
+            for chunk in pace.chunks(iter(lambda: shared.stream.read(_CHUNK), b"")):
+                digest.update(chunk)
+            shared.require_current()
+    except (ValueError, OSError, held_fs.HeldFsError, reserved_paths.ReservedPathLeafError):
+        return False
+    return digest.hexdigest() == row.sha256
 
 
 def _kept_trash(vault: Path, row: Row, hashed: _Hashed) -> str | None:
@@ -1108,13 +1356,13 @@ def _after_restore(vault: Path, row: Row) -> None:
 
 
 def _install(vault: Path, row: Row, hashed: _Hashed, staged: Path, cause: str, *, kept: str | None,
-             trashed: list[str]) -> Identity:
+             trashed: list[str]) -> None:
     """Put the verified bytes in place of the damaged original, and the changed bytes in Trash.
 
     Both copies are written beside the original, outside the vault guard, under names noted first so
     that a stopped process's are swept at the next start. Under the guard the file and its binding are
     checked again and the changed bytes move to Trash with their metadata. The file is checked once
-    more, and the verified bytes replace it in one rename. Returns the restored file's stat identity.
+    more, and the verified bytes replace it in one rename.
     The Trash move comes first, so a failed replace never loses the changed bytes. `kept` names the
     Trash copy that an earlier failed replace left of these same bytes, and then no second copy is made;
     `trashed` receives the vault path of a new Trash copy.
@@ -1159,8 +1407,6 @@ def _install(vault: Path, row: Row, hashed: _Hashed, staged: Path, cause: str, *
                     unchanged()  # A write outside Evermatter since the first check keeps its bytes.
                     _rename(filesystem, parent, restored_name, written, parent, target.name, replace=True)
                     filesystem.flush_directory(parent).require()
-                    with _open(vault, row) as placed:
-                        return Identity.of(os.fstat(placed.stream.fileno()))
             finally:
                 for name, identity in written.items():
                     with suppress(held_fs.HeldFsError, OSError):
@@ -1174,13 +1420,13 @@ def _install(vault: Path, row: Row, hashed: _Hashed, staged: Path, cause: str, *
 
 
 def _install_pooled(vault: Path, row: Row, hashed: _Hashed, staged: Path, cause: str, *, kept: str | None,
-                    trashed: list[str]) -> Identity:
+                    trashed: list[str]) -> None:
     """Put the verified bytes in place of a damaged shared pool object, and the changed bytes in Trash.
 
     As in `_install`, the changed bytes are copied beside the filing's companion under a noted name, read through
     the filing's binding. The pool's owner stages the verified bytes inside the pool, outside the vault guard.
     Under the guard the binding and the object are checked again, the changed bytes move to Trash, and the owner
-    replaces that exact object version. Returns the restored object's stat identity.
+    replaces that exact object version.
     """
     from . import media_store, original_pool
 
@@ -1213,7 +1459,6 @@ def _install_pooled(vault: Path, row: Row, hashed: _Hashed, staged: Path, cause:
                             trashed.append(_trash_changed(vault, filesystem, parent, damaged_name, written, row,
                                                           hashed, cause))
                         fresh.replace(hashed.version)
-                        return Identity.of(os.fstat(fresh.source.stream.fileno()))
             except (_Absent, _Unreadable, original_pool.PublicationRace):
                 raise _Changed from None  # The object changed or went since the hash; the next pass decides.
             finally:
@@ -1226,6 +1471,97 @@ def _install_pooled(vault: Path, row: Row, hashed: _Hashed, staged: Path, cause:
                                     filesystem.unlink(residue).require()
     finally:
         _note_temporaries(vault, [], noted)
+
+
+def _trash_over_pool_object(vault: Path, row: Row, hashed: _Hashed, staged: None, cause: str, *, kept: str | None,
+                            trashed: list[str]) -> None:
+    """Move a damaged file to Trash, so that its filing reads the good shared object; nothing is written (design D4).
+
+    The binding and the file are checked again under the vault guard. The file itself moves, by its identity, so a
+    write that lands after the check is in Trash with the rest.
+    """
+    from . import media_store
+
+    target = PurePosixPath(row.path)
+    with held_fs.acquire(vault).require() as filesystem, \
+            filesystem.parent(target.parent.as_posix(), access="mutate").require() as parent:
+        with media_store._guard(vault, "original_fixity_restore"):
+            if not _still_bound(vault, row):
+                raise _Changed
+            with filesystem.file(parent, target.name, access="mutate").require() as damaged:
+                if damaged.version() != hashed.version:
+                    raise _Changed
+                written = {target.name: damaged.identity}
+            trashed.append(_trash_changed(vault, filesystem, parent, target.name, written, row, hashed, cause))
+
+
+def _place_at_path(vault: Path, row: Row, staged: Path) -> None:
+    """Put the verified bytes at the missing original's own path, where nothing is, in one no-replace rename (design D3).
+
+    The bytes are written beside the path under a noted name, outside the vault guard. Under the guard the binding is
+    checked again, and the rename refuses a path that holds a file: the owner may have reused it, and what sits
+    there is kept.
+    """
+    from . import media_store
+
+    target = PurePosixPath(row.path)
+    name = held_fs.publish_temporary_name()
+    noted = [[row.path, name]]
+    _note_temporaries(vault, noted, [])
+    written: dict[str, held_fs.StableIdentity] = {}
+    try:
+        with held_fs.acquire(vault).require() as filesystem, \
+                filesystem.parent(target.parent.as_posix(), access="mutate", create=True).require() as parent:
+            try:
+                with filesystem.file(parent, name, access="write", create=True, exclusive=True).require() as fresh:
+                    written[name] = fresh.identity  # known before the write, so a failed one is removed
+                    filesystem.write(fresh, held_fs.Chunks(open=lambda: _file_parts(staged))).require()
+                with media_store._guard(vault, "original_fixity_restore"):
+                    if not _still_bound(vault, row):
+                        raise _Changed
+                    try:
+                        _rename(filesystem, parent, name, written, parent, target.name)
+                    except held_fs.HeldFsError as error:
+                        if error.code == "DESTINATION_EXISTS":
+                            raise _Changed from None
+                        raise
+                    filesystem.flush_directory(parent).require()
+            finally:
+                for leftover_name, identity in written.items():
+                    with suppress(held_fs.HeldFsError, OSError):
+                        leftover = filesystem.file(parent, leftover_name, access="mutate")
+                        if leftover.ok:
+                            with leftover.require() as residue:
+                                if residue.identity == identity:
+                                    filesystem.unlink(residue).require()
+    finally:
+        _note_temporaries(vault, [], noted)
+
+
+def _publish_pool_object(vault: Path, row: Row, staged: Path) -> None:
+    """Publish the verified bytes as the shared pool object, so every filing of the digest reads it again (design D2).
+
+    The pool's owner stages the bytes inside the pool, outside the vault guard, and publishes them under it. An
+    object that another writer published first is hashed and kept, as the media store's own hydration does.
+    """
+    from . import media_store, original_pool
+
+    try:
+        # The staged bytes hash to the binding, so their size is the object's.
+        with original_pool.prepare(vault, row.sha256, staged.stat().st_size,
+                                   held_fs.Chunks(open=lambda: _file_parts(staged))) as prepared:
+            for _attempt in range(3):
+                try:
+                    with media_store._guard(vault, "original_fixity_restore"):
+                        if not _still_bound(vault, row):
+                            raise _Changed
+                        prepared.publish()
+                        return
+                except original_pool.PublicationRace:
+                    prepared.confirm_existing()  # Hash the object that won, outside the guard.
+            raise _Changed  # The pool stayed busy: the next pass decides afresh.
+    except original_pool.ObjectMismatch:
+        raise _Changed from None  # An object of other bytes is there now: a damaged one, which a repair owns.
 
 
 def _trash_changed(vault: Path, filesystem, parent, damaged_name: str, written: dict[str, held_fs.StableIdentity],
@@ -1371,19 +1707,23 @@ def status(vault: Path | None) -> dict[str, object]:
 def _fix(state: str) -> str:
     """What the owner does about a reported original, computed now so the cycle it names is the configured one."""
     if state == RESTORED:
-        return ("Nothing to do: the original was restored from the copy in the route, and its changed bytes are "
+        return ("Nothing to do: the original was restored from the copy in the route, and any changed bytes are "
                 "in Trash. This item clears when the check verifies the original again, which takes up to one "
                 f"verification cycle ({cycle_seconds() / 86400:g} days).")
     if state == MISSING:
-        return ("Each route entry is a candidate copy that Evermatter has not read. Check that its SHA-256 matches, "
-                "then copy it back to the path, or restore the file from a backup. Evermatter does not restore a "
-                "deleted original itself, because the deletion may be deliberate.")
+        return ("Each route entry is a candidate copy that Evermatter has not read. In a Cloud cell the operator "
+                "restores the original with `exomem cell-original-offer`, which leaves one verified copy for the "
+                "next check to put back where the filing reads it. Evermatter restores a missing original only "
+                "from that offered copy, because the deletion may be deliberate. An entry marked refused names an "
+                "offered copy that the check will not use again until a new offer.")
     return ("Restore the file from a backup, or copy a candidate from the route after checking its SHA-256. "
             "A replica entry names an encrypted object in a store: decrypt it with the identity of its key version. "
             "An entry marked failed says why fixity did not restore from it; owner_restores means its store is not "
             "immediate, so the owner retrieves it, and quarantined means a check found its bytes damaged. An entry "
             "with a code verified but could not be put in place, and the next pass tries it again from a copy that "
-            "it keeps (kept_copy), so it downloads nothing twice. "
+            "it keeps (kept_copy), so it downloads nothing twice. In a Cloud cell the operator can also restore it "
+            "with `exomem cell-original-offer`; a kept_copy entry marked refused names an offered copy that the "
+            "check will not use again until a new offer. "
             "A vault_store entry is the store's own page: settle the held item with keep-store. "
             "The original is as Evermatter found it.")
 
@@ -1418,7 +1758,7 @@ def attention_findings(vault: Path) -> tuple[list[Any], str | None]:
         # A replica's store, key version, object and version locate ciphertext in the owner's store: owner only.
         return [copy if copy["source"] in _VAULT_COPIES or not restricted
                 else {key: value for key, value in copy.items()
-                      if key not in ("path", "store", "key_version", "object", "version")}
+                      if key not in ("path", "store", "key_version", "object", "version", "kept")}
                 for copy in row.route]
 
     return [
