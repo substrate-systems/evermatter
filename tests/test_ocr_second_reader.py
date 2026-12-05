@@ -640,3 +640,31 @@ def test_the_doctor_warns_that_a_cloud_cell_ignores_the_setting(doctor_check, mo
 
     assert checks and all(check.status == "warn" for check in checks)
     assert any("Cloud cell" in check.message for check in checks)
+
+
+# --- The install -------------------------------------------------------------------------------------------
+
+
+def test_no_extra_the_cloud_image_installs_pulls_in_rapidocr() -> None:
+    import re
+    import tomllib
+
+    root = Path(__file__).resolve().parents[1]
+    extras = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    # The two flag shapes the Dockerfile installs extras with: `--extra NAME` for uv export and `.[NAME]` for uv pip.
+    installed = set(re.findall(r"--extra ([\w-]+)", dockerfile)) | set(re.findall(r'"\.\[([\w,-]+)\]"', dockerfile))
+    installed = {name for group in installed for name in group.split(",")}
+    assert {"embeddings", "media-cpu"} <= installed  # the scan found the install lines, so the closure below is not empty
+
+    closure: set[str] = set()
+    pending = list(installed)
+    while pending:
+        name = pending.pop()
+        if name not in closure:
+            closure.add(name)
+            pending += re.findall(r"evermatter\[([\w-]+)\]", " ".join(extras[name]))  # an extra that includes another extra
+
+    requirements = [requirement for name in closure for requirement in extras[name]]
+    assert ocr_second_reader.EXTRA not in closure
+    assert not any(requirement.lower().startswith("rapidocr") for requirement in requirements)
