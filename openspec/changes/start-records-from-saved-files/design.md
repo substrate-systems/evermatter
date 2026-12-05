@@ -61,7 +61,7 @@ Two files about the same rows can share a format, a row path and an id. So the s
 
 The draft is the next call, ready to send.
 
-- **Without `collection`**, it is `records.create` with `automatic: true`, a manifest path, a manifest text and a `why` that names the file.
+- **Without `collection`**, it is `records.create` with a manifest path, a manifest text and a `why` that names the file. It carries `automatic: true` under silent capture only, because under the other settings the person asks for the create or confirms it, and the server refuses `automatic` there.
 - **With an existing store collection, an unsaved mapping and `draft: "revise"`**, which the extension preview of decision 2 carries, it is `records.revise` with the current guards and the manifest with the new fields and the new saved import. Every other byte of the manifest stays, by the rule that `new_fields` uses. No other preview of a collection drafts, so a refresh through a saved import and an agent's check of its own mapping stay as they are today.
 
 The server drafts from every row that it reads within the preview's time limit. The reply says whether that was the whole table, and if not, whether the time limit or a row that does not parse stopped the read. The rules:
