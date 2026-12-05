@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.227.0](https://github.com/substrate-systems/evermatter/compare/v0.226.0...v0.227.0) (2026-12-05)
+
+
+### Features
+
+* **cloud:** restore, export and import through a platform executor ([#3699](https://github.com/substrate-systems/evermatter/issues/3699)) ([f9bc7da](https://github.com/substrate-systems/evermatter/commit/f9bc7da0729556983639b68c9921b2a1bcfd9c0e))
+* **cloud:** run cellctl under a narrower seccomp profile when the operator enables it ([#3714](https://github.com/substrate-systems/evermatter/issues/3714)) ([2a9ffaa](https://github.com/substrate-systems/evermatter/commit/2a9ffaa706d957c3e7744f0c9e456f70470630ac))
+* **identity:** match every stored reference in the stored spelling ([#3623](https://github.com/substrate-systems/evermatter/issues/3623)) ([4088f31](https://github.com/substrate-systems/evermatter/commit/4088f316368aa142e64305cada21431c4bd1b88b))
+* keep refused saves for an authorized retry ([#3673](https://github.com/substrate-systems/evermatter/issues/3673)) ([b3bd7a0](https://github.com/substrate-systems/evermatter/commit/b3bd7a07581ddcd6ae32b43685ff27e9f8d5b881))
+* **media:** make subtitle files and more phone recordings searchable ([#3707](https://github.com/substrate-systems/evermatter/issues/3707)) ([91c9eb8](https://github.com/substrate-systems/evermatter/commit/91c9eb8d42f1f4d4c7e2854dc4b9985919944863))
+* **records:** keep query replies within the MCP byte budget ([#3589](https://github.com/substrate-systems/evermatter/issues/3589)) ([02e343d](https://github.com/substrate-systems/evermatter/commit/02e343d513b25744b09c7288689b1dea8d90d8a4))
+* **store:** read a restricted caller's graph, unit and inbound rows from the released views ([#3696](https://github.com/substrate-systems/evermatter/issues/3696)) ([63b4241](https://github.com/substrate-systems/evermatter/commit/63b4241951e3e8fdb685b533ecef26daa16a38a5))
+* **upgrade:** move the recall canary to each new release ([#3730](https://github.com/substrate-systems/evermatter/issues/3730)) ([addeb22](https://github.com/substrate-systems/evermatter/commit/addeb22700853be82efae0d2b1191d684eab0c67))
+* **vocabulary:** name the domain tie as the next step after a promotion ([#3706](https://github.com/substrate-systems/evermatter/issues/3706)) ([ed0a3ec](https://github.com/substrate-systems/evermatter/commit/ed0a3ecf5ec007705f3951bf25649eb82ff45f9e))
+
+
+### Bug Fixes
+
+* **bench:** keep the vault outcome suite running against a live-shaped vault ([#3728](https://github.com/substrate-systems/evermatter/issues/3728)) ([543192a](https://github.com/substrate-systems/evermatter/commit/543192a6e08e5bdd917309d50637a4244e852a8d))
+* **capture:** refuse a source with no kind before it waits for the store ([#3705](https://github.com/substrate-systems/evermatter/issues/3705)) ([2b37ed0](https://github.com/substrate-systems/evermatter/commit/2b37ed06c656cd1c386393646679109b7f301864))
+* **index:** let Cloud search indexing finish after new pages ([#3704](https://github.com/substrate-systems/evermatter/issues/3704)) ([cb85ab7](https://github.com/substrate-systems/evermatter/commit/cb85ab7e6b80c3bb25192b8e94572cab5e7c6b9d))
+* **recall:** say why the final guard withheld the task context ([#3718](https://github.com/substrate-systems/evermatter/issues/3718)) ([5cc1051](https://github.com/substrate-systems/evermatter/commit/5cc105165b997047e9b311f8ab82ddbc5dec7dca))
+* **records:** keep what a newer export does not state ([#3713](https://github.com/substrate-systems/evermatter/issues/3713)) ([d798a21](https://github.com/substrate-systems/evermatter/commit/d798a210254957755856504c35dfbe4f3fcdba22))
+* turn main green after the protected executor merge ([#3717](https://github.com/substrate-systems/evermatter/issues/3717)) ([90208d1](https://github.com/substrate-systems/evermatter/commit/90208d140d591c583a7a0dd764a3de45fd516fde))
+* **upgrade:** queue saves during the promoted worker's warm-up and carry the standby's inventory ([#3720](https://github.com/substrate-systems/evermatter/issues/3720)) ([6cb385d](https://github.com/substrate-systems/evermatter/commit/6cb385d553e837e7fc7f7200b0311929f2709351))
+
 ## [0.226.0](https://github.com/substrate-systems/evermatter/compare/v0.225.0...v0.226.0) (2026-12-05)
 
 
