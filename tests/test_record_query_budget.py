@@ -371,6 +371,7 @@ def test_a_keyed_store_read_keeps_the_row_and_its_body_together(tmp_path, monkey
     assert "error" not in reply, reply.get("error")
     assert reply["body"] == body
     assert reply["rows"][0]["notes"] == PROSE
+    assert reply["continuation"] is None and "fragment" not in reply
 
 
 def test_a_read_right_after_a_save_waits_out_a_brief_store_lock(tmp_path, monkeypatch) -> None:
@@ -379,13 +380,14 @@ def test_a_read_right_after_a_save_waits_out_a_brief_store_lock(tmp_path, monkey
     from exomem.collection_store import connection
 
     key = "57119bcf-1213-463d-9f8c-f2a374fbbe91"
-    locked = {"armed": False, "refusals": 0}
+    locked = {"armed": False, "opens": 0}
     real_open = connection._open_read_only
 
     def open_store(path, busy_timeout_ms, *args, **kwargs):
         # SQLite fails at once on a locked store when the opener does not wait; with a wait it succeeds.
+        if locked["armed"]:
+            locked["opens"] += 1
         if locked["armed"] and busy_timeout_ms == 0:
-            locked["refusals"] += 1
             raise sqlite3.OperationalError("database is locked")
         return real_open(path, busy_timeout_ms, *args, **kwargs)
 
@@ -404,7 +406,7 @@ def test_a_read_right_after_a_save_waits_out_a_brief_store_lock(tmp_path, monkey
 
     assert not reply.get("is_error"), reply.get("text")
     assert reply["rows"][0]["notes"] == PROSE
-    assert reply["continuation"] is None and "fragment" not in reply
+    assert locked["opens"] > 0, "the read opened the store while the fault was armed"
 
 
 def test_a_store_collection_page_stops_at_the_last_row_that_fits_and_reads_no_further(tmp_path, monkeypatch) -> None:
