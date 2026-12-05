@@ -453,7 +453,6 @@ def _embeddings_profile(requested: bool) -> dict[str, Any]:
 def check_embedding_seed(vault: Path) -> None:
     """Use the indexer's own freshness check against the arm's snapshot."""
     from exomem import embeddings
-    from exomem import find as find_module
 
     index = embeddings.get_embedding_index(vault)
     paths = list(index.incremental_file_states())
@@ -464,17 +463,32 @@ def check_embedding_seed(vault: Path) -> None:
         raise ReachError("the embedding seed does not match the frozen vault; index that snapshot again")
     # A same-mtime update can refresh parent coverage while leaving passage chunks stale.
     # The dry run established the path set. Compare the actual passages in bounded batches.
-    batch_size = 128
+    if stale_passages(vault, paths):
+        raise ReachError("the embedding seed holds stale passage text; index the frozen vault in a fresh directory")
+
+
+def stale_passages(vault: Path, paths: list[str], batch_size: int = 128) -> list[str]:
+    """The indexed ``paths`` whose stored passages differ from what this checkout's chunker makes of the page now.
+
+    A page that cannot be read or makes no passage counts as stale: its stored passages match nothing.
+    """
+    from exomem import embeddings
+    from exomem import find as find_module
+
+    index = embeddings.get_embedding_index(vault)
+    stale: list[str] = []
     for start in range(0, len(paths), batch_size):
         expected: dict[str, list[str]] = {}
         for path in paths[start : start + batch_size]:
             page = find_module._CACHE.get(vault / path, vault)
             chunks = embeddings._chunks_for_page(vault, page) if page is not None else None
             if not chunks:
-                raise ReachError("the embedding seed names an unreadable passage source")
+                stale.append(path)
+                continue
             expected[path] = chunks
-        if index.verify_transcript_layout(expected, remember=False) != expected.keys():
-            raise ReachError("the embedding seed holds stale passage text; index the frozen vault in a fresh directory")
+        current = index.verify_transcript_layout(expected, remember=False)
+        stale += [path for path in expected if path not in current]
+    return stale
 
 
 def check_embedding_search(vault: Path, turn: str) -> None:
