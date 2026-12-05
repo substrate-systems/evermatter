@@ -673,3 +673,21 @@ def test_a_rerun_after_a_killed_preparation_prepares_again(tmp_path: Path, monke
         )
 
     assert seen == {"left over": False}
+
+
+def test_a_file_removed_while_the_copy_is_listed_is_left_out(tmp_path: Path, monkeypatch):
+    """Fails when a lock holder's note that the server removes mid-listing stops the snapshot of the copy."""
+    _write(tmp_path / "state" / "kept.sqlite", "rows")
+    gone = _write(tmp_path / "state" / "leases" / "holder.json", "{}")
+    real_lstat = Path.lstat
+
+    def lstat(path: Path):
+        if path == gone:
+            path.unlink()
+        return real_lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+
+    assert state.tree(tmp_path) == {
+        "state/kept.sqlite": (4, real_lstat(tmp_path / "state" / "kept.sqlite").st_mtime_ns)
+    }

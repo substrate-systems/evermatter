@@ -60,7 +60,8 @@ Tree = dict[str, tuple[int, int]]
 def tree(directory: Path, skip: tuple[str, ...] = ()) -> Tree:
     """Every regular file under ``directory``: its relative path, size and modification time in ns.
 
-    ``shutil.copy2`` keeps the time, so a file put back from its source matches the source here.
+    ``shutil.copy2`` keeps the time, so a file put back from its source matches the source here. A file
+    removed between the listing and its read, such as a lock holder's note, is gone, so it is left out.
     """
     out: Tree = {}
     if not directory.exists():
@@ -69,7 +70,10 @@ def tree(directory: Path, skip: tuple[str, ...] = ()) -> Tree:
         relative = path.relative_to(directory)
         if relative.parts[0] in skip:
             continue
-        info = path.lstat()
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
         if stat.S_ISREG(info.st_mode):
             out[relative.as_posix()] = (info.st_size, info.st_mtime_ns)
     return out
