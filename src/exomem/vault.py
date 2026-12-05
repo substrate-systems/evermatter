@@ -8714,8 +8714,8 @@ def slashed_path_check(
 ) -> Callable[[str], bool]:
     """Whether a slashed wikilink page part (`wikilink_page_key`) reads as a path, not a title.
 
-    A target written under the managed root (``Knowledge Base/People/x``) is a path. Otherwise its
-    first segment decides: one that names a curated sibling tree, or a folder of the managed root
+    A target written under a prefixed managed root (``Knowledge Base/People/x``) is a path. Otherwise
+    its first segment decides: one that names a curated sibling tree, or a folder of the managed root
     that holds a page the caller may see, makes ``Projects/new-plan`` a path; anything else is a title
     that happens to hold a slash, like ``Tidal / Ledger Works``.
 
@@ -8728,10 +8728,13 @@ def slashed_path_check(
     """
     held: dict[str, bool] = {}
     pages: Mapping[str, Iterable[str]] | None = None
+    # Only a prefixed managed root marks a path by its spelling: in `root` every path splits under it,
+    # so there the first folder decides, as it does for a link written without the prefix.
+    prefixed = bool(managed_join(""))
 
     def is_path(cleaned: str) -> bool:
         nonlocal pages
-        if managed_split(cleaned) is not None:
+        if prefixed and managed_split(cleaned) is not None:
             return True
         head = cleaned.split("/", 1)[0]
         if head not in held:

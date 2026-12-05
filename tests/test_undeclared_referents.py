@@ -27,6 +27,8 @@ from exomem import (
     episode_workflow,
     epistemic_graph,
     graph_sync,
+    init,
+    kbdir,
     prominence,
     review_state,
 )
@@ -449,12 +451,15 @@ def test_a_withheld_origin_and_a_missing_one_give_a_restricted_caller_the_same_r
     assert withheld not in answers["Alpha Ledger"]
 
 
+@pytest.mark.parametrize("layout", [kbdir.Layout.NESTED, kbdir.Layout.ROOT])
 def test_a_slashed_title_connection_is_offered_whole_and_written_as_linked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layout: kbdir.Layout,
 ) -> None:
     """`Tidal / Ledger Works` names no folder: the referent keeps the whole name — no split
     at the slash and no leading space — and the page links the title as written, so the
-    organisation's own page resolves it the moment it exists."""
+    organisation's own page resolves it the moment it exists. In `root` every path is under the
+    managed root, so only a folder that holds a page makes a slashed name a path there too."""
+    monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", layout)
     vault, call = _served(tmp_path, monkeypatch)
     _as(monkeypatch, "session-a")
     made = call("connect_memory", {
