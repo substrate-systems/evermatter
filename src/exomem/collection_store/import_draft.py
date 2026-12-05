@@ -1,0 +1,786 @@
+"""An import preview that drafts the calls which keep a table as Records (OpenSpec start-records-from-saved-files).
+
+A preview without a collection lists the tables of a saved file, describes one table's rows, names the collections that
+already hold some of its ids, and drafts the `records.create` call for it. A preview of a store collection with a
+mapping that is not saved drafts the `records.revise` call that extends the collection. Every draft is a call that the
+agent sends unchanged; this module writes nothing.
+
+Only structure decides: a field's type comes from its values, a key from uniqueness, a match from stored keys. No key
+name or value is read as a word.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import time
+import unicodedata
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from .. import automatic_collection, vault
+from .. import structured_collections as collections
+from . import import_time, importer
+from .importer import (
+    _ABSENT,
+    _VALUE,
+    PATH_BYTES,
+    PREVIEW_HOLD_SECONDS,
+    PREVIEW_ROWS,
+    Row,
+    _Context,
+    _Rows,
+)
+
+#: Rows read before the search for matching collections, and the values of each key candidate it looks up.
+SEARCH_ROWS = 500
+#: Key candidates whose values the search looks up.
+SEARCH_CANDIDATES = 5
+#: Largest JSON file whose tables a preview lists without a row path: it parses the file whole.
+TABLE_WALK_BYTES = 8 << 20
+#: Formats whose rows a preview drafts from, by the saved file's extension.
+_FORMATS = {".json": "json-document", ".csv": "csv", ".ndjson": "ndjson", ".jsonl": "ndjson"}
+#: Item field types that a JSON value of each kind drafts, and that a key of that kind takes.
+_JSON_FIELD = {"string": "string", "integer": "number", "number": "number", "boolean": "boolean"}
+#: CSV column types in the order a column tries them, each when every filled cell parses as it.
+_CSV_TYPES = ("integer", "number", "boolean", "date")
+
+
+def _invalid(at: str, reason: str, **details: Any):
+    importer._invalid(at, reason, **details)
+
+
+# --- the rows of one table ------------------------------------------------------------------------------------------
+
+
+@dataclass
+class _Column:
+    """What the rows read hold at one path: kinds, how many rows fill it, and its values while it may be the key."""
+
+    path: str
+    kinds: set[str] = field(default_factory=set)
+    filled: int = 0
+    sample: Any = None
+    #: CSV only: the types that every filled cell parsed as so far.
+    parses: set[str] = field(default_factory=lambda: set(_CSV_TYPES))
+    #: The distinct values while every value differs, in order; None once one repeats or cannot be a key.
+    values: list | None = field(default_factory=list)
+    seen: set = field(default_factory=set)
+    spaced: bool = False
+
+    def take(self, value: Any, kind: str, *, keyable: bool) -> None:
+        self.kinds.add(kind)
+        self.filled += 1
+        if self.sample is None:
+            self.sample = value
+        if self.values is None:
+            return
+        if not keyable or value in self.seen:
+            self.values, self.seen = None, set()
+            return
+        self.seen.add(value)
+        self.values.append(value)
+        self.spaced = self.spaced or (isinstance(value, str) and any(char.isspace() for char in value))
+
+
+class _Table:
+    """The rows read from one table, held as per-path facts: never the rows themselves."""
+
+    def __init__(self, fmt: str) -> None:
+        self.fmt = fmt
+        self.rows = 0
+        self.columns: dict[str, _Column] = {}
+        self.nested: set[str] = set()
+
+    def column(self, path: str) -> _Column:
+        found = self.columns.get(path)
+        if found is None:
+            found = self.columns[path] = _Column(path)
+        return found
+
+    def add(self, value: Any) -> None:
+        self.rows += 1
+        if self.fmt == "csv":
+            for header, text in (value or {}).items():
+                if isinstance(header, str) and isinstance(text, str) and text != "":
+                    self._csv_cell(header, text)
+        elif isinstance(value, Mapping):
+            self._json(value, "")
+        elif value is not None:
+            self._json_value(_VALUE, value)
+
+    def _csv_cell(self, header: str, text: str) -> None:
+        column = self.column(header)
+        column.parses = {kind for kind in column.parses if importer._coerce(text, kind) is not _ABSENT}
+        integer = "integer" in column.parses
+        # A cell is a key value as an integer while the column parses as one, else as its text.
+        timeish = importer._time_kind(text) is not None
+        column.take(text, "string", keyable=not timeish and (integer or "number" not in column.parses))
+
+    def _json(self, value: Mapping[str, Any], prefix: str) -> None:
+        for key, member in value.items():
+            if not isinstance(key, str) or not key or "." in key:
+                continue  # a dotted mapping path cannot name it
+            path = f"{prefix}{key}"
+            if len(path.encode()) > PATH_BYTES:
+                continue
+            if isinstance(member, Mapping):
+                self._json(member, f"{path}.")
+            else:
+                self._json_value(path, member)
+
+    def _json_value(self, path: str, value: Any) -> None:
+        if value is None:
+            self.column(path)  # a path that only ever holds null is listed as empty, never drafted
+            return
+        if isinstance(value, list):
+            if not value:
+                self.column(path)
+                return
+            inner = {importer._json_type(item) for item in value}
+            if inner & {"object", "array", "null"}:
+                self.nested.add(path)  # a nested table, which its own row path imports
+                return
+            kinds = {"number" if kind == "integer" else kind for kind in inner}
+            self.column(path).take(None, f"array<{kinds.pop()}>" if len(kinds) == 1 else "array<mixed>", keyable=False)
+            return
+        kind = importer._json_type(value)
+        timeish = kind == "string" and importer._time_kind(value) is not None
+        self.column(path).take(value, kind, keyable=kind in ("integer", "string") and not timeish)
+
+    def candidates(self) -> list[_Column]:
+        """The key candidates in path order: every row read holds a different integer or text value there."""
+        found = []
+        for column in self.columns.values():
+            if column.values is None or column.filled != self.rows or not self.rows:
+                continue
+            if self.fmt == "csv":
+                if "integer" in column.parses or not column.parses & {"number", "boolean", "date"}:
+                    found.append(column)
+            elif column.kinds in ({"integer"}, {"string"}):
+                found.append(column)
+        return found
+
+
+def _key_type(table: _Table, column: _Column) -> str:
+    if table.fmt == "csv":
+        return "integer" if "integer" in column.parses else "string"
+    return "integer" if column.kinds == {"integer"} else "string"
+
+
+def _typed(table: _Table, column: _Column, value: Any) -> Any:
+    """A key value as the collection stores it: an integer column's text is its number."""
+    return int(value) if table.fmt == "csv" and _key_type(table, column) == "integer" else value
+
+
+def _field_type(table: _Table, column: _Column) -> str | dict | None:
+    """The drafted type of one column, or None when its values have mixed types."""
+    if table.fmt == "csv":
+        found = next((kind for kind in _CSV_TYPES if kind in column.parses), "string")
+        return "number" if found == "integer" else found
+    if len(column.kinds) != 1 and column.kinds != {"integer", "number"}:
+        return None
+    kind = next(iter(column.kinds)) if len(column.kinds) == 1 else "number"
+    if kind.startswith("array<"):
+        inner = kind[len("array<"):-1]
+        return None if inner == "mixed" else {"type": "array", "items": {"type": _JSON_FIELD[inner]}}
+    return _JSON_FIELD[kind]
+
+
+def _source(table: _Table, column: _Column, field_type: Any) -> Any:
+    """The mapping entry that reads one column into a field of `field_type`: CSV text converts, JSON is typed."""
+    if table.fmt == "csv" and field_type != "string":
+        return {"from": column.path, "type": field_type}
+    return column.path
+
+
+# --- reading a source ----------------------------------------------------------------------------------------------
+
+
+def derived_format(source: importer.Source, sniff: bytes) -> str | None:
+    """The importer format of a saved file, from its extension; a fenced page's original by its first byte."""
+    found = _FORMATS.get(Path(source.ref).suffix.lower())
+    if found is not None:
+        return found
+    if isinstance(source.guard, importer._FencedGuard):
+        first = sniff.lstrip()[:1]
+        return "json-document" if first in (b"{", b"[") else "csv" if first else None
+    return None
+
+
+def _head(source: importer.Source, size: int) -> bytes:
+    with importer._open_source(source) as stream:
+        return stream.read(min(size, 64))
+
+
+def _whole(source: importer.Source) -> bytes:
+    with importer._open_source(source) as stream:
+        return stream.read(TABLE_WALK_BYTES + 1)
+
+
+def _rows_read(root: Path, source, size: int, fmt: str, rows: _Rows | None, deadline: float,
+               sample: importer._Sample, on_search) -> tuple[_Table, bool, int]:
+    """Read the table until it ends or the deadline passes; the first rows also feed today's sample.
+
+    `on_search` runs once, after `SEARCH_ROWS` rows or at the end, so a long file cannot use the time it needs.
+    Returns the table, whether every row was read, and how many rows the reader rejected.
+    """
+    table = _Table(fmt)
+    complete, searched, rejected = False, False, 0
+    with importer._row_reader(root, source, (), size, fmt, rows) as reader:
+        while True:
+            parsed: Row | None = reader.next()
+            if parsed is None:
+                complete = True
+                break
+            if sample.rows < PREVIEW_ROWS:
+                sample.add(parsed, None)
+            if parsed.error is not None:
+                rejected += 1
+                if parsed.fatal:
+                    break
+            else:
+                table.add(parsed.value.row if type(parsed.value) is _Context else parsed.value)
+            if not searched and table.rows >= SEARCH_ROWS:
+                on_search(table)
+                searched = True
+            if time.monotonic() >= deadline:
+                break
+    if not searched:
+        on_search(table)
+    return table, complete, rejected
+
+
+# --- matching collections ------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Stored:
+    collection_id: str
+    title: str
+    manifest: collections.CollectionManifest
+    front: Mapping[str, Any]
+
+
+def _store_collections(writer) -> Iterator[_Stored]:
+    """Each Records collection of the store whose natural key is one field, with its manifest, in one read."""
+    rows = writer.connection.execute(
+        "SELECT c.collection_id FROM collections c JOIN collection_manifests m ON m.collection_id=c.collection_id "
+        "AND m.manifest_version=c.manifest_version").fetchall()
+    for (cid,) in rows:
+        try:
+            row, manifest, _declared = writer._collection(cid, facade_profile="records")
+        except collections.CollectionError:
+            continue
+        if manifest.derived or len(manifest.schema.natural_key) != 1:
+            continue
+        text = writer.connection.execute(
+            "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+            (cid, row["manifest_version"])).fetchone()[0]
+        yield _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(text, strict=True)[0])
+
+
+def _matches(writer, stored: _Stored, values: list) -> int:
+    """How many of `values` name a current row of the collection: their item keys, through its key index."""
+    [name] = stored.manifest.schema.natural_key
+    keys = {collections.derived_item_key(stored.manifest, {name: value}) for value in values}
+    keys.discard(None)
+    if not keys:
+        return 0
+    found = 0
+    listed = sorted(keys)
+    for start in range(0, len(listed), 500):
+        part = listed[start:start + 500]
+        found += writer.connection.execute(
+            f"SELECT COUNT(*) FROM items WHERE collection_id=? AND item_key IN ({','.join('?' * len(part))})",
+            (stored.collection_id, *part)).fetchone()[0]
+    return found
+
+
+def _key_fits(stored: _Stored, key_type: str) -> bool:
+    [name] = stored.manifest.schema.natural_key
+    declared = stored.manifest.schema.fields[name].type
+    # `new_collection` types every JSON number as number, and both types store a whole number alike.
+    return declared == key_type or (key_type == "integer" and declared == "number")
+
+
+def _mapped_paths(spec: Mapping[str, Any]) -> dict[str, str]:
+    """A saved mapping's fields as `{target: source path}`, leaving out constants and the row's own forms."""
+    paths = {}
+    for target, entry in (spec.get("fields") or {}).items():
+        path = entry.get("from") if isinstance(entry, Mapping) else entry
+        if isinstance(path, str) and not path.startswith("$"):
+            paths[target] = path
+    return paths
+
+
+# --- the draft -----------------------------------------------------------------------------------------------------
+
+
+def _name(text: str) -> str:
+    """A field or import name from one path segment: lower-case letters and digits joined by `_`."""
+    out, gap = [], False
+    for char in unicodedata.normalize("NFKC", text):
+        if char.isalnum():
+            if gap and out:
+                out.append("_")
+            out.append(char.lower())
+            gap = False
+        else:
+            gap = True
+    name = "".join(out)[:64]
+    return name if name and not name[0].isdigit() else f"field_{name}"
+
+
+def _names(paths: list[str], taken: set[str]) -> dict[str, str]:
+    """One field name per path from its last segment; paths that would share one take their parents' names in front."""
+    depth = dict.fromkeys(paths, 1)
+    while True:
+        names = {path: _name("_".join(path.split(".")[-depth[path]:])) for path in paths}
+        groups: dict[str, list[str]] = {}
+        for path, name in names.items():
+            groups.setdefault(name, []).append(path)
+        clashes = [path for name, group in groups.items() if len(group) > 1 or name in taken for path in group]
+        grown = [path for path in clashes if depth[path] < len(path.split("."))]
+        if not grown:
+            break
+        for path in grown:
+            depth[path] += 1
+    used = set(taken)
+    final = {}
+    for path, name in names.items():
+        unique, number = name, 2
+        while unique in used:
+            unique, number = f"{name}_{number}", number + 1
+        used.add(unique)
+        final[path] = unique
+    return final
+
+
+@dataclass
+class _Fields:
+    """The drafted fields: `{name: type}`, the mapping entry of each, and what was left out and why."""
+
+    types: dict[str, Any] = field(default_factory=dict)
+    mapping: dict[str, Any] = field(default_factory=dict)
+    paths: dict[str, str] = field(default_factory=dict)
+    mixed: list[str] = field(default_factory=list)
+    empty: list[str] = field(default_factory=list)
+    declared: list[str] = field(default_factory=list)
+    beyond: list[str] = field(default_factory=list)
+
+
+def _draft_fields(table: _Table, named: Mapping[str, Any], key: _Column | None, key_name: str | None, *,
+                  declared: Mapping[str, Any] = {}) -> _Fields:
+    """The table's fields, keeping every field the mapping names, then the key, then each other path in row order."""
+    out = _Fields()
+    named_paths = {}
+    for target, spec in named.items():
+        path = spec.get("from") if isinstance(spec, Mapping) else spec
+        if isinstance(path, str):
+            named_paths[path] = target
+        column = table.columns.get(path) if isinstance(path, str) else None
+        explicit = spec.get("type") if isinstance(spec, Mapping) else None
+        found = explicit or (declared[target].type if target in declared else None) or (
+            _field_type(table, column) if column is not None and column.kinds else "string")
+        # A CSV column named without a type reads as text, so it gets the conversion its field needs.
+        typed = isinstance(spec, str) and column is not None and isinstance(found, str)
+        out.types[target], out.mapping[target] = found, _source(table, column, found) if typed else spec
+        if isinstance(path, str):
+            out.paths[target] = path
+    if key is not None and key.path not in named_paths:
+        key_type = declared[key_name].type if key_name in declared else _key_type(table, key)
+        out.types[key_name] = key_type
+        out.mapping[key_name] = (
+            {"from": key.path, "type": key_type} if table.fmt == "csv" and key_type != "string" else key.path)
+        out.paths[key_name] = key.path
+        named_paths[key.path] = key_name
+    rest = [path for path in table.columns if path not in named_paths]
+    names = _names(rest, set(out.types) | ({name for name in declared} if declared else set()))
+    plain = _names(rest, set(out.types))
+    for path in rest:
+        column = table.columns[path]
+        if not column.kinds:
+            out.empty.append(path)
+            continue
+        field_type = _field_type(table, column)
+        if field_type is None:
+            out.mixed.append(path)
+            continue
+        if declared and plain[path] in declared:
+            out.declared.append(path)  # two files often use one name for different things
+            continue
+        if len(out.types) >= importer.MAX_MAPPED_FIELDS:
+            out.beyond.append(path)
+            continue
+        name = names[path]
+        out.types[name], out.mapping[name], out.paths[name] = field_type, _source(table, column, field_type), path
+    return out
+
+
+def _with_time(fields: _Fields, time_raw: Any) -> None:
+    """Declare each field that a `time` mapping names, typed as the target it receives."""
+    if not isinstance(time_raw, Mapping):
+        return
+    for target in import_time.TIME_TARGETS:
+        name = time_raw.get(target)
+        if isinstance(name, str) and name not in fields.types:
+            fields.types[name] = import_time.TIME_TARGET_TYPES[target]
+
+
+def _key_choice(table: _Table, natural_key: Any) -> tuple[_Column | None, list[_Column], str | None]:
+    """The key column, the other candidates, and the reason when there is none."""
+    candidates = table.candidates()
+    if natural_key is not None:
+        chosen = next((column for column in candidates if natural_key in (column.path, _name(column.path.split(".")[-1]))),
+                      None)
+        if chosen is None:
+            return None, candidates, f"{natural_key!r} is not a key candidate: some row lacks it or repeats its value"
+        return chosen, [column for column in candidates if column is not chosen], None
+    if not candidates:
+        return None, [], "no field can be the key: every field repeats a value or is empty in some row"
+    integers = [column for column in candidates if _key_type(table, column) == "integer"]
+    chosen = (integers or [column for column in candidates if not column.spaced] or candidates)[0]
+    return chosen, [column for column in candidates if column is not chosen], None
+
+
+def _title(source_ref: str, rows: _Rows | None, tables: tuple, requested: Any) -> str:
+    if isinstance(requested, str) and requested.strip():
+        return requested.strip()
+    stem = Path(source_ref).stem
+    if rows is None or len(tables) < 2:
+        return stem
+    names = [part.rstrip("[]") for part in rows.text.split(".") if part.rstrip("[]")]
+    others = [[part.rstrip("[]") for part in table.rows_path.split(".") if part.rstrip("[]")]
+              for table in tables if table.rows_path != rows.text]
+    for count in range(1, len(names) + 1):
+        tail = names[-count:]
+        if all(other[-count:] != tail for other in others):
+            return f"{stem} {' '.join(tail)}"
+    return f"{stem} {' '.join(names)}"
+
+
+def _unused_title(writer, title: str) -> tuple[str, bool]:
+    """`title`, or `title` with a number when a collection has that title or would have its folder."""
+    rows = writer.connection.execute("SELECT manifest_path FROM collections").fetchall()
+    paths = {path for (path,) in rows}
+    titles = {stored.title for stored in _titled(writer)}
+    candidate, number = title, 2
+    while candidate in titles or automatic_collection.manifest_path(vault.sanitize_title_filename(candidate)) in paths:
+        candidate, number = f"{title} {number}", number + 1
+    return candidate, candidate != title
+
+
+def _titled(writer) -> Iterator[Any]:
+    for (cid,) in writer.connection.execute("SELECT collection_id FROM collections").fetchall():
+        try:
+            yield writer._collection(cid, facade_profile="records")[1]
+        except collections.CollectionError:
+            continue
+
+
+def _route(arguments: Mapping[str, Any]) -> dict[str, Any]:
+    from .. import capabilities
+
+    return capabilities.active_call_route("record_memory", dict(arguments))
+
+
+def _disposition() -> tuple[str, str]:
+    """The effective `proactive_capture`, and what it lets the agent do with a draft."""
+    from .. import envelope
+
+    setting = envelope.active()["proactive_capture"]
+    return setting, {
+        "silent": "send the draft, then tell the person in one sentence",
+        "advisory": "propose it to the person and send it after they confirm",
+    }.get(setting, "send it only if the person asked for it")
+
+
+def _saved_name(source_ref: str, taken: Mapping[str, Any]) -> str:
+    base = _name(Path(source_ref).stem)
+    name, number = base, 2
+    while name in taken:
+        name, number = f"{base}_{number}", number + 1
+    return name
+
+
+# --- the replies ---------------------------------------------------------------------------------------------------
+
+
+def preview(root: Path, writer, request) -> dict[str, Any]:
+    """A preview without a collection: the file's tables, one table's rows and collections, and the create draft."""
+    from ..governance import raw_protection
+
+    deadline = time.monotonic() + PREVIEW_HOLD_SECONDS
+    mapping = request.mapping if isinstance(request.mapping, Mapping) else {}
+    if request.mapping is not None and not isinstance(request.mapping, Mapping):
+        _invalid("import_request.mapping", "a preview without a collection takes a mapping object, not a saved name",
+                 expected="object")
+    with writer.read_snapshot():
+        # Owner-only, as a preview with a collection is: a caller who may not preview learns nothing new.
+        if not raw_protection.has_unrestricted_access(root, writer._operation.who):
+            importer._source_not_found()
+        source, _sha256, size = importer.resolve_source(root, writer._operation, request.source_ref)
+    fmt = request.format or derived_format(source, _head(source, size))
+    if fmt is None:
+        _invalid("import_request.format", "the file's format cannot be told from its name", allowed=list(_FORMATS.values()))
+    if fmt == "markdown-table":
+        _invalid("import_request.format", "a preview without a collection drafts from json, ndjson and csv files",
+                 allowed=sorted(set(_FORMATS.values())))
+    reply: dict[str, Any] = {"mode": "preview", "format": fmt, "source": {"ref": source.ref, "bytes": size}}
+    rows_raw = mapping.get("rows")
+    tables: tuple = ()
+    if fmt == "json-document" and rows_raw is None:
+        if size > TABLE_WALK_BYTES:
+            reply["tables"] = None
+            reply["outcome"] = ("The file is too large to list its tables here. Name the table's row path in "
+                                "mapping.rows and preview again.")
+            return reply
+        from ..source_inspection import json_tables
+        from ..table_calls import listing
+
+        try:
+            tables = json_tables(json.load(io.BytesIO(_whole(source))))
+        except (ValueError, RecursionError):
+            _invalid("import_request.source_ref", "the file is not a JSON document")
+        reply["tables"] = listing(tables, source_ref=source.ref)
+        if not tables:
+            reply["outcome"] = "The file holds no table: no array of two or more objects."
+            return reply
+        if len(tables) > 1:
+            reply["outcome"] = (f"The file holds {len(tables)} tables. Send the preview of the one to keep; "
+                                "each drafts its own collection.")
+            return reply
+        rows_raw = tables[0].rows_path
+    elif fmt == "json-document":
+        from ..source_inspection import json_tables
+
+        if size <= TABLE_WALK_BYTES:
+            try:
+                tables = json_tables(json.load(io.BytesIO(_whole(source))))
+            except (ValueError, RecursionError):
+                tables = ()
+    rows = importer._row_path(rows_raw) if fmt == "json-document" else None
+    if rows is not None:
+        reply["rows_path"] = rows.text
+    sample = importer._Sample(None, None)
+    found: dict[str, Any] = {}
+
+    def search(table: _Table) -> None:
+        found.update(_search(writer, table, source.ref, fmt, rows, deadline))
+
+    table, complete, rejected = _rows_read(root, source, size, fmt, rows, deadline, sample, search)
+    reply["rows"] = {"read": table.rows, "rejected": rejected, "complete": complete,
+                     "total": table.rows if complete else None}
+    reply.update({
+        "fields": {path: sorted(kinds) for path, kinds in sample.paths.items()},
+        "nested": sample.nested,
+        "time": {"fields": {path: sorted(kinds) for path, kinds in sample.time_fields.items()}},
+        "errors": sample.errors,
+        "collections": found.get("collections", {"listed": [], "partial": False}),
+    })
+    reply["draft"] = _create_draft(root, writer, request, table, complete, rows, tables, fmt, source.ref, mapping)
+    return reply
+
+
+def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None, deadline: float) -> dict[str, Any]:
+    """The collections whose stored keys match the first values of the table's key candidates."""
+    candidates = table.candidates()[:SEARCH_CANDIDATES]
+    listed, partial = [], False
+    if not candidates:
+        return {"collections": {"listed": [], "partial": False}}
+    with writer.read_snapshot():
+        for stored in _store_collections(writer):
+            if time.monotonic() >= deadline:
+                partial = True
+                break
+            best = None
+            for column in candidates:
+                key_type = _key_type(table, column)
+                if not _key_fits(stored, key_type):
+                    continue
+                values = [_typed(table, column, value) for value in column.values[:SEARCH_ROWS]]
+                count = _matches(writer, stored, values)
+                if count and (best is None or count > best[1]):
+                    best = (column, count, len(values))
+            if best is not None:
+                listed.append(_listed(stored, table, best, source_ref, fmt, rows))
+    listed.sort(key=lambda entry: -entry["matching"])
+    return {"collections": {"listed": listed, "partial": partial}}
+
+
+def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, rows: _Rows | None) -> dict[str, Any]:
+    column, count, looked = best
+    paths = set(table.columns)
+    [key_name] = stored.manifest.schema.natural_key
+    refreshes, covered = [], set()
+    for name, spec in importer.saved_imports(stored.manifest, stored.front).items():
+        mapping = spec.get("mapping") if isinstance(spec.get("mapping"), Mapping) else {}
+        mapped = _mapped_paths(mapping)
+        same_rows = (mapping.get("rows") == (rows.text if rows is not None else None))
+        if spec.get("format") != fmt or not same_rows or mapped.get(key_name) != column.path:
+            continue
+        absent = sorted(path for path in mapped.values() if path not in paths)
+        covered.update(mapped.values())
+        request = {"mode": "preview", "source_ref": source_ref, "mapping": name}
+        refreshes.append({"saved_import": name, "absent": absent,
+                          "preview": _route({"action": "import", "collection": stored.collection_id,
+                                             "import_request": request})})
+    refreshes.sort(key=lambda entry: len(entry["absent"]))
+    new = sorted(path for path in paths if path not in covered and table.columns[path].kinds)
+    entry: dict[str, Any] = {
+        "collection_id": stored.collection_id, "title": stored.title, "matching": count, "looked_up": looked,
+        "text": f"{stored.title} holds {count} of {looked} ids", "refresh": refreshes,
+    }
+    if new or not refreshes:
+        mapping = {"rows": rows.text} if rows is not None else {}
+        mapping["fields"] = {key_name: _source(table, column, stored.manifest.schema.fields[key_name].type)}
+        entry["extension"] = {"new_paths": new, "preview": _route({
+            "action": "import", "collection": stored.collection_id,
+            "import_request": {"mode": "preview", "source_ref": source_ref, "format": fmt, "mapping": mapping}})}
+    return entry
+
+
+def _create_draft(root: Path, writer, request, table: _Table, complete: bool, rows: _Rows | None, tables: tuple,
+                  fmt: str, source_ref: str, mapping: Mapping[str, Any]) -> dict[str, Any]:
+    named = mapping.get("fields") if isinstance(mapping.get("fields"), Mapping) else {}
+    key, others, reason = _key_choice(table, request.natural_key)
+    if key is None:
+        return {"none": reason, "candidates": [column.path for column in others]}
+    key_name = named_key = next((target for target, spec in named.items()
+                                 if (spec.get("from") if isinstance(spec, Mapping) else spec) == key.path), None)
+    key_name = named_key or _name(key.path.split(".")[-1])
+    fields = _draft_fields(table, named, key, key_name)
+    # A named key keeps the agent's type unless it is the integer the rows give.
+    if named_key is None:
+        fields.types[key_name] = _key_type(table, key)
+    _with_time(fields, mapping.get("time"))
+    title, renamed = _unused_title(writer, _title(source_ref, rows, tables, request.title))
+    saved = _saved_name(source_ref, {})
+    import_mapping: dict[str, Any] = {**({"rows": rows.text} if rows is not None else {}), "fields": fields.mapping,
+                                      **({"time": mapping["time"]} if "time" in mapping else {}), "on_invalid": "skip"}
+    cid = automatic_collection.memory_refs.new_id()
+    front = automatic_collection._minimal_front(
+        title, cid, automatic_collection.create_storage(root), [key_name], fields.types,
+        imports={saved: {"format": fmt, "mapping": import_mapping}})
+    text = automatic_collection.manifest_text(front)
+    path = automatic_collection.manifest_path(vault.sanitize_title_filename(title))
+    try:
+        manifest = collections.parse_manifest_bytes(root, root / path, text.encode("utf-8"))
+        importer.saved_imports(manifest, front)
+    except collections.CollectionError as error:
+        return {"none": f"the drafted manifest is not valid: {error.reason}", "candidates": []}
+    setting, act = _disposition()
+    start = {"mode": "start", "source_ref": source_ref, "mapping": saved}
+    return {
+        "operation": "create",
+        "from": "every row" if complete else f"the first {table.rows} rows, within the time limit",
+        "title": title, "title_numbered": renamed,
+        "key": {"field": key_name, "path": key.path, "other_candidates": [column.path for column in others],
+                "note": "A collection's key can never change. To use another candidate, preview again with natural_key."},
+        "fields": {name: {"path": fields.paths.get(name), "type": spec,
+                          "sample": table.columns[fields.paths[name]].sample if fields.paths.get(name) in table.columns else None}
+                   for name, spec in fields.types.items()},
+        "left_out": {"mixed_types": fields.mixed, "always_empty": fields.empty, "beyond_64": fields.beyond,
+                     "nested_tables": sorted(table.nested)},
+        "proactive_capture": setting,
+        "next": f"Review the fields, then {act}. Then send the start call.",
+        "create": _route({"action": "create", "manifest_path": path, "manifest_text": text,
+                          "why": f"Records from the saved file {Path(source_ref).name}", "automatic": True}),
+        "start": _route({"action": "import", "collection": cid, "import_request": start}),
+    }
+
+
+def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_text_: str, request, source,
+              size: int, deadline: float) -> dict[str, Any]:
+    """The `records.revise` draft that extends a store collection with a table's fields and its saved import."""
+    mapping = request.mapping if isinstance(request.mapping, Mapping) else {}
+    cid = row["collection_id"]
+    if manifest.derived:
+        return {"none": "the collection is derived: its rows come from export members"}
+    if len(manifest.schema.natural_key) != 1:
+        return {"none": "the collection's key has several fields"}
+    held = _held_job(writer, cid)
+    if held is not None:
+        return held
+    rows = importer._row_path(mapping["rows"]) if request.format == "json-document" and "rows" in mapping else None
+    if request.format == "json-document" and rows is None:
+        return {"none": "name the table's row path in mapping.rows"}
+    sample = importer._Sample(None, None)
+    table, complete, _rejected = _rows_read(root, source, size, request.format, rows, deadline, sample, lambda table: None)
+    [key_name] = manifest.schema.natural_key
+    named = dict(mapping.get("fields") or {}) if isinstance(mapping.get("fields"), Mapping) else {}
+    stored = _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(manifest_text_, strict=True)[0])
+    key = None
+    if key_name in named:
+        path = named[key_name].get("from") if isinstance(named[key_name], Mapping) else named[key_name]
+        key = table.columns.get(path) if isinstance(path, str) else None
+    else:
+        best = 0
+        with writer.read_snapshot():
+            for column in table.candidates():
+                if _key_fits(stored, _key_type(table, column)):
+                    count = _matches(writer, stored, [_typed(table, column, value) for value in column.values])
+                    if count > best:
+                        key, best = column, count
+    if key is None or key.values is None and key_name not in named:
+        return {"none": "no field of the file matches a stored key; name the key's path in mapping.fields"}
+    fields = _draft_fields(table, named, key, key_name, declared=manifest.schema.fields)
+    _with_time(fields, mapping.get("time"))
+    added = {name: spec for name, spec in fields.types.items() if name not in manifest.schema.fields}
+    imports = stored.front.get(automatic_collection.IMPORTS_KEY) or {}
+    import_mapping = {**({"rows": rows.text} if rows is not None else {}), "fields": fields.mapping,
+                      **({"time": mapping["time"]} if "time" in mapping else {}), "on_invalid": "skip"}
+    full = len(imports) >= importer.MAX_SAVED_IMPORTS
+    saved = None if full else _saved_name(source.ref, imports)
+    try:
+        revised = automatic_collection.with_added_fields(manifest_text_, added) if added else manifest_text_
+        if saved is not None:
+            revised = automatic_collection.with_saved_import(
+                revised, saved, {"format": request.format, "mapping": import_mapping})
+        guards = writer.validate_revision(cid, manifest_text=revised)["lifecycle_guards"]
+    except collections.CollectionError as error:
+        return {"none": f"the collection's manifest cannot be edited in place: {error.reason}"}
+    key_values = [_typed(table, key, value) for value in (key.values or [])]
+    with writer.read_snapshot():
+        matching = _matches(writer, stored, key_values) if key.values is not None else None
+    setting, act = _disposition()
+    start = {"mode": "start", "source_ref": source.ref,
+             **({"mapping": saved} if saved is not None else {"format": request.format, "mapping": import_mapping})}
+    return {
+        "operation": "revise",
+        "from": "every row" if complete else f"the first {table.rows} rows, within the time limit",
+        "key": {"field": key_name, "path": key.path},
+        "rows": {"read": table.rows, "match_stored": matching,
+                 "would_insert": None if matching is None else table.rows - matching},
+        "added_fields": {name: {"path": fields.paths.get(name), "type": added[name]} for name in added},
+        "left_out": {"declared_names": fields.declared, "mixed_types": fields.mixed, "always_empty": fields.empty,
+                     "beyond_64": fields.beyond, "nested_tables": sorted(table.nested)},
+        **({"saved_imports_full": f"the collection holds {importer.MAX_SAVED_IMPORTS} saved imports, so the start "
+                                  "call carries the whole mapping"} if full else {}),
+        "proactive_capture": setting,
+        "next": (f"An import inserts the {table.rows - matching} rows that match no stored row. " if matching is not None
+                 and table.rows > matching else "") + f"Review the fields, then {act}. Then send the start call.",
+        "revise": _route({"action": "revise", "collection": cid, "manifest_text": revised, **guards,
+                          "why": f"Add the fields of the saved file {Path(source.ref).name}"}),
+        "start": _route({"action": "import", "collection": cid, "import_request": start}),
+    }
+
+
+def _held_job(writer, cid: str) -> dict[str, Any] | None:
+    """The status call of an import that a revise would strand: running, or paused and still bound to this manifest."""
+    with writer.read_snapshot():
+        current = importer._lineage(writer.connection, cid)
+        rows = writer.connection.execute(
+            "SELECT job_id,state,reason,binding_json FROM import_jobs WHERE collection_id=? AND state IN ('running','partial')",
+            (cid,)).fetchall()
+    for job_id, state, reason, binding in rows:
+        if state == "partial" and (reason == "cancelled" or not importer._holds(json.loads(binding)["target"], current)):
+            continue  # cancelled, or stranded by an earlier revise: it can never continue
+        word = "running" if state == "running" else "paused"
+        return {"none": f"an import into this collection is {word}; a revise now would strand it",
+                "status": _route({"action": "import", "collection": cid,
+                                  "import_request": {"mode": "status", "continuation": f"import-job:{job_id}"}})}
+    return None

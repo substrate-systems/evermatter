@@ -10,7 +10,9 @@ from __future__ import annotations
 READ_ONLY_MODES = frozenset({"preview", "status"})
 #: Each mode's required and optional request fields.
 MODE_FIELDS = {
-    "preview": ({"source_ref", "format"}, {"mapping", "members", "check_sum"}),
+    # A preview derives the format from the file when it names none, and only a preview without a collection takes
+    # `title` or `natural_key`, for the collection it drafts.
+    "preview": ({"source_ref"}, {"format", "mapping", "members", "check_sum", "title", "natural_key"}),
     "start": ({"source_ref", "format", "mapping"}, {"members", "reimport"}),
     "status": ({"continuation"}, set()),
     "cancel": ({"continuation"}, set()),
