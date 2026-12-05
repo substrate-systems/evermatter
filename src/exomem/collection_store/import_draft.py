@@ -720,8 +720,10 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         # A collection that the search did not reach may hold these rows, and a create would split them in two.
         reply["draft"] = {
             "none": "the search for collections that already hold these ids did not finish, so no collection is "
-                    "drafted: send the same preview again",
+                    "drafted: send the same preview again. If it does not finish again and these rows need a "
+                    "collection of their own, send own_collection: it drafts the create.",
             "retry": _route({"action": "import", "import_request": dict(raw)}),
+            "own_collection": _route({"action": "import", "import_request": {**raw, "draft": "create"}}),
         }
         return reply
     reply["draft"] = _create_draft(root, writer, request, table, reply["rows"]["from"], rows, tables, fmt, source.ref,

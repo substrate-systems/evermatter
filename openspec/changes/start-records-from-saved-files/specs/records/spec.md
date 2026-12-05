@@ -101,7 +101,7 @@ While the list of matching collections is partial, a preview without a `collecti
 #### Scenario: The search does not finish
 
 - **WHEN** the time limit stops the search for collections that hold the table's ids
-- **THEN** the reply says that the search did not finish, drafts no create and gives the same preview call
+- **THEN** the reply says that the search did not finish, drafts no create and gives the same preview call, and the preview that asks for the create
 
 #### Scenario: A collection holds the ids
 
