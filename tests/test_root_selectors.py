@@ -19,7 +19,7 @@ from test_collection_store_writer import store as store  # noqa: F401
 from exomem import access, commands, layout, recall_policy, topic_carriers
 from exomem import find as find_module
 from exomem.collection_store import connection, history
-from exomem.governance import egress, membership, policy
+from exomem.governance import egress, membership, policy, scope_sets
 from exomem.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
 from exomem.query_engine import runtime
 from exomem.vocabulary import instances, registry_specs
@@ -286,6 +286,16 @@ def test_the_folder_helpers_read_a_wrapper_form_selector_as_the_matcher_does(roo
     assert access.matches_below([f"{KB}/Records/expenses/private"], folder) is None
     assert access.matches_below(["Records/expenses/private"], folder) is None
     assert access.matches_below([f"{KB}/Records/expenses"], folder) is True
+
+
+def test_the_scope_set_epoch_of_a_root_vault_is_readable_and_follows_its_areas(root_vault: Path) -> None:
+    """The epoch digested the areas as an object, which raised, so a store-mode root vault derived no scope set."""
+    before = scope_sets.current_basis(root_vault)
+    _add_the_playbooks_area(root_vault)
+    after = scope_sets.current_basis(root_vault)
+
+    assert before is not None and after is not None
+    assert before.epoch != after.epoch
 
 
 def test_a_registry_that_cannot_be_read_with_no_earlier_read_refuses_and_releases_no_page(
