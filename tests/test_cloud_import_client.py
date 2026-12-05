@@ -118,6 +118,27 @@ class FakeCloud:
 
 
 @needs_age
+def test_storage_replacement_stops_waiting_for_an_import_key(tmp_path):
+    source = tmp_path / "export.zip"
+    with zipfile.ZipFile(source, "w") as archive:
+        archive.writestr("sample.json", '{"value":23}')
+    _, recipient = _age_keys(tmp_path)
+    cloud = FakeCloud(recipient)
+    cloud.after_registration = lambda: cloud.row.update(
+        recipient=None, observed_state="pending", error_code="IMPORT_STORAGE_CHANGED")
+    checkpoint = tmp_path / "checkpoint"
+
+    with pytest.raises(CloudImportError) as stopped:
+        asyncio.run(cloud.run(source, checkpoint, scope="Device", category="Exports"))
+
+    assert stopped.value.code == "IMPORT_STORAGE_CHANGED"
+    assert not stopped.value.resume
+    assert "Cancel Cloud import" in stopped.value.message
+    assert not (checkpoint / cloud_import_client.CIPHERTEXT).exists()
+    assert not cloud.uploaded
+
+
+@needs_age
 def test_interrupted_upload_resumes_same_ciphertext(tmp_path):
     source = tmp_path / "export.zip"
     with zipfile.ZipFile(source, "w") as archive:

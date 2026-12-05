@@ -101,8 +101,8 @@ def _file_node(conn: sqlite3.Connection, rel_path: str) -> _GraphPage | None:
     """One file node by its graph-owned primary key."""
     return _page_from_row(
         conn.execute(
-            "SELECT path, title, page_type, metadata, source_hash FROM graph_nodes "
-            "WHERE node_key=?",
+            "SELECT path, title, page_type, metadata, source_hash "
+            f"FROM {epistemic_graph_module.trusted_source(conn, 'graph_node_rows')} WHERE node_key=?",
             (epistemic_graph_module._file_key(rel_path),),
         ).fetchone()
     )
@@ -251,11 +251,12 @@ def plain_links(
         if _is_plain(registry, key)
     )
     marks = ",".join("?" for _ in plain)
+    edges = epistemic_graph_module.trusted_source(conn, "graph_edges")
     # Resolve authored labels once per selected page, including registry aliases.
     authored = (
         "WITH authored AS MATERIALIZED (SELECT dst_page_key, raw_relation, "
         "source_anchor, metadata, exomem_sensor_relation(raw_relation) AS canonical "
-        "FROM graph_edges WHERE source_path=? AND src_key=('file:' || ?) "
+        f"FROM {edges} WHERE source_path=? AND src_key=('file:' || ?) "
         "AND origin='markdown_relation') "
     )
     conn.create_function(
@@ -264,13 +265,14 @@ def plain_links(
     )
     try:
         rows = conn.execute(
-            authored + "SELECT d.path, e.review_evidence FROM graph_edges e "
-            "JOIN graph_nodes d ON d.node_key=e.dst_key AND d.kind='file' "
+            authored + f"SELECT d.path, e.review_evidence FROM {edges} e "
+            f"JOIN {epistemic_graph_module.trusted_source(conn, 'graph_nodes')} d "
+            "ON d.node_key=e.dst_key AND d.kind='file' "
             "WHERE e.origin='wikilink' AND e.source_path=? "
             "AND e.dst_key NOT IN (SELECT dst_page_key FROM authored "
             f"WHERE canonical IS NOT NULL AND canonical NOT IN ({marks})) "
             "ORDER BY COALESCE(CAST(json_extract(e.review_evidence, "
-            "'$.internal.occurrence') AS INTEGER), e.rowid), d.path, e.rowid LIMIT ?",
+            f"'$.internal.occurrence') AS INTEGER), e.rowid), d.path, e.rowid LIMIT ?",
             (source.rel_path, source.rel_path, source.rel_path, *plain, LINKS_PER_PAGE),
         ).fetchall()
         bullets = []
@@ -284,7 +286,7 @@ def plain_links(
                 f"FROM authored WHERE canonical IN ({marks}) "
                 "AND dst_page_key NOT IN (SELECT dst_page_key FROM authored "
                 f"WHERE canonical IS NOT NULL AND canonical NOT IN ({marks})) "
-                "AND dst_page_key NOT IN (SELECT dst_key FROM graph_edges "
+                f"AND dst_page_key NOT IN (SELECT dst_key FROM {edges} "
                 "WHERE source_path=? AND origin='wikilink')) "
                 "SELECT line, canonical, dst_page_key, metadata FROM ranked "
                 "WHERE rank=1 ORDER BY line, canonical, dst_page_key, "
@@ -454,8 +456,9 @@ def produce(
         marks = ",".join("?" for _ in chosen)
         excluded = f"AND node_key NOT IN ({marks}) " if chosen else ""
         # The graph schema's closed file: namespace excludes every non-file node from this range.
+        nodes = epistemic_graph_module.trusted_source(graph, "graph_nodes")
         rows = graph.execute(
-            "SELECT path FROM graph_nodes WHERE node_key GLOB 'file:*' AND node_key > ? " + excluded +
+            f"SELECT path FROM {nodes} WHERE node_key GLOB 'file:*' AND node_key > ? " + excluded +
             "ORDER BY node_key LIMIT ?",
             (epistemic_graph_module._file_key(cursor),
              *(epistemic_graph_module._file_key(path) for path in chosen), remaining),
@@ -469,7 +472,7 @@ def produce(
             marks = ",".join("?" for _ in seen)
             excluded = f"AND node_key NOT IN ({marks}) " if seen else ""
             rows = graph.execute(
-                "SELECT path FROM graph_nodes WHERE node_key GLOB 'file:*' AND node_key <= ? " + excluded +
+                f"SELECT path FROM {nodes} WHERE node_key GLOB 'file:*' AND node_key <= ? " + excluded +
                 "ORDER BY node_key LIMIT ?",
                 (epistemic_graph_module._file_key(cursor),
                  *(epistemic_graph_module._file_key(path) for path in seen), remaining),
@@ -506,7 +509,8 @@ def produce(
     # covered the whole table wraps so the next pass starts at the first path.
     if last_cursor is not None:
         tail = graph.execute(
-            "SELECT 1 FROM graph_nodes WHERE node_key GLOB 'file:*' AND node_key > ? "
+            f"SELECT 1 FROM {epistemic_graph_module.trusted_source(graph, 'graph_nodes')} "
+            "WHERE node_key GLOB 'file:*' AND node_key > ? "
             "ORDER BY node_key LIMIT 1", (epistemic_graph_module._file_key(last_cursor),)
         ).fetchone()
         cursor = "" if tail is None else last_cursor
@@ -635,9 +639,10 @@ def sensed_rows_for(
     try:
         paths = sorted({str(row[index]) for row in rows for index in (1, 2)})
         path_marks = ",".join("?" for _ in paths)
+        # The unary plus keeps `kind` out of index choice, so the path index serves the lookup (a view takes no INDEXED BY).
         hashes = dict(graph.execute(
-            "SELECT path, source_hash FROM graph_nodes INDEXED BY idx_graph_nodes_path "
-            f"WHERE kind='file' AND path IN ({path_marks})", paths,
+            f"SELECT path, source_hash FROM {epistemic_graph_module.trusted_source(graph, 'graph_nodes')} "
+            f"WHERE +kind='file' AND path IN ({path_marks})", paths,
         ).fetchall())
     finally:
         if owned_graph:
@@ -734,7 +739,8 @@ def retype_candidates_many(
     for source_path, dst_page_key, raw_relation, anchor, metadata in conn.execute(
         f"WITH requested(source_path, target_key, anchor) AS (VALUES {requested_marks}) "
         "SELECT e.source_path, e.dst_page_key, e.raw_relation, e.source_anchor, e.metadata "
-        "FROM requested r JOIN graph_edges e ON e.source_path=r.source_path "
+        f"FROM requested r JOIN {epistemic_graph_module.trusted_source(conn, 'graph_edges')} e "
+        "ON e.source_path=r.source_path "
         "AND e.dst_page_key=r.target_key AND e.source_anchor=r.anchor "
         "WHERE e.origin='markdown_relation' AND e.src_key=('file:' || r.source_path)",
         [value for pair in requested for value in pair],

@@ -189,6 +189,23 @@ def update_status(vault_root: Path, ticket_key: str, **fields: object) -> None:
         pass
 
 
+def mark_kept(vault_root: Path, name: str, ref: str) -> None:
+    """Say on a status record that its file is kept with the save `ref`: no hold expiry ends it."""
+    try:
+        store = private_state.store(vault_root, STATUS_STORE_DIRNAME)
+        record = json.loads((store / f"{name}.json").read_text(encoding="utf-8"))
+        if not isinstance(record, dict):
+            return
+        record = {
+            key: value for key, value in record.items() if key not in ("hold_expires", "file")
+        }
+        private_state.write_record(
+            store, name, {**record, "state": "kept", "kept_as": ref}, temp_suffix=".part"
+        )
+    except (OSError, ValueError):
+        pass
+
+
 def read_status(vault_root: Path, name: object) -> dict:
     """The bound session's view of one upload ticket's state, or the one shared not-found answer.
 

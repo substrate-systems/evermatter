@@ -33,11 +33,12 @@ def link_summary(vault_root: Path, rel_path: str, body: str) -> dict:
     from .governance import egress
     from .vault_store import read as store_read
 
+    view = egress.reader_view(vault_root)
     with egress.proven_withheld_scope(reuse=True):
         try:
             matches = (
                 vault.cached_inbound_wikilinks(
-                    vault_root, rel_path, visible=egress.reader_view(vault_root)
+                    vault_root, rel_path, visible=view, governed=view is not None
                 )
                 if rel_path else None
             )

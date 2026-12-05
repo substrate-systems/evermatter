@@ -661,6 +661,13 @@ def register_rest_facade(
                               authorization_request.records_release_scope(records_release)
                               if records_release else nullcontext()):
                             result = await run_in_threadpool(invoke_bound, bound_principal, kwargs)
+                        if write_intake.drainer_for(vault_root) is not None:
+                            from . import write_intake_notice
+
+                            notice = await run_in_threadpool(
+                                write_intake_notice.save_notice, vault_root, bound_principal,
+                            )
+                            result = write_intake_notice.with_save_notice(result, notice)
                         protected_delivery = signed and delivery.needs_release
 
                         def check_boundary() -> None:

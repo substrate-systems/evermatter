@@ -176,7 +176,7 @@ Once the per-cell key hierarchy, its content-scratch rule, the access record, th
 - the cell's data is encrypted under keys for that cell alone;
 - deleting the cell destroys the live copies of those keys; the date shown is when the platform backups taken before then expire, and the status says the copies expired only once the platform has also confirmed that none of the cell's encrypted data remains.
 
-For a cell in tenant-locked mode, this becomes claimable from `lock_complete_at`: stored data and backups cannot be decrypted without the tenant's key.
+For a cell in tenant-locked mode, the active volume and its backups use the tenant's key. Claims about expiry of old platform-readable copies require `lock_complete_at` and the retirement checks in `cloud-cell-key-custody`. Owner exports retain the disclosure below.
 
 The descriptions SHALL also disclose that:
 - the edge and the gateway see requests and responses in transit;
@@ -184,7 +184,7 @@ The descriptions SHALL also disclose that:
 - root on a node can suppress or forge events before they leave it, so the record shows what it received, not everything that happened;
 - the provider account owner can regain control of a server through the provider console;
 - in tenant-locked mode, while the cell is unlocked, a deliberate attack on the node that runs it can still reach its content;
-- in tenant-locked mode, losing both the recovery code and every passkey loses the vault;
+- in tenant-locked mode, losing every enrolled unlock method loses the vault, and with passkeys off losing the recovery code is enough;
 - code merged to the repository can reach a release, so anyone with merge rights could ship code that reads content, through a path that is public and permanent;
 - leftover bytes of a deleted cell's wrapped keys can sit in platform backups taken after deletion until their space is reused; they open nothing once the cell's encrypted data is gone, and the date does not bound them;
 - an owner export's archive sits in platform storage, readable by the operator, until the export expires (its configured retention, 24 hours by default) or a newer export replaces it.

@@ -13,7 +13,7 @@ import tempfile
 from dataclasses import dataclass
 from email.utils import formatdate
 from pathlib import Path
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 from urllib.parse import quote
 
@@ -50,6 +50,7 @@ from . import (
 )
 from .governance import egress, lifecycle
 from .governance import principal as principal_module
+from .cloud_import_reply import ImportReplyRegistration
 from .vault import VaultPathError
 
 DEFAULT_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
@@ -1027,6 +1028,9 @@ def _record_send_outcome(vault_root: Path, ticket: dict, status: int, body: dict
     key = hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
     if status != 201:
         upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"))
+    elif (body.get("save") or {}).get("state") == "kept":
+        upload_handoff.update_status(vault_root, key, state="kept", code=body["save"].get("code"),
+                                     kept_as=body["save"].get("kept_as"))
     elif body.get("save") is not None:
         # A save whose outcome is unknown may have kept the file, so its status never reads "held".
         state = "unknown" if body["save"].get("state") == "unknown" else "held"
@@ -1092,6 +1096,14 @@ async def _hold_ticket_upload(vault_root: Path, request: Request, ticket: dict) 
                     content_type=upload.content_type, max_bytes=maximum,
                     expected_sha256=ticket["expected_sha256"],
                     import_key=ticket.get("import_key"),
+                    # A kept save of the held file says so on the ticket's status record.
+                    status=(
+                        upload_handoff.status_name(
+                            hashlib.sha256(ticket["nonce"].encode("ascii")).hexdigest()
+                        )
+                        if "destination" in ticket
+                        else None
+                    ),
                     # An import upload is named again by `imports.file` from the ticket token alone.
                     secret=(upload_handoff.hold_secret(ticket["nonce"])
                             if ticket["lane"] == held_uploads.IMPORT_LANE else None),
@@ -1206,6 +1218,11 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
             )
             return dict(result["files"][0])
         except OpError as exc:
+            kept = getattr(exc, "kept", None)
+            if isinstance(kept, dict) and kept.get("ref"):
+                # The save's kept row holds the file now, as a pinned file: its hold is gone.
+                return {"state": "kept", "code": exc.code, "reason": exc.message[:300],
+                        "kept_as": kept["ref"]}
             state = "unknown" if (exc.details or {}).get("status") == "uncertain" else "failed"
             return {"state": state, "code": exc.code, "reason": exc.message[:300]}
         except (ValueError, OSError) as exc:
@@ -1222,6 +1239,13 @@ def _save_on_arrival(vault_root: Path, held: dict, destination: dict) -> dict:
         # Phones name many photos alike (`image.jpg`); other bytes under the same name get the digest in theirs.
         name = Path(str(held["file"]["file_name"]))
         row = save({**held["file"], "file_name": f"{name.stem}-{held['hash'][:12]}{name.suffix}"})
+    if row.get("state") == "kept":
+        return {
+            "lane": held["lane"],
+            "save": {key: row.get(key) for key in ("state", "code", "reason", "kept_as")},
+            "next": f"the file is kept with {row['kept_as']}: "
+                    "send it with manage_memory operation review.redeem_save",
+        }
     if row.get("state") not in ("stored", "already_stored"):
         return {**held, "save": {key: row.get(key) for key in ("state", "code", "reason")},
                 "next": "save_evidence with this `file` in `files` keeps it before the hold expires"}
@@ -1359,6 +1383,42 @@ def register_cloud_download_route(mcp_app: FastMCP, *, vault_root: Path) -> None
         if request_origin is None:
             return unavailable()
         return _CloudOriginalDownloadResponse(vault_root, paths[0], request_origin)
+
+
+def register_cloud_import_recipient_route(
+    mcp_app: FastMCP, *, vault_root: Path,
+    current_registration: Callable[[], ImportReplyRegistration | None] | None = None,
+) -> None:
+    """Sign the prepared public key only for a proved lookup at the current registration."""
+    from . import cloud_import_job, cloud_origin
+    from .vault import is_import_id
+
+    def registration_pending() -> JSONResponse:
+        return JSONResponse({"code": "IMPORT_REGISTRATION_NOT_READY"}, status_code=503, headers=_RECOVERY_HEADERS)
+
+    @mcp_app.custom_route("/import-recipient", methods=["GET"])
+    async def _cloud_import_recipient(request: Request) -> JSONResponse:
+        ids = request.query_params.getlist("import_id")
+        proof = (cloud_origin.verify_import_recipient(request.headers, ids[0])
+                 if len(ids) == 1 and is_import_id(ids[0]) else None)
+        if proof is None:
+            return JSONResponse({"code": "IMPORT_RECIPIENT_PROOF_REQUIRED"}, status_code=401, headers=_RECOVERY_HEADERS)
+        if current_registration is None:
+            return registration_pending()
+        registration = current_registration()
+        if registration is None or not registration.matches(proof):
+            return registration_pending()
+        try:
+            recipient = await run_in_threadpool(cloud_import_job.read_import_recipient, vault_root.parent, proof.import_id)
+        except FileNotFoundError:
+            return JSONResponse({"code": "IMPORT_KEY_NOT_READY"}, status_code=404, headers=_RECOVERY_HEADERS)
+        except (OSError, ValueError):
+            return JSONResponse({"code": "IMPORT_KEY_UNAVAILABLE"}, status_code=503, headers=_RECOVERY_HEADERS)
+        registration = current_registration()
+        signed = registration.sign(proof, recipient) if registration is not None else None
+        if signed is None:
+            return registration_pending()
+        return JSONResponse({"signed_recipient": signed}, headers=_RECOVERY_HEADERS)
 
 
 def register_transfer_routes(

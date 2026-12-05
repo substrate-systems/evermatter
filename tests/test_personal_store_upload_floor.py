@@ -260,7 +260,7 @@ def test_unindexed_move_reserves_wal_for_retiring_the_source_catalogue(
     change = write.StoreChange(write.Origin.GOVERNED, "archive original",
                                moves=(write.PageMove(source, destination),))
     headroom = 24 * floor
-    with closing(connection.open_reader(database)) as reader:
+    with closing(connection.open_reader(database, governed=False)) as reader:  # the size of whole graph rows
         reader.execute("BEGIN")
         reader.execute("SELECT revision FROM store_mode").fetchone()
         (structure_size,) = reader.execute(

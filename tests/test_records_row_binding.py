@@ -144,3 +144,48 @@ def test_a_record_id_is_refused_as_one_only_for_a_row_the_caller_may_read(store,
     assert "record_id" in message and "`id`" in message
     assert refusal(OTHER) == refusal(nobody)
     assert refusal(OTHER)[0] == "ITEM_NOT_FOUND"
+
+
+def _edit(store, item_id: str, title: str) -> None:
+    record_memory(store.root, "update", collection=CID, item_id=item_id, changes={"title": title},
+                  why="rename")
+
+
+def test_a_row_named_as_json_text_of_its_key_and_version_is_edited_under_the_stale_check(store):
+    """Defect (2026-11-30): an edit whose row came as the JSON text of the query row's key and
+    version failed with ITEM_NOT_FOUND, though it names one version of one row."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        query = record_memory(store.root, "query", collection=CID,
+                              columns=["title", "item_version"])
+        (row,) = query["rows"]
+        text = json.dumps({"record_id": KEY, "item_version": row["item_version"]})
+
+        _edit(store, text, "Renamed")
+        with pytest.raises(OpError) as stale:
+            _edit(store, text, "Renamed again")
+        (after,) = record_memory(store.root, "query", collection=CID, columns=["title"])["rows"]
+
+    assert after["title"] == "Renamed"
+    assert stale.value.code == "STALE_ITEM"
+
+
+def test_json_text_with_the_row_key_alone_gets_the_answer_of_the_bare_key(store):
+    """Text with no version names no version to guard an edit by, so it meets the key refusal."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        with pytest.raises(OpError) as refused:
+            _edit(store, json.dumps({"record_id": KEY}), "Renamed")
+    assert refused.value.code == "ITEM_ID_IS_KEY"
+
+
+def test_json_text_with_another_key_is_refused_with_the_form_that_names_a_row(store):
+    create(store)
+    store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        with pytest.raises(OpError) as refused:
+            _edit(store, json.dumps({"id": KEY, "item_version": "v1"}), "Renamed")
+    assert refused.value.code == "INVALID_ARGUMENT"
+    assert "Name the row by its `id`" in refused.value.message

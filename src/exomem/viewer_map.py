@@ -16,8 +16,17 @@ from typing import Any, Literal
 from typing_extensions import TypedDict
 
 from . import epistemic_graph as graph
-from . import find, freshness, memory_refs, request_budget, state_paths, traversal_profiles
-from .governance import egress
+from . import (
+    find,
+    freshness,
+    memory_refs,
+    recall_policy,
+    request_budget,
+    state_paths,
+    traversal_profiles,
+)
+from .governance import egress, trusted_views
+from .governance.principal import effective_principal
 from .retrieval_models import ToolFailureEnvelope
 from .vault_store import mode as store_mode
 from .vault_store import read as store_read
@@ -88,7 +97,8 @@ def op_viewer_map(
 
     Complete scans report exact eligible totals even when drawing is capped.
     Partial scans report observed counts, unknown exact totals and provisional
-    ranking. Missing, stale, unproven or incompatible snapshots are unavailable.
+    ranking. A restricted store read that reaches its deadline returns a retry
+    refusal. Missing, stale, unproven or incompatible snapshots are unavailable.
     No interactive request builds or proves a cold graph snapshot.
 
     Args:
@@ -105,8 +115,19 @@ def op_viewer_map(
     started = time.monotonic()
     # One request reads the host configuration once: without the scope each page decision rereads
     # it. Freshness and page reads are evidence, so the scope never holds them.
-    with state_paths.resolution_scope():
+    with state_paths.resolution_scope(), store_read.request_snapshot(vault_root):
         return _viewer_map(vault_root, max_nodes, max_edges, purpose, started)
+
+
+def _decides_by_page(vault_root: Path, purpose: str | None) -> bool:
+    """Whether the request's caller reads the map through its released views (`governed_views.decides_by_page`)."""
+    from .vault_store import governed_views
+
+    with store_read.snapshot(vault_root) as snapshot:
+        if governed_views.admission_rows_behind(snapshot.connection):
+            return False
+        with snapshot.governed(principal=effective_principal(), purpose=purpose) as governed:
+            return governed_views.decides_by_page(governed)
 
 
 def _viewer_map(
@@ -131,6 +152,9 @@ def _viewer_map(
             "observed_edges": 0, "drawn_nodes": 0, "drawn_edges": 0,
         }, "ranking_complete": False, "truncation": [],
     }
+    stored = store_mode.store_mode_for_reads(vault_root)
+    restricted_store_read = stored and egress.caller_restricted(vault_root, purpose=purpose)
+
     refusals: list[str] = []
     outcomes: list[str] = []
     index = graph.EpistemicGraphIndex(vault_root, prove_cold_snapshots=False)
@@ -138,6 +162,8 @@ def _viewer_map(
         prove=False, allow_cold_projection=False, outcome_out=outcomes, refusal_out=refusals,
     )
     if conn is None:
+        if restricted_store_read and not budget.can_afford(_DELIVERY_SECONDS):
+            raise graph.graph_deadline_error()
         result["reason"] = next(iter(outcomes or refusals), "graph_snapshot_unavailable")
         return result
 
@@ -170,8 +196,6 @@ def _viewer_map(
         conn.set_progress_handler(lambda: int(not budget.can_afford(_DELIVERY_SECONDS)), 1000)
         keep = egress.release_walk_filter(vault_root, purpose=purpose)
         # Borrow exact resident topology: a false miss costs partial edges, never a cold corpus walk.
-        stored = store_mode.store_mode_for_reads(vault_root)
-
         def current_checkpoint():
             return (store_read.recall_checkpoint(vault_root, "vault") if stored
                     else freshness.live_recall_checkpoint(vault_root, "vault"))
@@ -196,24 +220,57 @@ def _viewer_map(
         edge_coverage = keep is None or resolver is not None
         if not edge_coverage:
             stop("inspection_edges", "resolver_unavailable", None)
+        admitted: dict[str, bool] = {}
         view = graph.GraphView(
             vault_root, conn, keep=keep, resolver=resolver, reads_placeholders=False,
+            admitted=admitted,
             check=preparation_check, checkpoint=checkpoint, source_limit=_SOURCE_BYTES,
             summary_limit=_SUMMARY_BYTES, preparation_limit=_PREPARATION_BYTES,
         )
         profiles: dict[str, traversal_profiles.TraversalProfile] = {}
         degrees: dict[str, int] = {}
         paths: dict[str, str] = {}
+        owned_paths: set[str] = set()
         inspected_pages = 0
         after = ""
+        store_conn = getattr(conn, "governed_slot", None) is not None
+        node_source = trusted_views.source(conn, "graph_nodes") if store_conn else "graph_nodes"
+        edge_table = trusted_views.source(conn, "graph_edges") if store_conn else "graph_edges"
+        # The released views serve the map only where the caller's view decides each page; otherwise the map reads
+        # the trusted sources and `view.allowed` decides each page, as in file mode.
+        store_nodes = store_conn and _decides_by_page(vault_root, purpose)
         while not expired("inspection_pages"):
-            rows = conn.execute(
-                "SELECT node_key, path FROM graph_nodes WHERE kind = 'file' "
-                "AND node_key > ? ORDER BY node_key LIMIT ?", (after, _BATCH),
-            ).fetchall()
+            if store_nodes:
+                with store_read.snapshot(vault_root) as snapshot, snapshot.governed(
+                    principal=effective_principal(), purpose=purpose,
+                ) as governed:
+                    pages = trusted_views.source(governed, "store_pages_meta")
+                    rows = governed.execute(
+                        f"""
+                        SELECT node_key, path, 1 FROM released_nodes WHERE kind = 'file' AND node_key > ?
+                        UNION ALL
+                        SELECT n.node_key, n.path, 0 FROM {node_source} AS n
+                        WHERE n.kind = 'file' AND n.node_key > ?
+                        AND NOT EXISTS (SELECT 1 FROM {pages} AS p WHERE p.path = n.path)
+                        ORDER BY node_key LIMIT ?
+                        """, (after, after, _BATCH),
+                    ).fetchall()
+                owned = [path for _key, path, released in rows if released]
+                recallable = recall_policy.admitted_among(vault_root, owned) if owned else frozenset()
+                admitted.update((path, path in recallable) for path in owned)
+                unowned_paths = [path for _key, path, released in rows if not released]
+                if unowned_paths:
+                    owned_as_pages = store_read.owned_as_pages(vault_root, unowned_paths)
+                    admitted.update((path, False) for path in unowned_paths if owned_as_pages[path])
+                    view.admit(path for path in unowned_paths if not owned_as_pages[path])
+            else:
+                rows = conn.execute(
+                    f"SELECT node_key, path, 0 FROM {node_source} WHERE kind = 'file' "
+                    "AND node_key > ? ORDER BY node_key LIMIT ?", (after, _BATCH),
+                ).fetchall()
             if not rows:
                 break
-            for key, path in rows:
+            for key, path, released in rows:
                 after = str(key)
                 if expired("inspection_pages"):
                     break
@@ -229,6 +286,8 @@ def _viewer_map(
                 inspected_pages += 1
                 degrees[str(key)] = 0
                 paths[str(path)] = str(key)
+                if released:
+                    owned_paths.add(str(path))
                 result["counts"]["observed_nodes"] = len(degrees)
             if any(t["stage"] == "inspection_pages" for t in result["truncation"]):
                 break
@@ -243,15 +302,69 @@ def _viewer_map(
                 break
             view.preflight(authors[offset:offset + _BATCH])
         if keep is not None and edge_coverage:
-            for author in authors:
+            for offset in range(0, len(authors), _BATCH):
                 if expired("inspection_edges"):
                     break
-                # Ambiguous links can have dependencies without any stored edge row.
-                replacement = view.authored_edges(author)
-                if replacement is not None:
-                    changed[author] = replacement
+                batch = [path for path in authors[offset:offset + _BATCH] if path not in view.interrupted]
+                dependencies = None
+                if store_nodes and batch:
+                    dependencies = {path: [] for path in batch}
+                    with store_read.snapshot(vault_root) as snapshot, snapshot.governed(
+                        principal=effective_principal(), purpose=purpose,
+                    ) as governed:
+                        unowned_links = trusted_views.source(governed, "graph_dependencies")
+                        for path, key, target in governed.execute(
+                            f"""
+                            SELECT source_path, lookup_key, raw_target FROM released_links
+                            WHERE source_path IN (SELECT value FROM json_each(?))
+                            UNION ALL
+                            SELECT source_path, lookup_key, raw_target FROM {unowned_links}
+                            WHERE source_path IN (SELECT value FROM json_each(?))
+                            ORDER BY source_path, raw_target
+                            """, (
+                                json.dumps([path for path in batch if path in owned_paths]),
+                                json.dumps([path for path in batch if path not in owned_paths]),
+                            ),
+                        ):
+                            dependencies[path].append((key, target))
+                for author in batch:
+                    if expired("inspection_edges"):
+                        break
+                    # Ambiguous links can have dependencies without any stored edge row.
+                    replacement = view.authored_edges(
+                        author, dependencies=dependencies[author] if dependencies is not None else None,
+                    )
+                    if replacement is not None:
+                        changed[author] = replacement
         observed_after = ("", 0)
         observed_replacements: dict[str, int] = {}
+        unowned_path_keys = json.dumps(sorted(paths.keys() - owned_paths))
+
+        def store_edge_rows(
+            after: tuple[str, int], *, endpoints: str, authors: str,
+            through: tuple[str, int] | None = None,
+        ) -> list[tuple]:
+            with store_read.snapshot(vault_root) as snapshot, snapshot.governed(
+                principal=effective_principal(), purpose=purpose,
+            ) as governed:
+                edge_source = trusted_views.source(governed, "graph_edges")
+                upper = "AND (e.source_path, e.rowid) <= (?, ?)" if through is not None else ""
+                return governed.execute(
+                    f"""
+                    WITH endpoints AS (SELECT value FROM json_each(?)),
+                         unowned AS (SELECT value FROM json_each(?))
+                    SELECT e.source_path, e.rowid, {graph.EDGE_COLUMNS}
+                    FROM {edge_source} AS e
+                    JOIN {node_source} AS s ON s.node_key = e.src_key
+                    JOIN {node_source} AS d ON d.node_key = e.dst_key
+                    WHERE e.source_path IN (SELECT value FROM json_each(?))
+                    AND s.path IN endpoints AND d.path IN endpoints
+                    AND (e.source_path, e.rowid) > (?, ?) {upper}
+                    AND (e.source_path IN unowned OR s.path IN unowned OR d.path IN unowned
+                         OR EXISTS (SELECT 1 FROM released_edges AS r WHERE r.edge_key = e.edge_key))
+                    ORDER BY e.source_path, e.rowid LIMIT ?
+                    """, (endpoints, unowned_path_keys, authors, *after, *(through or ()), _BATCH),
+                ).fetchall()
 
         def admitted_edge(row: dict[str, Any]) -> dict[str, Any] | None:
             author = str(row.get("source_path") or "")
@@ -294,13 +407,17 @@ def _viewer_map(
             if not edge_coverage:
                 return
             admitted_authors = json.dumps([author for author in authors if author not in view.interrupted])
+            endpoints = json.dumps(list(paths)) if store_nodes else ""
             while not expired("inspection_edges"):
-                rows = conn.execute(
-                    f"SELECT source_path, rowid, {graph.edge_columns('')} FROM graph_edges "
-                    "WHERE source_path IN (SELECT value FROM json_each(?)) "
-                    "AND (source_path, rowid) > (?, ?) ORDER BY source_path, rowid LIMIT ?",
-                    (admitted_authors, *edge_after, _BATCH),
-                ).fetchall()
+                if store_nodes:
+                    rows = store_edge_rows(edge_after, endpoints=endpoints, authors=admitted_authors)
+                else:
+                    rows = conn.execute(
+                        f"SELECT source_path, rowid, {graph.edge_columns('')} FROM {edge_table} "
+                        "WHERE source_path IN (SELECT value FROM json_each(?)) "
+                        "AND (source_path, rowid) > (?, ?) ORDER BY source_path, rowid LIMIT ?",
+                        (admitted_authors, *edge_after, _BATCH),
+                    ).fetchall()
                 if not rows:
                     return
                 for author, position, *columns in rows:
@@ -337,14 +454,19 @@ def _viewer_map(
                 degrees[str(edge["dst_key"])] += 1
 
         selected = sorted(degrees, key=lambda key: (-degrees[key], key))[:max_nodes]
+        selected_nodes = {
+            key: row for key, *row in conn.execute(
+                f"""
+                SELECT node_key, path, title, source_hash, exomem_id, page_type, origin_date, updated_date
+                FROM {node_source}
+                WHERE kind = 'file' AND node_key IN (SELECT value FROM json_each(?))
+                """, (json.dumps(selected),),
+            )
+        } if selected and not expired("drawing") else {}
         for key in selected:
             if expired("drawing"):
                 break
-            row = conn.execute(
-                "SELECT path, title, source_hash, exomem_id, page_type, origin_date, updated_date "
-                "FROM graph_nodes "
-                "WHERE node_key = ? AND kind = 'file'", (key,),
-            ).fetchone()
+            row = selected_nodes.get(key)
             if row is None:
                 continue
             path, title, source_hash, identity, page_type, origin_date, updated_date = row
@@ -389,18 +511,23 @@ def _viewer_map(
             encoded_authors = json.dumps([author for author in authors if author not in view.interrupted])
             cursor = ("", 0)
             while not expired("drawing"):
-                rows = conn.execute(
-                    f"SELECT e.source_path, e.rowid, {graph.EDGE_COLUMNS} FROM graph_edges e "
-                    "JOIN graph_nodes s ON s.node_key = e.src_key "
-                    "JOIN graph_nodes d ON d.node_key = e.dst_key "
-                    "WHERE s.path IN (SELECT value FROM json_each(?)) "
-                    "AND d.path IN (SELECT value FROM json_each(?)) "
-                    "AND e.source_path IN (SELECT value FROM json_each(?)) "
-                    "AND (e.source_path, e.rowid) > (?, ?) "
-                    "AND (e.source_path, e.rowid) <= (?, ?) "
-                    "ORDER BY e.source_path, e.rowid LIMIT ?",
-                    (encoded_paths, encoded_paths, encoded_authors, *cursor, *observed_after, _BATCH),
-                ).fetchall()
+                if store_nodes:
+                    rows = store_edge_rows(
+                        cursor, endpoints=encoded_paths, authors=encoded_authors, through=observed_after,
+                    )
+                else:
+                    rows = conn.execute(
+                        f"SELECT e.source_path, e.rowid, {graph.EDGE_COLUMNS} FROM {edge_table} e "
+                        f"JOIN {node_source} s ON s.node_key = e.src_key "
+                        f"JOIN {node_source} d ON d.node_key = e.dst_key "
+                        "WHERE s.path IN (SELECT value FROM json_each(?)) "
+                        "AND d.path IN (SELECT value FROM json_each(?)) "
+                        "AND e.source_path IN (SELECT value FROM json_each(?)) "
+                        "AND (e.source_path, e.rowid) > (?, ?) "
+                        "AND (e.source_path, e.rowid) <= (?, ?) "
+                        "ORDER BY e.source_path, e.rowid LIMIT ?",
+                        (encoded_paths, encoded_paths, encoded_authors, *cursor, *observed_after, _BATCH),
+                    ).fetchall()
                 if not rows:
                     break
                 for author, position, *columns in rows:
@@ -461,6 +588,8 @@ def _viewer_map(
     finally:
         conn.set_progress_handler(None, 0)
         conn.close()
+    if restricted_store_read and any(item["reason"] == "deadline" for item in result["truncation"]):
+        raise graph.graph_deadline_error()
     if not result["ranking_complete"]:
         result["counts"]["eligible_nodes"] = None
         result["counts"]["eligible_edges"] = None

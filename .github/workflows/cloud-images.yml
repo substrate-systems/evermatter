@@ -1,7 +1,7 @@
 name: Cloud images
 
-# Every release publishes the Evermatter Cloud cell, cellctl and key custodian
-# images for linux/amd64 and linux/arm64 (release-please.yml, build-cloud-images).
+# Every release publishes the Evermatter Cloud cell, cellctl, key custodian and
+# protected executor images for linux/amd64 and linux/arm64 (release-please.yml, build-cloud-images).
 # This workflow builds each image natively on each architecture and runs it, so a
 # binary fetched for the wrong architecture, or a dependency with no build for
 # one of them, fails a pull request instead of a release or a tenant's backup.
@@ -145,3 +145,21 @@ jobs:
             -c "import cryptography.hazmat.bindings._rust, keycustodian.custodian"
       - name: The key custodian image has no GPL-only or AGPL-only Python distribution
         run: scripts/check-image-licences.sh exomem-key-custodian:smoke
+
+      # The protected executor is a slim target of the root Dockerfile. It holds no cell runtime, so an
+      # import of the ML stack from the service fails here.
+      - name: Build the protected executor image for this runner's architecture
+        run: |
+          docker build --target protected-executor --tag exomem-protected-executor:smoke .
+          test "$(docker image inspect --format '{{.Architecture}}' exomem-protected-executor:smoke)" = "${{ matrix.arch }}"
+      # asyncpg and cryptography are the compiled extensions the executor loads.
+      - name: The service and its compiled dependencies import in the protected executor image
+        run: |
+          docker run --rm --network=none --read-only --entrypoint python exomem-protected-executor:smoke \
+            -c "import asyncpg, prometheus_client, cryptography.hazmat.bindings._rust, exomem.cloud_executor_service"
+      - name: The cell runtime's ML stack is absent from the protected executor image
+        run: |
+          docker run --rm --network=none --read-only --entrypoint python exomem-protected-executor:smoke \
+            -c "import importlib.util, sys; sys.exit(any(importlib.util.find_spec(name) for name in ('torch', 'onnxruntime', 'sentence_transformers')))"
+      - name: The protected executor image has no GPL-only or AGPL-only Python distribution
+        run: scripts/check-image-licences.sh exomem-protected-executor:smoke
