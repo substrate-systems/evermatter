@@ -156,8 +156,8 @@ def refuse_kind_change(
     definition = definitions.resolve(held) if definitions is not None and isinstance(held, str) else None
     is_entity = current is not None and note_types.entity_role(current)
     if entity and is_entity:
-        # An entity page changes kind only by changing its entity type; a value no entity type owns
-        # is another refusal.
+        # An entity page changes kind only by changing its entity type. A value no entity type owns
+        # is left to the edit's own checks, which do not refuse it today.
         was = front.get(_ENTITY_TYPE_FIELD)
         was = definitions.resolve(was) if definitions is not None and isinstance(was, str) else None
         if definition is None or (was is not None and was.id == definition.id):

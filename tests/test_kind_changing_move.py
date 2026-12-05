@@ -444,7 +444,7 @@ def test_set_fields_naming_the_kind_alone_and_the_folder_fields_together_name_th
 
     assert refusal["code"] == "INVALID_ARGUMENT"
     assert "files.move" in refusal["message"]
-    assert f"'old_path': '{PROFILE}'" in refusal["message"]
+    assert "'old_path': '<path of the page>'" in refusal["message"]
     assert "'fields': {'type': 'entity', 'entity_type': 'person'}" in refusal["message"]
     assert (root / PROFILE).read_bytes() == before
 

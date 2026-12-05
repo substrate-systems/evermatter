@@ -602,7 +602,8 @@ def _one_field_per_call(wire: Mapping[str, Any]) -> str:
     # A translation reads no page and has no bound surface: the call keeps the new kind's folder open,
     # in the shape of the typed tools. A single-field call reads the page: a `type` that stays in its
     # folder edits, and one that leaves it is refused with the move filled in.
-    call = kind_move.move_call(wire["note"], kind_move.NEW_KIND_PATH, wire["fields"], shape="public")
+    # `note` may be a title or a ref, which the move does not take, so the call names the page's path.
+    call = kind_move.move_call("<path of the page>", kind_move.NEW_KIND_PATH, wire["fields"], shape="public")
     return (
         f"{refusal} To change the page's kind, whose folder changes with it, use one move: {call}. "
         "To keep the page in its folder, send each field in its own call."
