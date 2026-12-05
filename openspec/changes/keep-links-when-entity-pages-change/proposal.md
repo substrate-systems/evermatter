@@ -1,6 +1,6 @@
 ## Why
 
-Two entity-page writes lose links or work today.
+Two entity-page writes lose links or work today, and a busy save loses its refusal.
 
 - `create_entity` takes no review, so it refuses the whole creation when it would add an edge that the relation barrier refuses: a bare `connections` entry to another entity page, a generic relation, or a weak relation such as `knows`. The agent loses the entity, not only the edge. An operator-commissioned fix list (5 December 2026) asks for this: "save the entity, drop the untyped edge, and report the dropped edge in the response."
 - A page that changes kind across folders, such as a profile note that should be a person entity, has no single operation. The documented path is to create the page in the new folder and retire the old one. The new page gets a new identity, and every stored link to the old page keeps pointing at the retired path.
@@ -24,6 +24,7 @@ The change ships only if a real-model comparison shows that the trade does not c
   - The lineage entry records each key the move set or removed, with its prior value, so a move back restores the page. A curation plan's move step and its inverse carry `fields`, and the move preview's digest covers them.
   - It works the same in file mode and store mode.
   - A preview refuses every move its commit refuses.
+- **A busy save hears about an untyped link at once.** When the service is busy, a `create_note` or `edit_note` is queued and the caller hears "accepted"; one that adds a plain link or generic relation to a page that exists then failed at replay, where the caller never saw it. Before such a save queues, the intake now refuses it with the commit's code and options. It judges only from a warm corpus and link resolver, within the declared check's budget, and leaves the save to its replay when a target does not resolve or a save queued or in flight ahead names the same page or target.
 - **The remediation** for a page whose kind does not fit its folder names `files.move` with `fields`, instead of create-then-retire.
 
 ## Deferred

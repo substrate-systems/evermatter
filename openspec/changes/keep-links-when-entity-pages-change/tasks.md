@@ -26,4 +26,7 @@
 ## 4. A busy save's untyped link is refused at call time
 
 - [x] 4.1 Before a `create_note` or `edit_note` save queues, refuse a plain link or generic relation it adds whose target resolves, with the commit's code and options; leave a forward link, a cold corpus or resolver, or a spent budget to the replay.
-- [x] 4.2 The check runs only from a warm link resolver as well as a resident corpus, so it stays within the declared check's budget.
+- [x] 4.2 The check runs only from a warm link resolver as well as a resident corpus.
+- [ ] 4.3 The check leaves the save queued when an open or in-flight save names the edited page or the link target, with a test.
+- [ ] 4.4 A test shows that a slow preview leaves the save queued within the declared check's budget.
+- [x] 4.5 The canonical requirement "A save its arguments condemn is refused, not queued" names the untyped-link refusal as a second exception.
