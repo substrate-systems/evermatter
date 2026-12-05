@@ -7,7 +7,7 @@ appVersion: "private-alpha-v1"
 dependencies:
   - name: hcloud-csi
     repository: https://charts.hetzner.cloud
-    version: 2.21.1
+    version: 2.24.2
   - name: traefik
     repository: https://traefik.github.io/charts
     version: 41.0.2

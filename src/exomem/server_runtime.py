@@ -332,6 +332,7 @@ class LocalRuntimeActivation:
         if self._shutdown.is_set():
             self._stop_background_workers()
             return
+        self._start_component("file census", self._start_file_census)
         self._start_component("semantic drain", self._start_semantic_drain)
         if self._shutdown.is_set():
             self._stop_background_workers()
@@ -901,6 +902,11 @@ class LocalRuntimeActivation:
 
     def _start_vault_projector(self, vault_root: Path) -> None:
         self.vault_projector = _start_vault_projector(vault_root)
+
+    def _start_file_census(self, _vault_root: Path) -> None:
+        start = getattr(self.file_watcher, "start_census_publisher", None)
+        if start is not None:
+            start()
 
     def _start_projector_for_the_stop_drain(self) -> None:
         """Start the vault projector at the stop when activation has not, if it has work.

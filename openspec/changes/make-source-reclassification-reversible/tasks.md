@@ -62,8 +62,9 @@ A move of raw bytes beside an unpaired card left the card and its referrers nami
 - [ ] 6.4 Exercise a 20,000-page vault with 10,000 referrers to one Source. Verify all report pages and a concurrent Records read. Obtain exact independent review, required CI, and installed proof.
 - [x] 6.5 Prove governed paging with a long receipt history and concurrent disclosure appends. Withhold all report facts after historical receipt edits or a pending erasure.
   - Done 2026-11-22: ten rotated receipt parts (524,670 bytes) held a governed erasure while another thread appended disclosure receipts. Every page answered within the request budget, median 47 to 71 ms. A same-size edit to a closed part, and an active-part edit after disclosure, both withheld every report fact.
-- [ ] 6.6 Prove bounded terminal release for an oversized governed referrer, including its custody and any bridge dependencies.
+- [x] 6.6 Prove bounded terminal release for an oversized governed referrer, including its custody and any bridge dependencies.
   - Partly done 2026-11-22: a simple governed referrer (no container parent, no bridge) is released from the job's held proof with zero reads of the referrer. Ten 2 MiB referrers went from a 15.4 ms to a 1.1 ms median page. A referrer with a container or bridge dependency still takes the full terminal path, so this task stays unchecked.
+  - Done 2026-12-04 by `scale-governed-source-previews`, which replaced that full terminal path for container members, extraction parts and scene frames: a container member, extraction part or scene frame is released from held evidence with its dependencies proven live and zero referrer byte reads, and a bridge page keeps full verification. The published v0.210.2 wheel, on disposable data, released a 2,382,221-byte container member with zero referrer byte reads and an approved 2,240,569-byte bridge by full terminal verification, each within a 50 s request allowance, and each refused after its dependency changed. Release Full run 46770916017 for v0.217.0 passed the 13 selected cases that cover the same behaviour.
 
 ## Phase 1 released delivery evidence
 

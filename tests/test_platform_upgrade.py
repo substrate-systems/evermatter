@@ -28,6 +28,10 @@ spec.loader.exec_module(pu)
 LIVE_TAG = "v0.171.0"
 TAG = "v0.175.0"
 REPOSITORY = "example-owner/example-repo"
+CSI_DRIVER = {
+    "name": "registry.example/csi",
+    "tag": "v2@sha256:" + "2" * 64,
+}
 
 LIVE_MANIFEST = """\
 apiVersion: apps/v1
@@ -103,11 +107,14 @@ class Recorded:
                  deployments=None, statuses=None, detail=None, live_tag=LIVE_TAG,
                  failures=(), cronjobs=None, storage_class=True,
                  status_fails=None, manifest_exists=None, schema_exit=0,
-                 live_manifest=LIVE_MANIFEST, new_manifest=NEW_MANIFEST) -> None:
+                 live_manifest=LIVE_MANIFEST, new_manifest=NEW_MANIFEST,
+                 csi_rollout=None) -> None:
         self.checkout = tmp_path / "upgrade" / "checkout"
         self.barriers = list(barriers)
         self.schema_check = schema_check
         self.schema_exit = schema_exit
+        self.csi_rollout = csi_rollout or {
+            "desiredNumberScheduled": 1, "updatedNumberScheduled": 1, "numberReady": 1}
         self.cluster_schema_result = None
         self.secret_changed = secret_changed
         self.deployments = deployments if deployments is not None else [{"id": 9001, "ref": LIVE_TAG}]
@@ -148,6 +155,22 @@ class Recorded:
         (self.checkout / "infra/helm/platform").mkdir(parents=True, exist_ok=True)
         (self.checkout / "infra/helm/platform/reservation-post-renderer.py").write_text("")
 
+    def _render_platform(self) -> str:
+        manifest = self.new_manifest
+        for kind, component in (("Deployment", "controller"), ("DaemonSet", "node")):
+            manifest += "---\n" + json.dumps({
+                "kind": kind,
+                "metadata": {
+                    "namespace": "exomem-platform",
+                    "name": f"exomem-platform-hcloud-csi-{component}",
+                },
+                "spec": {"template": {"spec": {"containers": [{
+                    "name": "hcloud-csi-driver",
+                    "image": f"{CSI_DRIVER['name']}:{CSI_DRIVER['tag']}",
+                }]}}},
+            }) + "\n"
+        return manifest
+
     def __call__(self, argv, cwd, stdin):
         argv = [str(a) for a in argv]
         self.calls.append(argv)
@@ -182,9 +205,11 @@ class Recorded:
                     return pu.Completed(1, "", "release: not found")
                 return pu.Completed(0, self.live_manifest)
             case "helm" if argv[1] == "template":
-                return pu.Completed(0, self.new_manifest)
+                return pu.Completed(0, self._render_platform())
+            case "conftest":
+                return pu.Completed(0)
             case "helm" if argv[1] == "upgrade" and "--dry-run=server" in argv:
-                return pu.Completed(0, self.new_manifest)
+                return pu.Completed(0, self._render_platform())
             case "helm" if argv[1] == "upgrade":
                 return pu.Completed(0, "Release has been upgraded.")
             case "kubectl" if "exec" in argv:
@@ -197,6 +222,8 @@ class Recorded:
                 return pu.Completed(result.returncode, result.stdout, result.stderr)
             case "kubectl" if "cronjob" in argv:
                 return pu.Completed(0, self.cronjobs)
+            case "kubectl" if "get" in argv and "daemonset/exomem-platform-hcloud-csi-node" in argv:
+                return pu.Completed(0, json.dumps({"status": self.csi_rollout}))
             case "kubectl" if "storageclass" in argv:
                 return pu.Completed(
                     0 if self.storage_class else 1, "",
@@ -271,7 +298,7 @@ def test_an_upgrade_without_the_rendered_retention_sources_goes_ahead_and_says_o
 
 
 def test_a_review_failure_stops_before_any_change(tmp_path: Path) -> None:
-    for index, failure in enumerate(("infra/scripts/helm_dependencies.py", "--dry-run=server", "schema_check")):
+    for index, failure in enumerate(("infra/scripts/helm_dependencies.py", "conftest", "--dry-run=server", "schema_check")):
         result, runner, _ = run_upgrade(tmp_path / f"case{index}", failures=[failure])
         assert result == 1, failure
         assert runner.mutating() == [], (failure, runner.calls)
@@ -498,6 +525,23 @@ def test_a_suspended_scheduler_cronjob_fails_the_verify(tmp_path: Path) -> None:
 def test_a_missing_storage_class_fails_the_verify(tmp_path: Path) -> None:
     result, runner, _ = run_upgrade(tmp_path, storage_class=False)
     assert result == 1
+    assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_an_incomplete_csi_rollout_never_records_a_success(tmp_path: Path) -> None:
+    result, runner, _ = run_upgrade(tmp_path, failures=["daemonset/exomem-platform-hcloud-csi-node"])
+    assert result == 1
+    assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_a_csi_rollout_to_zero_nodes_never_records_a_success(tmp_path: Path, capsys) -> None:
+    # The API omits updatedNumberScheduled and numberReady when they are zero.
+    result, runner, _ = run_upgrade(tmp_path, csi_rollout={"desiredNumberScheduled": 0})
+    assert result == 1
+    captured = capsys.readouterr()
+    assert "no scheduled pods" in captured.out + captured.err
     assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
     assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
 

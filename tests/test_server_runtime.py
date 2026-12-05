@@ -524,6 +524,7 @@ def test_local_runtime_activation_waits_for_liveness_and_starts_once(
     seed_started = threading.Event()
     release_seed = threading.Event()
     activated = threading.Event()
+    census_started = threading.Event()
     recovery_started = threading.Event()
     release_recovery = threading.Event()
     uploads_resumed = threading.Event()
@@ -541,6 +542,9 @@ def test_local_runtime_activation_waits_for_liveness_and_starts_once(
         def finish_startup_recovery(self) -> None:
             recovery_started.set()
             assert release_recovery.wait(timeout=5.0)
+
+        def start_census_publisher(self) -> None:
+            census_started.set()
 
     def start_compute(root, **_kwargs) -> None:
         calls.append(f"compute:{root}")
@@ -590,10 +594,12 @@ def test_local_runtime_activation_waits_for_liveness_and_starts_once(
             ]
             readiness.mark_ready("retrieval_catalog")
             assert not activated.wait(timeout=0.05)
+            assert not census_started.is_set()
             assert calls[-1] == f"compute:{vault}"
             readiness.mark_ready("semantic_corpus")
             try:
                 assert recovery_started.wait(timeout=1.0)
+                assert census_started.is_set(), "graph recovery stranded census publication"
                 assert activated.wait(timeout=1.0), "graph recovery stranded media startup"
                 assert uploads_resumed.is_set(), "graph recovery stranded upload recovery"
                 activation.start()
