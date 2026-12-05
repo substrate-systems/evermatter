@@ -1,0 +1,179 @@
+"""A restricted caller's unit and witness readers read only the pages that its view releases.
+
+OpenSpec join-page-visibility-in-the-store, D8 and D9, batch 5: the lexical page rows and the
+semantic unit tables are protected, and a filtering caller's unit ranking takes its statistics
+from the pages it is released. The restricted answer must be the one that the same caller gets
+once the withheld pages are deleted.
+"""
+
+# Imported fixtures are requested by each test's arguments.
+# ruff: noqa: F811
+from __future__ import annotations
+
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_graph_readers import PAGES, UNIT_PAGES, dimension_read, write_pages
+from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
+from test_vault_store_read_surface import clear_reader_caches
+from test_vault_store_readers import EXTERNAL, full_reads, restrict_external
+from test_vault_store_visibility_parity import delete_pages
+
+from exomem import bm25, find, lexstore, working_set_runtime
+from exomem.governance.principal import request_scope
+from exomem.vault_store import read
+
+SECRET_TAG = "tags: [secret]\n"
+
+
+def unit_page(title, unit, front=""):
+    return f"---\ntitle: {title}\ntype: note\n{front}---\n\n# {title}\n\n- [constraint] {unit}\n"
+
+
+def store_vault(root, released, withheld):
+    """The vault in store mode, with `withheld` hidden from the external caller."""
+    write_pages(root, {**released, **withheld})
+    restrict_external(root, 'tags: ["secret"]')
+    build_indexes(root)
+    assert migrate_apply(root) == 0
+
+
+def ranked_units(root, query, k):
+    """The external caller's ranked constraint units for `query`, as the working set's material
+    lane asks for them."""
+    find.clear_cache()
+    with request_scope(EXTERNAL), read.request_snapshot(root):
+        result = lexstore.get_store(root).search_semantic_units_result(
+            [], k, ("constraint",), (), "kb", None,
+            query_units=bm25.token_units(query, query=True),
+            term_budget=working_set_runtime.material_term_budget(),
+        )
+    assert result.readiness.complete
+    return [(hit.parent_path, hit.unit_ref, round(hit.lexical_score, 6)) for hit in result.value]
+
+
+def test_a_restricted_unit_query_weighs_words_as_if_the_withheld_pages_were_absent(vault):
+    """Among the released units "pruning" is the rarer word, so the unit that says it three times
+    ranks first. The withheld units each say "pruning" once: counted in the ranking statistics,
+    they made it the common word and put the "orchard" unit first."""
+    orchard = "Knowledge Base/Notes/Grove/Grove A.md"
+    pruning = "Knowledge Base/Notes/Grove/Grove B.md"
+    released = {
+        orchard: unit_page("Grove A", "Orchard orchard orchard pruning. ^a"),
+        pruning: unit_page("Grove B", "Orchard pruning pruning pruning. ^b"),
+        **{
+            f"Knowledge Base/Notes/Grove/Ladder {n:02d}.md":
+            unit_page(f"Ladder {n:02d}", f"Orchard ladder {n}. ^c")
+            for n in range(12)
+        },
+    }
+    withheld = {
+        f"Knowledge Base/Notes/Shed/Shears {n:02d}.md":
+        unit_page(f"Shears {n:02d}", f"Pruning shears {n} in the shed. ^s", SECRET_TAG)
+        for n in range(40)
+    }
+    store_vault(vault, released, withheld)
+
+    present = ranked_units(vault, "orchard pruning", 2)
+    delete_pages(vault, withheld)
+    absent = ranked_units(vault, "orchard pruning", 2)
+
+    assert [path for path, _ref, _score in present] == [pruning, orchard]
+    assert present == absent
+
+
+#: The witness statement of `LexicalStore.family_target_resolutions`, one for each page of a key's
+#: candidates.
+WITNESS = "json_extract(r.value, '$[1]')"
+LEXICAL_TABLES = {"pages", "wikilink_keys", "semantic_units", "store_pages_meta", "page_admission"}
+
+
+def attribution_read(root, monkeypatch):
+    """The external caller's `attribution` dimension read, with the witness statements that it ran
+    and the lexical tables that each one reads end to end."""
+    clear_reader_caches(root)
+    # Two candidates a page, so that the withheld homonyms before the released survey take pages.
+    monkeypatch.setattr(lexstore, "_OCCURRENCE_TRANSPORT_BATCH", 2)
+    calls = []
+    with request_scope(EXTERNAL), read.request_snapshot(root), read.snapshot(root) as snapshot:
+        snapshot.connection.set_trace_callback(calls.append)
+        try:
+            answer = dimension_read(root, "attribution")
+        finally:
+            snapshot.connection.set_trace_callback(None)
+        # A statement names this connection's trusted views, so its plan is read on this connection.
+        witnesses = [sql for sql in calls if WITNESS in sql]
+        scans = {sql: full_reads(snapshot.connection, sql) & LEXICAL_TABLES for sql in witnesses}
+    return answer, witnesses, scans
+
+
+def test_a_withheld_homonym_spends_no_witness_page_of_a_restricted_lookup(vault, monkeypatch):
+    """Six withheld pages share the surveyed page's name and sort before it. Paged through and
+    rejected one by one, each pair cost the caller's lookup a statement; cut in the statement, the
+    lookup reads the one released survey, as in a vault without them, through an index."""
+    homonyms = {
+        f"Knowledge Base/Notes/Archive {n}/Lamp Survey.md":
+        "---\ntitle: Lamp Survey\ntype: insight\ntags: [secret]\n---\n"
+        "# Lamp Survey\n\nAn archived survey.\n"
+        for n in range(6)
+    }
+    write_pages(vault, {**PAGES, **UNIT_PAGES, **homonyms})
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+
+    present, present_witnesses, scans = attribution_read(vault, monkeypatch)
+    delete_pages(vault, homonyms)
+    absent, absent_witnesses, _scans = attribution_read(vault, monkeypatch)
+
+    assert present["hits"] and present == absent
+    assert present_witnesses and len(present_witnesses) == len(absent_witnesses)
+    assert scans == {sql: set() for sql in present_witnesses}
+
+
+def carry_terms(root, decided, monkeypatch):
+    """The external caller's distinctive turn words and admitted page count, recording each stored
+    note page that the read decided on its own."""
+    from exomem.governance import egress
+
+    clear_reader_caches(root)
+    publish = lexstore.LexicalStore._publish_verdicts
+    decide = egress._decide_path
+
+    def publishing(self, plan, admission):
+        decided.extend(plan.missing)
+        return publish(self, plan, admission)
+
+    def deciding(vault_root, rel_path, **keywords):
+        decided.append(str(rel_path))
+        return decide(vault_root, rel_path, **keywords)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_publish_verdicts", publishing)
+    monkeypatch.setattr(egress, "_decide_path", deciding)
+    with request_scope(EXTERNAL), read.request_snapshot(root):
+        return working_set_runtime.rare_turn_terms(
+            root, bm25.tokenize("orchard pruning ledger", query=True),
+        )
+
+
+def test_a_restricted_carry_admission_decides_no_stored_page_on_its_own(vault, monkeypatch):
+    """A restricted turn's carry statistics count the pages that its caller is released. The
+    caller's page cut admits every stored page in one statement; deciding each candidate page
+    in Python made a restricted turn's cost grow with the vault, withheld pages included."""
+    released = {
+        f"Knowledge Base/Notes/Grove/Grove {n:02d}.md":
+        unit_page(f"Grove {n:02d}", f"Orchard note {n} on pruning. ^g")
+        for n in range(12)
+    }
+    withheld = {
+        f"Knowledge Base/Notes/Shed/Ledger {n:02d}.md":
+        unit_page(f"Ledger {n:02d}", f"Orchard ledger {n}. ^l", SECRET_TAG)
+        for n in range(12)
+    }
+    store_vault(vault, released, withheld)
+
+    decided = []
+    present = carry_terms(vault, decided, monkeypatch)
+    delete_pages(vault, withheld)
+    absent = carry_terms(vault, [], monkeypatch)
+
+    assert present == absent
+    assert [path for path in decided if path.startswith("Knowledge Base/Notes/")] == []

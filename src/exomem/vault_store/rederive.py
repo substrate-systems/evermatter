@@ -350,7 +350,7 @@ def settle(root: Path, writer) -> str:
             for row in tx.execute(
                 # Published unowned rows need the same generation; the importer still discovers unseen files.
                 "SELECT path FROM store_pages WHERE path > ?1 "
-                "UNION SELECT path FROM pages WHERE path > ?1 "
+                f"UNION SELECT path FROM {lexstore.lexical_source(tx, 'pages')} WHERE path > ?1 "
                 "UNION SELECT path FROM identities WHERE path > ?1 ORDER BY path LIMIT ?2",
                 (found, BATCH_PAGES),
             )

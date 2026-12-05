@@ -140,6 +140,19 @@ TRUSTED_SOURCES = {
     "page_scope_set": "SELECT * FROM page_scope_set WHERE path = path",
     "scope_set": "SELECT * FROM scope_set WHERE scope_set_id = scope_set_id",
     "scope_set_queue": "SELECT * FROM scope_set_queue WHERE path = path",
+    # The lexical catalogue (`lexstore`): its builders, writers' checks and the owner's reads, and a caller's reads that
+    # a page cut or the per-path chain decides after. The full-text tables join a page or a unit by `rowid`.
+    "pages": "SELECT rowid AS rowid, * FROM pages WHERE path = path",
+    "wikilink_keys": "SELECT * FROM wikilink_keys WHERE path = path",
+    "semantic_units": "SELECT rowid AS rowid, * FROM semantic_units WHERE parent_path = parent_path",
+    "unit_row_keys": "SELECT * FROM unit_row_keys WHERE parent_path = parent_path",
+    "unit_revisions": "SELECT * FROM unit_revisions WHERE parent_path = parent_path",
+    # A bounded scan by row id, which the `(in_kb, mtime_ns)` index would sort whole.
+    "pages_by_rowid": "SELECT rowid AS rowid, * FROM pages NOT INDEXED WHERE path = path",
+    # An unranked unit read for a short list of parents, which reads each parent's units from the parent index.
+    "semantic_units_by_parent": (
+        "SELECT rowid AS rowid, * FROM semantic_units INDEXED BY semantic_units_parent WHERE parent_path = parent_path"
+    ),
 }
 #: What a trusted name reads on a connection with no views, where a FROM clause names the table itself. A subquery
 #: keeps the index hint and still takes an alias, which SQLite refuses after `INDEXED BY`.
@@ -155,6 +168,8 @@ UNGUARDED_SOURCES = {
     "graph_edges_by_name_mention": (
         "(SELECT rowid AS rowid, * FROM graph_edges INDEXED BY idx_graph_name_mentions)"
     ),
+    "pages_by_rowid": "(SELECT rowid AS rowid, * FROM pages NOT INDEXED)",
+    "semantic_units_by_parent": "(SELECT rowid AS rowid, * FROM semantic_units INDEXED BY semantic_units_parent)",
 }
 
 
