@@ -35,7 +35,7 @@ Each listed table SHALL carry the ready import preview call when the vault has a
 
 ### Requirement: A text save names a pasted table
 
-A Source save of text whose whole content is one JSON table, or CSV with a header and at least two rows of the same two or more fields, SHALL name the table and its row count. Where the caller may preview, its text SHALL lead with the capture rule and name the save that keeps the same text as a file. Other text SHALL get no table.
+A Source save of text whose whole content is JSON holding tables, or CSV with a header and at least two rows of the same two or more fields, SHALL name its tables and the row count of the largest. Where the caller may preview, its text SHALL lead with the capture rule and name the save that keeps the same text as a file. Other text SHALL get no table.
 
 #### Scenario: A pasted CSV
 

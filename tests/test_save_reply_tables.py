@@ -147,7 +147,7 @@ def test_text_holding_a_table_leads_with_the_rule_and_names_the_file_door(store,
         shopping = table_calls.text_reply(store.root, "Milk, eggs\nBread, butter")
     assert csv_text["text"].startswith("Capture is silent:")
     assert "a table of 3 rows" in csv_text["text"] and "file name ending in .csv" in csv_text["text"]
-    assert "a table of 18 rows" in json_text["text"] and "ending in .json" in json_text["text"]
+    assert "2 tables, the largest of 18 rows" in json_text["text"] and "ending in .json" in json_text["text"]
     assert uneven is None and note is None and shopping is None
 
 

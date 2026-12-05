@@ -182,3 +182,17 @@ def test_a_second_file_whose_rows_agree_on_an_identifying_field_leads_with_the_e
     assert entry["collection_id"] == hives
     assert entry["agreement"] == {"compared_on": ["label"], "agreeing_on": ["label"], "compared": 16, "agreeing": 16}
     assert "create" not in checks["draft"] and checks["draft"]["extension"] == entry["extension"]["preview"]
+
+
+def test_the_collection_whose_rows_agree_is_listed_though_others_hold_more_of_the_ids(service, monkeypatch):
+    """Defect: the search kept the collections holding the most ids before it compared rows, so where several numbered
+    lists held these ids, the one that holds these rows fell off the list and a second collection was drafted."""
+    monkeypatch.setattr(import_draft, "LISTED_COLLECTIONS", 2)
+    for name in ("teams.csv", "rooms.csv", "lockers.csv"):
+        keep(service.root, name, "id,name\n" + "".join(f"{n},{name[:-4]} {n}\n" for n in range(1, 21)), draft="create")
+    venues = keep(service.root, "venues.csv", "id,name\n1,Pool\n2,Hall\n3,Track\n", draft="create")
+
+    reply = preview(service.root, saved(service.root, "venues-new.csv", "id,name\n1,Pool\n2,Hall\n3,Track\n4,Gym\n"))
+
+    assert reply["collections"]["listed"][0]["collection_id"] == venues
+    assert "create" not in reply["draft"]
