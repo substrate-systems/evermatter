@@ -153,7 +153,8 @@ async def _quota_refused(vault_root: Path, ticket: Mapping[str, Any], file_bytes
     from . import held_uploads
 
     refusal = await run_in_threadpool(
-        held_uploads.quota_refusal, vault_root, ticket["binding"], file_bytes, ticket["max_bytes"])
+        held_uploads.quota_refusal, vault_root, ticket["binding"], file_bytes,
+        held_uploads.hold_limit(session=False, ticket_max_bytes=ticket["max_bytes"]))
     if refusal is None:
         return None
     return _AllowanceAnswer(
@@ -686,7 +687,7 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
         with part.open("rb") as stream:
             return held_uploads.hold(
                 vault_root, stream, lane=target["lane"], filename=target["filename"],
-                content_type=target.get("content_type"), max_bytes=upload_sessions.max_bytes_from_env(),
+                content_type=target.get("content_type"), max_bytes=held_uploads.hold_limit(session=True),
                 expected_sha256=record["sha256"], secret=secret,
             )
     except held_uploads.HeldUploadError as exc:
@@ -1153,7 +1154,8 @@ async def _hold_ticket_upload(
                     held_uploads.hold, vault_root, upload.file,
                     lane=ticket["lane"],
                     filename=filename,
-                    content_type=upload.content_type, max_bytes=maximum,
+                    content_type=upload.content_type,
+                    max_bytes=held_uploads.hold_limit(session=False, ticket_max_bytes=maximum),
                     expected_sha256=ticket["expected_sha256"],
                     import_key=ticket.get("import_key"),
                     # A kept save of the held file says so on the ticket's status record.

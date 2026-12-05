@@ -2084,6 +2084,26 @@ def test_upload_files_refuses_a_file_the_hold_quota_has_no_room_for(upload_env, 
     assert not list(private_state.store(vault, upload_handoff.STORE_DIRNAME).glob("*.json"))
 
 
+def test_a_held_resumable_session_is_admitted_by_the_session_limit_its_commit_applies(upload_env, monkeypatch):
+    # Catches a held resumable ticket quota-checked against its own size: once the session holds anything, the ticket
+    # is refused for a total that the commit would accept under the session limit.
+    from exomem import upload_handoff, upload_sessions
+
+    who = upload_env[1]
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 8)
+    monkeypatch.setenv(upload_sessions.MAX_BYTES_ENV, "64")
+    with principal.request_scope(who):
+        held_uploads.hold(upload_env[0], BytesIO(b"eleven byte"), lane="source", filename="a.bin",
+                          content_type=None, max_bytes=64)
+
+    descriptor = _prepare(upload_env, size_bytes=50, held_only=True)
+
+    assert descriptor["hold"] is True and "resumable" in descriptor
+    # A file that the session limit cannot hold beside the first is still refused at issue.
+    with pytest.raises(ValueError, match="HELD_UPLOAD_QUOTA"):
+        _prepare(upload_env, size_bytes=60, held_only=True)
+
+
 def test_a_send_refused_for_room_leaves_the_ticket_usable_after_room_returns(upload_env, monkeypatch):
     # Catches a ticket spent by a disk that was full for a minute: the file never arrived, so the ticket stays usable.
     from exomem import upload_handoff

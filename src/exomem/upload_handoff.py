@@ -479,7 +479,7 @@ def prepare_upload(
         # A ticket the send would be refused for gets no ticket: the disk floor, then the hold quota.
         await asyncio.to_thread(
             _admit_issue, vault_root, binding, size_bytes, limit, others,
-            held=resumable_hold or not resumable, saves_on_arrival=saved_to is not None)
+            held=resumable_hold or not resumable, session=resumable_hold, saves_on_arrival=saved_to is not None)
         # Lowercase hex survives the terminal scrubber without reducing the ticket's 256-bit entropy.
         secret = secrets.token_hex(_TICKET_BYTES)
         if route is not None:
@@ -699,13 +699,14 @@ def ticket_limit(max_bytes: int | None = None) -> int:
 
 def _admit_issue(
     vault_root: Path, binding: str, size_bytes: int | None, limit: int, others: tuple[int, ...] = (), *,
-    held: bool, saves_on_arrival: bool = False,
+    held: bool, session: bool = False, saves_on_arrival: bool = False,
 ) -> None:
     """Refuse at issue a ticket whose send the disk floor or the hold quota would refuse.
 
     The floor applies with or without a declared size; the quota needs the size and only a send that ends as a
     held file meets it. The refusals are the ones the send would meet, so the agent hears them before any byte moves.
-    ``others`` are the other files of the same batch. The floor holds them together with this one, because every
+    ``limit`` is the ticket's own limit; a held resumable ``session`` holds under the session limit instead, as its
+    commit does. ``others`` are the other files of the same batch. The floor holds them together with this one, because every
     original stays on the volume. The quota does so only for files that stay held together: a ticket that saves on
     arrival releases its hold with a save that succeeds, so its send meets the quota alone.
     """
@@ -714,8 +715,9 @@ def _admit_issue(
     media_capacity.require_room(vault_root, size_bytes, more=others if size_bytes is not None else ())
     if held and size_bytes is not None:
         held_together = () if saves_on_arrival else others
-        refusal = held_uploads.quota_refusal(vault_root, binding, size_bytes + sum(held_together), limit,
-                                             count=1 + len(held_together))
+        refusal = held_uploads.quota_refusal(
+            vault_root, binding, size_bytes + sum(held_together),
+            held_uploads.hold_limit(session=session, ticket_max_bytes=limit), count=1 + len(held_together))
         if refusal is not None:
             raise ValueError(f"{refusal.code}: {refusal.reason}")
 

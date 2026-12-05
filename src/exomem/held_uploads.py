@@ -222,12 +222,28 @@ def pending_count(store: Path, binding: str) -> tuple[int, int]:
         return _usage(store, binding)
 
 
+def hold_limit(*, session: bool, ticket_max_bytes: int | None = None) -> int:
+    """The per-file limit that a hold applies, which is also the cap on the session's held total.
+
+    A one-shot ticket's send holds under the ticket's own ``ticket_max_bytes``. A held resumable session holds under
+    the session maximum, because its ticket's limit is the size of its one file. Every caller that holds, checks the
+    hold quota or issues a ticket for a hold takes the limit from here, so that a check never differs from the hold.
+    """
+    if session:
+        from . import upload_sessions
+
+        return upload_sessions.max_bytes_from_env()
+    if ticket_max_bytes is None:
+        raise ValueError("a one-shot ticket's hold needs the ticket's own limit")
+    return ticket_max_bytes
+
+
 def quota_refusal(vault_root: Path, binding: str, size: int, limit: int, *, count: int = 1) -> HeldUploadError | None:
     """The refusal that `hold` would give ``count`` files of ``size`` bytes together, or None when they fit.
 
     A ticket checks it at issue and before its claim, so that a send the hold would refuse leaves the ticket usable.
-    ``limit`` is the ticket's per-file limit, which the session's held total shares. Files that are held together
-    meet the cap on all held bytes at once, so a batch of ``count`` files is checked as a whole.
+    ``limit`` is the `hold_limit` of the ticket's kind, which the session's held total shares. Files that are held
+    together meet the cap on all held bytes at once, so a batch of ``count`` files is checked as a whole.
     """
     held_count, held_bytes = pending_count(_store(vault_root), binding)
     if held_count + count > HOLD_MAX_COUNT or held_bytes + size > limit:
@@ -291,6 +307,7 @@ def hold(
 ) -> dict:
     """Hold one upload for the verified session and return its file handle.
 
+    ``max_bytes`` is the hold's limit and the cap on the session's held total: a ticket's or a session's `hold_limit`.
     A caller that can name the hold again without the reply passes its own `secret`; otherwise one is drawn.
     `status` names the upload status record of the ticket that sent the bytes, which a kept save
     updates.
