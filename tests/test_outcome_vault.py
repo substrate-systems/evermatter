@@ -622,3 +622,26 @@ def test_a_reference_named_past_the_display_excerpt_still_marks_its_step(tmp_pat
     shown = trace.show(run_dir, _case("c1", ["Notes/Shed key.md"]), "S")
 
     assert "first named in a result: step 1" in shown
+
+
+def test_a_page_the_agent_read_that_links_to_a_reference_marks_that_step(tmp_path: Path):
+    """Fails when a decisive page that a read page links to by its title counts as never found."""
+    vault = tmp_path / "vault"
+    _write(
+        vault / "Knowledge Base/Notes/shed-key.md",
+        "---\ntitle: Where the shed key hangs\n---\n# Where the shed key hangs\n",
+    )
+    steps = [
+        {
+            "kind": "tool",
+            "tool": "read_page",
+            "input": {"page": "Notes/garden.md"},
+            "result": (
+                '{"body": "See [[Where the shed key hangs|the key note]] before locking up."}'
+            ),
+        },
+    ]
+
+    found = trace.marks(steps, _case("c1", ["Knowledge Base/Notes/shed-key.md"]), vault)
+
+    assert found == {"Knowledge Base/Notes/shed-key.md": {"seen": 1, "opened": None}}

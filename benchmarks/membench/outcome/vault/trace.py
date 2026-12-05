@@ -115,8 +115,10 @@ def identifiers(case: dict, vault: Path | None = None) -> dict[str, list[str]]:
     """The exact strings that name each decisive reference in a tool's arguments or results.
 
     A page reference is its vault path and, when ``vault`` holds the page, the memory id in its front
-    matter, which search results and ``read_page`` calls carry. A row reference may appear as its item key.
-    A title is not an identifier: a short one would match unrelated text.
+    matter, which search results and ``read_page`` calls carry, and the wikilinks that point at it: by its
+    title or its path, as a page the agent read links to it. A row reference may appear as its item key.
+    A bare title is not an identifier: a short one would match unrelated text, so a title counts only
+    inside a wikilink's brackets.
     """
     from exomem import memory_refs
 
@@ -131,10 +133,25 @@ def identifiers(case: dict, vault: Path | None = None) -> dict[str, list[str]]:
             )
             if identity:
                 names.append(identity)
+            names += _link_forms(ref, page)
         if keys.get(ref):
             names.append(keys[ref])
         out[ref] = names
     return out
+
+
+def _link_forms(ref: str, page: Path) -> list[str]:
+    """How a wikilink names the page: ``[[target]]``, ``[[target|`` or ``[[target#``, where the target is its
+    front-matter title, its path inside the knowledge base, or its full path, each without ``.md``. Each form
+    also appears JSON-escaped, as a tool result that embeds a page's text carries it."""
+    from exomem.vault import parse_frontmatter
+
+    front, _, _ = parse_frontmatter(page.read_text(encoding="utf-8", errors="replace"))
+    title = str(front.get("title") or "").strip()
+    stem = ref.removesuffix(".md")
+    targets = {target for target in (title, stem, stem.partition("/")[2]) if target}
+    forms = [f"[[{target}{end}" for target in sorted(targets) for end in ("]]", "|", "#")]
+    return forms + [escaped for form in forms if (escaped := json.dumps(form)[1:-1]) != form]
 
 
 def marks(steps: list[dict], case: dict, vault: Path | None = None) -> dict[str, dict]:
