@@ -86,7 +86,7 @@ The link fields `transcripts`, `transcripts_matched` and `text_from` join the re
 
 ### D7. Failure
 
-A failed sample, search or read ends the comparison, and the recording is transcribed. A page or original that moved or cannot be read, and an index that cannot answer, are logged as warnings; any other failure is a defect, logged as an error. The signals that the engine is busy or out of memory are not failures of the comparison: they return the job, as they do during transcription. The comparison has one time budget.
+In step 1, a failed sample or search ends the comparison, and the recording is transcribed. In step 2, an index that cannot answer returns the job to the queue. A page that cannot be read is not compared. An original that cannot be decoded, an engine that fails on a sample, a page that moved or cannot be read, and an index that cannot answer are logged as warnings; any other failure is a defect, logged as an error. The signals that the engine is busy or out of memory are not failures of the comparison: they return the job, as they do during transcription. The comparison has one time budget.
 
 ## Scale
 

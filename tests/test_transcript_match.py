@@ -292,7 +292,7 @@ def test_a_failing_engine_ends_the_comparison_but_a_busy_one_returns_the_job(
 
     class Failing:
         def transcribe(self, path: Path, **_options):
-            raise RuntimeError("engine fell over")
+            raise asr_runtime.ASRComputeRuntimeError("the engine's runtime failed")
 
     class Busy:
         def transcribe(self, path: Path, **_options):

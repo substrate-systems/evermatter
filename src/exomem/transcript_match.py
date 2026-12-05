@@ -15,6 +15,7 @@ and for a timed transcript at one offset from the recording.
 from __future__ import annotations
 
 import bisect
+import logging
 import statistics
 import struct
 import tempfile
@@ -24,6 +25,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import bm25, media_models, semantic_segments
+
+log = logging.getLogger(__name__)
 
 #: A sample is thirty seconds of audio: long enough for a stretch of connected speech,
 #: short enough that two of them cost a small part of transcribing the recording.
@@ -97,37 +100,50 @@ def sample_recording(
 ) -> RecordingSamples | None:
     """Two samples of the recording at `path`, or None when it is shorter than `shortest` seconds or cannot be read.
 
-    A failed decode, or an engine that fails on a window, ends the comparison with None, so
-    the recording is transcribed as if no transcript existed. A busy engine or a memory stop
-    is not a failure of the comparison: it propagates, as it does while transcribing.
+    An original that cannot be decoded, or an engine that reports its own failure on a window, ends the
+    comparison with None and a warning, so the recording is transcribed as if no transcript existed. A busy
+    engine or a memory stop is not a failure of the comparison: it propagates, as it does while transcribing.
+    Any other exception is a defect and propagates to the worker, which logs it as an error (D7).
     """
-    from . import asr_runtime, runtime_resources
+    from . import extract
 
     try:
         windows = _read_windows(path, max(shortest, MIN_RECORDING_SECONDS))
-    except _unreadable_errors():
+    except _unreadable_errors() as error:
+        log.warning("transcript comparison: %s cannot be decoded (%s)", path.name, error)
         return None
     if windows is None:
         return None
     duration, audio_windows = windows
-    if transcriber is None:
-        from . import extract
-
-        transcriber = extract.get_transcriber()
     samples: list[Sample] = []
     with tempfile.TemporaryDirectory(prefix="transcript-match-") as scratch:
-        for index, (start, audio) in enumerate(audio_windows):
-            window_file = Path(scratch) / f"window-{index}.wav"
-            try:
+        try:
+            engine = transcriber if transcriber is not None else extract.get_transcriber()
+            for index, (start, audio) in enumerate(audio_windows):
+                window_file = Path(scratch) / f"window-{index}.wav"
                 _write_float_wav(window_file, audio, _sample_rate())
-                segments, _label = transcriber.transcribe(window_file)
-                heard = list(segments)
-            except (runtime_resources.ModelBusyError, asr_runtime.ASRGpuBusy, MemoryError):
-                raise
-            except Exception:  # noqa: BLE001 - a failed sample ends the comparison; the recording is transcribed
-                return None
-            samples.append(_sample_of(start, heard))
+                segments, _label = engine.transcribe(window_file)
+                samples.append(_sample_of(start, list(segments)))
+        except engine_failures() as error:
+            log.warning("transcript comparison: the speech engine failed on a sample of %s (%s)", path.name, error)
+            return None
     return RecordingSamples(samples[0], samples[1], duration)
+
+
+def engine_failures() -> tuple[type[BaseException], ...]:
+    """The failures that a speech engine reports as its own: none installed or allowed, a language it cannot
+    hear, or a compute runtime that fails. Transcription reports each of them to a person, so a sample that
+    meets one is expected (D7). A busy engine and a memory stop are not among them: they return the job.
+    """
+    from . import asr_runtime, extract
+
+    return (
+        extract.ExtractionUnavailable,
+        extract.EngineDisabled,
+        extract.UnsupportedLanguage,
+        extract.MultilingualUnsupported,
+        asr_runtime.ASRComputeRuntimeError,
+    )
 
 
 def _sample_of(window_start: float, segments) -> Sample:

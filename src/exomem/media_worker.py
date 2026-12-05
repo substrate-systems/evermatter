@@ -909,11 +909,8 @@ class MediaWorker:
         rel = self._rel(job.sidecar_path)
         try:
             links = transcript_links.compare_published(self._vault_root, rel)
-        except transcript_links.EXPECTED_FAILURES:
-            log.warning("transcript comparison after publication failed for %s", rel, exc_info=True)
-            return _ProcessOutcome(_COMPLETE)
-        except Exception:  # noqa: BLE001 - a defect, logged as one; the claim's other stages still complete
-            log.exception("transcript comparison after publication broke for %s", rel)
+        except Exception as error:  # noqa: BLE001 - logged as D7 says; the claim's other stages still complete
+            transcript_links.log_failure(log, error, "transcript comparison after publication failed for %s", rel)
             return _ProcessOutcome(_COMPLETE)
         if links is None:
             return _ProcessOutcome(_RETURNED, "the full-text index could not answer the transcript comparison")
@@ -1985,11 +1982,8 @@ class MediaWorker:
             )
         except (runtime_resources.ModelBusyError, asr_runtime.ASRGpuBusy, MemoryError):
             raise
-        except transcript_links.EXPECTED_FAILURES:
-            log.warning("transcript comparison failed for %s; transcribing", job.binary_path.name, exc_info=True)
-            return None
-        except Exception:  # noqa: BLE001 - a defect, logged as one; the recording is still transcribed (D7)
-            log.exception("transcript comparison broke for %s; transcribing", job.binary_path.name)
+        except Exception as error:  # noqa: BLE001 - logged as D7 says; the recording is still transcribed
+            transcript_links.log_failure(log, error, "transcript comparison failed for %s; transcribing", job.binary_path.name)
             return None
 
     def _reprocesses_completed(self, job: _Job) -> bool:

@@ -48,13 +48,29 @@ COMPARISON_SECONDS = 10 * 60.0
 #: on samples of its own text.
 QUERY_WORDS = 75
 
-#: The failures that a comparison expects: a page or an original that moved or cannot be read, and an index
-#: that cannot answer. A decoder or speech engine failure already ends `transcript_match.sample_recording`
-#: with None. Any other failure is a defect, and the worker logs it as an error.
-EXPECTED_FAILURES: tuple[type[Exception], ...] = (OSError, PathGuardError, sqlite3.Error)
+#: A page or an original that moved or cannot be read (D7).
+UNREADABLE: tuple[type[Exception], ...] = (OSError, UnicodeError, PathGuardError)
 
 #: The page fields that a comparison writes on a recording, in the order a page shows them.
 _WRITTEN = (TRANSCRIPTS, MATCHED, MATCHED_AT, TEXT_FROM)
+
+
+def expected_failure(error: BaseException) -> bool:
+    """Whether a failure that ended a comparison is one that it expects (D7): a page or an original that moved or
+    cannot be read, or an index that cannot answer. The worker logs it as a warning; any other failure is a defect,
+    which the worker logs as an error. An original that cannot be decoded and an engine that fails on a sample end
+    `transcript_match.sample_recording` with a warning of their own.
+    """
+    from . import lexstore
+
+    if isinstance(error, UNREADABLE):
+        return True
+    return isinstance(error, sqlite3.Error) and not lexstore.query_defect(error)
+
+
+def log_failure(logger: logging.Logger, error: BaseException, message: str, *args: object) -> None:
+    """Log a failure that ended a comparison or its recheck (D7): an expected one as a warning, a defect as an error."""
+    logger.log(logging.WARNING if expected_failure(error) else logging.ERROR, message, *args, exc_info=error)
 
 
 class Supplied(NamedTuple):
@@ -224,13 +240,18 @@ def link_writes(vault_root: Path, links: Iterable[tuple[str, Iterable[str]]]) ->
     for recording, transcripts in links:
         try:
             content, guard = read_guarded_text(vault_root, vault_root / recording)
-        except Exception:  # noqa: BLE001 - a recording that cannot be read gains no link
+        except UNREADABLE as error:
+            log.warning("transcript link: %s cannot be read, so it gains no link (%s)", recording, error)
             continue
         if TRANSCRIPTS in parse_frontmatter(content)[0]:
             continue
-        own = disclosure_of(vault_root, recording)
-        kept = [rel for rel in transcripts if own is not None and page_digest(vault_root, rel) is not None
-                and disclosure_of(vault_root, rel) == own]
+        try:
+            own = disclosure_of(vault_root, recording)
+            kept = [rel for rel in transcripts if own is not None and page_digest(vault_root, rel) is not None
+                    and disclosure_of(vault_root, rel) == own]
+        except Exception as error:  # noqa: BLE001 - a recheck that fails adds no link, as one that refuses (D7)
+            log_failure(log, error, "transcript link: the recheck of %s failed", recording)
+            continue
         if kept:
             writes.append(PlannedWrite(
                 vault_root / recording,
@@ -295,13 +316,14 @@ def disclosure_of(
     from . import access, document_containers
     from .governance import egress, raw_protection
     from .governance import policy as policy_module
+    from .governance.membership import MembershipUnresolved
 
     try:
         scopes = egress.file_scopes(vault_root, rel_path, policy_module.load(vault_root))[0]
         tier = access.access_tier(vault_root, rel_path)
         container = document_containers.parent_for_path(vault_root, rel_path)
-    except Exception:  # noqa: BLE001 - a page whose readers cannot be named is never used or linked
-        log.debug("transcript link: disclosure of %s unreadable", rel_path, exc_info=True)
+    except (*UNREADABLE, MembershipUnresolved) as error:
+        log.warning("transcript comparison: the readers of %s cannot be named, so it is not used (%s)", rel_path, error)
         return None
     return frozenset(scopes), tier, raw_protection.marked(rel_path), container
 
@@ -334,8 +356,8 @@ def _read(vault_root: Path, rel: str) -> _Page | None:
                 text = preserve.extracted_text(content)
         else:
             text = body
-    except Exception:  # noqa: BLE001 - a page that cannot be read whole is not compared
-        log.debug("transcript link: %s unreadable", rel, exc_info=True)
+    except UNREADABLE as error:
+        log.warning("transcript comparison: %s cannot be read whole, so it is not compared (%s)", rel, error)
         return None
     return _Page(rel, frontmatter, text, content_hash(content))
 
@@ -343,7 +365,8 @@ def _read(vault_root: Path, rel: str) -> _Page | None:
 def page_digest(vault_root: Path, rel: str) -> str | None:
     try:
         content, _guard = read_guarded_text(vault_root, vault_root / rel)
-    except Exception:  # noqa: BLE001 - an unreadable page has no digest to agree with
+    except UNREADABLE as error:
+        log.warning("transcript comparison: %s cannot be read, so it has no digest to agree with (%s)", rel, error)
         return None
     return content_hash(content)
 
@@ -460,10 +483,14 @@ def supply_holds(vault_root: Path, recording_rel: str, recording: Mapping[str, A
     """
     if TRANSCRIPTS in recording:
         return False
-    if page_digest(vault_root, supplied["text_from"]) != supplied["transcript_hash"]:
+    try:
+        if page_digest(vault_root, supplied["text_from"]) != supplied["transcript_hash"]:
+            return False
+        own = disclosure_of(vault_root, recording_rel)
+        return own is not None and all(disclosure_of(vault_root, rel) == own for rel in supplied["transcripts"])
+    except Exception as error:  # noqa: BLE001 - a recheck that fails refuses the supply, as one that refuses (D7)
+        log_failure(log, error, "transcript comparison: the recheck of %s failed", recording_rel)
         return False
-    own = disclosure_of(vault_root, recording_rel)
-    return own is not None and all(disclosure_of(vault_root, rel) == own for rel in supplied["transcripts"])
 
 
 # --- Comparison after publication (D3 step 2) ----------------------------------------
@@ -524,11 +551,11 @@ def compare_published(vault_root: Path, rel: str) -> list[tuple[str, tuple[str, 
 
     For a recording's text the candidates are other Sources with text; for any other Source's text they are
     recordings with text (D2). Each recording that has `transcripts` already, or that another policy covers,
-    gains nothing. None when the comparison could not run, so the stage is retried.
+    gains nothing. None when the index could not answer, so the stage is retried (D7).
     """
     page = _read(vault_root, rel)
     if page is None:
-        return None
+        return []
     if page.frontmatter.get("media_type") in media_engines.SPEECH_KINDS:
         if TRANSCRIPTS in page.frontmatter:
             return []

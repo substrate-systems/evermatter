@@ -2448,6 +2448,23 @@ def classify_sqlite_error(error: BaseException) -> str:
     return "unknown"
 
 
+def query_defect(error: sqlite3.Error) -> bool:
+    """Whether a failed catalogue read is a defect in the query rather than a catalogue that cannot answer.
+
+    A misused connection, and a generic SQLITE_ERROR that names no missing table or column (an FTS5 MATCH
+    syntax error, a malformed statement), come from the code. A lock, a busy, corrupt or missing file, and a
+    schema that a rebuild restores are a catalogue that cannot answer now.
+    """
+    if isinstance(error, (sqlite3.ProgrammingError, sqlite3.InterfaceError)):
+        return True
+    code = getattr(error, "sqlite_errorcode", None)
+    return (
+        isinstance(code, int)
+        and code & 0xFF == sqlite3.SQLITE_ERROR
+        and classify_sqlite_error(error) != "rebuildable"
+    )
+
+
 def lexical_path(vault_root: Path) -> Path:
     from . import state_paths
 
@@ -12798,13 +12815,14 @@ class LexicalStore:
 
     # -------------------------------------------------------------- search
 
-    def _note_query_failure(self, error: sqlite3.Error, message: str) -> None:
+    def _note_query_failure(self, error: sqlite3.Error, message: str, *, level: int = logging.INFO) -> None:
         """Decide retirement from a failed query, narrowly.
 
         Only a proven-fatal code (CORRUPT/NOTADB) retires the disposable
         sidecar for the process. A transient lock or an unclassified error
         degrades the current call only — the next request reopens and retries,
-        so a generic error must never set the sticky ``_failed`` flag.
+        so a generic error must never set the sticky ``_failed`` flag. `level`
+        is the log level of a failure that is not fatal.
         """
         if classify_sqlite_error(error) == "fatal":
             # A store-mode read failed on the store, not on this sidecar: nothing here retires.
@@ -12812,7 +12830,7 @@ class LexicalStore:
                 self._failed = True
             log.warning(message, error)
         else:
-            log.info(message, error)
+            log.log(level, message, error)
 
     def _serve_synced_live_catalog(
         self,
@@ -14526,7 +14544,9 @@ class LexicalStore:
                     )
                 ]
         except sqlite3.Error as error:
-            self._note_query_failure(error, "lexical phrase search declined (%s)")
+            if query_defect(error):
+                raise
+            self._note_query_failure(error, "lexical phrase search declined (%s)", level=logging.WARNING)
             return None
 
     def pages_of_types(self, file_types: Collection[str], *, after: str, limit: int) -> list[str] | None:
@@ -14546,7 +14566,9 @@ class LexicalStore:
                     )
                 ]
         except sqlite3.Error as error:
-            self._note_query_failure(error, "lexical file-type listing declined (%s)")
+            if query_defect(error):
+                raise
+            self._note_query_failure(error, "lexical file-type listing declined (%s)", level=logging.WARNING)
             return None
 
     def page_eligibility_rows(

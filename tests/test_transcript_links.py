@@ -667,29 +667,42 @@ def test_a_transcript_that_changed_before_the_commit_is_compared_again(vault, sp
     assert fields["text_from"] == link(subtitles) and "a person corrected this line" in body
 
 
-@pytest.mark.parametrize("failure", ["sampling", "search"])
+@pytest.mark.parametrize("failure", ["engine unavailable", "engine defect", "disclosure defect", "search defect"])
 @needs_decoder
 def test_a_comparison_that_fails_leaves_the_recording_to_the_speech_engine(vault, speech, monkeypatch, caplog, failure):
-    def fails(*_args, **_kwargs):
-        raise RuntimeError("the comparison cannot run")
+    """An engine that cannot run is expected, and the log shows it as a warning. Any other failure is a defect,
+    which the log shows as an error with its traceback, wherever in the comparison it happens."""
+    from exomem import document_containers, lexstore
 
-    from exomem import lexstore
+    def raises(error: Exception):
+        def fail(*_args, **_kwargs):
+            raise error
 
-    if failure == "sampling":
-        monkeypatch.setattr(extract, "get_transcriber", lambda: type("Broken", (), {"transcribe": fails})())
-    else:
-        monkeypatch.setattr(lexstore, "phrase_candidates", lambda *_args, **_kwargs: fails())
+        return fail
+
     file(vault, "talk.srt", srt(speech["talk"]).encode())
     run_worker(vault)
+    if failure == "engine unavailable":
+        broken = raises(extract.ExtractionUnavailable("no speech engine is installed"))
+        monkeypatch.setattr(extract, "get_transcriber", lambda: type("Broken", (), {"transcribe": broken})())
+    elif failure == "engine defect":
+        broken = raises(TypeError("the engine adapter passed the wrong argument"))
+        monkeypatch.setattr(extract, "get_transcriber", lambda: type("Broken", (), {"transcribe": broken})())
+    elif failure == "disclosure defect":
+        monkeypatch.setattr(document_containers, "parent_for_path", raises(TypeError("the container lookup broke")))
+    else:
+        monkeypatch.setattr(lexstore, "phrase_candidates", raises(RuntimeError("the search broke")))
     recording = file(vault, "talk.wav", wav())
     run_worker(vault)
 
     fields, _body = page(vault, recording)
     assert speech["transcribed"] == ["talk.wav"]
     assert fields["extracted_by"] == "scripted-engine" and "text_from" not in fields
-    # An engine that cannot hear is expected; a search that breaks is a defect, which the log shows as an error.
-    errors = [record for record in caplog.records if record.levelno >= logging.ERROR and "transcript comparison" in record.getMessage()]
-    assert bool(errors) is (failure == "search")
+    logged = [record for record in caplog.records if "transcript comparison" in record.getMessage()]
+    errors = [record for record in logged if record.levelno >= logging.ERROR and record.exc_info]
+    assert bool(errors) is (failure != "engine unavailable"), [record.getMessage() for record in logged]
+    if failure == "engine unavailable":
+        assert any(record.levelno == logging.WARNING for record in logged)
 
 
 @needs_decoder
