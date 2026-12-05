@@ -55,9 +55,13 @@ _ISSUER_ADMISSION_SECONDS = 2.0
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_ADMISSION_CAPACITY = 2
+# The checks of a reply's save notice have a pool of their own, so an exact receipt lookup that holds its slot for a
+# 6.2 s round cannot starve them and make a named failure fall back to the count.
+_ISSUER_NOTICE_CAPACITY = 2
 _ISSUER_RELEASE_CONDITION = threading.Condition()
 _ACTIVE_RELEASE_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _ACTIVE_ADMISSION_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
+_ACTIVE_NOTICE_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
 # One exact lookup runs this many issuer checks: before its store read, after it, and the transport's final check.
 _EXACT_LOOKUP_ISSUER_CHECKS = 3
@@ -74,14 +78,19 @@ _REFERENCE_SLOT_POLL_SECONDS = 0.01
 class _IssuerReleaseSlot:
     """Limit each login to one check for each kind of issuer work."""
 
-    def __init__(self, login: tuple[str, ...], *, admission: bool = False, exact: bool = False) -> None:
+    def __init__(self, login: tuple[str, ...], *, admission: bool = False, exact: bool = False,
+                 notice: bool = False) -> None:
         self.login = login
         self.key = (login, exact)
         self.admission = admission
         self.exact = exact
-        self.active = _ACTIVE_ADMISSION_LOGINS if admission else _ACTIVE_RELEASE_LOGINS
-        self.capacity = _ISSUER_ADMISSION_CAPACITY if admission else _ISSUER_RELEASE_CAPACITY
-        self.client_capacity = 1 if admission else _ISSUER_RELEASE_CLIENT_CAPACITY
+        self.notice = notice
+        # Admission and notice checks each draw on a small pool of their own.
+        self.active = (_ACTIVE_ADMISSION_LOGINS if admission
+                       else _ACTIVE_NOTICE_LOGINS if notice else _ACTIVE_RELEASE_LOGINS)
+        self.capacity = (_ISSUER_ADMISSION_CAPACITY if admission
+                         else _ISSUER_NOTICE_CAPACITY if notice else _ISSUER_RELEASE_CAPACITY)
+        self.client_capacity = 1 if admission or notice else _ISSUER_RELEASE_CLIENT_CAPACITY
 
     def acquire(self, *, timeout: float) -> bool:
         def available():
@@ -90,7 +99,7 @@ class _IssuerReleaseSlot:
                     or len(client_slots) >= self.client_capacity):
                 return False
             # Keep one slot free from non-exact work at both limits.
-            return (self.exact or self.admission
+            return (self.exact or self.admission or self.notice
                     or (sum(not slot.exact for slot in self.active.values()) < self.capacity - 1
                         and sum(not slot.exact for slot in client_slots) < self.client_capacity - 1))
 
@@ -196,9 +205,12 @@ class StatusUnavailable(Exception):
     """The service could not check the login or the store in time, so the outcome is unknown."""
 
 
-def release_state(principal: RequestPrincipal, *, exact: bool = False) -> auth_sessions.OriginLogin:
-    """Recheck a signed login without accepting stale personal connector evidence."""
-    return _issuer_state(principal, admission=False, exact=exact)
+def release_state(principal: RequestPrincipal, *, exact: bool = False, notice: bool = False) -> auth_sessions.OriginLogin:
+    """Recheck a signed login without accepting stale personal connector evidence.
+
+    `notice` draws the check from the pool of a reply's save notice, which no exact receipt lookup holds.
+    """
+    return _issuer_state(principal, admission=False, exact=exact, notice=notice)
 
 
 def can_release(principal: RequestPrincipal, *, exact: bool = False) -> bool:
@@ -209,7 +221,8 @@ def admission_authority(principal: RequestPrincipal) -> auth_sessions.OriginLogi
     return _issuer_state(principal, admission=True)
 
 
-def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool = False) -> auth_sessions.OriginLogin:
+def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool = False,
+                  notice: bool = False) -> auth_sessions.OriginLogin:
     if cloud_cell.is_cloud_issuer_family(principal.issuer_family):
         # The cell relies on the gateway's request proof. Personal issuer checks cannot verify it.
         return auth_sessions.OriginLogin.VALID
@@ -220,7 +233,8 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
     reservation = None if admission else _REFERENCE_ISSUER.get()
     if reservation is not None and reservation.slot.login != login:
         return auth_sessions.OriginLogin.NOT_VALID
-    slot = reservation if reservation is not None else _IssuerReleaseSlot(login, admission=admission, exact=exact)
+    slot = (reservation if reservation is not None
+            else _IssuerReleaseSlot(login, admission=admission, exact=exact, notice=notice))
     # An exact read names a save its sender made, so it gets the allowance that save's own login check had.
     exact_read = exact or reservation is not None and reservation.slot.exact
     check = _ISSUER_ADMISSION_SECONDS if exact_read else _ISSUER_RELEASE_SECONDS
@@ -248,6 +262,7 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
         log_event(_log, logging.INFO, "receipt_issuer_unavailable", fields={
             "request_id": canonical_request_id(peek_request_id()),
             "admission": admission,
+            "notice": notice,
             "exact": exact or reservation is not None,
             "phase": unavailable_at,
             "elapsed_ms": round((time.monotonic() - started) * 1000, 2),

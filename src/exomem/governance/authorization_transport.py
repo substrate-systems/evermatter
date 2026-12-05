@@ -821,6 +821,11 @@ def release_receipt(
     if unsettled is not None:
         steps.append(partial(write_intake.render_unsettled_writes, unsettled if may_name else None))
     if fallback is not None and not may_name:
+        # The names stay out of a reply whose login the issuer could not confirm. Say so in the log: the person
+        # sees only the count, and nothing else would show why a named failure went unnamed.
+        log_event(_call_log, logging.WARNING, "save_notice_names_withheld", fields={
+            "reason": "final_login_check_not_confirmed",
+        })
         steps.append(lambda payload: write_intake_notice.without_names(payload, fallback))
     if not steps:
         return result

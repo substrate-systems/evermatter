@@ -3670,8 +3670,10 @@ class ReceiptDelivery:
                     _name_receipt(error, *self.accepted_save)
                 raise
         else:
+            # A reply whose only reason to check is its save notice draws on the notice's own pool of checks.
+            notice = self.notice_without_names is not None and not self.receipt and self.read_reservation is None
             with write_intake_access.receipt_issuer_binding(self.read_reservation):
-                state = write_intake_access.release_state(principal)
+                state = write_intake_access.release_state(principal, notice=notice)
             if self.counts and state is auth_sessions.OriginLogin.UNREADABLE:
                 raise _ReceiptCountsUnavailable
             if state is not auth_sessions.OriginLogin.VALID:

@@ -6,6 +6,7 @@ intake drainer (the `drainer` fixture); stdio and the CLI run none.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 import types
@@ -25,7 +26,7 @@ from exomem import (
     write_intake_settle,
 )
 from exomem import write_intake_kept as kept
-from exomem.governance import connector_boundary
+from exomem.governance import authorization_transport, connector_boundary
 from exomem.governance.principal import (
     ClientBinding,
     OriginSessionBinding,
@@ -390,3 +391,52 @@ def test_a_save_with_neither_title_nor_note_is_named_by_the_tool_the_caller_sees
 
     assert notice.splitlines()[1].startswith("Not confirmed: create_note. It may have landed")
     assert block is not None and block["saves"][0]["command"] == "create_note"
+
+
+# --------------------------------------------------------------------------- the notice's own login check
+
+
+def test_the_notices_login_check_has_slots_that_an_exact_receipt_lookup_cannot_hold(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the notice's login check queued behind exact receipt lookups, which hold their slots through a
+    multi-second round, so a reply fell back to its count while one ran."""
+    monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0)
+    sender = _login("login-a")
+    lookups = [write_intake_access._IssuerReleaseSlot(  # noqa: SLF001
+        write_intake_access._release_login(_login(name)), exact=True) for name in ("login-a", "login-b")]  # noqa: SLF001
+    assert all(lookup.acquire(timeout=0) for lookup in lookups)
+    try:
+        with write_intake.receipt_delivery() as notice_only:
+            notice_only.notice_without_names = "1 save failed; see review."
+            checked = notice_only.check_release(sender, has_unsettled=True)
+        blocked = write_intake_access.release_state(sender)
+    finally:
+        for lookup in lookups:
+            lookup.release()
+
+    assert checked is True
+    assert blocked is auth_sessions.OriginLogin.UNREADABLE
+
+
+def test_a_notice_that_goes_without_names_logs_why(
+    vault: Path, managers, drainer, monkeypatch, caplog,
+) -> None:
+    """Defect: a final login check that the issuer could not confirm turned a named failure into its count with no
+    trace, so nobody could tell why the names were missing."""
+    sender = _login("login-a")
+    _keep_as(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    state = {"login": auth_sessions.OriginLogin.VALID}
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_kwargs: state["login"])
+
+    with write_intake.receipt_delivery() as delivery:
+        named = _notice_for(vault, sender)
+        state["login"] = auth_sessions.OriginLogin.UNREADABLE
+        with caplog.at_level(logging.WARNING):
+            reply = authorization_transport.release_receipt(
+                delivery, sender, {"save_notice": named}, check_boundary=lambda: None, rewrite=lambda apply: apply({"save_notice": named}),
+            )
+
+    assert reply["save_notice"] == "1 save failed; see review."
+    assert "save_notice_names_withheld" in caplog.text
