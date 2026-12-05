@@ -369,3 +369,19 @@ A key watcher SHALL run outside the cluster, at least hourly, with keys that can
 
 - **WHEN** a key removes the default retention of the backup bucket
 - **THEN** the key watcher raises an alert at its next run, and every version locked before the change stays locked
+
+### Requirement: The controller runs under a narrower seccomp profile when the operator enables it
+
+When the operator enables it, `cellctl`'s Pod SHALL run under a seccomp profile that removes named syscall families from the container runtime's default. The Pod SHALL start only on a node that holds that exact profile.
+
+#### Scenario: A removed call fails
+- **WHEN** `cellctl` runs under the profile and a process in its container calls `splice`, `ptrace`, `msgget` or `memfd_create`, or opens an `AF_TIPC` socket
+- **THEN** the call fails with `EPERM`, and an `AF_INET` socket still opens
+
+#### Scenario: A node lacks the profile
+- **WHEN** the operator enables the profile and no amd64 node carries the label for its digest
+- **THEN** `cellctl`'s Pod stays Pending, and no cell stops serving
+
+#### Scenario: The generated profile drifts
+- **WHEN** the committed profile differs from what the generator produces
+- **THEN** CI fails

@@ -60,6 +60,7 @@ The adversary has code execution inside the `cellctl` pod, with its environment,
 | Protected executor (D4) | Opening a restore writer, a write permission or a storage binding with `cellctl`'s authority; a restore onto a volume other than the confirmed destination | A compromised executor. It can record any volume as a cell's first binding, because `StorageBindings.bind` takes the first binding on trust. It can open fences. It can obtain signatures for confirmed restores with a physical device ID that it chooses. A faulty kubelet, CSI driver or node, or an etcd restore that diverges from the nodes, can mount another volume than the API names |
 | Cell-held backup keys (D5) | Decrypting any backup with what `cellctl` holds | The operator opening the escrow copy with their presence |
 | Key custodian and key watcher (D9) | Creating an object-store key with any capability; changing the backup bucket's lock settings unnoticed | A compromised custodian or node, within the cell-data account |
+| cellctl seccomp profile (D10) | Reaching the node kernel from `cellctl` through a syscall that `cellctl` never makes | A kernel bug in a syscall that the profile allows; anything inside `cellctl`'s own authority |
 | Independent attack alerts (D7) | A compromise that stays unnoticed | Root on the node suppressing events before they leave it |
 
 ## Decisions
@@ -537,6 +538,21 @@ It cannot shorten or remove an existing compliance lock, and it cannot switch Ob
     - a placement that keeps every cell off the custodian's node, such as a taint that no cell tolerates, or anti-affinity;
     - a sandbox runtime, where every cell sets a `runtimeClassName`.
 - Keys created ahead of time outside the cluster would remove key creation from the cluster. That option stays open (Open Questions).
+
+### D10. cellctl's Pod runs under a narrower seccomp profile than the runtime default
+
+The adversary starts inside `cellctl`'s Pod. Its next step out is the node kernel: on one node, that reaches every cell volume and the key custodian. Under `RuntimeDefault`, containerd's default profile still allows calls that `cellctl` never makes and that kernel exploits often use: the pipe-splicing calls, System V message queues, the extended-attribute setters, `memfd_create`, `execveat`, `ptrace` and the cross-process memory calls, every socket family but `AF_ALG`, and the 32-bit x86 and x32 entry points.
+
+**Decision.** `cellctl` gets a Localhost profile built from containerd's own default, minus those calls. It does not get an allowlist recorded from traces.
+- A generator calls the default-profile function of the containerd release that K3s ships, for a container with no capabilities. It then removes the named calls, keeps only `AF_UNIX`, `AF_INET`, `AF_INET6` and `AF_NETLINK` sockets, and keeps only the x86-64 architecture. The generator writes the chart's profile file. CI regenerates it and fails on any difference.
+- The profile is static. A later containerd may add a syscall to its default; this profile does not gain it.
+- A denied call returns `EPERM`. The profile sets no log flag, because a caller could otherwise flood the node's audit stream.
+- The chart value `cellctl.seccompProfile` defaults to `RuntimeDefault`. With `Localhost`, the Pod names the file by its digest and selects only amd64 nodes that carry the label for that digest. The k3s role installs the file and sets that label, so the Pod never starts on a node without the exact file. On no such node it stays Pending. Tenants keep serving, because cells do not depend on `cellctl` running.
+- The operator turns it on or off with a Helm upgrade. A release deploy cannot, because the chart's `exomem-image-only-deploy` policy admits only image changes from it.
+
+**Why default-minus.** A recorded allowlist is narrower, but it fails closed on any path that the recording missed, in the process that runs every cell's lifecycle. Default-minus removes only calls that a Python control loop with no subprocesses has no use for. A wrong removal shows at start-up or in the rehearsal, which runs `cellctl`'s real loop under the profile on every chart change and probes the removed calls.
+
+**Scope.** This covers `cellctl`'s Pod only. Cells take the same shape in a later change, which must also handle the image builder, which cannot run under a custom profile, and the two specs that now require `RuntimeDefault` for cells.
 
 ## Early check evidence
 

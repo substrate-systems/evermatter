@@ -58,3 +58,9 @@
 ## 8. Egress (later phase)
 
 - [ ] 8.1 Add the platform egress proxy and narrow cell Job egress to it.
+
+## 9. Controller seccomp
+
+- [ ] 9.1 Generate `cellctl`'s profile from containerd's default minus the D10 families. Render it through `cellctl.seccompProfile`, install and label it through the k3s role, and run every rehearsal's `cellctl` under it with a probe of the removed calls.
+- [ ] 9.2 Operator: install the profile on every node, deploy with `cellctl.seccompProfile=Localhost`, and confirm `cellctl`'s rollout and a clean pass.
+- [ ] 9.3 Give cells the same shape, after the image builder and the cell specs that require `RuntimeDefault` are settled.
