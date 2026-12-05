@@ -92,8 +92,12 @@ class PublicationPolicySnapshot:
     fingerprint: str
 
 
+#: The access file's name at the managed root, for the code that must tell a user's file from the policy file.
+ACCESS_FILENAME = "_access.yaml"
+
+
 def access_config_path(vault_root: Path) -> Path:
-    return managed_root(vault_root) / "_access.yaml"
+    return managed_root(vault_root) / ACCESS_FILENAME
 
 
 def _load_config(vault_root: Path) -> dict[str, list[str]]:

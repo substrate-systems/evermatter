@@ -8,7 +8,7 @@ A vault SHALL have a single managed root: the folder that holds `_Schema/`. In `
 - No record and `_Schema/` at the vault root only SHALL refuse with an error that names the missing record.
 - No record and `_Schema/` in both the vault root and a wrapper folder SHALL give `nested` and list the vault-root folder as a leftover, because a relayout that is still pending has its own marker refusal and a `root` vault always has its record, so the vault-root folder is a stray folder beside a `nested` vault.
 
-Each `unmanaged` entry SHALL be a single top-level name: not empty, with no `/` and no leading dot. A record that lists any other value SHALL refuse resolution with an error that names the entry and the fix, because such an entry matches no top-level name and its folder would be managed with no word.
+Each `unmanaged` entry SHALL be a single top-level name: not empty, with no `/` and no leading dot. A record that lists any other value SHALL refuse resolution with an error that names the entry and the fix, because such an entry matches no top-level name and its folder would be managed with no word. An `unmanaged` entry SHALL NOT name a top-level folder or file that the product owns at the managed root: a collection layer, a machinery folder such as `_trash`, the access file, the area of a registered type or a name that `exomem init` creates. The product writes into such a name, so a listed entry would leave a folder outside the managed root that the product still writes into, or refuses its own feature in. `exomem init` SHALL refuse a folder that already holds such a name, naming the entry and both ways out: move it away, or start a `nested` vault.
 
 The refusal SHALL name the remedy: `_Schema/` only at the vault root means the vault was laid out as `root`, so the remedy is a `root` record there, because reading it as `nested` would hide every page and write a new wrapper. While a record exists, a leftover second `_Schema/` folder SHALL be reported by status and doctor and SHALL NOT be refused, because both folders exist during the relayout's projection window. While no record exists, the vault-root folder beside a wrapper folder SHALL be reported the same way, with a remedy that names both ways out: remove the stray folder after checking that it holds nothing the wrapper's lacks, or write a `root` record when the vault root is the managed root. A record that names the wrong layout hides every page. A requirement that names `Knowledge Base/<rest>` SHALL mean `<managed root>/<rest>`, except that in `root` layout `Knowledge Base/Notes/<Area>/<rest>` SHALL mean `<Area>/<rest>` for a compiled area `<Area>`, because the `Notes/` level drops. An existing vault SHALL keep its layout until a relayout moves it, and an upgrade SHALL NOT move any file.
 
@@ -63,6 +63,17 @@ The refusal SHALL name the remedy: `_Schema/` only at the vault root means the v
 - **WHEN** a layout record lists `Reference/Old` under `unmanaged`
 - **THEN** resolution refuses and the error names `Reference/Old`
 - **AND** the error says to write a single top-level name or remove the entry
+
+#### Scenario: A record entry that the product owns is refused
+- **WHEN** a layout record lists `Records` under `unmanaged`
+- **THEN** resolution refuses and the error names `Records`
+- **AND** the error says to remove the entry and move the folder out of the vault root
+
+#### Scenario: Init refuses a folder that holds a name the product owns
+- **WHEN** `exomem init` creates a `root` vault in a folder that already holds `_trash/`
+- **THEN** it refuses with an error that names `_trash`
+- **AND** the error names both ways out: move the folder away, or run `init --layout nested`
+- **AND** no file changes
 
 #### Scenario: A recorded layout decides between two roots
 - **WHEN** a layout record says `root` and both the vault root and a wrapper folder hold `_Schema/`, as during the relayout's projection window

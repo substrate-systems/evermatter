@@ -123,6 +123,35 @@ def test_an_entry_that_carries_a_name_init_creates_is_refused_before_anything_is
     assert sorted(path.name for path in vault.iterdir()) == ["index.md", "insights"]
 
 
+@pytest.mark.parametrize(
+    ("name", "is_folder"),
+    [
+        ("_trash", True),  # machinery folder: `op_delete` would write into it and `recover_from_trash` would refuse
+        ("Records", True),  # collection layer: a `record_memory` create would refuse as outside the governed vault
+        ("_compiled", True),  # a vault-canonical family of the reserved-path registry
+        ("_access.yaml", False),  # the access file would be read as the vault's policy
+    ],
+)
+def test_an_entry_that_carries_a_name_the_product_owns_is_refused_not_listed(
+    tmp_path: Path, name: str, is_folder: bool
+) -> None:
+    """Listed as unmanaged, such a name stays outside the managed root and the product then writes into it or refuses its own feature."""
+    vault = tmp_path / "owned"
+    vault.mkdir()
+    if is_folder:
+        (vault / name).mkdir()
+    else:
+        (vault / name).write_text("readonly: []\n", encoding="utf-8")
+
+    with pytest.raises(LayoutError) as refused:
+        init.init_vault(vault, initialize_state=False, vault_layout="root")
+
+    assert refused.value.code == "INIT_NAME_TAKEN"
+    assert name in refused.value.message
+    assert "--layout nested" in refused.value.remediation
+    assert [path.name for path in vault.iterdir()] == [name]
+
+
 def test_init_never_converts_a_vault(tmp_path: Path) -> None:
     for existing, other in (("nested", "root"), ("root", "nested")):
         vault = tmp_path / existing

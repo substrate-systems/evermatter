@@ -38,13 +38,13 @@ _SCAFFOLD = Path(__file__).parent / "_scaffold"
 NEW_VAULT_LAYOUT = Layout.ROOT
 
 
-def _area_folders(vault_layout: Layout, vault_root: Path) -> tuple[str, ...]:
+def _area_folders(vault_layout: Layout, vault_root: Path | None) -> tuple[str, ...]:
     """The typed folder tree laid down up-front: every shipped type's area, and a group per core entity type.
 
     The note-type registry names the areas and `vault_layout` places them. A `root` vault also gets
     every area its registries define, so an overlay-defined compiled type has its folder after an
-    overlay too. Deeper folders (Sources/Articles, Notes/Research/<Project>, ...) are created on
-    demand by the writers.
+    overlay too. Without a `vault_root` only the shipped areas count. Deeper folders
+    (Sources/Articles, Notes/Research/<Project>, ...) are created on demand by the writers.
     """
     folders: list[str] = []
     for note_type in note_types.shipped():
@@ -54,7 +54,7 @@ def _area_folders(vault_layout: Layout, vault_root: Path) -> tuple[str, ...]:
         folders.append(area)
         if note_types.entity(note_type):
             folders.extend(f"{area}/{definition.folder}" for definition in ENTITY_TYPE_REGISTRY)
-    if vault_layout is Layout.ROOT:
+    if vault_layout is Layout.ROOT and vault_root is not None:
         folders.extend(sorted(layout.load_registry(vault_root).areas))
     return tuple(dict.fromkeys(folders))
 
@@ -396,30 +396,43 @@ def layout_for(vault_root: Path) -> tuple[Layout, bool]:
     return (existing or NEW_VAULT_LAYOUT, existing is not None)
 
 
+def created_names(vault_root: Path, *, overlay: bool = True) -> frozenset[str]:
+    """The top-level names that `init` creates in a new `root` vault at `vault_root`.
+
+    They are the scaffold's folders and files and the area of each registered type. `overlay` False
+    leaves out the areas that the vault's own registries define, for a caller that runs while the
+    layout is still being resolved and so cannot read them.
+    """
+    folders, files = _scaffold_plan(vault_root, Layout.ROOT)
+    names = {
+        path.relative_to(vault_root).parts[0] for path in (*folders, *(dest for _src, dest in files))
+    }
+    areas = _area_folders(Layout.ROOT, vault_root if overlay else None)
+    return frozenset(names | {area.partition("/")[0] for area in areas})
+
+
 def _unmanaged_entries(vault_root: Path) -> list[str]:
     """The top-level entries that a new `root` vault's folder already holds, for the layout record to list (O4).
 
     A dot name and the import staging folder are outside the managed root without a listing. An entry
-    that carries a name `init` creates is refused rather than listed: a listed entry is outside the
-    managed root, so the scaffold would either overwrite it or hide it. The refusal costs a user with
-    such a folder a second run with `--layout nested`, and it keeps their files from becoming pages unasked.
+    that carries a name the product owns at the managed root (`layout.product_names`) is refused rather
+    than listed: a listed entry is outside the managed root, so the product would write into it or
+    refuse its own feature there (a `_trash/` folder that is not the trash, a `Records/` folder that
+    no collection governs). The refusal costs a user with such a folder a second run with
+    `--layout nested`, and it keeps their files from becoming pages unasked.
     """
     held = sorted(
         entry.name
         for entry in os.scandir(vault_root)
         if not outside_managed_root(entry.name, layout=Layout.ROOT, unmanaged=())
     )
-    folders, files = _scaffold_plan(vault_root, Layout.ROOT)
-    created = {
-        vault_name_key(path.relative_to(vault_root).parts[0])
-        for path in (*folders, *(dest for _src, dest in files))
-    } | {vault_name_key(area.partition("/")[0]) for area in _area_folders(Layout.ROOT, vault_root)}
-    taken = [name for name in held if vault_name_key(name) in created]
+    owned = layout.product_names(vault_root)
+    taken = [name for name in held if vault_name_key(name) in owned]
     if taken:
         raise layout.LayoutError(
             "INIT_NAME_TAKEN",
-            f"{vault_root} holds {', '.join(taken)}, and a new root vault creates a folder or file "
-            "of that name.",
+            f"{vault_root} holds {', '.join(taken)}, and a root vault keeps a folder or file of that "
+            "name for its own pages and files.",
             f"Move {', '.join(taken)} out of {vault_root}, or run `evermatter init --layout nested` to "
             f"keep it beside the {managed_root_rel(layout=Layout.NESTED)} folder.",
         )
