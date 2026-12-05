@@ -2318,7 +2318,7 @@ def _enroll_speaker_main(argv: list[str]) -> int:
             "sidecar — desk-side admin, never an MCP tool. Re-enrolling the same name running-averages "
             "the centroid over samples. From an audio sample: evermatter enroll-speaker --name Alice --self "
             "alice-sample.wav. From a recording's Source: evermatter enroll-speaker --name Alice "
-            "--recording 'Knowledge Base/Evidence/Audio/talk.m4a' --label 'Speaker A' shows the "
+            f"--recording '{managed_join('Evidence/Audio/talk.m4a')}' --label 'Speaker A' shows the "
             "label's lines and asks before it reads the audio."
         ),
     )
