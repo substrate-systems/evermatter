@@ -398,12 +398,16 @@ def _source_session_destination(vault_root: Path, target: dict, *, size: int, sh
 
 def _source_upload_receipt(vault_root: Path, result: dict) -> dict:
     """Return custody without exposing the canonical writer's corpus advisories."""
-    from . import source_coverage
+    from . import source_coverage, table_calls
 
     # These fields are the closed upload protocol; corpus advisories require governed command release.
     receipt = {key: result[key] for key in ("path", "ref", "artifact_path", "hash", "hash_algorithm", "size")
                if key in result}
     receipt["semantic_compilation"] = source_coverage.compilation_guidance(vault_root, [result["path"]])
+    if isinstance(artifact := result.get("artifact_path"), str) and (
+        tables := table_calls.stored_reply(vault_root, source_ref=artifact, artifact_path=artifact)
+    ) is not None:
+        receipt["tables"] = tables
     return receipt
 
 

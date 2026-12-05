@@ -114,6 +114,28 @@ def _filed_original(root: Path, page_path: str, artifact_path: str | None) -> tu
     return (None if len(original) > DATASET_PREVIEW_BYTES else original), len(original)
 
 
+def stored_reply(vault_root: Path, *, source_ref: str, artifact_path: str) -> dict[str, Any] | None:
+    """The `tables` section for a save door that stored a data file at `artifact_path` without inspecting it.
+
+    `preserve` inspects the file it stores and builds this section itself; a Source save stores the file as it came, so
+    its door reads the stored copy back here, after its commit and outside the mutation boundary.
+    """
+    import io
+
+    from .source_inspection import inspect_source, is_dataset_name
+
+    if not is_dataset_name(artifact_path):
+        return None
+    root = Path(vault_root)
+    try:
+        original, size = _filed_original(root, source_ref, artifact_path)
+    except OSError:  # the file is kept; only the hint about its rows is lost
+        log.warning("reading back a saved data file for its tables failed", exc_info=True)
+        return {"listed": None, "text": "The tables of this file could not be listed."}
+    inspection = inspect_source(io.BytesIO(original or b""), filename=Path(artifact_path).name, size=size)
+    return save_reply(root, source_ref=source_ref, inspection=inspection)
+
+
 def filing_reply(vault_root: Path, filed: Iterable[tuple[str, str, str | None]]) -> dict[str, Any] | None:
     """The `tables` section of a finished `imports.file` reply, or None when it filed no data file.
 

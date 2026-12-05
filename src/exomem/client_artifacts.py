@@ -30,6 +30,7 @@ from . import (
     request_budget,
     sensitivity_classes,
     source_result_attribution,
+    table_calls,
 )
 from .cli_ops import OpError
 from .mutation_terminal import as_reused, unapplied_parts
@@ -2209,6 +2210,10 @@ def _commit_staged_sources(
                 }
                 if transcript:
                     outcomes[index]["transcription"] = {"state": "recorded", "page": payload["path"]}
+                if isinstance(stored_path, str) and (
+                    tables := table_calls.stored_reply(vault_root, source_ref=stored_path, artifact_path=stored_path)
+                ) is not None:
+                    outcomes[index]["tables"] = tables
                 if isinstance(payload.get("document_container"), Mapping):
                     outcomes[index]["document_container"] = dict(payload["document_container"])
                 if identity is not None:
@@ -2614,6 +2619,8 @@ def preserve_artifacts(
                     outcomes[index]["caption"] = {"state": "recorded", "page": payload.get("sidecar_path")}
                     outcomes[index]["warnings"] = [*caption_warnings, *outcomes[index]["warnings"]]
                 _add_citation(outcomes[index], payload.get("sidecar_path"))
+                if isinstance(payload.get("tables"), Mapping):
+                    outcomes[index]["tables"] = payload["tables"]
             except (PreserveError, SafeFetchError) as error:
                 outcomes[index] = _failed(artifact.file_id, error)
             except OpError as error:
