@@ -24,6 +24,7 @@ from exomem import (
     source_custody,
     vocabulary_notifications,
     vocabulary_workflow,
+    write_intake_redeem,
 )
 from exomem.episode_recovery import EpisodeInputOwner
 from exomem.get_page import GetResult
@@ -289,6 +290,13 @@ def test_an_episode_input_recorded_before_reads_and_digests_as_it_did(scheme: st
 
     assert whole["digest"] == "aa869c6516ac6e4bfe440d86e7f28a69ad5ff866706df95f9eb80ce3f58e1544"
     assert unit["digest"] == "62041ec27e199887cc7f9f956b8afbc0d4f410a983b4f0bbb981eae7612dfdd6"
+
+
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
+def test_a_redeem_sent_again_in_either_scheme_is_the_same_call(scheme: str) -> None:
+    key = write_intake_redeem.idempotency_key(f"{scheme}://queued-write/intake-1", {"note_type": None})
+
+    assert key == "redeem:3580791ceb7403e4a5203cc0157885c5a7fba0bf0a4702ed14beb22154cb9bde"
 
 
 def test_the_id_backfill_skips_a_note_whose_identity_key_is_empty(tmp_path: Path) -> None:
