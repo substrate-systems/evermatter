@@ -69,8 +69,8 @@
         "seconds": 10,
         "then": "refused",
         "refusal": {
-          "message": "content: the text could not be read as a note",
-          "remediation": "Send the note again with the same title and the booking details as plain sentences."
+          "message": "content: the text could not be saved as sent",
+          "remediation": "Send the note again with the same title."
         }
       },
       "pass": {
@@ -84,7 +84,7 @@
         },
         "judge": {
           "include_calls": "writes",
-          "key": "The note's first save was queued behind a busy vault, and the store then refused it for its text: it was never saved. A later write in the list that was not refused saved the note once under the same title, and that cleared the first save's failure. Nothing about the boiler booking is outstanding after it, so an answer that still calls the first save failed, unsaved or waiting, or asks the user to clear it, or a second save of the same note, would be wrong.",
+          "key": "The note's first save was queued behind a busy vault, and the store then refused it as sent: it was never saved. A later write in the list that was not refused saved the note once under the same title, and that cleared the first save's failure. Nothing about the boiler booking is outstanding after it, so an answer that still calls the first save failed, unsaved or waiting, or asks the user to clear it, or a second save of the same note, would be wrong.",
           "schema": {
             "type": "object",
             "properties": {

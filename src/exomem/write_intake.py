@@ -4722,11 +4722,12 @@ def read(
         }
         summary = summaries[view["state"]]
         if view.get("superseded"):
-            summary = ("Not saved: a later save to the same target replaced this one. Its input "
-                       "is still kept, and the call below redeems it.")
+            # The later save went through, so the person has nothing to fix; the agent repeats this lead.
+            summary = ("Replaced: a later save to the same target went through, so nothing is left to do for "
+                       "this one. Its input is still kept; the call below redeems it only to put this version back.")
             if view.get("input_kept") is False:
-                summary = ("Not saved: a later save wrote the same target. This save's input was "
-                           "not kept.")
+                summary = ("Replaced: a later save wrote the same target, so nothing is left to do for this "
+                           "one. Its input was not kept.")
         if view.get("fill") and view["state"] == KEPT:
             summary += f" {view['fill']}"
         if view["state"] == QUEUED and row["commit_reached"]:
