@@ -4148,12 +4148,21 @@ def _resolve_source_kind_argument(
 ) -> str:
     """Collapse the two names for the source-kind axis into the kind to file under.
 
+    Neither supplied is refused for an agent and recorded as `unclassified` when no
+    agent is in the loop (`add.capture_kind`).
+    """
+    return add_module.capture_kind(
+        vault_root, _supplied_source_kind(source_type, source_kind), unattended=_unattended_capture()
+    )
+
+
+def _supplied_source_kind(source_type: str | None, source_kind: str | None) -> str | None:
+    """The kind a capture names, from either of its two names, or None when it names none.
+
     `source_kind` is the preferred name and `source_type` the original; they are
     the same axis, so a conflict between them cannot be resolved by preferring
     one. Refusing is the only honest answer — silently ignoring an explicit
-    argument is worse than a visible error. Neither supplied is refused for an
-    agent and recorded as `unclassified` when no agent is in the loop
-    (`add.capture_kind`).
+    argument is worse than a visible error. It reads no vault state.
     """
     supplied_type = (source_type or "").strip()
     supplied_kind = (source_kind or "").strip()
@@ -4171,9 +4180,7 @@ def _resolve_source_kind_argument(
                 )
         except source_taxonomy.TaxonomyError as exc:
             raise ValueError(f"INVALID_SOURCE: {exc}") from exc
-    return add_module.capture_kind(
-        vault_root, supplied_kind or supplied_type or None, unattended=_unattended_capture()
-    )
+    return supplied_kind or supplied_type or None
 
 
 def _unattended_capture() -> bool:
@@ -16929,17 +16936,21 @@ def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
     return None if error is None else ValueError(_leaf_error_message(error))
 
 
-def _missing_source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
-    """The leaf's refusal of a capture that names no kind (`add.capture_kind`), or None.
+def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The leaf's refusal of a capture whose kind names conflict or that names no kind, or None.
 
-    Only a missing kind is decided here: whether a named kind records a choice depends on the vault's
+    Only those two are decided here: whether a named kind records a choice depends on the vault's
     taxonomy, which a queued save could change, so the leaf decides that. A correction keeps its
-    predecessor's kind, which only the leaf reads. The refusal lists the kinds with counts taken only
-    over the pages this caller may see, so it carries nothing the caller may not see.
+    predecessor's kind, which only the leaf reads. The missing-kind refusal lists the kinds with
+    counts taken only over the pages this caller may see, so it carries nothing the caller may not see.
     """
     if arguments.get("correction") is not None:
         return None
-    if (arguments.get("source_kind") or "").strip() or (arguments.get("source_type") or "").strip():
+    try:
+        supplied = _supplied_source_kind(arguments.get("source_type"), arguments.get("source_kind"))
+    except ValueError as error:
+        return error
+    if supplied is not None:
         return None
     from .cli_ops import OpError
 
@@ -16959,8 +16970,8 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
     "episode_memory": lambda _vault, arguments: episode_memory_module.argument_refusal(dict(arguments)),
     operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),
     operation_entries.PLANS.command: lambda _vault, arguments: plan_memory_module.reference_refusal(arguments),
-    "capture_source": _missing_source_kind_refusal,
-    "add": _missing_source_kind_refusal,
+    "capture_source": _source_kind_refusal,
+    "add": _source_kind_refusal,
 })
 
 

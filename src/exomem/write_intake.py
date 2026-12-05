@@ -699,9 +699,9 @@ def busy_wait_cap(*, initial_attempt: bool = False) -> float | None:
     return deadline
 
 
-def intake_call_running() -> bool:
-    """Whether this call is the intake's own replay or redeem of a save it already answered."""
-    return _REPLAY.get() is not None or _REDEEM.get() is not None
+def intake_replay_running() -> bool:
+    """Whether this call is the intake's own replay of a queued save, whose caller was answered at queueing."""
+    return _REPLAY.get() is not None
 
 
 def replay_stop_event() -> threading.Event | None:
@@ -2601,7 +2601,8 @@ class Admission:
 
         It is raised in place of the call, outside `invoke_command`'s terminal filter, so it leaves through
         that filter here, as the same refusal from the call does. An argument refusal quotes only the
-        caller's own arguments, so a filter fault still raises it, as before the declared check existed. A
+        caller's own arguments, or, for a capture that names no kind, the kinds this caller may see, so a
+        filter fault still raises it, as before the declared check existed. A
         declared refusal quotes the vault's own declaration, so one that the filter cannot release is
         dropped: the save goes on as if none were known, and its own refusal comes from the call or the
         replay.

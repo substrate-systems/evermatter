@@ -940,7 +940,6 @@ def _write_kwargs(name: str) -> dict:
         # A capture with no kind is refused before it reaches the writer path.
         "capture_source": {"source_kind": "article"},
         # A save its own arguments refuse is refused before it reaches the writer path.
-        "add": {"content": "Body.", "source_kind": "article"},
         "observe_memory": {"path": INSIGHT, "operation": "add", "category": "operating_constraint",
                            "content": "A claim."},
         "plan_memory": {"action": "add", "collection": "Planning", "item": {"title": "Ship it"}, "why": "queue it"},

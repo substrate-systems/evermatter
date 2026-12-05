@@ -10397,14 +10397,17 @@ def _collection_store_thread(func):
                 write = not (read_only or import_status)
                 from . import write_intake
 
-                # The intake's own replay or redeem answered its caller already, so nothing waits on it.
-                if write and not write_intake.intake_call_running():
-                    # A reserved path needs no check here: `invoke_command` refuses it before any dispatch.
+                # The intake's own replay answered its caller at queueing, so nothing waits on it. A redeem's
+                # caller waits for its outcome, so a redeem is checked like any other write.
+                if write and not write_intake.intake_replay_running():
                     from .commands import refusal_before_waiting
+                    from .reserved_paths import reserved_preflight
 
                     control = invoke_control_arguments()
-                    refusal = refusal_before_waiting(
-                        command, Path(injected[0]), {key: value for key, value in kwargs.items() if key not in control}
+                    arguments = {key: value for key, value in kwargs.items() if key not in control}
+                    # `invoke_command` refuses a reserved path before any dispatch, and that refusal comes first.
+                    refusal = None if reserved_preflight(command, arguments) else refusal_before_waiting(
+                        command, Path(injected[0]), arguments
                     )
                     if refusal is not None:
                         _record_store_queue_refusal(command, kwargs, Path(injected[0]).resolve(), refusal,

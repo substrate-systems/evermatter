@@ -461,3 +461,24 @@ def test_a_note_its_own_arguments_refuse_is_refused_before_it_waits_for_the_stor
     })["error"]
 
     assert refused["code"] == "INVALID_NOTE"
+
+
+def test_an_add_with_no_kind_is_refused_before_it_waits_for_the_store(tmp_path: Path, monkeypatch) -> None:
+    """`add` applies the source-kind rule too, so its refusal also answers before the store queue."""
+    from exomem import commands, writer_lease
+    from exomem.cli_ops import OpError
+    from exomem.collection_store import runtime as store_runtime
+
+    vault, _ = _serve(tmp_path, monkeypatch)
+
+    def no_route(*_args, **_kwargs):
+        raise AssertionError("the save was routed toward the store queue")
+
+    monkeypatch.setattr(store_runtime, "route_with_proof", no_route)
+    monkeypatch.setattr(store_runtime, "route", no_route)
+    add = next(command for command in commands.COMMANDS if command.name == "add")
+
+    with pytest.raises(OpError) as refused:
+        writer_lease.invoke_command(add, vault, content="The terms.", title="Pasted terms")
+
+    assert refused.value.code == "SOURCE_KIND_REQUIRED"
