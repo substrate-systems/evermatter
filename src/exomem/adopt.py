@@ -268,7 +268,8 @@ def _render_manifest(report: dict[str, Any], *, rel_path: str, today: dt.date) -
         "",
         "## Write Contract",
         "",
-        str(report.get("write_contract", "")),
+        # The write boundary is the report's `scope_note`, so the contract names it once.
+        f"{report.get('write_contract', '')} {report.get('scope_note', '')}".strip(),
         "",
         "## Scan Summary",
         "",
@@ -1570,8 +1571,7 @@ def adopt(
         "scope_note": overview_module.scope_note(),
         "write_contract": (
             "Default adoption is read-only. Originals stay where they are. "
-            "Governed Evermatter writes happen only after an explicit save/copy/compile action. "
-            f"{overview_module.scope_note()}"
+            "Governed Evermatter writes happen only after an explicit save/copy/compile action."
         ),
         "governance": governance,
         "summary": {
