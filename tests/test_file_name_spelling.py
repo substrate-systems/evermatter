@@ -22,6 +22,10 @@ INSIGHTS = "Knowledge Base/Notes/Insights"
 FAILURES = "Knowledge Base/Notes/Failures"
 SEED_PAGE = "rrf-fusion-beats-score-normalization.md"
 FULLWIDTH_BRACKETS = "検索の気づき（RRF）.md"
+FAILURE_BODY = (
+    "## Observations\n\n- [finding] The cold start stampedes the cache.\n\n"
+    "## Relations\n\n- supports [[Knowledge Base/Notes/Failures/cache-stampede-on-cold-start]]\n"
+)
 DECOMPOSED_KANA = unicodedata.normalize("NFD", "データ品質の失敗.md")
 
 
@@ -110,13 +114,9 @@ def test_moving_a_fullwidth_named_note_onto_its_own_path_renames_it_to_the_nfkc_
 
 def test_a_title_with_fullwidth_punctuation_gets_a_name_that_nfkc_leaves_alone(vault: Path) -> None:
     title = "検索の失敗：再現（２回目）！"
-    body = (
-        "## Observations\n\n- [finding] The cold start stampedes the cache.\n\n"
-        "## Relations\n\n- supports [[Knowledge Base/Notes/Failures/cache-stampede-on-cold-start]]\n"
-    )
 
     created = commands.op_remember(
-        vault, title=title, content=body, note_type="failure", suggestions=False
+        vault, title=title, content=FAILURE_BODY, note_type="failure", suggestions=False
     )
 
     rel = created["path"]
@@ -128,6 +128,32 @@ def test_a_title_with_fullwidth_punctuation_gets_a_name_that_nfkc_leaves_alone(v
         vault, path=rel, category="finding", content="A second look found the same stampede."
     )
     assert name in [entry["name"] for entry in commands.op_list_directory(vault, path=FAILURES)["entries"]]
+
+
+def test_a_second_save_of_a_title_is_numbered_beside_an_older_file_named_with_fullwidth_brackets(
+    vault: Path,
+) -> None:
+    # An earlier build named the first note by the title as typed, full-width brackets included.
+    older = _copy_page_as(vault, FAILURES, "検索の失敗（再現）.md")
+
+    created = commands.op_remember(
+        vault, title="検索の失敗（再現）", content=FAILURE_BODY, note_type="failure", suggestions=False
+    )
+
+    # Two names with one NFKC form in a folder make both notes answer AMBIGUOUS_PATH.
+    assert created["path"] == f"{FAILURES}/検索の失敗(再現)-2.md"
+    assert commands.op_read_memory(vault, path=older)["path"] == older
+    assert commands.op_read_memory(vault, path=created["path"])["path"] == created["path"]
+
+
+def test_a_move_to_a_name_whose_nfkc_form_adds_a_folder_is_refused(vault: Path) -> None:
+    rel = f"{INSIGHTS}/{SEED_PAGE}"
+
+    with pytest.raises(ValueError, match="INVALID_PATH"):
+        commands.op_move_file(vault, old_path=rel, new_path=f"{INSIGHTS}/A／B.md")
+
+    assert (vault / rel).is_file()
+    assert not (vault / INSIGHTS / "A").exists()
 
 
 def test_a_filename_from_a_title_turns_fullwidth_punctuation_into_its_nfkc_form() -> None:
@@ -163,3 +189,4 @@ def test_one_unreadable_entry_does_not_hide_the_rest_of_its_folder(vault: Path) 
     assert SEED_PAGE in names
     assert "locked-note.md" not in names
     assert [item["name"] for item in listed["diagnostics"]["skipped_entries"]] == ["locked-note.md"]
+    assert listed["outcome"].startswith("This listing is partial")

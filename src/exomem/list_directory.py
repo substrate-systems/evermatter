@@ -77,7 +77,15 @@ class ListDirectoryResult:
             "entries": [e.as_dict() for e in self.entries],
         }
         if self.skipped:
-            payload["diagnostics"] = {"skipped_entries": [entry.as_dict() for entry in self.skipped]}
+            count = len(self.skipped)
+            payload = {
+                "outcome": (
+                    f"This listing is partial: {count} {'entry' if count == 1 else 'entries'} could not be opened."
+                    " diagnostics.skipped_entries names " + ("it." if count == 1 else "them.")
+                ),
+                **payload,
+                "diagnostics": {"skipped_entries": [entry.as_dict() for entry in self.skipped]},
+            }
         return payload
 
 

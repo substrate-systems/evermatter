@@ -674,10 +674,12 @@ def sanitize_title_filename(title: str, max_length: int = SLUG_MAX_LENGTH) -> st
     recover.
 
     Applies the union of platform restrictions, never the running host's -- see
-    `_RESERVED_FILENAME_CHARS`. NFKC, which is also NFC, because that is what Obsidian and
-    git expect and what every door that opens a page by its path turns the name into:
-    HFS+ stores NFD, and a full-width bracket or colon is a different character on disk
-    from the one the door opens. Normalising at the boundary keeps one form on disk.
+    `_RESERVED_FILENAME_CHARS`. NFKC, which is also NFC, because Obsidian and git expect
+    NFC and a path check reads a name as NFKC: a full-width bracket or colon is a different
+    character from the one the check sees, and a full-width colon is a reserved colon to it.
+    HFS+ stores NFD; normalising at the boundary keeps one form on disk. NFKC also folds
+    other compatibility characters (superscripts, ligatures, circled digits, half-width
+    katakana) into their plain forms.
 
     Returns "" for a title that is entirely reserved characters, which the caller
     resolves by falling back to the slug style for that note rather than by
@@ -1047,6 +1049,15 @@ def title_key_from_bytes(raw: bytes, path: Path | str) -> str | None:
     return title_key(title) if title else None
 
 
+def _free_name_key(name: str) -> str:
+    """The key under which two file names count as one in a folder.
+
+    NFKC, not the vault's NFC `vault_name_key`: every door opens a path through its NFKC spelling and
+    refuses `AMBIGUOUS_PATH` when two names share one, so a name that NFKC folds onto a taken one is taken.
+    """
+    return vault_name_key(name, form="NFKC")
+
+
 def unique_path(
     directory: Path,
     stem: str,
@@ -1059,7 +1070,7 @@ def unique_path(
 ) -> Path:
     """Return a path that doesn't exist yet, appending -2, -3, ... on collision.
 
-    Collision is tested case-INSENSITIVELY on every platform, not with
+    Collision is tested case-INSENSITIVELY, and on the NFKC form, on every platform, not with
     `Path.exists()`. Windows and default macOS already answer that way, so a
     `Path.exists()` check produced a vault whose contents depended on where the
     write happened: on Linux `Budget Review.md` and `budget review.md` are two
@@ -1098,9 +1109,9 @@ def unique_path(
     if excluding is not None and vault_root is not None:
         own = PurePosixPath(excluding)
         if own.parent.as_posix() == relative_posix(directory, vault_root):
-            own_key, taken_elsewhere = vault_name_key(own.name), name_taken
+            own_key, taken_elsewhere = _free_name_key(own.name), name_taken
             name_taken = lambda name: (  # noqa: E731
-                vault_name_key(name) != own_key and taken_elsewhere(name)
+                _free_name_key(name) != own_key and taken_elsewhere(name)
             )
     return directory / _first_free_name(stem, suffix, name_taken, title_held)
 
@@ -1111,15 +1122,19 @@ def _names_taken(directory: Path, name: str, vault_root: Path | None) -> Callabl
     if vault_root is not None:
         from . import prior_claims
 
-        reserved = prior_claims.reserved_names(
-            vault_root, directory.relative_to(vault_root).as_posix()
+        # The claims hold NFC keys; fold them onto the key that `candidate` is tested by.
+        reserved = frozenset(
+            _free_name_key(key)
+            for key in prior_claims.reserved_names(
+                vault_root, directory.relative_to(vault_root).as_posix()
+            )
         )
         stored = _stored_folder_keys(vault_root, directory, name)
         if stored is not None:
             held = stored | reserved
-            return lambda candidate: vault_name_key(candidate) in held
+            return lambda candidate: _free_name_key(candidate) in held
     try:
-        taken = {vault_name_key(entry.name) for entry in directory.iterdir()} | reserved
+        taken = {_free_name_key(entry.name) for entry in directory.iterdir()} | reserved
     except OSError:
         # Unlistable, most often because it does not exist yet. `exists()` is
         # the weaker test -- case-sensitive on Linux -- but it is the only one
@@ -1127,9 +1142,9 @@ def _names_taken(directory: Path, name: str, vault_root: Path | None) -> Callabl
         # assumed to pass, or an unlistable-but-populated directory would hand
         # back a path that already holds another note.
         return lambda candidate: (
-            (directory / candidate).exists() or vault_name_key(candidate) in reserved
+            (directory / candidate).exists() or _free_name_key(candidate) in reserved
         )
-    return lambda candidate: vault_name_key(candidate) in taken
+    return lambda candidate: _free_name_key(candidate) in taken
 
 
 def numbered_stem(stem: str, number: int, suffix: str = ".md") -> str:
@@ -1172,7 +1187,7 @@ def _stored_folder_keys(vault_root: Path, directory: Path, name: str) -> set[str
     if not read.serves(root, f"{folder}/{name}" if folder else name):
         return None
     with read.snapshot(root) as view:
-        return {vault_name_key(child.name) for child in view.children(folder)}
+        return {_free_name_key(child.name) for child in view.children(folder)}
 
 
 @dataclass
