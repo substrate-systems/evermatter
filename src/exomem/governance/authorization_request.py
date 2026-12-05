@@ -43,6 +43,9 @@ class AuthorizationContextUnavailable(RuntimeError):
     def __init__(self) -> None:
         super().__init__("authorization session is unavailable")
 
+    def as_public_dict(self) -> dict[str, str | None]:
+        return {"code": self.code, "message": str(self), "remediation": None}
+
 
 class AuthorizationContextUnverified(AuthorizationContextUnavailable):
     """The session store or custody could not be read, so the bearer was neither accepted nor refused.
@@ -50,9 +53,6 @@ class AuthorizationContextUnverified(AuthorizationContextUnavailable):
     A subclass, so every caller that refuses an unavailable context refuses this one the same way. An exact
     receipt lookup tells the two apart: it repeats this one and never answers it as a missing receipt.
     """
-
-    def as_public_dict(self) -> dict[str, str | None]:
-        return {"code": self.code, "message": str(self), "remediation": None}
 
 
 @dataclass(frozen=True, slots=True)
