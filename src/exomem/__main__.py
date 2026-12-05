@@ -229,7 +229,8 @@ def _bind_vault_flag(raw: list[str]) -> None:
     The vault is the one `--vault` names, else `EXOMEM_VAULT_PATH`, the order every command applies.
     A process serves a single vault (design L2), and many commands read the vault path without
     `resolve_vault`, so they would read a `root` vault as `nested`. The command reports a vault that
-    cannot say its layout, so a refusal here is left to it.
+    cannot say its layout, so a refusal here is left to it: status and doctor report it, and a command
+    that works on pages binds again through `cli_fence.require`, which refuses a layout it cannot read.
     """
     value = _vault_flag_value(raw) or os.environ.get("EXOMEM_VAULT_PATH")
     if not value:
@@ -2979,6 +2980,11 @@ def _store_mode_main(argv: list[str]) -> int:
     from .vault_store import rollback as store_rollback
 
     root = Path(args.vault)
+    if args.command in ("migrate", "rollback"):
+        from .vault_store import cli_fence
+
+        # They move pages between the files and the store, so a layout that cannot be read must not pass for `nested`.
+        cli_fence.bind_layout(f"store-mode {args.command}", root)
     try:
         with library_scope():
             if args.command == "status":

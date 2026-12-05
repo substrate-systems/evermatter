@@ -11,6 +11,9 @@ A ``STORE`` entry serves a store-mode vault itself. A ``RETIRED`` entry refuses 
 service has its own route for the job. A ``PAGES`` entry is unfinished: it refuses a store-mode vault because the
 command works outside the service, and another task of the change owns its store route. A refusing entry names
 the command or tool the owner can use.
+
+A command that ``require`` lets go on also binds the vault's layout there, so that no command that works on pages
+reads a `root` vault as `nested` after the binding that ``exomem.__main__`` attempts first has failed.
 """
 
 from __future__ import annotations
@@ -196,7 +199,8 @@ def require(command: str, vault_root: Path) -> None:
     vault already uses the store, and the message names the rollback or service tool the owner can use. A
     ``STORE`` command serves a store-mode vault itself, once this root's store claim stands. Every one of the three
     refuses a file-mode vault when another root holds the store, and an unreadable manifest in one line, because an
-    unknown mode must never pass for file mode.
+    unknown mode must never pass for file mode. A command that goes on binds the vault's layout, and refuses in one
+    line when the layout cannot be read, because an unknown layout must never pass for `nested`.
     """
     declared = ACCESS[command]
     if declared.access not in (VaultAccess.PAGES, VaultAccess.RETIRED, VaultAccess.STORE):
@@ -225,6 +229,7 @@ def require(command: str, vault_root: Path) -> None:
     except state_migration.StateMigrationManifestError as unreadable:
         raise StoreFenceRefusal(unreadable.code, str(unreadable)) from None
     if not in_store_mode or declared.access is VaultAccess.STORE:
+        bind_layout(command, vault_root)
         return
     if declared.access is VaultAccess.RETIRED:
         raise StoreFenceRefusal(
@@ -237,3 +242,26 @@ def require(command: str, vault_root: Path) -> None:
         f"`evermatter {command}` works on pages, projections or file-mode indexes outside the service, "
         f"and this vault keeps its pages in the collection store. {declared.remedy}",
     )
+
+
+def bind_layout(command: str, vault_root: Path) -> None:
+    """Bind the layout of the vault that `command` works on, or refuse in one line.
+
+    `exomem.__main__` binds the `--vault` vault before any command runs and leaves a failure to the command, so that
+    status and doctor still report it. A command that works on pages and went on unbound would read a `root` vault
+    as `nested`. A layout error names its fix and a busy store names a retry; any other failed read is open-ended.
+    """
+    from .. import layout
+    from ..cli_ops import OpError
+
+    try:
+        layout.bind(vault_root)
+    except OpError as error:
+        raise StoreFenceRefusal(error.code, f"{error.message} {error.remediation}") from None
+    except Exception as error:  # noqa: BLE001 - the store's read errors are open-ended, and none may pass for `nested`
+        code = str(getattr(error, "code", None) or type(error).__name__)
+        raise StoreFenceRefusal(
+            code,
+            f"`evermatter {command}` did not run: the layout of this vault could not be read ({code}). "
+            f"Run it again. If {code} comes back, run `evermatter doctor`, which reports the vault's layout.",
+        ) from None
