@@ -27,11 +27,11 @@ Non-goals:
 
 A table is an array of two or more objects, at any depth that an import row path can name, or the rows of a CSV or TSV file. The server finds it by structure and never reads a key name or a value as a word.
 
-When a save stores a JSON, CSV or TSV file, through any door, its reply lists at most 20 tables, each with its row path and row count, largest first, and says how many more there are. It uses the parse that the save already makes, with the same limits. A Source save keeps the file without parsing it, so its door inspects the staged copy once, before the save installs it, with the same limits. For a file over 1 MiB, which the save does not inspect, the reply says so and gives the preview call, because a preview streams the file.
+When a save stores a JSON, CSV or TSV file, through any door, its reply lists at most 20 tables, each with its row path and row count, largest first, and says how many more there are. It uses the parse that the save already makes, with the same limits. A Source save keeps the file without parsing it, so its door inspects the staged copy once, before the save installs it, with the same limits. For a file over 1 MiB, which the save does not inspect, the reply says so and gives the preview call. A preview streams a CSV file, but it parses a JSON file whole to list its tables and does so up to 8 MiB. So for JSON the reply states that limit and that a larger file needs its row path in `mapping.rows`.
 
 Each table has the ready preview call where a collection store exists, the format can be imported and the caller may preview. TSV has no importer, so its tables have none. Where the tables have the call, the reply's text leads with the rule of decision 5 for the vault's capture setting.
 
-An `imports.file` run files text data as Source pages. Its finished reply lists the tables of the files that it filed. It reads the files in filing order until it has read 8 MiB, lists at most 20 files, and gives the number of files that it did not check.
+An `imports.file` run files text data as Source pages. Its finished reply lists the tables of the files that it filed. It reads the files in filing order until it has read 8 MiB, lists at most 20 files, and gives the number of files that it did not check. A preview call names the file that adoption stored beside its page, else the page that holds the file.
 
 The dataset card does not change. A nested path can hold data, such as an address used as a key, and a reader who may not read the file may find the card. The reply goes only to the caller that sent the file.
 
