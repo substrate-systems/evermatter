@@ -499,6 +499,45 @@ def test_a_refusal_does_not_count_copies_that_an_unmounted_store_could_not_verif
     assert "retry shortly" not in message and headers == {}
 
 
+def test_a_store_that_an_earlier_read_still_holds_is_busy_not_unmounted(vault, selected_store, monkeypatch):
+    """Catches a refusal that tells the owner to mount a drive that is mounted: its probe met a busy store, not a missing one."""
+    cached = _short_of_room(vault, selected_store, monkeypatch, cached_bytes=6_000)
+    # An earlier read of the same store holds its slot, as a slow replica operation does.
+    monkeypatch.setattr(media_store, "_pending_reads", {(vault.resolve(), selected_store[0]["store"])})
+
+    with pytest.raises(OpError) as refused:
+        media_capacity.require_room(vault, 10)
+
+    details, message = refused.value.details, refused.value.message
+    assert details["waiting_can_help"] is True and details["eviction_blocked"] is None
+    assert details["eviction_store_busy"] is True and details["evictable_bytes"] == 6_000
+    assert "is busy" in message and "Retry shortly" in message
+    assert "mounted" not in message and "cannot be reached" not in message
+    assert disk_report.retry_headers(refused.value) == {"Retry-After": str(disk_report.SPACE_RETRY_AFTER_SECONDS)}
+    assert originals.original_state(vault, cached).state == "cached"
+
+
+def test_a_window_with_no_evictable_copy_does_not_say_that_none_can_be_evicted(vault, selected_store, monkeypatch):
+    """Catches "no stored original can be evicted" for a vault whose first copies are in use and whose others were not read."""
+    _configure(selected_store, vault, upload_floor_bytes=10_000, minimum_idle_seconds=0, eviction_settle_seconds=0)
+    played, idle = _cached(vault, "played", 600), _cached(vault, "idle", 300)
+    _configure(selected_store, vault, upload_floor_bytes=10_000, minimum_idle_seconds=3600, eviction_settle_seconds=0)
+    with media_store.open_original(vault, played, read=True):
+        pass
+    monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 88_000 - 900, played, idle))
+    monkeypatch.setattr(media_store, "_REQUEST_WINDOW", 1)
+
+    assert media_store.evictable_room(vault) == media_store.Evictable(0, at_least=True)
+    with pytest.raises(OpError) as refused:
+        media_capacity.require_room(vault, 10)
+
+    details, message = refused.value.details, refused.value.message
+    assert details["waiting_can_help"] is None and details["evictable_is_lower_bound"] is True
+    assert "first cached copies checked cannot be evicted now" in message and "others were not checked" in message
+    assert "No stored original can be evicted" not in message and "Retry shortly" not in message
+    assert disk_report.retry_headers(refused.value) == {}
+
+
 def test_a_refusal_does_not_count_copies_that_the_protection_policy_has_not_let_eviction_remove(
     vault, selected_store, monkeypatch,
 ):

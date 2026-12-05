@@ -122,10 +122,22 @@ A check before an upload's body, on a store that proves a copy by HEAD, SHALL ev
 - **AND** a vault with no media store is told to add one, free disk space or set `small_save_floor_bytes`, never to turn on a store's eviction
 - **AND** the refusal offers no wait and carries no `Retry-After`
 
+#### Scenario: The store is busy
+
+- **WHEN** an allocation is refused and an earlier read still holds the store, so its identity read is pending
+- **THEN** the message says that the store is busy, not that it must be mounted, and counts the cached copies as usual
+- **AND** where they cover the shortfall the refusal offers a wait and carries `Retry-After`
+
 #### Scenario: More candidates than one read covers
 
 - **WHEN** an allocation is refused and the cached copies outnumber the fixed window that the refusal reads
 - **THEN** the message reports the evictable bytes as "at least" that sum
+
+#### Scenario: Nothing in the window can be evicted
+
+- **WHEN** an allocation is refused, the cached copies outnumber the window, and none in the window can be evicted now
+- **THEN** the message says that the first copies checked cannot be evicted now and that the others were not checked
+- **AND** whether waiting can help is reported as unknown (null), and the refusal carries no `Retry-After`
 
 #### Scenario: Nothing can be evicted
 

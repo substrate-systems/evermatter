@@ -47,3 +47,5 @@
 
 - [x] 7.1 Add a failing test: an install below its eviction target, refused for room that its idle copies cover, frees that shortfall on the woken pass. Carry the shortfall in the wake, coalesced to the largest and expiring, and honour it on a personal and a served pass.
 - [x] 7.2 Add failing tests: a personal install with no media store switches its hard floor off by `small_save_floor_bytes` alone, and its refusal names only what that vault can do. Read the floor from a policy entry that needs no store, and keep any other store-less entry an error.
+- [x] 7.3 Add failing tests: a store held by an earlier read is reported busy with a wait and `Retry-After`, not as unmounted; a window with no evictable copy and more beyond it reports that the others were not checked, with waiting unknown.
+- [x] 7.4 Report a pending probe read as busy; report an empty window with copies beyond it as unchecked, with `waiting_can_help` null.

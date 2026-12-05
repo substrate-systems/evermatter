@@ -49,7 +49,10 @@ A ticket is a one-shot or resumable record that `claim_upload` deletes before th
   the message names what the person can change in that vault: add a media store, authorise eviction, mount the
   store, free disk space, or lower the floor. A vault with no store is never told to turn on a store's eviction.
   `Retry-After` and "retry shortly" need `evictable >= shortfall`; a smaller total says how many bytes eviction can
-  free at most.
+  free at most. A store that an earlier read still holds is busy, not unmounted: the probe's pending read counts the
+  copies as usual and says the store is busy, because the worker waits for it longer than a refusal can. A window
+  with no evictable copy, with more copies beyond it, says that the others were not checked and reports whether
+  waiting helps as unknown; it never says that none can be evicted.
 - **A refusal reads recorded figures only, and bounded ones.** `SpaceRefusal` carries the room's own figures and
   completes after the lock is released, from the last inventory of the originals and a read of the cached-copy rows.
   That read is an index seek over `(evicted, size)` for a fixed window of 256 rows, the largest copies first, never
