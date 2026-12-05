@@ -113,7 +113,10 @@ def _query_arguments(args):
     if "plan_id" in args:
         # One named item is found whatever its lifecycle.
         return {"filters": [{"column": "plan_id", "op": "eq", "value": args["plan_id"]}], "lifecycle": "all", "limit": 1}
-    return {**{name: args[name] for name in _DATE_FIELDS}, "sort_by": args["date_column"], "limit": _limit(args)}
+    # The window ends before the next day starts, so an item timed during the last day stays in it.
+    column, after = args["date_column"], dt.date.fromisoformat(args["date_to"]) + dt.timedelta(days=1)
+    return {"date_column": column, "date_from": args["date_from"], "sort_by": column, "limit": _limit(args),
+            "filters": [{"column": column, "op": "lt", "value": after.isoformat()}]}
 
 
 def _query_store(writer, args):
@@ -147,6 +150,11 @@ def _query_store(writer, args):
 def _page_of(result, manifest, args, rows):
     """The compact page of one ordinary Planning reply. ``rows`` gives each row, its version, its body and whether
     the caller may read that body."""
+    # The ordinary query has admitted the field, so its type tells nothing the caller may not read.
+    kind = manifest.schema.fields[args["date_column"]].type if "date_column" in args else "date"
+    if kind not in {"date", "datetime"}:  # nosemgrep: ep-word-membership -- Closed schema field types.
+        raise CollectionError("INVALID_RECORD_QUERY_FIELD", f"date_column {args['date_column']!r} is not a date; "
+                              "name a field of type date or datetime")
     entries = ((row["plan_id"], {name: row[name] for name in manifest.schema.fields if name in row}, version, body, due)
                for row, version, body, due in rows)
     more = bool(result["truncated"] or result["unresolved_links"])
