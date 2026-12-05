@@ -878,6 +878,9 @@ def _create_draft(root: Path, writer, request, table: _Table, read_from: str, ro
         with writer.read_snapshot():
             inventory = _inventory(writer)
     title, renamed = _unused_title(inventory, _title(source_ref, rows, tables, request.title, original))
+    if not automatic_collection.usable_title(title):
+        return {"none": f"{title!r} cannot title a collection: it gives no folder name or breaks a line. Preview "
+                        "again with a title in plain words.", "candidates": []}
     saved = _saved_name(source_ref, {})
     import_mapping: dict[str, Any] = {**({"rows": rows.text} if rows is not None else {}), "fields": fields.mapping,
                                       **({"time": mapping["time"]} if "time" in mapping else {}), "on_invalid": "skip"}

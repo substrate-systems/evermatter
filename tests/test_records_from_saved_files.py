@@ -405,6 +405,13 @@ def test_under_advisory_capture_the_create_sent_after_the_person_confirms_is_kep
     assert sorted(row["title"] for row in stored_rows(store, cid).values()) == ["Atlas", "Herbal"]
 
 
+def test_a_title_that_breaks_a_line_drafts_no_create(store):
+    """Defect: the draft took a title with a line separator, which `new_collection` refuses, and the create kept it in
+    the manifest, where it starts a second line."""
+    draft = preview(store, save(store, "loans.csv", "id,title\n1,Atlas\n2,Herbal\n"), title="Loans\u2028export")["draft"]
+    assert "create" not in draft and "title" in draft["none"]
+
+
 def test_a_key_named_as_a_list_of_one_field_is_taken(store):
     """Defect: a collection's natural_key is a list, so an agent sends that shape, and the preview refused it."""
     path = save(store, "loans.csv", "id,code,title\n1,A1,Atlas\n2,B2,Herbal\n")
