@@ -11207,6 +11207,7 @@ def invoke_command(
             snapshot_check = (row_deadline.release_checkpoint() if row_deadline is not None
                               else request_budget.current_checkpoint())
         body_returned = False
+        body_error = None
         record_release_check = None
         records_proof = None
         records_ready = False
@@ -11341,6 +11342,7 @@ def invoke_command(
                 if command.name == "activate_context":
                     result = finish_profile_activation(injected[0], result, request_kwargs=kwargs)
             except BaseException as error:
+                body_error = error
                 if snapshot_release is not None:
                     collector.discard_release_outcomes()
                     if isinstance(error, (store_connection.CommitMoved, store_governance._StaleQueryHistoryProjection)):
@@ -11384,7 +11386,11 @@ def invoke_command(
                             finish_ownership(error_checkpoint)
                         else:
                             snapshot_ready = True
-                except request_budget.ReadBudgetExhausted:
+                except request_budget.ReadBudgetExhausted as exhausted:
+                    from .governance import store as governance_store
+
+                    if isinstance(exhausted, governance_store.GovernanceStoreBusy):
+                        raise  # the lock, not a deadline, stopped the read, and the caller names the store
                     if detached is not None:
                         raise records_release_timeout() from None
                     if preview_checkpoint is not None:
@@ -11399,6 +11405,10 @@ def invoke_command(
             if detached is not None:
                 detached.release_query_reader()
             release_check = record_release_check or queued_checkpoint or (snapshot_check if snapshot_ready else None)
+            if snapshot_release is not None and not snapshot_ready and body_error is not None and release_check is None:
+                # A snapshot read whose body failed takes its receipt within its own allowance, so the receipt never
+                # waits for the governance store's lock past the read's deadline.
+                release_check = snapshot_check
             try:
                 with (
                     request_budget.checking(release_check) if release_check is not None else nullcontext(),
@@ -11433,6 +11443,12 @@ def invoke_command(
                 if detached is not None:
                     collector.discard_release_outcomes()
                     raise records_release_timeout() from None
+                from .governance import store as governance_store
+
+                if isinstance(body_error, governance_store.GovernanceStoreBusy):
+                    # The governance store's lock stopped the read, and its receipt then met the read's deadline.
+                    # The lock, not the deadline, answers it.
+                    raise body_error from None
                 raise
         from . import call_ledger
         from .governance.egress import released_item_count

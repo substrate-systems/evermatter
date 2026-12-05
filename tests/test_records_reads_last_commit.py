@@ -825,6 +825,44 @@ def test_a_restricted_read_beside_the_store_waits_for_its_receipt_within_its_dea
         assert ended < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read waited past its own deadline"
 
 
+def test_a_restricted_read_whose_policy_check_the_governance_store_lock_outlasts_names_the_store_at_its_deadline(
+        service, monkeypatch, _query_deadline_off_the_runner_clock):
+    """A guest's read under a release rule meets another write's lock on the governance store in its own policy check,
+    and the lock outlasts the read's deadline. The read answers `QUERY_BUSY`, naming the governance store, at that
+    deadline.
+
+    Defect: the read's failure became a spent allowance, and its receipt then waited for the same lock with no
+    deadline, so the read answered `QUERY_TIMEOUT` after the lock ended, or `GOVERNANCE_RECEIPT_UNAVAILABLE`."""
+    from test_collection_field_admission import GUEST
+    from test_records_read_routes_agree import a_rule_that_withholds_one_row
+
+    from exomem.governance import policy
+    from exomem.query_engine import runtime as query_runtime
+
+    root = service.root
+    a_rule_that_withholds_one_row(root)
+    # The test suite extends every query profile. Exercise the service's own Records deadline here.
+    monkeypatch.setitem(query_runtime.PROFILES, "records", _query_deadline_off_the_runner_clock["records"])
+    load = policy._load_guarded
+    with ExitStack() as lock:
+        locked = []
+
+        def load_while_another_write_holds_the_lock(*args, **kwargs):
+            if not locked:
+                locked.append(lock.enter_context(
+                    governance_store_locked(root, query_runtime.WALL_BACKSTOP_MS / 1000 + 1)))
+            return load(*args, **kwargs)
+
+        monkeypatch.setattr(policy, "_load_guarded", load_while_another_write_holds_the_lock)
+        started = time.monotonic()
+        with pytest.raises(OpError) as refused:
+            read_as(root, GUEST, QUERY)
+        ended = time.monotonic() - started
+    assert locked, "another write held the lock as the policy check started"
+    assert refused.value.code == "QUERY_BUSY" and "governance store" in str(refused.value), refused.value
+    assert ended < query_runtime.WALL_BACKSTOP_MS / 1000 + 0.75, "the read waited past its own deadline"
+
+
 def test_a_read_that_spent_its_deadline_elsewhere_stops_waiting_for_the_governance_store_lock_at_it(service, monkeypatch):
     """SQLite bounds each lock wait on its own. A read connection opened early in its deadline still stops waiting at
     that deadline, not one whole wait later. The store runs on the default journal, as where WAL is unavailable: there
