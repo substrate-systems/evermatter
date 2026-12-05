@@ -1116,15 +1116,16 @@ def _connect(vault_root: Path, *, rebuilt: bool = False) -> sqlite3.Connection |
     sidecar's rows for no reason (review R2-C)."""
     if disabled():
         return None
+    from . import sidecar_store
+
     try:
         path = sidecar_path(vault_root)
         parent = str(path.parent)
         if parent not in _PARENTS:
-            from . import sidecar_store
-
             sidecar_store.ensure_sidecar_parent(path)
             _PARENTS.add(parent)
-        conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000)
+        # Each heat event opens and closes this connection, so closing it must not checkpoint the WAL.
+        conn = sidecar_store.skip_checkpoint_on_close(sqlite3.connect(path, timeout=BUSY_TIMEOUT_MS / 1000), path)
     except (OSError, sqlite3.Error, ValueError):
         log.debug("heat sidecar unavailable", exc_info=True)
         return None
@@ -1134,7 +1135,7 @@ def _connect(vault_root: Path, *, rebuilt: bool = False) -> sqlite3.Connection |
         # created, every later connection committed at FULL and fsynced its WAL
         # on each activation's session mark (~50 ms a turn on WSL). Recorded
         # telemetry, best-effort: in WAL mode a power loss costs at most the
-        # last few committed rows and never corrupts the file.
+        # rows committed since the last checkpoint and never corrupts the file.
         conn.execute("PRAGMA synchronous=NORMAL")
         _ensure_schema(conn)
     except sqlite3.OperationalError:
