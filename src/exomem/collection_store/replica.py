@@ -31,6 +31,7 @@ _DIGEST = schema.META_LAST_PUBLISHED_REPLICA_SHA256
 _PUBLISHED = schema.META_PUBLISHED_REPLICA_HEAD
 _EPOCH = schema.META_PUBLISHED_REPLICA_EPOCH
 _INTENT = schema.META_PUBLISHED_INTENT_SHA256
+_HELD = schema.META_REPLICA_PUBLICATION_HELD
 _AMBIGUOUS_REPLICA = "replica file has ambiguous identity"
 
 
@@ -49,6 +50,11 @@ WORKSPACE_PREFIX = ".exomem-collection-replica-work-"
 #: A copy writes its stage within its publication deadline. A workspace that nothing has touched for
 #: this long belongs to no running copy, so doctor reports it as kept.
 KEPT_WORKSPACE_AGE_SECONDS = 60 * 60
+#: Each kept workspace can hold a copy of the store. Publication allocates no new one while this many
+#: stay, so repeated interruptions cannot fill the disk; it resumes once the owner deletes them.
+KEPT_WORKSPACE_CAP = 2
+#: The error code of a publication that kept workspaces hold.
+HELD_CODE = "COLLECTION_STORE_PUBLICATION_HELD"
 
 
 def replica_path(vault_root: Path) -> Path:
@@ -69,6 +75,42 @@ class _Retry(Exception):
 
 class _Diverged(Exception):
     pass
+
+
+class _Held(Exception):
+    """Kept workspaces reached the cap, so publication allocates no new one until the owner deletes them."""
+
+
+def _held_reason(kept):
+    return (f"publication is held by {len(kept)} leftover staging entries under _Collections "
+            f"({', '.join(kept)}); delete them to resume it")
+
+
+def _recorded_hold(raw):
+    """The hold verdict that ``raw`` records, or None when it records none or cannot be read."""
+    try:
+        verdict = None if raw is None else json.loads(raw)
+        if verdict is not None and not (isinstance(verdict["names"], list) and isinstance(verdict["since"], str)):
+            return None
+        return verdict
+    except (ValueError, TypeError, KeyError):
+        # Only publication writes it; an unreadable one is rewritten at the next held attempt.
+        return None
+
+
+def recorded_hold(vault_root):
+    """The hold that the last staging attempt for this vault's live store recorded, else None.
+
+    The verdict names the entries that held it and since when. None also when the vault has no
+    live store. Raises what opening or reading the store raises.
+    """
+    path = connection.store_path(Path(vault_root))
+    if not path.exists():
+        return None
+    reader, _ = connection._open_read_only(path, connection.BUSY_TIMEOUT_MS)
+    with closing(reader):
+        row = reader.execute("SELECT value FROM store_meta WHERE key=?", (_HELD,)).fetchone()
+    return None if row is None else _recorded_hold(row[0])
 
 
 @dataclass(slots=True)
@@ -1061,6 +1103,8 @@ class _Publisher:
         self.check()
         requested = _head(_metadata(self.writer))
         with self.bound():
+            if stage_new:
+                self.held_unchanged()
             digest, head = self.settle()
             if (not force and head == requested and self.carries_metadata()) or not stage_new:
                 return self.current(digest, head)
@@ -1097,6 +1141,8 @@ class _Publisher:
             return PublicationResult("published", head["commit_seq"], head["head_hash"])
         requested = _head(_metadata(self.writer))
         with self.bound():
+            if stage_new:
+                self.held_unchanged()
             digest, head = self.settle()
             if not stage_new or (head == requested and self.carries_metadata()):
                 return self.current(digest, head)
@@ -1248,9 +1294,45 @@ class _Publisher:
             head["head_hash"] if head else None,
         )
 
+    def kept_workspaces(self):
+        with closing(self.filesystem.iter_names(self.parent)) as names:
+            return sorted(name for name in names if name.startswith(WORKSPACE_PREFIX))
+
+    def held_unchanged(self):
+        """Refuse again without hashing the replica while the recorded hold still describes this directory.
+
+        Settlement would find what the held attempt found: no intent waits, the same entries stay,
+        and the installed replica keeps the file version, change time included, that it verified.
+        """
+        verdict = _recorded_hold(self.metadata.get(_HELD))
+        if verdict is None or self.pending_raw is not None or self.kept_workspaces() != verdict["names"]:
+            return
+        current, version = self.file(connection.STORE_FILENAME), None
+        if current is not None:
+            with current:
+                version = asdict(current.version())
+        if version == verdict.get("replica"):
+            raise _Held(_held_reason(verdict["names"]))
+
+    def record_hold(self, kept):
+        """Record the entries that hold this attempt and the replica version that settlement verified."""
+        witness = self.verifications.get((id(self.parent), connection.STORE_FILENAME))
+        replica = None if witness is None else asdict(witness.version)
+        recorded = _recorded_hold(self.metadata.get(_HELD))
+        if recorded is not None and (recorded["names"], recorded.get("replica")) == (kept, replica):
+            return
+        since = (recorded["since"] if recorded is not None and recorded["names"] == kept
+                 else time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+        self.bookkeeping({_HELD: _json({"names": kept, "replica": replica, "since": since})})
+
     def begin(self):
         """Record a staging intent and create its empty private workspace."""
         self.check(effect=False)
+        # Settlement resolved any intent under the boundary, so no running copy owns a workspace here.
+        kept = self.kept_workspaces()
+        if len(kept) >= KEPT_WORKSPACE_CAP:
+            self.record_hold(kept)
+            raise _Held(_held_reason(kept))
         token = secrets.token_hex(16)
         pending = {
             "version": 2,
@@ -1263,7 +1345,7 @@ class _Publisher:
             "instance_id": self.identity["instance_id"],
             "lease_epoch": self.epoch,
         }
-        self.bookkeeping({_PENDING: _json(pending)})
+        self.bookkeeping({_PENDING: _json(pending), _HELD: None})
         self.open_workspace(pending, create=True)
         return pending
 
@@ -1507,6 +1589,8 @@ def _outcome(writer, attempt, *, metadata=None):
     """Run one publication attempt and map its failure to an honest outcome."""
     try:
         return attempt()
+    except _Held as error:
+        return PublicationResult("held", reason=str(error))
     except _Diverged as error:
         return PublicationResult("diverged", reason=str(error))
     except connection.CollectionStoreError as error:

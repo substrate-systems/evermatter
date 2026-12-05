@@ -47,6 +47,7 @@ from . import (
     call_spans,
     context_refs,
     durable_write,
+    identity_change_log,
     mutation_journal,
     mutation_lock,
     request_budget,
@@ -6726,9 +6727,9 @@ class LeaseManager:
 
         if not exclusive and not advance_generation:
             # No gate: this owner changes no identity, so no scanner needs ordering against it,
-            # and it holds only its own domains. It never asks for the gate while it holds them
-            # (reserved_paths forbids widening), so no domain-then-gate wait exists to invert the
-            # exclusive scanner's gate-then-domains order.
+            # and it holds only its own domains. It takes them in the exclusive scanner's sorted
+            # order and never asks for the gate while it holds them (reserved_paths forbids
+            # widening), so no wait of its own can close a cycle with the scanner.
             with ExitStack() as domains_stack:
                 for domain, mutation in domain_locks:
                     enter(domains_stack, mutation, domain)
@@ -6737,10 +6738,29 @@ class LeaseManager:
                 yield None
             return
 
+        if exclusive:
+            # Wait for each domain in sorted order and keep each one won, then for the gate. A sample
+            # that released every lock at each busy domain missed its deadline while readers kept
+            # domains busy. Holding won domains while waiting adds no cycle: a name changer only
+            # tries locks while it holds one, every scanner takes this order, and a domain-only
+            # owner never asks for the gate. Until the scanner reaches the gate, owners of domains
+            # it does not hold yet keep publishing.
+            with ExitStack() as domains_stack, ExitStack() as gate_stack:
+                for domain, mutation in domain_locks:
+                    enter(domains_stack, mutation, domain)
+                enter(gate_stack, gate, "gate")
+                generation = _read_reserved_identity_generation(self.config.state_dir, vault_root)
+                if allow_domain_reads:
+                    # Every name changer enters through the gate and keeps its domain
+                    # until publication. Domain-only readers can proceed after the drain.
+                    domains_stack.close()
+                yield generation
+            return
+
         # Try the gate and then the owner domains. A wait for a busy lock starts with nothing
-        # held. Both the scanner and the publishers give other owners room while they wait.
-        # A try never waits, so holding one lock while trying the next adds no wait-for edge. The
-        # lock won by waiting is kept, so a stream of short owners cannot take it back at release.
+        # held, so a name changer gives other owners room while it waits. A try never waits, so
+        # holding one lock while trying the next adds no wait-for edge. The lock won by waiting
+        # is kept, so a stream of short owners cannot take it back at release.
         admission = [("gate", gate), *domain_locks]
         with ExitStack() as domains_stack:
             gate_stack = ExitStack()
@@ -6776,14 +6796,6 @@ class LeaseManager:
                         break
                     else:
                         break
-                if exclusive:
-                    generation = _read_reserved_identity_generation(self.config.state_dir, vault_root)
-                    if allow_domain_reads:
-                        # Every name changer enters through the gate and keeps its domain
-                        # until publication. Domain-only readers can proceed after the drain.
-                        domains_stack.close()
-                    yield generation
-                    return
                 generation = _bump_reserved_identity_generation(self.config.state_dir, vault_root)
                 gate_stack.close()
             yield generation
@@ -9776,62 +9788,6 @@ def _read_reserved_identity_generation(
     return value
 
 
-#: The change log restarts past this size, so a standby stamped before then walks again at promotion.
-_RESERVED_IDENTITY_LOG_LIMIT = 1 << 20
-
-
-def _reserved_identity_log_path(state_dir: Path, vault_or_cell: os.PathLike[str] | str) -> Path:
-    # Tenant state beside the token, like the inventory it carries, not a log or journal: a cloud cell
-    # keeps request content out of its log files, and this file holds only private names.
-    return _reserved_identity_generation_path(state_dir, vault_or_cell).with_suffix(".changes")
-
-
-def _append_reserved_identity_log(
-    state_dir: Path, vault_or_cell: os.PathLike[str] | str, record: Mapping[str, object], *, restart: bool = False,
-) -> None:
-    """Append one record to the token's change log; a lost record only costs a promotion its carry.
-
-    ``restart`` empties a full log; only a caller holding the identity gate passes it.
-    """
-
-    path = _reserved_identity_log_path(state_dir, vault_or_cell)
-    line = (json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
-    try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            if restart and os.fstat(descriptor).st_size > _RESERVED_IDENTITY_LOG_LIMIT:
-                os.ftruncate(descriptor, 0)
-            os.write(descriptor, line)
-        finally:
-            os.close(descriptor)
-    except OSError as error:
-        logger.warning("reserved identity change log could not record: %s", type(error).__name__)
-
-
-def _read_reserved_identity_log(
-    state_dir: Path, vault_or_cell: os.PathLike[str] | str
-) -> list[dict[str, object]] | None:
-    """Every whole record in the change log, or None when it cannot be read."""
-
-    path = _reserved_identity_log_path(state_dir, vault_or_cell)
-    try:
-        with path.open("rb") as log:
-            data = log.read(2 * _RESERVED_IDENTITY_LOG_LIMIT)
-    except FileNotFoundError:
-        return []
-    except OSError:
-        return None
-    records = []
-    for line in data.splitlines():
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue  # A record torn by a crash proves nothing.
-        if isinstance(record, dict):
-            records.append(record)
-    return records
-
-
 def _bump_reserved_identity_generation(
     state_dir: Path, vault_or_cell: os.PathLike[str] | str
 ) -> str:
@@ -9858,7 +9814,7 @@ def _bump_reserved_identity_generation(
         except OSError:
             pass
         raise RuntimeError("reserved identity generation could not advance") from error
-    _append_reserved_identity_log(state_dir, vault_or_cell, {"from": previous, "to": token}, restart=True)
+    identity_change_log.append_link(path, previous, token)
     return token
 
 

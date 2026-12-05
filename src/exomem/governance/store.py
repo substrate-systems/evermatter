@@ -105,8 +105,6 @@ def _open_existing_read_connection(
             with reserved_paths._identity_coordination_scope(
                 vault_root,
                 descriptor_ids=("governance-store",),
-                # External sidecar families do not change the vault's private inventory.
-                identity_may_change=False,
                 deadline=deadline,
             ):
                 path = sidecar_path(vault_root)
@@ -357,7 +355,6 @@ def _acquire_policy_read(
             with reserved_paths._identity_coordination_scope(
                 vault_root,
                 descriptor_ids=("governance-store",),
-                identity_may_change=False,
                 deadline=deadline,
             ):
                 path = sidecar_path(vault_root)
@@ -558,7 +555,6 @@ def _commit_enrolled_v3_store(
         with reserved_paths._identity_coordination_scope(
             root,
             descriptor_ids=("governance-store",),
-            identity_may_change=False,
         ):
             with reserved_paths._sqlite_owner_target_scope(
                 root,
@@ -748,7 +744,6 @@ def migrate_enrolled_v3_store(
         reserved_paths._identity_coordination_scope(
             root,
             descriptor_ids=("governance-store",),
-            identity_may_change=False,
         ),
     ):
         active, custody = _commit_enrolled_v3_store(
@@ -1299,7 +1294,6 @@ def guard_generation_probe(vault_root: Path) -> dict[str, object]:
             with reserved_paths._identity_coordination_scope(
                 vault_root,
                 descriptor_ids=("governance-store",),
-                identity_may_change=False,
                 deadline=deadline,
             ):
                 with reserved_paths._sqlite_owner_target_scope(
