@@ -167,7 +167,7 @@ For a missing `file` row in an archive whose pool is enabled, when its filing re
 
 ### Requirement: A restore of a missing original re-checks under the guard and refuses what no filing reads
 
-Under the vault mutation guard, before it restores a missing original, fixity SHALL check that the binding still names the digest and that the path holds no file. It SHALL NOT replace a file. A failed check SHALL move nothing and keep the kept copy. A row whose filing would read neither a pool object nor its path SHALL record a refusal in its route that names the kept copy's file identity. Fixity SHALL NOT retry the row from that copy, but SHALL try a kept copy with another identity. A `text` original SHALL NOT be restored.
+Under the vault mutation guard, fixity SHALL first check that the binding still names the digest and that the path holds no file, and SHALL NOT replace a file. A failed check SHALL move nothing. A row that no filing would read SHALL record a refusal that names the kept copy's file identity. Fixity SHALL NOT retry it from that copy, but SHALL try a copy with another identity. A `text` original SHALL NOT be restored.
 
 #### Scenario: The owner reuses the path before the pass
 
