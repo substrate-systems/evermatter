@@ -16940,6 +16940,18 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Mapping[str, Any]], Exception | None]
 })
 
 
+def refusal_before_store_queue(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> None:
+    """Raise the refusal a write would get on the store thread, when it is certain before the write queues.
+
+    A refusal raised behind a long write reaches a caller whose wait ran out as an unknown outcome,
+    which it cannot act on. A capture with no kind is refused by the same rule the leaf applies.
+    """
+    if command.name != "capture_source" or arguments.get("correction") is not None:
+        # A correction keeps its predecessor's kind, which only the leaf reads.
+        return
+    _resolve_source_kind_argument(vault_root, arguments.get("source_type"), arguments.get("source_kind"))
+
+
 def refusal_before_queueing(command: Command, arguments: Mapping[str, Any]) -> Exception | None:
     """The refusal that a save's arguments alone are certain to get, or None.
 
