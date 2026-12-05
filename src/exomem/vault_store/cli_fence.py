@@ -146,6 +146,15 @@ ACCESS: dict[str, Declaration] = {
     # It converts collections inside the live store; a plan that needs the migration step blocks itself in store mode
     # (`collection_store.cutover`), before it changes anything.
     "collections cutover": _STORE_WITH_LEASE,
+    # Rewrites the project registry, a page of the vault; the service does the same edit on a store-mode vault.
+    "project bind": _retired(
+        "Call `manage_memory` with operation `schema.bind_project`, `project` and `target`, the repository's remote URL "
+        "or the folder's absolute path. Call `inspect_memory` with operation `schema.preview_binding` to preview it."
+    ),
+    "project unbind": _retired(
+        "Call `manage_memory` with operation `schema.unbind_project` and `target`, the repository's remote URL "
+        "or the folder's absolute path."
+    ),
     # Copies a folder into the vault's import folder, which lies outside the Knowledge Base and so outside the store.
     "import": _STORE,
     # The backup copies the vault's files and staged state to a repository, and restore writes a separate

@@ -428,23 +428,45 @@ def test_an_unusable_answer_leaves_the_activation_text_alone(
     assert "session=none" in _log_text(tmp_path)
 
 
-def test_a_service_that_refuses_the_request_gets_no_second_one(
+def test_a_service_that_refuses_the_request_gets_one_more_and_no_ladder(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
-    """An older service refuses the attribution fields, and the compatibility ladder cost every prompt four requests."""
+    """The compatibility ladder cost every prompt four requests; a refusal now costs the prompt one more, never more."""
     sent: list = []
 
     def refuse(request, timeout=None):
-        sent.append(request)
+        sent.append(json.loads(request.data.decode("utf-8")))
         raise urllib.error.HTTPError(request.full_url, 400, "bad request", {}, None)
 
     answer_requests(monkeypatch, refuse)
 
     context = _prompt(monkeypatch, capsys)
 
-    assert len(sent) == 1
+    assert len(sent) == 2
     assert context == hook._mcp_activation_context()
     assert "session=none" in _log_text(tmp_path)
+
+
+def test_a_service_one_release_behind_still_serves_the_session_context_without_the_identity_fields(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A plugin can update before its service: a 400 on `repository` or `workspace` must not cost the session its blocks."""
+    bodies: list[dict] = []
+
+    def answer(request, timeout=None):
+        bodies.append(json.loads(request.data.decode("utf-8")))
+        if {"repository", "workspace"} & set(bodies[-1]):
+            raise urllib.error.HTTPError(request.full_url, 400, "bad request", {}, None)
+        return _Response(json.dumps({"success": True, "data": _packet()}).encode("utf-8"))
+
+    answer_requests(monkeypatch, answer)
+
+    context = _prompt(monkeypatch, capsys)
+
+    first, second = bodies
+    assert "workspace" in first and not {"repository", "workspace"} & set(second)
+    assert second["session"] == first["session"] and second["turn"] == ""
+    assert "Keep the source for each claim." in context
 
 
 def test_without_a_credentialed_lane_the_hook_makes_no_call_and_spawns_nothing(

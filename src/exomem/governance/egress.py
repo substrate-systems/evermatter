@@ -7954,6 +7954,10 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "save-conventions": "mutation",
         "history": "structure",
         "restore": "mutation",
+        # A binding edits one list of the project registry; its preview writes nothing.
+        "bind-project": "mutation",
+        "unbind-project": "mutation",
+        "preview-binding": "structure",
     },
     ("record_memory", "action"): {
         "describe": "structure",

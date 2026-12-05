@@ -575,25 +575,11 @@ class PageTieSelection:
 
     @cached_property
     def _project_registry_path(self) -> str | None:
-        from . import project_keys
-        from .governance import egress
-
-        visible = egress.restricted_release_filter(self._root)
-        if project_keys.registry_admitted(self._root, unrestricted=visible is None):
-            return project_keys.registry_relpath(self._root)
-        return None
+        return project_registry_path(self._root)
 
     @cached_property
     def _project_topics(self) -> tuple[Mapping[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
-        from . import project_keys, topic_carriers
-
-        declared = (project_keys.load_project_domains(self._root, max_bytes=registry.MAX_OVERLAY_BYTES)
-                    if self._project_registry_path is not None else {})
-        carried = (
-            {item.match: item.topics for item in topic_carriers.load(self._root).of_kind(topic_carriers.KIND_PROJECT)}
-            if _admitted_spec(self._root, topic_carriers.SPEC, None) is not None else {}
-        )
-        return declared, carried
+        return project_topics(self._root, self._project_registry_path)
 
     def _domains(self, frontmatter: Mapping[str, Any]) -> tuple[str, ...]:
         from . import context_catalogue, vocabulary_resolution
@@ -634,6 +620,59 @@ class PageTieSelection:
             except registry.RegistryError:
                 self._views[scope] = None  # The base relation menu remains available without ties.
         return self._views[scope]
+
+
+def project_registry_path(root: Path) -> str | None:
+    """The project registry's path when the caller may read it, else None: a caller that cannot sees no project."""
+    from . import project_keys
+    from .governance import egress
+
+    visible = egress.restricted_release_filter(root)
+    if project_keys.registry_admitted(root, unrestricted=visible is None):
+        return project_keys.registry_relpath(root)
+    return None
+
+
+def project_topics(
+    root: Path, registry_path: str | None,
+) -> tuple[Mapping[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    """Each project's topics as the caller may read them: the registry's `domain:` entries and the project topic carriers.
+
+    `registry_path` is `project_registry_path(root)`, which the caller has already asked for.
+    """
+    from . import project_keys, topic_carriers
+
+    declared = (project_keys.load_project_domains(root, max_bytes=registry.MAX_OVERLAY_BYTES)
+                if registry_path is not None else {})
+    carried = (
+        {item.match: item.topics for item in topic_carriers.load(root).of_kind(topic_carriers.KIND_PROJECT)}
+        if _admitted_spec(root, topic_carriers.SPEC, None) is not None else {}
+    )
+    return declared, carried
+
+
+def working_subject_topics(root: Path, *, repository: str | None, workspace: str | None) -> tuple[str, ...]:
+    """The topics of the projects a request works on, resolved as a page's projects are: registry `domain:` entries, then carriers.
+
+    A project works in the request when it lists the request's repository key, or when its registered key equals the
+    request's workspace. A caller that cannot read the project registry gets none.
+    """
+    from . import project_keys
+
+    if not repository and not workspace:
+        return ()
+    registry_path = project_registry_path(root)
+    if registry_path is None:
+        return ()
+    projects = project_keys.load_project_bindings(
+        root, max_bytes=registry.MAX_OVERLAY_BYTES,
+    ).working_projects(repository=repository, workspace=workspace)
+    if not projects:
+        return ()
+    declared, carried = project_topics(root, registry_path)
+    return tuple(dict.fromkeys(
+        topic for project in projects for topic in (*declared.get(project, ()), *carried.get(project, ()))
+    ))
 
 
 class _Adapter(registry.FixedPackAdapter):
