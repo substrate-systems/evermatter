@@ -170,9 +170,10 @@ def _reply(scope):
 
 
 def _fill(reply, collection_id, entries, more):
-    """Add rows in order while they fit the wire. The page sizes itself: the ordinary query it reads from runs
-    without its own reply bound, which a large item would trip before this page could leave that item out. A row whose body does not fit keeps its fields; a row too large for
-    any page is left out. Either marks the page partial.
+    """Add rows in order while they fit the wire.
+
+    The page sizes itself on every route: the ordinary query it reads from runs without its own reply bound. A row
+    whose body does not fit keeps its fields; a row too large for any page is left out. Either marks it partial.
 
     An entry without a version is a partial reader's: its version covers only what the row releases here.
     """
