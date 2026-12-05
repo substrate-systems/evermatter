@@ -16,4 +16,4 @@
 - [x] 3.2 Verify exact recovery of escaped text, Unicode, nested values and a stored row larger than the legacy response cap and a valid long predicate.
 - [x] 3.3 Verify that changed link projections, stale continuations and withheld fields release no extra data.
 - [x] 3.4 Compare filtered query latency at 5,000 and 100,000 rows on the same instrument.
-- [ ] 3.5 Review and merge the batch, then verify the published wheel under the ordinary release procedure.
+- [x] 3.5 Review and merge the batch, then verify the published wheel under the ordinary release procedure.
