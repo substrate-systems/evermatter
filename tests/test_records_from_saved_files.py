@@ -376,3 +376,14 @@ def test_a_key_named_as_a_list_of_one_field_is_taken(store):
     """Defect: a collection's natural_key is a list, so an agent sends that shape, and the preview refused it."""
     path = save(store, "loans.csv", "id,code,title\n1,A1,Atlas\n2,B2,Herbal\n")
     assert preview(store, path, natural_key=["code"])["draft"]["key"]["field"] == "code"
+
+
+def test_the_start_reply_carries_the_status_call_to_send(store):
+    """Defect: the start reply named no status call, so agents guessed one and sent it to the wrong tool."""
+    draft = preview(store, save(store, "loans.csv", "id,title\n1,Atlas\n2,Herbal\n"))["draft"]
+    send(store, draft["create"])
+    started = send(store, draft["start"])
+    with preview_store(store.root, store.handle):
+        importer.run_jobs(store.root)
+    status = send(store, started["status"])
+    assert (status["mode"], status["continuation"], status["state"]) == ("status", started["continuation"], "complete")

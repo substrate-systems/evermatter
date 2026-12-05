@@ -2757,9 +2757,19 @@ def _status(writer, job: _Job, mode: str, **extra: Any) -> dict[str, Any]:
         "activity": _activity(writer, job, checkpoint["byte"], total),
         "resumable": state == "partial" and reason in _RESUMABLE,
         "cancellable": job.state == "running" or (job.state == "partial" and job.reason in _RESUMABLE),
+        **({"status": _status_call(job)} if state == "running" else {}),
         **warnings,
         **_reference_report(writer, job, state),
     }
+
+
+def _status_call(job: _Job) -> dict[str, Any]:
+    """The call that reads a running job's progress, spelled for the serving surface."""
+    from .. import capabilities
+
+    return capabilities.active_call_route("record_memory", {
+        "action": "import", "collection": job.collection_id,
+        "import_request": {"mode": "status", "continuation": _JOB_PREFIX + job.id}})
 
 
 def _reference_report(writer, job: _Job, state: str) -> dict:
