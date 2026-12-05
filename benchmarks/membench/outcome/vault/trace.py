@@ -115,10 +115,8 @@ def identifiers(case: dict, vault: Path | None = None) -> dict[str, list[str]]:
     """The exact strings that name each decisive reference in a tool's arguments or results.
 
     A page reference is its vault path and, when ``vault`` holds the page, the memory id in its front
-    matter, which search results and ``read_page`` calls carry, and the wikilinks that point at it: by its
-    title or its path, as a page the agent read links to it. A row reference may appear as its item key.
-    A bare title is not an identifier: a short one would match unrelated text, so a title counts only
-    inside a wikilink's brackets.
+    matter, which search results and ``read_page`` calls carry. A row reference may appear as its item key.
+    A wikilink to a page is matched by ``linked_pages``, not here.
     """
     from exomem import memory_refs
 
@@ -133,44 +131,78 @@ def identifiers(case: dict, vault: Path | None = None) -> dict[str, list[str]]:
             )
             if identity:
                 names.append(identity)
-            names += _link_forms(ref, page)
         if keys.get(ref):
             names.append(keys[ref])
         out[ref] = names
     return out
 
 
-def _link_forms(ref: str, page: Path) -> list[str]:
-    """How a wikilink names the page: ``[[target]]``, ``[[target|`` or ``[[target#``, where the target is its
-    front-matter title, its path inside the knowledge base, or its full path, each without ``.md``. Each form
-    also appears JSON-escaped, as a tool result that embeds a page's text carries it."""
-    from exomem.vault import parse_frontmatter
+def _texts(value) -> list[str]:
+    """Every string in a decoded tool result, so a page body that a JSON result embeds is read unescaped."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _texts(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _texts(item)]
+    return []
 
-    front, _, _ = parse_frontmatter(page.read_text(encoding="utf-8", errors="replace"))
-    title = str(front.get("title") or "").strip()
-    stem = ref.removesuffix(".md")
-    targets = {target for target in (title, stem, stem.partition("/")[2]) if target}
-    forms = [f"[[{target}{end}" for target in sorted(targets) for end in ("]]", "|", "#")]
-    return forms + [escaped for form in forms if (escaped := json.dumps(form)[1:-1]) != form]
+
+def linked_pages(result: str, vault: Path, resolver) -> set[str]:
+    """The vault paths, without ``.md``, of the pages a tool result links to.
+
+    The product's own parser reads the wikilinks and its resolver resolves them, so a link counts exactly when
+    the product would follow it: by title in any case, by file name, or by path.
+    """
+    from exomem.find_results import wikilink_references
+    from exomem.vault import normalize_wikilink
+
+    try:
+        texts = _texts(json.loads(result))
+    except ValueError:
+        texts = [result]
+    pages = set()
+    for text in texts:
+        for link in wikilink_references(text):
+            if not link.target:
+                continue
+            canonical, warning = normalize_wikilink(link.target, vault, resolver=resolver)
+            if warning is None:
+                pages.add(canonical.partition("#")[0])
+    return pages
 
 
 def marks(steps: list[dict], case: dict, vault: Path | None = None) -> dict[str, dict]:
-    """For each decisive reference: the first tool step whose result names it, and the first whose arguments do."""
+    """For each decisive reference: the first tool step whose result names it or links to it, and the first
+    whose arguments name it."""
     found: dict[str, dict] = {ref: {"seen": None, "opened": None} for ref in case["decisive_refs"]}
     names_of = identifiers(case, vault)
+    pages = {ref.removesuffix(".md"): ref for ref in case["decisive_refs"] if ref.endswith(".md")}
+    resolver = None
+    if vault is not None and pages:
+        from exomem.vault import WikilinkResolver
+
+        resolver = WikilinkResolver(vault)  # built once per trace: it walks the frozen vault
     number = 0
     for step in steps:
         if step["kind"] != "tool":
             continue
         number += 1
+        result = step.get("result") or ""
         arguments = json.dumps(step.get("input"), ensure_ascii=False)
         for ref, names in names_of.items():
-            if found[ref]["seen"] is None and any(
-                name in (step.get("result") or "") for name in names
-            ):
+            if found[ref]["seen"] is None and any(name in result for name in names):
                 found[ref]["seen"] = number
             if found[ref]["opened"] is None and any(name in arguments for name in names):
                 found[ref]["opened"] = number
+        if (
+            resolver is not None
+            and any(found[ref]["seen"] is None for ref in pages.values())
+            and "[[" in result
+        ):
+            for stem in linked_pages(result, vault, resolver) & pages.keys():
+                if found[pages[stem]]["seen"] is None:
+                    found[pages[stem]]["seen"] = number
     return found
 
 

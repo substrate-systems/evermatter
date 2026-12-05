@@ -624,8 +624,17 @@ def test_a_reference_named_past_the_display_excerpt_still_marks_its_step(tmp_pat
     assert "first named in a result: step 1" in shown
 
 
-def test_a_page_the_agent_read_that_links_to_a_reference_marks_that_step(tmp_path: Path):
-    """Fails when a decisive page that a read page links to by its title counts as never found."""
+@pytest.mark.parametrize(
+    "link",
+    [
+        "[[Where the shed key hangs|the key note]]",
+        "[[shed-key]]",
+        "[[where the shed key hangs#Spare]]",
+    ],
+)
+def test_a_page_the_agent_read_that_links_to_a_reference_marks_that_step(tmp_path: Path, link: str):
+    """Fails when a decisive page that a read page links to, in a form the product resolves, counts as never
+    found."""
     vault = tmp_path / "vault"
     _write(
         vault / "Knowledge Base/Notes/shed-key.md",
@@ -636,15 +645,34 @@ def test_a_page_the_agent_read_that_links_to_a_reference_marks_that_step(tmp_pat
             "kind": "tool",
             "tool": "read_page",
             "input": {"page": "Notes/garden.md"},
-            "result": (
-                '{"body": "See [[Where the shed key hangs|the key note]] before locking up."}'
-            ),
+            "result": json.dumps({"body": f"See {link} before locking up."}),
         },
     ]
 
     found = trace.marks(steps, _case("c1", ["Knowledge Base/Notes/shed-key.md"]), vault)
 
     assert found == {"Knowledge Base/Notes/shed-key.md": {"seen": 1, "opened": None}}
+
+
+def test_a_link_inside_a_code_span_does_not_mark_the_page_found(tmp_path: Path):
+    """Fails when link text quoted in code, which the product never follows, counts as finding the page."""
+    vault = tmp_path / "vault"
+    _write(
+        vault / "Knowledge Base/Notes/shed-key.md",
+        "---\ntitle: Where the shed key hangs\n---\n# Where the shed key hangs\n",
+    )
+    steps = [
+        {
+            "kind": "tool",
+            "tool": "read_page",
+            "input": {"page": "Notes/garden.md"},
+            "result": json.dumps({"body": "Write links as `[[shed-key]]` in notes."}),
+        },
+    ]
+
+    found = trace.marks(steps, _case("c1", ["Knowledge Base/Notes/shed-key.md"]), vault)
+
+    assert found == {"Knowledge Base/Notes/shed-key.md": {"seen": None, "opened": None}}
 
 
 def test_a_rerun_after_a_killed_preparation_prepares_again(tmp_path: Path, monkeypatch):
