@@ -460,10 +460,8 @@ def selected_current_values(connection, layout: NativeLayout, row_id: int, selec
     check()
     if row is None or row[0] != row[1]:
         raise TypedStorageError("native current row is missing or stale")
-    metadata = {ordinal: FieldMetadata(connection, layout.collection_id, layout.generation, ordinal, database)
-                for ordinal, _ in selected}
     return _decode_selected_current(connection, layout, row_id, selection, row, selected, masks, residual,
-                                    metadata, max_bytes=max_bytes, check=check, database=database)
+                                    None, max_bytes=max_bytes, check=check, database=database)
 
 
 def _selected_columns(layout, selection, *, cap):
@@ -514,6 +512,12 @@ def _decode_selected_current(connection, layout, row_id, selection, row, selecte
     if type(extent) is not int or extent < 2:
         raise TypedStorageError("native row requires its measured values extent")
     mask_values = _selected_masks(layout, masks, row[3:3 + len(masks)])
+    if metadata is None:
+        # A single row builds a field's metadata handle only when that field holds a value, as before.
+        def field_metadata(ordinal):
+            return FieldMetadata(connection, layout.collection_id, layout.generation, ordinal, database)
+    else:
+        field_metadata = metadata.__getitem__
     result = {}
     scalar_budget = min(max_bytes, extent)
     remaining = scalar_budget - 2
@@ -545,14 +549,14 @@ def _decode_selected_current(connection, layout, row_id, selection, row, selecte
                                               extent=extent, max_bytes=scalar_budget, check=check,
                                               prefix=len(ESCAPE_PREFIX), database=database)
             else:
-                value = selected_cell(codec, cell, metadata[ordinal], selection[name], max_bytes=scalar_budget, check=check)
+                value = selected_cell(codec, cell, field_metadata(ordinal), selection[name], max_bytes=scalar_budget, check=check)
         elif codec is Codec.JSON and kind != "null":
             if kind != "text":
                 raise TypedStorageError("native JSON must be text")
             value = _stream_selected_json(connection, layout, row_id, f"v{ordinal}", selection[name],
                                           extent=extent, max_bytes=scalar_budget, check=check, database=database)
         else:
-            value = selected_cell(codec, cell, metadata[ordinal], selection[name], max_bytes=scalar_budget, check=check)
+            value = selected_cell(codec, cell, field_metadata(ordinal), selection[name], max_bytes=scalar_budget, check=check)
         remaining = _add_value(result, name, value, remaining)
     if residual:
         extra = selected_residual_values(connection, layout, row_id, residual, kind=row[-1],
