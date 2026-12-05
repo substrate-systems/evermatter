@@ -158,6 +158,21 @@ def test_adoption_manifest_refuses_a_stored_manifest_whose_projection_is_gone(se
         assert view.page(rel).body == saved
 
 
+def test_adoption_manifest_refuses_a_file_that_the_store_has_not_imported(served):  # noqa: F811
+    """A person's file at the manifest path that the store has not adopted yet is not overwritten."""
+    rel = adopt.managed_join(f"{adopt.ADOPTION_DIR}/delta-survey.md")
+    target = served / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    own = "---\ntitle: My survey\n---\n# My survey\n"
+    target.write_text(own, encoding="utf-8")
+
+    with pytest.raises(adopt.AdoptError) as refused:
+        adopt.adopt(served, mode="save-manifest", manifest_path="delta-survey.md", today=dt.date(2026, 1, 2))
+
+    assert refused.value.code == "MANIFEST_EXISTS"
+    assert target.read_text(encoding="utf-8") == own
+
+
 def test_adoption_manifest_refuses_a_manifest_created_before_commit(served, writer, monkeypatch):  # noqa: F811
     """A manifest that another write creates between the existence check and the commit stays."""
     commit = adopt.batch_atomic_write

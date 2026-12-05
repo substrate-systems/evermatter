@@ -236,8 +236,8 @@ def _resolve_manifest_path(root: Path, manifest_path: str | None, today: dt.date
     if defaulted:
         target = unique_path(target.parent, target.stem, target.suffix, vault_root=root)
         rel = target.relative_to(root).as_posix()
-    elif store_read.page_exists(root, rel):
-        # In store mode the store holds the manifest; its file may lag or be gone.
+    elif store_read.page_exists(root, rel) or target.exists():
+        # The store holds a stored manifest whose file may lag or be gone; the disk holds a file not yet imported.
         raise AdoptError("MANIFEST_EXISTS", f"manifest already exists: {rel}")
     else:
         from . import prior_claims
