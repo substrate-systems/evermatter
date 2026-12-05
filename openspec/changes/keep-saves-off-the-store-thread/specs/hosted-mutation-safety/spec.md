@@ -229,7 +229,7 @@ When the terminal filter of a committed store-mode save cannot run, the reply SH
 
 ### Requirement: Advice That Cannot Run Is Marked, Never Dropped
 
-Where no writer is admitted, an advice step SHALL run on the store thread, as the terminal filter does. If it still cannot run, the reply and the stored outcome SHALL mark the advice `sync: unavailable` with a reason, and a replay MUST return that mark and never present the omission as the whole advice. Steps that record review state, the due-state and observation deltas and the capture-sweep ledger need no snapshot and SHALL run regardless.
+Where no writer is admitted, an advice step SHALL run on the store thread, as the terminal filter does. If it still cannot run, the reply and the stored outcome SHALL mark the advice `sync: unavailable` with a reason, and a replay MUST return that mark and never present the omission as the whole advice. Review-state steps and the capture-sweep ledger need no snapshot and SHALL run regardless; the due-state deltas SHALL be queued regardless.
 
 #### Scenario: No writer is admitted
 
@@ -251,7 +251,9 @@ Where no writer is admitted, an advice step SHALL run on the store thread, as th
 
 - **WHEN** no snapshot can open for a committed save
 - **THEN** the steps that record review state still run under their own review-state lock
-- **AND** the due-state delta, the observation delta and the capture-sweep ledger record still run
+- **AND** the capture-sweep ledger record still runs
+- **AND** the due-state delta and the observation delta are still appended to the projection queue
+- **AND** they apply when the drainer's snapshot opens, and the save's due block meanwhile carries the `projection_behind` mark
 
 ### Requirement: Records Routing Reads The Committed Revision And Decides Release As Before
 
@@ -271,6 +273,67 @@ Records routing for a save's advice SHALL run on the request worker, in the serv
 
 - **WHEN** the claims projection is absent
 - **THEN** routing advice is empty and the save's committed outcome is unchanged
+
+### Requirement: Due-State Deltas Apply Off The Store Thread In Commit Order
+
+With `EXOMEM_STORE_WRITE_WORKER` on, the store thread SHALL append each due-state delta to a per-vault queue inside the unit that commits it, and it MUST NOT wait for an apply, a save or a rebuild of the due-state projection. One drainer per vault SHALL apply the queue in commit order. The observation family SHALL store the route that the vault owner gets, and each reader SHALL filter it under its own claims. With the switch off, the deltas SHALL run in the leaf as before the change.
+
+#### Scenario: A save does not wait for projection work
+
+- **WHEN** the drainer applies items or a save of the projection file runs
+- **THEN** a save commits on the store thread without waiting for either
+
+#### Scenario: Deltas apply in commit order
+
+- **WHEN** a Records write that reflects an observation commits after the observation's save
+- **THEN** the projection records the reflection, whichever request worker finishes first
+
+#### Scenario: A restricted caller's own observation routes to a hidden collection
+
+- **WHEN** a restricted caller saves an observation whose owner-level route is a collection hidden from that caller
+- **THEN** that caller's due-state counts and coverage leave the observation out
+- **AND** the reply names no hidden collection
+
+#### Scenario: A save's deltas do not apply in time
+
+- **WHEN** a save's due-state items are not applied within their allowance
+- **THEN** the reply leaves the due block out and marks it `sync: unavailable` with the reason `projection_behind`
+- **AND** the items still apply when the drainer's snapshot opens
+- **AND** a replay returns the same mark
+
+#### Scenario: The switch is off
+
+- **WHEN** `EXOMEM_STORE_WRITE_WORKER` is off
+- **THEN** each due-state delta runs in its leaf as before the change
+- **AND** the due-state rebuild runs only when the projection is missing
+
+### Requirement: A Lost Due-State Delta Is Rebuilt Without Losing Later Ones
+
+With `EXOMEM_STORE_WRITE_WORKER` on, the due-state projection SHALL record the commits that it covers. A lost delta SHALL start the due-state rebuild. The rebuild SHALL publish while saves keep arriving, and it SHALL keep every delta that landed during it. Until it publishes, coverage and due-state reads SHALL say that they are incomplete.
+
+#### Scenario: A lost delta is found at the next start
+
+- **WHEN** the process stops after a commit and before a save holds that commit's delta
+- **THEN** the next start runs the due-state rebuild
+- **AND** the rebuilt projection reflects that commit
+
+#### Scenario: A delta that another process saved is kept
+
+- **WHEN** another process commits and saves its delta to the projection file while this process holds the projection in memory
+- **THEN** this process does not replace that file with its own payload
+- **AND** the due-state rebuild runs, and the rebuilt projection reflects the commits of both processes
+
+#### Scenario: The rebuild keeps what landed during it
+
+- **WHEN** saves commit while the due-state rebuild builds
+- **THEN** the rebuild publishes
+- **AND** every delta of those saves is present after the publish, including a delta into a collection whose earlier delta was lost
+
+#### Scenario: A lost delta waits for its rebuild
+
+- **WHEN** a lost delta waits for its rebuild
+- **THEN** coverage reads `complete: false`
+- **AND** due-state reads carry the incomplete mark
 
 ### Requirement: Store-Thread Occupancy Is Recorded Per Take
 

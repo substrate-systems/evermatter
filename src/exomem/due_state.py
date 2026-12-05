@@ -287,7 +287,15 @@ _FAR_FUTURE = dt.date(9999, 12, 31)
 #: letting it take every slot in a five-item `top` ahead of real overdue work.
 _NO_DATE = dt.date.min.isoformat()
 
+#: Why a due-state read may miss a commit: a lost update waits for its rebuild (S1 arm, design D8).
+REBUILDING = "projection_rebuilding"
+
 _LOCK = threading.Lock()
+#: The emission state, the unpersisted copies and the rebuild schedule each have their own short
+#: lock: on the S1 arm the store thread reaches them, and only background work takes `_LOCK`.
+_EMISSION_LOCK = threading.Lock()
+_UNPERSISTED_LOCK = threading.Lock()
+_SCHEDULE_LOCK = threading.Lock()
 
 #: Emission governance state, keyed by (session, audience, vault). In memory by
 #: design: it is per-conversation presentation state, not a durable fact about the
@@ -317,6 +325,43 @@ _BACKGROUND: set[tuple[str, str]] = set()
 _PROCESS_SESSION_KEY = f"process:{uuid.uuid4().hex}"
 
 
+def _queued(delta: Callable[..., Any]) -> Callable[..., Any]:
+    """On the S1 arm, append `delta` to the vault's projection queue and return None.
+
+    The drainer runs it later with the same arguments (`due_state_queue`, design D8). Elsewhere,
+    and inside the drainer, the delta runs here as before the change.
+    """
+
+    @functools.wraps(delta)
+    def offer(vault_root: Path, *args: Any, **kwargs: Any) -> Any:
+        from . import due_state_queue
+
+        if due_state_queue.offer(vault_root, functools.partial(delta, vault_root, *args, **kwargs)):
+            return None
+        return delta(vault_root, *args, **kwargs)
+
+    return offer
+
+
+def _merge(vault_root: Path, merge: Callable[[], None], points: Any) -> None:
+    """Run a background job's merge here, or append it to the S1 queue as a merge-only item."""
+    from . import due_state_queue
+
+    if not due_state_queue.offer(vault_root, merge, points=points, merge=True):
+        merge()
+
+
+def _projection_exists(vault_root: Path) -> bool:
+    """Whether a delta has a projection to change. On the S1 arm the drainer decides when it applies."""
+    from . import due_state_queue
+
+    if (draining := due_state_queue.draining(vault_root)) is not None:
+        return draining.payload is not None
+    if due_state_queue.serves(vault_root):
+        return True
+    return state_path(vault_root).exists()
+
+
 # --------------------------------------------------------------------------
 # persistence
 # --------------------------------------------------------------------------
@@ -336,6 +381,16 @@ def side_path(vault_root: Path) -> Path:
 
 def _projection_token(vault_root: Path) -> tuple[Any, Any] | None:
     """Identity of the projection's bytes across both files, or None when it is absent."""
+    from . import due_state_queue
+
+    if (held := due_state_queue.payload(vault_root)) is not due_state_queue.NOT_HELD:
+        # The S1 arm: in-process readers read the queue's payload, which the saver writes later.
+        return held[0] if held[1] is not None else None
+    return _file_projection_token(vault_root)
+
+
+def _file_projection_token(vault_root: Path) -> tuple[Any, Any] | None:
+    """Identity of the projection files' bytes, or None when the main file is absent."""
     main = _file_token(state_path(vault_root))
     if main is None:
         return None
@@ -354,7 +409,14 @@ def load(vault_root: Path) -> dict[str, Any] | None:
 
     Never raises. A projection is derived state: an unreadable one is a reason to
     recompute, never a reason to fail a caller who asked about something else.
+
+    On the S1 arm an in-process reader gets the drainer's payload, which the file trails by up to
+    one save interval. That payload is shared, so the caller must not change it.
     """
+    from . import due_state_queue
+
+    if (held := due_state_queue.payload(vault_root)) is not due_state_queue.NOT_HELD:
+        return held[1]
     path = state_path(vault_root)
     if not path.exists():
         return None
@@ -395,6 +457,10 @@ def _load_shared(vault_root: Path) -> dict[str, Any] | None:
     between is parsed again on the next call, never served stale. Callers never
     change the result; a writer copies the branches its delta changes.
     """
+    from . import due_state_queue
+
+    if (held := due_state_queue.payload(vault_root)) is not due_state_queue.NOT_HELD:
+        return held[1]
     token = _projection_token(vault_root)
     if token is None:
         return None
@@ -485,8 +551,7 @@ def _replace_json(path: Path, payload: Any) -> tuple[tuple[int, int, int], int]:
     return (info.st_ino, info.st_mtime_ns, info.st_size), info.st_size
 
 
-@call_spans.timed("due_state.save")
-def save(vault_root: Path, payload: dict[str, Any]) -> None:
+def save(vault_root: Path, payload: dict[str, Any]) -> bool:
     """Atomically replace the projection state. Best effort; never raises.
 
     The saved payload becomes the shared parse-cache entry every reader gets,
@@ -502,6 +567,23 @@ def save(vault_root: Path, payload: dict[str, Any]) -> None:
     the old candidates beside the new main file until the next reconcile, since
     `reconcile` does not hold `_LOCK`. Each half is the last-replace-wins lost
     update the projection already accepts, and the families are independent.
+
+    Returns whether the files were written. Inside the S1 drainer's apply step it writes nothing:
+    the payload becomes the step's result, and the projection saver writes it later.
+    """
+    from . import due_state_queue
+
+    if (draining := due_state_queue.draining(vault_root)) is not None:
+        draining.payload = payload
+        return True
+    return write_projection(vault_root, payload) is not None
+
+
+@call_spans.timed("due_state.save")
+def write_projection(vault_root: Path, payload: dict[str, Any]) -> tuple[Any, Any] | None:
+    """`save`'s write: the identity of the files that it wrote, or None when it failed. Never raises.
+
+    The S1 saver keeps the identity, so it finds a projection that another process replaced since.
     """
     call_spans.measure(call_spans.PROJECTION_SAVE_ATTEMPTS)
     path = state_path(vault_root)
@@ -545,13 +627,16 @@ def save(vault_root: Path, payload: dict[str, Any]) -> None:
         # it only if the destinations still show them; a concurrent replace
         # between the two leaves a different token, so the entry is dropped and
         # the next read parses the disk.
+        # The files' own identity: on the S1 arm `_projection_token` names the queue's payload.
         _remember_written(
-            vault_root, (main_written, side_written), _projection_token(vault_root), payload
+            vault_root, (main_written, side_written), _file_projection_token(vault_root), payload
         )
     except Exception:  # noqa: BLE001 — a projection write never breaks a caller
         with _SHARED_LOCK:
             _SHARED.pop(key, None)
         log.debug("could not persist the due-state projection", exc_info=True)
+        return None
+    return (main_written, side_written)
 
 
 #: The emission ledger lives beside the projection, not inside it. It changes
@@ -653,7 +738,13 @@ def _bump_ledger(
     and the caller gets the unbumped section to copy. A copy that was ahead
     would be silently outvoted by the stale sidecar on every later read, and
     nothing would heal it.
+
+    The S1 drainer applies an item again after a rebuild; that apply bumps nothing.
     """
+    from . import due_state_queue
+
+    if (draining := due_state_queue.draining(vault_root)) is not None and not draining.counts:
+        return _ledger_section(vault_root, payload)
     with _LEDGER_LOCK:
         before = _ledger_section(vault_root, payload)
         section = _emission_delta(
@@ -1375,19 +1466,26 @@ def apply_manifest_write_delta(
     """Refresh one committed manifest's claims without discovering other collections."""
     if manifest.semantic_profile != "records":
         return
+    # The row reads the caller's snapshot, so it is computed here, before a queue hands it on.
+    row = _claim_projection_row(manifest, snapshot)
+    _apply_manifest_row(vault_root, str(manifest.path), row, retain=snapshot is None)
+
+
+@_queued
+def _apply_manifest_row(vault_root: Path, path: str, row: dict[str, Any], *, retain: bool) -> None:
     with _LOCK:
         current = _load_shared(vault_root)
         if current is None:
             return
         claims = dict(current.get("claims") or {})
-        row = _claim_projection_row(manifest, snapshot)
-        retained = claims.get(str(manifest.path))
-        if snapshot is None and isinstance(retained, Mapping):
+        row = dict(row)
+        retained = claims.get(path)
+        if retain and isinstance(retained, Mapping):
             row["items"] = retained.get("items", [])
             row["complete"] = retained.get("complete") is True
-        claims[str(manifest.path)] = row
+        claims[path] = row
         save(vault_root, {**current, "claims": claims})
-        _track_batch_path(vault_root, str(manifest.path))
+        _track_batch_path(vault_root, path)
 
 
 @canonical_read
@@ -1493,6 +1591,7 @@ def routing_targets(
     principal: Any = None,
     purpose: str | None = None,
     projected: bool = False,
+    require_visible_claims: bool = False,
 ) -> list[Any]:
     """Recompose routing targets after filtering every supporting item.
 
@@ -1500,6 +1599,8 @@ def routing_targets(
     the projection. `projected` reads the maintained projection there instead, for the advisory route
     of a save: its deltas keep each collection's row, where a rebuild rereads every collection on every
     save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
+    `require_visible_claims` raises where a fault would otherwise skip a collection this caller may
+    read, so a save's reply can mark its route unknown instead of reporting no route.
     """
     from . import structured_collections as collections_module
     from .collection_store import ownership
@@ -1515,6 +1616,8 @@ def routing_targets(
     try:
         keep = routing_visibility(root, authorize_path=authorize_path, principal=principal, purpose=purpose)
     except Exception:  # noqa: BLE001 -- disclosure failure costs the advisory
+        if require_visible_claims:
+            raise
         return []
     manifests: dict[str, Any] = {}
     for manifest_path, row in rows.items():
@@ -1523,6 +1626,8 @@ def routing_targets(
         try:
             manifests[manifest_path] = collections_module.load_manifest(root, root / manifest_path)
         except Exception:  # noqa: BLE001 -- stale projections heal on reconcile
+            if require_visible_claims and keep(manifest_path) and (root / manifest_path).exists():
+                raise
             continue
     # Naming the pages lets the store decide every store-owned one in one request, not one per page.
     # Only a page under a collection placement can be store-owned, and routing each other page costs time.
@@ -1758,10 +1863,13 @@ def _observation_coverage(
                 pending_refs.add(reference)
             else:
                 open_refs.add(reference)
+    from . import due_state_queue
+
     return {
         # A partial claims census degrades derived claims, not the observations
         # the projection already tracks: `complete` flags it, the lists answer.
-        "complete": claim_row.get("complete") is True,
+        # A lost update that waits for its rebuild (S1 arm) leaves the lists unproved too.
+        "complete": claim_row.get("complete") is True and not due_state_queue.lost(vault_root),
         "unreflected": sorted(open_refs),
         "pending": sorted(pending_refs),
     }
@@ -1777,7 +1885,14 @@ def reconcile(
 
     The returned payload is the shared cache entry `save` stored; callers read it
     and never edit it.
+
+    On the S1 arm the build is handed to the projection queue, which replays onto it the deltas
+    that landed while it built, then publishes it (`due_state_queue`, design D8).
     """
+    from . import due_state_queue
+
+    if due_state_queue.serves(vault_root):
+        return due_state_queue.rebuild(vault_root, lambda: _rebuilt(vault_root, today=today, now=now))
     existing = load(vault_root) or _UNPERSISTED.get(str(vault_root))
     # Before the recompute, so the rebuilt projection already holds today's ownership items.
     _rotate_ownership(vault_root, today=today or dt.date.today(), deltas=False)
@@ -1798,6 +1913,16 @@ def reconcile(
     return payload
 
 
+def _rebuilt(
+    vault_root: Path, *, today: dt.date | None = None, now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """The S1 arm's build: `reconcile` without its save."""
+    _rotate_ownership(vault_root, today=today or dt.date.today(), deltas=False)
+    payload = recompute(vault_root, today=today, now=now)
+    payload["emission"] = _ledger_section(vault_root, None)
+    return payload
+
+
 def _sync_due_state_warm() -> bool:
     """Whether the suite asked for due-state background work to run inline."""
     return os.environ.get("EXOMEM_SYNC_DUE_STATE_WARM", "").strip().lower() in {
@@ -1811,6 +1936,11 @@ def _schedule_reconcile(
     vault_root: Path, *, today: dt.date
 ) -> dict[str, Any] | None:
     """Start one fail-soft projection rebuild without delaying the caller."""
+    from . import due_state_queue
+
+    if due_state_queue.serves(vault_root):
+        due_state_queue.request_rebuild(vault_root)
+        return None
     if _sync_due_state_warm():
         # The pytest suite creates hundreds of disposable vaults and then tears
         # them down immediately. Let those tests preserve deterministic carrier
@@ -1820,7 +1950,7 @@ def _schedule_reconcile(
     vault_root = Path(vault_root)
     key = str(vault_root)
 
-    with _LOCK:
+    with _SCHEDULE_LOCK:
         if key in _WARMING or key in _UNPERSISTED:
             return
         # A second caller can have observed the old missing state just before the
@@ -1847,7 +1977,7 @@ def _schedule_reconcile(
                 exc_info=True,
             )
         finally:
-            with _LOCK:
+            with _SCHEDULE_LOCK:
                 _WARMING.discard(key)
 
     try:
@@ -1857,7 +1987,7 @@ def _schedule_reconcile(
             daemon=True,
         ).start()
     except RuntimeError:
-        with _LOCK:
+        with _SCHEDULE_LOCK:
             _WARMING.discard(key)
         log.warning(
             "could not start background due-state projection rebuild for %s",
@@ -1917,7 +2047,7 @@ def _in_background(root: Path, job: str, work: Callable[[], None]) -> None:
         work()
         return
     key = (str(root), job)
-    with _LOCK:
+    with _SCHEDULE_LOCK:
         if key in _BACKGROUND:
             return
         _BACKGROUND.add(key)
@@ -1931,13 +2061,13 @@ def _in_background(root: Path, job: str, work: Callable[[], None]) -> None:
             with background_scope(root), library_scope():
                 work()
         finally:
-            with _LOCK:
+            with _SCHEDULE_LOCK:
                 _BACKGROUND.discard(key)
 
     try:
         threading.Thread(target=_run, name=f"exomem-{job}", daemon=True).start()
     except RuntimeError:
-        with _LOCK:
+        with _SCHEDULE_LOCK:
             _BACKGROUND.discard(key)
         log.warning("could not start %s for %s", job, root, exc_info=True)
 
@@ -1952,27 +2082,33 @@ def apply_ownership_delta(
     no governed write happened, and it runs no Source half.
     """
     from . import audit as audit_module
+    from . import due_state_queue
 
     today = today or dt.date.today()
     if not pages or _load_shared(vault_root) is None:
         return
     root = Path(vault_root)
+    points = due_state_queue.store_points(root)
     grouped = _entries_from_findings(root, audit_module._check_ownership_review(root, pages))
     rows = grouped.get("ownership_review") or {}
-    with _LOCK:
-        current = _load_shared(root)
-        if current is None:
-            return
-        categories = dict(current.get("categories") or {})
-        pages_map = dict(categories.get("ownership_review") or {})
-        for page in pages:
-            entries = rows.get(page.rel_path)
-            if entries:
-                pages_map[page.rel_path] = _bucket(entries, today)
-            else:
-                pages_map.pop(page.rel_path, None)
-        categories["ownership_review"] = pages_map
-        _persist_delta(root, current, categories, today, count_write=False)
+
+    def merge() -> None:
+        with _LOCK:
+            current = _load_shared(root)
+            if current is None:
+                return
+            categories = dict(current.get("categories") or {})
+            pages_map = dict(categories.get("ownership_review") or {})
+            for page in pages:
+                entries = rows.get(page.rel_path)
+                if entries:
+                    pages_map[page.rel_path] = _bucket(entries, today)
+                else:
+                    pages_map.pop(page.rel_path, None)
+            categories["ownership_review"] = pages_map
+            _persist_delta(root, current, categories, today, count_write=False)
+
+    _merge(root, merge, points)
 
 
 def schedule_name_drift_refresh(vault_root: Path) -> None:
@@ -2015,24 +2151,30 @@ def refresh_name_drift(vault_root: Path, *, today: dt.date | None = None) -> Non
     It bumps no emission counter, because no governed write happened.
     """
     from . import audit as audit_module
+    from . import due_state_queue
     from .vault import kb_root
 
     today = today or dt.date.today()
     root = Path(vault_root)
     if _load_shared(root) is None:
         return
+    points = due_state_queue.store_points(root)
     pages = audit_module._parse_all(kb_root(root), root)  # noqa: SLF001 -- the audit's own corpus read
     findings = audit_module._check_name_drift(root, pages)
     rows = _entries_from_findings(root, findings).get(NAME_DRIFT) or {}
-    with _LOCK:
-        current = _load_shared(root)
-        if current is None:
-            return
-        categories = dict(current.get("categories") or {})
-        categories[NAME_DRIFT] = {
-            path: _bucket(entries, today) for path, entries in sorted(rows.items())
-        }
-        _persist_delta(root, current, categories, today, count_write=False)
+
+    def merge() -> None:
+        with _LOCK:
+            current = _load_shared(root)
+            if current is None:
+                return
+            categories = dict(current.get("categories") or {})
+            categories[NAME_DRIFT] = {
+                path: _bucket(entries, today) for path, entries in sorted(rows.items())
+            }
+            _persist_delta(root, current, categories, today, count_write=False)
+
+    _merge(root, merge, points)
 
 
 def _remember_unpersisted(vault_root: Path, payload: dict[str, Any]) -> None:
@@ -2048,7 +2190,7 @@ def _remember_unpersisted(vault_root: Path, payload: dict[str, Any]) -> None:
     if state_path(vault_root).exists():
         return
     key = str(vault_root)
-    with _LOCK:
+    with _UNPERSISTED_LOCK:
         first = key not in _UNPERSISTED
         if len(_UNPERSISTED) >= _UNPERSISTED_CAP:
             _UNPERSISTED.pop(next(iter(_UNPERSISTED)), None)
@@ -2276,8 +2418,11 @@ def _apply_source_half(
     never ages the page state the rows are computed from. Only the Source rows are
     merged, so nothing a later write stored for these pages is overwritten.
     """
+    from . import due_state_queue
     from . import find as find_module
 
+    # Read before the walk: a rebuild that read a later point already holds these rows.
+    points = due_state_queue.store_points(vault_root)
     snapshot = find_module.writer_resolver_snapshot(vault_root)
     page_of = {
         write.path: find_module._CACHE.get(vault_root / write.path, vault_root)
@@ -2287,13 +2432,17 @@ def _apply_source_half(
         vault_root, writes, page_of, resolver=lambda: snapshot
     )
     grouped = _entries_from_findings(vault_root, findings)
-    with _LOCK:
-        current = _load_shared(vault_root)
-        if current is None:
-            return
-        categories = dict(current.get("categories") or {})
-        categories.update(_backlog_rows(categories, source_paths, episode_paths, grouped, today))
-        _save_unless_unchanged(vault_root, current, {**current, "categories": categories})
+
+    def merge() -> None:
+        with _LOCK:
+            current = _load_shared(vault_root)
+            if current is None:
+                return
+            categories = dict(current.get("categories") or {})
+            categories.update(_backlog_rows(categories, source_paths, episode_paths, grouped, today))
+            _save_unless_unchanged(vault_root, current, {**current, "categories": categories})
+
+    _merge(vault_root, merge, points)
 
 
 def _defer_source_half(vault_root: Path, writes: list[PageWrite], *, today: dt.date) -> None:
@@ -2377,6 +2526,7 @@ def _drop_deferred_source(vault_root: Path, key: str) -> None:
         )
 
 
+@_queued
 @_owner_local
 def apply_write_deltas(
     vault_root: Path,
@@ -2573,6 +2723,7 @@ def _recurrence_at_write_time() -> bool:
     return _RECURRENCE_FAMILY in STRUCTURED_DELTA_CATEGORIES
 
 
+@_queued
 def apply_observation_write_delta(
     vault_root: Path,
     *,
@@ -2590,7 +2741,7 @@ def apply_observation_write_delta(
     so a serve under a narrower audience re-applies `claims.match` exactly as
     the write did. Return None when the bucket is unchanged or state is unavailable.
     """
-    if not _observations_at_write_time() or not state_path(vault_root).exists():
+    if not _observations_at_write_time() or not _projection_exists(vault_root):
         return None
     now = observed_at or dt.datetime.now(dt.UTC)
     if now.tzinfo is None:
@@ -3190,6 +3341,7 @@ def _prune_missing_joined(
 
 
 @canonical_read
+@_queued
 def apply_record_write_delta(
     vault_root: Path,
     manifest: Any,
@@ -3220,7 +3372,7 @@ def apply_record_write_delta(
     # A cheap existence probe, not a parse: the only question before the lock is
     # "is there a projection at all?", and answering it by decoding a 100 KB file
     # doubled the write's JSON cost to skip a lock nobody else is holding.
-    if not state_path(vault_root).exists():
+    if not _projection_exists(vault_root):
         return None
     with _LOCK:
         current = _load_shared(vault_root)
@@ -3372,6 +3524,7 @@ def apply_record_write_delta(
 
 
 @canonical_read
+@_queued
 def apply_plan_write_delta(
     vault_root: Path,
     manifest: Any,
@@ -3403,7 +3556,7 @@ def apply_plan_write_delta(
     # A cheap existence probe, not a parse: the only question before the lock is
     # "is there a projection at all?", and answering it by decoding a 100 KB file
     # doubled the write's JSON cost to skip a lock nobody else is holding.
-    if not state_path(vault_root).exists():
+    if not _projection_exists(vault_root):
         return None
     with _LOCK:
         current = _load_shared(vault_root)
@@ -3548,7 +3701,7 @@ def block_for_structured_write(
     """
     # No projection means no advisory read. Check before the canonical delta
     # opens its authorization snapshot; populated projections still use it.
-    if not state_path(vault_root).exists():
+    if not _projection_exists(vault_root):
         return None
     profile = str(getattr(manifest, "semantic_profile", "") or "")
     delta = apply_plan_write_delta if profile == "planning" else apply_record_write_delta
@@ -5361,9 +5514,13 @@ def served(
     backlog = [row for row in rows if _backlog_rank(row["category"])]
     before_notice = max(0, TOP_LIMIT - len(leading) - bool(trailing))
     rows = [*leading, *authored[:before_notice], *trailing, *authored[before_notice:], *backlog]
+    from . import due_state_queue
+
+    # A lost update that waits for its rebuild (S1 arm): the counts may miss it, and say so.
+    incomplete = {"incomplete": REBUILDING} if due_state_queue.lost(vault_root) else {}
     if not rows:
-        return None
-    result = block(rows) or {"total": 0, "categories": {}, "top": []}
+        return {"total": 0, "categories": {}, "top": [], **incomplete} if incomplete else None
+    result = {**(block(rows) or {"total": 0, "categories": {}, "top": []}), **incomplete}
     from . import ownership_rotation
 
     # The count is vault-wide, so no filter can remove what a withheld page contributed to it:
@@ -5535,7 +5692,7 @@ def _digest(payload: dict[str, Any]) -> str:
 
 
 def _remember_emission(key: tuple[str, str, str, str], digest: str) -> bool:
-    """Record `digest` for `key` under `_LOCK`; False when it already held it."""
+    """Record `digest` for `key` under `_EMISSION_LOCK`; False when it already held it."""
     if _EMISSION.get(key) == digest:
         return False
     if len(_EMISSION) >= _EMISSION_CAP:
@@ -5554,7 +5711,7 @@ def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) ->
     ledger: the value is the carrier's own, and `scope` keeps it apart from the
     due-state digests.
     """
-    with _LOCK:
+    with _EMISSION_LOCK:
         return _EMISSION.get((*emission_key(vault_root, session=session), scope))
 
 
@@ -5567,7 +5724,7 @@ def claim(
     preparation. A claim changes only the in-process ledger.
     """
     key = (*emission_key(vault_root, session=session), scope)
-    with _LOCK:
+    with _EMISSION_LOCK:
         if _EMISSION.get(key) != previous:
             return False
         return _remember_emission(key, value)
@@ -5587,7 +5744,7 @@ def would_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = None
         # Inside a batch the answer is always "not now": the leaf's terminal
         # decides once, after the scope exits.
         return False
-    with _LOCK:
+    with _EMISSION_LOCK:
         key = (*emission_key(vault_root), str(payload.get("scope") or ""))
         return _EMISSION.get(key) != _digest(payload)
 
@@ -5608,7 +5765,7 @@ def mark_emitted(payload: dict[str, Any] | None, *, vault_root: Path | None = No
         return
     key = (*emission_key(vault_root), str(payload.get("scope") or ""))
     digest = _digest(payload)
-    with _LOCK:
+    with _EMISSION_LOCK:
         if not _remember_emission(key, digest):
             return
     # Outside the lock: the ledger write reads and replaces the projection file,
@@ -5641,8 +5798,9 @@ def should_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = Non
 
 def reset_emission_state() -> None:
     """Forget what has been emitted. For tests and for a deliberate session reset."""
-    with _LOCK:
+    with _EMISSION_LOCK:
         _EMISSION.clear()
+    with _UNPERSISTED_LOCK:
         _UNPERSISTED.clear()
     _BATCH_PATHS.set(None)
     _BATCH_REFERENTS.set(None)

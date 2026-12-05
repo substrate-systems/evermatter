@@ -20,6 +20,7 @@ from . import (
     page_ids,
     relation_registry,
     source_result_attribution,
+    write_advice,
 )
 from . import curation as curation_module
 from .kbdir import managed_join, managed_split
@@ -1652,6 +1653,9 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
     Same posture as `_entity_candidate_projection`: kept at compact detail, and a malformed
     or oversized block is DROPPED rather than allowed to widen the wire contract.
     """
+    # The one copy of the guidance sentence: re-emitted here, so a replayed leaf that predates it still gets it.
+    from .capture_sweep import REFERENTS_GUIDANCE
+
     if not isinstance(leaf, Mapping):
         return None
     for container_key in ("creation", "semantic", "source", None):
@@ -1665,7 +1669,7 @@ def _undeclared_referents_projection(leaf: Any) -> dict[str, Any] | None:
         projected = [_undeclared_referent(item) for item in names]
         if any(item is None for item in projected):
             continue
-        return {"names": projected}
+        return {"names": projected, "guidance": REFERENTS_GUIDANCE}
     return None
 
 
@@ -2290,6 +2294,15 @@ def as_replay(stored: Any) -> Any:
     return source_result_attribution.carry(stored, {**stored, "replayed": True})
 
 
+def with_unavailable_worker_advice(terminal: Mapping[str, Any], reason: str) -> Mapping[str, Any]:
+    """Keep why a save's advice is missing with the canonical terminal, until it is projected."""
+    if not is_canonical_terminal(terminal):
+        return terminal
+    return source_result_attribution.carry(
+        terminal, {**terminal, "_worker_advice_unavailable": reason}
+    )
+
+
 def replayed_terminal(
     leaf_result: Any,
     *,
@@ -2687,7 +2700,8 @@ def project_terminal(
         raise ValueError("response_detail must be one of: compact, full, legacy")
     if not is_canonical_terminal(result):
         return result
-    raw_leaf = result["leaf_result"]
+    # A stored outcome whose advice its request worker never attached keeps its slots: drop them.
+    raw_leaf = write_advice.fill(result["leaf_result"], {})
     capture_sweep = _capture_sweep_projection(raw_leaf)
     undeclared_referents = _undeclared_referents_projection(raw_leaf)
     relation_advisory = (
@@ -2703,9 +2717,19 @@ def project_terminal(
             "undeclared_referents",
         )
     )
+    advice_reason = result.get("_worker_advice_unavailable")
+    advice_sync = (
+        {"state": "unavailable", "reason": advice_reason}
+        if isinstance(advice_reason, str)
+        else None
+    )
     if detail == "legacy":
+        if advice_sync is not None and isinstance(leaf, Mapping):
+            return source_result_attribution.carry(leaf, {**leaf, "sync": advice_sync})
         return leaf
     compact: dict[str, Any] = {}
+    if advice_sync is not None:
+        compact["sync"] = advice_sync
     # Leaf result fields that share a name with an operational key: the leaf's value is its own
     # data (an episode pass reports its `status`), so the agent keeps it and the terminal's own
     # value goes to `diagnostics.operational`.

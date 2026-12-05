@@ -102,6 +102,15 @@ ENTITY_CANDIDATE_GUIDANCE = (
     "Resolve before you create an Entity, and hydrate an existing Entity "
     "before you make a second one."
 )
+#: The one fixed sentence of guidance the `undeclared_referents` block carries
+#: (`write-time-identity-candidates` spec, "An undeclared referent says when to act").
+#: The block offers the `create-entity` route for a name that has no page; this says when
+#: to take it, for the client that has no skill and no hook to say so. The terminal
+#: re-emits this constant, so a replayed older leaf without it still projects the sentence.
+REFERENTS_GUIDANCE = (
+    "Resolve each name before you create its Entity; create it when the identity is "
+    "stable and central to this text or recurring, and otherwise dismiss the name."
+)
 #: Bounded rather than unbounded: a long-lived server must not accumulate one
 #: entry per caller it has ever seen. Evicting the least recently written costs
 #: at worst one extra advisory for a caller who had gone quiet anyway.
@@ -673,7 +682,7 @@ def _referent_block(root: Path, entries: list[dict[str, Any]]) -> dict[str, Any]
     review_state.record_surfaced(
         root, stamps, surface="write", known=review_state.ReviewStateStore(root).load()
     )
-    return {"names": entries[:MAX_UNDECLARED_REFERENTS]}
+    return {"names": entries[:MAX_UNDECLARED_REFERENTS], "guidance": REFERENTS_GUIDANCE}
 
 
 def _linked_identities(page_state: Any) -> frozenset[str]:
@@ -793,15 +802,41 @@ def block(
     try:
         if _batch_active(vault_root):
             return None
-        key = ledger_key(vault_root)
-        if key is None:
+        return advisory(
+            vault_root, note_write(vault_root, ref=ref), page_state=page_state, corpus=corpus
+        )
+    except Exception:  # noqa: BLE001 -- an advisory never breaks a commit
+        log.debug("capture-sweep advisory failed (non-fatal)", exc_info=True)
+        return None
+
+
+def note_write(vault_root: Path | None, *, ref: str | None = None) -> tuple[Any, ...] | None:
+    """Record one write in the ledger: the key and the quiet interval it closed, or None.
+
+    The first half of `block`, which needs no snapshot: a store-mode save runs it on its request
+    worker and `advisory` in the served snapshot (``keep-saves-off-the-store-thread``).
+    """
+    key = ledger_key(vault_root)
+    if key is None:
+        return None
+    # Decided and recorded together: two acquisitions would let two
+    # concurrent writes on one key both see a quiet interval and both emit.
+    found = check_and_record(key, float(_clock()), ref=ref)
+    return None if found is None else (key, found)
+
+
+def advisory(
+    vault_root: Path | None,
+    recorded: tuple[Any, ...] | None,
+    *,
+    page_state: Any = None,
+    corpus: Any = None,
+) -> dict[str, Any] | None:
+    """The advisory of a write that `note_write` recorded, or None. Decides what it may name."""
+    try:
+        if recorded is None or not _proactive_capture_permitted():
             return None
-        now = float(_clock())
-        # Decided and recorded together: two acquisitions would let two
-        # concurrent writes on one key both see a quiet interval and both emit.
-        found = check_and_record(key, now, ref=ref)
-        if found is None or not _proactive_capture_permitted():
-            return None
+        key, found = recorded
         payload: dict[str, Any] = {
             "boundary": found,
             "rule": RULE,
