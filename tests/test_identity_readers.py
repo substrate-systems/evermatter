@@ -25,6 +25,7 @@ from exomem import (
     source_custody,
     vocabulary_notifications,
     vocabulary_workflow,
+    write_intake_kept,
     write_intake_redeem,
 )
 from exomem.episode_recovery import EpisodeInputOwner
@@ -293,6 +294,16 @@ def test_a_redeem_sent_again_in_either_scheme_is_the_same_call(scheme: str) -> N
     key = write_intake_redeem.idempotency_key(f"{scheme}://queued-write/intake-1", {"note_type": None})
 
     assert key == "redeem:3580791ceb7403e4a5203cc0157885c5a7fba0bf0a4702ed14beb22154cb9bde"
+
+
+@pytest.mark.parametrize("scheme", context_refs.SCHEMES)
+def test_a_save_refused_again_in_either_scheme_finds_the_row_its_first_refusal_kept(scheme: str) -> None:
+    arguments = {"title": "Weekly recap", "about": [f"{scheme}://memory/{PAGE}"]}
+
+    # The digest that an earlier release stored for the same arguments in the stored scheme.
+    assert write_intake_kept.digest(arguments) == (
+        "3d67f8bbdcfe0336f567a0ee87571a6634828abe899c02b9c9c312fc411274b8"
+    )
 
 
 def test_the_id_backfill_skips_a_note_whose_identity_key_is_empty(tmp_path: Path) -> None:
