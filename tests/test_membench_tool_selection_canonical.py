@@ -158,7 +158,9 @@ def test_observation_key_accepts_only_the_declared_unit_change_and_preserves_the
     source = (root / path).read_text()
     document = semantic_units.parse_semantic_units(
         source, path=path,
-        parent_ref=memory_refs.memory_ref(before["files"][path]["frontmatter"]["exomem_id"]),
+        parent_ref=memory_refs.memory_ref(
+            memory_refs.read_identity(before["files"][path]["frontmatter"]).id
+        ),
     )
     current = next(unit for unit in document.units if unit.anchor == "cache-window")
     request = {**case.params["fixture"]["units"][0], "content": "The cache window is eight minutes.",

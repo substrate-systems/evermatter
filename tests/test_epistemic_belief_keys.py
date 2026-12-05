@@ -15,6 +15,7 @@ from exomem import (
     capabilities,
     commands,
     lexstore,
+    memory_refs,
     public_surface,
     relation_registry,
     semantic_index,
@@ -506,7 +507,7 @@ def test_a_row_on_a_kind_that_does_not_take_it_is_refused_and_projects_nothing(
 
 POLICY = "Knowledge Base/Systems/Deploy policy.md"
 POLICY_ID = "22222222-2222-4222-8222-222222222222"
-POLICY_REF = f"exomem://memory/{POLICY_ID}"
+POLICY_REF = memory_refs.memory_ref(POLICY_ID)
 
 
 def _activate(vault: Path, page: str) -> dict:

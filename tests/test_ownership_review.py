@@ -198,7 +198,7 @@ def test_a_page_created_in_a_project_asks_the_ownership_question(
     assert suggestion is not None
     assert set(suggestion) == {"kind", "ref", "fingerprint", "id", "question"}
     assert suggestion["kind"] == "ownership"
-    assert suggestion["ref"].startswith("exomem://review/")
+    assert suggestion["ref"].startswith(review_state.REVIEW_PREFIX)
     assert suggestion["question"].startswith(
         semantic_authoring.AUTHORING_CONTRACT.routes["ownership_question"]
     )

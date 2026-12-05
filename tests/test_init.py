@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from exomem import activation_conventions, activation_manifest, state_migration
+from exomem import activation_conventions, activation_manifest, memory_refs, state_migration
 from exomem import init as init_module
 from exomem import vault as vault_module
 
@@ -119,7 +119,8 @@ def test_force_init_snapshots_existing_compiled_pages_once_without_editing_them(
     ]
     assert page.read_bytes() == before
     assert not (tmp_path / "Knowledge Base/.review-state.json").exists()
-    assert "exomem_id:" not in page.read_text(encoding="utf-8")
+    text = page.read_text(encoding="utf-8")
+    assert not any(f"{key}:" in text for key in memory_refs.IDENTITY_KEYS)
 
     init_module.init_vault(tmp_path, force=True)
     assert manifest_path.read_bytes() == first_bytes

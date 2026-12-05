@@ -64,6 +64,7 @@ from membench.utility.switch_eval.tap import (
 )
 from membench.utility.switch_eval.tap import __file__ as TAP_SCRIPT
 
+from exomem import context_refs
 from exomem.runtime_resources import CPU_THREADS_ENV
 
 
@@ -472,7 +473,7 @@ def test_judge_items_carry_no_arm_marker_and_no_raw_exomem_ref(tmp_path: Path) -
     views = {json.dumps({k: v for k, v in item.items() if k != "item_id"}, sort_keys=True) for item in originals}
     assert len(views) == 1
     judge_text = "".join(path.read_text(encoding="utf-8") for path in layout.judge.rglob("*") if path.is_file())
-    assert "exomem://" not in judge_text
+    assert not any(f"{scheme}://" in judge_text for scheme in context_refs.SCHEMES)
     assert not any(s["session_id"] in judge_text for s in sessions)
     assert not list(layout.judge.rglob("arm-key*"))
 

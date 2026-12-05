@@ -3001,16 +3001,19 @@ def _intake_main(argv: list[str]) -> int:
     list_parser.add_argument("--limit", type=int, default=50, help="most saves to list, at most 50")
     list_parser.add_argument("--continuation", help="the continuation from the previous page")
     show_parser = subcommands.add_parser("show", help="show one save, with its arguments")
-    show_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
+    from . import context_refs
+
+    ref_help = f"the save's {context_refs.SCHEME}://queued-write/<id> ref or its id"
+    show_parser.add_argument("ref", help=ref_help)
     dismiss_parser = subcommands.add_parser("dismiss", help="remove one failed or kept save")
-    dismiss_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
+    dismiss_parser.add_argument("ref", help=ref_help)
     dismiss_parser.add_argument(
         "--effect-checked", action="store_true",
         help="also remove a save that may have committed, after checking whether its effect landed",
     )
     settle_parser = subcommands.add_parser(
         "settle", help="record whether a save that nobody could confirm landed")
-    settle_parser.add_argument("ref", help="the save's exomem://queued-write/<id> ref or its id")
+    settle_parser.add_argument("ref", help=ref_help)
     found = settle_parser.add_mutually_exclusive_group(required=True)
     found.add_argument("--landed", dest="outcome", action="store_const", const="landed",
                        help="the save is there: close its entry")
@@ -4650,6 +4653,7 @@ def _simple_review_main(argv: list[str]) -> int:
     triage_actions = {"dismiss", "snooze", "reopen", "competing"}
     disposition_actions = {"quiet", "off", "normal"}
     if argv and argv[0] in triage_actions | disposition_actions:
+        from . import context_refs
         from .review_state import DEFAULT_REASON, REASON_CODES, family_ref
 
         action = argv[0]
@@ -4665,9 +4669,9 @@ def _simple_review_main(argv: list[str]) -> int:
         parser.add_argument(
             "ref",
             help=(
-                "signal family name, or its exomem://review/family/<name> reference"
+                f"signal family name, or its {context_refs.SCHEME}://review/family/<name> reference"
                 if family
-                else "stable exomem://review/<id> reference"
+                else f"stable {context_refs.SCHEME}://review/<id> reference"
             ),
         )
         if action == "snooze":

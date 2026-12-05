@@ -3536,9 +3536,17 @@ def _reference_key(value: Any) -> str:
     return text.replace(".md#", "#").removesuffix(".md").replace("#^", "#")
 
 
+def _stored_ref(reference: str) -> str:
+    """A reference in the spelling the product stores, so a ref of either scheme compares equal."""
+    from exomem import context_refs
+
+    return context_refs.stored(reference)
+
+
 def _canonical_reference(snapshot: EpistemicStateSnapshot, value: Any) -> str:
     reference = _reference_key(value)
     base, marker, unit = reference.partition("#")
+    base = _stored_ref(base)
     if base.startswith("exomem://memory/"):
         identity = base.removeprefix("exomem://memory/")
         page = next(
@@ -3833,7 +3841,7 @@ def _role_state_delivery(
                 continue
             for key, (role, expected_refs) in wanted.items():
                 if row.get("role") == role or role is None:
-                    if set(row["evidence_refs"]) == expected_refs:
+                    if {_stored_ref(ref) for ref in row["evidence_refs"]} == expected_refs:
                         seen.add(key)
         counts.append(min(count, len(seen)))
     found = max(counts, default=0)
@@ -3903,7 +3911,7 @@ def _replay_links_to(item: StateItem, target: str, *, stable_id: str = "") -> bo
     for link in item.cites:
         normalized = link.removeprefix("[[").removesuffix("]]").removesuffix(".md")
         normalized = normalized.replace(".md#", "#")
-        if normalized == canonical or (stable_id and normalized == stable_id):
+        if normalized == canonical or (stable_id and _stored_ref(normalized) == stable_id):
             return True
     return False
 

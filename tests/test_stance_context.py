@@ -20,6 +20,7 @@ from test_working_set_withheld_twins import _withhold
 from exomem import (
     context_views,
     lexstore,
+    memory_refs,
     read_next_action,
     served_context,
     stance,
@@ -831,7 +832,7 @@ def test_identified_stance_page_is_served_on_a_store_enrolled_vault(stance_vault
     assert [item["text"] for item in packet["stance"]["items"]] == [
         "Keep a source for each claim.", "Prefer prose over lists.",
     ]
-    assert all(item["ref"].startswith("exomem://memory/") for item in packet["stance"]["items"])
+    assert all(item["ref"].startswith(memory_refs.REF_PREFIX) for item in packet["stance"]["items"])
 
 
 def test_a_vault_budget_caps_the_stance_lines(stance_vault):

@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import sensing, sensing_ledger
+from . import context_refs, sensing, sensing_ledger
 from .kbdir import managed_split
 from .state_paths import vault_state_dir
 
@@ -394,7 +394,10 @@ def page_facts(graph: sqlite3.Connection, rel_path: str, view: Any) -> PageFacts
         fed = sensing.extract_text(unit["text"])
         if not fed or len(fed) > scope.max_chars:
             continue
-        units.setdefault(str(unit_ref), Unit(str(unit_ref), fed, sensing.text_sha256(fed)))
+        # Unit rows, pair rows and pair keys hold the stored spelling, so a sensed verdict
+        # survives a change of the emitted scheme.
+        unit_ref = context_refs.stored(str(unit_ref))
+        units.setdefault(unit_ref, Unit(unit_ref, fed, sensing.text_sha256(fed)))
     neighbours: set[str] = set()
     supersession: set[str] = set()
     for other, *edge_row in graph.execute(

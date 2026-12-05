@@ -163,7 +163,9 @@ class DerivedReceiptProtocolFake:
                 f"{batch_id}:write_advisory:1:{advisory_target_rel_path}:"
                 f"{advisory_target_fingerprint}".encode()
             ).hexdigest()[:32]
-            result_ref = f"exomem://write-advisory-result/{digest}"
+            from exomem import context_refs
+
+            result_ref = f"{context_refs.SCHEME}://{context_refs.WRITE_ADVISORY_RESULT}{digest}"
         elif (
             advisory_target_rel_path is not None
             or advisory_target_fingerprint is not None

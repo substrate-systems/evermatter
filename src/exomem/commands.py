@@ -1295,7 +1295,7 @@ def op_bootstrap(
         ),
         "review_route": {"default_limit": 4, **vocabulary_operation("review_memory", {"mode": "vocabulary"})},
         "context": vocabulary_operation(
-            "review_item_context", {"ref": "exomem://review/vocabulary/<item>"}
+            "review_item_context", {"ref": f"{context_refs.SCHEME}://review/vocabulary/<item>"}
         ),
         "question": vocabulary_operation(
             "review_memory",
@@ -1316,7 +1316,7 @@ def op_bootstrap(
         "decision": {
             **vocabulary_operation(
                 "triage_memory",
-                {"action": "decide-vocabulary", "ref": "exomem://review/vocabulary/<item>"},
+                {"action": "decide-vocabulary", "ref": f"{context_refs.SCHEME}://review/vocabulary/<item>"},
             ),
             "fields": [
                 "item_ref",
@@ -2133,7 +2133,7 @@ def op_bootstrap(
                     + (
                         f"{call_text('memory_settings', {'change': {'notices': {'<family>': 'quiet'}, }, })}, or 'off' or 'normal'"
                         if public
-                        else f"{call_text('triage_memory', {'ref': 'exomem://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'"
+                        else f"{call_text('triage_memory', {'ref': f'{context_refs.SCHEME}://review/family/<family>', 'action': 'quiet', 'why': '<code>: ...'})}, or action 'off' or 'normal'"
                     )
                     + ". quiet drops it from the default review union and every carrier; off also drops it from explicit category review; normal restores it"
                 ),

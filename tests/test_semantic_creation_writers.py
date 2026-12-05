@@ -18,6 +18,7 @@ from exomem import (
     freshness,
     indexes,
     link,
+    memory_refs,
     note,
     project_keys,
     relation_review,
@@ -512,7 +513,7 @@ def test_a_fresh_creation_commits_reviewed_none_with_a_reason_in_one_call(vault:
     )
 
     source = (vault / created.path).read_text(encoding="utf-8")
-    identity = source.split("exomem_id: ", 1)[1].splitlines()[0]
+    identity = memory_refs.read_identity(vault_module.parse_frontmatter(source)[0]).id
     receipt = relation_review.load_creation_receipt(vault, identity)
     assert receipt is not None
     assert receipt.kind == "reviewed_none"
@@ -1189,7 +1190,7 @@ def test_inactive_note_uses_structural_only_and_creates_no_review_artifact(vault
     assert result.creation["applicability"] == "structural"
     page = vault / result.path
     payload = page.read_text(encoding="utf-8")
-    page_id = payload.split("exomem_id: ", 1)[1].splitlines()[0]
+    page_id = memory_refs.read_identity(vault_module.parse_frontmatter(payload)[0]).id
     assert not relation_review.review_artifact_path(vault, page_id).exists()
 
 

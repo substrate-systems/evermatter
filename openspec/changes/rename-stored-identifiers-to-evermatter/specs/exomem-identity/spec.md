@@ -2,7 +2,7 @@
 
 ### Requirement: Stored Identifiers Move to the Product Name Without Data Loss
 
-Note identity, references, the import package, machine-local state paths and the Cloud infrastructure names that hold no state SHALL move to the `evermatter` name. Every reader SHALL accept both names before any writer emits the new one. Stored data SHALL move only on an explicit request, and each move SHALL be reversible without losing an edit. Protocol and derivation constants SHALL keep their bytes.
+Note identity, references, the import package, machine-local state paths and the Cloud infrastructure names that hold no state SHALL move to the `evermatter` name. Every reader SHALL accept both names before any writer emits the new one. Stored data SHALL move only on an explicit request: the owner's for a personal vault, and the operator's per-cell run for Cloud vaults, and each move SHALL be reversible without losing an edit. Protocol and derivation constants SHALL keep their bytes.
 
 #### Scenario: A vault from before the rename keeps working
 
