@@ -89,7 +89,7 @@ def test_the_authoring_contract_ships_once_and_every_authoring_workflow_links_it
         "- [decision] Relocate to a coastal city next spring #life ^relocation",
         "- [nutrition] Evening protein improves adherence #experiment ^evening-protein",
         "- [constraint] Keep retry windows bounded #code ^retry-windows",
-        "[[Knowledge Base/Notes/Health/Morning training]]",
+        "[[Notes/Health/Morning training]]",
     ):
         assert expected_fragment in concise
 

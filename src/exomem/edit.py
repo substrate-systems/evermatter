@@ -59,9 +59,11 @@ from . import (
 from . import find as find_module
 from .cli_ops import OpError
 from .kbdir import (
+    holds_managed_path,
     kb_page_target,
     managed_join,
     managed_relative,
+    managed_root_label,
     managed_split,
     resolve_stored_page_target,
 )
@@ -492,8 +494,8 @@ def _missing_page_error(vault_root: Path, path: str, rel: str) -> EditError:
             missing=["path"],
             reason=(
                 f"{outside} is a page in the vault, but it lies beyond the managed root "
-                f"{managed_join('')}, and governed edits apply only inside that root. "
-                f"Move the page into {managed_join('')} or refer to it by its location there."
+                f"{managed_root_label()}, and governed edits apply only inside that root. "
+                f"Move the page into {managed_root_label()} or refer to it by its location there."
             ),
         )
     return EditError(code="NOT_FOUND", missing=["path"], reason=f"file does not exist: {rel}")
@@ -537,11 +539,13 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str]:
     try:
         resolved = candidate.resolve()
         kb_relative = resolved.relative_to(kb_root(vault_root).resolve())
+        if not holds_managed_path(vault_root, resolved):
+            raise ValueError(f"{resolved.name} is not managed content")
     except (ValueError, OSError) as e:
         raise EditError(
             code="INVALID_PATH",
             missing=["path"],
-            reason=f"path escapes {managed_join('')}: {e}",
+            reason=f"path escapes {managed_root_label()}: {e}",
         ) from None
     # A page the caller may not see is answered exactly as a missing one, and
     # never loaded (see `egress.write_target_withheld`).

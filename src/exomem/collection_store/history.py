@@ -652,7 +652,11 @@ class _FileInputs:
     @property
     def digest(self):
         """One digest over every input; it moves when any of them does."""
-        return hashlib.sha256(json.dumps([self.policy.fingerprint, *self.key]).encode()).hexdigest()
+        from .. import layout
+
+        digest = hashlib.sha256(json.dumps([self.policy.fingerprint, *self.key]).encode()).hexdigest()
+        # A `root` vault reads a governance path selector through its registered areas, which no policy file holds.
+        return layout.fold_selector_identity(digest)
 
 
 def _file_inputs(root):

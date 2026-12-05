@@ -312,7 +312,7 @@ verbatim material in `Sources/` liberally. Keep compiled notes distilled in form
 
 ## Descriptive and analytical coverage
 
-The Knowledge Base serves two complementary purposes, and both are first-class.
+The managed root serves two complementary purposes, and both are first-class.
 
 - **Descriptive coverage** describes what is: architecture hubs, point-in-time snapshots and concept
   entities. They let a future planner orient quickly.
@@ -323,7 +323,7 @@ When you orient in a new area, descriptive hubs usually come first. Patterns and
 the descriptive layer as second-order knowledge.
 
 **Boundary with a code repository.** For a software project the repository is the source of truth for code,
-design and decisions. Knowledge Base coverage is the cross-session, cross-project layer the repository cannot
+design and decisions. Managed-root coverage is the cross-session, cross-project layer the repository cannot
 hold: strategy, roadmap, orientation and hard-won empirical findings. It is never a condensed changelog or a
 restatement of what specs and commits already capture.
 
@@ -331,7 +331,7 @@ restatement of what specs and commits already capture.
 
 These rules are non-negotiable.
 
-1. **Read-only paths.** Never write vault content outside `Knowledge Base/`. Sibling folders in the vault are
+1. **Read-only paths.** Never write vault content outside the managed root. Sibling folders in the vault are
    inputs only: compiled notes may link to them but never modify them. Ordinary workspace files (the user's
    code, documents and project files) are not the vault. Write them with your own file tools when asked.
    `write-scope.md` holds the full path map.
@@ -374,7 +374,7 @@ not a closed enum. Pick the most specific scope first. A typical starter set:
 A pattern that applies across several projects takes `projects` (a list) instead of `project`.
 
 A write with a new `project` or `projects` slug registers the key and creates the matching
-`Notes/Research/<Folder>/` directory on first use, with no manual YAML edit. A typo guard refuses a new key
+`Research/<Folder>/` directory on first use, with no manual YAML edit. A typo guard refuses a new key
 within edit distance 2 of an existing key, and its message names the near key, so the registry stays clean.
 
 ## Source compilation pass
@@ -434,11 +434,11 @@ above with these additions.
 ## Linking discipline
 
 Link every compiled page to what it actually connects to. This is Write discipline rule 4 with its mechanics.
-Linking turns the Knowledge Base from a junk drawer into a graph. The obligation is to record the connections
+Linking turns the managed root from a junk drawer into a graph. The obligation is to record the connections
 you know about, not to reach a count. A page with nothing to link to is finished, and a fabricated edge is
 worse than none.
 
-**Wikilink form.** Write full vault-rooted links, such as `[[Knowledge Base/Entities/Concepts/Profile]]`. The
+**Wikilink form.** Write links relative to the managed root, such as `[[Entities/Concepts/Profile]]`. The
 server normalizes any other form, so write what you have. Link back to the originating `Sources/` file through
 the `sources` list.
 
@@ -447,8 +447,8 @@ relation and one wikilink:
 
 ```markdown
 ## Relations
-- refines [[Knowledge Base/Notes/Insights/Earlier Conclusion]]
-- depends_on [[Knowledge Base/Entities/Decisions/Architecture Decision]]
+- refines [[Insights/Earlier Conclusion]]
+- depends_on [[Entities/Decisions/Architecture Decision]]
 ```
 
 Use semantic-block metadata such as `- relations: evidenced_by: [[Source]], contradicts: [[Earlier Finding]]`
@@ -511,7 +511,7 @@ committed paths. Read-only recall and review follow the live retrieval policy.
   material. A URL, a connector or remote file id, a working script or a derivative summary is not the
   original: capture it first (`save_source`, `save_evidence`) and cite its governed path or stable ref. With no
   external source, pass an honest empty list. An unresolved citation writes nothing. Brackets and the leading
-  `Knowledge Base/` are tolerated in paths.
+  the managed root folder name are tolerated in paths.
 - **Back-references.** Each cited source gets the new note's wikilink in its `ingested_into`, atomically with
   the citation. Omitting `sources` on a research-note, insight, failure or pattern only warns.
 - **Edits.** A source-changing `edit_note` validates the complete final `sources` list and updates
