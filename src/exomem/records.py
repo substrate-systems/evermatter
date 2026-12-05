@@ -2610,7 +2610,7 @@ def _validate_collection_create_for_profile(
             "RECORDS_PROFILE_REQUIRED"
             if semantic_profile == "records"
             else "PLANNING_PROFILE_REQUIRED",
-            f"{semantic_profile.title()} collection is required",
+            collections.profile_route_reason(manifest, semantic_profile, "validate", authoring=True),
         )
     (require or _refuse_store_only_features)(manifest)
     _require_activity_log(root)
@@ -2698,7 +2698,7 @@ def _validate_collection_revision_for_profile(
             "RECORDS_PROFILE_REQUIRED"
             if semantic_profile == "records"
             else "PLANNING_PROFILE_REQUIRED",
-            f"{semantic_profile.title()} collection is required",
+            collections.profile_route_reason(current, semantic_profile, "validate"),
         )
     record_governance.require_mutation_visibility(root, current)
     snapshot = record_formats.load_adapter(root, current).read()
@@ -3007,7 +3007,7 @@ def _lifecycle_mutation(
                 "RECORDS_PROFILE_REQUIRED"
                 if semantic_profile == "records"
                 else "PLANNING_PROFILE_REQUIRED",
-                f"{semantic_profile.title()} collection is required",
+                collections.profile_route_reason(current, semantic_profile, action),
             )
         record_governance.require_mutation_visibility(root, current)
         snapshot = record_formats.load_adapter(root, current).read()
