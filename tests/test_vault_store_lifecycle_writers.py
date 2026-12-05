@@ -35,7 +35,14 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_rederive import PROFILES, settle_to_the_end
 from test_vault_store_write_path import commits_since, planned, revision, store_rows, tree
 
-from exomem import delete_directory, delete_file, move_file, recover_from_trash, semantic_contract
+from exomem import (
+    delete_directory,
+    delete_file,
+    layout,
+    move_file,
+    recover_from_trash,
+    semantic_contract,
+)
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection
@@ -311,6 +318,9 @@ def test_a_moves_store_reads_do_not_grow_with_its_linking_pages(served, monkeypa
         assert len(result.files_touched) == linkers
         return len(opened)
 
+    # The served vault binds its layout once, as the live cell does when it resolves the vault; that
+    # one read of the layout record is not a cost of the move.
+    layout.bind(served)
     few = reads_for_one_move(2, "Knowledge Base/Notes/Few.md", "Knowledge Base/Notes/Few2.md")
     many = reads_for_one_move(30, "Knowledge Base/Notes/Many.md", "Knowledge Base/Notes/Many2.md")
 

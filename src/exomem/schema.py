@@ -1,6 +1,6 @@
-"""Parse Knowledge Base schema docs at startup; validate `add` calls against the spec.
+"""Parse the vault's schema docs at startup; validate `add` calls against the spec.
 
-The schema lives at `<vault>/Knowledge Base/_Schema/`. Two docs matter for the
+The schema lives at `<vault>/<managed root>/_Schema/`. Two docs matter for the
 MCP's scope:
 - `references/page-types.md` — required source-page fields, source location and naming convention.
 - `references/frontmatter.md` — where a vault whose shipped schema predates the merge keeps the
@@ -25,7 +25,6 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-
 
 # Required fields appear in the source frontmatter section as "| <field> | yes |".
 REQUIRED_FIELD_ROW_PATTERN = re.compile(
