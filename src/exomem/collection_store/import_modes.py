@@ -17,6 +17,8 @@ MODE_FIELDS = {
 }
 #: Every mode an import request may name; the Records tool entries must cover each one.
 MODES = frozenset(MODE_FIELDS)
+#: Longest source path or row path, in UTF-8 bytes, that a mapping may name.
+PATH_BYTES = 256
 #: Formats whose source paths are single header names, not dotted JSON paths: a header may contain a dot.
 # nosemgrep: ep-word-set -- The request grammar fixes these source formats.
 HEADER_FORMATS = frozenset({"csv", "markdown-table"})
