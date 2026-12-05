@@ -143,10 +143,12 @@ def test_text_holding_a_table_leads_with_the_rule_and_names_the_file_door(store,
         csv_text = table_calls.text_reply(store.root, "id,title\n1,Atlas\n2,Herbal\n3,Maps\n")
         json_text = table_calls.text_reply(store.root, json.dumps({"venues": VENUES, "games": GAMES}))
         uneven = table_calls.text_reply(store.root, "id,title\n1,Atlas, second edition\n")
+        note = table_calls.text_reply(store.root, "Hi, thanks for the notes.\nSee you Tuesday, then.")
+        shopping = table_calls.text_reply(store.root, "Milk, eggs\nBread, butter")
     assert csv_text["text"].startswith("Capture is silent:")
     assert "a table of 3 rows" in csv_text["text"] and "file name ending in .csv" in csv_text["text"]
     assert "a table of 18 rows" in json_text["text"] and "ending in .json" in json_text["text"]
-    assert uneven is None
+    assert uneven is None and note is None and shopping is None
 
 
 def test_a_filed_file_stored_beside_its_page_previews_through_the_stored_original(store):

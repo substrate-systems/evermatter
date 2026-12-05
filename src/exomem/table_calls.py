@@ -134,8 +134,9 @@ def _text_table(content: str) -> tuple[str, int] | None:
     """`(format, rows)` of text that is one JSON or CSV table as a whole, else None.
 
     A text save keeps no file, so nothing names the format: the text counts as a table only when it parses whole as
-    JSON that holds a table, or as CSV whose header and every row have the same two or more fields. Prose with commas
-    fails the second test on its first uneven line. This checks the text's shape with the two parsers, not its meaning.
+    JSON that holds a table, or as CSV with a header and at least two rows that all have the same two or more fields.
+    Prose with commas fails on its first uneven line. This checks the text's shape with the two parsers, not its
+    meaning: whether a table is worth keeping stays the agent's call under the capture rule that the reply leads with.
     """
     import csv
     import json
@@ -152,7 +153,7 @@ def _text_table(content: str) -> tuple[str, int] | None:
         tables = json_tables(document)
         return ("json", max(table.rows for table in tables)) if tables else None
     lines = [line for line in content.splitlines() if line.strip()]
-    if len(lines) < 2:
+    if len(lines) < 3:  # a header and two rows, as a JSON table needs two: two lines of prose are no table
         return None
     rows = list(csv.reader(lines))
     width = len(rows[0])
