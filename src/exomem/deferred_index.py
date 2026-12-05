@@ -645,6 +645,9 @@ def _connect_created_owned(
 ) -> sqlite3.Connection:
     sidecar_store.ensure_sidecar_parent(path)
     conn = _sqlite_connect_owned(path, timeout=5.0)
+    if publish:
+        # Each request opens and closes the store's connection, so closing one must not checkpoint the WAL.
+        conn = sidecar_store.skip_checkpoint_on_close(conn, path)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
     conn.execute(
