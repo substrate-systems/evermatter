@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .. import automatic_collection, vault
+from .. import automatic_collection, lifecycle_statuses, vault
 from .. import structured_collections as collections
 from . import import_time, importer, typed_storage
 from .importer import (
@@ -695,9 +695,10 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         reply["rows_path"] = rows.text
     sample = importer._Sample(None, None)
     found: dict[str, Any] = {}
+    statuses = lifecycle_statuses.Basis(root)
 
     def search(table: _Table, until: float) -> None:
-        found.update(_search(writer, table, source.ref, fmt, rows, until))
+        found.update(_search(writer, table, source.ref, fmt, rows, until, statuses))
 
     table, complete, rejected, stopped = _rows_read(root, source, size, fmt, rows, deadline, sample, search,
                                                     lookup_seconds=LOOKUP_SECONDS)
@@ -755,7 +756,8 @@ def _found(entry: Mapping[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None, deadline: float) -> dict[str, Any]:
+def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None, deadline: float,
+            statuses: lifecycle_statuses.Basis) -> dict[str, Any]:
     """The collections whose stored keys match the first values of the table's key candidates.
 
     Collections whose keys serialize alike share one indexed query per candidate, so the cost grows with the
@@ -796,7 +798,7 @@ def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None
                 (cid, row["manifest_version"])).fetchone()[0]
             stored = _Stored(cid, manifest.title, manifest, vault.parse_frontmatter(text, strict=True)[0])
             matched = _matched(writer, keyed_by_id[cid], table, match[0])
-            listed.append(_listed(stored, table, match, source_ref, fmt, rows, matched))
+            listed.append(_listed(stored, table, match, source_ref, fmt, rows, matched, statuses))
     listed.sort(key=lambda entry: (-entry["agreement"]["agreeing"], -entry["matching"]))
     return {"collections": {"listed": listed[:LISTED_COLLECTIONS], "more": max(0, len(ranked) - LISTED_COLLECTIONS),
                             "partial": partial},
@@ -804,7 +806,7 @@ def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None
 
 
 def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, rows: _Rows | None,
-            matched) -> dict[str, Any]:
+            matched, statuses: lifecycle_statuses.Basis) -> dict[str, Any]:
     column, count, looked = best
     paths = set(table.columns)
     [key_name] = stored.manifest.schema.natural_key
@@ -813,9 +815,13 @@ def _listed(stored: _Stored, table: _Table, best, source_ref: str, fmt: str, row
     text = f"{stored.title} holds {count} of {looked} ids"
     bare = {"collection_id": stored.collection_id, "title": stored.title, "lifecycle": lifecycle, "matching": count,
             "looked_up": looked, "agreement": agreement, "refresh": []}
-    # `active` is the lifecycle that a create writes; a collection retired or otherwise set aside takes no new rows.
-    if lifecycle != "active":
-        return {**bare, "text": f"{text}, but it is {lifecycle}, so no call is offered"}
+    # The statuses registry gives a lifecycle its class: only a live collection takes new rows, and one retired or
+    # otherwise set aside does not.
+    lifecycle_class = statuses.classify(lifecycle).lifecycle_class
+    if lifecycle_class != "live":
+        return {**bare, "text": (f"{text}, but it is {lifecycle}, so no call is offered" if lifecycle_class is not None
+                                 else f"{text}, but the status of its lifecycle {lifecycle} cannot be read, so no call "
+                                      "is offered")}
     if agreement["compared"] and not agreement["agreeing"]:
         # No matched row holds a stored value in a shared field: other rows that share the ids, so no call is offered.
         return {**bare, "text": f"{text}, but no matched row agrees on {', '.join(agreement['compared_on'])}: these "
