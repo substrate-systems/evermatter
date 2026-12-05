@@ -547,6 +547,8 @@ jobs:
           tests/test_writer_lease.py::test_concurrent_cold_idempotency_initialization_keeps_both_clients_usable
           tests/test_writer_lease.py::test_concurrent_legacy_idempotency_initialization_preserves_completed_results
           tests/test_windows_path_alias_guard.py
+          tests/test_vault_store_case_fold.py::test_a_projected_case_only_move_leaves_one_file_and_no_hold
+          tests/test_vault_store_case_fold.py::test_an_outside_case_only_rename_imports_as_a_move_on_a_volume_that_folds_case
           tests/test_artifact_recovery.py::test_retained_copy_rechecks_bytes_even_with_unchanged_mtime
           tests/test_artifact_recovery.py::test_in_place_rewrite_during_final_origin_check_releases_no_stale_original
           "tests/test_collection_store_service.py::test_projection_admission_accepts_the_served_vault_through_a_root_alias[junction]"
