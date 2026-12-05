@@ -262,8 +262,8 @@ rollout completes. The `Recreate` strategy stops the old Pod first.
 
 The upgrade command refuses a `Localhost` deploy, before it changes anything, when no Ready amd64 node carries
 the label. If it does, run step 1 and start the upgrade again. The command does not read the file on the node.
-A labelled node whose file is gone makes cellctl fail with `CreateContainerError`, and the cells keep serving
-without cellctl's passes until the file is back. Step 4 catches that case before the upgrade.
+A labelled node whose file is gone makes cellctl fail with `CreateContainerError`. Running cells keep serving,
+but a cell that cellctl had stopped stays stopped until the file is back. Step 4 catches that case before the upgrade.
 
 To revert, set `cellctl.seccompProfile: RuntimeDefault` and upgrade the release. Files and labels of an
 older digest stay on the nodes and do no harm.
