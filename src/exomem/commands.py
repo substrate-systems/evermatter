@@ -16907,9 +16907,10 @@ def _observation_argument_refusal(arguments: Mapping[str, Any]) -> Exception | N
         return outside
     error = observe_memory_module.argument_refusal(arguments)
     if error is None:
-        # The commit's round trip reads the kept text, and a page cannot change what it reads of a compact add.
-        content, context, _warnings = _kept_observation_text(arguments.get("content"), arguments.get("context"))
-        error = observe_memory_module.round_trip_refusal({**arguments, "content": content, "context": context})
+        # The commit reads the kept text, and a page cannot change the lines it renders of a compact add.
+        error = observe_memory_module.one_line_refusal(
+            arguments, kept_text=lambda content, context: _kept_observation_text(content, context)[:2],
+        )
     return error.leaf_error() if isinstance(error, observe_memory_module.ObserveMemoryError) else error
 
 

@@ -1876,6 +1876,14 @@ def _canonical_category(value: str) -> str:
         raise ObserveMemoryError("INVALID_SEMANTIC_CATEGORY", str(error)) from error
 
 
+def _names_compact_kind(kind: str | None) -> bool:
+    """Whether a `kind` argument picks the compact observation: none named, or its own name."""
+    return (
+        kind is None
+        or semantic_language_registry.normalize_label(kind) in semantic_kinds.compact_kinds()
+    )
+
+
 def _select_kind(
     language: semantic_language_registry.SemanticLanguageRegistry,
     *,
@@ -1887,10 +1895,7 @@ def _select_kind(
     raw = kind
     if raw is None and current_unit is not None and current_unit.form == "rich":
         raw = current_unit.kind
-    if (
-        raw is None
-        or semantic_language_registry.normalize_label(raw) in semantic_kinds.compact_kinds()
-    ):
+    if raw is None or _names_compact_kind(raw):
         return semantic_kinds.compact_kind()
     registry = semantic_language_registry.for_attached_projects(
         language, projects
@@ -2253,11 +2258,7 @@ def _compact_names_passed(arguments: Mapping[str, Any]) -> tuple[str, ...] | Non
         unit=arguments.get("unit"),
     )
     kind = arguments.get("kind")
-    if kind is None:
-        compact_kind = mode in {"add", "validate"}
-    else:
-        key = semantic_language_registry.normalize_label(kind)
-        compact_kind = key in semantic_kinds.compact_kinds()
+    compact_kind = mode in {"add", "validate"} if kind is None else _names_compact_kind(kind)
     if not compact_kind:
         return None
     # A blank value is no value, as `_resolve_governed_value` reads it on an add.
@@ -2381,16 +2382,25 @@ def _canonical_arguments(
     return canonical_category, canonical_tags, canonical_context, dates
 
 
-def round_trip_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | None:
-    """The refusal that a compact add's own text is certain to get from the commit, or None.
+def one_line_refusal(
+    arguments: Mapping[str, Any],
+    *,
+    kept_text: Callable[[Any, Any], tuple[Any, Any]],
+) -> ObserveMemoryError | None:
+    """The refusal that a compact add's own text is certain to get for its line structure, or None.
 
-    The commit renders the unit as one Markdown line. It refuses content that holds a line break,
-    and it refuses a line that the governed parser reads back as other fields: a trailing `#tag`,
-    `(context)` or `^name` in the content is read as a suffix field. The parser reads a compact line
-    by itself, so both outcomes follow from the arguments alone and no page can change them. The busy
-    intake runs this before it queues, so the caller hears of the refusal at once and not from a
-    failed replay. The line is rendered and read back by the commit's own code, in an empty page, so
-    the refusal is the commit's.
+    The commit renders the unit as one Markdown line. It refuses blank content and content that
+    holds a line break, and it refuses a line that the governed parser splits at another line
+    separator, which leaves no unit to read at the anchor. All three follow from the arguments
+    alone, and no page can change them. The busy intake runs this before it queues, so the caller
+    hears of the refusal at once and not from a failed replay. The line is rendered and read by the
+    commit's own code, in an empty page, so the refusal is the commit's.
+
+    A trailing `#tag`, `(context)` or `^name` in the content is not judged: the commit reads it as
+    a field of the unit, and which of those it may lift is the commit's to decide.
+
+    `kept_text` maps the call's content and context to the text that the commit keeps (the caller
+    removes card numbers and credentials). It runs only for a call that this check can judge.
 
     Only a compact add is judged. A rich unit lands at a heading level that its page chooses, and
     a unit with governed fields takes its kind from the page's registry, so those stay with the
@@ -2399,7 +2409,6 @@ def round_trip_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | Non
     """
     op = str(arguments.get("operation") or "").strip().lower()
     category, content = arguments.get("category"), arguments.get("content")
-    kind = arguments.get("kind")
     if not _writes_new_unit(
         op, validate_only=bool(arguments.get("validate_only")),
         unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
@@ -2407,16 +2416,16 @@ def round_trip_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | Non
         return None
     if category is None or not str(category).strip() or content is None:
         return None
-    compact = kind is None or (
-        semantic_language_registry.normalize_label(kind) in semantic_kinds.compact_kinds()
-    )
-    if not compact or any(str(arguments.get(key) or "").strip() for key in _GOVERNED_ARGUMENT_KEYS):
+    if not _names_compact_kind(arguments.get("kind")) or any(
+        str(arguments.get(key) or "").strip() for key in _GOVERNED_ARGUMENT_KEYS
+    ):
         # Without a kind, a date moves the unit to a rich kind; any other governed field refuses it.
         return None
+    kept_content, kept_context = kept_text(content, arguments.get("context"))
     try:
-        text, _origin_block = origin_bindings.extract_origin_metadata(str(content))
+        text, _origin_block = origin_bindings.extract_origin_metadata(str(kept_content))
         category_key, tags, context, _dates = _canonical_arguments(
-            category=category, tags=arguments.get("tags"), context=arguments.get("context"),
+            category=category, tags=arguments.get("tags"), context=kept_context,
             relations=arguments.get("relations"), as_of=None, until=None, check_by=None,
         )
     except (provenance.OriginError, ObserveMemoryError, ValueError):
@@ -2428,12 +2437,12 @@ def round_trip_refusal(arguments: Mapping[str, Any]) -> ObserveMemoryError | Non
     # The anchor's spelling cannot change how the content parses, so no page's names are read.
     anchor = _generated_anchor(**fields, existing=set())
     try:
-        # A compact line cannot hold a line break, so the render refuses it before any parse.
+        # The render refuses blank content and a "\n" or "\r" before any parse.
         rendered = _render_unit(**fields, anchor=anchor)
-        document = semantic_units.parse_semantic_units(_add_compact("", rendered))
-        unit = _unit_by_anchor(document, anchor)
-        if unit is not None:
-            _assert_round_trip(unit, **fields, anchor=anchor)
+        # The parser reads lines by `str.splitlines`, as `semantic_units` does, so a line that it
+        # splits is read as no unit at the anchor.
+        if rendered.splitlines() != [rendered]:
+            _read_back_unit(semantic_units.parse_semantic_units(_add_compact("", rendered)), anchor)
     except ObserveMemoryError as error:
         return error
     return None
@@ -3160,9 +3169,9 @@ def _unit_by_anchor(document: Any, anchor: str | None) -> Any | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def _round_tripped_unit(document: Any, expected: Mapping[str, Any]) -> Any:
-    """The rendered unit as the governed parser reads it back, refused unless it matches."""
-    unit = _unit_by_anchor(document, expected["anchor"])
+def _read_back_unit(document: Any, anchor: str | None) -> Any:
+    """The rendered unit at `anchor` as the governed parser reads it, refused when it reads none."""
+    unit = _unit_by_anchor(document, anchor)
     if unit is None:
         diagnostics = [item.code for item in document.errors]
         raise ObserveMemoryError(
@@ -3170,6 +3179,12 @@ def _round_tripped_unit(document: Any, expected: Mapping[str, Any]) -> Any:
             "rendered unit did not round-trip through the governed parser"
             + (f" ({', '.join(diagnostics)})" if diagnostics else ""),
         )
+    return unit
+
+
+def _round_tripped_unit(document: Any, expected: Mapping[str, Any]) -> Any:
+    """The rendered unit as the governed parser reads it back, refused unless it matches."""
+    unit = _read_back_unit(document, expected["anchor"])
     _assert_round_trip(unit, **expected)
     return unit
 
