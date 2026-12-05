@@ -87,7 +87,15 @@ def schema_folder(layout: Layout | str) -> str:
 
 
 def schema_relpath(vault_root: Path, name: str) -> str:
-    """The vault-relative path of the schema file `name` in the vault at `vault_root`: where its layout keeps the schema folder."""
+    """The vault-relative path of the schema file `name` in the vault at `vault_root`: where its layout keeps the schema folder.
+
+    The vault this process serves answers from its binding, which every operation takes once when it
+    resolves the vault: a request reads the registries many times, and each `of` costs a fingerprint.
+    Any other vault answers from `of`.
+    """
+    served = _SERVED
+    if served is not None and served[0] is kbdir.bound() and served[1] == Path(vault_root):
+        return f"{schema_folder(served[0].layout)}/{name}"
     return f"{schema_folder(of(vault_root))}/{name}"
 
 
