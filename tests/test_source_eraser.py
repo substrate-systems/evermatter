@@ -212,6 +212,35 @@ def test_complete_leaves_no_row_or_file_that_names_or_holds_the_source(vault, at
     assert holders == [], "\n".join(holders)
 
 
+def test_forget_also_removes_the_copy_that_a_cut_short_trim_left(tmp_path, monkeypatch):
+    """A trim writes the records that it keeps to a copy before it swaps them in. A process that dies
+    between the two leaves that copy, and an erased note's name in it would outlive the erasure."""
+    from exomem import identity_change_log
+
+    token = tmp_path / "generation.txt"
+    identity_change_log.append_link(token, None, "first")
+    identity_change_log.append_done(token, "first", names=[("relations", "Old note.md")], families=[], overflow=False)
+    identity_change_log.append_link(token, "first", "second")
+    identity_change_log.append_done(
+        token, "second", names=[("relations", "Erased note.md")], families=[], overflow=False)
+
+    class Died(BaseException):
+        pass
+
+    def die(*_args):
+        raise Died
+
+    monkeypatch.setattr(identity_change_log.os, "replace", die)
+    with pytest.raises(Died):
+        identity_change_log.trim(token, "first")
+    monkeypatch.undo()
+    assert len(_holders([tmp_path], ["Erased note"])) == 2  # The log and the copy that the trim left.
+
+    assert identity_change_log.forget(token)
+
+    assert _holders([tmp_path], ["Erased note"]) == []
+
+
 def test_repeat_returns_the_same_target_and_a_conflicting_rebind_is_refused(vault, attempts, erasable):
     _manager, call = attempts
     _path, reference, source_hash = capture(vault, call)

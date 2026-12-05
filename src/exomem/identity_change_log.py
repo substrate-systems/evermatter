@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import secrets
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -25,9 +24,13 @@ LIMIT = 1 << 20
 
 
 def path_for(token_path: Path) -> Path:
-    # Tenant state beside the token, like the inventory it carries, not a log or journal: a cloud cell
-    # keeps request content out of its log files, and this file names only the tenant's own notes.
+    # Tenant state beside the token, like the inventory it carries.
     return Path(token_path).with_suffix(".changes")
+
+
+def _trim_copy(path: Path) -> Path:
+    # One fixed name: a trim cut short before its swap leaves its copy of the records where forget finds it.
+    return path.with_name(f".{path.name}.trim")
 
 
 def _append(token_path: Path, record: dict[str, object], *, restart: bool = False) -> None:
@@ -150,11 +153,13 @@ def trim(token_path: Path, proof: str) -> None:
     if len(kept) == len(records):
         return
     path = path_for(token_path)
-    temporary = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+    temporary = _trim_copy(path)
     data = b"".join(
         (json.dumps(record, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8") for record in kept
     )
     try:
+        # The gate admits one trim or forget at a time, so a copy here is one that a trim left.
+        temporary.unlink(missing_ok=True)
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             os.write(descriptor, data)
@@ -172,11 +177,14 @@ def trim(token_path: Path, proof: str) -> None:
 def forget(token_path: Path) -> bool:
     """Drop every record, so the log names nothing that existed before; False when it cannot.
 
-    Every carry stamped before then walks at promotion. A record appended meanwhile is lost the same
-    way, which costs only a carry.
+    It also removes the copy of the records that a trim cut short before its swap left. Every carry
+    stamped before then walks at promotion. A record appended meanwhile is lost the same way, which
+    costs only a carry.
     """
+    path = path_for(token_path)
     try:
-        with path_for(token_path).open("r+b") as log:
+        _trim_copy(path).unlink(missing_ok=True)
+        with path.open("r+b") as log:
             log.truncate(0)
     except FileNotFoundError:
         return True
