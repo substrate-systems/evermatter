@@ -288,12 +288,17 @@ def _catalog_items(
     key: projections.ProjectionNamespaceKey,
 ) -> tuple[projection_store.ProjectionItemVariants, ...]:
     kb = managed_root(vault_root)
-    if not kb.is_dir():
+    # A store-mode vault holds its pages in the store and needs no Knowledge Base folder: the corpus lists them from
+    # there, and the files that the store does not own from the disk, as every other page reader does.
+    if not kb.is_dir() and not find_corpus.store_serves(vault_root):
         raise ForwardMigrationUnavailable
     from .. import extraction_parts
 
+    def disk(**walk):
+        return find_corpus.walk_md(kb, **walk) if kb.is_dir() else ()
+
     items: list[projection_store.ProjectionItemVariants] = []
-    for path in sorted(find_corpus.walk_md(kb)):
+    for path in sorted(find_corpus.corpus_paths(vault_root, "kb", disk)):
         if extraction_parts.source_page_for(path) is not None:
             continue  # a part page is governed as its Source, as catalog publication skips it
         try:

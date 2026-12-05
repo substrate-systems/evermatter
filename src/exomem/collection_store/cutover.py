@@ -74,6 +74,7 @@ BACKUP_REQUIRED = "COLLECTIONS_CUTOVER_BACKUP_REQUIRED"
 BACKUP_CHANGED = "COLLECTIONS_CUTOVER_BACKUP_CHANGED"
 BACKUP_EXISTS = "COLLECTIONS_CUTOVER_BACKUP_EXISTS"
 MIGRATION_INCOMPLETE = "COLLECTIONS_CUTOVER_MIGRATION_INCOMPLETE"
+STORE_MODE_MIGRATE = "COLLECTIONS_CUTOVER_STORE_MODE_MIGRATE"
 #: Why the backup records the derived rows' file and does not copy it.
 DERIVED_NOT_COPIED = ("its rows rebuild from the store's import log and the sources the vault preserves, so the "
                       "backup names the file by size and sha256 and copies nothing")
@@ -122,8 +123,13 @@ def _surveyed(root):
         yield proof, _inventory(root, file_rows, proof), staging
 
 
-def _steps(row):
-    """The steps the apply takes on one inventory row, and the row's blocker."""
+def _steps(row, store_mode):
+    """The steps the apply takes on one inventory row, and the row's blocker.
+
+    ``store_mode``: the vault keeps its pages in the store, where the migration step refuses, because its staged
+    store holds no pages (``availability.refuse_page_loss``). A plan that needs it blocks here, before the apply
+    takes its backup or changes anything.
+    """
     strategy = row["storage_strategy"]
     if row["blocker"] is not None:
         return [], {**row["blocker"], "path": row["path"]}
@@ -132,7 +138,14 @@ def _steps(row):
                             "move its rows into a sqlite collection and remove this one, then preview again", row["path"])
     if row["authority"] == inventory.FILE:
         # A dataset keeps file authority; the preflight blocks every other file strategy it cannot migrate.
-        return ([MIGRATE, CONVERT] if strategy == conversion.MARKDOWN_ITEMS else []), None
+        if strategy != conversion.MARKDOWN_ITEMS:
+            return [], None
+        if store_mode:
+            from ..vault_store import cli_fence
+
+            return [], _blocker(STORE_MODE_MIGRATE, "the collection is still in files, and a store-mode vault cannot "
+                                f"migrate it: {cli_fence.FILE_COLLECTION_REMEDY}, then preview again", row["path"])
+        return [MIGRATE, CONVERT], None
     if strategy == conversion.MARKDOWN_ITEMS:
         return [CONVERT if row["view_mode"] != summary_module.SUMMARY else REWRITE], None
     # A conversion that stopped after its commit still archives and removes its item files.
@@ -211,13 +224,16 @@ def _bodies(conn, cid):
 
 def _sealed(root, proof, rows, staging):
     """The plan: each collection with its steps and blocker, the vault's blockers, and its ``plan_id``."""
+    from ..vault_store import mode
+
     planned, blockers = [], []
+    store_mode = mode.store_mode_active(root)
     with ExitStack() as stack:
         live = None
         if proof.marker is not None and connection.store_path(root).exists():
             live = stack.enter_context(connection.reader_snapshot(connection.store_path(root)))
         for row in rows:
-            steps, blocker = _steps(row)
+            steps, blocker = _steps(row, store_mode)
             warnings = []
             # A file collection's rows are in the proof import; a store collection's in the live store.
             held = staging if row["authority"] == inventory.FILE else live
