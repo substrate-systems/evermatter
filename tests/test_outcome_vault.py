@@ -666,7 +666,9 @@ def test_a_link_inside_a_code_span_does_not_mark_the_page_found(tmp_path: Path):
             "kind": "tool",
             "tool": "read_page",
             "input": {"page": "Notes/garden.md"},
-            "result": json.dumps({"body": "Write links as `[[shed-key]]` in notes."}),
+            "result": json.dumps(
+                {"body": "Write links as `[[Where the shed key hangs]]` in notes."}
+            ),
         },
     ]
 
