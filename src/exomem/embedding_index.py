@@ -46,6 +46,7 @@ from .cli_ops import OpError
 from .vector_index_common import vec_gate
 
 if TYPE_CHECKING:
+    from .vault_store.read import SidecarCut
     from .vault_store.vectors import Withheld
 
 log = logging.getLogger(__name__)
@@ -352,16 +353,18 @@ class _EmbCache(NamedTuple):
 class PageScorer:
     """Pages scored against one resident matrix: the rows it vouches for a page, and each page's best chunk score.
 
-    A page withheld by the store or changed since the matrix (a lagging view's `stale_paths`) has no rows here.
+    A page withheld by the store or changed since the matrix (a lagging view's `stale_paths`) has no rows here,
+    and nor has a page that a filtering caller's page cut leaves out (D9).
     `token` names everything a score read from this scorer depends on, so a result kept under it stays correct.
     It names the withheld pages by a digest: a cache keyed on it keeps no copy of a set that a store census can
     make large. `metadata` is sorted by file_path, so each page's rows are one block that bisection finds.
     """
 
-    def __init__(self, resident: _EmbCache, withheld: frozenset[str]) -> None:
+    def __init__(self, resident: _EmbCache, withheld: frozenset[str], cut: SidecarCut | None = None) -> None:
         self._resident = resident
         self._skip = withheld | (resident.stale_paths or frozenset())
         self._withheld = withheld
+        self._cut = cut
 
     @functools.cached_property
     def token(self) -> tuple:
@@ -370,10 +373,11 @@ class PageScorer:
         for path in sorted(self._withheld):
             digest.update(path.encode() + b"\0")  # NUL frames each path; a vault path cannot contain NUL
         resident = self._resident
-        return (resident.epoch, resident.generation, resident.instance, resident.stale_paths, digest.digest())
+        cut = None if self._cut is None else self._cut.key
+        return (resident.epoch, resident.generation, resident.instance, resident.stale_paths, digest.digest(), cut)
 
     def rows(self, path: str) -> np.ndarray | None:
-        if path in self._skip:
+        if path in self._skip or (self._cut is not None and not self._cut.keeps(path)):
             return None
         metadata = self._resident.metadata
         low = bisect_left(metadata, path, key=itemgetter(0))
@@ -466,6 +470,18 @@ class _MaskCache(NamedTuple):
     allowed_paths: frozenset[str]
     mask: np.ndarray
     eligible: int
+
+
+class _CutMaskCache(NamedTuple):
+    """One memoized row mask of a filtering caller's page cut (`EmbeddingIndex._cut_mask`).
+
+    Matched like `_MaskCache`: the metadata list by identity, and the cut by `SidecarCut.key`, which names the cut's
+    content and the revision whose pages it withholds, never the caller.
+    """
+
+    metadata: list[tuple[str, int]]
+    key: tuple[str, int]
+    mask: np.ndarray
 
 
 def _splice_path_blocks(
@@ -1173,6 +1189,8 @@ class EmbeddingIndex:
         self._passage_matrix_requested = False
         # One-slot memo for search()'s allowed-paths row mask (see _MaskCache).
         self._mask_cache: _MaskCache | None = None
+        # One-slot memo for a filtering caller's page-cut row mask (see _CutMaskCache).
+        self._cut_mask_cache: _CutMaskCache | None = None
         # The resident semantic-unit matrix (see `_unit_vectors`).
         self._unit_cache: _UnitCache | None = None
         # Lock order, outermost first: `_catch_up_lock`, `_lock`, the
@@ -1585,6 +1603,9 @@ class EmbeddingIndex:
             # and the catch-up that replaces it both reuse it.
             if mask is not None and (cached is None or mask.metadata is not cached.metadata):
                 self._mask_cache = None
+            cut_mask = self._cut_mask_cache
+            if cut_mask is not None and (cached is None or cut_mask.metadata is not cached.metadata):
+                self._cut_mask_cache = None
 
     def upsert_batch(
         self,
@@ -2725,6 +2746,7 @@ class EmbeddingIndex:
                 if retire:
                     self._cache = None
                     self._mask_cache = None
+                    self._cut_mask_cache = None
                     self._matrix_invalidation = object()
             del cached
             self._matrix_load_failures += 1
@@ -2762,6 +2784,7 @@ class EmbeddingIndex:
             # the caller asked for the memory back. Correctness never depended
             # on this — a reload builds a new list and simply misses.
             self._mask_cache = None
+            self._cut_mask_cache = None
             return loaded
 
     def cache_status(self) -> dict:
@@ -3010,11 +3033,12 @@ class EmbeddingIndex:
         encoded_for: Any = _UNSPECIFIED_SPACE,
         defer_cold_load: bool = False,
         incomplete_out: list[str] | None = None,
+        floor: str = "released_pages",
     ) -> list[tuple[str, int, str, float]]:
         """Top-k chunks with eager text, preserving the ordinary search API."""
         return cast(list[tuple[str, int, str, float]], self._search(
             query_vec, k, allowed_paths=allowed_paths, encoded_for=encoded_for,
-            defer_cold_load=defer_cold_load, incomplete_out=incomplete_out,
+            defer_cold_load=defer_cold_load, incomplete_out=incomplete_out, floor=floor,
         ))
 
     @property
@@ -3026,7 +3050,7 @@ class EmbeddingIndex:
     def select_chunks(
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
         encoded_for: Any = _UNSPECIFIED_SPACE, defer_cold_load: bool = False,
-        incomplete_out: list[str] | None = None,
+        incomplete_out: list[str] | None = None, floor: str = "released_pages",
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Keep modern passages as references until final evidence selection.
 
@@ -3036,6 +3060,7 @@ class EmbeddingIndex:
         return self._search(
             query_vec, k, allowed_paths=allowed_paths, encoded_for=encoded_for,
             defer_cold_load=defer_cold_load, defer_text=True, incomplete_out=incomplete_out,
+            floor=floor,
         )
 
     def page_scorer(self) -> PageScorer | None:
@@ -3053,7 +3078,7 @@ class EmbeddingIndex:
         withheld = self._withheld()
         if withheld.everything:
             return None
-        return PageScorer(resident, frozenset(withheld.paths))
+        return PageScorer(resident, frozenset(withheld.paths), self._cut("released_pages"))
 
 
     def select_passage_chunks(
@@ -3232,6 +3257,7 @@ class EmbeddingIndex:
         self, query_vec: np.ndarray, k: int, *, allowed_paths: set[str] | None = None,
         encoded_for: Any = _UNSPECIFIED_SPACE, defer_cold_load: bool = False,
         defer_text: bool = False, incomplete_out: list[str] | None = None,
+        floor: str = "released_pages",
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Top-k chunk hits: list of `(file_path, chunk_idx, chunk_text, score)`.
 
@@ -3249,6 +3275,9 @@ class EmbeddingIndex:
         the GPU idle. Masking is behaviour-identical rather than approximate: an
         ineligible row scores `-inf` and `k_eff` is clamped to the eligible
         count, so `argpartition` provably cannot reach a masked row.
+
+        A filtering caller's page cut at `floor` (D9) masks the rows of every page that it leaves out the same way,
+        before the top-k: `find`'s ranking lane reads at `named_pages`, every other reader at `released_pages`.
         """
         withheld = self._withheld()
         if withheld.everything:
@@ -3256,6 +3285,7 @@ class EmbeddingIndex:
                 # The unit lane's witness: an empty answer here proves nothing, so it is no miss.
                 incomplete_out.append(".")
             return []
+        cut = self._cut(floor)
         if self.chunk_scoring_mode == "disk":
             # SQLite row fetches release the GIL; cooperative bulk graph work
             # must yield during this read-only scan, which never waits on it.
@@ -3265,13 +3295,15 @@ class EmbeddingIndex:
                     [query_vec],
                     k,
                     admits=lambda path: (
-                        path not in withheld and (allowed_paths is None or path in allowed_paths)
+                        path not in withheld
+                        and (allowed_paths is None or path in allowed_paths)
+                        and (cut is None or cut.keeps(path))
                     ),
                     encoded_for=encoded_for,
                     hydrate=True,
                     defer_text=defer_text,
                 )[0]
-        if allowed_paths is None and not withheld:
+        if allowed_paths is None and not withheld and cut is None:
             vec_hits = (
                 self._vec_search(query_vec, k, defer_text=True, encoded_for=encoded_for)
                 if defer_text else self._vec_search(query_vec, k)
@@ -3292,14 +3324,14 @@ class EmbeddingIndex:
             )
         return self._score_chunks(
             query_vec, k, metadata, matrix, resident=resident, allowed_paths=allowed_paths,
-            withheld=withheld, encoded_for=encoded_for, defer_text=defer_text,
+            withheld=withheld, encoded_for=encoded_for, defer_text=defer_text, cut=cut,
         )
 
     def _score_chunks(
         self, query_vec: np.ndarray, k: int, metadata: list[tuple[str, int]],
         matrix: np.ndarray, *, resident: _EmbCache | None,
         allowed_paths: set[str] | None, withheld: Withheld,
-        encoded_for: Any, defer_text: bool,
+        encoded_for: Any, defer_text: bool, cut: SidecarCut | None = None,
     ) -> list[tuple[str, int, str | ChunkRef, float]]:
         """Score one immutable matrix through the ordinary masks and chunk proofs."""
         if not metadata:
@@ -3315,6 +3347,11 @@ class EmbeddingIndex:
         k_ceiling = len(metadata)
         if allowed_paths is not None:
             mask, k_ceiling = self._eligibility_mask(metadata, allowed_paths)
+        if cut is not None:
+            # `&` makes a new array; neither memoized mask is changed in place, as requests share them.
+            kept = self._cut_mask(metadata, cut)
+            mask = kept if mask is None else mask & kept
+            k_ceiling = int(np.count_nonzero(mask))
         lagging = resident is not None and resident.stale_paths is not None
         if lagging and resident.stale_paths:
             # A lagging matrix still holds the old rows of a path the sidecar has
@@ -3406,11 +3443,14 @@ class EmbeddingIndex:
         withheld = self._withheld()
         if withheld.everything:
             return [[] for _ in range(len(np.atleast_2d(query_vecs)))]
+        # A filtering writer's advisory names pages in its reply, so its page cut leaves out each page that the
+        # caller may not see before any row takes a place in the top-k (D9). A drain with no request has no cut.
+        cut = self._cut("released_pages")
 
         def without_withheld(path: str) -> bool:
-            return path not in withheld and admits(path)
+            return path not in withheld and (cut is None or cut.keeps(path)) and admits(path)
 
-        visible = without_withheld if withheld else admits
+        visible = without_withheld if withheld or cut is not None else admits
         if cloud_cell.resource_policy() == "service-v1":
             # An advisory may be inline in a save or receipt-owned background
             # work. Prioritize only this vault's foreground caller, and only
@@ -3677,6 +3717,26 @@ class EmbeddingIndex:
         self._mask_cache = _MaskCache(metadata, key, mask, eligible)
         return mask, eligible
 
+    def _cut_mask(self, metadata: list[tuple[str, int]], cut: SidecarCut) -> np.ndarray:
+        """The row mask of `metadata` that a filtering caller's page cut leaves to serve.
+
+        Memoized in one slot, lock-free like `_eligibility_mask`, under the metadata list's identity and the cut's
+        key (`_CutMaskCache`): requests at one revision with one cut pay the membership pass once. The caller must
+        not change the array it gets.
+        """
+        cached = self._cut_mask_cache
+        if cached is not None and cached.metadata is metadata and cached.key == cut.key:
+            return cached.mask
+        mask = np.fromiter((cut.keeps(path) for path, _chunk in metadata), dtype=bool, count=len(metadata))
+        self._cut_mask_cache = _CutMaskCache(metadata, cut.key, mask)
+        return mask
+
+    def _cut(self, floor: str) -> SidecarCut | None:
+        """The request's page cut at `floor` for a filtering caller, or None when the reader keeps its own filter."""
+        from .vault_store import read as store_read
+
+        return store_read.sidecar_cut(self.vault_root, floor)
+
     def search_semantic_units(
         self,
         query_vec: np.ndarray,
@@ -3713,14 +3773,30 @@ class EmbeddingIndex:
         refs = None if allowed_unit_refs is None else frozenset(allowed_unit_refs)
         paths = None if allowed_parent_paths is None else frozenset(allowed_parent_paths)
         released = None if released_parent_paths is None else frozenset(released_parent_paths)
-        keep = (egress.page_release_filter(self.vault_root, pages=paths)
-                if released is None else None)
+        # A unit serves text, so a filtering caller's `released_pages` cut decides each parent that the store holds
+        # (D9). Only a parent outside the store's pages takes the release check, built when the first one asks.
+        cut = self._cut("released_pages")
+        visible: Callable[[str], bool]
+        if cut is None:
+            keep = egress.page_release_filter(self.vault_root, pages=paths) if released is None else None
+            visible = (lambda _path: True) if keep is None else keep
+        elif released is None:
+            built: list[Callable[[str], bool] | None] = []
+
+            def release(path: str) -> bool:
+                if not built:
+                    built.append(egress.page_release_filter(self.vault_root, pages=paths))
+                return built[0] is None or bool(built[0](path))
+
+            visible = functools.partial(cut.admits, check=release)
+        else:
+            visible = cut.keeps
 
         def admitted(path: str) -> bool:
             return (
                 (paths is None or path in paths)
                 and (released is None or path in released)
-                and (keep is None or bool(keep(path)))
+                and bool(visible(path))
             )
 
         def allowed(path: str) -> bool:

@@ -10,6 +10,7 @@ every other path.
 
 from __future__ import annotations
 
+import functools
 import os
 import sqlite3
 import threading
@@ -1580,13 +1581,13 @@ def in_request(vault_root: Path) -> bool:
     return request_memo(vault_root) is not None
 
 
-def page_cut(vault_root: Path, floor: str) -> PageCut | None:
+def page_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> PageCut | None:
     """The current caller's page cut at `floor` for this request (D9), or None when its reader keeps its own filter.
 
     None outside a request snapshot of this vault, while the store's admission rows are behind, for an unfiltered
     caller, and for a view that withholds every page at once (`governed_views.page_cut`). The caller is the one bound
-    now, so a purpose that the request declared after it began decides the cut. A worker thread of the request reads
-    the same cut, at the request's revision.
+    now, so a purpose that the request declared after it began decides the cut; `purpose` names one that the reader
+    holds explicitly. A worker thread of the request reads the same cut, at the request's revision.
     """
     from ..governance.principal import effective_principal
 
@@ -1598,8 +1599,55 @@ def page_cut(vault_root: Path, floor: str) -> PageCut | None:
         # Building the view reads the admission rows, so their state is checked first.
         if governed_views.admission_rows_behind(view.connection):
             return None
-        with view.governed(principal=effective_principal()) as conn:
+        with view.governed(principal=effective_principal(), purpose=purpose) as conn:
             return governed_views.page_cut(conn, floor)
+
+
+class SidecarCut:
+    """A request's page cut as a reader of a sidecar file applies it (D9): a sidecar has no governed view.
+
+    A row of a page that the store holds serves only when the cut admits the page. A row of any other path (a file
+    outside the store, a Records item, a page that the store no longer holds) is its reader's own to decide, as it
+    was before the cut. Each answer is a set lookup, so no page that the store holds costs a release decision.
+    """
+
+    def __init__(self, vault_root: Path, cut: PageCut, revision: int) -> None:
+        self._root = Path(vault_root)
+        self.cut = cut
+        #: What a memo of a reader's cut work is keyed on, never the caller: the cut's content and the revision whose
+        #: pages `withheld` names.
+        self.key = (cut.digest, revision)
+
+    @functools.cached_property
+    def withheld(self) -> frozenset[str]:
+        """The pages that the store holds and the cut leaves out, read once for each request and cut."""
+        memo = request_memo(self._root)
+        key = ("sidecar_cut_withheld", self.cut.digest)
+        held = None if memo is None else memo.get(key)
+        if held is None:
+            with snapshot(self._root) as view:
+                held = view.page_paths() - self.cut.paths
+            if memo is not None:
+                memo[key] = held
+        return held
+
+    def keeps(self, path: str) -> bool:
+        """Whether the cut leaves a row of `path` to serve; a path outside the store's pages is its reader's."""
+        return path in self.cut.paths or path not in self.withheld
+
+    def admits(self, path: str, check: Callable[[str], bool]) -> bool:
+        """Whether a row of `path` serves: the cut decides a page that the store holds, `check` any other path."""
+        return path in self.cut.paths or (path not in self.withheld and bool(check(path)))
+
+
+def sidecar_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> SidecarCut | None:
+    """The current caller's `page_cut` at `floor` as a sidecar reader applies it, or None when the reader keeps its
+    own filter (an unfiltered caller, no request, admission rows behind, or a view that withholds every page)."""
+    cut = page_cut(vault_root, floor, purpose=purpose)
+    if cut is None:
+        return None
+    with snapshot(vault_root) as view:
+        return SidecarCut(vault_root, cut, view.revision)
 
 
 def cut_admitted(
