@@ -54,6 +54,7 @@ _FORMATS = {".json": "json-document", ".csv": "csv", ".ndjson": "ndjson", ".json
 #: Item field types that a JSON value of each kind drafts, and that a key of that kind takes.
 _JSON_FIELD = {"string": "string", "integer": "number", "number": "number", "boolean": "boolean"}
 #: CSV column types in the order a column tries them, each when every filled cell parses as it.
+# nosemgrep: ep-word-set -- Item field types that the manifest schema fixes and the importer's coercion implements.
 _CSV_TYPES = ("integer", "number", "boolean", "date")
 
 
@@ -371,7 +372,7 @@ def _counts(writer, collection_ids: list[str], keys: list[str]) -> dict[str, int
 
 def _same(table: _Table, value: Any, stored: Any, field_type: Any) -> bool:
     """Whether a file's value equals a stored one: CSV text is read as the field's type, and a boolean is not a number."""
-    # nosemgrep: ep-word-set -- Item field types that the manifest schema fixes, which CSV text converts to.
+    # nosemgrep: ep-word-membership -- Item field types that the manifest schema fixes, which CSV text converts to.
     if table.fmt == "csv" and field_type in ("integer", "number", "boolean"):
         value = importer._coerce(value, "number" if field_type == "integer" else field_type)
     return isinstance(value, bool) == isinstance(stored, bool) and value == stored
