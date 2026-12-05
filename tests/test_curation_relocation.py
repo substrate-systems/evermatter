@@ -189,6 +189,33 @@ def test_a_move_step_that_changes_a_pages_kind_commits_and_its_undo_restores_the
     assert _hash(vault, profile) == before
 
 
+def test_a_move_step_whose_type_names_an_entity_type_is_refused_with_the_move_that_files_it_as_one(
+    vault: Path,
+) -> None:
+    """A plan that files a profile as a person with `type: person`, then plans a duplicate entity."""
+    profile = "Knowledge Base/Notes/Profiles/Cy Dock.md"
+    person = "Knowledge Base/Entities/People/Cy Dock.md"
+    (vault / profile).parent.mkdir(parents=True, exist_ok=True)
+    (vault / profile).write_text(
+        f"---\nexomem_id: {uuid.uuid4()}\ntype: profile\ntitle: Cy Dock\nstatus: active\n"
+        "created: 2026-12-01\nupdated: 2026-12-01\n---\n\n# Cy Dock\n\n- [rule] Cy Dock takes tea black.\n",
+        encoding="utf-8",
+    )
+    step = {
+        "step_id": "file-as-person",
+        "kind": "move",
+        "args": {"old_path": profile, "new_path": "Knowledge Base/Notes/People/Cy Dock.md", "fields": {"type": "person"}},
+    }
+
+    with pytest.raises(curation.CurationError) as refused:
+        _propose(vault, step)
+
+    assert "KIND_UNKNOWN" in str(refused.value)
+    assert f"'{person}'" in str(refused.value)
+    assert "{'type': 'entity', 'entity_type': 'person'}" in str(refused.value)
+    assert (vault / profile).is_file()
+
+
 def test_a_move_fields_patch_cannot_set_the_class_of_a_page(vault: Path) -> None:
     """A rehome that changes a page's sensitivity class without the classify operation's registry check
     and reason record."""

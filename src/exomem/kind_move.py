@@ -137,18 +137,22 @@ def refuse_kind_change(
     from . import entity_types
 
     basis = note_types.Basis(vault_root)
+    named = None
     if field == vault.TYPE_FIELD:
         kind = basis.resolve(value).note_type
+        if kind is None:
+            named = entity_type_named(vault_root, value)
+            kind = entity_kind() if named is not None else None
     else:
         current = basis.resolve(front.get(vault.TYPE_FIELD)).note_type
         if current is not None and note_types.entity_role(current):
             return
-        kind = next(iter(note_types.shipped(note_types.entity_role)), None)
+        kind = entity_kind()
     if kind is None or _folder_holds(rel_path, kind):
         return
     entity = note_types.entity_role(kind)
     definitions = entity_types.load_entity_types(vault_root) if entity else None
-    held = value if field == _ENTITY_TYPE_FIELD else front.get(_ENTITY_TYPE_FIELD)
+    held = value if field == _ENTITY_TYPE_FIELD or named is not None else front.get(_ENTITY_TYPE_FIELD)
     definition = definitions.resolve(held) if definitions is not None and isinstance(held, str) else None
     fields: dict[str, Any] = {vault.TYPE_FIELD: kind.key}
     if entity:
@@ -163,16 +167,38 @@ def refuse_kind_change(
         return
     stem = PurePosixPath(rel_path).stem
     call = move_call(rel_path, managed_join(f"{folder}/{stem}.md"), fields)
-    named = f"`type: {kind.key}`" if field == vault.TYPE_FIELD else f"`{field}: {value}`"
     reason = (
-        f"{named} changes this page's kind, and a page of type `{kind.key}` belongs under "
+        f"`{field}: {value}` changes this page's kind, and a page of type `{kind.key}` belongs under "
         f"`{managed_join(folder)}/`, so `set_fields` cannot make that change. Change the page's folder "
         f"and its fields in one move: {call}."
         + (f" `None` removes `{_ENTITY_TYPE_FIELD}`." if None in fields.values() else "")
+        + (_names_entity_type(value, kind, named) if named is not None else "")
     )
     if entity and definition is None and definitions is not None:
         reason += " The entity type decides the folder: " + _entity_folders(definitions) + "."
     raise KindMoveError("KIND_CHANGE_NEEDS_MOVE", reason)
+
+
+def entity_kind() -> note_types.NoteType | None:
+    """The shipped note type that holds entity pages."""
+    return next(iter(note_types.shipped(note_types.entity_role)), None)
+
+
+def entity_type_named(vault_root: Path, value: object) -> Any:
+    """The registered entity type that `value` names, as `create_entity` resolves it, aliases included."""
+    from . import entity_types
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return entity_types.load_entity_types(vault_root).resolve(value)
+
+
+def _names_entity_type(value: object, kind: note_types.NoteType, definition: Any) -> str:
+    """The sentence for a `type` that names an entity type, which is no note type of its own."""
+    return (
+        f" {value!r} names the entity type `{definition.id}`: its pages are `type: {kind.key}` with "
+        f"`{_ENTITY_TYPE_FIELD}: {definition.id}`."
+    )
 
 
 def _folder_holds(rel_path: str, kind: note_types.NoteType) -> bool:
@@ -322,6 +348,23 @@ class _Kind:
     undeclared: tuple[str, ...] = ()
 
 
+def _unknown_kind(vault_root: Path, old_rel: str, new_rel: str, value: object) -> str:
+    """Why `type` names no note type; for an entity type's name, the move that files the page as one."""
+    from . import entity_types
+
+    reason = (
+        f"`{vault.TYPE_FIELD}` {value!r} is not a registered note type; set `{vault.TYPE_FIELD}` "
+        "in `fields` to the page's new kind"
+    )
+    definition, kind = entity_type_named(vault_root, value), entity_kind()
+    if definition is None or kind is None:
+        return reason
+    folder = managed_join(f"{entity_types.ENTITIES_FOLDER}/{definition.folder}")
+    fields = {vault.TYPE_FIELD: kind.key, _ENTITY_TYPE_FIELD: definition.id}
+    call = move_call(old_rel, f"{folder}/{PurePosixPath(new_rel).stem}.md", fields)
+    return f"{reason}. A `{definition.id}` page belongs under `{folder}/`: move it with {call}"
+
+
 def _check_kind(
     vault_root: Path, *, old_rel: str, new_rel: str, front: Mapping[str, Any]
 ) -> _Kind:
@@ -332,11 +375,7 @@ def _check_kind(
     except note_types.NoteTypeUnavailable as error:
         raise KindMoveError(error.code, error.message) from error
     if note_type is None:
-        raise KindMoveError(
-            "KIND_UNKNOWN",
-            f"`{vault.TYPE_FIELD}` {value!r} is not a registered note type; set `{vault.TYPE_FIELD}` "
-            "in `fields` to the page's new kind",
-        )
+        raise KindMoveError("KIND_UNKNOWN", _unknown_kind(vault_root, old_rel, new_rel, value))
     if note_types.entity_role(note_type):
         return _check_entity(
             vault_root, old_rel=old_rel, new_rel=new_rel, front=front, note_type=note_type.key

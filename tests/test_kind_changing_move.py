@@ -519,3 +519,49 @@ def test_one_compiled_type_for_another_inside_its_folder_stays_an_ordinary_edit(
     assert "error" not in preview, preview
     assert (preview["old_value"], preview["new_value"]) == ("profile", "insight")
     assert preview["semantic"]["transition_token"]
+
+
+def test_a_move_whose_type_names_an_entity_type_is_given_the_move_that_files_it_as_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+
+    # `people` is an alias of the `person` entity type, which is no note type of its own.
+    refusal = _move(call, "Knowledge Base/Notes/People/Cy Dock.md", fields={"type": "people"})["error"]
+
+    assert refusal["code"] == "KIND_UNKNOWN"
+    assert f"'old_path': '{PROFILE}'" in refusal["message"]
+    assert f"'new_path': '{PERSON}'" in refusal["message"]
+    assert "'fields': {'type': 'entity', 'entity_type': 'person'}" in refusal["message"]
+    assert (root / PROFILE).is_file()
+    assert "error" not in _move(call, PERSON, fields=AS_PERSON)
+    assert _front(root, PERSON)["entity_type"] == "person"
+
+
+def test_set_fields_with_a_type_that_names_an_entity_type_is_given_the_same_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    before = (root / PROFILE).read_bytes()
+
+    for refusal in (_set_field(call, {"type": "people"}, preview=True), _set_field(call, {"type": "people"})):
+        assert "review_token" not in refusal
+        error = refusal["error"]
+        assert error["code"] == "KIND_CHANGE_NEEDS_MOVE"
+        assert f"'new_path': '{PERSON}'" in error["message"]
+        assert "'fields': {'type': 'entity', 'entity_type': 'person'}" in error["message"]
+    assert (root / PROFILE).read_bytes() == before
+
+
+def test_a_type_that_is_neither_a_note_type_nor_an_entity_type_keeps_its_plain_refusal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+
+    refusal = _move(call, "Knowledge Base/Notes/Gadgets/Cy Dock.md", fields={"type": "gadget"})["error"]
+
+    assert refusal["code"] == "KIND_UNKNOWN"
+    assert "files.move" not in refusal["message"]
