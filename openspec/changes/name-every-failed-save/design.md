@@ -58,6 +58,8 @@ A relocation commit that carries the lifecycle forward replaces a live stale slo
 
 `_accept` ran a fresh issuer proof for a save that had already been dispatched. In a request that had spent its budget the proof read UNREADABLE, the open receipt was never written, and the caller left on a bare `MUTATION_ACKNOWLEDGEMENT_PENDING`. A dispatched save now skips that pre-check: its outcome is unknown, so its receipt is written whatever the issuer says now, and the login check at release decides who may read it. When that check refuses the save's own request, the refusal carries the receipt through the same `kept` carrier that every other refusal about a kept save uses. A resend answered from an earlier receipt carries no reference of its own, because that receipt may belong to another login of the client.
 
+A file create or append (`manage_memory_file`) took a path with no intake admission, so it left on the same bare answer. It now takes a receipt-only admission: the service writes the open receipt when the outcome is unconfirmed and still refuses a busy boundary as before, because queueing a file write is the write-reliability work, not this change. A move, delete or reclassify keeps no receipt.
+
 A named failure takes the same final login check as the `unsettled_writes` block: when the check cannot confirm the login, the transport swaps the notice for the count line, so a reference never reaches a login the issuer has not confirmed.
 
 ## Risks / Trade-offs

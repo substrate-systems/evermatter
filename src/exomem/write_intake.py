@@ -2520,6 +2520,8 @@ class Admission:
     early_origin: ReplayOrigin | None = None
     #: The call's idempotency identity, which an open receipt settles through.
     identity: ReplayOrigin | None = None
+    #: The save is never queued when the boundary is busy, only receipted when its outcome is unconfirmed.
+    receipt_only: bool = False
     source_schema: Any = None
     source_mode: SourceIntakeMode = "off"
     _released: bool = field(default=False, init=False, repr=False)
@@ -2685,6 +2687,9 @@ class Admission:
     def _run_in_flight(self, call: Callable[[], Any], started: float, deadline: float) -> Any:
         if self.claim_only or not self.drainer.running:
             return call()
+        if self.receipt_only:
+            # Busy keeps its own refusal and wait; only an unconfirmed outcome gets the receipt that names it.
+            return self._with_open_receipt(call, started)
         if save_answer.active():
             # An interactive covered save under the answer budget never queues: it runs, or answers busy with its
             # input kept (`save_answer`). Beside another save in flight it would wait for the
@@ -3512,7 +3517,7 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
     """The intake admission for one dispatched call, or ``None`` when the intake does not apply."""
     if _REPLAY.get() is not None or _REDEEM.get() is not None:
         return None
-    if not getattr(command, "busy_intake", False) or not injected:
+    if not (getattr(command, "busy_intake", False) or getattr(command, "receipted_intake", False)) or not injected:
         return None
     from . import writer_lease
     from .commands import (
@@ -3520,6 +3525,7 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         busy_intake_applies,
         declared_refusal_before_queueing,
         invocation_is_read_only,
+        receipted_intake_applies,
         refusal_before_queueing,
     )
     from .governance import principal as principal_module
@@ -3568,7 +3574,8 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         return None
     if len(encoded.encode("utf-8")) > MAX_ARGUMENT_BYTES:
         return None
-    if not busy_intake_applies(command, jsonable):
+    queues = busy_intake_applies(command, jsonable)
+    if not queues and not receipted_intake_applies(command, jsonable):
         return None
     if not (source_mode != "off" and (eligible or claim_only)) and not writer_lease.rerun_safe(command, jsonable):
         # A replay would fetch the caller's temporary file links again, or find them expired; such
@@ -3605,6 +3612,7 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         claim_only=claim_only,
         early_origin=origin if eligible else None,
         identity=origin,
+        receipt_only=not queues,
         source_schema=injected[1] if source_mode != "off" and eligible else None,
         source_mode=source_mode if eligible else "off",
     )

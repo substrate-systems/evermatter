@@ -456,6 +456,10 @@ class Command:
     #: step or a credential must not run later than its caller expects. Within a declaring command,
     #: `commands.busy_intake_applies` decides per operation (`OperationEntry.queues_when_busy`).
     busy_intake: bool = False
+    #: A command with a write that the intake receipts when its outcome is unconfirmed, without queueing it when the
+    #: boundary is busy (`OperationEntry.receipted`). The rows declare it; `commands.receipted_intake_applies` decides
+    #: per operation.
+    receipted_intake: bool = False
     #: A queueable save (`busy_intake`) that can set any frontmatter field of an existing page it names,
     #: a collection manifest's declared fields included. Queued, it can change what a collection declares
     #: before a later save replays, so `commands.declared_refusal_before_queueing` refuses nothing behind

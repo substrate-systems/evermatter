@@ -1074,7 +1074,9 @@ def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], erro
         outcome={"inferred": True} if inferred else {"outcome_unknown": True},
     )
     keeping = keep_with_files(Path(vault_root), replace(attempt, ending=True))
-    mark(error, keeping, unconfirmed=captured.title or "the change", inferred=inferred)
+    # The check names what the caller titled, not the page or collection the save targets: that target exists, so
+    # "check whether it is there" would send the agent to look at the wrong thing (`Capture.title` falls back to it).
+    mark(error, keeping, unconfirmed=_title(leaf) or "the change", inferred=inferred)
 
 
 def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
@@ -1202,6 +1204,11 @@ def keep_abandoned(vault_root: Any, captured: Capture, error: BaseException, *, 
         )
     except Exception:  # noqa: BLE001 - keeping never changes what the request ends with
         log.warning("an abandoned request's input could not be kept", exc_info=True)
+
+
+def _title(leaf: Mapping[str, Any]) -> str | None:
+    title = leaf.get("title")
+    return title if isinstance(title, str) and title.strip() else None
 
 
 def mark(error: BaseException, keeping: Keeping, *, unconfirmed: str | None = None, inferred: bool = False,

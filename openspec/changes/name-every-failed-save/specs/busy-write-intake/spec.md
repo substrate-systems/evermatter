@@ -93,13 +93,19 @@ The notice SHALL read the registration's names with one counts query over its sc
 
 ### Requirement: An answer about an accepted save names that save's receipt
 
-When a save has been accepted, a refusal that the service raises about that save in the same request (`MUTATION_ACKNOWLEDGEMENT_PENDING` for a request past its ceiling, or `QUEUED_WRITE_STATUS_UNAVAILABLE` at the final login check) SHALL carry the save's own receipt reference. The sender SHALL read it until the outcome is final. A refusal before acceptance has no receipt and is final.
+When a save has been accepted, a refusal that the service raises about that save in the same request (`MUTATION_ACKNOWLEDGEMENT_PENDING` past its ceiling, or `QUEUED_WRITE_STATUS_UNAVAILABLE` at the final login check) SHALL carry the save's own receipt reference, which the sender reads until the outcome is final. A file create or append gets the receipt but is never queued when busy. A refusal before acceptance has no receipt and is final.
 
 #### Scenario: A request past its ceiling is receipted while the issuer cannot confirm its login
 
 - **WHEN** a save runs past its request ceiling and the issuer cannot confirm the sender's login
 - **THEN** the call answers not confirmed yet with the save's receipt reference
 - **AND** the receipt settles once the save commits
+
+#### Scenario: A file create past its ceiling is receipted and not queued
+
+- **WHEN** a file create runs past its request ceiling
+- **THEN** the call answers not confirmed yet with the save's receipt reference
+- **AND** a file create that finds the boundary busy is refused as before and queues nothing
 
 #### Scenario: The final login check ends an accepted save
 

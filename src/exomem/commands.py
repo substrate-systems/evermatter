@@ -16922,6 +16922,23 @@ def busy_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
     return operations.queues_when_busy(action, arguments)
 
 
+def receipted_intake_applies(command: Command, arguments: Mapping[str, Any]) -> bool:
+    """Whether the write these JSON `arguments` select gets an open receipt when its outcome is unconfirmed.
+
+    It is a write that the busy boundary never queues (`OperationEntry.receipted`), so the caller that left on
+    `MUTATION_ACKNOWLEDGEMENT_PENDING` holds a reference to read the outcome by.
+    """
+    if not command.receipted_intake:
+        return False
+    operations = operation_entries.register_operations(command.name)
+    if operations is None:
+        return False
+    action = None
+    if operations.selector is not None:
+        action = _resolved_invocation_selector(command, dict(arguments), operations.selector)
+    return operations.receipted(action, arguments)
+
+
 def save_custody(command: Command, arguments: Mapping[str, Any]) -> operation_entries.Custody | None:
     """The custody of the write these JSON `arguments` select, read from the operation entries.
 
@@ -18042,7 +18059,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                 )
                 for param in params
             )
-        operation_entries.register_operations(name, params)
+        registered = operation_entries.register_operations(name, params)
         argument_rules = _ARGUMENT_RULES.get(name)
         if argument_rules is None and name in operation_entries.OPERATIONS:
             argument_rules = ArgumentRules(
@@ -18075,6 +18092,7 @@ def _build_product_commands() -> tuple[Command, ...]:
                 outcome_verb=_COMMAND_OUTCOME_VERBS.get(name),
                 names_pages=name in _PAGE_NAMING_COMMANDS,
                 busy_intake=name in _BUSY_INTAKE_COMMANDS,
+                receipted_intake=registered is not None and any(entry.receipted for entry in registered.entries),
                 sets_any_frontmatter_field=bool(meta.get("sets_any_frontmatter_field", False)),
                 prepare_arguments=meta.get("prepare_arguments"),
             )

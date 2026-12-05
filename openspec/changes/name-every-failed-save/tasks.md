@@ -18,7 +18,7 @@
 - [x] 4.3 Keep the read to one range query and at most two indexed seeks of five rows per scope. Evidence: the same-statements case in the same file.
 - [ ] 4.4 Prove on a real model that a reply carrying a named failure makes the agent tell the person what failed and why, and does not make it resend blindly. Held until the next real-model run of the save corpus.
 
-- [x] 4.5 Name the receipt on every refusal about an accepted save, and let a dispatched save write its open receipt without a fresh issuer proof. Withhold the names, not the count, when the final login check fails. Evidence: `tests/test_save_answer_receipt.py::test_a_request_past_the_ceiling_is_receipted_while_the_issuer_cannot_confirm_its_login` and `tests/test_write_intake.py::test_a_login_check_that_ends_an_accepted_save_names_the_receipt_the_save_wrote`, red on `origin/main`.
+- [x] 4.5 Name the receipt on every refusal about an accepted save, including a file create or append, which takes a receipt-only admission and is never queued when busy, and let a dispatched save write its open receipt without a fresh issuer proof. Withhold the names, not the count, when the final login check fails. Evidence: `tests/test_save_answer_budget.py::test_a_resend_of_an_edit_or_a_file_create_gets_the_receipt_and_the_login_refusal_names_it` (the file create case red on the unchanged source with a bare `MUTATION_ACKNOWLEDGEMENT_PENDING`; the page edit case already went through the fixed sites), `tests/test_save_answer_receipt.py::test_a_request_past_the_ceiling_is_receipted_while_the_issuer_cannot_confirm_its_login` and `tests/test_write_intake.py::test_a_login_check_that_ends_an_accepted_save_names_the_receipt_the_save_wrote`, red on `origin/main`.
 
 ## 5. Lifecycle slot
 
