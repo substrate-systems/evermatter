@@ -16,7 +16,15 @@ from pathlib import Path
 from .. import collection_profiles, reserved_paths, vault
 from ..collection_store import ownership as collection_ownership
 from ..find_corpus import EntryKind, entry_kind, is_sync_conflict_copy
-from ..kbdir import is_managed_root_name, managed_root, managed_root_rel, managed_split
+from ..kbdir import (
+    Layout,
+    Managed,
+    bound,
+    is_managed_root_name,
+    managed_root,
+    managed_root_rel,
+    managed_split,
+)
 
 
 class Ownership(StrEnum):
@@ -65,9 +73,32 @@ def _is_dot_name(name: str) -> bool:
     return name.startswith(".")
 
 
-def _claimed(rel: str) -> Ownership | None:
+def _of(managed: Managed | None) -> Managed:
+    """The layout that a call judges by: the layout given, else the managed root that the process is bound to."""
+    return bound() if managed is None else managed
+
+
+def _is_root(managed: Managed | None) -> bool:
+    """Whether `managed` describes a `root` vault. None reads the bound managed root, which is `nested` until a vault is bound."""
+    return _of(managed).layout is Layout.ROOT
+
+
+def _split(rel: str, managed: Managed | None) -> str | None:
+    """The path below the managed root, or None outside it: the wrapper folder in `nested`, the vault root in `root`."""
+    chosen = _of(managed)
+    return managed_split(rel, layout=chosen.layout, unmanaged=chosen.unmanaged)
+
+
+def _claimed(rel: str, managed: Managed | None = None) -> Ownership | None:
     """Rules 4 and 5 of ``classify``: the owner that the layers and the reserved registry name, or None."""
-    if collection_ownership.relevant(rel):
+    if _is_root(managed):
+        # imported here: `layout` imports modules that import this module
+        from ..layout import in_collection_layer
+
+        layered = in_collection_layer(rel, folder=True)
+    else:
+        layered = collection_ownership.relevant(rel)
+    if layered:
         return Ownership.NONE
     reserved = reserved_paths.classify_logical(rel)
     if reserved.blocked:
@@ -81,40 +112,43 @@ def is_markdown(rel: str) -> bool:
     return rel.lower().endswith(".md")
 
 
-def is_schema_overlay(rel: str) -> bool:
+def is_schema_overlay(rel: str, managed: Managed | None = None) -> bool:
     """Whether a vault-relative path is a file in the schema overlay folder: rule 6 of ``classify_by_rule``."""
-    below = managed_split(rel)
+    below = _split(rel, managed)
     if below is None:
         return False
     parts = below.split("/")
     return len(parts) > 1 and parts[0] == vault.SCHEMA_OVERLAY_DIRNAME
 
 
-def classify_by_rule(rel: str) -> Ownership:
+def classify_by_rule(rel: str, managed: Managed | None = None) -> Ownership:
     """Who owns one vault-relative POSIX path. It does no I/O, and the first matching rule wins.
 
-    1. A path outside the Knowledge Base folder is a read-only input: NONE.
-    2. A path with a dot-named component below the Knowledge Base folder is NONE.
-    3. A Syncthing conflict copy is NONE, as the Knowledge Base walk treats it.
+    1. A path outside the managed root is a read-only input: NONE.
+    2. A path with a dot-named component below the managed root is NONE.
+    3. A Syncthing conflict copy is NONE, as the managed root walk treats it.
     4. A Records or Planning layer belongs to the collection store: NONE.
     5. A reserved family belongs to its own owner: NONE, unless its descriptor sets ``vault_store``.
     6. The schema overlay is PAGE, whatever its extension.
     7. Any other ``.md`` file, in any letter case, is PAGE.
     8. Everything else is BINARY.
 
+    The managed root is the wrapper folder in a `nested` vault. A call without `managed` reads
+    the managed root that the process is bound to, which is `nested` until a vault is bound. In a `root` vault it is the vault root, less the import staging folder and
+    the entries that the layout record lists as unmanaged (`layout.managed_of` returns both).
     The store owns content that search hides: ``_trash``, ``_archive``, ``_attachments`` and ``_Adoption``
-    are owned, although the Knowledge Base walk skips them.
+    are owned, although the managed root walk skips them.
     """
-    below = managed_split(rel)
+    below = _split(rel, managed)
     if below is None:
         return Ownership.NONE
     parts = below.split("/")
     if any(_is_dot_name(part) for part in parts) or is_sync_conflict_copy(parts[-1]):
         return Ownership.NONE
-    claimed = _claimed(rel)
+    claimed = _claimed(rel, managed)
     if claimed is not None:
         return claimed
-    if is_schema_overlay(rel):
+    if is_schema_overlay(rel, managed):
         return Ownership.PAGE
     if is_markdown(rel):
         return Ownership.PAGE
@@ -125,9 +159,10 @@ def classify_by_rule(rel: str) -> Ownership:
 _OWNERSHIP_MEMO_MAX = 131_072
 
 
-def _ownership_key() -> tuple[str, int, int]:
-    """The inputs of ``classify_by_rule`` beyond the path: folder name, profiles and registry."""
+def _ownership_key(managed: Managed | None) -> tuple[Managed, str, int, int]:
+    """The inputs of ``classify_by_rule`` beyond the path: layout, folder name, profiles and registry."""
     return (
+        _of(managed),
         managed_root_rel(),
         id(collection_profiles.PROFILES),
         id(reserved_paths.internal_state_registry()),
@@ -138,56 +173,64 @@ def _ownership_key() -> tuple[str, int, int]:
 # (``reserved_paths._classify_logical_text``): the profiles and the registry are replaced as whole
 # objects, never mutated in place, so an object's identity names its value.
 @functools.lru_cache(maxsize=_OWNERSHIP_MEMO_MAX)
-def _classified(rel: str, _kb: str, _profiles_id: int, _registry_id: int) -> Ownership:
-    return classify_by_rule(rel)
+def _classified(rel: str, _managed: Managed, _kb: str, _profiles_id: int, _registry_id: int) -> Ownership:
+    return classify_by_rule(rel, _managed)
 
 
-def classify(rel: str) -> Ownership:
+def classify(rel: str, managed: Managed | None = None) -> Ownership:
     """``classify_by_rule``, remembered for the process: a path costs the rule once."""
-    return _classified(rel, *_ownership_key())
+    return _classified(rel, *_ownership_key(managed))
 
 
-def page_classifier() -> Callable[[str], bool]:
+def page_classifier(managed: Managed | None = None) -> Callable[[str], bool]:
     """Bind the ownership configuration for one synchronous page scan."""
-    key = _ownership_key()
+    key = _ownership_key(managed)
     return lambda rel: _classified(rel, *key) is Ownership.PAGE
 
 
-def classify_many(rels: Iterable[str]) -> dict[str, Ownership]:
+def classify_many(rels: Iterable[str], managed: Managed | None = None) -> dict[str, Ownership]:
     """``classify`` for each distinct path of ``rels``, by the same rule: a path costs one classification."""
-    key = _ownership_key()
+    key = _ownership_key(managed)
     return {rel: _classified(rel, *key) for rel in dict.fromkeys(rels)}
 
 
-def relation_source(rel: str) -> str | None:
+def relation_source(rel: str, managed: Managed | None = None) -> str | None:
     """Which managed Markdown page owns this reserved artifact, if any."""
     from . import relationship_files
 
     source = relationship_files.source_path(rel)
-    if source is not None and classify(source) is Ownership.PAGE:
+    if source is not None and classify(source, managed) is Ownership.PAGE:
         return source
     return None
 
 
-def owns_folder(rel: str) -> bool:
+def owns_folder(rel: str, managed: Managed | None = None) -> bool:
     """Whether the store owns the files that a folder holds, by the rules ``iter_owned`` walks by.
 
-    A folder below the Knowledge Base folder (or that folder itself) that no dot-named component,
+    A folder below the managed root (or that root itself) that no dot-named component,
     collection layer or reserved family takes. It does no I/O.
     """
-    below = "" if is_managed_root_name(rel) else managed_split(rel)
+    if _is_root(managed):
+        below = "" if rel in ("", ".") else _split(rel, managed)
+    else:
+        below = "" if is_managed_root_name(rel) else _split(rel, managed)
     if below is None:
         return False
     if any(_is_dot_name(part) for part in below.split("/")):
         return False
-    return _claimed(rel) is not Ownership.NONE
+    if below == "" and _is_root(managed):
+        return True
+    return _claimed(rel, managed) is not Ownership.NONE
 
 
 def iter_owned(
-    vault_root: Path, *, on_skip: Callable[[Skipped], None] | None = None,
+    vault_root: Path,
+    *,
+    on_skip: Callable[[Skipped], None] | None = None,
     include_relations: bool = False,
+    managed: Managed | None = None,
 ) -> Iterator[OwnedFile]:
-    """Yield every regular file that the store owns below the Knowledge Base folder.
+    """Yield every regular file that the store owns below the managed root.
 
     The walk is depth first and takes each folder's entries by name. It judges an entry as the Knowledge
     Base walk does (``find_corpus.entry_kind``): it leaves out a symlink, a junction, a file that is not
@@ -195,9 +238,20 @@ def iter_owned(
     It does not enter a folder that the collection layers or a reserved family own.
     It hands ``on_skip`` each owned-looking path it left out, and each folder it could not read,
     so a caller can tell a partial walk from a whole one. Without ``on_skip`` the walk stays silent.
+    ``managed`` is the vault's layout and unmanaged entries, as for ``classify``; the walk and the rule
+    must read the same layout, so the walk reads it once, here, and without ``managed`` it reads the
+    bound managed root without looking the layout up.
     """
     report = on_skip or (lambda _skipped: None)
-    yield from _walk(managed_root(Path(vault_root)), managed_root_rel(), report, include_relations)
+    chosen = _of(managed)
+    in_root = chosen.layout is Layout.ROOT
+    yield from _walk(
+        managed_root(Path(vault_root), layout=chosen.layout),
+        "" if in_root else managed_root_rel(layout=chosen.layout),
+        report,
+        include_relations,
+        chosen,
+    )
 
 
 # Both enums are closed sets that code implements. A directory and a regular file never reach this map.
@@ -210,7 +264,11 @@ _SKIP_FOR_KIND = {
 
 
 def _walk(
-    directory: Path, rel_dir: str, report: Callable[[Skipped], None], include_relations: bool,
+    directory: Path,
+    rel_dir: str,
+    report: Callable[[Skipped], None],
+    include_relations: bool,
+    managed: Managed | None,
 ) -> Iterator[OwnedFile]:
     try:
         with os.scandir(directory) as scanned:
@@ -221,21 +279,21 @@ def _walk(
     for entry in entries:
         if _is_dot_name(entry.name):
             continue
-        rel = f"{rel_dir}/{entry.name}"
-        relation_file = include_relations and relation_source(rel) is not None
+        rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+        relation_file = include_relations and relation_source(rel, managed) is not None
         try:
             # The directory entry's own stat has no link count on Windows, so the entry is stat'ed here.
             info = os.lstat(entry.path)
         except OSError:
-            if relation_file or classify(rel) is not Ownership.NONE:
+            if relation_file or classify(rel, managed) is not Ownership.NONE:
                 report(Skipped(rel, SkipReason.UNREADABLE))
             continue
         kind = entry_kind(entry.path, info)
         if kind is EntryKind.DIRECTORY:
-            if _claimed(rel) is not Ownership.NONE:
-                yield from _walk(Path(entry.path), rel, report, include_relations)
+            if _split(rel, managed) is not None and _claimed(rel, managed) is not Ownership.NONE:
+                yield from _walk(Path(entry.path), rel, report, include_relations, managed)
             continue
-        owner = Ownership.RELATIONS if relation_file else classify(rel)
+        owner = Ownership.RELATIONS if relation_file else classify(rel, managed)
         if owner is Ownership.NONE:
             continue
         if kind is EntryKind.REGULAR:

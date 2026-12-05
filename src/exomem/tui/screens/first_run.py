@@ -32,6 +32,7 @@ from textual.message import Message
 from textual.widgets import Input, OptionList, SelectionList, Static, TextArea
 from textual.widgets.selection_list import Selection
 
+from ... import init, layout, note_types, source_taxonomy
 from ..backend import AskOutcome, BackendError, VaultState
 from ..format import LABEL_FIELD, first_words, fit, truncate_path, wrap
 from ..widgets import (
@@ -47,6 +48,20 @@ from ..widgets import (
 )
 from .base import ExomemScreen
 
+
+def _first_compiled_area() -> tuple[str, str]:
+    """The folder of the first shipped compiled note type, where the vault that `init` creates holds it, and what it holds.
+
+    The second part is the type's registry description as a label for a tree row: its first letter in lower
+    case, as the other rows of the preview start, and no closing full stop.
+    """
+    for kind in note_types.shipped(note_types.compiled):
+        if area := layout.area_folder(kind, init.NEW_VAULT_LAYOUT):
+            label = kind.description.rstrip(".")
+            return area, label[:1].lower() + label[1:]
+    raise LookupError("the shipped registry holds no compiled note type with a folder")
+
+
 INTRO = (
     "Setup is a short conversation. Every answer becomes a line you can",
     "read back; esc rewinds one line. Nothing is written until a line says so.",
@@ -54,7 +69,7 @@ INTRO = (
 
 WELCOME_OPTIONS = (
     ("create", "Create a fresh vault at {path}", "a new folder, {n} files; nothing outside it is touched"),
-    ("existing", "Use an existing vault", "connect to a folder that already holds a Knowledge Base"),
+    ("existing", "Use an existing vault", "connect to a folder that already holds an Evermatter vault"),
     ("scan", "Scan a folder first", "a read-only report before you decide anything"),
     ("skipall", "Skip for now", "everything stays reachable from Home"),
 )
@@ -316,7 +331,7 @@ class FirstRunScreen(ExomemScreen):
         else:
             found = self._found_vault()
             path_input.value = self._path_draft or (self._display_path(found) if found else "")
-            path_input.placeholder = "folder that already holds a Knowledge Base"
+            path_input.placeholder = "folder that already holds an Evermatter vault"
             self._prose("note", "Nothing is written — the folder is opened as it stands.")
             self.set_footer(
                 [("enter", "connect"), ("tab", "complete"), ("esc", "back, typing kept")]
@@ -328,18 +343,19 @@ class FirstRunScreen(ExomemScreen):
         shown = raw.strip() or self._display_path(self._default_path())
         budget = self.content_budget()
         count = self._scaffold_files or 0
+        area, label = _first_compiled_area()
         rows = [
             Text(""),
             Text("Will create", style=skin.secondary),
             self._preview_row(
-                f"  {shown}/Knowledge Base/",
+                f"  {shown}/",
                 f"the governed layer, {count} files" if count else "the governed layer",
                 budget,
             ),
-            self._preview_row(f"  {skin.g('tree_mid')} Sources/", "raw captures, immutable", budget),
             self._preview_row(
-                f"  {skin.g('tree_end')} Notes/", "compiled conclusions with provenance", budget
+                f"  {skin.g('tree_mid')} {source_taxonomy.SOURCES_ROOT}/", "raw captures, immutable", budget
             ),
+            self._preview_row(f"  {skin.g('tree_end')} {area}/", label, budget),
             Text(""),
         ]
         rows += [
@@ -415,7 +431,7 @@ class FirstRunScreen(ExomemScreen):
             if not state.initialized:
                 raise BackendError(
                     "NOT_A_VAULT",
-                    f"{folder} holds no Knowledge Base yet",
+                    f"{folder} is not an Evermatter vault yet",
                     "create one here, or scan the folder first",
                 )
             return ("connected", state, {})
@@ -442,7 +458,7 @@ class FirstRunScreen(ExomemScreen):
             detail = self._receipt_detail("created", state.root, f"— {count} files, plain markdown")
         elif kind == "exists":
             detail = self._receipt_detail(
-                "connected", state.root, "— it already held a Knowledge Base"
+                "connected", state.root, "— it already held an Evermatter vault"
             )
         else:
             detail = self._receipt_detail("connected", state.root, "— opened as it stands")
@@ -472,7 +488,7 @@ class FirstRunScreen(ExomemScreen):
             ]
             if error.code == "NOT_A_VAULT":
                 options = [
-                    ("create-here", "Create the governed layer here", "adds Knowledge Base/ — your files are untouched"),
+                    ("create-here", "Create the governed layer here", "adds Evermatter folders — your files are untouched"),
                     ("scan", "Scan it first", "a read-only report before writing anything"),
                     ("relocate", "Choose another location", "back to the path, your typing is kept"),
                 ]
@@ -559,7 +575,7 @@ class FirstRunScreen(ExomemScreen):
             what="the scan changed nothing — what should happen next?",
             facts=[f"Likely packs: {suggested}"] if suggested else None,
             options=[
-                ("init-here", "Initialize the governed layer here", "adds Knowledge Base/ alongside your notes — originals untouched"),
+                ("init-here", "Initialize the governed layer here", "adds Evermatter folders alongside your notes — originals untouched"),
                 ("elsewhere", "Create a fresh vault somewhere else", "leaves this folder exactly as it is"),
                 ("scan-other", "Scan another folder", "still read-only"),
             ],

@@ -357,6 +357,8 @@ def test_each_link_to_a_moved_page_gets_the_shortest_text_that_stays_unique(vaul
         (LINK_LAB, LIVE_PAGE, "Insights/Why churn rose", True),
         # The anchor and the alias stay as the author wrote them.
         (LINK_LAB, "Why churn rose#Findings|churn", "Insights/Why churn rose#Findings|churn", True),
+        # Today's resolver reads the trailing path (O7), and the move leaves a shorter unique one.
+        (LINK_LAB, "Pricing/a/Scan", "a/Scan", False),
         (LINK_LAB, f"{KB}/Scratch", "Scratch", True),
     ]
     assert report["counts"]["links_with_full_path_text"] == 4
@@ -441,7 +443,7 @@ def test_a_link_inside_code_and_a_path_written_as_plain_text_are_left_alone(vaul
 
     # The link page holds 10 live links; its code span repeats an eleventh that must not count.
     assert counts["links"] == 10
-    assert counts["link_edits"] == 4
+    assert counts["link_edits"] == 5
 
 
 def test_unresolved_ambiguous_and_folder_links_keep_their_bytes_and_are_counted(vault, capsys):
@@ -449,14 +451,12 @@ def test_unresolved_ambiguous_and_folder_links_keep_their_bytes_and_are_counted(
     left = report["links_left_as_written"]
     counts = report["counts"]
 
-    assert [note["text"] for note in items(left["unresolved"])] == [
-        "Missing page",
-        "Pricing/a/Scan",
-    ]
+    # `Pricing/a/Scan` resolves by its trailing path today (O7), so only the missing page stays open.
+    assert [note["text"] for note in items(left["unresolved"])] == ["Missing page"]
     assert [note["text"] for note in items(left["ambiguous"])] == ["Scan"]
     assert [note["text"] for note in items(left["to_folders"])] == [f"{KB}/Notes/Procedures/"]
     assert (counts["links_unresolved"], counts["links_ambiguous"], counts["links_to_folders"]) == (
-        2,
+        1,
         1,
         1,
     )
@@ -464,12 +464,16 @@ def test_unresolved_ambiguous_and_folder_links_keep_their_bytes_and_are_counted(
     assert counts["links_to_pages_outside_the_managed_folder"] == 1
 
 
-def test_a_dead_link_that_a_trailing_path_would_revive_is_named_among_the_alternatives(
+def test_a_link_that_only_its_trailing_path_resolves_is_resolved_today_and_not_named_among_the_alternatives(
     vault, capsys
 ):
-    revived = items(full_report(capsys, vault)["alternatives"]["o7"]["resolved_by_trailing_path"])
+    """The resolver reads a trailing path in both layouts (O7), so the plan moves such a link with its page."""
+    report = full_report(capsys, vault)
+    revived = items(report["alternatives"]["o7"]["resolved_by_trailing_path"])
+    trailing = [edit for edit in items(report["link_edits"]) if edit["old"] == "Pricing/a/Scan"]
 
-    assert revived == [{"page": LINK_LAB, "text": "Pricing/a/Scan"}]
+    assert revived == []
+    assert [(edit["page"], edit["new"]) for edit in trailing] == [(LINK_LAB, "a/Scan")]
 
 
 def test_edits_in_an_append_only_area_are_counted_apart(vault, capsys):

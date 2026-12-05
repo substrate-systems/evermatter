@@ -1721,7 +1721,7 @@ def _build_corpus_in_process(
     from exomem.init import init_vault
 
     root = Path(root)
-    init_vault(root)
+    init_vault(root, vault_layout="nested")
     _register_corpus_vocabulary(root)
     rng = random.Random(seed)
     key_to_path: dict[str, str] = {}

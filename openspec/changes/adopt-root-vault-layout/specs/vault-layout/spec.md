@@ -6,9 +6,11 @@ A vault SHALL have a single managed root: the folder that holds `_Schema/`. In `
 - A record that says `nested` SHALL give `nested`.
 - No record and `_Schema/` only in the wrapper folder, or nowhere, SHALL give `nested`, which covers every existing vault.
 - No record and `_Schema/` at the vault root only SHALL refuse with an error that names the missing record.
-- No record and `_Schema/` in both the vault root and a wrapper folder SHALL refuse with an error that names both folders.
+- No record and `_Schema/` in both the vault root and a wrapper folder SHALL give `nested` and list the vault-root folder as a leftover, because a relayout that is still pending has its own marker refusal and a `root` vault always has its record, so the vault-root folder is a stray folder beside a `nested` vault.
 
-Each refusal SHALL name the remedy, and the record that fits depends on the refusal. `_Schema/` only at the vault root means the vault was laid out as `root`, so the remedy is a `root` record there. `_Schema/` in both places with no record means an interrupted relayout or a stray folder, so the remedy is the record for the layout that the pages are in, which is `nested` when the pages sit under the wrapper, because a wrong record hides every page. While a record exists, a leftover second `_Schema/` folder SHALL be reported by status and doctor and SHALL NOT be refused, because both folders exist during the relayout's projection window. A requirement that names `Knowledge Base/<rest>` SHALL mean `<managed root>/<rest>`, except that in `root` layout `Knowledge Base/Notes/<Area>/<rest>` SHALL mean `<Area>/<rest>` for a compiled area `<Area>`, because the `Notes/` level drops. An existing vault SHALL keep its layout until a relayout moves it, and an upgrade SHALL NOT move any file.
+Each `unmanaged` entry SHALL be a single top-level name: not empty, with no `/` and no leading dot. A record that lists any other value SHALL refuse resolution with an error that names the entry and the fix, because such an entry matches no top-level name and its folder would be managed with no word. `exomem init` SHALL NOT list a top-level folder or file that the product owns at the managed root as `unmanaged`: a collection layer, a machinery folder such as `_trash`, the access file, the area of a registered type or a name that `exomem init` creates. The product writes into such a name, so a listed entry would leave a folder outside the managed root that the product still writes into, or refuses its own feature in. `exomem init` SHALL refuse a folder that already holds such a name, naming the entry and both ways out: move it away, or start a `nested` vault. Resolution SHALL NOT refuse a record that lists such a name, because a later release can add a product name that an existing entry already holds and the vault would then not start. Status and doctor SHALL report such an entry and name the fix: remove it from `unmanaged` and move the owner's files out of it. A generic write into an `unmanaged` entry SHALL be refused with an error that names the record's `unmanaged` list as the place to change.
+
+The refusal SHALL name the remedy: `_Schema/` only at the vault root means the vault was laid out as `root`, so the remedy is a `root` record there, because reading it as `nested` would hide every page and write a new wrapper. While a record exists, a leftover second `_Schema/` folder SHALL be reported by status and doctor and SHALL NOT be refused, because both folders exist during the relayout's projection window. While no record exists, the vault-root folder beside a wrapper folder SHALL be reported the same way, with a remedy that names both ways out: remove the stray folder after checking that it holds nothing the wrapper's lacks, or write a `root` record when the vault root is the managed root. A record that names the wrong layout hides every page. A requirement that names `Knowledge Base/<rest>` SHALL mean `<managed root>/<rest>`, except that in `root` layout `Knowledge Base/Notes/<Area>/<rest>` SHALL mean `<Area>/<rest>` for a compiled area `<Area>`, because the `Notes/` level drops. An existing vault SHALL keep its layout until a relayout moves it, and an upgrade SHALL NOT move any file.
 
 #### Scenario: A governed write in a root vault has no wrapper segment
 - **WHEN** a governed write creates a compiled note in a vault whose layout is `root`
@@ -57,6 +59,23 @@ Each refusal SHALL name the remedy, and the record that fits depends on the refu
 - **AND** the error names the remedy: write a `root` record in the vault root's `_Schema/`
 - **AND** no file changes
 
+#### Scenario: A record entry that is not a top-level name is refused
+- **WHEN** a layout record lists `Reference/Old` under `unmanaged`
+- **THEN** resolution refuses and the error names `Reference/Old`
+- **AND** the error says to write a single top-level name or remove the entry
+
+#### Scenario: A record entry that a later release owns does not stop the vault
+- **WHEN** a layout record lists `Records` under `unmanaged`
+- **THEN** resolution gives `root` with `Records` unmanaged
+- **AND** status and doctor report `Records` with the fix: remove it from `unmanaged` and move the files out of it
+- **AND** a generic file write under `Records/` is refused with an error that names the `unmanaged` list
+
+#### Scenario: Init refuses a folder that holds a name the product owns
+- **WHEN** `exomem init` creates a `root` vault in a folder that already holds `_trash/`
+- **THEN** it refuses with an error that names `_trash`
+- **AND** the error names both ways out: move the folder away, or run `init --layout nested`
+- **AND** no file changes
+
 #### Scenario: A recorded layout decides between two roots
 - **WHEN** a layout record says `root` and both the vault root and a wrapper folder hold `_Schema/`, as during the relayout's projection window
 - **THEN** the vault root is the managed root
@@ -67,10 +86,11 @@ Each refusal SHALL name the remedy, and the record that fits depends on the refu
 - **THEN** the wrapper folder is the managed root
 - **AND** status and doctor report the leftover `_Schema/` folder, and nothing refuses
 
-#### Scenario: Two roots with no record are refused
+#### Scenario: Two schema folders with no record read as nested
 - **WHEN** no layout record exists and both the vault root and a wrapper folder hold `_Schema/`
-- **THEN** resolution refuses and the error names both folders
-- **AND** the error names the remedy: write the record for the layout that the pages are in, which is `nested` when they sit under the wrapper folder
+- **THEN** the vault reads as `nested` and the wrapper folder is the managed root
+- **AND** status and doctor report the vault-root `_Schema/` folder as a leftover
+- **AND** the remedy names both ways out: remove the stray folder, or write a `root` record when the vault root is the managed root
 - **AND** no file changes
 
 ### Requirement: Areas come from registries
@@ -90,7 +110,7 @@ Area folder names SHALL come from the note-type registry and the collection prof
 - **THEN** `Playbooks/` exists at the vault root
 
 ### Requirement: Path selectors are read through the layout
-Every reader of a path selector SHALL read it through a single layout translation. The selectors are note-type and home `folder` values, governance `paths`, `exclude_paths` and `refs`, `_access.yaml` tiers, vocabulary instance bindings and folder topic carriers. In `root` layout the translation SHALL drop a leading wrapper segment and SHALL read `Notes/<Area>/...` as `<Area>/...` for a registered compiled area or home. The translation SHALL NOT rewrite any governance file, `_access.yaml` or overlay value. A path ref or filename glob that names a page that a relayout renames SHALL NOT be translated.
+Every reader of a path selector SHALL read it through a single layout translation. The selectors are note-type and home `folder` values, governance `paths`, `exclude_paths` and `refs`, `_access.yaml` tiers, vocabulary instance bindings and folder topic carriers. In `root` layout the translation SHALL drop a leading wrapper segment and SHALL read `Notes/<Area>/...` as `<Area>/...` for a registered compiled area or home. The translation SHALL NOT rewrite any governance file, `_access.yaml` or overlay value. A path ref or filename glob that names a page that a relayout renames SHALL NOT be translated. While the registries that name the areas have never been read and cannot be read, the translation SHALL refuse the request with an error that names the unreadable registries, and SHALL NOT read the selectors against no areas, because a `Notes/<Area>/` scope would then select nothing and release its pages. After a successful read, an unreadable registry SHALL keep the areas of that read.
 
 #### Scenario: A wrapper-form path scope still selects in a root vault
 - **WHEN** a governance scope selects `Knowledge Base/Notes/Insights/**` and the vault's layout is `root`
@@ -104,6 +124,11 @@ Every reader of a path selector SHALL read it through a single layout translatio
 #### Scenario: An access tier keeps its meaning
 - **WHEN** an `_access.yaml` tier names the append-only trees by wrapper-relative prefix and the vault's layout is `root`
 - **THEN** the tier covers the same trees without the wrapper
+
+#### Scenario: An unreadable registry refuses instead of releasing
+- **WHEN** a governance scope selects `Notes/Insights/**` in a `root` vault and the note-type registry cannot be read before any read has succeeded
+- **THEN** the request is refused with an error that names the unreadable registry
+- **AND** no page that the scope withholds is released
 
 ### Requirement: Pages sit flat inside areas
 In `root` layout, a page path SHALL hold an area, the group folders that the page's role or collection profile declares, and the name. A page of role `source` SHALL group by kind, of role `entity` by entity type, and of role `evidence` by scope and then category. A collection's pages SHALL sit in its profile's area, grouped by collection. A page of any other role SHALL have no group folder. These group folders SHALL be the only levels below an area. A writer SHALL NOT add a project, domain or medium folder or any other taxonomy level, and the relayout SHALL flatten the partition folders that an existing vault holds below an area.
@@ -128,7 +153,7 @@ In `root` layout, a page path SHALL hold an area, the group folders that the pag
 - **AND** its metadata records the new domain
 
 ### Requirement: Derived names are unique across the vault
-A page name derived under `title` style in a `root` vault, whether a writer gives it to a new page or the relayout gives it to an existing page, SHALL be unique among the Markdown pages that Exomem owns, across the whole vault and not per folder, compared after NFC normalisation and casefolding. On a collision the writer SHALL append ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. The suffix SHALL count toward the filename length cap. A derived name SHALL yield to fixed names whatever the path order. A relayout SHALL resolve collisions among derived names in ascending order of the pages' current paths, so that the same plan input gives the same names. A slug name, and a `title` name in a `nested` vault, SHALL keep the collision contract of `add-readable-note-filenames`.
+A page name derived under `title` style in a `root` vault, whether a writer gives it to a new page or the relayout gives it to an existing page, SHALL be unique among the Markdown pages that Exomem owns, across the whole vault and not per folder, compared after NFC normalisation and casefolding. On a collision the writer SHALL append ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. The suffix SHALL count toward the filename length cap. A derived name SHALL yield to fixed names whatever the path order. A relayout SHALL resolve collisions among derived names in ascending order of the pages' current paths, so that the same plan input gives the same names. A slug name, and a `title` name in a `nested` vault, SHALL keep the collision contract of the `vault-file-naming` requirement "Case-Insensitive Collision Detection".
 
 #### Scenario: Two pages with the same title get distinct names
 - **WHEN** a second page is created in a `root` vault with a title whose derived name an existing page already holds
@@ -156,12 +181,12 @@ A page name derived under `title` style in a `root` vault, whether a writer give
 
 #### Scenario: A slug name in a nested vault keeps its contract
 - **WHEN** a page with a colliding slug name is created in a `nested` vault
-- **THEN** the writer disambiguates it as `add-readable-note-filenames` defines
+- **THEN** the writer disambiguates it as the `vault-file-naming` capability defines
 
 ### Requirement: A page name is derived or fixed
 A name SHALL be derived when the page's note type names its files from the page's frontmatter `title`, as a title stem with or without a date prefix. `title` means the frontmatter value only: an H1 or a filename stem SHALL NOT stand in for it, and a page with no frontmatter title SHALL keep its name. Every other name SHALL be fixed: an Evidence original, a Records or Planning recipe name, a generated navigation page (`index.md`, `log.md`, `hub.md`), a page named after the file it describes, and any page whose type has no title rule or that sits outside every registry area. The class SHALL follow the page's note type. A fixed name SHALL never be renamed after creation, and a new write whose fixed name collides inside a single folder SHALL keep today's disambiguation.
 
-A retitle SHALL NOT rename a file. After a governed write or an outside edit changes a page's title, the page SHALL keep its name and no link SHALL be repointed, as in every vault today. A change of filename style SHALL rename nothing in either layout. Only the relayout gives an existing derived name the form of the vault's resolved filename style. No record tells a name that a caller chose from a derived name, so the relayout treats every title-named page as derived.
+Whether a retitle or a style change renames a file is stated once, in the `vault-file-naming` requirement "No Existing File Is Renamed": neither does, and only the relayout gives an existing derived name the form of the vault's resolved filename style. No record tells a name that a caller chose from a derived name, so the relayout treats every title-named page as derived.
 
 #### Scenario: A name is fixed when the type has no title rule
 - **WHEN** a governed write creates an Evidence page or a generated navigation page
@@ -171,20 +196,6 @@ A retitle SHALL NOT rename a file. After a governed write or an outside edit cha
 #### Scenario: A page without a frontmatter title keeps its name
 - **WHEN** a relayout plans a page whose frontmatter has no `title`, though its body starts with a heading
 - **THEN** the page keeps its filename
-
-#### Scenario: A retitle keeps the file name
-- **WHEN** a governed write changes the title of a page with a derived name, in a `root` vault or a `nested` vault
-- **THEN** the page keeps its path
-- **AND** no link is repointed
-
-#### Scenario: An outside edit to a title keeps the file name
-- **WHEN** a person edits a page's title in an editor and the outside-edit import records the edit as a governed write
-- **THEN** the page keeps its path
-
-#### Scenario: A style change renames nothing
-- **WHEN** the filename style of a vault of either layout changes and a governed write then edits a page whose name was derived under the earlier style
-- **THEN** the page keeps its path
-- **AND** no link is repointed
 
 ### Requirement: Links use the shortest trailing path that resolves to a single file
 In a `root` vault, a writer SHALL emit the shortest trailing path of the target page, cut at a folder boundary, that resolves to exactly a single file for both Exomem and Obsidian. That path SHALL be `[[Name]]` when no other file that Obsidian sees has that name. When no trailing path singles the target out, the writer SHALL emit the target's full vault path. Graph rows SHALL keep the resolved vault path of the target. A link repoint SHALL change only the link's target text, and the repointed link SHALL resolve to the page it resolved to before. A writer in a `nested` vault SHALL keep today's link form.

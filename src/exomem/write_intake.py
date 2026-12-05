@@ -708,6 +708,11 @@ def busy_wait_cap(*, initial_attempt: bool = False) -> float | None:
     return deadline
 
 
+def intake_replay_running() -> bool:
+    """Whether this call is the intake's own replay of a queued save, whose caller was answered at queueing."""
+    return _REPLAY.get() is not None
+
+
 def replay_stop_event() -> threading.Event | None:
     """The drainer's stop when this thread replays a queued save, else ``None``.
 
@@ -2605,7 +2610,8 @@ class Admission:
 
         It is raised in place of the call, outside `invoke_command`'s terminal filter, so it leaves through
         that filter here, as the same refusal from the call does. An argument refusal quotes only the
-        caller's own arguments, so a filter fault still raises it, as before the declared check existed. A
+        caller's own arguments, or, for a capture that names no kind, the kinds this caller may see, so a
+        filter fault still raises it, as before the declared check existed. A
         declared refusal quotes the vault's own declaration, so one that the filter cannot release is
         dropped: the save goes on as if none were known, and its own refusal comes from the call or the
         replay.
@@ -3543,7 +3549,7 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         surface=surface_record(),
         origin=origin.intake_key,
         origin_ttl=origin.expires_after,
-        refusal=None if claim_only else refusal_before_queueing(command, jsonable),
+        refusal=None if claim_only else refusal_before_queueing(command, drainer.vault_root, jsonable),
         declared_refusal=None if claim_only else (
             lambda: declared_refusal_before_queueing(command, jsonable, drainer.vault_root)
         ),

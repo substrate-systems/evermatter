@@ -72,13 +72,9 @@ Inference from a folder is unsound. `_is_vault` accepts `Knowledge Base/_Schema/
 2. A record that says `nested` gives `nested`.
 3. No record and `_Schema/` only in the wrapper, or nowhere, gives `nested`. This covers every existing vault.
 4. No record and `_Schema/` at the root only refuses, and the error names the missing record.
-5. No record and `_Schema/` in both places refuses, and the error names both folders.
+5. No record and `_Schema/` in both places gives `nested` and lists the vault-root folder as a leftover.
 
-Each refusal names the remedy, and the record that fits depends on the refusal:
-- `_Schema/` only at the vault root means the vault was laid out as `root`. Write a `root` record in that folder.
-- `_Schema/` in both places with no record means an interrupted relayout or a stray folder. Write the record for the layout that the pages are in, which is `nested` when the pages sit under the wrapper. A wrong record hides every page.
-
-The two delivered refusals differ. The refusal for a vault-root `_Schema/` with no record (`LAYOUT_RECORD_MISSING`) names the `root` record only. The refusal for `_Schema/` in both places with no record (`LAYOUT_AMBIGUOUS`) names both records and when each applies (`root` when the vault root is the managed root, `nested` when it is not). Task 4.6b makes each refusal name the record that fits it.
+Only case 4 refuses. Its remedy is a `root` record in that folder: reading such a vault as `nested` would hide every page and write a new wrapper. In case 5 a pending relayout has its own marker refusal (L9), and a `root` vault always has its record, so a missing record beside two schema folders means a stray folder beside a `nested` vault. Status and doctor report the leftover and name both ways out: remove the stray folder after checking that it holds nothing that the wrapper's `_Schema/` lacks, or write a `root` record when the vault root is the managed root. A record that names the wrong layout hides every page.
 
 While a record exists, a leftover second `_Schema/` is reported and never refused. `layout.inspect` reports it, the plan carries it in its diagnostics, and status and doctor report it (task 4.6a). Both folders exist during the relayout's projection window, and a refusal would leave a crashed relayout unresolvable.
 
@@ -119,7 +115,7 @@ The typed writer reads the shipped registry only. An overlay-defined compiled ar
 
 ### L5. Readable names and the naming corrections
 
-`root` makes `title` the default filename style. The setting from `add-readable-note-filenames` still overrides it. By the owner's answer (O2), new compiled notes and entities take title-derived names in `nested` vaults too. The naming-and-organisation work (`add-curation-relocation-protocol`) builds that writer switch on the rule below, and this change builds none of it for `nested`. This change renames existing derived pages only at the relayout.
+`title` is the default filename style in both layouts, and the vault's style setting still overrides it (`vault-file-naming`, "Vault-Level Filename Style"). By the owner's answer (O2), new compiled notes and entities take title-derived names in `nested` vaults too. The naming-and-organisation work built that writer switch on the rule below, and writers in both layouts call it through `vault.resolve_filename_slug`. This change adds only the vault-wide uniqueness of a `root` vault (L6), and renames existing derived pages only at the relayout.
 
 The name rule lives in a single place, `vault.py`: `corrected_title_name` is `sanitize_title_filename` with the corrections below, and `fit_filename` applies the byte cap with the date prefix and the collision suffix. Both layouts use it, and the plan reads it through `layout.place` and `layout.allocate`. The three corrections apply to every title-derived name:
 - Remove the characters of `LINK_FILENAME_REFUSED`: `_LINK_TITLE_REFUSED`, which sits next to the wikilink parser, plus `^`. They are `/`, `#`, `|`, `[`, `]`, the backtick, CR, LF and `^`. The wikilink grammar gives them meaning. Each becomes a space and the spaces collapse, as the sanitiser does for the characters it already refuses. That set is derived once, so the parser's grammar is read once.
@@ -138,13 +134,13 @@ Two sets of names answer two questions:
 
 Both compare under the NFC-casefold key (`held_fs.vault_name_key`). Exomem's stem lookup is case-sensitive (`resolver.stems.get(cleaned)`) and Obsidian's is not. The check "exactly a single file for both" must use the casefold key.
 
-On a collision of a derived name in a `root` vault, the writer appends ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. The suffix counts toward the 200-byte cap, so the writer shortens the title part first. In store mode the check reads the store, never the projection. A slug name, and a `title` name in a `nested` vault, keep the `-2` contract of `add-readable-note-filenames`. A derived name yields to fixed names whatever the path order. The relayout resolves collisions among derived names in ascending order of the pages' current paths, so a second plan run gives the same names. Uniqueness is vault-wide, by the owner's answer (O3).
+On a collision of a derived name in a `root` vault, the writer appends ` (2)`, ` (3)` and so on, taking the lowest number that no page holds. The suffix counts toward the 200-byte cap, so the writer shortens the title part first. In store mode the check reads the store, never the projection. A slug name, and a `title` name in a `nested` vault, keep the `-2` contract of the `vault-file-naming` spec. A derived name yields to fixed names whatever the path order. The relayout resolves collisions among derived names in ascending order of the pages' current paths, so a second plan run gives the same names. Uniqueness is vault-wide, by the owner's answer (O3).
 
 ### L7. Links, the Obsidian rule and the resolver order
 
 `obsidian_links.link_form(target, index)` is a pure function in `src/exomem/obsidian_links.py`, which `vault.py` can import. It returns the shortest trailing path of the target, cut at a folder boundary, that is unique among the Markdown files Obsidian sees, under the casefold key. When no trailing path is unique, it returns the target's full vault path, which resolves by the exact-path step of the rule. It takes no layout. A writer in `root` calls it, and a writer in `nested` keeps today's form. The `index` maps the basename key of each file to the paths that hold it. The planner builds that index once from the pages it reads.
 
-A writer needs only the homonym group of the target's basename: an indexed lookup in store mode and the resolver's stem buckets in file mode. It never scans all paths. That lookup belongs to group 4 (task 4.4). `normalize_body_wikilinks`, `render_wikilinks_for_vault` and the f-string emitters of `[[...]]` route through `link_form`.
+A writer needs only the homonym group of the target's basename: an indexed lookup in store mode and the resolver's basename index in file mode, which the resolver keeps in step with its pages as it keeps its stem buckets. It never scans all paths. That lookup belongs to group 4 (task 4.4). `normalize_body_wikilinks`, `render_wikilinks_for_vault` and the f-string emitters of `[[...]]` route through `link_form`.
 
 The path is `[[Name]]` when no other file Obsidian sees has that name. A grouped page needs a real path suffix. When `Scan` is not unique, `Evidence/alpha/receipts/Scan.md` gets `[[receipts/Scan]]` if that is unique, then `[[alpha/receipts/Scan]]`. It never gets `[[Evidence/Scan]]`, which is a suffix of no page. Graph rows keep the resolved vault path, so derived rows keep their meaning. A link repoint changes only the link's target text, and the link still resolves to the same page.
 

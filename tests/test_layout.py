@@ -116,19 +116,19 @@ def test_schema_folder_at_the_root_without_a_record_is_refused_naming_the_record
     assert "layout: root" in refused.value.remediation
 
 
-def test_schema_folders_in_both_places_without_a_record_are_refused_naming_both_and_the_remedy(
+def test_schema_folders_in_both_places_without_a_record_read_as_nested_and_list_the_root_folder_as_a_leftover(
     tmp_path,
 ):
+    """A pending relayout has its own marker refusal, and a root vault always has its record, so this is a stray folder."""
     _write(tmp_path, "_Schema/SKILL.md")
     _write(tmp_path, f"{KB}/_Schema/SKILL.md")
 
-    with pytest.raises(layout.LayoutError) as refused:
-        layout.resolve(tmp_path)
+    resolved = layout.inspect(tmp_path)
 
-    assert refused.value.code == "LAYOUT_AMBIGUOUS"
-    assert "_Schema/" in refused.value.message and f"{KB}/_Schema/" in refused.value.message
-    assert f"_Schema/{layout.RECORD_NAME}" in refused.value.remediation
-    assert f"{KB}/_Schema/{layout.RECORD_NAME}" in refused.value.remediation
+    assert resolved.layout is Layout.NESTED
+    assert resolved.record is None
+    assert resolved.leftover_schema_folders == ("_Schema",)
+    assert layout.resolve(tmp_path) is Layout.NESTED
 
 
 def test_record_served_by_the_store_is_read_when_its_file_is_absent(tmp_path, monkeypatch):
@@ -157,6 +157,30 @@ def test_a_malformed_record_is_refused_not_read_as_nested(tmp_path):
         assert refused.value.code == "LAYOUT_RECORD_INVALID", text
 
 
+def test_an_unmanaged_entry_that_is_not_one_top_level_name_is_refused_by_name(tmp_path):
+    """An entry such as `Reference/Old` matches no top-level name, so its folder would be managed with no word."""
+    for index, entry in enumerate(["Reference/Old", ".hidden", "..", '""']):
+        vault_root = tmp_path / str(index)
+        _write(vault_root, f"_Schema/{layout.RECORD_NAME}", f"layout: root\nunmanaged: [{entry}]\n")
+
+        with pytest.raises(layout.LayoutError) as refused:
+            layout.resolve(vault_root)
+
+        assert refused.value.code == "LAYOUT_RECORD_INVALID", entry
+        assert repr(entry.strip('"')) in str(refused.value), entry
+        assert "single top-level name" in refused.value.remediation, entry
+
+
+def test_a_record_entry_that_a_later_release_owns_still_resolves(tmp_path):
+    """Refusing at resolution would stop a vault from starting after an upgrade that adds a product name an entry holds."""
+    _write(tmp_path, f"_Schema/{layout.RECORD_NAME}", "layout: root\nunmanaged: [Records, Reference]\n")
+
+    record = layout.read_record(tmp_path)
+
+    assert layout.resolve(tmp_path) is Layout.ROOT
+    assert record is not None and record.unmanaged == ("Records", "Reference")
+
+
 # --------------------------------------------------------------------------- #
 # area folders and translate_path
 # --------------------------------------------------------------------------- #
@@ -177,7 +201,8 @@ def test_a_compiled_area_loses_its_notes_parent_only_in_root():
         == layout.area_folder(entity, Layout.ROOT)
         == "Assets"
     )
-    assert layout.area_folder(note_types.shipped_registry().types["source"], Layout.ROOT) is None
+    source = note_types.shipped_registry().types["source"]
+    assert layout.area_folder(source, Layout.NESTED) == layout.area_folder(source, Layout.ROOT) == "Sources"
 
 
 def test_registry_reads_overlay_types_and_homes_as_areas(registry):

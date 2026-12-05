@@ -61,7 +61,7 @@ def seed_runtime_vault(root: Path) -> Path:
             "f21 runtime seed requires an explicit EXOMEM_STATE_ROOT outside the vault"
         )
     root = Path(root)
-    init.init_vault(root)
+    init.init_vault(root, vault_layout="nested")
     authority = state_migration.assert_offline_migration_authority(
         source="epistemic f21 real-runtime corpus seed"
     )
