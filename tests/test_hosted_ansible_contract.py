@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -471,6 +472,20 @@ def test_the_node_role_labels_a_node_only_after_it_holds_the_profile_the_chart_s
     assert [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text().splitlines()] == [[
         ["label", "node", "server-1", f"node-restriction.kubernetes.io/exomem-seccomp-cellctl-{digest}=installed",
          "--overwrite"], [str(placed)]]]
+
+
+def test_the_cellctl_seccomp_profile_is_generated_from_the_pinned_k3s_release() -> None:
+    """Defect: K3S_VERSION moves while the committed profile still comes from the old release's containerd,
+    so cellctl's Pod runs under a syscall list that the new node runtime never shipped."""
+    pinned = re.search(r'^K3S_VERSION=(\S+)$', (ROOT / "infra/tool-versions.env").read_text(encoding="utf-8"), re.M)
+    # One constant line in a Go file the generator owns: a shape check, not a read of Go code.
+    generator = re.search(r'^const k3sRelease = "([^"]+)"$',
+                          (ROOT / "infra/seccomp/cellctl/main.go").read_text(encoding="utf-8"), re.M)
+    assert pinned and generator, "K3S_VERSION or the generator's k3sRelease constant is missing"
+    assert pinned.group(1) == generator.group(1), (
+        f"K3S_VERSION is {pinned.group(1)} but the cellctl seccomp profile comes from {generator.group(1)}. "
+        "Regenerate the profile from the new release's containerd version: set that containerd in "
+        "infra/seccomp/cellctl/go.mod, run `GOARCH=amd64 go run .` there, then update k3sRelease in main.go.")
 
 
 def test_ansible_syntax_with_pinned_binary() -> None:

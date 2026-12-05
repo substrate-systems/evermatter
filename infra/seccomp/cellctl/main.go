@@ -31,6 +31,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// The K3s release whose containerd go.mod pins. tests/test_hosted_ansible_contract.py fails
+// when K3S_VERSION in infra/tool-versions.env differs from it.
+const k3sRelease = "v1.35.6+k3s1"
+
 // Each group is one reason, and the names a reason removes. A name that upstream no
 // longer lists stops the run, so a rename in a later containerd is noticed.
 var removals = []struct {
@@ -46,14 +50,16 @@ var removals = []struct {
 			"removexattr", "lremovexattr", "fremovexattr", "removexattrat"}},
 	{"fileless execution: memfd_create plus execveat runs code that never touches the read-only root filesystem",
 		[]string{"memfd_create", "execveat"}},
+	{"modify_ldt: installs a segment descriptor; cellctl is 64-bit Python and never needs one",
+		[]string{"modify_ldt"}},
 }
 
 // The kernel adds this rule to upstream's output only on kernel 4.8 and later, so its
 // absence is not an error: cellctl never inspects or traces another process.
 var tracing = []string{"ptrace", "process_vm_readv", "process_vm_writev"}
 
-// Every socket family cellctl opens. glibc's getaddrinfo opens a netlink route socket.
-var socketFamilies = []uint64{unix.AF_UNIX, unix.AF_INET, unix.AF_INET6, unix.AF_NETLINK}
+// Every socket family cellctl opens, with no condition on the protocol.
+var socketFamilies = []uint64{unix.AF_UNIX, unix.AF_INET, unix.AF_INET6}
 
 func main() {
 	out := flag.String("out", "../../helm/platform/files/seccomp/cellctl.json", "file to write")
@@ -80,7 +86,8 @@ func main() {
 	removeNames(profile, tracing)
 
 	// Upstream allows every socket family except AF_ALG and AF_VSOCK, by three range rules.
-	// One allow per family closes AF_ALG, AF_PACKET, AF_VSOCK and the rest.
+	// One allow per family closes AF_ALG, AF_PACKET, AF_VSOCK and the rest. Netlink gets only
+	// the route protocol, the one glibc's getaddrinfo opens; libseccomp ANDs the two args.
 	before := len(profile.Syscalls)
 	profile.Syscalls = slices.DeleteFunc(profile.Syscalls, func(rule specs.LinuxSyscall) bool {
 		return slices.Equal(rule.Names, []string{"socket"}) && len(rule.Args) == 1
@@ -95,6 +102,14 @@ func main() {
 			Args:   []specs.LinuxSeccompArg{{Index: 0, Value: family, Op: specs.OpEqualTo}},
 		})
 	}
+	profile.Syscalls = append(profile.Syscalls, specs.LinuxSyscall{
+		Names:  []string{"socket"},
+		Action: specs.ActAllow,
+		Args: []specs.LinuxSeccompArg{
+			{Index: 0, Value: unix.AF_NETLINK, Op: specs.OpEqualTo},
+			{Index: 2, Value: unix.NETLINK_ROUTE, Op: specs.OpEqualTo},
+		},
+	})
 
 	// No SECCOMP_FILTER_FLAG_LOG and no log action: a caller could flood the node's audit
 	// stream with denied calls.
