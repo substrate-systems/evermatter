@@ -270,6 +270,19 @@ def test_removing_the_link_in_the_file_itself_queues_the_same_transcription(vaul
     assert queued is not None and queued.do_ocr and queued.reprocess
 
 
+def test_a_transcript_read_again_after_a_person_removed_its_link_does_not_link_again(vault, speech):
+    recording, subtitles, second = supplied_recording(vault, speech, second_version=True)
+    unlink(vault, recording, [link(subtitles)])
+
+    # The second version's file changes, so its text is published again and compared again.
+    (vault / second.path).write_bytes(srt(speech["talk"] + ["a line the new version adds"]).encode())
+    media_processing.reconcile_media(vault, vault / second.path, explicit=False)
+    run_worker(vault)
+
+    assert "a line the new version adds" in page(vault, second)[1]
+    assert page(vault, recording)[0]["transcripts"] == [link(subtitles)]
+
+
 def test_new_bytes_for_a_recording_keep_its_links_and_get_the_speech_engine(vault, speech):
     recording, subtitles, _copy = supplied_recording(vault, speech)
     (vault / recording.path).write_bytes(wav(seconds=290))
@@ -599,6 +612,27 @@ def test_a_transcript_that_changed_before_the_commit_is_compared_again(vault, sp
     fields, body = page(vault, recording)
     assert len(speech["sampled"]) == 4  # sampled once per comparison
     assert fields["text_from"] == link(subtitles) and "a person corrected this line" in body
+
+
+@pytest.mark.parametrize("failure", ["sampling", "search"])
+def test_a_comparison_that_fails_leaves_the_recording_to_the_speech_engine(vault, speech, monkeypatch, failure):
+    def fails(*_args, **_kwargs):
+        raise RuntimeError("the comparison cannot run")
+
+    from exomem import lexstore
+
+    if failure == "sampling":
+        monkeypatch.setattr(extract, "get_transcriber", lambda: type("Broken", (), {"transcribe": fails})())
+    else:
+        monkeypatch.setattr(lexstore, "phrase_candidates", lambda *_args, **_kwargs: fails())
+    file(vault, "talk.srt", srt(speech["talk"]).encode())
+    run_worker(vault)
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+
+    fields, _body = page(vault, recording)
+    assert speech["transcribed"] == ["talk.wav"]
+    assert fields["extracted_by"] == "scripted-engine" and "text_from" not in fields
 
 
 def test_a_vault_without_subtitles_takes_no_sample(vault, speech):
