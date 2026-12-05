@@ -1852,9 +1852,7 @@ installed proof drops the records before its token, and the log restarts after
 1 MiB, so a standby stamped before either walks again. A captured-Source
 erasure empties the log, because a logged name can be that note's relations
 file. The change log is tenant state beside the token, like the inventory that
-it carries. It names only the tenant's own notes, so it is not a log or
-journal file under the cloud cell's logging rule, and its name says so. The
-carry rests on the premise of the in-process publication layer: an owner
+it carries. The carry rests on the premise of the in-process publication layer: an owner
 publishes every name that it changes before it releases its domain. The first
 promotion from a release without the log still discards the inventory. Every
 advance moves the shared token, a process's own included, so an equal
@@ -1888,9 +1886,15 @@ domain. The final sample also bounds publication. The task walks outside those
 locks and retains its progress when it yields to foreground work. A changed
 generation invalidates the walk. An enumeration failure at an unchanged
 generation remains a failure. At each sample the task waits for each owner
-domain in sorted order and keeps each one it wins, then waits for the gate, so
-a stream of readers cannot make the sample miss its deadline. Owners of domains
-that it does not hold yet keep publishing while it waits. The fallback streams directory names and acquires
+domain in sorted order and keeps each one it wins, then waits for the gate.
+Within one process, a stream of short readers cannot take back a domain that
+the sample has won. Across processes each wait polls the OS lock, so another
+process that retakes a domain between polls can still delay the sample. The
+scope holds every registered domain. While the sample waits for a domain late
+in the order, the owners of the domains that it already holds wait too, each up
+to the mutation timeout, 5 seconds by default. Owners of domains that it does
+not hold yet keep publishing. Promotion, a forget and each re-entry of the
+sliced fallback take the same ordered hold. The fallback streams directory names and acquires
 identities in bounded batches. At a foreground checkpoint it releases every
 identity lock. It resumes the candidate only when a new all-domain sample
 matches its recorded generation. It discards the candidate when that generation
@@ -1966,12 +1970,25 @@ publication keeps at most one workspace. A kept workspace that holds only its
 stage, with or without the stage's SQLite journal, costs at most two copies of
 the store. A workspace with unknown contents holds whatever another program put
 there. The local service log names each kept workspace, and the owner deletes
-it by hand. While two kept workspaces stay, publication allocates no new one
-and reports a held state that names them, so repeated hard deaths cannot fill
-the disk. Store writes and queued saves continue, and publication resumes once
-the owner deletes them. `doctor` warns while any workspace that nothing touched
-for an hour stays, with the count, each path and the bytes each holds, and once
-two stay it says that publication is held. Until the ready phase records
+it by hand. While two entries with the workspace name prefix stay, publication
+allocates no new workspace, so repeated hard deaths cannot fill the disk. It
+records a held state in the store that names those entries and the installed
+replica's file version, and the service log repeats its warning hourly. A retry
+that finds the same entries and the same replica file skips the whole-replica
+hash. A changed replica runs full settlement, so a foreign copy still sets
+divergence. Collection writes continue in the live store meanwhile, also after
+a restart or an upgrade on the same machine admits the same store instance
+again, and the replica stays pending. That admission records the new grant in
+the store and leaves the replica's older grant, which every later grant
+exceeds, so epoch fencing holds. Another machine finds the replica behind the
+recorded head and waits, as it does for any pending publication. Three paths
+still wait for the deletion: an admission that starts a new store instance or
+holds an import original that the replica lacks, an idle handoff, and a
+portability export. After the owner deletes the entries, the next attempt
+publishes and clears the held state. `doctor` reports the held state that
+publication recorded, with each entry's path and bytes. Without one, it warns
+while any workspace that nothing touched for an hour stays, with the count, each
+path and the bytes each holds. Until the ready phase records
 the stage's digest, the copy retires its own stage when it ends, while it still
 holds the exact allocation and can take the name-change gate. When the gate is
 busy, the process keeps that allocation open, and its next staging recovery
