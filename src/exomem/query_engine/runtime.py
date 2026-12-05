@@ -77,7 +77,7 @@ class Deadline:
     of the store request's checkpoint: a query never outlives the request that runs it.
     """
 
-    __slots__ = ("cpu_ms", "wall_ms", "records_visits", "records", "_thread", "_cpu", "_wall")
+    __slots__ = ("cpu_ms", "wall_ms", "records_visits", "records", "summary_rows", "_thread", "_cpu", "_wall")
 
     def __init__(self, cpu_ms: int) -> None:
         from .. import request_budget
@@ -91,6 +91,9 @@ class Deadline:
         # Whether this bounds a Records read, on whichever route runs it: the Records row-visit allowance then
         # applies to every row it visits (``records_deadline``).
         self.records = False
+        # The rows of each summary collection whose whole count a summary release charged to this deadline. The
+        # read's admission reuses that count once instead of charging the same rows again (design D11).
+        self.summary_rows: dict[str, int] = {}
         self._thread = threading.get_ident()
         self._cpu, self._wall = time.thread_time(), time.monotonic()
 
@@ -526,6 +529,10 @@ class ReadSession:
             result = self._admitted[collection_id]
             return result
         operation = self._authorization
+        paid = None  # the rows that this admission's own summary release charged, which it then reuses
+        if self.limits.profile == "records":
+            # A count left by an earlier release, such as one on a superseded snapshot, pays for nothing here.
+            self._deadline.summary_rows.pop(collection_id, None)
         try:
             with self._manifest(
                 collection_id, visit_rows=self._visit_summary_rows and not self.queued_records,
@@ -544,7 +551,9 @@ class ReadSession:
                     # The bounded Records scan charges its batches and computes the total itself.
                     count, predicate = None, "1"
                 elif uniform:
-                    count = self.connection.execute(
+                    paid = (self._deadline.summary_rows.pop(collection_id, None)
+                            if self.limits.profile == "records" else None)
+                    count = paid if paid is not None else self.connection.execute(
                         f"SELECT count(*) FROM (SELECT 1 FROM {source.items} WHERE collection_id=? LIMIT ?)",
                         (collection_id, self._visits_remaining() + 1),
                     ).fetchone()[0]
@@ -563,7 +572,7 @@ class ReadSession:
                                 self._insert_admitted(admitted)
                     self._insert_admitted(admitted)
                     predicate = "EXISTS (SELECT 1 FROM temp.query_admitted AS admitted WHERE admitted.row_id=i.row_id)"
-                if count is not None:
+                if count is not None and paid is None:
                     self.charge_visits(count)
                 self.check_temp()
                 layout = source.layout or self.typed_layout(collection_id)

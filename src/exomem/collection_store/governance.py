@@ -1922,6 +1922,7 @@ class OperationAuthorization:
                 (cid, query.remaining_record_visits(limit) + 1),
             ).fetchone()[0]
             query.charge_record_visits(rows, limit)
+            query.summary_rows[cid] = rows
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         visible = hashlib.sha256(b"exomem.collection-summary-visible.v1\0" + selection.manifest.basis.fingerprint.encode())
         if selection.uniform_rows_complete is not None:

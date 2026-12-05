@@ -1987,6 +1987,52 @@ def test_a_read_whose_release_differs_by_row_ends_with_its_page_or_the_allowance
     service.stop(deadline=time.monotonic() + 60)
 
 
+@pytest.mark.parametrize("fits", [True, False], ids=["allowance-fits", "allowance-one-short"])
+def test_an_owner_read_under_an_access_exclusion_pays_once_for_each_summary_row(service, monkeypatch, fits):
+    """Task 2.4: the summary release counts and charges the collection's rows, and admission reuses that count. The
+    owner pays one visit per row, as on the queue, and an allowance one row short still refuses."""
+    from test_query_engine_analytics import seed
+
+    from exomem import access
+    from exomem.collection_store import preview
+    from exomem.query_engine import runtime as query_runtime
+
+    root, server = service.root, runtime._server(service.root)
+
+    def seed_rows():
+        with service.manager.mutation_guard(root), preview.source_metadata_phase(root).source_metadata():
+            writer = preview.bound_writer(root)
+            seed(writer, ({"title": f"Row {number}"} for number in range(1999)))
+            return writer.connection.execute("SELECT COUNT(*) FROM items WHERE collection_id=?", (CID,)).fetchone()[0]
+
+    with request_scope(OWNER):
+        rows = server.call(seed_rows, wake_maintenance=False)
+    access.access_config_path(root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
+    allowance = rows if fits else rows - 1
+    monkeypatch.setitem(query_runtime.PROFILES, "records",
+                        {**query_runtime.PROFILES["records"], "max_row_visits": allowance})
+    charged = []
+    charge = query_runtime.Deadline.charge_record_visits
+    monkeypatch.setattr(query_runtime.Deadline, "charge_record_visits",
+                        lambda deadline, count, limit: (charged.append(count), charge(deadline, count, limit))[1])
+
+    def read():
+        try:
+            return call(root, "record_memory", **QUERY)
+        except OpError as error:
+            return error
+
+    answer, spans = with_spans(read)
+    names = {span["name"].split("@", 1)[0] for span in spans}
+    assert "store.read_inside.restricted_release" in names and "store.call" not in names
+    if fits:
+        assert sum(charged) == rows, "each row is charged once"
+        assert not isinstance(answer, OpError), answer
+        assert len(answer["rows"]) == QUERY["limit"]
+    else:
+        assert isinstance(answer, OpError) and answer.code == "QUERY_COST_LIMIT", answer
+
+
 def test_attention_findings_answer_while_the_store_thread_is_held(service, monkeypatch):
     """The queue answered "unknown" once its wait ended; a held thread is not a store that cannot answer."""
     from exomem.collection_store import edit_back
