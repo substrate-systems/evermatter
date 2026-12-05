@@ -2396,8 +2396,8 @@ def one_line_refusal(
     hears of the refusal at once and not from a failed replay. The line is rendered and read by the
     commit's own code, in an empty page, so the refusal is the commit's.
 
-    A trailing `#tag`, `(context)` or `^name` in the content is not judged: the commit reads it as
-    a field of the unit, and which of those it may lift is the commit's to decide.
+    A trailing `#tag`, `(context)` or `^name` on one line is not judged here. The commit refuses it
+    today, but the documented observation syntax allows trailing tags, so the commit stays its judge.
 
     `kept_text` maps the call's content and context to the text that the commit keeps (the caller
     removes card numbers and credentials). It runs only for a call that this check can judge.
@@ -2439,10 +2439,12 @@ def one_line_refusal(
     try:
         # The render refuses blank content and a "\n" or "\r" before any parse.
         rendered = _render_unit(**fields, anchor=anchor)
-        # The parser reads lines by `str.splitlines`, as `semantic_units` does, so a line that it
-        # splits is read as no unit at the anchor.
+        # The parser reads lines by `str.splitlines`, as `semantic_units` does. A line that it splits
+        # is read as no unit at the anchor, or as a unit that does not match the one rendered.
         if rendered.splitlines() != [rendered]:
-            _read_back_unit(semantic_units.parse_semantic_units(_add_compact("", rendered)), anchor)
+            _round_tripped_unit(
+                semantic_units.parse_semantic_units(_add_compact("", rendered)), {**fields, "anchor": anchor}
+            )
     except ObserveMemoryError as error:
         return error
     return None
