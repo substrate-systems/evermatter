@@ -881,7 +881,7 @@ def vault_triple(conn: Connection, revision: int) -> tuple[int, int, str]:
 
 
 def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, str]:
-    count, rows = conn.execute(statement.format(pages=trusted_views.source(conn, "pages"))).fetchone()
+    count, rows = conn.execute(statement.format(pages=trusted_views.source(conn, "pages_scopes"))).fetchone()
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
 
 

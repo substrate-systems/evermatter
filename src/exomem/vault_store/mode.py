@@ -160,6 +160,9 @@ def forget_read_mode(vault_root: Path) -> None:
     """
     _READ_MODES.pop((os.fspath(vault_root), state_paths._placement_environment()), None)
     resident_catalogue.forget(vault_root)
+    from ..governance import admitted_view
+
+    admitted_view.forget_cuts(vault_root)
     if _held_mode(vault_root) is not None:
         _REQUEST_MODE.set(None)
 

@@ -10484,9 +10484,12 @@ def unload_ram_caches(
         page_admission.forget_scopes()
         admission_memo.forget()
         # The next store commit builds the catalogue resolver again from the rows (about 0.1 s at 20,000 pages).
+        from .governance import admitted_view
         from .vault_store import resident_catalogue
 
         resident_catalogue.forget()
+        # Each kept page cut holds a path set the size of the vault; the next restricted request reads its own.
+        admitted_view.forget_cuts()
     if not keep_recall_resolver:
         from . import epistemic_graph, graph_read_publication
 

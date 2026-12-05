@@ -147,6 +147,9 @@ TRUSTED_SOURCES = {
     "semantic_units": "SELECT rowid AS rowid, * FROM semantic_units WHERE parent_path = parent_path",
     "unit_row_keys": "SELECT * FROM unit_row_keys WHERE parent_path = parent_path",
     "unit_revisions": "SELECT * FROM unit_revisions WHERE parent_path = parent_path",
+    # A scope's page count (`read.recall_checkpoint`). Its filter names a column that both scope indexes hold, so each
+    # count reads its scope's covering index; the whole-row source above reads every page row to test `path`.
+    "pages_scopes": "SELECT in_kb, in_vault FROM pages WHERE mtime_ns = mtime_ns",
     # A bounded scan by row id, which the `(in_kb, mtime_ns)` index would sort whole.
     "pages_by_rowid": "SELECT rowid AS rowid, * FROM pages NOT INDEXED WHERE path = path",
     # An unranked unit read for a short list of parents, which reads each parent's units from the parent index.
@@ -168,6 +171,7 @@ UNGUARDED_SOURCES = {
     "graph_edges_by_name_mention": (
         "(SELECT rowid AS rowid, * FROM graph_edges INDEXED BY idx_graph_name_mentions)"
     ),
+    "pages_scopes": "pages",
     "pages_by_rowid": "(SELECT rowid AS rowid, * FROM pages NOT INDEXED)",
     "semantic_units_by_parent": "(SELECT rowid AS rowid, * FROM semantic_units INDEXED BY semantic_units_parent)",
 }
@@ -188,7 +192,7 @@ class Admitted(Protocol):
     def overrides(self) -> str: ...
     def stale_level(self, path: str, subject: str) -> int: ...
     def recall_excluded(self, path: str) -> bool: ...
-    def cut(self, floor: str, read: Callable[[], frozenset[str]]) -> PageCut: ...
+    def cut(self, floor: str, read: Callable[[], frozenset[str]], store: tuple | None = None) -> PageCut: ...
 
 
 class Slot:
@@ -325,11 +329,13 @@ def decides_by_page(conn: sqlite3.Connection) -> bool:
 def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
     """The request's page cut at `floor` for `conn`'s bound caller, or None when a sidecar reader keeps its own filter.
 
-    One statement over the floor's view reads it, once for each request and floor (`AdmittedView.cut`). An unfiltered
-    caller takes no cut, and nor does a view that `decides_by_page` refuses: while admission rows are behind, or when
-    the view withholds every page at once, the reader filters as it did before the cut.
+    One statement over the floor's view reads it, once for each request and floor (`AdmittedView.cut`), and a later
+    request reuses it while the store's stamp, the view's levels and the stale route's caller terms stay the same. An
+    unfiltered caller takes no cut, and nor does a view that `decides_by_page` refuses: while admission rows are
+    behind, or when the view withholds every page at once, the reader filters as it did before the cut.
     """
     from ..governance.egress import LEVEL_FULL
+    from . import rederive
 
     if floor not in CUT_FLOORS:
         raise ValueError(f"no page cut is read at {floor!r}")
@@ -338,8 +344,16 @@ def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
     admitted = conn.governed_slot.admitted  # type: ignore[attr-defined] - `decides_by_page` built it
     if admitted.fill() == LEVEL_FULL:
         return None
+    # What names the rows that the cut reads at this snapshot: a commit, a derivation or registry batch moves the
+    # revision, and a scope-set pass batch its own count (`rederive.SCOPE_ROWS`). `changed_at` tells a store that
+    # was set up again from one whose revisions it repeats.
+    store = conn.execute(
+        "SELECT revision, changed_at, (SELECT value FROM store_meta WHERE key = ?) FROM store_mode WHERE id = 1",
+        (rederive.SCOPE_ROWS,),
+    ).fetchone()
     return admitted.cut(
-        floor, lambda: frozenset(path for (path,) in conn.execute(f"SELECT path FROM {floor}"))  # noqa: S608
+        floor, lambda: frozenset(path for (path,) in conn.execute(f"SELECT path FROM {floor}")),  # noqa: S608
+        None if store is None else tuple(store),
     )
 
 
