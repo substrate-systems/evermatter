@@ -67,3 +67,14 @@ The move SHALL behave the same in file mode and store mode.
 #### Scenario: Store mode moves the same way
 - **WHEN** a vault in store mode runs the profile-to-person move
 - **THEN** the result matches the file-mode move: same path, identity, fields and rewritten links
+
+### Requirement: An edit that changes a page's kind leads to the move
+`edit_note` SHALL refuse a `type` or `entity_type` change whose new kind belongs in another folder, with `KIND_CHANGE_NEEDS_MOVE`, in preview and commit alike and with no review token. The refusal SHALL give the `files.move` call with `fields` for that page. A `type` change within the same folder family SHALL be unchanged.
+
+#### Scenario: A profile note set to an entity type
+- **WHEN** an agent sets `type: entity` or `entity_type: person` on a profile note with `edit_note`
+- **THEN** the preview and the commit refuse it with `KIND_CHANGE_NEEDS_MOVE`, the page is unchanged, and the message gives the move call with `fields`
+
+#### Scenario: One compiled type to another
+- **WHEN** an agent sets `type: insight` on a profile note
+- **THEN** the edit previews and commits as before
