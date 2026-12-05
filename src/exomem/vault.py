@@ -57,6 +57,7 @@ from .held_fs import vault_name_key
 from .kbdir import (
     IMPORT_STAGE_DIRNAME,
     Layout,
+    bound,
     holds_managed_path,
     is_managed_root_name,
     managed_form,
@@ -8571,13 +8572,20 @@ def resolve_under_vault(
         candidate = vault_root / rel
 
     if must_be_under_kb and not holds_managed_path(vault_root, resolved):
-        raise VaultPathError(
-            code="INVALID_PATH",
-            reason=(
+        if bound().layout is Layout.ROOT:
+            # A `root` vault has no outer folder to name: the path sits in an entry the product leaves alone.
+            reason = (
+                f"path is in an entry that Evermatter does not manage: {raw!r} — Evermatter reads dot-named "
+                f"entries, the import staging folder and the entries that `{SCHEMA_OVERLAY_DIRNAME}/{reserved_paths.LAYOUT_RECORD_NAME}` lists as "
+                "`unmanaged`, and never writes them. Write the page in another folder, or remove its top-level "
+                "entry from `unmanaged:` to let Evermatter manage it"
+            )
+        else:
+            reason = (
                 f"path is outside {managed_root_label()}: {raw!r} — Evermatter only "
                 f"writes governed content under {managed_root_label()}"
-            ),
-        )
+            )
+        raise VaultPathError(code="INVALID_PATH", reason=reason)
 
     if refuse_withheld:
         admit_write_target(vault_root, rel, resolved)

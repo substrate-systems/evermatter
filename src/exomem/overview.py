@@ -71,8 +71,9 @@ def scope_note(*, layout: Layout | None = None) -> str:
     """
     if (bound().layout if layout is None else Layout(layout)) is Layout.ROOT:
         scope = (
-            "Evermatter writes only in its own folders at the vault root. The entries that init found there, "
-            "which the layout record lists as `unmanaged`, are read-only input"
+            "Evermatter writes anywhere in the vault except dot-named entries, the import staging folder and "
+            "the entries that init found there, which the layout record lists as `unmanaged`. Those are "
+            "read-only input"
         )
     else:
         scope = (

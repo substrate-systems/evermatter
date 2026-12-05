@@ -356,7 +356,7 @@ def test_setup_makes_a_root_vault_and_governs_only_the_entries_beside_it(
     # The scan runs before init binds the layout, and it named the wrapper folder of a `nested` vault.
     assert "Knowledge Base" not in out
     # A root vault has no folder that holds all the writes, so the contract names what lies outside them.
-    assert "writes only in its own folders at the vault root" in out
+    assert "writes anywhere in the vault except" in out
     assert "writes only under" not in out
     assert layout.read_record(vault).unmanaged == ("Daily", "floating.md")
     policy = (vault / "_access.yaml").read_text(encoding="utf-8")

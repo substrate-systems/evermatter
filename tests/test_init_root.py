@@ -198,6 +198,26 @@ def test_a_schema_folder_at_the_root_without_a_record_is_a_vault_whose_layout_in
     assert not (vault / "_Schema" / "vault-layout.yaml").exists()
 
 
+def test_a_write_into_an_entry_init_found_is_refused_in_words_and_a_later_folder_is_written(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refusal called an unmanaged entry "outside the vault root", which a person cannot act on."""
+    vault = tmp_path / "existing"
+    (vault / "Daily").mkdir(parents=True)
+    init.init_vault(vault, vault_layout="root")
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    layout.bind(vault)
+
+    with library_scope(), pytest.raises(ValueError) as refused:
+        commands.op_create_file(vault, path="Daily/new.md", content="x\n")
+    with library_scope():
+        commands.op_create_file(vault, path="Journal/today.md", content="x\n")
+
+    assert "does not manage" in str(refused.value) and "unmanaged" in str(refused.value)
+    assert not (vault / "Daily" / "new.md").exists()
+    assert (vault / "Journal" / "today.md").is_file()
+
+
 def test_a_forced_overlay_of_a_root_vault_keeps_root_and_creates_a_vault_defined_area(tmp_path: Path) -> None:
     """The areas of an overlay type are folders at the vault root after an overlay, not only the shipped ones."""
     vault = tmp_path / "overlay"
