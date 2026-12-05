@@ -77,10 +77,11 @@ def _explained(name: str) -> property:
 class SpaceRefusal(OpError):
     """The refusal of an allocation that would leave less than the floor free: `MEDIA_SPACE_BUSY`.
 
-    It is raised inside the allocation lock from the room's own figures alone, and wakes the eviction worker with
-    its shortfall for the rest. `make_room` evicts idle cached copies for the shortfall, with no lock held. The
-    message, details and remediation read the recorded figures on first use, which is after the caller has released
-    its locks: they say whether waiting can help, which is only when the evictable copies cover the shortfall.
+    It is raised inside the allocation lock from the room's own figures alone. `make_room` evicts idle cached
+    copies for the shortfall, with no lock held. The message, details and remediation read the recorded figures on
+    first use, which is after the caller has released its locks: they say whether waiting can help, which is only
+    when the evictable copies cover the shortfall, and then wake the eviction worker with that shortfall. A
+    shortfall that eviction cannot cover wakes nothing.
     """
 
     message = _explained("message")
@@ -91,16 +92,13 @@ class SpaceRefusal(OpError):
                  reserved: int, hydration: bool, files: int = 1) -> None:
         self.vault = vault
         self.explained = False
+        self.wakes_worker = False
         #: The bytes that `make_room` evicted before this refusal was raised again.
         self.evicted = 0
         self._figures = {"free": free, "floor": floor, "size": size, "needed": needed, "reserved": reserved,
                          "hydration": hydration, "files": files}
         super().__init__(media_capacity.UPLOAD_SPACE_BUSY, "", details={})
         self._say(None)
-        if vault is not None:
-            from . import media_worker
-
-            media_worker.request_eviction(vault, self.shortfall)
 
     @property
     def shortfall(self) -> int:
@@ -125,6 +123,10 @@ class SpaceRefusal(OpError):
         if not self.explained:
             self.explained = True
             self._say(refusal_facts(self.vault))
+            if self.vault is not None and self.wakes_worker:
+                from . import media_worker
+
+                media_worker.request_eviction(self.vault, self.shortfall)
         return self
 
     def _say(self, facts: RefusalFacts | None) -> None:
@@ -145,7 +147,10 @@ class SpaceRefusal(OpError):
         blocked = None if facts is None else facts.eviction_blocked
         at_least = facts is not None and facts.evictable_at_least
         busy = facts is not None and facts.store_busy
-        waiting: bool | None = blocked is None and evictable is not None and evictable >= self.shortfall
+        covered = blocked is None and evictable is not None and evictable >= self.shortfall
+        #: The eviction worker is woken only for room that its copies cover.
+        self.wakes_worker = covered
+        waiting: bool | None = covered
         # The read stopped at its window with no eligible copy in it: the copies beyond were not checked, so whether
         # waiting helps is unknown, never "no".
         unchecked = blocked is None and evictable == 0 and at_least

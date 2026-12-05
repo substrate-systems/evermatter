@@ -72,19 +72,18 @@ def test_an_original_below_the_hard_floor_is_refused_with_the_figures_that_decid
     assert not list(vault.rglob("recording.bin*"))
 
 
-def test_a_refusal_asks_the_eviction_worker_for_a_pass_off_the_request(vault, monkeypatch):  # noqa: F811
-    """Catches a refusal that leaves the disk full until the worker's timer, or one that evicts on the request."""
+def test_a_refusal_with_nothing_to_evict_does_not_ask_the_eviction_worker(vault, monkeypatch):  # noqa: F811
+    """Catches a refusal that wakes a pass for room that no eviction can free, which only thins the cache."""
     from exomem import media_worker
 
     personal_vault_with_floor(vault, monkeypatch, free=HARD_FLOOR - GiB)
     media_worker._EVICTION_REQUESTS.clear()
 
-    with pytest.raises(OpError):
+    with pytest.raises(OpError) as refused:
         save_evidence(vault, b"x" * MiB)
 
-    assert media_worker._eviction_pending(vault) is True
-    assert media_worker._take_eviction_shortfall(vault) > 0
-    assert media_worker._eviction_pending(vault) is False  # taken once, so one request is one pass
+    assert refused.value.details["waiting_can_help"] is False
+    assert media_worker._eviction_pending(vault) is False
 
 
 def test_requests_for_one_vault_keep_the_largest_shortfall_until_they_expire(vault, monkeypatch):  # noqa: F811
@@ -96,16 +95,16 @@ def test_requests_for_one_vault_keep_the_largest_shortfall_until_they_expire(vau
     monkeypatch.setattr(media_worker, "_clock", lambda: now[0])
     media_worker.request_eviction(vault, 9 * MiB)
     media_worker.request_eviction(vault, 2 * MiB)
-    assert media_worker._take_eviction_shortfall(vault) == 9 * MiB
+    assert media_worker._take_eviction(vault).shortfall == 9 * MiB
 
     media_worker.request_eviction(vault, 5 * MiB)
     now[0] += media_worker._EVICTION_REQUEST_TTL_SECONDS
     assert media_worker._eviction_pending(vault) is False
     media_worker.request_eviction(vault, MiB)  # The expired 5 MiB does not outlive its refusal into this one.
-    assert media_worker._take_eviction_shortfall(vault) == MiB
+    assert media_worker._take_eviction(vault).shortfall == MiB
     media_worker.request_eviction(vault, 4 * MiB)
     now[0] += media_worker._EVICTION_REQUEST_TTL_SECONDS
-    assert media_worker._take_eviction_shortfall(vault) == 0
+    assert media_worker._take_eviction(vault) is None
 
 
 @pytest.mark.parametrize(("total", "policy", "expected"), [

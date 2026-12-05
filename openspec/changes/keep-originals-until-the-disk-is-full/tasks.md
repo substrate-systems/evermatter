@@ -49,3 +49,8 @@
 - [x] 7.2 Add failing tests: a personal install with no media store switches its hard floor off by `small_save_floor_bytes` alone, and its refusal names only what that vault can do. Read the floor from a policy entry that needs no store, and keep any other store-less entry an error.
 - [x] 7.3 Add failing tests: a store held by an earlier read is reported busy with a wait and `Retry-After`, not as unmounted; a window with no evictable copy and more beyond it reports that the others were not checked, with waiting unknown.
 - [x] 7.4 Report a pending probe read as busy; report an empty window with copies beyond it as unchecked, with `waiting_can_help` null.
+
+## 8. Review round 6
+
+- [x] 8.1 Add failing tests: a refusal for room that no eviction can cover wakes nothing, and a pass drops a shortfall that the copies no longer cover. Wake only for covered room, and honour a shortfall on a personal pass only where the served pass's coverage check passes.
+- [x] 8.2 Add a failing test: a shortfall that needs more than one page is freed without a second refusal. Post the unspent remainder again, keeping the first ask's expiry.

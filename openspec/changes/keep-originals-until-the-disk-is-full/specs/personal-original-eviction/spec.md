@@ -95,7 +95,7 @@ An allocation for an original SHALL meet only the hard floor: the owner's `small
 
 ### Requirement: A refusal for room evicts idle copies first and explains itself
 
-A check before an upload's body, on a store that proves a copy by HEAD, SHALL evict idle cached copies for the shortfall within about two seconds, with no lock held, then check again. A personal install SHALL NOT evict in a request. A refusal SHALL wake the eviction worker and answer `MEDIA_SPACE_BUSY` from bounded recorded figures. Evictable bytes are 0 where the worker cannot evict. Only when they reach the shortfall SHALL it say to retry and carry `Retry-After`; else it names what to change.
+A check before an upload's body, on a store that proves a copy by HEAD, SHALL evict idle cached copies for the shortfall within about two seconds, with no lock held, then check again. A personal install SHALL NOT evict in a request. A refusal SHALL answer `MEDIA_SPACE_BUSY` from bounded recorded figures; evictable bytes are 0 where the worker cannot evict. Only when they reach the shortfall SHALL it wake the eviction worker, say to retry and carry `Retry-After`; else it names what to change.
 
 #### Scenario: Eviction covers the shortfall
 
@@ -107,13 +107,20 @@ A check before an upload's body, on a store that proves a copy by HEAD, SHALL ev
 
 - **WHEN** an upload is short of room and the idle cached copies hold less than the shortfall
 - **THEN** the request evicts what it can and refuses with `MEDIA_SPACE_BUSY` that names the bytes evicted
-- **AND** the refusal offers no wait and carries no `Retry-After`
+- **AND** the refusal offers no wait, carries no `Retry-After` and wakes the eviction worker for nothing, so no copy leaves below the owner's target
 
 #### Scenario: A personal install is short of room
 
 - **WHEN** a personal install is refused for room and its store verifies a copy by a full digest
 - **THEN** the request evicts nothing, wakes the eviction worker and answers at once, and no lock outlives the request
 - **AND** the woken pass frees the refusal's shortfall even when the install is below its own eviction target, from verified cached copies only, and stops there
+- **AND** where the copies no longer cover the shortfall the pass evicts nothing for it
+
+#### Scenario: A shortfall needs more than one page
+
+- **WHEN** a woken pass reads one page of copies, stops, and room is still short while copies remain and the request has not expired
+- **THEN** it posts the unspent remainder again, with the first ask's time, and the worker goes on without a second refusal
+- **AND** the request keeps its one ten-minute expiry
 
 #### Scenario: Eviction cannot run
 

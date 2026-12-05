@@ -32,7 +32,7 @@ from functools import partial
 from itertools import chain, islice
 from pathlib import Path, PurePosixPath
 from queue import Empty, Queue
-from typing import TYPE_CHECKING, BinaryIO, Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, BinaryIO, NamedTuple, Protocol, TypeVar, cast
 
 from . import (
     held_fs,
@@ -4971,7 +4971,7 @@ class _PersonalEvictionProgress:
 def _personal_eviction_pass(
     vault: Path, ledger: MediaJobStore, config: dict[str, object], parameters: dict[str, object], *,
     high_water: float, low_water: float, shortfall: int = 0,
-) -> tuple[int, str | None]:
+) -> Evicted:
     from . import media_replicas
     from .cli_ops import OpError
     from .writer_lease import get_manager
@@ -4991,27 +4991,30 @@ def _personal_eviction_pass(
     deadline = time.monotonic() + _PERSONAL_EVICTION_SECONDS
     count = 0
     waiting = None
+
+    def owed() -> int:
+        """The free bytes that the refused request still lacks, for a pass that stops with rows left to read."""
+        return 0 if daily.free_wanted is None else max(0, daily.free_wanted - shutil.disk_usage(vault).free)
+
     try:
         if daily.has_room(vault):
             waiting = BELOW_TARGET
-            return 0, waiting
+            return Evicted(0)
         page = _personal_candidate_page(ledger, parameters, progress.after)
         for index, row in enumerate(page[:_EVICTION_BATCH]):
             if index and time.monotonic() >= deadline:
-                return count, waiting
+                return Evicted(count, owed())
             if row["logical_rel"] is not None:
                 outcome = _evict_one(vault, vault / row["logical_rel"], daily=daily)
                 if outcome == POLICY_CHANGED:
-                    return count, None
+                    return Evicted(count)
                 if outcome == BELOW_TARGET:
                     waiting = BELOW_TARGET
-                    return count, waiting
-                if outcome == UNAVAILABLE:
-                    waiting = "store_unavailable"
-                    return count, waiting
-                if outcome == BUSY:
-                    waiting = "store_busy"
-                    return count, waiting
+                    return Evicted(count)
+                if outcome in (UNAVAILABLE, BUSY):
+                    waiting = "store_unavailable" if outcome == UNAVAILABLE else "store_busy"
+                    # A store that has not answered may yet: ask it again later, within the request's one expiry.
+                    return Evicted(count, owed(), held=True)
                 if outcome == media_replicas.KEY_NOT_EXPORTED or (
                     outcome in (media_replicas.SETTLING, EVICTION_PROOF_LIMIT) and waiting is None
                 ):
@@ -5021,12 +5024,13 @@ def _personal_eviction_pass(
             progress.after = row["physical_rel"]
         if daily.has_room(vault):
             waiting = BELOW_TARGET
-            return count, waiting
+            return Evicted(count)
         if len(page) <= _EVICTION_BATCH:
             if not progress.saw_wait:
                 waiting = "nothing_idle"
             progress.restart_scan()
-        return count, waiting
+            return Evicted(count)  # The scan is over: another pass would read the same copies.
+        return Evicted(count, owed())  # Rows lie beyond this page, so the request goes on in the next pass.
     finally:
         # The owner commands use the same boundary. These local ledger rows do not advance the canonical generation.
         # A busy boundary skips this status row until the next pass, so its refusal is absorbed, not reported.
@@ -5245,30 +5249,47 @@ def _record_inventory_attempt(
                           evicted=evicted if complete else previous.get("evicted"))
 
 
+class Evicted(NamedTuple):
+    """One eviction pass: the originals it evicted, and what it leaves of a refused request's shortfall.
+
+    ``owed`` is non-zero only when the pass stopped with room still to free and candidates left to try, and ``held``
+    when it stopped because the store had not answered. Either way a later pass can go on.
+    """
+
+    count: int
+    owed: int = 0
+    held: bool = False
+
+
 def evict_to_target(vault: Path, *, shortfall: int = 0) -> int:
+    """Evict under daily pressure, and for the ``shortfall`` bytes a refused request needs; the count evicted."""
+    return evict_for_request(vault, shortfall).count
+
+
+def evict_for_request(vault: Path, shortfall: int = 0) -> Evicted:
     """Evict under daily pressure, and for the ``shortfall`` bytes a refused request needs. Cloud cells also serve
     import series demands.
 
     The shortfall is room below the target: the pass frees that much even where the target alone asks for nothing,
-    and stops at it. The copies it evicts pass every gate the target's own pass applies.
+    and stops at it. It honours the shortfall only where the evictable copies cover it, the check a served cell's
+    demand uses. The copies it evicts pass every gate the target's own pass applies.
     """
     vault = Path(vault).resolve()
     config = originals.configuration(vault)
     if config is None or not _may_evict(config):
-        return 0
-    count, _ = _eviction_pass(vault, config, personal=_personal_install(), shortfall=shortfall)
-    return count
+        return Evicted(0)
+    return _eviction_pass(vault, config, personal=_personal_install(), shortfall=shortfall)
 
 
 def _eviction_pass(
     vault: Path, config: dict[str, object], *, personal: bool, shortfall: int = 0,
-) -> tuple[int, str | None]:
+) -> Evicted:
     # A retained store stops evicting without the margin, which leaves the drain's band.
     if _retained_store_drained(vault, config):
-        return 0, None
+        return Evicted(0)
     bounds = media_capacity.bounds_for(config, vault)
     if bounds is None:
-        return 0, None
+        return Evicted(0)
     target = float(config["eviction_target"])
     margin = float(config["eviction_margin"])
     if not 0 < margin < target < 1:
@@ -5281,6 +5302,8 @@ def _eviction_pass(
                   "idle_before": time.time() - float(config["minimum_idle_seconds"])}
     _refresh_candidates(ledger)
     if personal:
+        if shortfall > 0 and not _room_covers(vault, ledger, parameters, min(shortfall, usage.total)):
+            shortfall = 0  # Room that the evictable copies cannot cover would thin the cache below its target for nothing.
         return _personal_eviction_pass(
             vault, ledger, config, parameters,
             high_water=target, low_water=target - margin, shortfall=shortfall,
@@ -5301,7 +5324,7 @@ def _eviction_pass(
     above_target, short = needed(used)
     if not above_target and short:
         if not _room_covers(vault, ledger, parameters, gap(used)):
-            return 0, None  # A demand that the evictable originals cannot cover yet evicts nothing.
+            return Evicted(0)  # A demand that the evictable originals cannot cover yet evicts nothing.
     count = kept = 0
     while any(needed(shutil.disk_usage(vault).used)) and (page := _candidates(ledger, parameters, kept)):
         for relative, _size in page:
@@ -5309,15 +5332,15 @@ def _eviction_pass(
                 break
             outcome = _evict_one(vault, vault / relative)
             if outcome == UNAVAILABLE:
-                return count, "store_unavailable"
+                return Evicted(count)
             if outcome == BUSY:
                 # Each later candidate would wait for the same store or boundary: the next pass
                 # asks again.
-                return count, None
+                return Evicted(count)
             # An evicted or pruned row leaves the candidates; a kept one stays, so the next page starts after it.
             count += outcome == EVICTED
             kept += outcome not in (EVICTED, PRUNED)
-    return count, None
+    return Evicted(count)
 
 
 # -- the drain of a retained store (D12) --
