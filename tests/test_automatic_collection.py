@@ -338,18 +338,33 @@ def test_an_archive_rotated_before_the_window_is_not_read(file_vault):
     assert file_create(file_vault, "Ledger", automatic=True)["automatic"] is True
 
 
-def test_an_inventory_that_cannot_read_all_history_reports_unknown_not_false(file_vault):
+def test_an_inventory_that_cannot_read_all_history_reports_unknown_not_false(file_vault, monkeypatch):
     file_create(file_vault, "Ledger", automatic=True)
     file_create(file_vault, "Notebook", 1)
     archives = file_vault / "Knowledge Base/_archive/logs"
     archives.mkdir(parents=True)
-    for n in range(automatic_collection.INVENTORY_ARCHIVES + 1):
+    monkeypatch.setattr(automatic_collection, "INVENTORY_ARCHIVE_BYTES", len("# rotated\n"))
+    for n in range(2):
         (archives / f"log-{n}.md").write_text("# rotated\n")
 
     listed = {row["title"]: row for row in commands.op_record_memory(file_vault, "inspect")["collections"]}
 
     assert listed["Ledger"]["created_automatically"] is True
     assert listed["Notebook"]["created_automatically"] is None
+
+
+def test_an_inventory_reads_many_small_archives_whole(file_vault):
+    """Rotation writes one small archive each time it runs, so an inventory that read a fixed count of archives
+    reported every file collection as unknown once a few existed."""
+    file_create(file_vault, "Notebook", 1)
+    archives = file_vault / "Knowledge Base/_archive/logs"
+    archives.mkdir(parents=True)
+    for n in range(8):
+        (archives / f"log-{n}.md").write_text("# rotated\n")
+
+    listed = {row["title"]: row for row in commands.op_record_memory(file_vault, "inspect")["collections"]}
+
+    assert listed["Notebook"]["created_automatically"] is False
 
 
 def test_a_create_line_that_cannot_be_read_refuses_instead_of_lifting_the_bound(file_vault):

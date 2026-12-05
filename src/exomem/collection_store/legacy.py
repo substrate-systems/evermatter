@@ -564,9 +564,13 @@ class LegacyAuditSpool:
                 ordinary += 1
             if ordinary > records._MAX_AUDIT_ARCHIVE_ENTRIES:
                 return records._AuditEvents((), False)
+        history = 0
         for (size,) in self._rows("SELECT size FROM segments WHERE role IN ('live','archive')"):
             if size > records._MAX_AUDIT_SEGMENT_BYTES:
                 return records._AuditEvents((), False)
+            history += size
+        if history > records._MAX_AUDIT_HISTORY_BYTES:
+            return records._AuditEvents((), False)
         if self._sql(
             "SELECT 1 FROM findings WHERE proof=? LIMIT 1", ("scan:" + profile,)
         ).fetchone():

@@ -190,9 +190,61 @@ def test_audit_chain_is_archive_order_independent_and_exact_duplicates_dedupe(
     ]
 
 
-@pytest.mark.parametrize("unsafe", ["fifo", "oversize", "over-cap"])
+def test_a_revision_succeeds_after_rotation_writes_more_than_128_archives(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: the audit read at most 128 archive files. Rotation writes one archive per rotation, so a busy
+    vault passed that count and its next collection revision failed with an audit gap."""
+    from exomem import records
+
+    fixture = copy_x3_fixture(tmp_path)
+    (tmp_path / "Knowledge Base/log.md").write_text("# Activity\n\n---\n", encoding="utf-8")
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    snapshot = record_formats.load_adapter(tmp_path, manifest).read()
+    records.append_record(
+        tmp_path,
+        manifest.path,
+        item=_item("2026-08-03", "Pull"),
+        item_key="57575757-5757-4575-8575-575757575757",
+        expected_container_hash=snapshot.source_versions[-1].hash,
+        why="record a session",
+    )
+    # Each rotation leaves one archive. Plan 129 rotations of one entry each and keep their archives, as the
+    # rotations of a busy log leave them.
+    log = tmp_path / "Knowledge Base/log.md"
+    _text, live_guard = vault.read_guarded_text(tmp_path, log)
+    with monkeypatch.context() as rotating:
+        rotating.setenv("EXOMEM_LOG_ROTATE_BYTES", "1")
+        rotating.setattr(vault, "LOG_ROTATE_KEEP_ENTRIES", 0)
+        for n in range(129):
+            text = vault.prepend_log_entry(
+                "# Activity\n\n---\n", date_iso="2026-08-04", op="note", rel_path_no_ext=f"Notes/filler-{n}",
+                body="Filler.",
+            )
+            plan = vault.plan_log_content(tmp_path, log_text=text, live_guard=live_guard, operation_token=f"filler-{n}")
+            (archive,) = (write for write in plan.writes if write.path != log)
+            archive.path.parent.mkdir(parents=True, exist_ok=True)
+            archive.path.write_text(archive.content, encoding="utf-8")
+    assert len(list((tmp_path / "Knowledge Base/_archive/logs").glob("log-*.md"))) == 129
+
+    manifest = collections.load_manifest(tmp_path, fixture / "_collection.md")
+    snapshot = record_formats.load_adapter(tmp_path, manifest).read()
+    result = records.revise_collection(
+        tmp_path,
+        manifest.path,
+        manifest_text=(fixture / "_collection.md").read_text(encoding="utf-8").replace(
+            "title: X3 training sessions", "title: X3 sessions"
+        ),
+        why="shorten the collection title",
+        **records.lifecycle_guards(manifest, snapshot),
+    )
+
+    assert result["outcome"] == "committed"
+
+
+@pytest.mark.parametrize("unsafe", ["fifo", "oversize", "over-history-bytes", "over-listing"])
 def test_history_caps_and_unsafe_archive_are_bounded_incomplete(
-    tmp_path: Path, unsafe: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unsafe: str
 ) -> None:
     from exomem import records
 
@@ -216,8 +268,14 @@ def test_history_caps_and_unsafe_archive_are_bounded_incomplete(
         os.mkfifo(archive / "log-00000000000000000000.md")
     elif unsafe == "oversize":
         (archive / "log-00000000000000000000.md").write_bytes(b"x" * 2_000_001)
+    elif unsafe == "over-history-bytes":
+        live_bytes = (tmp_path / "Knowledge Base/log.md").stat().st_size
+        monkeypatch.setattr(records, "_MAX_AUDIT_HISTORY_BYTES", live_bytes + 10)
+        for index in range(2):
+            (archive / f"log-{index:020x}.md").write_text("# inert\n", encoding="utf-8")
     else:
-        for index in range(129):
+        monkeypatch.setattr(records, "_MAX_AUDIT_ARCHIVE_ENTRIES", 2)
+        for index in range(3):
             (archive / f"log-{index:020x}.md").write_text("# inert\n", encoding="utf-8")
     report = records.inspect_audit_gap(tmp_path, manifest.path)
     assert report["status"] == "history_incomplete"

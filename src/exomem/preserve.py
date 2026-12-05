@@ -76,6 +76,7 @@ from .vault import (
     folder_split_warnings,
     kb_root,
     parse_frontmatter,
+    plan_log_content,
     prepend_log_entry,
     read_guarded_text,
     relative_posix,
@@ -1059,20 +1060,15 @@ def preserve(
         # A store-mode log is a stored page that may have no file yet; the disk alone would call it missing.
         log_held = store_read.holds_file(vault_root, relative_posix(log_file, vault_root))
         if log_held and not raw_protection and effect_admitted(log_file):
-            current_log, _guard = read_guarded_text(vault_root, log_file)
+            current_log, live_guard = read_guarded_text(vault_root, log_file)
             new_log = _prepend_log_entry(
                 current_log,
                 date_iso=stamp_iso,
                 rel_path=rel_artifact,
                 body=log_body,
             )
-            writes.append(
-                PlannedWrite(
-                    path=log_file,
-                    content=new_log,
-                    expected_hash=content_hash(current_log),
-                )
-            )
+            # The log write carries its rotation, as every other log writer's does.
+            writes.extend(plan_log_content(vault_root, log_text=new_log, live_guard=live_guard).writes)
         elif not raw_protection and not log_held:
             warnings.append(f"{managed_join('log.md')} missing; skipped log entry")
 

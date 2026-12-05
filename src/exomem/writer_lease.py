@@ -52,6 +52,7 @@ from . import (
     mutation_lock,
     request_budget,
     save_answer,
+    sidecar_store,
     write_advice,
 )
 from . import capabilities as capabilities_module
@@ -3180,6 +3181,7 @@ class LeaseCoordinatorClient:
             slots=_PASSIVE_COORDINATOR_READ, wait_for_slot=check.wait_for_coordinator_slot,
         )
 
+    @call_spans.timed("coordinator.request")
     def _request_json(
         self,
         method: str,
@@ -3978,7 +3980,10 @@ class IdempotencyStore:
         if read_only:
             return sqlite3.connect(f"{self.path.absolute().as_uri()}?mode=ro", uri=True, timeout=timeout,
                                    factory=_ClosingConnection)
-        conn = sqlite3.connect(self.path, timeout=timeout, factory=_ClosingConnection)
+        # Each request opens and closes these connections, so closing one must not checkpoint the WAL.
+        conn = sidecar_store.skip_checkpoint_on_close(
+            sqlite3.connect(self.path, timeout=timeout, factory=_ClosingConnection), self.path,
+        )
         try:
             conn.execute("PRAGMA journal_mode=WAL")
             if os.name == "nt":

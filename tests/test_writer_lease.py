@@ -6202,7 +6202,10 @@ def test_idempotency_store_holds_no_sqlite_handle_after_construction(tmp_path: P
     finally:
         gc.enable()
 
-    assert "idempotency.sqlite-wal" not in before
+    if not hasattr(sqlite3, "SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE"):
+        # Here the last close deletes the WAL, so a WAL left behind means a handle is still open. A Python that
+        # can keep the WAL keeps it on every close (sidecar_store.skip_checkpoint_on_close), leaked or not.
+        assert "idempotency.sqlite-wal" not in before
     assert before == after
 
 

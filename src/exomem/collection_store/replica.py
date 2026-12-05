@@ -16,7 +16,7 @@ from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from .. import held_fs, reserved_paths, state_paths
+from .. import call_spans, held_fs, reserved_paths, state_paths
 from ..cli_ops import OpError
 from ..kbdir import managed_root, managed_root_rel
 from . import authority, connection, legacy_originals, schema, snapshot, tokens
@@ -1383,6 +1383,7 @@ class _Publisher:
         return False
 
 
+@call_spans.timed("collection_store.replica_publish")
 def publish_replica(
     vault_root: Path,
     writer: connection.WriterConnection,
@@ -1408,6 +1409,7 @@ def publish_replica(
     return _run(vault_root, writer, authority_check, deadline, cancelled, stage_new=True, force=force)
 
 
+@call_spans.timed("collection_store.replica_recover")
 def recover_replica(
     vault_root: Path,
     writer: connection.WriterConnection,
