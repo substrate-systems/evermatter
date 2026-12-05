@@ -20,7 +20,7 @@
 
 ## 4. Reference scheme (D4)
 
-- [ ] 4.1 Emit `evermatter://` for new references from one emitter. Resolve both schemes, and register MCP resources under both. After the flip, check that no tool result carries `exomem://` except where it echoes the caller's input.
+- [x] 4.1 Emit `evermatter://` for new references from one emitter. Resolve both schemes, and register MCP resources under both. After the flip, check that no tool result carries `exomem://` except where it echoes the caller's input.
 
 ## 5. Package and state (D5, D6)
 
