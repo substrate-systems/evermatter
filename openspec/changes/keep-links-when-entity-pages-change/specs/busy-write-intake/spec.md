@@ -4,7 +4,7 @@
 
 Before a `create_note` or `edit_note` save queues, the intake SHALL refuse a plain link or generic relation it adds to a target that resolves, with its commit's code and options.
 It SHALL judge from a warm corpus and link resolver within the declared check's budget.
-An unresolved target, a cold index, a spent budget, or an open save naming the page or target SHALL leave the save queued.
+An unresolved target, a cold index, a spent budget, or any open save that may change a page SHALL leave the save queued.
 
 #### Scenario: A busy save's plain link to an existing page is refused
 - **WHEN** a busy `create_note` adds `- links_to [[Hub]]` under `## Relations` and the page Hub exists
