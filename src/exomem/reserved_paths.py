@@ -5572,13 +5572,16 @@ def _stage_owner_chunks(
     with ExitStack() as stack:
         identity = None
         try:
-            with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)):
+            with _identity_coordination_scope(
+                root, descriptor_ids=(descriptor_id,),
+            ), _effect_registered_or_dropped(root, applies=not route.external) as effect:
                 filesystem = stack.enter_context(held_fs.acquire(route.trust_root).require())
                 parent = stack.enter_context(filesystem.parent(
                     route.held_relative.parent.as_posix(), create=True, access="flush").require())
                 _require_owner_parent(filesystem, route, parent)
                 writable = stack.enter_context(filesystem.file(
                     parent, temporary, access="write", create=True, exclusive=True).require())
+                effect.done = True
                 identity = writable.identity
                 # Published in the scope that created it, so the change log names it even when this
                 # process dies before the next step.
@@ -5711,6 +5714,7 @@ def _sqlite_owner_target_scope(
 
     if not _identity_coordination_active(vault_root, descriptor_id):
         raise RuntimeError("private SQLite target lacks coordination")
+    # No effect guard: every SQLite owner family is external state, whose names never enter the inventory.
     route = _owner_relative_path(
         vault_root,
         database,
