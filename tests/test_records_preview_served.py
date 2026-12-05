@@ -103,3 +103,16 @@ def test_a_search_that_does_not_finish_drafts_no_collection_and_gives_the_call_a
     request = reply["draft"]["retry"]["args"].get("import_request") or reply["draft"]["retry"]["args"]["arguments"][
         "import_request"]
     assert request == {"mode": "preview", "source_ref": newer}
+
+
+def test_a_collection_that_holds_the_ids_leads_the_reply_and_no_create_is_drafted(service, kept):
+    """Defect: the reply named a collection that holds the file's ids beside a ready create, and agents sent the create."""
+    plan = saved(service.root, "training.csv", "member,kind\n" + "".join(f"{n},k{n % 2}\n" for n in range(101, 113)))
+
+    reply = preview(service.root, plan)
+
+    [entry] = reply["collections"]["listed"]
+    assert entry["collection_id"] == kept and "create" not in reply["draft"]
+    assert reply["draft"]["extension"] == entry["extension"]["preview"] and entry["title"] in reply["draft"]["next"]
+    # An agent with a reason to keep the rows apart asks for the create, and gets it.
+    assert send(service.root, reply["draft"]["own_collection"])["draft"]["operation"] == "create"

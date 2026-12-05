@@ -30,7 +30,7 @@ A preview of a table without a `collection` SHALL look up the values of the tabl
 #### Scenario: Another file about the same rows
 
 - **WHEN** a collection holds 24 modules and an agent previews a file of another shape that holds the same 24 ids
-- **THEN** the reply says that the collection holds 24 of 24 ids and gives the preview that drafts its extension
+- **THEN** the reply says that the collection holds 24 of 24 ids, gives the preview that drafts its extension and drafts no create
 
 ### Requirement: The list of matching collections is a hint
 
@@ -58,22 +58,31 @@ For a listed collection the reply SHALL carry one preview call through each save
 
 ### Requirement: A preview drafts a collection from a table
 
-A preview of a table without a `collection` SHALL return a `records.create` call with `automatic: true` that is ready to send as it is, and the start call to send after it. While the list of matching collections is partial, it SHALL draft no create and SHALL give the same preview call to send again. The title SHALL be the preview's `title`, or come from the file's name and the row path.
+A preview of a table without a `collection` SHALL return a `records.create` call with `automatic: true` that is ready to send as it is, and the start call to send after it. The title SHALL be the preview's `title`, or come from the file's name and the row path.
 
 #### Scenario: Three calls make a collection
 
 - **WHEN** an agent previews a table of 18 fixtures, sends the drafted create and then the start call, changing nothing
 - **THEN** the collection holds the 18 rows, and a newer file imports through the saved import by name
 
+#### Scenario: Two tables of one file
+
+- **WHEN** an agent drafts a collection from each of the tables `home.players[]` and `away.players[]` of one file and names no title
+- **THEN** the two drafts have different titles and manifest paths
+
+### Requirement: A preview drafts no create where the rows may be kept
+
+While the list of matching collections is partial, a preview without a `collection` SHALL draft no create and SHALL give the same preview call to send again. When a listed collection carries a refresh or extension call, it SHALL draft no create, SHALL lead with that call, and SHALL give the preview with `draft: "create"` that drafts one.
+
 #### Scenario: The search does not finish
 
 - **WHEN** the time limit stops the search for collections that hold the table's ids
 - **THEN** the reply says that the search did not finish, drafts no create and gives the same preview call
 
-#### Scenario: Two tables of one file
+#### Scenario: A collection holds the ids
 
-- **WHEN** an agent drafts a collection from each of the tables `home.players[]` and `away.players[]` of one file and names no title
-- **THEN** the two drafts have different titles and manifest paths
+- **WHEN** an agent previews a file whose ids a collection holds, and the collection's extension preview is listed
+- **THEN** the reply drafts no create, leads with that extension preview, and gives the preview that drafts a create
 
 ### Requirement: A drafted manifest holds the table's fields and mapping
 
@@ -133,17 +142,12 @@ Two paths that would give one field name SHALL each take the parent's name in fr
 
 ### Requirement: A preview drafts the extension of a collection
 
-A preview with a store collection, an unsaved mapping and `draft: "revise"` SHALL return a ready `records.revise` call that adds the drafted fields which the collection lacks and saves the mapping, and that changes nothing else in the manifest. Any other preview of a collection SHALL draft nothing. It SHALL map the natural key, from the path that the mapping names or from the candidate whose values match the most stored keys. The reply SHALL say how many of the rows read match a stored row and how many an import would insert.
+A preview with a store collection, an unsaved mapping and `draft: "revise"` SHALL return a ready `records.revise` call that adds the drafted fields which the collection lacks and saves the mapping, and that changes nothing else in the manifest. It SHALL map the natural key, from the path that the mapping names or from the candidate whose values match the most stored keys. The reply SHALL say how many of the rows read match a stored row and how many an import would insert.
 
 #### Scenario: A second file fills its own fields
 
 - **WHEN** a collection holds modules with `id`, `name` and `credits`, and an agent previews a second file with `id`, `name`, `kind` and `hours`, then sends the drafted revise and the start
 - **THEN** the rows with the same `id` gain `kind` and `hours`, every stored `name` and `credits` stays, and the preview said that `name` was left out
-
-#### Scenario: A refresh through a saved import
-
-- **WHEN** an agent previews a newer export through the collection's saved import
-- **THEN** the reply drafts no revise
 
 #### Scenario: Some rows do not match
 
@@ -166,7 +170,12 @@ A drafted field whose name the collection declares SHALL be left out and listed,
 
 ### Requirement: An extension draft says when it cannot be used
 
-When the collection has a key of several fields, is derived, cannot be edited in place, or no candidate matches a stored key, the reply SHALL say so and draft nothing. With a draft, the reply SHALL state what the effective `proactive_capture` allows the agent to do with it.
+When the collection has a key of several fields, is derived, cannot be edited in place, or no candidate matches a stored key, the reply SHALL say so and draft nothing. Any other preview of a collection SHALL draft nothing. With a draft, the reply SHALL state what the effective `proactive_capture` allows the agent to do with it.
+
+#### Scenario: A refresh through a saved import
+
+- **WHEN** an agent previews a newer export through the collection's saved import
+- **THEN** the reply drafts no revise
 
 #### Scenario: No key matches
 

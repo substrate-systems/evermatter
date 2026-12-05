@@ -11,7 +11,7 @@ People save exports as files: a library's loan list, a club's fixtures, the noti
 ## What Changes
 
 - **The save reply names the tables.** For a JSON, CSV or TSV file it gives each table's path and row count, with the ready preview call.
-- **A preview drafts the calls.** `records.import` `preview` works without a collection. For a table it returns a ready `records.create` call, with the fields typed from the rows, a key and a saved import. It also says which collections already hold some of the file's ids. For one of those it returns the ready `records.revise` call that adds the fields the collection lacks, and says how many rows would match. The agent reviews the draft and sends it. Then it starts the import by the saved name.
+- **A preview drafts the calls.** `records.import` `preview` works without a collection. For a table it returns a ready `records.create` call, with the fields typed from the rows, a key and a saved import. When collections already hold some of the file's ids, it names them and drafts no create unless the agent asks for one. For such a collection it returns the ready `records.revise` call that adds the fields the collection lacks, and says how many rows would match. The agent reviews the draft and sends it. Then it starts the import by the saved name.
 - **The automatic limits leave room for real rows.** A field that a saved import fills does not count toward the 12 fields, the manifest may hold `imports`, and the daily limit becomes 10.
 
 Creating, revising, importing and retiring stay the calls that they are today, with their authority, history and retries. This change adds no new way to write.

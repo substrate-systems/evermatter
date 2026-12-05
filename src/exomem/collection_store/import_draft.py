@@ -642,7 +642,13 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
         "errors": sample.errors,
         "collections": found.get("collections", {"listed": [], "partial": False}),
     })
-    if reply["collections"]["partial"]:
+    asked = request.draft == "create"
+    lead = next((entry for entry in reply["collections"]["listed"] if entry["refresh"] or "extension" in entry), None)
+    if lead is not None and not asked:
+        # The collection holds these rows, and a create would split them in two; an agent with a reason asks for it.
+        reply["draft"] = _found(lead, raw)
+        return reply
+    if reply["collections"]["partial"] and not asked:
         # A collection that the search did not reach may hold these rows, and a create would split them in two.
         reply["draft"] = {
             "none": "the search for collections that already hold these ids did not finish, so no collection is "
@@ -654,6 +660,26 @@ def preview(root: Path, writer, request, raw: Mapping[str, Any]) -> dict[str, An
                                    mapping, found.get("inventory"),
                                    None if request.title else _original_name(root, source))
     return reply
+
+
+def _found(entry: Mapping[str, Any], raw: Mapping[str, Any]) -> dict[str, Any]:
+    """The reply's draft where a listed collection holds the table's ids: its call leads, and no create is drafted."""
+    title, refresh, extension = entry["title"], (entry["refresh"] or [None])[0], entry.get("extension")
+    if refresh is not None and extension is not None:
+        lead = (f"Send the refresh preview of {title}, through its saved import {refresh['saved_import']}, when this "
+                f"file is a newer export of the same kind; else send its extension preview, which adds the "
+                f"{len(extension['new_paths'])} paths that no saved import maps.")
+    elif refresh is not None:
+        lead = f"Send the refresh preview of {title}, through its saved import {refresh['saved_import']}."
+    else:
+        lead = f"Send the extension preview of {title}, which drafts the revise that adds this file's fields to it."
+    return {
+        "none": f"{title} holds {entry['matching']} of {entry['looked_up']} of these ids, so no new collection is drafted",
+        "next": f"{lead} If these rows need a collection of their own, send own_collection instead: it drafts the create.",
+        **({"refresh": refresh["preview"]} if refresh is not None else {}),
+        **({"extension": extension["preview"]} if extension is not None else {}),
+        "own_collection": _route({"action": "import", "import_request": {**raw, "draft": "create"}}),
+    }
 
 
 def _search(writer, table: _Table, source_ref: str, fmt: str, rows: _Rows | None, deadline: float) -> dict[str, Any]:

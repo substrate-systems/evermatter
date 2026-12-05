@@ -16,7 +16,7 @@ The reply of every save that stores a JSON, CSV or TSV file SHALL list at most 2
 
 ### Requirement: A named table carries the call that looks at it
 
-Each listed table SHALL carry the ready import preview call when the vault has a collection store, the format can be imported and the caller may preview. Then the reply's text SHALL lead with which tables to keep under the effective `proactive_capture`. A file that is too large for the save to inspect SHALL carry the preview call for the file and the statement that its tables were not listed, and for JSON the size up to which a preview lists them. A file that cannot be inspected SHALL NOT fail its save.
+Each listed table SHALL carry the ready import preview call when the vault has a collection store, the format can be imported and the caller may preview. Then the reply's text SHALL lead with which tables to keep under the effective `proactive_capture`. A file too large for the save to inspect SHALL carry the preview call for the file and say that its tables were not listed and, for JSON, up to which size a preview lists them. A file that cannot be inspected SHALL NOT fail its save.
 
 #### Scenario: A vault without a collection store
 

@@ -175,8 +175,9 @@ def contract() -> dict[str, Any]:
             "title": "preview without a collection only: the drafted collection's title",
             "natural_key": "preview without a collection only: the key candidate that the draft takes as its key",
             "draft": (
-                "preview with a collection only: revise drafts draft.revise, which adds the fields of the file that "
-                "the collection lacks and saves the mapping; collections lists the preview that sends it"
+                "preview only: revise, with a collection, drafts draft.revise, which adds the fields of the file that "
+                "the collection lacks and saves the mapping; create, without one, drafts draft.create even where "
+                "collections lists one that holds the file's ids. The previews in a reply carry it where it applies"
             ),
             "check_sum": (
                 "preview only: {field, group_by?}. field is a number or integer target field; the preview "
@@ -308,7 +309,9 @@ def contract() -> dict[str, Any]:
             "A preview without a collection lists the file's tables, or reads the one mapping.rows names, and drafts "
             "draft.create and draft.start, ready to send; draft.next leads with the capture rule that a save reply's "
             "tables section states, and says when to send them. collections names each collection that already holds "
-            "some of its ids, with a refresh preview per fitting saved import and an extension preview. A preview of "
+            "some of its ids, with a refresh preview per fitting saved import and an extension preview. When one of "
+            "them carries such a call, no create is drafted: draft.next leads with that call, and draft.own_collection "
+            "is the preview that drafts the create for rows that need a collection of their own. A preview of "
             "a collection with draft: revise and a mapping that is not saved drafts draft.revise and draft.start; "
             "no other preview of a collection drafts. After a save whose "
             "reply lists tables, the text of its tables section leads with which tables to keep under the vault's "
@@ -484,7 +487,7 @@ class _Request:
 
 
 #: The drafts that an import preview may ask for. The request grammar fixes them.
-DRAFTS = ("revise",)
+DRAFTS = ("create", "revise")
 
 
 def _parse_request(raw: Any) -> _Request:
@@ -4929,6 +4932,9 @@ def _preview(root: Path, writer, collection: str, request: _Request) -> dict[str
         if request.title is not None or request.natural_key is not None:
             _invalid("import_request.title" if request.title is not None else "import_request.natural_key",
                      "only a preview without a collection drafts a new collection's title and key")
+        if request.draft == "create":
+            _invalid("import_request.draft", "a preview with a collection drafts a revise; a create drafts without one",
+                     allowed=["revise"])
         request = _resolved(writer, row, manifest, request)
         _require_page(request)
         _require_members(manifest, request)
