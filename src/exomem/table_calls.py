@@ -193,24 +193,34 @@ FILING_READ_BYTES = 8 << 20
 FILING_FILES = 20
 
 
-def _filed_original(root: Path, page_path: str, artifact_path: str | None) -> tuple[bytes | None, int]:
-    """A filed data file's original and its size: the stored copy, else the text its Source page fences.
+def _filed_original(root: Path, page_path: str, artifact_path: str | None) -> tuple[bytes | None, int, int]:
+    """A filed data file's original, its size, and the bytes read to find it: the stored copy, else the text that its
+    Source page fences.
 
-    The bytes are None when the save would not read them either, because the file is over the inspection limit.
+    The original is None, and the size only a bound past the inspection limit, when the save would not read the file
+    either. Its size then decides that without a read: the stored copy's own, or the page's less the room that a page's
+    own lines take beside its original.
     """
     from . import vault
+    from .collection_store.importer import _FENCED_PAGE_ROOM
     from .source_coverage import fenced_capture
     from .source_inspection import DATASET_PREVIEW_BYTES
 
     if artifact_path is not None:
         size = (root / artifact_path).stat().st_size
-        return (None if size > DATASET_PREVIEW_BYTES else vault.read_guarded_bytes(root, root / artifact_path)[0]), size
+        if size > DATASET_PREVIEW_BYTES:
+            return None, size, 0
+        data = vault.read_guarded_bytes(root, root / artifact_path)[0]
+        return data, len(data), len(data)
+    page_size = (root / page_path).stat().st_size
+    if page_size - _FENCED_PAGE_ROOM > DATASET_PREVIEW_BYTES:
+        return None, page_size - _FENCED_PAGE_ROOM, 0
     page = vault.read_guarded_bytes(root, root / page_path)[0]
     text = fenced_capture(page.decode("utf-8"))
     if text is None:
         raise ValueError("the Source page fences no original")
     original = text.encode("utf-8")
-    return (None if len(original) > DATASET_PREVIEW_BYTES else original), len(original)
+    return (None if len(original) > DATASET_PREVIEW_BYTES else original), len(original), len(page)
 
 
 #: The inspection status of a staged data file that could not be read, which `save_reply` reports as unlisted.
@@ -250,7 +260,7 @@ def filing_reply(vault_root: Path, filed: Iterable[tuple[str, str, str | None]])
 
     root = Path(vault_root)
     listed: list[dict[str, Any]] = []
-    read = checked = unchecked = with_tables = 0
+    read = checked = unchecked = with_tables = too_large = 0
     keepable = False
     for name, page_path, artifact_path in filed:
         if not is_dataset_name(name):
@@ -259,26 +269,34 @@ def filing_reply(vault_root: Path, filed: Iterable[tuple[str, str, str | None]])
             unchecked += 1
             continue
         try:
-            original, size = _filed_original(root, page_path, artifact_path)
+            original, size, spent = _filed_original(root, page_path, artifact_path)
         except (OSError, ValueError, UnicodeDecodeError):
             unchecked += 1
             continue
-        checked += 1
-        read += 0 if original is None else size
+        read += spent
         inspection = inspect_source(io.BytesIO(original or b""), filename=name, size=size)
         # A file that adoption stored beside its page is read at its own path; a page that fences it reads as it.
         found = save_reply(root, source_ref=artifact_path or page_path, inspection=inspection, rule=False)
+        if inspection is not None and inspection.tables is None and inspection.status in _UNREAD:
+            too_large += 1  # its tables are not known: its entry says so and carries the preview that lists them
+        else:
+            checked += 1
+            with_tables += found is not None
         if found is None:
             continue
-        with_tables += 1
         keepable = keepable or "preview" in found or any("preview" in row for row in found.get("listed") or ())
         if len(listed) < FILING_FILES:
             listed.append({"path": page_path, "file": name, **found})
     if not (listed or unchecked):
         return None
-    text = f"{with_tables} of the {checked} data files checked hold tables."
+    sentences = [f"{with_tables} of the {checked} data files read hold tables."] if checked else []
+    if too_large:
+        sentences.append(f"{too_large} data file{'s are' if too_large != 1 else ' is'} larger than this reply reads, "
+                         f"so {'their' if too_large != 1 else 'its'} tables were not listed.")
     if unchecked:
-        text += f" {unchecked} data file{'s were' if unchecked != 1 else ' was'} not checked."
+        sentences.append(f"{unchecked} data file{'s were' if unchecked != 1 else ' was'} not checked.")
+    text = " ".join(sentences)
     if keepable:
         text = f"{keep_rule()} {text}"
-    return {"text": text, "files": listed, "more_files": with_tables - len(listed), "not_checked": unchecked}
+    return {"text": text, "files": listed, "more_files": with_tables + too_large - len(listed), "too_large": too_large,
+            "not_checked": unchecked}
