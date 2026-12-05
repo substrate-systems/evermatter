@@ -12,7 +12,7 @@ import functools
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 
-from . import find, layout, readiness
+from . import find, kbdir, layout, readiness
 from .held_fs import vault_name_key
 from .vault import (
     WikilinkResolver,
@@ -36,6 +36,28 @@ UNAVAILABLE_WARNING = (
 )
 
 
+def owned_pages(vault_root: Path) -> Callable[[str], bool]:
+    """Whether a vault path is an owned page of the vault at `vault_root`: under its managed root and outside the machinery folders.
+
+    A name or a title that a page outside the managed root holds never makes a new page's name unique. That page is
+    a folder that the layout record lists as unmanaged, a dot folder or the import staging folder, and it is read-only
+    input. The record is read when the predicate first answers, so a write that asks nothing never reads it.
+    """
+    managed: kbdir.Managed | None = None
+
+    def owned(path: str) -> bool:
+        nonlocal managed
+        if managed is None:
+            managed = layout.managed_of(vault_root)
+        # The name key makes the unmanaged entries compare as the rest of the vault's names do.
+        inside = kbdir.managed_split(
+            path, key=vault_name_key, layout=managed.layout, unmanaged=managed.unmanaged
+        )
+        return inside is not None and not in_excluded_scan_dir(path)
+
+    return owned
+
+
 def name_holder(
     vault_root: Path, resolver: Callable[[], WikilinkResolver | None]
 ) -> Callable[[str], bool]:
@@ -44,11 +66,14 @@ def name_holder(
     A file-mode vault answers from the link index that the resolver which `resolver` returns keeps in step
     with its pages (`WikilinkResolver.link_index`), so a write builds none. A store-mode
     vault answers from the name index that this process keeps for the store (`read.page_names`), which its
-    own commits move, so a create reads no page list. Neither reads the vault's folders. Every page counts,
-    whatever the writer may see: a name that a withheld page holds would make a bare link ambiguous for its
-    owner, and the number tells the writer only that the name is taken.
+    own commits move, so a create reads no page list. Neither reads the vault's folders. Both count the same
+    pages: the ones under the managed root, so a page in an unmanaged folder or a folder that no tool reads
+    never takes a name. Every owned page counts, whatever the writer may see: a name that a withheld page
+    holds would make a bare link ambiguous for its owner, and the number tells the writer only that the
+    name is taken.
     """
     taken: Mapping[str, Iterable[str]] | None = None
+    owned = owned_pages(vault_root)
 
     def held(file_name: str) -> bool:
         nonlocal taken
@@ -57,9 +82,9 @@ def name_holder(
             if taken is None:
                 with snapshot(vault_root) as view:
                     taken = page_names(vault_root, view)
-            return any(not in_excluded_scan_dir(path) for path in taken.get(key, ()))
+            return any(owned(path) for path in taken.get(key, ()))
         answerer = resolver()
-        return answerer is not None and bool(answerer.link_index.get(key))
+        return answerer is not None and any(owned(path) for path in answerer.link_index.get(key, ()))
 
     return held
 
@@ -97,7 +122,8 @@ class TitleCheck:
     A title counts only when its page is visible to the writer, by the filter that the writer's own
     links resolve over (`writer_link_visibility`), so a restricted writer names its page as if the
     withheld pages were absent. A title anywhere in the vault is a wider answer than a same-folder
-    file name, and a numbered name must not tell a restricted writer that a withheld title exists.
+    file name, and a numbered name must not tell a restricted writer that a withheld title exists. In a `root`
+    vault a title also counts only when its page is owned (`owned_pages`), as a file name does.
     """
 
     def __init__(
@@ -121,6 +147,7 @@ class TitleCheck:
         self._answerer: WikilinkResolver | None = None
         self._visible: Callable[[str], bool] | None = None
         self._name_holder: Callable[[str], bool] | None = None
+        self._owned: Callable[[str], bool] | None = None
 
     def _resolver(self) -> WikilinkResolver | None:
         if not self._asked:
@@ -148,9 +175,21 @@ class TitleCheck:
         return any(
             candidate.path != excluding
             for candidate in wikilink_candidates(
-                resolver.candidates_by_key, resolver.titles.get(key, ()), title_key=key, visible=self._visible
+                resolver.candidates_by_key, resolver.titles.get(key, ()), title_key=key, visible=self._counted()
             )
         )
+
+    def _counted(self) -> Callable[[str], bool] | None:
+        """The filter for the pages whose titles count: the writer's view, and in a `root` vault the owned pages too.
+
+        A `nested` vault keeps counting a title that any page of the resolver holds.
+        """
+        if layout.of(self._root) is not layout.Layout.ROOT:
+            return self._visible
+        if self._owned is None:
+            self._owned = owned_pages(self._root)
+        owned, visible = self._owned, self._visible
+        return owned if visible is None else (lambda path: owned(path) and visible(path))
 
     @property
     def vault_wide(self) -> bool:

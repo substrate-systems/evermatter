@@ -196,3 +196,18 @@ def test_an_entity_takes_a_number_when_a_page_in_another_area_holds_its_name(roo
 
     assert note == "Procedures/Mira Okafor.md"
     assert entity == "Entities/People/mira okafor (2).md"
+
+
+def test_a_page_in_an_unmanaged_folder_holds_no_name_in_file_mode(root_vault: Path) -> None:
+    """The resolver walks the whole vault, so the name check counted a page in a folder that the record lists as unmanaged.
+
+    The vault's own files are read-only input, and a note that a person never sees beside them took ` (2)` for nothing.
+    """
+    (root_vault / "_Schema" / "vault-layout.yaml").write_text("layout: root\nunmanaged:\n  - Personal\n", encoding="utf-8")
+    (root_vault / "Personal").mkdir()
+    (root_vault / "Personal" / "Plan.md").write_text("Held content.\n", encoding="utf-8")
+
+    taken = _write(root_vault, "Plan", note_type="insight")
+    second = _write(root_vault, "plan", note_type="insight")
+
+    assert (taken, second) == ("Insights/Plan.md", "Insights/plan (2).md")
