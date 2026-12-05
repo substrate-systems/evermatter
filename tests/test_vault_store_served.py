@@ -10,6 +10,7 @@ boundary. The projector, the importer and the media writers reach the store thre
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import hashlib
 import json
 import logging
@@ -71,6 +72,7 @@ from exomem.cli_ops import OpError
 from exomem.collection_store import connection, runtime
 from exomem.governance import lifecycle
 from exomem.governance.principal import owner_principal, request_scope
+from exomem.records import _due_state_carrier as record_due_state_carrier
 from exomem.vault_store import derivation, derive, importer, projector, read, rederive, write
 from exomem.vault_store import media as store_media
 from exomem.vault_store import mode as store_mode
@@ -90,6 +92,13 @@ def worker_writes(monkeypatch, enabled=True):
     its start (``runtime.worker_writes_enabled``). A process that starts holds no corpus."""
     monkeypatch.setattr(runtime, "_WORKER_WRITES", enabled)
     semantic_contract.reset_corpus_context_cache()
+
+
+def records_due_state(monkeypatch):
+    """Give Records writes their due-state carrier, which the ``vault`` fixture turns off."""
+    from exomem import records
+
+    monkeypatch.setattr(records, "_due_state_carrier", record_due_state_carrier)
 
 
 @pytest.fixture
@@ -731,9 +740,10 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
     monkeypatch.delenv("EXOMEM_FAST_DURABLE_ACK", raising=False)
     hold_entered, release_hold = threading.Event(), threading.Event()
     filter_entered, release_filter = threading.Event(), threading.Event()
+    attempted_advice = {}
     postfilter = egress.postfilter
     slug = "queue-cut-proof"
-    arguments = {**QUOKKA, "slug": slug, "idempotency_key": "queue-cut-proof"}
+    arguments = {**QUOKKA, "status": "active", "slug": slug, "idempotency_key": "queue-cut-proof"}
 
     def hold_store():
         hold_entered.set()
@@ -741,6 +751,7 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
 
     def filter_reply(name, result, root, **kwargs):
         if name == "remember" and not result.get("replayed"):
+            attempted_advice.update(result)
             filter_entered.set()
             assert release_filter.wait(10)
         return postfilter(name, result, root, **kwargs)
@@ -751,6 +762,7 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
     monkeypatch.setattr(egress, "postfilter", filter_reply)
     with store_thread(stored):
         _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        claimed_work(stored)
         server = runtime._SERVERS[stored.resolve()]
         terminal = server.read_write_terminal
 
@@ -793,7 +805,11 @@ def test_a_committed_save_keeps_its_outcome_at_the_terminal_queue_deadline(
         replay = call(stored, "remember", **arguments)
 
     assert replay["replayed"] is True
-    assert "sync" not in replay, "the leaf stored this save's advice; the replay marked it"
+    if taken:
+        assert replay["records_routing"] == attempted_advice["records_routing"]
+        assert "sync" not in replay
+    else:
+        assert replay["sync"] == {"state": "unavailable", "reason": reason}
     rows = store_rows(stored, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")
     assert rows == [(replay["path"],)]
 
@@ -890,7 +906,8 @@ def test_a_served_save_queues_its_filter_when_the_writer_cannot_lend_a_snapshot(
         monkeypatch.setattr(server, "read_write_terminal", after_leaf)
         reply = call(stored, "remember", **QUOKKA)
 
-    assert reply["path"] and "withheld" not in reply
+    # The fallback runs the advice with the filter, so the reply carries it with no mark.
+    assert reply["path"] and "withheld" not in reply and "sync" not in reply, reply
     assert calls == [server.thread]
     fallbacks = [span for span in spans if span["name"] == "store.terminal_fallback"]
     assert len(fallbacks) == 1 and fallbacks[0]["count"] == 1
@@ -971,9 +988,1126 @@ def test_a_committed_save_keeps_a_content_free_outcome_when_its_store_stops_serv
         rows = db.execute("SELECT request_id, reason FROM terminal_withheld").fetchall()
     assert rows == [(reply["request_id"], cause)]
     if retried is not None:
-        # The retry of a cut save replays it: one page, and the advice that its leaf stored.
+        # The retry of a cut save replays it: one page, and advice marked as withheld.
         assert retried["replayed"] is True and retried["path"] == path
-        assert "sync" not in retried, "the leaf stored this save's advice; the replay marked it"
+        assert retried["sync"] == {"state": "unavailable", "reason": cause}
+
+
+def claimed_work(root):
+    """The store's Work collection, revised to claim a census of quokkas, so the QUOKKA save
+    routes to it. The due-state projection is reconciled after the revise."""
+    import yaml
+    from test_collection_store_writer import manifest_path
+
+    from exomem import due_state, semantic_contract
+    from exomem import vault as vault_module
+
+    path = manifest_path()
+    server = runtime._SERVERS[root.resolve()]
+    with request_scope(owner_principal(surface="mcp")):
+        if due_state.load(root) is None:
+            server.call(lambda: due_state.reconcile(root))
+    front, body, _ = vault_module.parse_frontmatter((root / path).read_text(), strict=True)
+    guards = call(root, "record_memory", action="inspect", collection=path)["lifecycle_guards"]
+    manifest = "---\n" + yaml.safe_dump(
+        {**front, "claims": {"terms": ["quokka", "census"]}}, sort_keys=False
+    ) + "---\n" + body
+    call(root, "record_memory", action="revise", collection=path, why="declared routing",
+         manifest_text=manifest, **guards)
+    with request_scope(owner_principal(surface="mcp")):
+        server.call(lambda: due_state.reconcile(root))
+    semantic_contract.warm_corpus_context(root)
+    return path
+
+
+@pytest.mark.parametrize("caller", ["owner", "restricted"])
+def test_a_worker_save_gives_its_caller_the_advice_the_store_thread_gives(
+    stored, tmp_path, monkeypatch, caller
+):
+    """The worker runs a save's advice after the leaf, in a snapshot bound as the writer.
+
+    Defect: advice computed off the store thread, outside the writer's views or under another
+    principal, routes to a Records collection that the caller may not see, or never reaches the
+    stored outcome, so a replay loses it. The observation that the save stores routes as the
+    owner's would, so the owner's coverage owes it, and a caller who cannot read that collection
+    never learns of it.
+    """
+    from granted_writer import grant_writer
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state, memory_refs, semantic_contract, write_advice
+    from exomem import vault as vault_module
+    from exomem.collection_store.preview import bound_writer
+    from exomem.governance.principal import effective_principal
+    from exomem.vocabulary import instances
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    # The Work collection is withheld from the external audience.
+    govern(stored, "Knowledge Base/Records/Work/**")
+    owner = principal = owner_principal(surface="mcp")
+    arguments = {**QUOKKA, "status": "active", "idempotency_key": f"advice-{caller}"}
+    if caller == "restricted":
+        principal = grant_writer(
+            stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+            writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"],
+            config_dir=tmp_path.parent,
+        )("external")
+        # The grant arms a boundary that assigns no registry instance, where the relation
+        # registry that the due-state read uses refuses. The shipped registries stand in.
+        monkeypatch.setattr(instances, "configuration", lambda _root: None)
+        arguments.update(
+            content=QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]"),
+            idempotency_principal_scope="external",
+        )
+    runs, outcomes = [], []
+    inside, merged = write_advice.Run.inside, write_advice.Run.merged
+
+    def observed_inside(run):
+        runs.append((run, runtime.on_store_thread(stored), bound_writer(stored) is not None,
+                     effective_principal()))
+        return inside(run)
+
+    def observed_merged(run, **kwargs):
+        outcome = merged(run, **kwargs)
+        outcomes.append(outcome)
+        return outcome
+
+    monkeypatch.setattr(write_advice.Run, "inside", observed_inside)
+    monkeypatch.setattr(write_advice.Run, "merged", observed_merged)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        work = claimed_work(stored)
+        server = runtime._SERVERS[stored.resolve()]
+        # The collection's revise also runs advice. Only the save's run is checked.
+        runs.clear()
+        outcomes.clear()
+        with request_scope(principal):
+            reply = writer_lease.invoke_command(command, stored, **arguments)
+            replay = writer_lease.invoke_command(command, stored, **arguments)
+            ((run, on_store, bound, seen),) = runs
+            expected = server.call(
+                lambda: {slot: advice.inside() for slot, advice in run.collector.entries.items()},
+                read_only=True, wake_maintenance=False,
+            )
+        frontmatter, _, _ = vault_module.parse_frontmatter(
+            read.owned_bytes(stored, reply["path"]).decode(), strict=True,
+        )
+        ref = memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id)
+
+        def coverage():
+            writer = bound_writer(stored)
+            with writer.read_snapshot():
+                return due_state.collection_observation_coverage(
+                    stored, work, authorize_path=writer._operation.allows_file,
+                )
+
+        def owed_paths():
+            writer = bound_writer(stored)
+            with writer.read_snapshot():
+                after_grace = dt.datetime.now(dt.UTC) + dt.timedelta(
+                    hours=due_state.OBSERVATION_GRACE_HOURS + 1
+                )
+                return {
+                    row["path"] for row in due_state.served_entries(stored, now=after_grace)
+                    if row["category"] == "unreflected_observations"
+                }
+
+        with request_scope(owner):
+            owner_coverage = server.read_beside(coverage, initial=None, progress=False, queue=False)
+            owner_owes = server.read_beside(owed_paths, initial=None, progress=False, queue=False)
+        with request_scope(principal):
+            caller_owes = server.read_beside(owed_paths, initial=None, progress=False, queue=False)
+
+    # The advice runs bound as the writer under the caller's principal, in the reply's snapshot or,
+    # where none opens in its allowance, on the store thread (``read_write_terminal``).
+    assert (bound, seen) == (True, principal), on_store
+    assert "withheld" not in reply and "sync" not in reply, reply
+    blocks = {
+        slot: {name: value for name, value in advice.items() if value is not None}
+        for slot, advice in expected.items()
+    }
+    (stored_outcome,) = outcomes
+    assert stored_outcome["leaf_result"] == write_advice.fill(run.canonical["leaf_result"], blocks)
+    assert write_advice.SLOT_KEY not in json.dumps(stored_outcome, default=str)
+    assert "_worker_advice_unavailable" not in stored_outcome
+    # The stored route is the owner's, whoever saved the page.
+    assert owner_coverage["complete"] is True and ref in owner_coverage["pending"]
+    assert reply["path"] in owner_owes
+    if caller == "owner":
+        assert reply["records_routing"]["collection"] == work
+    else:
+        assert "records_routing" not in reply
+        assert work not in json.dumps(stored_outcome, default=str)
+        assert "Records/Work" not in json.dumps(reply)
+        # The caller's own observation routes to a collection it cannot read: it is left out.
+        assert reply["path"] not in caller_owes
+    assert replay["replayed"] is True and "sync" not in replay
+    advice_keys = {key for block in blocks.values() for key in block}
+    assert {key: replay.get(key) for key in advice_keys} == {
+        key: reply.get(key) for key in advice_keys
+    }
+
+
+@pytest.mark.parametrize("restricted", [False, True], ids=["owner", "restricted"])
+def test_store_thread_advice_and_replay_follow_the_callers_records_scope(
+    stored, tmp_path, monkeypatch, restricted,
+):
+    from granted_writer import grant_writer
+
+    from exomem.vocabulary import instances
+
+    worker_writes(monkeypatch, False)
+    govern(stored, "Knowledge Base/Records/Work/**")
+    principal = owner_principal(surface="mcp")
+    arguments = {**QUOKKA, "status": "active", "idempotency_key": "store-thread-advice"}
+    if restricted:
+        principal = grant_writer(
+            stored, tmp_path, monkeypatch, protected=["01ARZ3NDEKTSV4RRFFQ69G5FAV"],
+            writable_paths=["Notes/**"], capture_paths=["Knowledge Base/Notes"],
+            config_dir=tmp_path.parent,
+        )("external")
+        monkeypatch.setattr(instances, "configuration", lambda _root: None)
+        arguments.update(
+            content=QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]"),
+            idempotency_principal_scope="external",
+        )
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    with store_thread(stored):
+        work = claimed_work(stored)
+        with request_scope(principal):
+            saved = writer_lease.invoke_command(command, stored, **arguments)
+            replay = writer_lease.invoke_command(command, stored, **arguments)
+
+    assert replay["replayed"] is True and replay["path"] == saved["path"]
+    if restricted:
+        assert work not in json.dumps(saved) and work not in json.dumps(replay)
+    else:
+        assert saved["records_routing"]["collection"] == work
+        assert replay["records_routing"] == saved["records_routing"]
+
+
+def test_write_reply_and_replay_withhold_records_advice_after_revocation(stored, tmp_path, monkeypatch):
+    from granted_writer import grant_writer
+
+    from exomem.governance import policy
+    from exomem.vocabulary import instances
+
+    worker_writes(monkeypatch)
+    govern(stored, "Knowledge Base/Records/Work/**")
+    rule = stored / "Knowledge Base/_Governance/rules/lifecycle.yaml"
+    hidden = rule.read_text().replace("ceiling: 4", "ceiling: 0")
+    rule.write_text(hidden.replace("ceiling: 0", "ceiling: 6"))
+    principal = grant_writer(
+        stored, tmp_path, monkeypatch, writable_paths=["Notes/**"],
+        capture_paths=["Knowledge Base/Notes"], config_dir=tmp_path.parent,
+    )("external")
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    arguments = {**QUOKKA, "status": "active", "response_detail": "full",
+                 "content": QUOKKA["content"].replace("[[Alpha]]", "[[Beta]]"),
+                 "idempotency_principal_scope": "external"}
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        server = runtime._SERVERS[stored.resolve()]
+        read_terminal = server.read_write_terminal
+
+        def revoke_before_release(project):
+            rule.write_text(hidden)
+            policy._CACHE.clear()
+            return read_terminal(project)
+
+        first = {**arguments, "slug": "quokka-first", "idempotency_key": "quokka-first"}
+        with request_scope(principal):
+            saved = writer_lease.invoke_command(command, stored, **first)
+            assert saved["records_routing"]["collection"] == work
+            title = saved["records_routing"]["title"]
+            second = {**arguments, "slug": "quokka-second", "idempotency_key": "quokka-second",
+                      "content": f"## Observations\n\n- [finding] The census extends [[{saved['path']}]].\n"}
+            with monkeypatch.context() as revoked:
+                revoked.setattr(server, "read_write_terminal", revoke_before_release)
+                released = writer_lease.invoke_command(command, stored, **second)
+
+    assert released["path"].endswith("/quokka-second.md")
+    assert "records_routing" not in released
+    assert work not in json.dumps(released)
+    assert f"not filed in {title}" not in released["user_summary"]
+
+
+def test_a_routing_fault_costs_a_save_only_its_routing_advice(stored, monkeypatch):
+    """Defect: a routing fault discarded every advice block of the save, such as the names it
+    links that no page declares, and marked the whole advice failed."""
+    from exomem import structured_collections
+
+    worker_writes(monkeypatch)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+    arguments = {
+        **QUOKKA, "status": "active", "idempotency_key": "routing-fault",
+        "content": "## Observations\n\n- [finding] The quokka population grew near [[Zebra Finch Colony]].\n",
+    }
+    with store_thread(stored):
+        work = claimed_work(stored)
+        load_manifest = structured_collections.load_manifest
+
+        def unreadable_work(root, path, *rest, **keywords):
+            if Path(path).as_posix().endswith(work):
+                raise OSError("the collection's manifest could not be read")
+            return load_manifest(root, path, *rest, **keywords)
+
+        with monkeypatch.context() as faulty, request_scope(owner_principal(surface="mcp")):
+            faulty.setattr(structured_collections, "load_manifest", unreadable_work)
+            reply = writer_lease.invoke_command(command, stored, **arguments)
+        replay = call(stored, "remember", **arguments)
+
+    unverified = {"state": "unavailable", "reason": "records_routing_unverified"}
+    assert reply["path"] and reply["sync"] == unverified
+    assert "records_routing" not in reply
+    assert [item["name"] for item in reply["undeclared_referents"]["names"]] == ["Zebra Finch Colony"]
+    assert replay["replayed"] is True and replay["sync"] == unverified
+    assert replay["undeclared_referents"] == reply["undeclared_referents"]
+
+
+INLINE_SAVES = {
+    "creation": ("remember", lambda: {
+        **QUOKKA, "status": "active",
+        "content": "## Observations\n\n- [finding] The quokka population grew near [[Zebra Finch Colony]].\n",
+    }),
+    "edit": ("edit_memory", lambda: {
+        "path": ALPHA, "why": "name the evening tide",
+        "operation": {"kind": "replace_string", "old_string": "logs the tide", "new_string": "logs the evening tide"},
+    }),
+    "evidence": ("preserve_evidence", lambda: {
+        "scope": "fauna", "category": "counts", "filename": "census.txt",
+        "content": "Quokkas counted: 41.\n", "description": "Quokka census tally",
+    }),
+}
+
+
+@pytest.mark.parametrize("save", INLINE_SAVES)
+def test_an_inline_save_keeps_its_quiet_routing_fault_with_the_switch_off(stored, monkeypatch, save):
+    """Defect: the rollback arm (the worker switch off) answers a routing fault in a way that the
+    save did not before the change. Before it, the fault cost the route without a mark."""
+    from exomem import structured_collections
+
+    worker_writes(monkeypatch, False)
+    tool, build = INLINE_SAVES[save]
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == tool)
+    with store_thread(stored):
+        work = claimed_work(stored)
+        load_manifest = structured_collections.load_manifest
+
+        def unreadable_work(root, path, *rest, **keywords):
+            if Path(path).as_posix().endswith(work):
+                raise OSError("the collection's manifest could not be read")
+            return load_manifest(root, path, *rest, **keywords)
+
+        with monkeypatch.context() as faulty, request_scope(owner_principal(surface="mcp")):
+            faulty.setattr(structured_collections, "load_manifest", unreadable_work)
+            reply = writer_lease.invoke_command(command, stored, **build(), idempotency_key="inline-routing-fault")
+        replay = call(stored, tool, **build(), idempotency_key="inline-routing-fault")
+
+    assert "sync" not in reply and "records_routing" not in reply
+    assert replay["replayed"] is True
+    assert "sync" not in replay and "records_routing" not in replay
+
+
+def test_a_worker_evidence_save_routes_after_the_commit_in_the_writers_snapshot(
+    stored, monkeypatch
+):
+    """An Evidence save defers its records routing (`TermsRoutingAdvice`) to the worker.
+
+    Defect: the worker routes an Evidence save outside the writer's snapshot, or drops the route
+    it computed, so the reply and its replay lose the collection that claims the evidence. Or the
+    observation delta runs on the store thread, or never stores the owner's route.
+    """
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state, semantic_contract, semantic_writes, write_advice
+    from exomem.collection_store.preview import bound_writer
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    runs, deltas = [], []
+    inside, delta = write_advice.Run.inside, due_state.apply_observation_write_delta
+
+    def observed_inside(run):
+        runs.append((run, runtime.on_store_thread(stored), bound_writer(stored) is not None))
+        return inside(run)
+
+    def observed_delta(vault_root, **kwargs):
+        route = kwargs["routing"] or {}
+        deltas.append((runtime.on_store_thread(stored), route.get("collection")))
+        return delta(vault_root, **kwargs)
+
+    monkeypatch.setattr(write_advice.Run, "inside", observed_inside)
+    monkeypatch.setattr(due_state, "apply_observation_write_delta", observed_delta)
+    # The description names the census that the Work collection claims.
+    arguments = {
+        "scope": "fauna", "category": "counts", "filename": "census.txt",
+        "content": "Quokkas counted: 41.\n", "description": "Quokka census tally",
+        "idempotency_key": "evidence-advice",
+    }
+    command = next(
+        c for c in commands.product_commands_for("mcp") if c.name == "preserve_evidence"
+    )
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        work = claimed_work(stored)
+        # The collection's revise also runs advice. Only the save's run is checked.
+        runs.clear()
+        deltas.clear()
+        with request_scope(owner_principal(surface="mcp")):
+            reply = writer_lease.invoke_command(command, stored, **arguments)
+            replay = writer_lease.invoke_command(command, stored, **arguments)
+
+    ((run, on_store, bound),) = runs
+    (advice,) = run.collector.entries.values()
+    assert isinstance(advice, semantic_writes.TermsRoutingAdvice)
+    assert (on_store, bound) == (False, True)
+    assert deltas == [(False, work)]
+    assert reply["records_routing"]["collection"] == work
+    assert replay["replayed"] is True
+    assert replay["records_routing"] == reply["records_routing"]
+
+
+def test_a_worker_edit_warms_the_resolver_off_the_store_thread(stored, monkeypatch):
+    """Defect: the resolver warm after an edit's commit holds the store thread.
+
+    A store vault has no live freshness registry, so its preflight takes no freshness and no warm
+    runs. The test holds the vault's freshness steady, as a live registry between events does.
+    """
+    from test_collection_store_s1_gate import _until
+
+    from exomem import find, freshness, semantic_contract, semantic_writes
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    live = (2, 1, "steady")
+    monkeypatch.setattr(semantic_writes, "freshness", SimpleNamespace(
+        **{**vars(freshness), "triple": lambda _root, scope: live if scope == "vault" else None}
+    ))
+    primes, prime = [], find.prime_resolver_from_entries
+
+    def observed(*args, **kwargs):
+        primes.append((runtime.on_store_thread(stored), kwargs.get("expected_freshness")))
+        return prime(*args, **kwargs)
+
+    monkeypatch.setattr(find, "prime_resolver_from_entries", observed)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        edit = {"kind": "replace_string", "old_string": "logs the tide",
+                "new_string": "logs the evening tide"}
+        reply = call(stored, "edit_memory", path=ALPHA, why="name the evening tide", operation=edit)
+
+    assert reply["path"] == ALPHA
+    assert b"logs the evening tide" in read.owned_bytes(stored, ALPHA)
+    assert primes == [(False, live)]
+
+
+def test_a_worker_save_whose_advice_cannot_run_says_so_and_keeps_its_review_state(
+    stored, monkeypatch
+):
+    """Defect: when no snapshot and no store-thread turn is left for the advice, the stored outcome
+    drops it without a word, so a replay presents the omission as the whole advice. Or the
+    review-state writes that need no snapshot are skipped with it, or run on the store thread."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import capture_sweep, promotions, semantic_contract
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    writes = {}
+
+    def on_thread(name, real):
+        def observed(*args, **kwargs):
+            writes.setdefault(name, []).append(runtime.on_store_thread(stored))
+            return real(*args, **kwargs)
+
+        return observed
+
+    def no_turn_left(_work):
+        raise runtime.TerminalReadUnavailable("terminal_read_not_taken")
+
+    arguments = {**QUOKKA, "idempotency_key": "advice-unavailable"}
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        claimed_work(stored)
+        for module, name in ((promotions, "record_page_write"), (capture_sweep, "check_and_record")):
+            monkeypatch.setattr(module, name, on_thread(name, getattr(module, name)))
+        server = runtime._SERVERS[stored.resolve()]
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", no_turn_left)
+            reply = call(stored, "remember", **arguments)
+        replay = call(stored, "remember", **arguments)
+
+    unavailable = {"state": "unavailable", "reason": "terminal_read_not_taken"}
+    assert reply["committed"] is True and reply["withheld"] == unavailable
+    assert "path" not in reply
+    assert replay["replayed"] is True and replay["sync"] == unavailable
+    assert writes == {"record_page_write": [False], "check_and_record": [False]}
+
+
+def test_an_unreflected_observation_stays_pending_in_a_large_collection_after_rebuilds(stored, monkeypatch):
+    """Defect: a second full rebuild leaves a recent observation as an unrouted signal. Once a
+    Record write makes the rebuild's reflection proof stale, a reader settles that signal with a
+    census capped near 42 rows, so a larger collection drops the row and reads incomplete."""
+    from exomem import due_state, memory_refs
+    from exomem import vault as vault_module
+    from exomem.collection_store.preview import bound_writer
+
+    worker_writes(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    with store_thread(stored), request_scope(owner_principal(surface="mcp")):
+        server = runtime._SERVERS[stored.resolve()]
+        work = claimed_work(stored)
+        # More rows than one reader's reflection census admits (128 visits // 3).
+        for number in range(50):
+            receipt = call(stored, "record_memory", action="append", collection=work,
+                           item={"title": f"Earlier finding {number}"}, why="record an earlier finding")
+            assert receipt["outcome"] == "committed"
+        saved = call(stored, "remember", **{**QUOKKA, "status": "active"})
+        frontmatter, _, _ = vault_module.parse_frontmatter(
+            read.owned_bytes(stored, saved["path"]).decode(), strict=True,
+        )
+        ref = memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id)
+
+        def coverage():
+            # What inspect reports as coverage, without the held rows that this fixture carries.
+            def read_coverage():
+                writer = bound_writer(stored)
+                with writer.read_snapshot():
+                    return due_state.collection_observation_coverage(
+                        stored, work, authorize_path=writer._operation.allows_file,
+                    )
+
+            return server.read_beside(read_coverage, initial=None, progress=False, queue=False)
+
+        readings = {"after the save": coverage()}
+        server.call(lambda: due_state.reconcile(stored))
+        server.call(lambda: due_state.reconcile(stored))
+        readings["after two full rebuilds"] = coverage()
+        receipt = call(stored, "record_memory", action="append", collection=work,
+                       item={"title": "Unrelated finding"}, why="record an unrelated finding")
+        assert receipt["outcome"] == "committed"
+        readings["after an unrelated Record"] = coverage()
+        readings["on the next read"] = coverage()
+    # No Record reflects the quokka note, so every reading owes it and knows it does.
+    assert readings == {
+        moment: {"complete": True, "unreflected": [], "pending": [ref]} for moment in readings
+    }
+
+
+@pytest.mark.parametrize("enabled", [False, True], ids=["switch-off", "switch-on"])
+def test_a_missing_projection_publishes_while_pages_keep_landing(stored, monkeypatch, enabled):
+    """Defect: a reader's rebuild of a missing projection discards its result when any commit
+    lands during the recompute, so while commits keep landing the projection never publishes."""
+    from queue import Queue
+
+    from test_collection_store_s1_gate import _until
+    from test_collection_store_writer import manifest_path
+
+    from exomem import due_state
+    from exomem.collection_store.preview import bound_writer
+
+    worker_writes(monkeypatch, enabled)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    # The rebuild runs in the background, as in a service.
+    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    rebuilding = Queue()
+    rebuild = due_state.recompute
+
+    def rebuild_while_a_page_lands(*args, **kwargs):
+        payload = rebuild(*args, **kwargs)
+        landed = threading.Event()
+        rebuilding.put(landed)
+        if not landed.wait(60):
+            raise TimeoutError("no page landed during the rebuild")
+        return payload
+
+    # The S1 arm reads the file once, when its store opens.
+    due_state.state_path(stored).unlink(missing_ok=True)
+    with store_thread(stored):
+        server = runtime._SERVERS[stored.resolve()]
+        collection = manifest_path()
+
+        def coverage():
+            writer = bound_writer(stored)
+            with writer.read_snapshot():
+                return due_state.collection_observation_coverage(
+                    stored, collection, authorize_path=writer._operation.allows_file,
+                )
+
+        def read_coverage():
+            with request_scope(owner_principal(surface="mcp")):
+                return server.read_beside(coverage, initial=None, progress=False, queue=False)
+
+        def read_due_state():
+            with bound_writer(stored).read_snapshot():
+                return due_state.served_entries(stored)
+
+        due_state.state_path(stored).unlink(missing_ok=True)
+        monkeypatch.setattr(due_state, "recompute", rebuild_while_a_page_lands)
+        body = read.owned_bytes(stored, ALPHA)
+        rebuilds = 0
+        while rebuilds < 3 and due_state.load(stored) is None:
+            # The reader finds the projection missing and starts its rebuild in the background.
+            with request_scope(owner_principal(surface="mcp")):
+                server.read_beside(read_due_state, initial=None, progress=False, queue=False)
+            landed = rebuilding.get(timeout=60)
+            rebuilds += 1
+            # Another client's save commits while that rebuild is still running.
+            commit(stored, puts=(write.PagePut(ALPHA, body + f"\nEdit {rebuilds}.\n".encode()),))
+            landed.set()
+            _until(lambda: str(stored) not in due_state._WARMING, seconds=60)
+        published = due_state.load(stored) is not None
+        assert rebuilds and published, (
+            f"the projection stayed missing through {rebuilds} rebuilds that each raced one commit"
+        )
+        if enabled:
+            # The S1 rebuild reads the store's collections in a served snapshot. The off arm builds
+            # outside it, as before the change, and leaves the store's collections out.
+            _until(lambda: read_coverage()["complete"] is True, seconds=60)
+
+
+def owner_coverage(root, collection):
+    """What the owner's inspection reports as a collection's observation coverage."""
+    from exomem import due_state
+    from exomem.collection_store.preview import bound_writer
+
+    def read_coverage():
+        writer = bound_writer(root)
+        with writer.read_snapshot():
+            return due_state.collection_observation_coverage(
+                root, collection, authorize_path=writer._operation.allows_file,
+            )
+
+    server = runtime._SERVERS[root.resolve()]
+    with request_scope(owner_principal(surface="mcp")):
+        # A store that has just opened has no writer yet, so the read queues for one.
+        return server.read_beside(read_coverage, initial=None, progress=False)
+
+
+def page_ref(root, path):
+    """The memory ref that a saved page's observation is tracked by."""
+    from exomem import memory_refs
+    from exomem import vault as vault_module
+
+    frontmatter, _, _ = vault_module.parse_frontmatter(
+        read.owned_bytes(root, path).decode(), strict=True
+    )
+    return memory_refs.memory_ref(memory_refs.read_identity(frontmatter).id)
+
+
+def test_a_record_committed_after_a_saves_observation_logs_it(stored, monkeypatch):
+    """Defect: on the S1 arm the drainer applies a Record's delta out of commit order, or onto a
+    payload without the observation, so coverage still owes an observation that a Record logs."""
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    with store_thread(stored):
+        work = claimed_work(stored)
+        saved = call(stored, "remember", **{**QUOKKA, "status": "active"})
+        before = owner_coverage(stored, work)
+        # The Record's natural key is a term that the observation matched, so the Record logs it.
+        receipt = call(stored, "record_memory", action="append", collection=work,
+                       item={"title": "quokka"}, why="log the census")
+        after = owner_coverage(stored, work)
+
+    assert before == {"complete": True, "unreflected": [], "pending": [page_ref(stored, saved["path"])]}
+    assert receipt["outcome"] == "committed"
+    assert after == {"complete": True, "unreflected": [], "pending": []}
+
+
+@pytest.mark.parametrize("projection", ["applied", "behind", "failed", "missing", "unserved"])
+def test_a_records_write_carries_recurrence_only_from_a_projection_that_holds_it(
+    stored, monkeypatch, projection
+):
+    """Defect: on the S1 arm a Records write's recurrence advisory is read from a projection that
+    does not hold the write, so it names a wrong group, or it is dropped without a mark, also by a
+    command that runs on the store thread with no request worker. Or the write waits for the
+    projection, or fails with it."""
+    from test_collection_store_s1_gate import _until
+    from test_recurring_outcomes import INCIDENTS_PATH, incident_manifest
+
+    from exomem import due_state, due_state_queue
+    from exomem.collection_store import capability
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    monkeypatch.setattr(
+        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1}
+    )
+    manifest = incident_manifest().replace(
+        "strategy: markdown-items\n  source: Incidents\n", "strategy: sqlite\n  source: Summary\n"
+    )
+    released, values = threading.Event(), due_state._claim_values
+    fail = [True] if projection == "failed" else []
+
+    def drainer_apply(manifest, row):
+        if due_state_queue.draining(stored) is not None:
+            if fail:
+                fail.clear()
+                raise OSError("the delta could not be applied")
+            assert released.wait(30)
+        return values(manifest, row)
+
+    def no_build(*_args, **_kwargs):
+        raise OSError("the projection could not be rebuilt")
+
+    if projection == "missing":
+        # The S1 arm reads the file once, when its store opens.
+        due_state.state_path(stored).unlink(missing_ok=True)
+        monkeypatch.setattr(due_state, "recompute", no_build)
+    incident = {
+        "collection": INCIDENTS_PATH, "why": "record an incident",
+        "item": {"occurred_on": "2026-09-30", "summary": "orphan", "status": "open"},
+        "idempotency_key": f"incident-{projection}",
+    }
+    try:
+        with store_thread(stored):
+            call(stored, "record_memory", action="create", why="log incidents",
+                 manifest_path=INCIDENTS_PATH, manifest_text=manifest)
+            if projection != "missing":
+                server = runtime._SERVERS[stored.resolve()]
+                with request_scope(owner_principal(surface="mcp")):
+                    server.call(lambda: due_state.reconcile(stored))
+                _until(lambda: INCIDENTS_PATH in (due_state.load(stored) or {}).get("recurrence", {}))
+            if projection == "behind":
+                # A reply waits for its items only up to its allowance, as in a service.
+                monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+            if projection in {"behind", "failed"}:
+                monkeypatch.setattr(due_state, "_claim_values", drainer_apply)
+
+            def append():
+                if projection != "unserved":
+                    return call(stored, "record_memory", action="append", **incident)
+                # A command that another command's leaf runs on the store thread has no request worker.
+                server = runtime._SERVERS[stored.resolve()]
+                return server.call(lambda: call(stored, "record_memory", action="append", **incident))
+
+            receipt = append()
+            released.set()
+            replay = append()
+    finally:
+        released.set()
+
+    assert receipt["outcome"] == "committed"
+    assert replay["replayed"] is True
+    if projection == "applied":
+        assert receipt["recurrence"]["kind"] == "no_group" and "sync" not in receipt
+    else:
+        reason = "projection_behind" if projection in {"behind", "unserved"} else "projection_unavailable"
+        assert "recurrence" not in receipt
+        assert receipt["sync"] == {"state": "unavailable", "reason": reason}
+    assert replay.get("recurrence") == receipt.get("recurrence")
+    assert replay.get("sync") == receipt.get("sync")
+
+
+@pytest.mark.parametrize("stop", ["clean", "save_lost", "rebuild_lost"])
+def test_a_restart_holds_every_update_that_the_last_process_applied(stored, monkeypatch, stop):
+    """Defect: on the S1 arm a restart loses an update that the last process applied but never
+    saved, or one whose apply failed and whose rebuild never published. Or a clean restart rebuilds
+    the whole projection although its file holds every update."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state, due_state_queue
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    replace_json, recompute, values = due_state._replace_json, due_state.recompute, due_state._claim_values
+    rebuilds = []
+
+    def process_stopped(path, payload):
+        if Path(path).name == due_state.state_path(stored).name:
+            raise OSError("the process stopped before this save")
+        return replace_json(path, payload)
+
+    def fails_on_the_drainer(manifest, row):
+        if due_state_queue.draining(stored) is not None:
+            raise OSError("the delta could not be applied")
+        return values(manifest, row)
+
+    def no_build(*_args, **_kwargs):
+        raise OSError("the process stopped before the rebuild published")
+
+    def counted(*args, **kwargs):
+        rebuilds.append(threading.current_thread().name)
+        return recompute(*args, **kwargs)
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        if stop == "save_lost":
+            # No save lands after this point, as when the process ends before its saver runs.
+            monkeypatch.setattr(due_state, "_replace_json", process_stopped)
+            monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+        saved = call(stored, "remember", **{**QUOKKA, "status": "active"})
+        if stop == "rebuild_lost":
+            monkeypatch.setattr(due_state, "_claim_values", fails_on_the_drainer)
+            monkeypatch.setattr(due_state, "recompute", no_build)
+            # The Record logs the observation, but its update is lost and no rebuild publishes it.
+            receipt = call(stored, "record_memory", action="append", collection=work,
+                           item={"title": "quokka"}, why="log the census")
+            assert receipt["outcome"] == "committed"
+    monkeypatch.setattr(due_state, "_replace_json", replace_json)
+    monkeypatch.setattr(due_state, "_claim_values", values)
+    monkeypatch.setenv("EXOMEM_SYNC_DUE_STATE_WARM", "1")
+    monkeypatch.setattr(due_state, "recompute", counted)
+    owed = [] if stop == "rebuild_lost" else [page_ref(stored, saved["path"])]
+    expected = {"complete": True, "unreflected": [], "pending": owed}
+    with store_thread(stored):
+        _until(lambda: owner_coverage(stored, work) == expected, seconds=30)
+
+    assert bool(rebuilds) is (stop != "clean")
+
+
+def test_a_restored_vault_rebuilds_its_projection_once(stored, monkeypatch):
+    """Defect: on the S1 arm, after the vault is restored from a backup and the service state is
+    kept, the covered points are ahead of the store. Every later commit then reads as out of order,
+    is left out of the projection, and starts another rebuild of the whole projection."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state, due_state_queue
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    recompute = due_state.recompute
+    rebuilds = []
+
+    def counted(*args, **kwargs):
+        rebuilds.append(threading.current_thread().name)
+        return recompute(*args, **kwargs)
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        call(stored, "remember", **{**QUOKKA, "status": "active"})
+    # The restored store ends before the points that the kept stamp names.
+    covered = due_state_queue._covered_path(stored)
+    stamp = json.loads(covered.read_text())
+    covered.write_text(json.dumps({**stamp, "audit": stamp["audit"] + 1000, "txn": stamp["txn"] + 1000}))
+    monkeypatch.setattr(due_state, "recompute", counted)
+    with store_thread(stored):
+        _until(lambda: rebuilds and not due_state_queue.lost(stored), seconds=30)
+        # The Record logs the observation, in a commit after the restore.
+        receipt = call(stored, "record_memory", action="append", collection=work,
+                       item={"title": "quokka"}, why="log the census")
+        expected = {"complete": True, "unreflected": [], "pending": []}
+        _until(lambda: owner_coverage(stored, work) == expected, seconds=30)
+
+    assert receipt["outcome"] == "committed"
+    assert len(rebuilds) == 1, f"{len(rebuilds)} rebuilds after one commit that followed the restore"
+
+
+def test_a_save_keeps_the_projection_update_that_another_process_saved(stored, monkeypatch):
+    """Defect: on the S1 arm the service's next save overwrites a due-state update that another
+    process committed and saved to the projection file while the service held the projection in
+    memory, as a command-line write does after an idle release of the lease. The covered points
+    then move past that commit, so the next start does not find the loss either."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state_queue
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    offer = due_state_queue.offer
+    recount = {
+        **QUOKKA, "title": "Quokka census recount", "status": "active", "slug": "quokka-census-recount",
+        "content": "## Observations\n\n- [finding] The quokka census counted young.\n",
+        "relation_disposition": "reviewed_none", "relation_review_reason": "a census tally",
+    }
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        # The other process commits a page and saves its own update to the projection file.
+        monkeypatch.setattr(due_state_queue, "offer", lambda *_args, **_kwargs: False)
+        theirs = call(stored, "remember", **{**QUOKKA, "status": "active"})
+        monkeypatch.setattr(due_state_queue, "offer", offer)
+        ours = call(stored, "remember", **recount)
+        owed = sorted(page_ref(stored, saved["path"]) for saved in (theirs, ours))
+
+        def holds_both():
+            coverage = owner_coverage(stored, work)
+            return coverage["complete"] is True and sorted(coverage["pending"]) == owed
+
+        _until(holds_both, seconds=30)
+    # The file and its covered points hold both updates after a restart too.
+    with store_thread(stored):
+        _until(holds_both, seconds=30)
+
+
+def test_a_records_save_leaves_the_unchanged_candidates_file_alone(stored, monkeypatch):
+    """Defect: on the S1 arm each projection save also rewrote the collection candidates file,
+    most of a large vault's projection, although a Records save does not change it."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    main, candidates = due_state.state_path(stored), due_state.side_path(stored)
+
+    def identity(path):
+        info = path.stat()
+        return info.st_ino, info.st_mtime_ns
+
+    with store_thread(stored), request_scope(owner_principal(surface="mcp")):
+        work = claimed_work(stored)
+        call(stored, "record_memory", action="append", collection=work,
+             item={"title": "First finding"}, why="record a finding")
+        _until(candidates.exists, seconds=30)
+        main_before, candidates_before = identity(main), identity(candidates)
+        for number in range(3):
+            receipt = call(stored, "record_memory", action="append", collection=work,
+                           item={"title": f"Later finding {number}"}, why="record a finding")
+            assert receipt["outcome"] == "committed"
+        _until(lambda: identity(main) != main_before, seconds=30)
+
+    assert identity(candidates) == candidates_before
+
+
+@pytest.mark.parametrize("start", ["cold", "lost_update"])
+def test_a_rebuild_publishes_every_write_that_lands_while_it_builds(stored, monkeypatch, start):
+    """Defect: on the S1 arm a due-state rebuild that commits overtake never publishes, or
+    publishes without them, or counts them twice. While a lost update waits for its rebuild,
+    due-state reads say that they are complete.
+
+    The cold rebuild holds after it has read the vault, so the writes that land during it reach the
+    payload only through the replay. The rebuild after a lost update holds before it reads, so it
+    holds those writes, and the replay applies them a second time."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import due_state, due_state_queue
+    from exomem.collection_store.preview import bound_writer
+    from exomem.foreground_activity import background_scope
+    from exomem.governance.principal import library_scope
+
+    worker_writes(monkeypatch)
+    records_due_state(monkeypatch)
+    monkeypatch.setenv("EXOMEM_DISABLE_CORPUS_CACHE", "1")
+    recompute, values = due_state.recompute, due_state._claim_values
+    building, release, attempts = threading.Event(), threading.Event(), []
+
+    def held_build(*args, **kwargs):
+        attempts.append(threading.current_thread().name)
+        if start == "lost_update" and len(attempts) == 1:
+            raise OSError("the first build fails")
+        payload = recompute(*args, **kwargs) if start == "cold" else None
+        building.set()
+        assert release.wait(60)
+        return payload if payload is not None else recompute(*args, **kwargs)
+
+    def fails_once_on_the_drainer(manifest, row):
+        if due_state_queue.draining(stored) is not None and not attempts:
+            raise OSError("the delta could not be applied")
+        return values(manifest, row)
+
+    def writes(number):
+        """A Record and a page save, which each owe the projection an update."""
+        receipt = call(stored, "record_memory", action="append", collection=work,
+                       item={"title": f"Finding {number}"}, why="record a finding")
+        saved = call(stored, "remember", **{
+            **QUOKKA, "status": "active", "title": f"Quokka census {number}",
+            "slug": f"quokka-census-{number}",
+            "content": "## Observations\n\n- [finding] The quokka population grew.\n",
+            "relation_disposition": "reviewed_none", "relation_review_reason": "a census tally",
+        })
+        assert receipt["outcome"] == "committed"
+        return receipt["item_key"], saved["path"]
+
+    def read_due_state():
+        with bound_writer(stored).read_snapshot():
+            return due_state.served(stored)
+
+    def owner_read(work_):
+        # Queued: before the store admits its writer, the read runs on the store thread.
+        with request_scope(owner_principal(surface="mcp")):
+            return runtime._SERVERS[stored.resolve()].read_beside(work_, initial=None, progress=False)
+
+    def logged(payload):
+        return {item["key"] for item in payload["claims"][work]["items"]}
+
+    def owed(payload):
+        return set(payload["categories"].get("unreflected_observations") or {})
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        ledger = due_state.emission_ledger(stored)["writes"]
+        writes(0)
+        per_pair = due_state.emission_ledger(stored)["writes"] - ledger
+    if start == "cold":
+        due_state.state_path(stored).unlink()
+    # The rebuild runs in the background, as in a service.
+    monkeypatch.delenv("EXOMEM_SYNC_DUE_STATE_WARM", raising=False)
+    monkeypatch.setattr(due_state, "recompute", held_build)
+    with store_thread(stored):
+        if start == "cold":
+            # The reader finds the projection missing and starts the rebuild.
+            owner_read(read_due_state)
+        else:
+            monkeypatch.setattr(due_state, "_claim_values", fails_once_on_the_drainer)
+            lost = call(stored, "record_memory", action="append", collection=work,
+                        item={"title": "Lost finding"}, why="record a finding")
+            assert lost["outcome"] == "committed"
+        assert building.wait(30)
+        if start == "lost_update":
+            waiting = owner_coverage(stored, work)
+            marked = owner_read(read_due_state)
+        ledger = due_state.emission_ledger(stored)["writes"]
+        key, path = writes(1)
+        release.set()
+        _until(lambda: str(stored.resolve()) not in due_state._WARMING, seconds=60)
+
+        def holds_the_writes():
+            payload = due_state.load(stored)
+            return payload is not None and key in logged(payload) and path in owed(payload)
+
+        _until(holds_the_writes)
+        published = due_state.load(stored)
+        counted = due_state.emission_ledger(stored)["writes"] - ledger
+        coverage = owner_coverage(stored, work)
+        served = owner_read(read_due_state)
+        with background_scope(stored), library_scope():
+            # Outside a served snapshot a build leaves the store's collections out.
+            fresh = runtime.read_served(stored, lambda: recompute(stored))
+        still_lost = due_state_queue.lost(stored)
+
+    assert page_ref(stored, path) in coverage["pending"] and coverage["complete"] is True
+    # Each write applied once, whether the build held it or not.
+    assert (logged(published), owed(published)) == (logged(fresh), owed(fresh))
+    assert counted == per_pair
+    assert not still_lost and "incomplete" not in (served or {})
+    if start == "lost_update":
+        assert lost["item_key"] in logged(published)
+        assert len(attempts) == 2, "the failed build started again"
+        assert waiting["complete"] is False
+        assert marked["incomplete"] == "projection_rebuilding"
+
+
+def test_a_worker_save_reserves_its_carrier_notice_while_the_store_thread_is_busy(
+    stored, monkeypatch
+):
+    """Defect: the carrier's notice, which writes review state, waits for a busy store thread or
+    is reserved there, or is left out of the stored outcome that a replay reads."""
+    from test_collection_store_s1_gate import _until
+
+    from exomem import (
+        semantic_contract,
+        topic_carrier_considerations,
+        vocabulary_notifications,
+        vocabulary_projection,
+        write_advice,
+    )
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    work, notice = object(), {"kind": "carrier", "path": "a page the carrier names"}
+    taken, outcomes, blockers = [], [], []
+    merged, before = write_advice.Run.merged, write_advice.Run.before
+    hold_entered, release_hold = threading.Event(), threading.Event()
+
+    def take(_root, items):
+        taken.append((list(items), runtime.on_store_thread(stored)))
+        release_hold.set()
+        return notice
+
+    def hold_store():
+        hold_entered.set()
+        assert release_hold.wait(10)
+
+    def observed_merged(run, **kwargs):
+        outcomes.append(merged(run, **kwargs))
+        return outcomes[-1]
+
+    monkeypatch.setattr(vocabulary_projection, "proven_empty_for_write", lambda *a, **k: True)
+    monkeypatch.setattr(topic_carrier_considerations, "after_write", lambda *a, **k: work)
+    monkeypatch.setattr(vocabulary_notifications, "take_advisory", take)
+    monkeypatch.setattr(write_advice.Run, "merged", observed_merged)
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+
+        def busy_store(run):
+            # After the leaf, another request holds the store thread until the notice is taken.
+            blockers.append(threading.Thread(
+                target=lambda: server.call(hold_store, read_only=True, wake_maintenance=False)
+            ))
+            blockers[0].start()
+            assert hold_entered.wait(5)
+            return before(run)
+
+        monkeypatch.setattr(write_advice.Run, "before", busy_store)
+        try:
+            reply = call(stored, "remember", **QUOKKA, idempotency_key="carrier-notice")
+        finally:
+            release_hold.set()
+            for blocker in blockers:
+                blocker.join(10)
+
+    assert reply["path"] and "sync" not in reply
+    assert taken == [([work], False)]
+    (stored_outcome,) = outcomes
+    assert stored_outcome["vocabulary_advisory"] == notice
+    assert stored_outcome["vocabulary_sync"]["state"] == "current"
+
+
+def test_a_replay_with_the_worker_switch_off_never_reads_the_withheld_record(stored, monkeypatch):
+    """Defect that this guards: a process with the switch off reads the record of replies that
+    the worker path withheld, so a failed read turns a committed replay into advice that is
+    unavailable, which that process never produced."""
+    worker_writes(monkeypatch, False)
+    keyed = {**QUOKKA, "slug": "switch-off-replay", "idempotency_key": "switch-off-replay"}
+    with store_thread(stored):
+        saved = call(stored, "remember", **keyed)
+        replay = call(stored, "remember", **keyed)
+        server = runtime._SERVERS[stored.resolve()]
+        with server.manager.idempotency._connect() as db:
+            db.execute("DROP TABLE terminal_withheld")
+        unreadable = call(stored, "remember", **keyed)
+
+    assert replay["replayed"] is True and replay["path"] == saved["path"]
+    assert unreadable == replay
+
+
+@pytest.mark.parametrize("replay_with_worker", [True, False], ids=["worker", "rollback"])
+def test_a_cut_save_replays_the_withheld_reason_when_advice_never_attached(
+    stored, monkeypatch, replay_with_worker,
+):
+    """The recorded reason survives a cut reply and an interrupted advice attachment."""
+    from test_collection_store_s1_gate import _until
+
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EXOMEM_DISABLE_CORPUS_CACHE", raising=False)
+    keyed = {**QUOKKA, "slug": "cut-before-advice", "idempotency_key": "cut-before-advice"}
+    with store_thread(stored):
+        _until(lambda: semantic_contract.cached_corpus_census(stored) is not None, seconds=15)
+        server = runtime._SERVERS[stored.resolve()]
+
+        def terminal_unavailable(_reply):
+            raise runtime.TerminalReadUnavailable("snapshot_open_timeout")
+
+        with monkeypatch.context() as cut:
+            cut.setattr(server, "read_write_terminal", terminal_unavailable)
+            cut.setattr(
+                server.manager.idempotency, "_advance_completed_terminal", lambda *_args: None,
+            )
+            result = call(stored, "remember", **keyed)
+        assert result["committed"] is True
+        assert result["withheld"]["reason"] == "snapshot_open_timeout"
+
+        worker_writes(monkeypatch, replay_with_worker)
+        replay = call(stored, "remember", **keyed)
+
+    assert replay["replayed"] is True
+    assert replay["sync"] == {"state": "unavailable", "reason": "snapshot_open_timeout"}
+    assert store_rows(
+        stored, "SELECT path FROM store_pages WHERE path LIKE ?", "%/cut-before-advice.md",
+    ) == [(replay["path"],)]
 
 
 @pytest.mark.parametrize("enabled", [False, True], ids=["switch-off", "switch-on"])
@@ -3443,7 +4577,17 @@ def test_restricted_current_state_skips_a_withheld_profile(stored, restricted_su
     ]
 
 
-def test_restricted_record_delta_keeps_a_withheld_projection_join(stored, restricted_summary):
+@pytest.fixture
+def inline_arm(monkeypatch):
+    """Pin the switch's off arm before a later fixture starts the service."""
+    worker_writes(monkeypatch, False)
+
+
+def test_restricted_record_delta_keeps_a_withheld_projection_join(
+    inline_arm, stored, restricted_summary
+):
+    """The off arm applies a Record write's delta inline, under its restricted caller. The S1
+    drainer applies it as the owner (``due_state_queue``)."""
     from test_collection_store_writer import CID
 
     from exomem import due_state

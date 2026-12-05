@@ -415,6 +415,32 @@ def test_a_long_hold_of_the_review_state_costs_the_advice_and_not_the_replys_wai
     assert not [record for record in caplog.records if record.getMessage() == "mutation_lock_refused"]
 
 
+def test_a_worker_carrier_notice_probes_a_held_review_state_once_and_never_waits(tmp_path, monkeypatch):
+    """Defect that this guards: a store-mode save's request worker waits out a held review state
+    for the carrier's optional notice, so the reply waits for a scan that it does not need."""
+    from test_vocabulary_projection import fixture_graph
+
+    from exomem import topic_carrier_considerations, vocabulary_delivery, vocabulary_projection
+
+    path, _ = fixture_graph(tmp_path)
+    manager = writer_lease.active_manager()
+    monkeypatch.setattr(manager, "_mutation_timeout_seconds", 12.0)
+    # The advice's own allowance is long: a carrier that waited for the hold would use all of it.
+    monkeypatch.setattr(mutation_lock, "OPTIONAL_WAIT_SECONDS", 6.0)
+    monkeypatch.setattr(vocabulary_projection, "proven_empty_for_write", lambda *a, **k: True)
+    monkeypatch.setattr(topic_carrier_considerations, "after_write", lambda *a, **k: object())
+    with library_scope():
+        delivery = vocabulary_delivery.WorkerDelivery(tmp_path, terminal(path))
+        delivery.notice()
+        delivery.carrier_work()
+        with a_holder_of_the_review_state(manager, tmp_path):
+            started = time.monotonic()
+            delivery.take_carrier()
+            waited = time.monotonic() - started
+    assert waited < 3.0
+    assert "vocabulary_advisory" not in delivery.result
+
+
 def test_a_reply_without_its_advice_has_its_recovery_row(tmp_path, monkeypatch):
     """Whatever step after the queueing fails, `review_memory` has the page to recover."""
     from test_vocabulary_projection import fixture_graph

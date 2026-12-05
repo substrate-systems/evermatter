@@ -5914,11 +5914,8 @@ def op_preserve(
     # The facets the sidecar's own frontmatter carries, so `claims.match`
     # decides an Evidence write exactly as the recompute will.
     routing_facets = {"type": ["source"], "tags": routing_tags}
-    with call_spans_module.span("post_commit.records_routing"):
-        routing = semantic_writes._records_routing_from_terms(
-            vault_root, routing_terms, routing_facets
-        )
-    try:
+
+    def observe(routing: Mapping[str, Any] | None) -> None:
         from . import due_state
 
         with (
@@ -5934,8 +5931,32 @@ def op_preserve(
                 observation_aliases=(str(result.path or ""),),
                 facets=routing_facets,
             )
-    except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
-        log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
+
+    from . import due_state_queue, write_advice
+
+    # On the S1 arm the drainer routes the observation as the owner, so its stored route is
+    # owner-level, as a rebuild stores it. There a failure is a lost update, which starts the rebuild.
+    queued = due_state_queue.offer(
+        vault_root,
+        lambda: observe(
+            semantic_writes._records_routing_from_terms(vault_root, routing_terms, routing_facets)
+        ),
+    )
+    if queued and (collector := write_advice.current(vault_root)) is not None:
+        # A store-mode save routes its reply on its request worker, after the commit.
+        payload[write_advice.SLOT_KEY] = collector.defer(
+            semantic_writes.TermsRoutingAdvice(vault_root, routing_terms, routing_facets)
+        )
+        return payload
+    with call_spans_module.span("post_commit.records_routing"):
+        routing = semantic_writes._records_routing_from_terms(
+            vault_root, routing_terms, routing_facets
+        )
+    if not queued:
+        try:
+            observe(routing)
+        except Exception:  # noqa: BLE001 -- due-state advice never breaks Evidence custody
+            log.debug("Evidence observation due-state delta failed (non-fatal)", exc_info=True)
     delivered_routing = semantic_writes._records_routing_for_delivery(
         vault_root, routing
     )
@@ -12255,6 +12276,12 @@ def _carrying_due_state(vault_root: Path, result: Any) -> Any:
     if not isinstance(result, dict) or "due_state" in result:
         return result
     if not active_mutation_committed():
+        return result
+    from . import due_state_queue
+
+    if due_state_queue.serves(vault_root):
+        # The batch's deltas apply on the drainer, so a block here would count before them, and
+        # no reply carries a batch's due block.
         return result
     try:
         from . import due_state as due_state_module
