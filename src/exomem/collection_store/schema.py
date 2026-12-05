@@ -52,7 +52,9 @@ if TYPE_CHECKING:
 #: The schema that adds timeline facts. Its number lives only here, so a migration that merges first
 #: moves it by one line; the migration module reads it.
 TIMELINE_SCHEMA_VERSION = 22
-SCHEMA_VERSION = TIMELINE_SCHEMA_VERSION
+#: The schema that records the id each page waiting for derivation claims; its number lives only here too.
+ID_CLAIMS_SCHEMA_VERSION = 23
+SCHEMA_VERSION = ID_CLAIMS_SCHEMA_VERSION
 #: The first schema with the store-mode tables, ``VAULT_STORE_TABLES``.
 VAULT_STORE_SCHEMA_VERSION = 15
 #: The last schema that changed a table that a store-mode page read reads: 16 gave pages their mtime. A store
@@ -1451,6 +1453,24 @@ def _add_timeline_facts(conn: sqlite3.Connection) -> None:
 
 
 _TRIGGERS_TIMELINE = (*_append_only_triggers("version_effective"), *_append_only_triggers("timeline_points"))
+
+
+def _add_id_claims(conn: sqlite3.Connection) -> None:
+    """Record, on each derivation intent, the id that its page's stored bytes claim.
+
+    A read by id must know every page that holds the id. A page that waits for derivation has no
+    identity row yet, so before this schema a read parsed every waiting page and refused a backlog
+    past ``derivation.UNDERIVED_CAP``. The commit that queues the intent now records the claim in
+    the same transaction, and the drain deletes it with the intent, in the transaction that writes
+    the identity row; an indexed read then finds the waiting pages that could hold an id. ``claim``
+    is the normalized id, '' when the bytes claim none, and NULL when it is not known: a reader
+    parses such a page as before. The intents already queued get their claims here.
+    """
+    conn.execute("ALTER TABLE store_derivation_queue ADD COLUMN claim TEXT")
+    conn.execute("CREATE INDEX store_derivation_queue_by_claim ON store_derivation_queue(claim)")
+    from ..vault_store import derivation
+
+    derivation.fill_claims(conn)
 
 
 def compatibility_ids(version: int | None = None) -> tuple[str, ...]:
