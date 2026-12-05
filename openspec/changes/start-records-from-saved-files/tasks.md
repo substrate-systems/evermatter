@@ -25,7 +25,7 @@
       Verify: a create with 20 imported fields, a create with 13 fields that no import fills, a guessed field added later, the tenth and the eleventh creation of a day, and each key that stays refused.
 - [x] 3.2 Teach the rule of design decision 5 in the served contract and the shipped skill, then regenerate the stamps, plugin skills and descriptors with their own tools.
       Verify: the agent-contract and scaffold suites and each generator's own check.
-- [ ] 3.3 Prove the behaviour on real models with clients that have no hooks, by the eval-loop method. Use several varied invented exports: a wide table, two files that share an id, an export of lookup lists, and a person who said not to file anything.
+- [x] 3.3 Prove the behaviour on real models with clients that have no hooks, by the eval-loop method. Use several varied invented exports: a wide table, two files that share an id, an export of lookup lists, and a person who said not to file anything.
       Verify: the run's record names the cases, the arms and the per-case difference. It counts how often an agent makes the useful tables without being asked, and how often it makes a useless one.
 - [ ] 3.4 Add a user note, deliver with an independent review, repeat the workflow on the released version, then archive this change with `openspec archive`.
       Verify: the strict OpenSpec gate before and after the archive.
