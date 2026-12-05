@@ -82,7 +82,7 @@ def read_files(vault_root, args):
     """The page for one scope of a collection that keeps its items in files."""
     manifest = record_governance.resolve_collection(vault_root, args["collection"])
     bodies = {}
-    result = planning.query(vault_root, manifest, **_query_arguments(args), bodies=bodies)
+    result = _ordinary_query(lambda **query: planning.query(vault_root, manifest, **query, bodies=bodies), args)
     # A file item goes only to a reader of the whole file, so each returned row's body is admitted with it.
     return _page_of(result, manifest, args, (
         (row, row["item_version"], bodies.get(row["plan_id"]), True) for row in result["rows"]))
@@ -122,10 +122,35 @@ def _query_arguments(args):
             "filters": after}
 
 
+def _ordinary_query(query, args):
+    """The ordinary reply for one scope at the largest limit whose reply the ordinary query releases.
+
+    The ordinary query refuses a reply over its own size bound. Halving the limit keeps the rows before the large
+    ones instead of refusing the whole read, and the page says partial. Each try reruns the query, at most
+    log2(limit) more times.
+    """
+    arguments = _query_arguments(args)
+    cut = False
+    while True:
+        try:
+            result = query(**arguments)
+        except CollectionError as error:
+            if error.code != "PLAN_RESPONSE_TOO_LARGE":
+                raise
+            if arguments["limit"] == 1:
+                return {"rows": [], "truncated": True, "unresolved_links": None}
+            arguments["limit"] //= 2
+            cut = True
+            continue
+        if cut:
+            result["truncated"] = True
+        return result
+
+
 def _query_store(writer, args):
     with writer.read_collection(args["collection"], facade_profile="planning") as manifest:
         try:
-            result = planning.query(writer.root, manifest, **_query_arguments(args))
+            result = _ordinary_query(lambda **query: planning.query(writer.root, manifest, **query), args)
         except CollectionError as error:
             if error.code != "QUERY_COST_LIMIT" or "plan_id" in args:
                 raise
@@ -170,12 +195,12 @@ def _reply(scope):
 
 
 def _fill(reply, collection_id, entries, more):
-    """Add each row that fits the wire. A row whose body does not fit keeps its fields and marks the page partial;
-    a row that does not fit even without its body is left out, the rows after it still fill the page, and it is partial.
+    """Add rows in order while they fit the wire. A row whose body does not fit keeps its fields; a row too large for
+    any page is left out. Either marks the page partial.
 
     An entry without a version is a partial reader's: its version covers only what the row releases here.
     """
-    size = _result_bytes(reply)
+    size = empty = _result_bytes(reply)
     for key, values, version, body, body_due in entries:
         for part in ((body, None) if body is not None else (None,)):
             row = {"collection_id": collection_id, "plan_id": key, "values": values, "item_version": version
@@ -189,7 +214,11 @@ def _fill(reply, collection_id, entries, more):
                 break
         else:
             more = True
-            continue
+            # A row that would not fit even an empty page is left out and the page goes on; a row that only
+            # misses the space left ends the page, so the page stays the start of the scope in order.
+            if empty + entry_size > _WIRE_LIMIT:
+                continue
+            break
         more = more or ("body" not in row and (body_due or body is not None))
         reply["rows"].append(row)
         size += entry_size
