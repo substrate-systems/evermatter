@@ -34,7 +34,7 @@ import secrets
 import shutil
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -73,10 +73,12 @@ _CANCELLING_SUFFIX = ".cancelling.json"
 class HeldUploadError(Exception):
     """A stable, content-free refusal to hold or redeem."""
 
-    def __init__(self, code: str, reason: str) -> None:
+    def __init__(self, code: str, reason: str, *, headers: Mapping[str, str] | None = None) -> None:
         super().__init__(reason)
         self.code = code
         self.reason = reason
+        #: Response headers that go with the refusal over HTTP, such as the `Retry-After` of a refusal for room.
+        self.headers = dict(headers or {})
 
 
 @dataclass(frozen=True)
@@ -224,18 +226,27 @@ def quota_refusal(vault_root: Path, binding: str, size: int, limit: int, *, coun
     """The refusal that `hold` would give ``count`` files of ``size`` bytes together, or None when they fit.
 
     A ticket checks it at issue and before its claim, so that a send the hold would refuse leaves the ticket usable.
-    ``limit`` is the ticket's per-file limit, which the session's held total shares.
+    ``limit`` is the ticket's per-file limit, which the session's held total shares. Files that are held together
+    meet the cap on all held bytes at once, so a batch of ``count`` files is checked as a whole.
     """
     held_count, held_bytes = pending_count(_store(vault_root), binding)
     if held_count + count > HOLD_MAX_COUNT or held_bytes + size > limit:
-        return _quota()
+        return _quota(batch=(count, size, limit) if count > 1 else None)
     return None
 
 
-def _quota() -> HeldUploadError:
+def _quota(*, batch: tuple[int, int, int] | None = None) -> HeldUploadError:
+    """The refusal for a session at its hold quota; a batch's refusal names the cap on the files held together."""
+    if batch is None:
+        return HeldUploadError(
+            "HELD_UPLOAD_QUOTA",
+            "this session holds too many uploads; redeem or let some expire first",
+        )
+    count, size, limit = batch
     return HeldUploadError(
         "HELD_UPLOAD_QUOTA",
-        "this session holds too many uploads; redeem or let some expire first",
+        f"these {count} files, {size:,} bytes together, do not fit what one session holds at once: at most "
+        f"{HOLD_MAX_COUNT} files and {limit:,} bytes in all. Redeem or let held uploads expire, or ask for fewer files",
     )
 
 
@@ -245,14 +256,19 @@ def _write_record(store: Path, key: str, record: dict) -> None:
 
 
 @contextmanager
-def _hold_upload_room(vault_root: Path, *, device: int):
+def _refusals_as_held_errors():
+    """Hand a typed refusal to the caller as a held-upload error that keeps its HTTP headers.
+
+    It is the outermost lock context of `hold`, so a refusal for room reads its recorded figures only after
+    the store lock and the allocation lock are released.
+    """
     from .cli_ops import OpError
+    from .disk_report import retry_headers
 
     try:
-        with media_capacity.upload_room(vault_root, device=device) as room:
-            yield room
+        yield
     except OpError as error:
-        raise HeldUploadError(error.code, error.message) from error
+        raise HeldUploadError(error.code, error.message, headers=retry_headers(error)) from error
 
 
 def upload_filename(filename: str) -> str:
@@ -290,7 +306,8 @@ def hold(
     kind = (content_type or "").split(";", 1)[0].strip()[:255] or None
 
     store = _store(vault_root)
-    with FileLock(store / ".lock"), _hold_upload_room(vault_root, device=store.stat().st_dev) as room:
+    with (_refusals_as_held_errors(), FileLock(store / ".lock"),
+          media_capacity.upload_room(vault_root, device=store.stat().st_dev) as room):
         now = _now()
         _sweep(store, now)
         held_count, held_bytes = _usage(store, binding)

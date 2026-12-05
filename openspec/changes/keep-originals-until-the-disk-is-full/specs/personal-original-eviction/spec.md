@@ -1,8 +1,13 @@
+## RENAMED Requirements
+
+- FROM: `### Requirement: A small original meets a hard floor, not the upload floor`
+- TO: `### Requirement: An original of any size meets a hard floor, not the upload floor`
+
 ## MODIFIED Requirements
 
 ### Requirement: Uploads keep a free-space floor on the vault disk
 
-The service SHALL apply the configured `upload_floor_bytes` to hydration allocations on the vault volume and the hard floor to every other payload allocation: multipart spools, resumable parts, final storage copies, signed-container extraction, archive members, direct preserve and held uploads. A refusal SHALL report `MEDIA_SPACE_BUSY` as its own requirement says. A vault without the key SHALL apply no floor.
+The service SHALL apply the configured `upload_floor_bytes` to the hydration of an original above `small_save_bytes` and the hard floor to every other payload allocation: multipart spools, resumable parts, final storage copies, signed-container extraction, archive members, client downloads, direct preserve and held uploads. A refusal SHALL report `MEDIA_SPACE_BUSY` as its own requirement says. A vault without the key SHALL apply no floor.
 
 #### Scenario: An upload that would cross the floor
 
@@ -16,9 +21,9 @@ The service SHALL apply the configured `upload_floor_bytes` to hydration allocat
 - **THEN** another upload or hydration cannot spend that room
 - **AND** a space refusal during commit leaves the full original available to the background retry
 
-### Requirement: A small original meets a hard floor, not the upload floor
+### Requirement: An original of any size meets a hard floor, not the upload floor
 
-An allocation for an original, of any size, SHALL meet only the hard floor: the owner's `small_save_floor_bytes`, else 1 % of the volume, at least the larger of 1 GiB and `max_temporary_bytes` and at most 10 GiB, and never above the upload floor. Hydration of an evicted original SHALL keep the upload floor. The rows that an original causes SHALL follow its floor. A `small_save_bytes` setting SHALL be ignored with one warning.
+An allocation for an original, of any size, SHALL meet only the hard floor: the owner's `small_save_floor_bytes`, else 1 % of the volume, at least the larger of 1 GiB and `max_temporary_bytes` and at most 10 GiB, and never above the upload floor. The hydration of an evicted original above `small_save_bytes` (default 1 MiB) SHALL keep the upload floor; a smaller one meets the hard floor. The rows that an original causes SHALL follow its floor.
 
 #### Scenario: A small save between the two floors
 
@@ -27,9 +32,14 @@ An allocation for an original, of any size, SHALL meet only the hard floor: the 
 
 #### Scenario: Media between the two floors
 
-- **WHEN** free space is in the same range and an evicted original needs hydration
+- **WHEN** free space is in the same range and an evicted original above `small_save_bytes` needs hydration
 - **THEN** the hydration is refused with `MEDIA_SPACE_BUSY` that reports the upload floor
 - **AND** an original saved at the same time is kept
+
+#### Scenario: A small hydration between the two floors
+
+- **WHEN** free space is in the same range and an evicted original at most `small_save_bytes` needs hydration
+- **THEN** the hydration succeeds
 
 #### Scenario: A small save below the hard floor
 
@@ -63,40 +73,54 @@ An allocation for an original, of any size, SHALL meet only the hard floor: the 
 
 #### Scenario: A setting that is not a whole number
 
-- **WHEN** the policy sets `small_save_floor_bytes` to text, a negative number or a fraction
+- **WHEN** the policy sets `small_save_floor_bytes` or `small_save_bytes` to text, a negative number or a fraction
 - **THEN** saves use the volume-sized floor and the log names the key once
-
-#### Scenario: A retired setting
-
-- **WHEN** the policy sets `small_save_bytes`
-- **THEN** saves ignore it and the log names the key once
 
 ## ADDED Requirements
 
-### Requirement: A refusal for room explains itself and wakes eviction
+### Requirement: A refusal for room evicts idle copies first and explains itself
 
-A refusal for room SHALL answer at once with `MEDIA_SPACE_BUSY`, evict nothing inside the request and wake the eviction worker. Its message SHALL name the free space, the floor applied, the size, the bytes that Evermatter's originals and state use, and whether waiting can help. Waiting can help only when an evictable local original exists. An HTTP refusal SHALL carry `Retry-After` only when waiting can help.
+A check that runs before an upload's body SHALL evict idle cached copies for the shortfall, least valuable first, within about two seconds and with no lock held, check the room again, and refuse only if still short. A refusal SHALL wake the eviction worker, read recorded figures only and answer `MEDIA_SPACE_BUSY` with free space, floor, size, bytes evicted and the originals' bytes and count time. Only when the evictable bytes reach the shortfall SHALL it say to retry and carry `Retry-After`.
+
+#### Scenario: Eviction covers the shortfall
+
+- **WHEN** an upload is short of room and idle cached copies hold at least the shortfall
+- **THEN** the request evicts them, finds the room and admits the upload
+
+#### Scenario: Eviction cannot cover the shortfall
+
+- **WHEN** an upload is short of room and the idle cached copies hold less than the shortfall
+- **THEN** the request evicts what it can and refuses with `MEDIA_SPACE_BUSY` that names the bytes evicted
+- **AND** the refusal offers no wait and carries no `Retry-After`
 
 #### Scenario: Nothing can be evicted
 
 - **WHEN** an allocation is refused and no local original can be evicted
 - **THEN** the message says that no stored original can be evicted and offers no wait
-- **AND** the HTTP answer carries no `Retry-After`
 
-#### Scenario: Eviction can free room
+#### Scenario: Eviction is under way but short
 
-- **WHEN** an allocation is refused and an evictable local original exists
-- **THEN** the eviction worker is asked for a pass and the request evicts nothing
-- **AND** the message says that eviction is freeing space and the HTTP answer carries `Retry-After`
+- **WHEN** an allocation is refused, the evictable bytes reach the shortfall, and the eviction worker has been asked for a pass
+- **THEN** the message says that eviction is freeing space and the HTTP answer carries `Retry-After`
+
+#### Scenario: A hold is refused for room
+
+- **WHEN** a held upload is refused for room
+- **THEN** its HTTP answer carries the same figures, and `Retry-After` when waiting can help
 
 ### Requirement: A page without a stored copy reference does not stop the media total
 
-The media total SHALL count a page that names no stored original as 0 bytes, so such a page SHALL NOT make the total unknown. Eviction SHALL keep refusing to evict an original whose companion page has incomplete identity. `evermatter doctor` SHALL name those pages by path.
+The media total SHALL count a page that never named a stored original as 0 bytes, so such a page SHALL NOT make the total unknown. A page that had a binding and lost it SHALL keep the total unknown. Eviction SHALL keep refusing to evict an original whose companion page has incomplete identity. `evermatter doctor` SHALL name those pages by path.
 
 #### Scenario: One companion page has no stored original
 
 - **WHEN** a companion page names no stored original and offload checks the media allowance
 - **THEN** the total is counted and offload is not refused with `MEDIA_ALLOWANCE_UNKNOWN`
+
+#### Scenario: A bound page loses its binding by an edit
+
+- **WHEN** a companion page that held a stored original's binding is edited so that it names none
+- **THEN** the media total is unknown and names that page until a save restores the binding
 
 #### Scenario: Eviction meets a page with incomplete identity
 
@@ -116,6 +140,11 @@ The media total SHALL count a page that names no stored original as 0 bytes, so 
 
 - **WHEN** `upload_files` is called with a `size_bytes` while the session holds its quota
 - **THEN** it refuses with `HELD_UPLOAD_QUOTA` and issues no ticket
+
+#### Scenario: The collection store is busy
+
+- **WHEN** `upload_files` is called while the collection store's writer is busy with other commits
+- **THEN** it issues the ticket without waiting for the store, because the ticket commits no page
 
 ### Requirement: A send that kept nothing leaves its ticket usable
 
@@ -147,7 +176,7 @@ A one-shot send that is refused with no byte kept SHALL leave the ticket usable 
 
 ### Requirement: Several files take one upload call
 
-`upload_files` SHALL take up to eight files in `uploads`, each with `filename`, `size_bytes` and optional `expected_sha256` and `description`, and share the lane, scope and category. It SHALL check room, size and the hold quota for the files together before it issues anything, and SHALL issue one ticket per file in the given order, or none and say why. A top-level `filename` or `size_bytes` with `uploads` SHALL be refused by name.
+`upload_files` SHALL take up to eight files in `uploads`, each with `filename`, `size_bytes` and optional `expected_sha256` and `description`, under one lane, scope and category. Before issuing it SHALL check the disk floor for all files together, the media allowance for the files offload stores, and the hold quota for files held together, not tickets that save on arrival. It SHALL issue one ticket per file in order, or none and say why. A top-level file field with `uploads` is refused by name.
 
 #### Scenario: Four files in one call
 
@@ -158,6 +187,21 @@ A one-shot send that is refused with no byte kept SHALL leave the ticket usable 
 
 - **WHEN** each file fits above the hard floor but the four together do not
 - **THEN** `upload_files` refuses with `MEDIA_SPACE_BUSY` naming the four files and issues no ticket
+
+#### Scenario: A held batch above the hold quota
+
+- **WHEN** four files would be held together and the session may hold three
+- **THEN** `upload_files` refuses with `HELD_UPLOAD_QUOTA`, says that one session holds at most three files and the stated bytes in all, and issues no ticket
+
+#### Scenario: A batch that saves each file on arrival
+
+- **WHEN** `upload_files` is called with a scope and category and more files than the hold quota allows
+- **THEN** the tickets are issued, because each send saves its file and releases its hold
+
+#### Scenario: A batch above the media allowance
+
+- **WHEN** each file fits what remains of the media allowance and the files together do not
+- **THEN** `upload_files` refuses with `MEDIA_ALLOWANCE_EXCEEDED` and issues no ticket
 
 #### Scenario: One ticket of a batch
 
@@ -180,21 +224,41 @@ A one-shot send that is refused with no byte kept SHALL leave the ticket usable 
 
 ### Requirement: The owner can read the disk use by category
 
-One function SHALL report free space and bytes by category: originals, cached media, state, backups and other use of the disk. `evermatter doctor` SHALL print it and the media status SHALL carry it. A figure that cannot be read SHALL be null, never 0.
+One function SHALL report free space and bytes for originals, state, backups and other use, with cached copies as a part of the originals, never a category. `evermatter doctor` SHALL print it and the media status SHALL carry it. An unreadable figure SHALL be null, never 0, and each walk SHALL stop after a bounded time. State and backups leave the other use only on the vault's volume. A figure from the inventory SHALL carry its time; the other use is null when figures disagree.
 
 #### Scenario: A figure that was never counted
 
 - **WHEN** the originals were never inventoried
 - **THEN** the report shows the originals and the other use as null
 
+#### Scenario: The state directory is on another volume
+
+- **WHEN** the state directory is on a different volume than the vault
+- **THEN** its bytes are not taken from the vault volume's used bytes
+
+#### Scenario: The inventory is older than the volume
+
+- **WHEN** the recorded originals and the state exceed the volume's used bytes
+- **THEN** the other use is null and the originals carry the time of their inventory
+
 ### Requirement: The owner is warned before saves fail
 
-`read_instructions` and `recall_context` SHALL carry one owner-only line on a local personal service when free space is below the larger of twice the hard floor and 3 % of the volume, or when the oldest open queued save is older than 5 minutes. The line SHALL lead with the outcome. An unknown reading SHALL raise no warning.
+`read_instructions` and `recall_context` SHALL carry one owner-only line on a local personal service when free space is below the larger of twice the hard floor and 3 % of the volume, or the oldest open queued save is older than 5 minutes. A vault with no upload floor SHALL be measured against the volume-sized floor, and the line says so. Below its upload floor, a vault with evicted originals SHALL be told they cannot come back until space frees. An unknown reading raises no warning.
 
 #### Scenario: Free space nears the floor
 
 - **WHEN** free space is below twice the hard floor and above the hard floor
 - **THEN** `read_instructions` and `recall_context` carry the line before any upload is refused
+
+#### Scenario: A vault with no upload floor
+
+- **WHEN** a vault with no `upload_floor_bytes` has free space below twice the volume-sized floor
+- **THEN** the line reports the free space and that no floor is set
+
+#### Scenario: Evicted originals below the upload floor
+
+- **WHEN** free space is below the upload floor and some originals are evicted
+- **THEN** the line says that evicted files cannot come back until the upload floor is free
 
 #### Scenario: A cloud cell or a non-owner
 

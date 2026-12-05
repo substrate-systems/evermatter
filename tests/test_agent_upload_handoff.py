@@ -2103,9 +2103,13 @@ def test_a_send_refused_for_room_leaves_the_ticket_usable_after_room_returns(upl
     assert _post(upload_env, descriptor, data).status_code == 201
 
 
-@pytest.mark.parametrize("waiting_can_help", [True, False])
-def test_a_refusal_for_room_asks_for_a_retry_only_when_waiting_can_help(upload_env, monkeypatch, waiting_can_help):
-    # Catches a Retry-After that promises room no eviction will free, or its absence where eviction is under way.
+@pytest.mark.parametrize(("evictable", "waiting_can_help"), [(10 * _GiB, True), (1, False), (0, False)],
+                         ids=["covers-the-shortfall", "falls-short-of-it", "nothing-to-evict"])
+def test_a_refusal_for_room_asks_for_a_retry_only_when_waiting_can_help(
+    upload_env, monkeypatch, evictable, waiting_can_help,
+):
+    # Catches a Retry-After that promises room no eviction will free, including when some copy can be evicted
+    # but not enough, or its absence where eviction is under way.
     from exomem import media_store
 
     vault = upload_env[0]
@@ -2113,13 +2117,31 @@ def test_a_refusal_for_room_asks_for_a_retry_only_when_waiting_can_help(upload_e
     _disk(vault, monkeypatch, free=free)
     descriptor = _prepare(upload_env, _TWO_MIB)
     free[0] = _HARD_FLOOR - _GiB
-    monkeypatch.setattr(media_store, "evictable_bytes", lambda _vault: 1 if waiting_can_help else 0)
+    monkeypatch.setattr(media_store, "evictable_bytes", lambda _vault: evictable)
 
     refused = _post(upload_env, descriptor, _TWO_MIB)
 
     assert refused.status_code == 503
     assert ("Retry-After" in refused.headers) is waiting_can_help
     assert refused.json()["code"] == "MEDIA_SPACE_BUSY"
+
+
+def test_a_hold_refused_for_room_answers_with_the_retry_hint_and_the_figures(upload_env, monkeypatch):
+    # Catches a hold that turns the refusal for room into a bare quota-style error with no Retry-After and no figures.
+    from exomem import media_store
+
+    vault, who, *_ = upload_env
+    free = [_HARD_FLOOR - _GiB]
+    _disk(vault, monkeypatch, free=free)
+    monkeypatch.setattr(media_store, "evictable_bytes", lambda _vault: 10 * _GiB)
+
+    with principal.request_scope(who), pytest.raises(held_uploads.HeldUploadError) as refused:
+        held_uploads.hold(vault, BytesIO(_TWO_MIB), lane="source", filename="big.bin", content_type=None,
+                          max_bytes=len(_TWO_MIB))
+
+    assert refused.value.code == "MEDIA_SPACE_BUSY"
+    assert refused.value.headers.get("Retry-After")
+    assert f"{_HARD_FLOOR - _GiB:,} bytes free" in refused.value.reason
 
 
 def _open_session(app, descriptor, data, *, request_id=None):
@@ -2265,7 +2287,40 @@ def test_a_batch_the_hold_quota_has_no_room_for_is_refused_whole(upload_env, mon
     refused = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(_files(4)))
 
     assert refused["is_error"] and "HELD_UPLOAD_QUOTA" in refused["text"]
+    # The refusal says that the cap is on the files held together, so the agent can split the batch.
+    assert "4 files" in refused["text"] and "at most 3 files" in refused["text"]
     assert not list(private_state.store(upload_env[0], upload_handoff.STORE_DIRNAME).glob("*.json"))
+
+
+def test_a_batch_that_saves_each_file_on_arrival_is_not_refused_by_the_hold_quota_of_the_whole(
+    upload_env, monkeypatch, tmp_path,
+):
+    # Catches a summed hold quota on tickets whose sends save and release each hold: four 3-byte files that
+    # never sit held together would be refused for a 10-byte total they cannot reach.
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "10")
+
+    held = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(_files(4)))
+    saved = _upload_files(upload_env, monkeypatch, tmp_path,
+                          _batch_call(_files(4), lane="evidence", scope="field", category="samples"))
+
+    assert held["is_error"] and "HELD_UPLOAD_QUOTA" in held["text"] and "10 bytes in all" in held["text"]
+    assert not saved["is_error"], saved["text"]
+    assert len(saved["tickets"]) == 4
+
+
+def test_a_batch_asks_the_allowance_about_its_total_not_each_file_alone(upload_env, monkeypatch, tmp_path):
+    # Catches a batch whose files each fit the media allowance and together do not: every ticket would be issued.
+    from exomem import media_store
+
+    asked = []
+    monkeypatch.setattr(media_store, "allowance_charges", lambda _vault, _lane, files: [size for _name, size in files])
+    monkeypatch.setattr(media_store, "upload_refusal",
+                        lambda _vault, size, _name, _lane, **kwargs: asked.append((size, kwargs.get("together"))))
+
+    reply = _upload_files(upload_env, monkeypatch, tmp_path, _batch_call(_files(3, size=5)))
+
+    assert not reply["is_error"], reply["text"]
+    assert asked == [(5, 10)] * 3
 
 
 def test_a_file_the_batch_cannot_ticket_takes_back_the_tickets_issued_before_it(upload_env, monkeypatch, tmp_path):

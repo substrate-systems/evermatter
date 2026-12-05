@@ -1139,7 +1139,9 @@ def classify(vault: Path, rel: str, data: bytes, *, selected: Basis,
     except (ValueError, UnicodeError) as error:
         return PageFacts(side=_unknown(rel, error, flagged=True, owned=owned, binary_rel=prior_binary))
     binding = None
-    names = "stored_object" in fields
+    # A page that had a binding and no longer names a reference may have lost it by an edit, so its bytes stay in
+    # the total as unknown instead of leaving it as a page that never named an original.
+    names = prior_binary is not None or "stored_object" in fields
     if owned:
         try:
             binding = _derive(vault, rel, data, fields, marker, selected=selected, placements=placements,

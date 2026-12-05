@@ -11,13 +11,30 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_media_store import _configure, _offload, selected_store as selected_store
+from test_media_store import _configure, _offload, _volume
+from test_media_store import _stored as _cached
+from test_media_store import selected_store as selected_store
 from test_original_fixity import _stored
 from test_upload_sessions import _client
 
 from exomem import (
-    artifact_lifecycle, held_fs, media_bindings, media_jobs, media_replicas, media_store, original_pool, originals,
-    personal_eviction, preserve, state_paths, upload_sessions, upload_stage, vault as vault_files,
+    artifact_lifecycle,
+    held_fs,
+    media_bindings,
+    media_capacity,
+    media_jobs,
+    media_replicas,
+    media_store,
+    original_pool,
+    originals,
+    personal_eviction,
+    preserve,
+    state_paths,
+    upload_sessions,
+    upload_stage,
+)
+from exomem import (
+    vault as vault_files,
 )
 from exomem.__main__ import _media_replicas_main
 from exomem.cli_ops import OpError
@@ -334,6 +351,39 @@ def test_upload_space_floor_refuses_before_leaving_an_original(vault, selected_s
     assert not list(upload_stage.stage_root(vault).glob("*.part"))
     assert not list(vault.rglob("recording.txt"))
     assert not list(state_paths.vault_state_dir(vault).rglob("*.part"))
+
+
+def _short_of_room(vault, selected_store, monkeypatch, *, cached_bytes):
+    """A vault 2,096 bytes short of room for a ten-byte upload, with one idle cached original of ``cached_bytes``."""
+    _configure(selected_store, vault, upload_floor_bytes=10_000, minimum_idle_seconds=0, eviction_settle_seconds=0)
+    cached = _cached(vault, "cached", cached_bytes)
+    # 12,000 bytes free before the cached copy leaves; the upload's one allocation unit and the floor need more.
+    monkeypatch.setattr(shutil, "disk_usage", _volume(100_000, 88_000 - cached_bytes, cached))
+    return cached
+
+
+def test_an_upload_short_of_room_evicts_idle_cached_copies_before_it_is_refused(vault, selected_store, monkeypatch):
+    """Catches a refusal for room that a cached copy could have covered: the request evicts, then checks again."""
+    cached = _short_of_room(vault, selected_store, monkeypatch, cached_bytes=6_000)
+
+    media_capacity.require_room(vault, 10)
+
+    assert originals.original_state(vault, cached).state == "evicted"
+
+
+def test_an_upload_that_eviction_cannot_make_room_for_is_refused_with_what_was_evicted(
+    vault, selected_store, monkeypatch,
+):
+    """Catches a refusal that hides the eviction it tried, or one that drops because the copy was too small."""
+    cached = _short_of_room(vault, selected_store, monkeypatch, cached_bytes=600)
+
+    with pytest.raises(OpError) as refused:
+        media_capacity.require_room(vault, 10)
+
+    assert refused.value.code == "MEDIA_SPACE_BUSY"
+    assert originals.original_state(vault, cached).state == "evicted"
+    assert "evicted 600 bytes" in refused.value.message and "still short" in refused.value.message
+    assert refused.value.details["evicted_bytes"] == 600 and refused.value.details["waiting_can_help"] is False
 
 
 def test_single_request_upload_reports_vault_pressure(vault, selected_store, monkeypatch):

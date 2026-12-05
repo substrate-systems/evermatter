@@ -5334,6 +5334,22 @@ def test_a_suffixless_upload_of_a_pooled_archive_is_not_charged_to_the_allowance
     assert media_store.upload_refusal(vault, 5_000, "scan.pdf", "source") is not None
 
 
+def test_a_batch_is_admitted_on_the_total_of_the_files_that_the_allowance_charges(vault: Path, selected_store):
+    """Catches a batch whose every file fits what remains of the allowance but whose files together do not,
+    and an Evidence note, which the volume keeps, counted into that total."""
+    from exomem import media_store
+
+    used = _recorded_by_a_batch(vault)
+    values, config = selected_store
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + 1_000}}}))
+
+    assert media_store.upload_refusal(vault, 600, "first.pdf", "source") is None
+    assert media_store.allowance_charges(vault, "source", [("first.pdf", 600), ("second.pdf", 600)]) == [600, 600]
+    refused = media_store.upload_refusal(vault, 600, "first.pdf", "source", together=600)
+    assert isinstance(refused, str) and "the batch's 1,200 bytes exceed" in refused
+    assert media_store.allowance_charges(vault, "evidence", [("minutes.md", 600), ("second.pdf", 600)]) == [0, 600]
+
+
 def test_an_unreadable_pool_marker_admits_a_suffixless_upload_as_unknown(vault: Path, selected_store, monkeypatch):
     """Defect: the pool marker read raises a held-filesystem error that the admission check did not catch, so an
     unreadable marker failed the upload instead of admitting it as unknown."""

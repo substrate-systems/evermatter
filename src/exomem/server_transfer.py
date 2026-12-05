@@ -1179,7 +1179,7 @@ async def _hold_ticket_upload(
             raise
         return http_status_for(exc.code), {"code": exc.code, "reason": exc.message}, disk_report.retry_headers(exc)
     except held_uploads.HeldUploadError as exc:
-        return _held_upload_status(exc.code), {"code": exc.code, "reason": exc.reason}, {}
+        return _held_upload_status(exc.code), {"code": exc.code, "reason": exc.reason}, exc.headers
 
 
 # Raw, so a JS escape reaches the browser as written instead of being read by Python.
@@ -1677,6 +1677,7 @@ def register_transfer_routes(
                 return JSONResponse(
                     {"code": exc.code, "reason": exc.reason},
                     status_code=_held_upload_status(exc.code),
+                    headers=exc.headers,
                 )
             return JSONResponse(held, status_code=201)
         from . import archive_members

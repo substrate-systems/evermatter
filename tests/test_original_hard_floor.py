@@ -1,8 +1,9 @@
-"""Every original meets only the hard floor; only hydration meets the upload floor.
+"""Every original meets only the hard floor; a hydration above the small-save size meets the upload floor.
 
 The upload floor is sized for media that fills the disk faster than eviction frees it. A file the owner
 attaches is kept by its exact bytes while the disk has real headroom, whatever its size. The hard floor
-stops the disk actually filling and is sized from the real volume.
+stops the disk actually filling and is sized from the real volume. An evicted original that comes back
+to the disk meets the upload floor unless it is as small as a small save.
 """
 
 import io
@@ -111,16 +112,35 @@ def test_a_vault_without_an_upload_floor_applies_no_floor(vault, monkeypatch):  
     assert (vault / save_evidence(vault, b"x" * MiB).path).read_bytes() == b"x" * MiB
 
 
-def test_hydration_between_the_floors_is_refused_while_a_new_original_is_kept(vault, monkeypatch):  # noqa: F811
-    """Catches a hard floor that lets an evicted original hydrate into the room that the upload floor protects."""
+@pytest.mark.parametrize(("size", "refused"), [(MiB, False), (2 * MiB, True)],
+                         ids=["at-the-small-save-size", "above-it"])
+def test_hydration_between_the_floors_is_refused_above_the_small_save_size_only(
+    vault, monkeypatch, size, refused,  # noqa: F811
+):
+    """Catches a hydration of a large original that fills the room the upload floor protects, and one that
+    refuses a small original the disk has room for. A new original of the same size is kept in both cases."""
     personal_vault_with_floor(vault, monkeypatch, free=HARD_FLOOR + 10 * GiB)
     device = vault.stat().st_dev
-    chunk = [b"x" * MiB]
+    chunk = [b"x" * size]
 
-    assert list(media_capacity.metered_chunks(vault, device, iter(chunk), upload_size=MiB)) == chunk
-    with pytest.raises(OpError, match=f"{UPLOAD_FLOOR:,}-byte floor") as refused:
-        list(media_capacity.metered_chunks(vault, device, iter(chunk), upload_size=MiB, hydration=True))
-    assert refused.value.code == media_capacity.UPLOAD_SPACE_BUSY
+    assert list(media_capacity.metered_chunks(vault, device, iter(chunk), upload_size=size)) == chunk
+    if not refused:
+        assert list(media_capacity.metered_chunks(vault, device, iter(chunk), upload_size=size, hydration=True)) == chunk
+        return
+    with pytest.raises(OpError, match=f"{UPLOAD_FLOOR:,}-byte floor") as short:
+        list(media_capacity.metered_chunks(vault, device, iter(chunk), upload_size=size, hydration=True))
+    assert short.value.code == media_capacity.UPLOAD_SPACE_BUSY
+
+
+def test_the_owner_sets_the_size_up_to_which_a_hydration_meets_only_the_hard_floor(vault, monkeypatch):  # noqa: F811
+    """Catches a `small_save_bytes` setting that changes nothing, so a hydration cannot be given more or less room."""
+    personal_vault_with_floor(vault, monkeypatch, free=HARD_FLOOR + 10 * GiB, policy={"small_save_bytes": 4 * MiB})
+    device = vault.stat().st_dev
+
+    admitted = [b"x" * (3 * MiB)]
+    assert list(media_capacity.metered_chunks(vault, device, iter(admitted), upload_size=3 * MiB, hydration=True)) == admitted
+    with pytest.raises(OpError, match=f"{UPLOAD_FLOOR:,}-byte floor"):
+        list(media_capacity.metered_chunks(vault, device, iter([b"x" * (5 * MiB)]), upload_size=5 * MiB, hydration=True))
 
 
 @pytest.mark.parametrize("policy", [
@@ -140,20 +160,6 @@ def test_an_invalid_hard_floor_setting_is_sized_from_the_volume_and_warns_once(v
     assert (vault / first.path).read_bytes() == b"x" * MiB
     assert media_capacity.floors(vault) == (UPLOAD_FLOOR, HARD_FLOOR)
     assert len([r for r in caplog.records if r.name == media_capacity.log.name]) == 1
-
-
-def test_the_retired_small_save_size_is_ignored_with_one_warning(vault, monkeypatch, caplog):  # noqa: F811
-    """Catches a policy that still sets the retired size and silently changes nothing, or warns on every save."""
-    personal_vault_with_floor(vault, monkeypatch, free=HARD_FLOOR + GiB, policy={"small_save_bytes": 1024})
-    media_capacity._warn_once.cache_clear()
-
-    with caplog.at_level(logging.WARNING, logger=media_capacity.log.name):
-        saved = save_evidence(vault, b"x" * (2 * MiB))
-        save_evidence(vault, b"y" * (2 * MiB), "second.bin")
-
-    assert (vault / saved.path).read_bytes() == b"x" * (2 * MiB)
-    warned = [r.getMessage() for r in caplog.records if r.name == media_capacity.log.name]
-    assert len(warned) == 1 and "small_save_bytes" in warned[0]
 
 
 def configure_floor(served, tmp_path, monkeypatch, *, free):  # noqa: F811

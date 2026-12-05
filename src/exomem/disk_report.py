@@ -1,8 +1,8 @@
 """Where the vault's disk goes, and when the owner should hear that it is running low.
 
 One function reads free space and bytes by category for `evermatter doctor` and `inspect_memory media.status`.
-A figure that cannot be read is None, never zero. Writes that a floor refuses use `refusal_facts`, which
-reads only recorded and cheap figures so that the refusal answers at once.
+A figure that cannot be read is None, never zero. A write that a floor refuses reads only recorded figures, so it
+answers at once; the status report reads the disk, each walk within a time budget.
 """
 
 from __future__ import annotations
@@ -10,7 +10,9 @@ from __future__ import annotations
 import logging
 import os
 import shutil
+import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from . import media_capacity
@@ -18,7 +20,7 @@ from .cli_ops import OpError
 
 log = logging.getLogger(__name__)
 
-#: What an HTTP refusal for room tells a client to wait when evictable originals exist: the woken eviction
+#: What an HTTP refusal for room tells a client to wait when eviction can cover the shortfall: the woken eviction
 #: worker starts within a second, and one pass frees room well inside this window.
 SPACE_RETRY_AFTER_SECONDS = 30
 #: A queued save that waits longer than this is a failing write path, and the owner hears of it.
@@ -31,67 +33,122 @@ _BACKUP_DIRECTORY = "backups"
 _BACKUP_SUFFIX = ".bak"
 #: A statvfs block count is in 512-byte units, whatever the filesystem's block size.
 _BLOCK_UNIT = 512
+#: Each walk of the status report (the state directory, the cached copies) stops after this long; its figure is then unknown.
+STATUS_WALK_SECONDS = 1.0
 
 
 @dataclass(frozen=True, slots=True)
 class RefusalFacts:
-    """What a refused write says about the disk besides the floor: Evermatter's bytes, and whether waiting helps."""
+    """What a refused write says about the disk besides the floor, all recorded: the originals' bytes and when
+    they were counted, and the cached bytes that eviction could free."""
 
-    evermatter_bytes: int | None
-    waiting_can_help: bool
+    originals_bytes: int | None
+    originals_as_of: str | None
+    evictable_bytes: int | None
+
+
+def _explained(name: str) -> property:
+    """An attribute of the refusal that reads its recorded figures on first use, never when it is raised."""
+
+    def read(self: SpaceRefusal):
+        self.explain()
+        return self.__dict__[f"_{name}"]
+
+    def write(self: SpaceRefusal, value) -> None:
+        self.__dict__[f"_{name}"] = value
+
+    return property(read, write)
 
 
 class SpaceRefusal(OpError):
     """The refusal of an allocation that would leave less than the floor free: `MEDIA_SPACE_BUSY`.
 
-    It is raised inside the allocation lock from the room's own figures alone. `explain` adds what the owner needs
-    to act, which walks the state directory, so `upload_room` calls it after it has released the lock. It also
-    wakes the eviction worker, which frees room off the request, and answers at once. The message says whether
-    waiting can help: only when evictable local originals exist.
+    It is raised inside the allocation lock from the room's own figures alone, and wakes the eviction worker for
+    the rest. `make_room` evicts idle cached copies for the shortfall, with no lock held. The message, details and
+    remediation read the recorded figures on first use, which is after the caller has released its locks: they say
+    whether waiting can help, which is only when the evictable copies cover the shortfall.
     """
 
-    def __init__(self, vault: Path | None, *, free: int, floor: int, size: int | None, needed: int | None,
+    message = _explained("message")
+    details = _explained("details")
+    remediation = _explained("remediation")
+
+    def __init__(self, vault: Path | None, *, free: int, floor: int, size: int | None, needed: int,
                  reserved: int, hydration: bool, files: int = 1) -> None:
         self.vault = vault
         self.explained = False
+        #: The bytes that `make_room` evicted before this refusal was raised again.
+        self.evicted = 0
         self._figures = {"free": free, "floor": floor, "size": size, "needed": needed, "reserved": reserved,
                          "hydration": hydration, "files": files}
         super().__init__(media_capacity.UPLOAD_SPACE_BUSY, "", details={})
         self._say(None)
+        if vault is not None:
+            from . import media_worker
+
+            media_worker.request_eviction(vault)
+
+    @property
+    def shortfall(self) -> int:
+        """The bytes that must come free for this allocation to meet its floor."""
+        figures = self._figures
+        return figures["needed"] + figures["reserved"] + figures["floor"] - figures["free"]
+
+    def make_room(self) -> int:
+        """Evict idle cached copies, least valuable first, for the shortfall; the bytes freed. Hold no lock."""
+        if self.vault is None or self.shortfall <= 0:
+            return 0
+        from . import media_store
+
+        try:
+            return media_store.evict_for_room(self.vault, self.shortfall)
+        except Exception:  # noqa: BLE001 - the refusal must still answer; the worker's own pass evicts later
+            log.debug("could not evict for room", exc_info=True)
+            return 0
 
     def explain(self) -> SpaceRefusal:
-        """Name Evermatter's own bytes and whether waiting can help; wake the eviction worker. Idempotent."""
+        """Read the recorded figures and say whether waiting can help. Idempotent."""
         if not self.explained:
             self.explained = True
             self._say(refusal_facts(self.vault))
         return self
 
-    def _say(self, facts) -> None:
+    def _say(self, facts: RefusalFacts | None) -> None:
         figures = self._figures
         free, floor, size, needed = figures["free"], figures["floor"], figures["size"], figures["needed"]
         held = f" Other uploads have reserved {figures['reserved']:,} bytes." if figures["reserved"] else ""
-        used = "" if facts is None or facts.evermatter_bytes is None else (
-            f" Evermatter's originals and state use {facts.evermatter_bytes:,} bytes.")
+        freed = f" Evermatter evicted {self.evicted:,} bytes of stored copies for this, and the room is still short." \
+            if self.evicted else ""
+        used = "" if facts is None or facts.originals_bytes is None else (
+            f" Evermatter's stored originals used {facts.originals_bytes:,} bytes when last counted"
+            + (f" ({facts.originals_as_of})." if facts.originals_as_of else "."))
         files = figures["files"]
-        allocation = "" if needed is None else f" {'needs' if files == 1 else 'need'} {needed:,} bytes of allocation"
+        allocation = f" {'needs' if files == 1 else 'need'} {needed:,} bytes of allocation"
         what = ("The hydration" if figures["hydration"]
                 else "An upload" if size is None else f"The {size:,}-byte original" if files == 1
                 else f"The {files} files, {size:,} bytes together,")
-        waiting = facts is not None and facts.waiting_can_help
-        if facts is None:
+        evictable = None if facts is None else facts.evictable_bytes
+        waiting = evictable is not None and evictable >= self.shortfall
+        if evictable is None:
             advice = "Free disk space on the vault's volume, or lower the floor."
         elif waiting:
             advice = "Eviction of local originals is freeing space now; retry shortly."
+        elif evictable > 0:
+            advice = (f"Eviction can free at most {evictable:,} of the {self.shortfall:,} bytes this needs; "
+                      "free disk space on the vault's volume, or lower the floor.")
         else:
             advice = "No stored original can be evicted to free space; free disk space on the vault's volume, or lower the floor."
-        self.message = (f"Not kept: the vault has {free:,} bytes free and keeps a {floor:,}-byte floor.{held}{used} "
+        self._message = (f"Not kept: the vault has {free:,} bytes free and keeps a {floor:,}-byte floor.{held}{freed}{used} "
                         f"{what}{allocation}. {advice}")
         # The advice is the message's last sentence; a second copy would be rendered after it.
-        self.remediation = None
-        self.details = {"free_bytes": free, "floor_bytes": floor, "size_bytes": size,
-                        "evermatter_bytes": None if facts is None else facts.evermatter_bytes,
+        self._remediation = None
+        self._details = {"free_bytes": free, "floor_bytes": floor, "size_bytes": size,
+                        "shortfall_bytes": self.shortfall, "evicted_bytes": self.evicted,
+                        "evictable_bytes": evictable,
+                        "originals_bytes": None if facts is None else facts.originals_bytes,
+                        "originals_as_of": None if facts is None else facts.originals_as_of,
                         "waiting_can_help": waiting}
-        self.args = (f"{media_capacity.UPLOAD_SPACE_BUSY}: {self.message}",)
+        self.args = (f"{media_capacity.UPLOAD_SPACE_BUSY}: {self._message}",)
 
 
 def retry_headers(error: OpError) -> dict[str, str]:
@@ -101,11 +158,16 @@ def retry_headers(error: OpError) -> dict[str, str]:
     return {}
 
 
-def _allocated(path: Path) -> int:
-    """The bytes the volume allocates to the tree under ``path``; a file that vanishes mid-walk counts nothing."""
+def _allocated(path: Path, deadline: float) -> int:
+    """The bytes the volume allocates to the tree under ``path``; a file that vanishes mid-walk counts nothing.
+
+    Raises `TimeoutError` once ``deadline`` (a monotonic time) has passed, so the walk never outlasts its budget.
+    """
     total = 0
     pending = [path]
     while pending:
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"counting {path.name} took longer than the status budget")
         try:
             with os.scandir(pending.pop()) as entries:
                 for entry in entries:
@@ -121,63 +183,69 @@ def _allocated(path: Path) -> int:
     return total
 
 
-def _state_bytes(vault: Path) -> tuple[int | None, int | None]:
-    """The allocated bytes of the vault's machine-local state, and of the backups within it; None when unreadable."""
+@dataclass(frozen=True, slots=True)
+class _State:
+    """The allocated bytes of the machine-local state and of the backups within it, and whether they share the
+    vault's volume; None where the walk failed or ran out of time."""
+
+    state: int | None
+    backups: int | None
+    on_vault_volume: bool | None
+
+
+def _state_bytes(vault: Path) -> _State:
     from .state_paths import vault_state_dir
 
+    deadline = time.monotonic() + STATUS_WALK_SECONDS
     try:
         directory = vault_state_dir(vault)
         if not directory.is_dir():
-            return 0, 0
+            return _State(0, 0, True)
+        same = directory.stat().st_dev == vault.stat().st_dev
         state = backups = 0
         with os.scandir(directory) as entries:
             for entry in entries:
-                size = _allocated(Path(entry.path)) if entry.is_dir(follow_symlinks=False) \
+                size = _allocated(Path(entry.path), deadline) if entry.is_dir(follow_symlinks=False) \
                     else entry.stat(follow_symlinks=False).st_blocks * _BLOCK_UNIT
                 if entry.name == _BACKUP_DIRECTORY or entry.name.endswith(_BACKUP_SUFFIX):
                     backups += size
                 else:
                     state += size
-        return state, backups
-    except (OSError, ValueError):
-        return None, None
+        return _State(state, backups, same)
+    except (OSError, ValueError, TimeoutError):
+        return _State(None, None, None)
 
 
 def refusal_facts(vault: Path | None) -> RefusalFacts:
-    """The cheap facts a refused write reports; the refusal also asks the eviction worker for a pass.
+    """The recorded figures a refused write reports.
 
-    Evermatter's bytes are its recorded originals plus its state, or None when the originals were never counted.
-    Waiting helps only when eviction could free a cached original.
+    Every figure is a recorded one: the last inventory of the originals and one sum over the ledger's cached-copy
+    rows. Nothing walks the state directory or reads a file, so a refusal answers at once.
     """
     if vault is None:
-        return RefusalFacts(None, False)
-    from . import media_store, media_worker
+        return RefusalFacts(None, None, None)
+    from . import media_store
 
-    try:
-        media_worker.request_eviction(vault)
-    except Exception:  # noqa: BLE001 - the refusal must still answer; the worker's own timer runs eviction
-        log.debug("could not ask for an eviction pass", exc_info=True)
     recorded = media_store.recorded_local_originals(vault)
-    state, backups = _state_bytes(vault)
-    known = recorded is not None and state is not None and backups is not None
-    evictable = media_store.evictable_bytes(vault)
-    return RefusalFacts(
-        recorded["bytes"] + state + backups if known else None,
-        bool(evictable),
-    )
+    return RefusalFacts(None if recorded is None else recorded["bytes"],
+                        None if recorded is None else recorded["observed_at"],
+                        media_store.evictable_bytes(vault))
 
 
 def report(vault: Path) -> dict[str, object]:
     """Free space, the floors and bytes by category for the vault's volume, each figure None when unknown.
 
-    Every category counts allocated bytes except `originals`, which counts the plaintext bytes that the last
-    inventory recorded for the bound originals on the volume, cached copies included. `derived_cache` is the
-    allocated bytes of the cached copies of stored originals, a part of `originals` that eviction can free.
-    `other` is the volume's used bytes less originals, state and backups, so it counts everything else on the disk.
+    The categories are disjoint. `originals` is the plaintext bytes that the last inventory recorded for the bound
+    originals on the volume, as of `originals_observed_at`; `state` and `backups` are allocated bytes read now.
+    `other` is the volume's used bytes now less those, so it counts everything else on the disk. It is None when
+    an input is unknown or the inputs disagree (they sum to more than the used bytes), and `other_as_of` names
+    the inventory time that it rests on. State on another volume is not subtracted from this one.
+    `cached_originals_bytes` is a part of `originals` that eviction can free, not a category.
     """
     from . import media_store
 
     vault = Path(vault).resolve()
+    measured_at = datetime.now(UTC).isoformat(timespec="seconds")
     try:
         usage = shutil.disk_usage(vault)
         total, free, used = usage.total, usage.free, usage.used
@@ -189,15 +257,19 @@ def report(vault: Path) -> dict[str, object]:
     except (OSError, ValueError):
         pass
     recorded = media_store.recorded_local_originals(vault)
-    state, backups = _state_bytes(vault)
+    state = _state_bytes(vault)
     try:
-        cached: int | None = media_store.cached_bytes(vault)
-    except (media_store.MediaStoreError, OSError):
+        cached: int | None = media_store.cached_bytes(vault, seconds=STATUS_WALK_SECONDS)
+    except (media_store.MediaStoreError, OSError, TimeoutError):
         cached = None
     originals = None if recorded is None else recorded["bytes"]
-    parts = (originals, state, backups)
-    other = None if used is None or any(part is None for part in parts) else max(used - sum(parts), 0)
+    if used is None or originals is None or state.on_vault_volume is None:
+        other = None
+    else:
+        counted = originals + (state.state + state.backups if state.on_vault_volume else 0)
+        other = used - counted if used >= counted else None
     return {
+        "measured_at": measured_at,
         "total_bytes": total,
         "free_bytes": free,
         "used_bytes": used,
@@ -205,12 +277,14 @@ def report(vault: Path) -> dict[str, object]:
         "upload_floor_bytes": None if floors is None else floors[0],
         "categories": {
             "originals": originals,
-            "derived_cache": cached,
-            "state": state,
-            "backups": backups,
+            "state": state.state,
+            "backups": state.backups,
             "other": other,
         },
+        "cached_originals_bytes": cached,
+        "state_on_vault_volume": state.on_vault_volume,
         "originals_observed_at": None if recorded is None else recorded["observed_at"],
+        "other_as_of": None if other is None or recorded is None else recorded["observed_at"],
     }
 
 
@@ -218,20 +292,28 @@ def warning(vault: Path) -> str | None:
     """One line telling the owner that the disk is close to refusing writes, or that a save has waited too long.
 
     None when nothing is wrong or the figures are unknown: an unknown reading never raises an alarm. The line
-    leads with the outcome.
+    leads with the outcome. A vault with no upload floor is measured against the volume-sized hard floor anyway,
+    though nothing stops its saves; below its upload floor, a vault that has evicted originals also hears that
+    they cannot come back until space frees.
     """
-    from . import write_intake
+    from . import media_store, write_intake
 
     lines = []
     try:
         floors = media_capacity.floors(vault)
         usage = shutil.disk_usage(vault)
+        hard = floors[1] if floors is not None else media_capacity.volume_hard_floor(vault)
     except (OSError, ValueError):
-        floors, usage = None, None
-    if floors is not None and usage is not None:
-        hard = floors[1]
-        if usage.free < max(WARNING_FLOOR_MULTIPLE * hard, WARNING_VOLUME_FRACTION * usage.total):
-            lines.append(f"Evermatter's disk has {_gb(usage.free)} free; saves stop at {_gb(hard)}.")
+        floors, usage, hard = None, None, 0
+    if usage is not None:
+        free = usage.free
+        if free < max(WARNING_FLOOR_MULTIPLE * hard, WARNING_VOLUME_FRACTION * usage.total):
+            lines.append(f"Evermatter's disk has {_gb(free)} free; saves stop at {_gb(hard)}." if floors is not None
+                         else f"Evermatter's disk has {_gb(free)} free and no floor is set, so nothing stops saves "
+                              "before it fills.")
+        recorded = media_store.recorded_local_originals(vault) if floors is not None and free < floors[0] else None
+        if recorded is not None and recorded["evicted"]:
+            lines.append(f"Files that Evermatter moved off this disk cannot come back until {_gb(floors[0])} is free.")
     queued = write_intake.status(vault)
     age = queued.get("oldest_open_age_seconds") if isinstance(queued, dict) else None
     if isinstance(age, (int, float)) and age > QUEUE_WARNING_SECONDS:
@@ -251,7 +333,7 @@ def describe(figures: dict[str, object]) -> str:
 
     categories = figures["categories"]
     assert isinstance(categories, dict)
-    parts = ", ".join(f"{name.replace('_', ' ')} {size(categories[name])}"
-                      for name in ("originals", "derived_cache", "state", "backups", "other"))
+    parts = ", ".join(f"{name} {size(categories[name])}" for name in ("originals", "state", "backups", "other"))
     floor = "no floor set" if figures["hard_floor_bytes"] is None else f"saves stop at {size(figures['hard_floor_bytes'])}"
-    return f"{size(figures['free_bytes'])} free of {size(figures['total_bytes'])}; {floor}. In use: {parts}."
+    return (f"{size(figures['free_bytes'])} free of {size(figures['total_bytes'])}; {floor}. "
+            f"In use: {parts}; {size(figures['cached_originals_bytes'])} of the originals are cached copies.")

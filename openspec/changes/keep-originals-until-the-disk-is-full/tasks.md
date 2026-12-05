@@ -1,13 +1,15 @@
 ## 1. Floor
 
-- [x] 1.1 Add failing tests: 3 MB and 10 MB originals between the floors, hydration between the floors, a retired `small_save_bytes`, an unknown-length stream, one commit with a large original, and a move.
-- [x] 1.2 Size the hard floor from the volume and apply it to every original; mark hydration through `original_pool.prepare`.
-- [x] 1.3 Refuse with the facts, wake the eviction worker and add `Retry-After` when waiting can help.
+- [x] 1.1 Add failing tests: 3 MB and 10 MB originals between the floors, a small and a large hydration between the floors, a `small_save_bytes` setting, an unknown-length stream, one commit with a large original, and a move.
+- [x] 1.2 Size the hard floor from the volume and apply it to every original; mark hydration through `original_pool.prepare`, and keep the hard floor for a hydration at most `small_save_bytes`.
+- [x] 1.3 Refuse with the facts, wake the eviction worker and add `Retry-After` when the evictable copies cover the shortfall.
+- [x] 1.4 Add failing tests: a pre-body check evicts an idle cached copy and admits the upload; an eviction that cannot cover the shortfall leaves the refusal standing and names the bytes evicted.
+- [x] 1.5 Evict idle cached copies for the shortfall before a pre-body check refuses, outside the allocation lock and within about two seconds; build the refusal from recorded figures only.
 
 ## 2. Media total
 
-- [x] 2.1 Add failing tests: a companion page without a stored copy reference leaves the total counted.
-- [x] 2.2 Record whether a page names a stored original and count only those rows; keep the strict eviction check.
+- [x] 2.1 Add failing tests: a companion page that never named a stored copy leaves the total counted; a bound page edited to lose its binding keeps the total unknown.
+- [x] 2.2 Record whether a page names a stored original and count only those rows; keep the total unknown for a page that lost a binding; keep the strict eviction check.
 - [x] 2.3 Add the `evermatter doctor` finding that names the blocking companion pages.
 
 ## 3. Tickets
@@ -17,13 +19,15 @@
 - [x] 3.3 Restore a resumable ticket after a typed refusal before any session record; update the ticket reply text.
 - [x] 3.4 Accept `description` on every lane and say where a ticket that stores none sends it.
 
-- [x] 3.5 Add failing tests: four files in one call, a batch refused whole by the floor and by the quota, a ticket sent alone, `attach` with several files and with a refusal.
+- [x] 3.5 Add failing tests: four files in one call, a batch refused whole by the floor, by the quota and by the allowance total, a batch that saves on arrival past the hold quota, a ticket sent alone, `attach` with several files and with a refusal.
 - [x] 3.6 Add `uploads` to `upload_files`, admit the files together, issue every ticket or none, and let `evermatter attach` take one file per ticket and print the reason.
+- [x] 3.7 Admit a batch on its totals: the floor for every file, the allowance for the files it charges, the hold quota for files that stay held together; name the cap in the refusal.
+- [x] 3.8 Carry a hold's refusal for room, with its figures and `Retry-After`, to the HTTP answer.
 
 ## 4. Disk report and warning
 
-- [x] 4.1 Add one function for free space and bytes by category; print it in `evermatter doctor` and carry it in `media.status`.
-- [x] 4.2 Add the owner-only warning to `read_instructions` and `recall_context`.
+- [x] 4.1 Add one function for free space and bytes by category with cached copies as a part of the originals, as-of times, and a volume check for the state directory; print it in `evermatter doctor` and carry it in `media.status`.
+- [x] 4.2 Add the owner-only warning to `read_instructions` and `recall_context`, measured from the volume-sized floor when the vault has no upload floor, and add the line for evicted originals below the upload floor.
 
 ## 5. Delivery
 

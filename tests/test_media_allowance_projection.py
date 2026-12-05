@@ -1000,6 +1000,25 @@ def test_a_page_nested_too_deep_to_read_is_named_in_the_total_instead_of_stoppin
     assert [path for path, _reason in head.blockers] == [rel]
 
 
+def test_a_bound_page_edited_to_lose_its_binding_keeps_the_total_unknown(stored, selected_store, store_thread):
+    """Catches a page whose edit removed its stored-object reference after the original was stored: the total would
+    count it as a page that never named an original, and an upload would then be admitted on a total that has
+    lost that original's bytes. The total stays unknown, naming the page, until a save restores the binding."""
+    assert media_bindings.recover(stored)
+    path = stored_original(stored, store_thread)
+    assert media_store.offload(stored, path) is not None
+    assert media_bindings.follow_store(stored)
+    companion = originals.sidecar_path(path).relative_to(stored).as_posix()
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+
+    put_page(store_thread, companion, b"---\ntitle: an owner's edit\n---\n")
+    assert media_bindings.follow_store(stored)
+
+    head = media_bindings.head_total(stored)
+    assert head.state == media_bindings.UNKNOWN
+    assert [blocked for blocked, _reason in head.blockers] == [companion]
+
+
 def stuck_reading(monkeypatch, page):
     """Make every read of ``page`` by the projection fail, as a page whose stored bytes cannot be read does."""
     classify = media_bindings.classify

@@ -2043,9 +2043,45 @@ def _confirm_census_in_background(vault: Path, declaration: _UploadDeclaration) 
         return UploadBusy(math.ceil(max(1.0, state.elapsed)), None)
 
 
+def _charges_allowance(vault: Path, config: dict, lane: str, filename: str | None, largest: int) -> bool:
+    """Whether an upload of ``largest`` bytes at most, in this lane under this name, is one that offload stores.
+
+    Only such an upload charges the allowance. Preserve keeps an Evidence note or dataset on the volume (design D1),
+    as does a pooled archive for a suffix-less name (`originals.resident_suffixless`). An import archive is unpacked
+    into a stage and released. The Source lane files every other upload through `add` as an offloadable original,
+    whatever its name. A larger size never classifies back to offloadable, so the largest possible size decides.
+    """
+    from . import held_uploads, preserve, source_inspection
+
+    # `evidence` is the upload lane token (upload_tokens.UPLOAD_LANES) whose filing keeps notes and datasets.
+    if lane == "evidence" and filename is not None:
+        # Classify the name the Evidence writer will use, including its extension.
+        filename = preserve._sanitize_filename(filename)
+    stays = lane == held_uploads.IMPORT_LANE or (lane == "evidence" and (
+        filename is None or originals.is_note_path(filename) or source_inspection.is_dataset_name(filename))) or (
+        filename is not None and originals.resident_suffixless(vault, filename))
+    bounds = media_capacity.bounds_for(config, vault)
+    return not (stays or (bounds is not None and bounds.classify(largest) != media_capacity.OFFLOADABLE))
+
+
+def allowance_charges(vault: Path, lane: str, files: Sequence[tuple[str, int]]) -> list[int]:
+    """The bytes that each (filename, size) file of one batch charges the allowance: its size, or 0 when it stays.
+
+    An unreadable policy or volume charges nothing, as `upload_refusal` admits an upload it cannot classify.
+    """
+    vault = Path(vault).resolve()
+    try:
+        config = originals.configuration(vault)
+        if config is None or config.get("enabled") is not True:
+            return [0] * len(files)
+        return [size if _charges_allowance(vault, config, lane, name, size) else 0 for name, size in files]
+    except (OSError, ValueError, TypeError, MediaStoreError, held_fs.HeldFsError):
+        return [0] * len(files)
+
+
 def upload_refusal(
     vault: Path, declared_bytes: int, filename: str | None, lane: str, *, most_bytes: int | None = None,
-    before_body: bool = False,
+    before_body: bool = False, together: int = 0,
 ) -> str | UploadBusy | None:
     """Why `MEDIA_ALLOWANCE_EXCEEDED` refuses an upload of `declared_bytes`, or None when it is admitted (D10, task 4.5).
 
@@ -2060,13 +2096,15 @@ def upload_refusal(
     confirmation decides each waiting declaration once. One count can serve several waiting declarations.
     Admit an upload if its count, configuration, volume, or ledger is unknown. Its original stays local with
     retryable offload demand, and offload rechecks the allowance before publication. The declared size counts as
-    a new version, because nothing shows a duplicate of a stored version before the bytes arrive.
+    a new version, because nothing shows a duplicate of a stored version before the bytes arrive. ``together``
+    is the bytes of the other files of one batch that the allowance charges too (`allowance_charges`): they
+    count with this upload, so that a batch is admitted on its total.
 
     In store mode the binding projection's total at the store's head decides, with no census and no boundary.
     A projection too far behind to count now answers `UploadBusy`, which admits nothing, only for a check that
     runs before the body arrives (`before_body`). After the body has arrived, it admits the upload as unknown (D5).
     """
-    from . import held_uploads, media_bindings, preserve, source_inspection
+    from . import media_bindings
 
     declaration = (lane, filename, declared_bytes, most_bytes)
     vault = Path(vault).resolve()
@@ -2074,19 +2112,9 @@ def upload_refusal(
         config = originals.configuration(vault)
         if config is None or config.get("enabled") is not True:
             return None
-        bounds = media_capacity.bounds_for(config, vault)
-        # An import archive is unpacked into a stage and released, so it is never an offloaded original. `evidence` is
-        # the upload lane token (upload_tokens.UPLOAD_LANES) whose filing keeps notes and datasets.
-        if lane == "evidence" and filename is not None:
-            # Classify the name the Evidence writer will use, including its extension.
-            filename = preserve._sanitize_filename(filename)
-        stays = lane == held_uploads.IMPORT_LANE or (lane == "evidence" and (
-            filename is None or originals.is_note_path(filename) or source_inspection.is_dataset_name(filename))) or (
-            filename is not None and originals.resident_suffixless(vault, filename))
-        largest = declared_bytes if most_bytes is None else most_bytes
-        # A larger size never classifies back to offloadable, so the largest possible size decides for the range.
-        if stays or (bounds is not None and bounds.classify(largest) != media_capacity.OFFLOADABLE):
+        if not _charges_allowance(vault, config, lane, filename, declared_bytes if most_bytes is None else most_bytes):
             return None
+        declared_bytes += together
         if media_bindings.counts_allowance(vault, config):
             decision = _store_upload_decision(
                 vault, declared_bytes, config.get("allowance_bytes"), before_body=before_body)
@@ -2112,7 +2140,8 @@ def upload_refusal(
         return None
     # The owner's used total stays out: D10 withholds global usage from restricted principals.
     size = f"{declared_bytes:,}" if most_bytes is None else f"{declared_bytes:,} or more"
-    return (f"the upload's {size} bytes exceed what remains of the media allowance of "
+    what = "the batch's" if together else "the upload's"
+    return (f"{what} {size} bytes exceed what remains of the media allowance of "
             f"{decision.allowance_bytes:,} bytes; delete stored media and empty Trash, or raise the allowance")
 
 
@@ -4615,22 +4644,28 @@ def occupancy(vault: Path, bounds: media_capacity.Bounds, *, eviction_idle_secon
     return Occupancy(evictable, pending[0], pending[1], pinned)
 
 
-def cached_bytes(vault: Path) -> int:
+def cached_bytes(vault: Path, *, seconds: float | None = None) -> int:
     """The bytes that the volume allocates to cached copies of stored originals (D10, D12).
 
     One source for "cached": a row that is not evicted is a stored original that a hydration or a confirm left
     on the volume. A row counts only while the file there is the one that it recorded; an original rewritten
     since is the vault's own bytes. Each file counts its allocated blocks, the unit of the volume's used bytes.
     Raises `MediaStoreError` when the ledger or a cached file cannot be read; a missing ledger caches nothing.
+    With ``seconds`` it raises `TimeoutError` instead of reading on past that time, so a status report never
+    spends more than its budget on a vault with many cached copies.
     """
     vault = Path(vault).resolve()
     ledger = MediaJobStore(vault, create=False)
     if not ledger.path.exists():
         return 0
     total = 0
+    deadline = None if seconds is None else time.monotonic() + seconds
     try:
         with closing(ledger._connect(readonly=True)) as conn:
-            for relative, identity in conn.execute("SELECT binary_rel, identity FROM media_cache WHERE evicted = 0"):
+            for number, (relative, identity) in enumerate(
+                    conn.execute("SELECT binary_rel, identity FROM media_cache WHERE evicted = 0")):
+                if deadline is not None and number % 64 == 0 and time.monotonic() > deadline:
+                    raise TimeoutError("the cached copies took longer than the status budget to count")
                 total += _cached_allocation(vault / relative, identity)
     except _LEDGER_UNREADABLE as error:
         raise MediaStoreError("MEDIA_LEDGER_UNREADABLE", f"the media ledger cannot be read: {error}") from error
@@ -4965,9 +5000,10 @@ def personal_eviction_status(conn: sqlite3.Connection, config: dict[str, object]
 
 
 def recorded_local_originals(vault: Path) -> dict[str, object] | None:
-    """The last recorded inventory of the bound originals that the volume holds: bytes (plaintext) and when.
+    """The last recorded inventory of the bound originals: the local bytes (plaintext), the evicted count, and when.
 
     None when the worker has recorded none, or the ledger cannot be read; an unknown figure is never zero.
+    `evicted` is None when the record holds no evicted count.
     """
     vault = Path(vault).resolve()
     try:
@@ -4977,27 +5013,91 @@ def recorded_local_originals(vault: Path) -> dict[str, object] | None:
             return None
         with closing(ledger._connect(readonly=True)) as conn:
             record = _eviction_status_record(conn, _PERSONAL_INVENTORY, config) or {}
-        local, observed = record.get("local"), record.get("observed_at")
+        local, evicted, observed = record.get("local"), record.get("evicted"), record.get("observed_at")
     except (*_LEDGER_UNREADABLE, OSError, ValueError, TypeError):
         return None
     if not isinstance(local, dict) or type(local.get("bytes")) is not int:
         return None
-    return {"bytes": local["bytes"], "observed_at": observed}
+    count = evicted.get("count") if isinstance(evicted, dict) else None
+    return {"bytes": local["bytes"], "observed_at": observed, "evicted": count if type(count) is int else None}
 
 
 def evictable_bytes(vault: Path) -> int | None:
-    """The cached original bytes that eviction could free now, at most; 0 when eviction is off, None when unreadable."""
+    """The cached original bytes that eviction could free now, at most; 0 when eviction is off, None when unreadable.
+
+    One sum over the ledger's cached-copy rows, with no file read: a refusal for room asks it after the lock is released.
+    """
+    from . import media_bindings
+
     vault = Path(vault).resolve()
     try:
         config = originals.configuration(vault)
         if config is None or not _may_evict(config):
             return 0
         bounds = media_capacity.bounds_for(config, vault)
-        if bounds is None:
+        ledger = MediaJobStore(vault, create=False)
+        if bounds is None or not ledger.path.exists():
             return 0
-        return occupancy(vault, bounds, eviction_idle_seconds=float(config["minimum_idle_seconds"])).evictable_bytes
-    except (MediaStoreError, OSError, ValueError, TypeError, KeyError):
+        with closing(ledger._connect(readonly=True)) as conn, media_bindings.ledger_snapshot(conn):
+            eligible, _order, parameters = _cache_selection(
+                vault, conn, {"hydration": bounds.hydration_bytes,
+                              "idle_before": time.time() - float(config["minimum_idle_seconds"])})
+            return int(conn.execute("SELECT COALESCE(SUM(size), 0) " + eligible, parameters).fetchone()[0])
+    except (MediaStoreError, *_LEDGER_UNREADABLE, OSError, ValueError, TypeError, KeyError):
         return None
+
+
+#: How long a refused request may spend evicting idle cached copies before it answers.
+REQUEST_EVICTION_SECONDS = 2.0
+#: One request-time eviction runs at a time; a second refused request waits for it within its own budget.
+_REQUEST_EVICTION = threading.Lock()
+
+
+def evict_for_room(vault: Path, shortfall: int, *, seconds: float = REQUEST_EVICTION_SECONDS) -> int:
+    """Evict idle cached copies, the least valuable first, until ``shortfall`` bytes are free; the bytes freed.
+
+    A refused upload calls it with no lock held. It unlinks copies that the store already holds and copies
+    nothing. The pass runs on its own thread and the caller waits at most ``seconds``: the pass takes no candidate
+    after that, and a store call already under way may end later. The order is the worker's: unread copies
+    first, those with no pending job before those with one, each largest first.
+    """
+    deadline = time.monotonic() + seconds
+    freed = [0]
+    worker = threading.Thread(target=_evict_for_room, args=(Path(vault).resolve(), shortfall, deadline, freed),
+                              name="media-request-eviction", daemon=True)
+    worker.start()
+    worker.join(seconds)
+    return freed[0]
+
+
+def _evict_for_room(vault: Path, shortfall: int, deadline: float, freed: list[int]) -> None:
+    if not _REQUEST_EVICTION.acquire(timeout=max(0.0, deadline - time.monotonic())):
+        return
+    try:
+        config = originals.configuration(vault)
+        bounds = None if config is None or not _may_evict(config) else media_capacity.bounds_for(config, vault)
+        ledger = MediaJobStore(vault, create=False)
+        if bounds is None or not ledger.path.exists():
+            return
+        parameters = {"hydration": bounds.hydration_bytes,
+                      "idle_before": time.time() - float(config["minimum_idle_seconds"])}
+        kept = 0
+        while freed[0] < shortfall and time.monotonic() < deadline:
+            if not (page := _candidates(ledger, parameters, kept)):
+                return
+            for relative, size in page:
+                if freed[0] >= shortfall or time.monotonic() >= deadline:
+                    return
+                outcome = _evict_one(vault, vault / relative)
+                if outcome in (UNAVAILABLE, BUSY):
+                    return  # Each later candidate would wait for the same store or boundary.
+                freed[0] += size if outcome == EVICTED else 0
+                # An evicted or pruned row leaves the candidates; a kept one stays, so the next page starts after it.
+                kept += outcome not in (EVICTED, PRUNED)
+    except Exception:  # noqa: BLE001 - a refused request still answers, and the worker's own pass evicts later
+        log.warning("request-time eviction stopped early", exc_info=True)
+    finally:
+        _REQUEST_EVICTION.release()
 
 
 def _record_inventory_attempt(
