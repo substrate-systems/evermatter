@@ -10600,18 +10600,27 @@ def _collection_store_thread(func):
                         postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
                     raise
                 write = not (read_only or import_status)
-                if write:
-                    from .commands import refusal_before_store_queue
+                from . import write_intake
 
-                    try:
-                        refusal_before_store_queue(command, Path(injected[0]), kwargs)
-                    except Exception as error:
-                        _record_store_queue_refusal(command, kwargs, Path(injected[0]).resolve(), error,
+                # The intake's own replay answered its caller at queueing, so nothing waits on it. A redeem's
+                # caller waits for its outcome, so a redeem is checked like any other write.
+                if write and not write_intake.intake_replay_running():
+                    from .commands import refusal_before_waiting
+                    from .reserved_paths import reserved_preflight
+
+                    control = invoke_control_arguments()
+                    arguments = {key: value for key, value in kwargs.items() if key not in control}
+                    # `invoke_command` refuses a reserved path before any dispatch, and that refusal comes first.
+                    refusal = None if reserved_preflight(command, arguments) else refusal_before_waiting(
+                        command, Path(injected[0]), arguments
+                    )
+                    if refusal is not None:
+                        _record_store_queue_refusal(command, kwargs, Path(injected[0]).resolve(), refusal,
                                                     time.monotonic() - entry)
                         from .governance.egress import postfilter_error
 
-                        postfilter_error(command.name, error, injected[0], request_kwargs=kwargs)
-                        raise
+                        postfilter_error(command.name, refusal, injected[0], request_kwargs=kwargs)
+                        raise refusal
                 routing = None
                 # Both arms prepare a reviewed heading interpretation beside the store thread, before the write.
                 if command.name == "schema_memory" and write:
