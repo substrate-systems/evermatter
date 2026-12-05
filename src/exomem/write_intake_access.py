@@ -56,8 +56,10 @@ _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
 _ISSUER_ADMISSION_CAPACITY = 2
 # The checks of a reply's save notice have a pool of their own, so an exact receipt lookup that holds its slot for a
-# 6.2 s round cannot starve them and make a named failure fall back to the count.
-_ISSUER_NOTICE_CAPACITY = 2
+# full lookup round cannot starve them and make a named failure fall back to the count. The pool has the release pool's
+# shape: two checks for one client, so a client's reads in flight together keep their names, and four in all, so
+# one client cannot hold it.
+_ISSUER_NOTICE_CAPACITY = 4
 _ISSUER_RELEASE_CONDITION = threading.Condition()
 _ACTIVE_RELEASE_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
 _ACTIVE_ADMISSION_LOGINS: dict[tuple[tuple[str, ...], bool], _IssuerReleaseSlot] = {}
@@ -90,7 +92,7 @@ class _IssuerReleaseSlot:
                        else _ACTIVE_NOTICE_LOGINS if notice else _ACTIVE_RELEASE_LOGINS)
         self.capacity = (_ISSUER_ADMISSION_CAPACITY if admission
                          else _ISSUER_NOTICE_CAPACITY if notice else _ISSUER_RELEASE_CAPACITY)
-        self.client_capacity = 1 if admission or notice else _ISSUER_RELEASE_CLIENT_CAPACITY
+        self.client_capacity = 1 if admission else _ISSUER_RELEASE_CLIENT_CAPACITY
 
     def acquire(self, *, timeout: float) -> bool:
         def available():

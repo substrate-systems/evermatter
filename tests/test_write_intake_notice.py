@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+import threading
 import time
 import types
 from dataclasses import replace
@@ -676,6 +677,34 @@ def test_the_notices_login_check_has_slots_that_an_exact_receipt_lookup_cannot_h
 
     assert checked is True
     assert blocked is auth_sessions.OriginLogin.UNREADABLE
+
+
+def test_two_logins_of_one_client_read_at_once_without_dropping_each_others_names(
+    vault: Path, managers, drainer, monkeypatch,
+) -> None:
+    """Defect: the notice's login check allowed one check for a whole client, so a second sign-in's read that
+    arrived while the first was checking waited, ran out its wait and answered with the count alone."""
+    monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0.05)
+    first_checking, first_may_finish = threading.Event(), threading.Event()
+    first, second = _login("login-a"), _login("login-b")
+
+    def issuer(who, **_kwargs):
+        if who.origin_session.session_id == "login-a":
+            first_checking.set()
+            first_may_finish.wait(timeout=5)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", issuer)
+    held = threading.Thread(target=write_intake_access.release_state, args=(first,), kwargs={"notice": True})
+    held.start()
+    try:
+        assert first_checking.wait(timeout=5)
+        concurrent = write_intake_access.release_state(second, notice=True)
+    finally:
+        first_may_finish.set()
+        held.join(timeout=5)
+
+    assert concurrent is auth_sessions.OriginLogin.VALID
 
 
 def test_a_notice_that_goes_without_names_logs_why(
