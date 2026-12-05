@@ -40,7 +40,7 @@ No registry entry or code names a kind of transcript.
 1. **Before a recording is transcribed.** The worker has claimed an automatic speech job, and neither finished text nor speech progress exists. It compares, then either records the transcript's text as the result or transcribes in the same claim. A match that cannot supply text adds nothing here, because step 2 adds its link. No job waits for a person, so no hold or deadline exists.
 2. **After text is published.** One comparison stage in the media ledger follows, with that ledger's bounded retries. The ledger queues it in the transaction that ends a published extraction result. The two publishers that bypass that transaction, attached speech and adopted text, queue it after their page commit; a crash between the two loses only that comparison. It compares stretches of the published text and can only add a link. Text that `subtitles` supplied to a recording, and a write that only adds a link, queue nothing. A pasted note has no extraction, so it queues nothing and links only to a recording that is transcribed after it.
 
-The worker does not claim speech while a `subtitles` job is claimable or running, or while a `subtitles` result younger than five minutes waits to be published. It passes the existing filter for media types to the claim, and other work continues. A blocked, failed or older row does not count, so subtitles cannot stop speech for good. One filing call queues its subtitles before its recordings. When the files arrive in separate uploads and speech recognition has already started, the recording keeps its own text and step 2 adds the link.
+The worker does not claim speech while a `subtitles` job is claimable or running, or while a `subtitles` result younger than five minutes waits to be published. It passes the existing filter for media types to the claim, and other work continues. The supervisor starts no worker for that speech alone. A blocked, failed or older row does not count, so subtitles cannot stop speech for good. One filing call queues its subtitles before its recordings. When the files arrive in separate uploads and speech recognition has already started, the recording keeps its own text and step 2 adds the link.
 
 A recording shorter than four minutes skips step 1, because the samples would cost a large share of its transcription. Step 2 still links it. A request to transcribe again skips both steps. A first plain request to process is the same as the automatic job, because nothing is transcribed again.
 
@@ -86,11 +86,11 @@ The link fields `transcripts`, `transcripts_matched` and `text_from` join the re
 
 ### D7. Failure
 
-A failed sample, search or read ends the comparison, and the recording is transcribed. The signals that the engine is busy or out of memory are not failures of the comparison: they return the job, as they do during transcription. The comparison has one time budget.
+A failed sample, search or read ends the comparison, and the recording is transcribed. A page or original that moved or cannot be read, and an index that cannot answer, are logged as warnings; any other failure is a defect, logged as an error. The signals that the engine is busy or out of memory are not failures of the comparison: they return the job, as they do during transcription. The comparison has one time budget.
 
 ## Scale
 
-The store target is 20,000 pages, and the Cloud target is 10,000 tenants. One comparison reads two 30-second windows, runs one bounded search for each and scores at most eight pages. It runs in the background media worker, never in a request. Step 1 costs about one minute of speech recognition for a recording of at least four minutes, and only in a vault with subtitles that belong to no recording yet.
+The store target is 20,000 pages, and the Cloud target is 10,000 tenants. One comparison reads two 30-second windows, runs one bounded search for each and scores at most eight pages. It runs in the background media worker, never in a request. Step 1 costs about one minute of speech recognition for a recording of at least four minutes, and only in a vault with subtitles that belong to no recording yet. Step 2 decodes nothing: it runs two bounded searches and scores at most eight pages. It runs only for text long enough for two samples, and for text that is not a recording's only in a vault with a recording page, which one indexed lookup decides.
 
 ## Risks
 
