@@ -161,6 +161,14 @@ def test_a_filename_from_a_title_turns_fullwidth_punctuation_into_its_nfkc_form(
     assert vault_module.sanitize_title_filename("検索の気づき：再現（RRF）") == "検索の気づき 再現(RRF)"
 
 
+def test_a_project_folder_named_with_fullwidth_brackets_is_refused_with_the_spelling_to_use() -> None:
+    from exomem.project_keys import InvalidProjectFolderError, require_portable_folder
+
+    with pytest.raises(InvalidProjectFolderError) as refused:
+        require_portable_folder("研究（2026）")
+    assert "'研究(2026)'" in str(refused.value)
+
+
 def test_a_filename_from_a_title_that_nfkc_leaves_alone_is_unchanged() -> None:
     assert vault_module.sanitize_title_filename("データ品質の失敗 Café") == "データ品質の失敗 Café"
 
