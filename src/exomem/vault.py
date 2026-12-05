@@ -10670,6 +10670,8 @@ def _machinery_markdown(vault_root: Path) -> list[str]:
 
     A machinery folder below a content folder is not read: finding it would take a walk of every folder.
     """
+    from . import find_corpus
+
     root = Path(vault_root)
     base = managed_root(root)
     found: list[str] = []
@@ -10693,7 +10695,7 @@ def _machinery_markdown(vault_root: Path) -> list[str]:
                 pending.append(Path(entry.path))
             elif (
                 entry.name.lower().endswith(obsidian_links.MARKDOWN_SUFFIX)
-                and ".sync-conflict-" not in entry.name
+                and not find_corpus.is_sync_conflict_copy(entry.name)
             ):
                 found.append(relative_posix(Path(entry.path), root))
     return found
