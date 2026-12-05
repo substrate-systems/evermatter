@@ -44,6 +44,13 @@ class PublicationResult:
     reason: str | None = None
 
 
+#: Each publication's private workspace beside the replica is this prefix and its intent token.
+WORKSPACE_PREFIX = ".exomem-collection-replica-work-"
+#: A copy writes its stage within its publication deadline. A workspace that nothing has touched for
+#: this long belongs to no running copy, so doctor reports it as kept.
+KEPT_WORKSPACE_AGE_SECONDS = 60 * 60
+
+
 def replica_path(vault_root: Path) -> Path:
     """The fixed vault-side replica; the live store remains external."""
     return managed_root(Path(vault_root)) / "_Collections" / connection.STORE_FILENAME
@@ -424,7 +431,7 @@ class _Publisher:
                 raise ValueError("unsupported publication intent")
             if not isinstance(value["token"], str) or not _TOKEN.fullmatch(value["token"]):
                 raise ValueError("invalid publication token")
-            if value["workspace_leaf"] != f".exomem-collection-replica-work-{value['token']}":
+            if value["workspace_leaf"] != f"{WORKSPACE_PREFIX}{value['token']}":
                 raise ValueError("invalid owned workspace")
             if value["stage_leaf"] != f"{snapshot._PREFIX}{value['token']}.sqlite":
                 raise ValueError("invalid owned stage")
@@ -974,7 +981,7 @@ class _Publisher:
         returns why; None means it is gone or never existed.
         """
         if not isinstance(intent.get("token"), str) or not _TOKEN.fullmatch(intent["token"]) or (
-                intent.get("workspace_leaf") != f".exomem-collection-replica-work-{intent['token']}"):
+                intent.get("workspace_leaf") != f"{WORKSPACE_PREFIX}{intent['token']}"):
             return "the abandoned intent names no owned workspace; nothing was removed"
         if type(intent.get("version")) is not int or intent["version"] != 2:
             return "the abandoned intent has an unknown version; nothing was removed"
@@ -1249,7 +1256,7 @@ class _Publisher:
             "version": 2,
             "phase": "staging",
             "token": token,
-            "workspace_leaf": f".exomem-collection-replica-work-{token}",
+            "workspace_leaf": f"{WORKSPACE_PREFIX}{token}",
             "workspace_identity": None,
             "stage_leaf": f"{snapshot._PREFIX}{token}.sqlite",
             "store_id": self.identity["store_id"],

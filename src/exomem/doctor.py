@@ -1144,6 +1144,80 @@ def _check_collection_store(vault_root: Path | None) -> DoctorCheck | None:
     return _check("collection_store", "pass", f"This vault has store collections. {connection.UNSUPPORTED_WRITERS}")
 
 
+def _workspace_age_and_size(path: Path) -> tuple[float | None, int | None]:
+    """The newest modification time under ``path`` and its file bytes; None for a part that cannot be read."""
+    failed = False
+
+    def unreadable(_error: OSError) -> None:
+        nonlocal failed
+        failed = True
+
+    try:
+        newest, size = os.lstat(path).st_mtime, 0
+        for folder, _directories, files in os.walk(path, onerror=unreadable):
+            newest = max(newest, os.lstat(folder).st_mtime)
+            for name in files:
+                found = os.lstat(os.path.join(folder, name))
+                newest, size = max(newest, found.st_mtime), size + found.st_size
+    except OSError:
+        return None, None
+    return newest, None if failed else size
+
+
+def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | None:
+    """Collection replica workspaces that interrupted publications left, which no process removes.
+
+    A new process cannot prove that such a workspace is its own scratch, so the owner deletes it by
+    hand. One touched within ``replica.KEPT_WORKSPACE_AGE_SECONDS`` may belong to a running copy, so
+    the details count it apart.
+    """
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .collection_store import replica
+
+    parent = replica.replica_path(vault_root).parent
+    try:
+        with os.scandir(parent) as entries:
+            workspaces = sorted(
+                Path(entry.path) for entry in entries
+                if entry.name.startswith(replica.WORKSPACE_PREFIX) and entry.is_dir(follow_symlinks=False)
+            )
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return _check(
+            "collection_replica_workspaces", "warn",
+            f"The collection replica folder cannot be listed ({type(error).__name__}), so kept "
+            "staging folders are unknown.",
+            "Check that the service user can read the vault's _Collections folder, then re-run doctor.",
+        )
+    now, kept, running = time.time(), [], 0
+    for workspace in workspaces:
+        newest, size = _workspace_age_and_size(workspace)
+        if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
+            running += 1
+            continue
+        kept.append({"path": workspace.relative_to(vault_root).as_posix(), "bytes": size})
+    details: dict[str, object] = {"kept": kept, "possibly_running": running}
+    if not kept:
+        return _check(
+            "collection_replica_workspaces", "pass",
+            "No interrupted collection replica publication left a staging folder.", details=details,
+        )
+    sizes = [item["bytes"] for item in kept]
+    known = sum(size for size in sizes if size is not None)
+    held = (f"{known / 1_000_000:.1f} MB" if None not in sizes
+            else f"at least {known / 1_000_000:.1f} MB (some contents cannot be read)")
+    return _check(
+        "collection_replica_workspaces", "warn",
+        f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
+        f"{held}. No process removes them.",
+        "Each folder holds a copy of the collection store, or files another program put there. "
+        "Check each folder that the details list and delete it when you no longer need it.",
+        details=details,
+    )
+
+
 def _check_vault_store_records(vault_root: Path | None) -> DoctorCheck | None:
     """Report the records that say whether this vault is in store mode (OpenSpec D8).
 
@@ -4595,6 +4669,9 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
     collection_store = _check_collection_store(vault_root)
     if collection_store is not None:
         checks.append(collection_store)
+    kept_workspaces = _check_kept_replica_workspaces(vault_root)
+    if kept_workspaces is not None:
+        checks.append(kept_workspaces)
     vault_store_records = _check_vault_store_records(vault_root)
     if vault_store_records is not None:
         checks.append(vault_store_records)
