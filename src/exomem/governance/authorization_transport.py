@@ -770,15 +770,17 @@ async def prepare_exact_receipt(
 
 
 def authority_changed(*, write: bool):
-    """The refusal for a result withheld because its request's authority changed after the request ran.
+    """The refusal for a result withheld because its request's access could not be confirmed after it ran.
 
-    A read changed nothing. A write already ran, so it cannot tell whether it saved.
+    The access may have changed, or the check could not run (an unreadable authorization context, a
+    broken connector boundary), so the text names no one cause. A read changed nothing. A write already
+    ran, so it cannot tell whether it saved. A resend meets the entry checks, which name a lasting cause.
     """
     from ..cli_ops import OpError
 
     return OpError(
         "AUTHORIZATION_CHANGED_BEFORE_RESULT",
-        "the access rules for this request changed while it ran, so its result was not returned",
+        "the service could not confirm this request's access after it ran, so its result was not returned",
         "Check memory for the change before you send the request again." if write else "Send the request again.",
         details={"committed": None} if write else None,
     )

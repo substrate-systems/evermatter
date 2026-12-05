@@ -240,6 +240,37 @@ def test_mixed_artifacts_keep_source_ordinals_and_partial_summary_through_compac
         assert not any(spelling in json.dumps(retired) for spelling in context_refs.spellings(refs[0]))
 
 
+def test_every_page_of_a_many_file_save_is_named_for_citation_by_its_own_source(vault, source_schema, tmp_path, monkeypatch) -> None:
+    """A save of more files than the guidance routes list still names every saved page in `cite_as`, so a
+    note that cites from it misses none, and each path is owned by its Source so custody can withhold it."""
+    import hashlib
+
+    from exomem import client_artifacts, commands, source_coverage
+
+    count = source_coverage.COMPILATION_SOURCES_LISTED + 2
+    staged = []
+    for ordinal in range(count):
+        body = f"original {ordinal}".encode()
+        path = tmp_path / f"original-{ordinal}.bin"
+        path.write_bytes(body)
+        staged.append(client_artifacts.StagedArtifact(
+            f"file-{ordinal}", path, len(body), hashlib.sha256(body).hexdigest(),
+            "application/octet-stream", path.name,
+        ))
+    monkeypatch.setattr(client_artifacts, "stage_artifact", lambda *args, **kwargs: staged.pop(0))
+    with attribution.scope():
+        leaf = commands.op_capture_source(
+            vault, source_schema, title="Many originals", source_kind="session",
+            files=[{"download_url": f"https://example.invalid/file-{ordinal}", "file_id": f"file-{ordinal}"}
+                   for ordinal in range(count)],
+        )
+
+        assert leaf["cite_as"] == [row["page"] for row in leaf["files"]]
+        assert len(leaf["cite_as"]) == count
+        for index, row in enumerate(leaf["files"]):
+            assert ("cite_as", index) in owned(leaf, row["ref"])
+
+
 def test_artifact_adoption_replay_keeps_ownership_when_public_row_has_no_ref(vault, source_schema, tmp_path, monkeypatch) -> None:
     import hashlib
 
