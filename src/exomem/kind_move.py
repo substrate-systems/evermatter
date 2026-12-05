@@ -128,15 +128,18 @@ def refuse_kind_change(
     """Refuse a one-field edit that changes the page's kind across folders: the move makes that change.
 
     A page's kind decides its folder. `type` set to an entity for a page outside the entity folders, or
-    to a compiled type for a page outside `Notes/<Folder>`, needs the folder to change with it, and so
-    does `entity_type` on a page that is no entity. One compiled type for another inside `Notes/<Folder>`
-    stays an ordinary edit. The refusal names the move, filled in for this page.
+    to a compiled type for a page outside `Notes/<Folder>`, needs the folder to change with it. So does
+    `entity_type` on a page that is no entity, and `entity_type` that names another entity type's
+    folder than the page's. One compiled type for another inside `Notes/<Folder>`, and one entity type
+    for another that shares its folder, stay ordinary edits. The refusal names the move, filled in for
+    this page.
     """
     if field not in KIND_FIELDS or value is None:
         return
     from . import entity_types
 
     basis = note_types.Basis(vault_root)
+    current = basis.resolve(front.get(vault.TYPE_FIELD)).note_type
     named = None
     if field == vault.TYPE_FIELD:
         kind = basis.resolve(value).note_type
@@ -144,17 +147,24 @@ def refuse_kind_change(
             named = entity_type_named(vault_root, value)
             kind = entity_kind() if named is not None else None
     else:
-        current = basis.resolve(front.get(vault.TYPE_FIELD)).note_type
-        if current is not None and note_types.entity_role(current):
-            return
         kind = entity_kind()
-    if kind is None or _folder_holds(rel_path, kind):
+    if kind is None:
         return
     entity = note_types.entity_role(kind)
     definitions = entity_types.load_entity_types(vault_root) if entity else None
     held = value if field == _ENTITY_TYPE_FIELD or named is not None else front.get(_ENTITY_TYPE_FIELD)
     definition = definitions.resolve(held) if definitions is not None and isinstance(held, str) else None
-    fields: dict[str, Any] = {vault.TYPE_FIELD: kind.key}
+    is_entity = current is not None and note_types.entity_role(current)
+    if entity and is_entity:
+        # An entity page changes kind only by changing its entity type; a value no entity type owns
+        # is another refusal.
+        was = front.get(_ENTITY_TYPE_FIELD)
+        was = definitions.resolve(was) if definitions is not None and isinstance(was, str) else None
+        if definition is None or (was is not None and was.id == definition.id):
+            return
+    if _folder_holds(vault_root, rel_path, kind, definition):
+        return
+    fields: dict[str, Any] = {} if entity and is_entity else {vault.TYPE_FIELD: kind.key}
     if entity:
         fields[_ENTITY_TYPE_FIELD] = definition.id if definition is not None else _ENTITY_TYPE_PLACEHOLDER
         folder = f"{entity_types.ENTITIES_FOLDER}/{definition.folder if definition is not None else _ENTITY_FOLDER_PLACEHOLDER}"
@@ -201,13 +211,17 @@ def _names_entity_type(value: object, kind: note_types.NoteType, definition: Any
     )
 
 
-def _folder_holds(rel_path: str, kind: note_types.NoteType) -> bool:
-    """Whether `rel_path` sits in a folder that pages of `kind` live in; true for a kind with no folder here."""
-    if note_types.entity_role(kind):
-        from . import entity_types
+def _folder_holds(vault_root: Path, rel_path: str, kind: note_types.NoteType, definition: Any) -> bool:
+    """Whether `rel_path` sits in the folder that pages of `kind` live in; true for a kind with no folder here.
 
+    An entity's folder is its entity type's. With no entity type chosen, any entity type's folder holds it.
+    """
+    if note_types.entity_role(kind):
+        from . import entity_types, link
+
+        if definition is not None:
+            return _is_inside(vault_root, rel_path, link.entity_folder(vault_root, definition))
         below = managed_split_parts(PurePosixPath(rel_path).parts, key=str.casefold)
-        # An entity's folder is its entity type's, so a page one level under the entities folder is held.
         return below is not None and len(below) >= 3 and below[0].casefold() == entity_types.ENTITIES_FOLDER.casefold()
     if note_types.writable(kind):
         from . import semantic_contract
@@ -390,10 +404,15 @@ def _check_kind(
     )
 
 
-def _require_inside(vault_root: Path, new_rel: str, folder: Path, kind: str) -> None:
+def _is_inside(vault_root: Path, rel: str, folder: Path) -> bool:
+    """Whether the page at `rel` lies below `folder`, compared without case."""
     folder_parts = tuple(part.casefold() for part in folder.relative_to(vault_root).parts)
-    parts = tuple(part.casefold() for part in PurePosixPath(new_rel).parts)
-    if parts[: len(folder_parts)] != folder_parts or len(parts) <= len(folder_parts):
+    parts = tuple(part.casefold() for part in PurePosixPath(rel).parts)
+    return parts[: len(folder_parts)] == folder_parts and len(parts) > len(folder_parts)
+
+
+def _require_inside(vault_root: Path, new_rel: str, folder: Path, kind: str) -> None:
+    if not _is_inside(vault_root, new_rel, folder):
         shown = folder.relative_to(vault_root).as_posix()
         raise KindMoveError(
             "KIND_FOLDER_MISMATCH",

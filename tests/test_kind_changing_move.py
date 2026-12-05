@@ -565,3 +565,54 @@ def test_a_type_that_is_neither_a_note_type_nor_an_entity_type_keeps_its_plain_r
 
     assert refusal["code"] == "KIND_UNKNOWN"
     assert "files.move" not in refusal["message"]
+
+
+ORGANIZATION = "Knowledge Base/Entities/Organizations/Cy Dock.md"
+
+
+def test_an_entity_type_that_belongs_in_another_entity_folder_is_refused_with_the_move_to_that_folder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    assert "error" not in _move(call, PERSON, fields=AS_PERSON)
+    before = (root / PERSON).read_bytes()
+
+    def retype(**arguments) -> dict:
+        return call(
+            "edit_note",
+            {
+                "note": PERSON,
+                "why": "it is an organization",
+                "action": "set_fields",
+                "fields": {"entity_type": "organization"},
+                **arguments,
+            },
+        )
+
+    for refusal in (retype(preview=True), retype()):
+        assert "review_token" not in refusal
+        error = refusal["error"]
+        assert error["code"] == "KIND_CHANGE_NEEDS_MOVE"
+        assert f"'old_path': '{PERSON}'" in error["message"]
+        assert f"'new_path': '{ORGANIZATION}'" in error["message"]
+        assert "'fields': {'entity_type': 'organization'}" in error["message"]
+    assert (root / PERSON).read_bytes() == before
+    assert "error" not in _move(call, ORGANIZATION, old_path=PERSON, fields={"entity_type": "organization"})
+    assert _front(root, ORGANIZATION)["entity_type"] == "organization"
+    assert not (root / PERSON).exists()
+
+
+def test_an_entity_type_that_stays_in_the_pages_entity_folder_is_not_refused_as_a_kind_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    assert "error" not in _move(call, PERSON, fields=AS_PERSON)
+
+    for fields in ({"entity_type": "person"}, {"entity_type": "people"}, {"type": "entity"}):
+        reply = call(
+            "edit_note",
+            {"note": PERSON, "why": "no change of kind", "action": "set_fields", "fields": fields, "preview": True},
+        )
+        assert reply.get("error", {}).get("code") != "KIND_CHANGE_NEEDS_MOVE", (fields, reply)
