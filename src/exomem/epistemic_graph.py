@@ -749,12 +749,11 @@ def _connect_existing_owner_target(
     descriptor_id = reserved_paths.state_target_descriptor_id(root, target)
     if descriptor_id not in {"graph-store", "graph-rebuild"}:
         raise RuntimeError("graph SQLite target is not owner-bound")
-    # Both graph SQLite descriptors require external placement at the retained owner open.
     with reserved_paths._subsystem_authority_scope("epistemic_graph"):
         with reserved_paths._identity_coordination_scope(
             root,
             descriptor_ids=(descriptor_id,),
-            identity_may_change=False,
+            identity_may_change=not readonly,
             deadline=identity_deadline,
         ):
             with reserved_paths._sqlite_owner_target_scope(
@@ -1050,7 +1049,6 @@ def _backup_graph_rebuild_into_store(
             with reserved_paths._identity_coordination_scope(
                 root,
                 descriptor_ids=("graph-rebuild", "graph-store"),
-                identity_may_change=False,
             ):
                 retained_temporary = retained.enter_context(
                     reserved_paths._sqlite_owner_target_scope(
@@ -3408,7 +3406,6 @@ class EpistemicGraphIndex:
                 with reserved_paths._identity_coordination_scope(
                     self.vault_root,
                     descriptor_ids=(descriptor_id,),
-                    identity_may_change=False,
                 ):
                     with reserved_paths._sqlite_owner_target_scope(
                         self.vault_root,
@@ -3433,7 +3430,6 @@ class EpistemicGraphIndex:
             with reserved_paths._identity_coordination_scope(
                 self.vault_root,
                 descriptor_ids=(descriptor_id,),
-                identity_may_change=False,
             ):
                 with reserved_paths._sqlite_owner_target_scope(
                     self.vault_root,

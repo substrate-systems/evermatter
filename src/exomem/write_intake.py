@@ -277,7 +277,7 @@ def connect(
     create = mode == "create"
     with reserved_paths._subsystem_authority_scope(OWNER):  # noqa: SLF001
         with reserved_paths._identity_coordination_scope(  # noqa: SLF001
-            root, descriptor_ids=(STORE_ID,), identity_may_change=False, deadline=deadline,
+            root, descriptor_ids=(STORE_ID,), identity_may_change=create, deadline=deadline
         ):
             with reserved_paths._sqlite_owner_target_scope(  # noqa: SLF001
                 root, path, STORE_ID, create=create

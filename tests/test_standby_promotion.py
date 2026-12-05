@@ -1532,7 +1532,7 @@ def test_an_owner_that_fails_after_its_advance_keeps_the_carry_only_when_its_nam
 def test_a_publication_that_fails_after_writing_its_file_makes_promotion_walk_again(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """The outgoing worker writes a private file, then a later check raises before it registers it.
+    """The outgoing worker writes a private file, then fails to register it.
 
     The new name holds a file that no inventory knows, so the standby's inventory must not be carried.
     """
@@ -1541,10 +1541,13 @@ def test_a_publication_that_fails_after_writing_its_file_makes_promotion_walk_ag
     vault_root = _promotion_vault(tmp_path, monkeypatch)
     inventory = reserved_paths._baseline_identity_catalogue(vault_root)
     relations = vault_root / "Knowledge Base" / "Notes" / f"note.md{reserved_paths.RELATIONS_FILE_SUFFIX}"
-    checks = iter([True, False])
-    monkeypatch.setattr(reserved_paths, "_owner_directory_is_current", lambda *_args: next(checks))
 
-    with pytest.raises(RuntimeError, match="parent changed"):
+    def registration_fails(*_args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(reserved_paths, "_publish_owner_identities", registration_fails)
+
+    with pytest.raises(OSError, match="disk full"):
         with reserved_paths._subsystem_authority_scope("vault_store.relationships"):
             reserved_paths._publish_owner_bytes(
                 vault_root, relations, reserved_paths.RELATIONS_FILE_DESCRIPTOR_ID, b"{}\n",
