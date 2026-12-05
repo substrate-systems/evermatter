@@ -18,9 +18,9 @@ from test_collection_store_writer import store as store  # noqa: F401
 from test_governance_egress import _external, write_rule, write_scope
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from exomem import record_governance
+from exomem import context_refs, memory_refs, record_governance, record_history
 from exomem import structured_collections as collections
-from exomem.collection_store import connection, reference_index
+from exomem.collection_store import connection, reference_index, typed_storage
 from exomem.collection_store.preview import preview_store
 from exomem.collection_store.row_labels import RowLabels
 from exomem.governance import policy
@@ -77,15 +77,28 @@ def test_a_title_is_stored_as_the_ref_that_survives_a_page_rename(world):
     """A title stored as written breaks when its page is renamed; the stored ref still names the page."""
     result = append(world, {"page": "Alpha", "pages": ["Alpha", "exomem://memory/" + BETA]})
     assert result["outcome"] == "committed" and not link_warnings(result)
-    assert stored(world)["page"] == f"evermatter://memory/{ALPHA}"
-    # A ref the writer was given is kept as given, in whichever scheme it carries, without a lookup.
-    assert stored(world)["pages"] == [f"evermatter://memory/{ALPHA}", f"exomem://memory/{BETA}"]
+    assert stored(world)["page"] == f"exomem://memory/{ALPHA}"
+    # A ref the writer was given is kept as given, without a lookup.
+    assert stored(world)["pages"] == [f"exomem://memory/{ALPHA}", f"exomem://memory/{BETA}"]
     old = world.root / "Knowledge Base/Notes/Alpha.md"
     page(world.root, "Notes/Renamed.md", "Renamed", ALPHA)
     old.unlink()
     again = append(world, {"page": "Alpha"}, key=K2)
     assert any("Alpha" in text for text in link_warnings(again)), "the old title now names no page"
-    assert stored(world)["page"] == f"evermatter://memory/{ALPHA}"
+    assert stored(world)["page"] == f"exomem://memory/{ALPHA}"
+
+
+def test_a_correction_history_shows_an_earlier_link_in_the_current_scheme(world):
+    """History read a row's earlier values as stored, so it named a page in the old scheme that a query names in the new."""
+    added = append(world, {"page": f"{context_refs.STORED_SCHEME}://memory/{ALPHA}"})
+    guards = world.inspect_collection(LOG)["lifecycle_guards"]
+    with request_scope(owner_principal()):
+        world.update_record(LOG, item_key=K1, changes={"pages": ["Alpha"]}, expected_item_version=added["after_item_hash"],
+                            expected_container_hash=guards["expected_container_hash"], why="relink")
+        with preview_store(world.root, world.handle):
+            history = record_history.read(world.root, LOG, item_key=K1, semantic_profile="records")
+    [revision] = history["revisions"]
+    assert revision["prior"]["values"]["page"] == memory_refs.memory_ref(ALPHA)
 
 
 def test_an_ambiguous_title_is_kept_and_the_commit_warns_with_at_most_three_candidates(world):
@@ -105,7 +118,7 @@ def test_a_withheld_twin_neither_makes_a_title_ambiguous_nor_appears_in_a_warnin
     (world.root / "Knowledge Base/_access.yaml").write_text('excluded: ["Private/Twin.md"]\n')
     result = append(world, {"page": "Twin"})
     assert not link_warnings(result)
-    assert stored(world)["page"] == f"evermatter://memory/{BETA}"
+    assert stored(world)["page"] == f"exomem://memory/{BETA}"
 
 
 def test_a_withheld_page_warns_exactly_like_a_missing_one(world):
@@ -120,9 +133,28 @@ def test_a_withheld_page_warns_exactly_like_a_missing_one(world):
     assert stored(world)["page"] == "Secret", "a withheld title is stored as written, never as its ref"
 
 
+def test_a_natural_key_link_names_one_row_in_either_scheme(store):
+    """A read shows a natural key's link in the new scheme. Written back, it derived another key and duplicated
+    the row that an earlier release keyed by the old scheme."""
+    pages = "ffffffff-ffff-4fff-8fff-ffffffffffff"
+    fields = "    page: {type: link, required: true}\n    note: {type: string}\n"
+    store.create_collection(path("Pages"), collection_text(pages, "Pages", "page", fields), why="declare",
+                            scaffold=False)
+    _evidence(store.root)
+    for scheme, note in zip(context_refs.SCHEMES, ("first", "second"), strict=True):
+        guards = store.inspect_collection(pages)["lifecycle_guards"]
+        with request_scope(owner_principal()):
+            store.bulk_upsert_records(pages, rows=[{"item": {"page": f"{scheme}://memory/{ALPHA}", "note": note}}],
+                                      why="import", source=EVIDENCE,
+                                      expected_container_hash=guards["expected_container_hash"])
+
+    held = dict(typed_storage.collection_values(store.handle.connection, pages)).values()
+    assert [(row["page"], row["note"]) for row in held] == [(f"{context_refs.STORED_SCHEME}://memory/{ALPHA}", "second")]
+
+
 @pytest.mark.parametrize("path_", ["append", "update", "bulk"])
 def test_every_write_path_stores_the_ref_and_reports_it_as_supplied_and_stored(world, path_):
-    ref = f"evermatter://memory/{ALPHA}"
+    ref = f"exomem://memory/{ALPHA}"
     if path_ == "append":
         result = append(world, {"page": "Alpha"})
     elif path_ == "update":
@@ -145,8 +177,9 @@ def test_every_write_path_stores_the_ref_and_reports_it_as_supplied_and_stored(w
         assert json.loads(world._item(LOG, keys[1])["values_json"])["page"] == "Nowhere"
     if path_ != "bulk":
         assert stored(world)["page"] == ref
-    # A value stored as written is warned about, not reported as changed.
-    assert result["canonical_links"] == {"count": 1, "items": [{"field": "page", "supplied": "Alpha", "stored": ref}]}
+    # A value stored as written is warned about, not reported as changed. The reply names the ref in the new scheme.
+    shown = memory_refs.memory_ref(ALPHA)
+    assert result["canonical_links"] == {"count": 1, "items": [{"field": "page", "supplied": "Alpha", "stored": shown}]}
 
 
 def test_link_notes_join_the_reference_warnings_instead_of_replacing_them(store):
@@ -284,7 +317,7 @@ def test_an_import_stores_refs_and_reports_the_values_it_stored_as_written(store
     keys = [key for (key,) in store.handle.connection.execute(
         "SELECT item_key FROM items WHERE collection_id=?", (CID,)).fetchall()]
     pages = sorted(json.loads(store._item(CID, key)["values_json"])["page"] for key in keys)
-    assert pages == ["evermatter://memory/" + ALPHA, "gone"]
+    assert pages == ["exomem://memory/" + ALPHA, "gone"]
     assert [entry["not_indexed"] for entry in result["link_check"]] == [1]
     assert any(text.startswith("LINK_UNRESOLVED") and "'page'" in text for text in result["warnings"])
 
@@ -403,7 +436,7 @@ def test_a_heading_link_is_kept_as_written_with_a_warning_and_an_alias_alone_bec
     result = append(world, {"page": "[[Alpha#Launch plan]]", "pages": ["Alpha#Launch plan", "[[Alpha|the plan]]"]})
     assert result["outcome"] == "committed"
     assert stored(world)["page"] == "[[Alpha#Launch plan]]"
-    assert stored(world)["pages"] == ["Alpha#Launch plan", f"evermatter://memory/{ALPHA}"]
+    assert stored(world)["pages"] == ["Alpha#Launch plan", f"exomem://memory/{ALPHA}"]
     assert [text.split(":", 1)[0] for text in link_warnings(result)] == ["LINK_ANCHORED", "LINK_ANCHORED"]
     _ready(world)
     assert {(field, match) for _, field, match, _ in _entries(world)} == {
@@ -430,7 +463,8 @@ def test_a_row_that_links_a_page_saved_moments_before_publishes_its_item_view_wi
              expected_item_version=row["item_version"])
         _until(lambda: settled(root, CID), 30)
         view = (root / WORK).parent.joinpath("Items/Original.md").read_text()
-        assert f'related: "{call(root, "read_memory", path=saved)["ref"]}"' in view
+        # The view renders the row as stored, so its parse back matches the row.
+        assert f'related: "{context_refs.stored(call(root, "read_memory", path=saved)["ref"])}"' in view
         assert f"- **Related:** [[{saved.removesuffix('.md')}|Thresholds]]" in view
     finally:
         service.stop()
@@ -458,12 +492,12 @@ def test_a_restricted_reader_gets_no_field_for_a_withheld_page_or_a_missing_one(
     append(world, {"page": "Secret"}, key=K1)
     append(world, {"page": "Absent"}, key=K2)
     append(world, {"page": "Alpha"}, key=K3)
-    assert stored(world, K1)["page"] == f"evermatter://memory/{HIDDEN}", "the owner may read the page, so it is a ref"
+    assert stored(world, K1)["page"] == f"exomem://memory/{HIDDEN}", "the owner may read the page, so it is a ref"
     rows = _by_label(reply := _reply_as(world, _external()))
     assert "page" not in rows["c1"] and "page" not in rows["c2"]
     assert rows["c1"].keys() == rows["c2"].keys()
     assert "links_without_page" not in reply
-    assert rows["c3"]["page"] == f"evermatter://memory/{ALPHA}", "a visible page still links"
+    assert rows["c3"]["page"] == memory_refs.memory_ref(ALPHA), "a page the reader may see still links"
 
 
 def test_a_restricted_owner_connection_gets_no_field_for_a_page_its_boundary_hides(world, tmp_path, monkeypatch):
@@ -477,7 +511,7 @@ def test_a_restricted_owner_connection_gets_no_field_for_a_page_its_boundary_hid
                                   "default_denied_scope_ids": list(policy.load(world.root).scopes)}))
     monkeypatch.setenv("EXOMEM_CONNECTOR_BOUNDARY_CONFIG", str(config))
     rows = _by_label(reply := _reply_as(world, owner_principal(surface="rest")))
-    assert stored(world, K1)["page"] == f"evermatter://memory/{HIDDEN}"
+    assert stored(world, K1)["page"] == f"exomem://memory/{HIDDEN}"
     assert "page" not in rows["c1"] and rows["c1"].keys() == rows["c2"].keys()
     assert "links_without_page" not in reply
 

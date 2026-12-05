@@ -4169,6 +4169,9 @@ def _natural_key_value(value: Any, field_type: str | None) -> Any:
         return _normalize_date(value)
     if field_type == "datetime":
         return _normalize_datetime(value)
+    if field_type == "link" and type(value) is str:
+        # A link names one row whichever scheme its ref is spelled in, so the key hashes the stored spelling.
+        return context_refs.stored(unicodedata.normalize("NFC", value))
     if type(value) is str:
         return unicodedata.normalize("NFC", value)
     if type(value) is float and not math.isfinite(value):

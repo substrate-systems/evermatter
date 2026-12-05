@@ -1692,6 +1692,9 @@ class _LinkProjector:
         back as saved, so a saved value never reads as lost. Every other reader, and every child-table
         column, gets nothing, so a withheld page reads exactly like a missing one. A value withheld for want
         of the index stays withheld for every reader.
+
+        A ref comes back in the current scheme (`context_refs.emitted`), whichever scheme it was stored in, so
+        rows, group keys and aggregates that name one page agree on its spelling.
         """
         if not self.carries_links(spec):
             return value
@@ -1704,7 +1707,7 @@ class _LinkProjector:
         if spec.type != "link" or type(value) is not str:
             return value
         if self._allowed(value):
-            return value
+            return context_refs.emitted(value)
         if value.strip() in self.unchecked_values:
             if holder is not None and (self.corpus_coming or self.walk_stopped_short):
                 self.unchecked.add(holder)
@@ -1713,8 +1716,9 @@ class _LinkProjector:
         # projector with no row labeller cannot check is text like any other value that did not resolve.
         if type(holder) is int or self.link_text is None or not self.link_text.allowed():
             return None
-        self.link_text.held.add(value.strip())
-        return value
+        shown = context_refs.emitted(value)
+        self.link_text.held.add(shown.strip())
+        return shown
 
     def _allowed(self, value: str) -> bool:
         raw = value.strip()
@@ -2447,7 +2451,8 @@ def _saved_view_filter_links_are_authorized(
     if spec.type == "link":
         if isinstance(value, list | tuple):
             return all(_saved_view_filter_links_are_authorized(item, spec, links, holder) for item in value)
-        return links._project_value(value, spec, holder) == value
+        # A filter value in either scheme is authorized as the value a read of it shows.
+        return links._project_value(value, spec, holder) == context_refs.emitted(value)
     if spec.type == "array" and spec.items is not None:
         if isinstance(value, list | tuple):
             return all(

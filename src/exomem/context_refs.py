@@ -117,6 +117,23 @@ def stored_values(value: object) -> object:
     return value
 
 
+def emitted_values(value: object) -> object:
+    """`value` with every reference in it, at any depth, in the emitted scheme; the rest unchanged.
+
+    Compare a caller's value with emitted values through this, so a value the caller spelled in
+    either scheme matches.
+    """
+    if isinstance(value, str):
+        return emitted(value)
+    if isinstance(value, Mapping):
+        return {key: emitted_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [emitted_values(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(emitted_values(item) for item in value)
+    return value
+
+
 def encoded_path(value: object) -> str | None:
     """The still percent-encoded path a `vault/` or `source/` reference in either scheme names."""
     rest = parse_ref(value, VAULT)

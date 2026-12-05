@@ -18,10 +18,19 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Protocol
 
-from . import call_spans, memory_refs, query_data, record_item_cache, record_page, request_budget, vault
-from .governance import egress
+from . import (
+    call_spans,
+    context_refs,
+    memory_refs,
+    query_data,
+    record_item_cache,
+    record_page,
+    request_budget,
+    vault,
+)
 from . import structured_collections as collections
 from .collection_profiles import profile_for
+from .governance import egress
 from .query_compat import DEFAULT_DATE_COLUMN
 
 _MARKER = re.compile(rb"<!--\s*exomem-record-id:\s*([0-9a-fA-F-]{36})\s*-->")
@@ -3173,6 +3182,8 @@ def query_collection(
         aggregate=aggregate,
         date_column=date_column,
     )
+    if project_values is not None:
+        filters = _emitted_link_filters(manifest, filters)
     use_late_projection = late_link_projection and _late_link_projection_safe(
         manifest,
         filters=filters,
@@ -4036,6 +4047,36 @@ def query_columns(manifest: collections.CollectionManifest) -> list[str]:
             "parent_record_id",
         }
     )
+
+
+def _emitted_link_filters(manifest: collections.CollectionManifest, filters: list[dict] | None) -> list[dict] | None:
+    """`filters` with each value on a link field in the scheme a projected row shows (`context_refs.emitted`).
+
+    A link projection emits every ref in the current scheme, so a filter that names a page in the old scheme, such
+    as one a saved view kept, still matches the rows that link it.
+    """
+    if not filters:
+        return filters
+
+    def spec_of(column: object) -> collections.FieldSpec | None:
+        if type(column) is not str:
+            return None
+        spec: collections.FieldSpec | None = None
+        for part in column.split("."):
+            holder = manifest.schema.fields if spec is None else spec.properties
+            spec = holder.get(part)
+            while spec is not None and spec.type == "array" and spec.items is not None:
+                spec = spec.items
+            if spec is None:
+                return None
+        return spec
+
+    shaped = []
+    for item in filters:
+        spec = spec_of(item.get("column")) if isinstance(item, Mapping) else None
+        shaped.append({**item, "value": context_refs.emitted_values(item["value"])}
+                      if spec is not None and spec.type == "link" and "value" in item else item)
+    return shaped
 
 
 def _validate_query_projection_fields(

@@ -254,7 +254,8 @@ def test_a_hierarchy_node_lists_to_the_owner_a_result_that_names_no_page(world):
 
 def test_results_are_stored_as_refs_and_the_outcome_lists_the_plan_item(world):
     plan_item(world, results=["Alpha", ROW_REF])
-    assert stored_results(world) == [ALPHA_REF, ROW_REF]
+    # The row holds each ref in the stored spelling; a read emits it in the current scheme.
+    assert stored_results(world) == context_refs.stored_values([ALPHA_REF, ROW_REF])
     _ready_both(world)
     expected = {"profile": "planning", "collection": PLAN, "collection_title": "Work", "label": "Ship it",
                 "ref": PLAN_REF, "field": "results"}

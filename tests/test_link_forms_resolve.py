@@ -7,8 +7,6 @@ from test_collection_link_values import ALPHA, K1, K2, K3, append, link_warnings
 from test_collection_link_values import world as world  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import store as store  # noqa: F401
 
-from exomem import memory_refs
-
 DASHED = "Garden shed — repair and paint review (March 2025)"
 COMMA = "Bike service check and brake tuning, 4 March 2025"
 DASHED_ID = "44444444-4444-4444-8444-444444444444"
@@ -24,14 +22,14 @@ def test_a_title_with_a_dash_and_parentheses_resolves(world):
     _pages(world.root)
     result = append(world, {"page": DASHED})
     assert not link_warnings(result)
-    assert stored(world)["page"] == f"{memory_refs.REF_PREFIX}{DASHED_ID}"
+    assert stored(world)["page"] == f"exomem://memory/{DASHED_ID}"
 
 
 def test_a_vault_path_with_a_comma_resolves(world):
     _pages(world.root)
     result = append(world, {"page": f"Knowledge Base/Notes/Research/Home/{COMMA}.md"}, key=K2)
     assert not link_warnings(result)
-    assert stored(world, K2)["page"] == f"{memory_refs.REF_PREFIX}{COMMA_ID}"
+    assert stored(world, K2)["page"] == f"exomem://memory/{COMMA_ID}"
 
 
 def test_a_page_without_an_identity_keeps_the_value_and_says_it_has_no_stable_id(world):
@@ -51,8 +49,8 @@ def test_a_title_that_names_one_page_still_resolves_after_other_writes(world):
     _pages(world.root)
     result = append(world, {"page": COMMA}, key=K2)
     assert not link_warnings(result)
-    assert stored(world, K2)["page"] == f"{memory_refs.REF_PREFIX}{COMMA_ID}"
-    assert stored(world, K1)["page"] == f"{memory_refs.REF_PREFIX}{ALPHA}"
+    assert stored(world, K2)["page"] == f"exomem://memory/{COMMA_ID}"
+    assert stored(world, K1)["page"] == f"exomem://memory/{ALPHA}"
 
 
 def _no_corpus_and_a_capped_walk(world, monkeypatch):
@@ -71,7 +69,7 @@ def test_a_path_past_the_cold_walk_cap_resolves_by_the_path_alone(world, monkeyp
     _no_corpus_and_a_capped_walk(world, monkeypatch)
     result = append(world, {"page": f"Knowledge Base/Notes/Research/Home/{COMMA}.md"}, key=K3)
     assert not link_warnings(result)
-    assert stored(world, K3)["page"] == f"{memory_refs.REF_PREFIX}{COMMA_ID}"
+    assert stored(world, K3)["page"] == f"exomem://memory/{COMMA_ID}"
 
 
 def test_a_title_nothing_could_check_says_so_instead_of_naming_no_page(world, monkeypatch):
