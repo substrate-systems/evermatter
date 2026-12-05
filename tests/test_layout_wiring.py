@@ -169,18 +169,28 @@ def test_serve_prints_the_refusal_code_and_the_remedy(
     assert RECORD in shown
 
 
-def test_a_command_that_takes_a_root_vault_by_flag_reads_it_as_root(tmp_path: Path, capsys) -> None:
-    """A flag-only command never reached `resolve_vault`, so it read a root vault's managed root as `Knowledge Base/`.
+def test_a_command_that_takes_a_root_vault_by_flag_reads_it_as_root(
+    tmp_path: Path, capsys, monkeypatch
+) -> None:
+    """A command that reads its vault path without `resolve_vault` read a root vault's managed root as `Knowledge Base/`.
 
     `personalize` refused a fresh root vault as "not initialised", and `doctor` reported its index, log and
-    project key registry as missing.
+    project key registry as missing, both with `--vault` and with only `EXOMEM_VAULT_PATH`.
     """
     from exomem import init
 
     vault = tmp_path / "flat"
     init.init_vault(vault, initialize_state=False, vault_layout="root")
-    layout.bind(tmp_path)  # a process that has served something else: the flag must move it
-    for spelling in (["--vault", str(vault)], [f"--vault={vault}"]):
+    for spelling, env in (
+        (["--vault", str(vault)], None),
+        ([f"--vault={vault}"], None),
+        ([], str(vault)),
+    ):
+        if env is None:
+            monkeypatch.delenv("EXOMEM_VAULT_PATH", raising=False)
+        else:
+            monkeypatch.setenv("EXOMEM_VAULT_PATH", env)
+        layout.bind(tmp_path)  # a process that has served something else: the command must move it
         assert main(["personalize", *spelling, "--dry-run", "--json"]) == 0
         assert json.loads(capsys.readouterr().out)["vault"] == str(vault)
 

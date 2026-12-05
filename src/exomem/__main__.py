@@ -224,13 +224,14 @@ def _vault_flag_value(raw: list[str]) -> str | None:
 
 
 def _bind_vault_flag(raw: list[str]) -> None:
-    """Bind the managed root of the vault that `--vault` names, so each command reads that vault's layout.
+    """Bind the managed root of the vault this command reads, so it reads that vault's layout.
 
-    A process serves a single vault (design L2), and a command that takes `--vault` and not the
-    environment variable never reaches `resolve_vault`, so it would read a `root` vault as `nested`.
-    The command reports a vault that cannot say its layout, so a refusal here is left to it.
+    The vault is the one `--vault` names, else `EXOMEM_VAULT_PATH`, the order every command applies.
+    A process serves a single vault (design L2), and many commands read the vault path without
+    `resolve_vault`, so they would read a `root` vault as `nested`. The command reports a vault that
+    cannot say its layout, so a refusal here is left to it.
     """
-    value = _vault_flag_value(raw)
+    value = _vault_flag_value(raw) or os.environ.get("EXOMEM_VAULT_PATH")
     if not value:
         return
     path = Path(value).expanduser()
