@@ -23,7 +23,7 @@ A preview SHALL refuse what its commit refuses. A kind-folder refusal SHALL name
 ### Requirement: A kind-changing move passes the new kind's checks
 
 The move SHALL run the new kind's writer checks on the moved page.
-`fields` SHALL set or, with null, remove frontmatter keys. Each key SHALL pass the checks `edit_note` applies to it, so a value `edit_note` refuses is refused. `fields` SHALL refuse `topics` and name `edit_note`, which registers new topic keys.
+`fields` SHALL set or, with null, remove frontmatter keys. Each key SHALL pass the checks `edit_note` applies to it, so a value `edit_note` refuses is refused.
 A key the new kind does not declare SHALL be kept and named in the response.
 The page's relations SHALL be judged under the new kind. An inbound relation that the new kind makes debt SHALL be reported with its page, not refused.
 
@@ -34,6 +34,10 @@ The page's relations SHALL be judged under the new kind. An inbound relation tha
 #### Scenario: A duplicate person is refused
 - **WHEN** the move would create a person whose name already denotes another person entity
 - **THEN** the move is refused with the same name check that entity creation applies
+
+#### Scenario: Topics are left to edit_note
+- **WHEN** the move's `fields` sets `topics`
+- **THEN** the preview and the commit refuse it with `FIELD_PROTECTED` and name `edit_note`, which registers new topic keys
 
 #### Scenario: A value edit_note refuses is refused
 - **WHEN** the move's `fields` sets `exomem_id`, a schema-excluded key, or an alias that another page claims
