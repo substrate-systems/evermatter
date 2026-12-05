@@ -407,7 +407,7 @@ class _Process:
             raise ReaderStopped("malformed", "the reply is not JSON") from error
         if not isinstance(reply, dict):
             raise ReaderStopped("malformed", "the reply is not an object")
-        if "error" in reply:
+        if "error" in reply:  # nosemgrep: ep-lexical-intent -- a key of the reader process's own JSON reply protocol
             raise ReaderStopped("error", str(reply["error"])[:300])
         return reply
 

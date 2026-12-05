@@ -121,7 +121,7 @@ The owner chose RapidOCR for Japanese and Russian, kept loaded in the worker, wi
     - Video scene frames: the media worker passes the frame signal to image OCR, which is the `parent_media` field of the job's sidecar. A video holds many frames, and the proofs measured pictures.
     - Pictures that OCR routes by script: task 1 sets the thresholds on the always-read pass's output.
 
-12. **Packaging, Cloud and platforms.** The `ocr-second-reader` extra pins RapidOCR at the screened version and requires ONNX Runtime, which other extras already lock. Its wheel carries the detector, the Japanese-capable recogniser and the classifier. Cloud cells ignore the setting, and the Cloud image does not install the extra. The reader runs on every platform where the extra installs, and the doctor reports where it cannot.
+12. **Packaging, Cloud and platforms.** The `ocr-second-reader` extra pins RapidOCR at the screened version and requires ONNX Runtime, which other extras already lock. Its wheel carries the detector, the Japanese-capable recogniser and the classifier. The `media` service profile installs the extra, so a managed upgrade keeps it; installing it changes nothing until the setting turns the reader on. Cloud cells ignore the setting, and the Cloud image does not install the extra. The reader runs on every platform where the extra installs, and the doctor reports where it cannot.
 
 ## Reuse check
 

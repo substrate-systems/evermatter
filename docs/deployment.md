@@ -164,11 +164,11 @@ outside search, and `ocr_confidence` stays Tesseract's. The engine label then re
 `tesseract+rapidocr-<version>`, with `-kept` when Tesseract's text stayed and `-stopped` when the read
 hit a limit.
 
-1. Install the extra. In a checkout, keep the extras the install already has:
-   `uv sync --extra embeddings --extra media --extra ocr-second-reader`. In the venv of a service that
-   `install-service` or `upgrade` manages, which holds a PyPI release and not the checkout, add only the
-   extra, at the release the service runs. Name the `exomem` distribution, as those scripts do:
-   `uv pip install --python <service venv python> "exomem[ocr-second-reader]==<installed release>"`.
+1. Install the extra. A service that `install-service` or `upgrade` manages with the `media` profile
+   already has it, and every upgrade keeps it. In a checkout, keep the extras the install already has:
+   `uv sync --extra embeddings --extra media --extra ocr-second-reader`. Other managed profiles do not
+   carry it: switch the service to the `media` profile, because a package added by hand to a managed
+   release is gone after the next upgrade.
 2. Set `EVERMATTER_OCR_SECOND_READER=on` for every script the install ships, or a comma list such as
    `cyrillic` for some of them. Unset or `off` keeps the reader off.
 3. Restart the service.

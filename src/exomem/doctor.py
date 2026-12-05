@@ -3078,7 +3078,7 @@ def _check_ocr_second_reader() -> list[DoctorCheck]:
         for name in diagnosis.unshipped
     ]
     remedies = {
-        "extra": f"Install the `{ocr_second_reader.EXTRA}` extra of the Evermatter package, then restart.",
+        "extra": f"Install the `{ocr_second_reader.EXTRA}` extra of the Evermatter package (a managed service gets it with the `media` profile), then restart.",
         "version": f"Install the `{ocr_second_reader.EXTRA}` extra, which pins the RapidOCR version the entry was measured on, then restart.",
         "model-file": f"Reinstall the `{ocr_second_reader.EXTRA}` extra so the RapidOCR wheel's model files are the pinned ones.",
         "artifact": "The reader fetches the served Cyrillic artifact itself when it is published and reachable; until then name only the scripts that run.",
