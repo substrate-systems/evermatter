@@ -2524,18 +2524,32 @@ def op_bootstrap(
     #
     # Inside the command's own disclosure boundary: this aggregates across pages,
     # so the release plane has to decide every path before anything is counted.
+    due_stage = "bootstrap.due_state"
     due_block: dict | None = None
+    budget = request_budget_module.current()
+    check = request_budget_module.current_checkpoint()
+    if check is None and budget is not None:
+        check = request_budget_module.ReadCheckpoint(budget)
     try:
         from . import due_state as due_state_module
 
-        with egress_module.disclosure_boundary(vault_root, "bootstrap"):
-            due_block = due_state_module.served(vault_root)
+        if not request_budget_module.skipped_at_deadline(due_stage):
+            with request_budget_module.checking(check), egress_module.disclosure_boundary(vault_root, "bootstrap"):
+                request_budget_module.checkpoint()
+                due_block = due_state_module.served(vault_root)
+                request_budget_module.checkpoint()
         if due_block is not None:
             # Attached unconditionally, and RECORDED only where the full block is
             # actually handed over (see the end of this function): the compact core
             # serves a counts summary, and recording that as the delivery would burn
             # the session's one emission, so the next recall would omit the list.
             payload["due_state"] = due_block
+    except request_budget_module.ReadBudgetExhausted:
+        if budget is None:
+            raise
+        # A busy read stops at once, with time left; the list is the only thing lost, never the instructions.
+        due_block = None
+        budget.note_truncated(due_stage)
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap
         log.debug("due-state projection unavailable for bootstrap", exc_info=True)
     try:
@@ -2607,6 +2621,8 @@ def op_bootstrap(
             due_state_module.mark_emitted(due_block, vault_root=vault_root)
         except Exception:  # noqa: BLE001 — a ledger write never breaks a bootstrap
             log.debug("due-state emission not recorded for bootstrap", exc_info=True)
+    if budget is not None and (budget_block := budget.as_response_block()) is not None:
+        result = {**result, "budget": budget_block}
     return result
 
 
