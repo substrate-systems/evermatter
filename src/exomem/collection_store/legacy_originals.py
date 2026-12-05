@@ -240,16 +240,17 @@ def backfill(writer, check):
                 continue
 
 
+def _headers(reader):
+    return tuple(reader.execute("SELECT key,json_extract(value,'$.sha256'),"
+        "json_extract(value,'$.checkpoint_hash') FROM store_meta WHERE key>=? AND key<? ORDER BY key",
+        (PREFIX, _END)))
+
+
 def needs_replica_copy(root, conn):
     """A same-head backfill must reach the replica before its only original file is stamped."""
     from . import connection, replica, schema
 
-    def headers(reader):
-        return tuple(reader.execute("SELECT key,json_extract(value,'$.sha256'),"
-            "json_extract(value,'$.checkpoint_hash') FROM store_meta WHERE key>=? AND key<? ORDER BY key",
-            (PREFIX, _END)))
-
-    expected = headers(conn)
+    expected = _headers(conn)
     if not expected:
         return False
     path = replica.replica_path(root)
@@ -259,4 +260,22 @@ def needs_replica_copy(root, conn):
     with closing(reader):
         # A replica an earlier schema published is copied at this one; refusing it would stop
         # the takeover that just migrated the live store on every retry.
-        return found < schema.SCHEMA_VERSION or headers(reader) != expected
+        return found < schema.SCHEMA_VERSION or _headers(reader) != expected
+
+
+def replica_lacks_originals(root, conn):
+    """Whether the live store holds an import original that the installed replica does not.
+
+    Such an original's file may be stamped once the store serves, so it must reach the replica first.
+    """
+    from . import connection, replica
+
+    expected = set(_headers(conn))
+    if not expected:
+        return False
+    path = replica.replica_path(root)
+    if not path.exists():
+        return True
+    reader, _ = connection._open_read_only(path, connection.BUSY_TIMEOUT_MS)
+    with closing(reader):
+        return not expected <= set(_headers(reader))

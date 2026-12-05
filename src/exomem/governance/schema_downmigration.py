@@ -111,7 +111,6 @@ def _owned_store_connection(
         with reserved_paths._identity_coordination_scope(
             root,
             descriptor_ids=("governance-store",),
-            identity_may_change=False,
         ):
             with reserved_paths._sqlite_owner_target_scope(
                 root,

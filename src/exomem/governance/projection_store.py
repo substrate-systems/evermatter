@@ -24,6 +24,7 @@ from . import projections, schema_v4, transcript_banks
 # whose variants hold no parts.
 SCHEMA_USER_VERSION = 3
 _PARTLESS_SCHEMA_USER_VERSION = 2
+# External state: its names never enter the identity inventory, so no write here needs an effect guard.
 _DESCRIPTOR_ID = "authorization-projections"
 _OWNER = "governance.projections"
 _STORE_FILENAME = "rows.sqlite"
@@ -1322,7 +1323,6 @@ def verify_variant_store(
         with reserved_paths._identity_coordination_scope(
             root,
             descriptor_ids=(_DESCRIPTOR_ID,),
-            identity_may_change=False,
         ):
             with reserved_paths._sqlite_owner_target_scope(
                 root,
@@ -1371,7 +1371,6 @@ def load_projection_catalog(
         with reserved_paths._identity_coordination_scope(
             root,
             descriptor_ids=(_DESCRIPTOR_ID,),
-            identity_may_change=False,
         ):
             with reserved_paths._sqlite_owner_target_scope(
                 root,
@@ -1427,7 +1426,6 @@ def load_projection_variant(
         with reserved_paths._identity_coordination_scope(
             root,
             descriptor_ids=(_DESCRIPTOR_ID,),
-            identity_may_change=False,
         ):
             with reserved_paths._sqlite_owner_target_scope(
                 root,

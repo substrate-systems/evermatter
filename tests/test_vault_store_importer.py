@@ -28,7 +28,15 @@ from hard_kill import KILLED, kill_self
 from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, migrate_apply
 from test_vault_store_projector import NOTES, commit, put, rows
 
-from exomem import commands, extraction_parts, file_watcher, held_operation, server_runtime
+from exomem import (
+    commands,
+    extraction_parts,
+    file_watcher,
+    held_operation,
+    lexstore,
+    recall_policy,
+    server_runtime,
+)
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, preview
 from exomem.collection_store.writer import CollectionWriter
@@ -1000,6 +1008,28 @@ def test_a_sweep_refreshes_a_new_markdown_file_that_no_event_named(stored, impor
     assert cold_differences(stored, tmp_path) == ()
     assert swept.corpus_files >= 2 and swept.corpus_seconds > 0, "the walk's cost is reported"
     assert importing.sweep().refreshed == [], "a refreshed file is current: the next sweep is quiet"
+
+
+def test_a_sweep_walks_the_corpus_with_one_read_of_the_pages_that_the_store_holds(stored, importing, monkeypatch):
+    """A corpus walk that asks the store about each stored page on its own, so that a sweep of a large
+    vault opens a store reader per page, or one read that changes which files the walk keeps."""
+    walk = lexstore.corpus_paths
+    expected = sorted(walk(stored))  # each stored page asked on its own
+    asked, walks = [], []
+    stored_page = recall_policy._stored_page
+    monkeypatch.setattr(recall_policy, "_stored_page", lambda root, rel: asked.append(rel) or stored_page(root, rel))
+
+    def counted(root):
+        before = len(asked)
+        members = walk(root)
+        walks.append((sorted(members), asked[before:]))
+        return members
+
+    monkeypatch.setattr(lexstore, "corpus_paths", counted)
+
+    importing.sweep()
+
+    assert expected and walks == [(expected, [])]
 
 
 def test_a_sync_conflict_copy_of_an_unowned_file_gets_no_rows(stored, importing, tmp_path):
