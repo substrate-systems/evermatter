@@ -252,6 +252,7 @@ class HeldDirectory:
     """A retained directory handle.  Instances are created by ``parent`` only."""
 
     identity: StableIdentity
+    parent_identity: StableIdentity | None
 
     def __enter__(self) -> HeldDirectory:
         return self
@@ -435,9 +436,13 @@ class HeldFilesystem:
         """The held directory's identity and change times, which move when its entries change."""
         return HeldResult(error=HeldFsError("UNSUPPORTED", "held directory versions are unavailable"))
 
-    def iter_names(self, parent: HeldDirectory) -> Iterator[str]:
+    def iter_names(
+        self, parent: HeldDirectory, *, keep_file: Callable[[str], bool] | None = None,
+    ) -> Iterator[str]:
         """Stream unsorted immediate names, including aliases for caller checking.
 
+        Backends with directory-entry type information can skip files that fail
+        ``keep_file``. Directories are always included for traversal.
         This read-only iterator raises HeldFsError on acquisition/iteration
         failure. Close it before releasing its retained directory.
         """

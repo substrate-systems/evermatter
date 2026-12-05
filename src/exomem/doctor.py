@@ -1169,6 +1169,80 @@ def _check_collection_store(vault_root: Path | None) -> DoctorCheck | None:
     return _check("collection_store", "pass", f"This vault has store collections. {connection.UNSUPPORTED_WRITERS}")
 
 
+def _workspace_age_and_size(path: Path) -> tuple[float | None, int | None]:
+    """The newest modification time under ``path`` and its file bytes; None for a part that cannot be read."""
+    failed = False
+
+    def unreadable(_error: OSError) -> None:
+        nonlocal failed
+        failed = True
+
+    try:
+        newest, size = os.lstat(path).st_mtime, 0
+        for folder, _directories, files in os.walk(path, onerror=unreadable):
+            newest = max(newest, os.lstat(folder).st_mtime)
+            for name in files:
+                found = os.lstat(os.path.join(folder, name))
+                newest, size = max(newest, found.st_mtime), size + found.st_size
+    except OSError:
+        return None, None
+    return newest, None if failed else size
+
+
+def _check_kept_replica_workspaces(vault_root: Path | None) -> DoctorCheck | None:
+    """Collection replica workspaces that interrupted publications left, which no process removes.
+
+    A new process cannot prove that such a workspace is its own scratch, so the owner deletes it by
+    hand. One touched within ``replica.KEPT_WORKSPACE_AGE_SECONDS`` may belong to a running copy, so
+    the details count it apart.
+    """
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .collection_store import replica
+
+    parent = replica.replica_path(vault_root).parent
+    try:
+        with os.scandir(parent) as entries:
+            workspaces = sorted(
+                Path(entry.path) for entry in entries
+                if entry.name.startswith(replica.WORKSPACE_PREFIX) and entry.is_dir(follow_symlinks=False)
+            )
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        return _check(
+            "collection_replica_workspaces", "warn",
+            f"The collection replica folder cannot be listed ({type(error).__name__}), so kept "
+            "staging folders are unknown.",
+            "Check that the service user can read the vault's _Collections folder, then re-run doctor.",
+        )
+    now, kept, running = time.time(), [], 0
+    for workspace in workspaces:
+        newest, size = _workspace_age_and_size(workspace)
+        if newest is not None and now - newest < replica.KEPT_WORKSPACE_AGE_SECONDS:
+            running += 1
+            continue
+        kept.append({"path": workspace.relative_to(vault_root).as_posix(), "bytes": size})
+    details: dict[str, object] = {"kept": kept, "possibly_running": running}
+    if not kept:
+        return _check(
+            "collection_replica_workspaces", "pass",
+            "No interrupted collection replica publication left a staging folder.", details=details,
+        )
+    sizes = [item["bytes"] for item in kept]
+    known = sum(size for size in sizes if size is not None)
+    held = (f"{known / 1_000_000:.1f} MB" if None not in sizes
+            else f"at least {known / 1_000_000:.1f} MB (some contents cannot be read)")
+    return _check(
+        "collection_replica_workspaces", "warn",
+        f"{len(kept)} collection replica staging folder(s) left by interrupted publications hold "
+        f"{held}. No process removes them.",
+        "Each folder holds a copy of the collection store, or files another program put there. "
+        "Check each folder that the details list and delete it when you no longer need it.",
+        details=details,
+    )
+
+
 def _check_vault_store_records(vault_root: Path | None) -> DoctorCheck | None:
     """Report the records that say whether this vault is in store mode (OpenSpec D8).
 
@@ -3667,6 +3741,74 @@ def _check_probe_traffic(port: int = 8765) -> DoctorCheck:
     return _check_silent_traffic_payload(body)
 
 
+def _check_identity_proof_payload(body: object) -> DoctorCheck:
+    """Whether a promoted worker still owes the private path check, which holds some publication back."""
+    from . import reserved_paths
+
+    cutover = body.get("cutover") if isinstance(body, Mapping) else None
+    if not isinstance(cutover, Mapping):
+        return _check(
+            "probe.identity_proof",
+            "warn",
+            "The origin readiness payload does not report its promotion state.",
+            "Upgrade and restart the origin, then re-run doctor --probe.",
+        )
+    proof = cutover.get("identity_proof")
+    if not isinstance(proof, Mapping):
+        return _check("probe.identity_proof", "pass", "No promotion is waiting on the private path check.")
+    walk = proof.get("walk") if isinstance(proof.get("walk"), Mapping) else {}
+    failure = walk.get("last_failure") if isinstance(walk.get("last_failure"), Mapping) else None
+    busy = proof.get("busy") if isinstance(proof.get("busy"), Mapping) else {}
+    busy_seconds = busy.get("seconds")
+    waits = (
+        "Saves answer warming until it finishes."
+        if proof.get("state") == reserved_paths.IDENTITY_PROOF_REBUILDING
+        else "Saves land, but Markdown pages, collection views and the collection replica wait for it."
+    )
+    if (
+        failure is None
+        and isinstance(busy_seconds, (int, float))
+        and busy_seconds >= reserved_paths.IDENTITY_PROOF_BUSY_FAIL_SECONDS
+    ):
+        return _check(
+            "probe.identity_proof", "fail",
+            f"The promoted worker's private path check has found the private name gate busy for "
+            f"{busy_seconds:.0f} seconds ({busy.get('attempts')} attempts). {waits}",
+            "Another Evermatter process on this machine holds that gate for this vault. "
+            "Let it finish or stop it, then re-run doctor --probe.",
+            details=dict(proof),
+        )
+    if failure is None:
+        return _check(
+            "probe.identity_proof", "warn",
+            f"The promoted worker is still checking private paths. {waits}",
+            "Re-run doctor --probe in a minute; the check runs once per promotion.",
+            details=dict(proof),
+        )
+    return _check(
+        "probe.identity_proof", "fail",
+        f"The promoted worker's private path check has failed {failure.get('failures')} times "
+        f"({failure.get('error')}). {waits}",
+        "Read the service log for 'identity catalogue background warm failed' and fix that cause; "
+        "the check retries at least every 30 seconds.",
+        details=dict(proof),
+    )
+
+
+def _check_probe_identity_proof(port: int = 8765) -> DoctorCheck:
+    url = f"http://127.0.0.1:{port}/health/ready"
+    try:
+        _status, body = _probe_get(url)
+    except Exception as e:  # noqa: BLE001 - transport failure is diagnostic state
+        return _check(
+            "probe.identity_proof",
+            "fail",
+            f"Could not read the origin's promotion state at {url}: {e}",
+            "Start the server or installed service, then re-run doctor --probe.",
+        )
+    return _check_identity_proof_payload(body)
+
+
 def _check_probe_oauth_discovery(base_url: str) -> DoctorCheck:
     url = f"{base_url}/.well-known/oauth-authorization-server"
     try:
@@ -3735,7 +3877,7 @@ def _check_probe_protected_resource(base_url: str) -> DoctorCheck:
 
 
 def _check_remote_probes() -> list[DoctorCheck]:
-    checks = [_check_probe_local(), _check_probe_traffic()]
+    checks = [_check_probe_local(), _check_probe_traffic(), _check_probe_identity_proof()]
     base_url = os.environ.get("EXOMEM_BASE_URL", "").strip().rstrip("/")
     if base_url:
         checks.append(_check_probe_oauth_discovery(base_url))
@@ -4611,6 +4753,9 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
     collection_store = _check_collection_store(vault_root)
     if collection_store is not None:
         checks.append(collection_store)
+    kept_workspaces = _check_kept_replica_workspaces(vault_root)
+    if kept_workspaces is not None:
+        checks.append(kept_workspaces)
     vault_store_records = _check_vault_store_records(vault_root)
     if vault_store_records is not None:
         checks.append(vault_store_records)

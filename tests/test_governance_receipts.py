@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -314,10 +315,14 @@ def test_receipt_append_bounds_parts_and_retries_an_empty_new_part(vault: Path, 
         )
 
     append(0)
+    with reserved_paths._identity_coordination_scope(vault) as before:
+        pass
     month = next(receipts._events_root(vault).glob("*/2000-01.jsonl"))
     original = month.read_bytes()
     monkeypatch.setattr(receipts, "_RECEIPT_PART_BYTES", len(original) + 1, raising=False)
     assert append(1)["seq"] == 2
+    with reserved_paths._identity_coordination_scope(vault) as after:
+        assert after != before
     part = month.with_name("2000-01.0000000000000000002.jsonl")
     assert len(part.read_bytes()) <= len(original) + 1
     assert month.read_bytes() == original
@@ -325,8 +330,127 @@ def test_receipt_append_bounds_parts_and_retries_an_empty_new_part(vault: Path, 
     interrupted = month.with_name("2000-01.0000000000000000003.jsonl")
     interrupted.touch()
     assert append(2)["seq"] == 3
+    with reserved_paths._identity_coordination_scope(vault) as recovered:
+        assert recovered == after
     assert interrupted.stat().st_size > 0
     assert receipts.verify_chain(vault)["valid"] is True
+
+
+def test_an_unregistered_new_receipt_part_invalidates_the_warm_catalogue(vault, monkeypatch):
+    reserved_paths._baseline_identity_catalogue(vault)
+    publish = reserved_paths._publish_owner_identity_delta
+
+    def fail_part(root, owner, *, put, remove):
+        if any(name.endswith(".jsonl") for name in put):
+            raise OSError("could not register the new part")
+        return publish(root, owner, put=put, remove=remove)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(reserved_paths, "_publish_owner_identity_delta", fail_part)
+        with pytest.raises(receipts.ReceiptError, match="identity could not be recorded"):
+            receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+
+    (part,) = receipts._events_root(vault).glob("*/*.jsonl")
+    assert part.stat().st_size == 0
+    assert not reserved_paths.identity_catalogue_ready(vault)
+    assert receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})["seq"] == 1
+    inventory = reserved_paths._baseline_identity_catalogue(vault)
+    assert inventory.descriptor_for(reserved_paths._lstat_identity(part)) == "governance-tree"
+
+
+def test_receipt_creation_advances_while_offline_restore_owns_all_domains(vault):
+    with receipts.exclusive_sequence(vault), reserved_paths._identity_coordination_scope(
+        vault, identity_may_change=False,
+    ) as before:
+        record = receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+
+    assert record["seq"] == 1
+    with reserved_paths._identity_coordination_scope(vault) as after:
+        assert after != before
+
+
+def test_a_failed_held_open_invalidates_the_catalogue_after_creating_a_part(vault, monkeypatch):
+    reserved_paths._baseline_identity_catalogue(vault)
+    open_month = receipts._open_month_fd
+
+    @contextmanager
+    def failed_validation(directory, name, *, write=False, create=False):
+        with open_month(directory, name, write=write, create=create) as fd:
+            if write and create:
+                raise receipts.ReceiptError("receipt evidence path could not be inspected")
+            yield fd
+
+    with monkeypatch.context() as failure:
+        failure.setattr(receipts, "_open_month_fd", failed_validation)
+        with pytest.raises(receipts.ReceiptError, match="could not be inspected"):
+            receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+
+    (part,) = receipts._events_root(vault).glob("*/*.jsonl")
+    assert part.stat().st_size == 0
+    assert not reserved_paths.identity_catalogue_ready(vault)
+    assert receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})["seq"] == 1
+    inventory = reserved_paths._baseline_identity_catalogue(vault)
+    assert inventory.descriptor_for(reserved_paths._lstat_identity(part)) == "governance-tree"
+
+
+def test_queued_disclosure_leaves_at_its_deadline_during_part_registration(vault, monkeypatch):
+    from exomem.query_engine import runtime as query_runtime
+
+    receipts.append_event(
+        vault, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-01-01T00:00:00Z",
+    )
+    expected = receipts.event_records(vault)
+    check = query_runtime.Deadline(1000).queued_checkpoint()
+    registering, finish = threading.Event(), threading.Event()
+    publish = receipts._publish_receipt_identity
+
+    def blocked_registration(root, path, *, descriptor=None):
+        registering.set()
+        assert finish.wait(timeout=_STUCK_SECONDS)
+        publish(root, path, descriptor=descriptor)
+
+    def append():
+        check.take()
+        with request_budget.checking(check):
+            receipts.append_event(
+                vault, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-02-01T00:00:00Z",
+            )
+
+    monkeypatch.setattr(receipts, "_publish_receipt_identity", blocked_registration)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        appending = worker.submit(append)
+        try:
+            assert registering.wait(timeout=_STUCK_SECONDS)
+            check.budget.deadline = time.monotonic()
+            assert not check.completion_requires_wait()
+        finally:
+            finish.set()
+        with pytest.raises(request_budget.ReadBudgetExhausted):
+            appending.result(timeout=_STUCK_SECONDS)
+    assert receipts.event_records(vault) == expected
+
+
+def test_disclosure_deadline_applies_while_waiting_for_a_new_receipt_part(vault):
+    from exomem.writer_lease import active_manager
+
+    receipts.append_event(
+        vault, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-01-01T00:00:00Z",
+    )
+    (part,) = receipts._events_root(vault).glob("*/2000-01.jsonl")
+
+    def append():
+        check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=1), bound_disclosure=True)
+        with request_budget.checking(check):
+            receipts.append_event(
+                vault, event_type="disclosure", payload={"outcomes": []}, timestamp="2000-02-01T00:00:00Z",
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as worker, active_manager().reserved_identity_guard(
+        vault, domains=("governance-tree",), exclusive=False, advance_generation=False,
+    ):
+        with pytest.raises(request_budget.ReadBudgetExhausted):
+            worker.submit(append).result(timeout=_STUCK_SECONDS)
+    assert not part.with_name("2000-02.jsonl").exists()
 
 
 def test_a_consistent_copy_without_a_local_anchor_reads_as_unanchored_but_valid(
@@ -2014,6 +2138,156 @@ def test_governed_file_delete_records_lifecycle_before_terminal_and_keeps_lineag
     )
     assert len(tombstones) == 1
     assert json.loads(tombstones[0].read_text(encoding="utf-8"))["state"] == "committed"
+
+
+def test_delete_and_recovery_keep_the_warm_private_identity_inventory_current(vault):
+    from exomem.governance import lifecycle
+
+    rel = "Knowledge Base/Notes/Insights/identity-lifecycle.md"
+    (vault / rel).write_text("---\ntype: insight\nstatus: draft\n---\n# Governed lifecycle\n", encoding="utf-8")
+    _write_restricting_policy(vault, "Notes/Insights/identity-lifecycle.md")
+    receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    reserved_paths._baseline_identity_catalogue(vault)
+    with reserved_paths._identity_coordination_scope(vault) as before_delete:
+        pass
+
+    with library_scope():
+        deleted = delete_file.delete_file(vault, path=rel, confirm=True)
+
+    with reserved_paths._identity_coordination_scope(vault) as after_delete:
+        assert after_delete != before_delete
+    assert reserved_paths.identity_catalogue_ready(vault)
+    tombstones = lifecycle._tombstone_root(vault)
+    (marker,) = tombstones.glob("*.json")
+    marker_identity = reserved_paths._lstat_identity(marker)
+    inventory = reserved_paths._published_identity_catalogue(vault)
+    assert inventory.descriptor_for(reserved_paths._lstat_identity(tombstones)) == "governance-tree"
+    assert inventory.descriptor_for(marker_identity) == "governance-tree"
+
+    with library_scope():
+        recover_from_trash.recover_from_trash(vault, trash_path=deleted.trash_path)
+
+    with reserved_paths._identity_coordination_scope(vault) as after_recovery:
+        assert after_recovery != after_delete
+    assert reserved_paths.identity_catalogue_ready(vault)
+    inventory = reserved_paths._published_identity_catalogue(vault)
+    assert inventory.descriptor_for(reserved_paths._lstat_identity(lifecycle._recovery_root(vault))) == "governance-tree"
+    assert reserved_paths._identity_key(marker_identity) not in inventory.identities
+    assert (vault / rel).exists()
+
+
+@pytest.mark.parametrize("changed", ["destination", "temporary"])
+def test_lifecycle_replacement_preserves_the_file_changed_during_staging(vault, monkeypatch, changed):
+    from exomem.governance import lifecycle
+
+    root = lifecycle._tombstone_root(vault)
+    root.mkdir(parents=True)
+    marker = root / "marker.json"
+    original = b'{"state":"pending"}\n'
+    marker.write_bytes(original)
+    newer = b'{"state":"resolved by another writer"}\n'
+    name_change = lifecycle._lifecycle_name_change
+    edited = None
+
+    @contextmanager
+    def edit_after_staging(vault_root, unchanged):
+        nonlocal edited
+        with name_change(vault_root, unchanged):
+            temporary = next((path for path in root.iterdir() if path != marker), None)
+            if edited is None and temporary is not None:
+                edited = marker if changed == "destination" else temporary
+                edited.write_bytes(newer)
+            yield
+
+    monkeypatch.setattr(lifecycle, "_lifecycle_name_change", edit_after_staging)
+    with pytest.raises(lifecycle.LifecycleError, match="LIFECYCLE_PATH_UNSAFE"):
+        lifecycle._write_durable_json(vault, marker, {"state": "committed"})
+    assert edited is not None
+    assert edited.read_bytes() == newer
+    if changed == "destination":
+        assert list(root.iterdir()) == [marker]
+    else:
+        assert marker.read_bytes() == original
+
+
+def test_lifecycle_removal_preserves_an_in_place_marker_update(vault, monkeypatch):
+    from exomem import held_fs
+    from exomem.governance import lifecycle
+
+    root = lifecycle._tombstone_root(vault)
+    root.mkdir(parents=True)
+    marker = root / "marker.json"
+    marker.write_bytes(b'{"state":"pending"}\n')
+    identity = reserved_paths._lstat_identity(marker)
+    newer = b'{"state":"updated during the removal wait"}\n'
+    name_change = lifecycle._lifecycle_name_change
+
+    @contextmanager
+    def update_before_admission(vault_root, unchanged):
+        with (
+            held_fs.acquire(vault).require() as filesystem,
+            filesystem.parent(root.relative_to(vault).as_posix()).require() as parent,
+            filesystem.file(parent, marker.name, access="write").require() as current,
+        ):
+            filesystem.write(current, newer).require()
+        with name_change(vault_root, unchanged):
+            yield
+
+    monkeypatch.setattr(lifecycle, "_lifecycle_name_change", update_before_admission)
+    with pytest.raises(lifecycle.LifecycleError, match="LIFECYCLE_PATH_UNSAFE"):
+        lifecycle._unlink_durable(vault, marker)
+    assert marker.read_bytes() == newer
+    assert reserved_paths._lstat_identity(marker) == identity
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX ancestor rename while a descendant handle is open")
+def test_lifecycle_removal_preserves_markers_when_an_ancestor_is_exchanged(vault, monkeypatch):
+    from exomem.governance import lifecycle
+
+    root = lifecycle._tombstone_root(vault)
+    root.mkdir(parents=True)
+    marker = root / "marker.json"
+    marker.write_bytes(b'{"state":"original"}\n')
+    displaced = root.parent.with_name("displaced-governance")
+    replacement = b'{"state":"replacement"}\n'
+    name_change = lifecycle._lifecycle_name_change
+
+    @contextmanager
+    def exchange_ancestor_after_open(vault_root, unchanged):
+        with name_change(vault_root, unchanged):
+            root.parent.rename(displaced)
+            root.mkdir(parents=True)
+            marker.write_bytes(replacement)
+            yield
+
+    monkeypatch.setattr(lifecycle, "_lifecycle_name_change", exchange_ancestor_after_open)
+    with pytest.raises(lifecycle.LifecycleError, match="LIFECYCLE_PATH_UNSAFE"):
+        lifecycle._unlink_durable(vault, marker)
+    assert marker.read_bytes() == replacement
+    assert (displaced / root.name / marker.name).read_bytes() == b'{"state":"original"}\n'
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlink exchange during directory creation")
+def test_lifecycle_directory_creation_refuses_a_redirected_ancestor(vault, tmp_path, monkeypatch):
+    from exomem.governance import lifecycle
+
+    tombstones = lifecycle._tombstone_root(vault)
+    tombstones.mkdir(parents=True)
+    outside = tmp_path / "outside-lifecycle"
+    outside.mkdir()
+    name_change = lifecycle._lifecycle_name_change
+
+    @contextmanager
+    def redirect_missing_directory_parent(vault_root, unchanged):
+        with name_change(vault_root, unchanged):
+            tombstones.rmdir()
+            tombstones.symlink_to(outside, target_is_directory=True)
+            yield
+
+    monkeypatch.setattr(lifecycle, "_lifecycle_name_change", redirect_missing_directory_parent)
+    with pytest.raises(lifecycle.LifecycleError, match="LIFECYCLE_PATH_UNSAFE"):
+        lifecycle._validated_operational_directory(vault, lifecycle._recovery_root(vault), create=True)
+    assert not list(outside.iterdir())
 
 
 def _write_restriction_shape(vault: Path, pattern: str, *, shape: str) -> None:

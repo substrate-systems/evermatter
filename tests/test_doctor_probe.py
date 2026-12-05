@@ -353,3 +353,28 @@ def test_doctor_probe_missing_base_url_does_not_crash(
     for probe_id in ("probe.oauth_discovery", "probe.protected_resource"):
         if probe_id in checks:
             assert checks[probe_id].status == "fail"
+
+
+def test_doctor_probe_reports_a_promotion_proof_that_keeps_failing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serving stays ready while the proof fails, so readiness status alone would hide the paused publication."""
+    ready_url = "http://127.0.0.1:8765/health/ready"
+    failing = {
+        "status": "ready",
+        "cutover": {
+            "identity_proof": {
+                "state": "carried-unproved",
+                "walk": {"state": "failed", "last_failure": {"error": "OSError", "failures": 4}},
+            },
+        },
+    }
+    monkeypatch.setattr(doctor_module, "_probe_get", _make_probe_get({ready_url: (200, failing)}), raising=False)
+
+    check = doctor_module._check_probe_identity_proof()
+
+    assert check.status == "fail"
+    assert "4 times" in check.message and "Markdown pages" in check.message
+
+    monkeypatch.setattr(
+        doctor_module, "_probe_get", _make_probe_get({ready_url: (200, {"cutover": {}})}), raising=False
+    )
+    assert doctor_module._check_probe_identity_proof().status == "pass"

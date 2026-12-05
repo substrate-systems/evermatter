@@ -15,6 +15,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -914,7 +915,11 @@ STORE_CASE = {
 
 
 async def add_row_to(server: dict, collection: str, item: dict) -> dict:
-    """One ``add_record`` call to the unit's loopback server, as an agent's client sends it."""
+    """One ``add_record`` call to the unit's loopback server, as an agent's client sends it.
+
+    A fresh server queues a store write that arrives while its private path check still warms.
+    The client then follows the reply's route until the save applies, and returns the applied outcome.
+    """
     from fastmcp import Client
 
     async with Client({"mcpServers": {"exomem": server}}) as client:
@@ -923,7 +928,16 @@ async def add_row_to(server: dict, collection: str, item: dict) -> dict:
             {"collection": collection, "item": item, "why": "test"},
             raise_on_error=False,
         )
-    return json.loads(reply.content[0].text)
+        written = json.loads(reply.content[0].text)
+        deadline = time.monotonic() + 60
+        while written.get("state") == "queued" and time.monotonic() < deadline:
+            await asyncio.sleep(0.25)
+            route = written["route"]
+            receipt = await client.call_tool(route["tool"], route["args"], raise_on_error=False)
+            queued = json.loads(receipt.content[0].text).get("queued_write", {})
+            if queued.get("state") == "applied":
+                return queued["outcome"]
+    return written
 
 
 def test_a_store_unit_enrols_the_vault_and_its_server_commits_a_write_to_the_store(
