@@ -110,23 +110,25 @@ def test_an_unmanaged_entry_that_holds_a_product_name_is_reported_with_its_fix(v
     assert check.status == "warn"
 
 
-def test_an_unreadable_registry_leaves_the_unmanaged_check_unknown_and_the_report_still_runs(
-    vault: Path, capsys, monkeypatch
+def test_an_unsafe_registry_leaves_the_unmanaged_check_unknown_and_the_remedy_names_the_file(
+    vault: Path, tmp_path: Path, capsys
 ) -> None:
-    """The product names read the vault's registries; a failed read crashed status and doctor."""
+    """The product names read the vault's registries; a failed read crashed status and doctor, then named no file."""
     _lay_out_schema_at_the_vault_root(vault)
     _write(vault, RECORD, "layout: root\nunmanaged: [Reference]\n")
+    elsewhere = tmp_path / "homes-elsewhere.yaml"
+    elsewhere.write_text("schema_version: 1\nentries: {}\n", encoding="utf-8")
+    (vault / "_Schema" / "homes.yaml").unlink(missing_ok=True)
+    (vault / "_Schema" / "homes.yaml").symlink_to(elsewhere)
 
-    def unreadable(_vault_root):
-        raise OSError("registry unreadable")
-
-    monkeypatch.setattr(layout, "product_names", unreadable)
     status = _status(vault, capsys)
     check = _doctor_layout_check(vault)
 
     assert status["layout"] == "root"
     assert status["owned_unmanaged"] is None
-    assert "not checked" in status["outcome"] and "OSError" in status["outcome"]
+    assert "not checked" in status["outcome"]
+    assert status["diagnostics"]["code"] in status["outcome"]
+    assert "`_Schema/homes.yaml`" in status["remedy"]
     assert check.status == "warn"
 
 

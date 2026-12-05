@@ -146,12 +146,16 @@ def report(vault_root: Path) -> dict[str, Any]:
         outcome += f" A second schema folder remains at {', '.join(f'{folder}/' for folder in leftover)}."
         remedy = _leftover_remedy(leftover, record) if record is not None else _stray_remedy(leftover)
     owned, unchecked = _owned_unmanaged(vault_root, record)
+    diagnostics = None
     if unchecked is not None:
+        code = str(getattr(unchecked, "code", None) or type(unchecked).__name__)
+        diagnostics = {"code": code, "message": str(unchecked)}
         outcome += (
             f" Whether an `unmanaged` entry holds a name Evermatter keeps was not checked: its registries could not "
-            f"be read ({unchecked})."
+            f"be read ({code})."
         )
-        unread_remedy = "Fix the registry read that doctor reports, then run status again."
+        files = " and ".join(_registry_files(vault_root))
+        unread_remedy = f"Make {files} each a regular, readable file (or remove it), then run status again."
         remedy = unread_remedy if remedy is None else f"{remedy} {unread_remedy}"
     if owned:
         # Resolution accepts such a record (a later release can add the name), so the report is where it shows:
@@ -176,20 +180,38 @@ def report(vault_root: Path) -> dict[str, Any]:
         "leftover_schema_folders": list(leftover),
         "owned_unmanaged": owned,
         "remedy": remedy,
-        "diagnostics": None,
+        "diagnostics": diagnostics,
     }
 
 
-def _owned_unmanaged(vault_root: Path, record: layout.LayoutRecord | None) -> tuple[list[str] | None, str | None]:
-    """The record's `unmanaged` entries that hold a name the product owns, and the error code when that was not checked.
+def _registry_files(vault_root: Path) -> list[str]:
+    """The vault-relative registry files that the product names are read from, as the registries spell them."""
+    from . import homes, note_types
+
+    files = []
+    for name, located in (
+        (note_types.PACK, lambda: note_types.overlay_path(vault_root)),
+        (homes.PACK, lambda: homes.registry_path(vault_root)),
+    ):
+        try:
+            files.append(f"`{located().relative_to(vault_root).as_posix()}`")
+        except Exception:  # noqa: BLE001 - the remedy still names the file when its own lookup fails
+            files.append(f"the schema folder's `{name}`")
+    return files
+
+
+def _owned_unmanaged(
+    vault_root: Path, record: layout.LayoutRecord | None
+) -> tuple[list[str] | None, Exception | None]:
+    """The record's `unmanaged` entries that hold a name the product owns, and the error when that was not checked.
 
     The product names include the vault's own registries; a report never fails on what it reads, so an
-    unreadable registry leaves the answer unknown (None) with its code, never an empty list.
+    unreadable registry leaves the answer unknown (None) with its error, never an empty list.
     """
     if record is None or record.layout is not layout.Layout.ROOT or not record.unmanaged:
         return [], None
     try:
         owned = layout.product_names(vault_root)
     except Exception as error:  # noqa: BLE001 - status and doctor report a failed read; they never raise on it
-        return None, str(getattr(error, "code", None) or type(error).__name__)
+        return None, error
     return [entry for entry in record.unmanaged if vault_name_key(entry) in owned], None
