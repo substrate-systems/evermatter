@@ -227,6 +227,7 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
 
     candidates, cache = [], {}
     is_log = manifest.storage.strategy == "markdown-log"
+    unnamed = settlement.unnamed(manifest) if settlement is not None else frozenset()
     for index, raw in enumerate(rows):
         candidate = Candidate(index)
         candidates.append(candidate)
@@ -261,7 +262,8 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
             values = (settlement.prepared_row(index, manifest, reference, resolved, raw["item"])
                       if settlement is not None else None)
             if values is None:
-                values = records._bulk_row_values(manifest, raw["item"], resolved.path, root=writer.root)
+                values = records._bulk_row_values(manifest, raw["item"], resolved.path, root=writer.root,
+                                                  kept=unnamed)
         except collections.CollectionError as error:
             candidate.error = records._bulk_error_row(index, error)
             continue
@@ -272,7 +274,44 @@ def prepare(writer, manifest, rows, source, settlement=None, links=None, *, batc
             values if links is None else links.apply(values)), body, resolved
         candidate.derived = derived is not None
     _current(writer, manifest.collection_id, candidates)
+    if settlement is not None:
+        _keep_unnamed(writer.root, manifest, candidates, unnamed)
     return candidates
+
+
+def _keep_unnamed(root, manifest, candidates, unnamed):
+    """An import changes only the fields its mapping names (OpenSpec keep-fields-an-import-does-not-name).
+
+    A current row keeps each declared field in ``unnamed``, and its ``sources`` links gain the file's; a named field
+    the file row lacks stays cleared. Preparation let a required field in ``unnamed`` be absent, so the merged row
+    takes that check, and a row that matches no current row must supply it as any new row does. A retracted row has
+    no ``before``, so its revival takes the file's row alone. The merge follows the import's own preparation, so an
+    export member's log still hashes the file's row. A direct bulk upsert passes no settlement and keeps its
+    wholesale replacement.
+    """
+    has_sources = records._bulk_sources_field(manifest)
+    required = [name for name in unnamed if manifest.schema.fields[name].required]
+    for candidate in candidates:
+        if candidate.error is not None:
+            continue
+        stored, supplied = candidate.prior, candidate.values
+        try:
+            if candidate.before is None:
+                if any(name not in supplied for name in required):
+                    records._validate_values(manifest, supplied)  # refuses it as the whole new row it is
+                continue
+            merged = {name: value for name, value in stored.items() if name in unnamed}
+            merged.update(supplied)
+            if has_sources and isinstance(stored.get("sources"), list):
+                merged["sources"] = [*stored["sources"], *(
+                    link for link in supplied.get("sources") or () if link not in stored["sources"])]
+            if merged == supplied:
+                continue
+            # The file's fields take the full check; a kept field is checked as it was stored.
+            checked = records._validate_values(manifest, merged, written=frozenset(supplied))
+            candidate.values = dict(records._registered_classes(root, manifest, checked, stored))
+        except collections.CollectionError as error:
+            candidate.error = records._bulk_error_row(candidate.index, error)
 
 
 def _current(writer, cid, candidates):

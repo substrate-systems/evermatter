@@ -1226,14 +1226,16 @@ def _bulk_sources_field(manifest: collections.CollectionManifest) -> bool:
 
 
 def _bulk_row_values(
-    manifest: collections.CollectionManifest, item: Mapping[str, Any], source_rel: str, *, root: Path | None
+    manifest: collections.CollectionManifest, item: Mapping[str, Any], source_rel: str, *, root: Path | None,
+    kept: Collection[str] = (),
 ) -> dict[str, Any]:
     """A bulk row's validated values: its item plus, where declared, a link to its source.
 
     The row's own `sensitivity` classes take the registry check, so the file bulk path, the store bulk path, an
     import batch and its preview refuse the same rows. A derived collection skips it: its rows keep no governance
     metadata, and a rebuild replays the import log, which a class retired since the import must not refuse. Its
-    rebuild has no vault ``root`` to pass, so ``root`` may be ``None`` only for a derived manifest.
+    rebuild has no vault ``root`` to pass, so ``root`` may be ``None`` only for a derived manifest. An import job
+    passes the fields its mapping does not name as ``kept`` (``_validate_values``).
     """
     values = dict(item)
     if _bulk_sources_field(manifest):
@@ -1243,7 +1245,7 @@ def _bulk_row_values(
             values["sources"] = [link]
         elif isinstance(listed, list) and link not in listed:
             values["sources"] = [*listed, link]
-    validated = _validate_values(manifest, values)
+    validated = _validate_values(manifest, values, kept=kept)
     return validated if manifest.derived else dict(_registered_classes(root, manifest, validated))
 
 
@@ -4706,6 +4708,7 @@ def _validate_values(
     item: Mapping[str, Any],
     *,
     written: Collection[str] | None = None,
+    kept: Collection[str] = (),
 ) -> dict[str, Any]:
     """Validate one candidate, reporting every failing field in one refusal.
 
@@ -4716,6 +4719,8 @@ def _validate_values(
     ``written`` names the fields whose values this write supplies; ``None`` is a whole new row.
     A required value it supplies must be non-null. Any other is checked as it was stored, so a
     required field must be present and may hold the ``null`` an earlier release admitted.
+    ``kept`` names fields that a stored row supplies later, as an import keeps the fields its mapping
+    does not name: a required one may be absent here, and the merged row takes that check.
     """
     if not isinstance(item, Mapping):
         raise collections.CollectionError("INVALID_ITEM", "item must be an object")
@@ -4740,7 +4745,7 @@ def _validate_values(
             )
         )
     schema_values = {name: value for name, value in item.items() if name in manifest.schema.fields}
-    value = _collect_schema_issues(manifest.schema, schema_values, issues, written)
+    value = _collect_schema_issues(manifest.schema, schema_values, issues, written, kept=kept)
     if representational:
         note = item.get(representational)
         if note is not None and type(note) is not str:
@@ -4921,6 +4926,7 @@ def _collect_schema_issues(
     *,
     check_required: bool = True,
     coerced: list[dict[str, Any]] | None = None,
+    kept: Collection[str] = (),
 ) -> dict[str, Any]:
     """Run the shipped per-field schema rules field by field, in declared order.
 
@@ -4933,7 +4939,8 @@ def _collect_schema_issues(
         supplied = written is None or name in written
         if coerced is not None and supplied and name in value:
             value[name] = _exactly_converted(name, value[name], spec, coerced)
-        if check_required and spec.required and (name not in value or (supplied and value[name] is None)):
+        absent = name not in value and name not in kept
+        if check_required and spec.required and (absent or (name in value and supplied and value[name] is None)):
             gap = "missing" if name not in value else "null"
             issues.append(
                 _Issue(

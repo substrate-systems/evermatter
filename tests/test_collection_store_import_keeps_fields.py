@@ -1,0 +1,233 @@
+"""An import changes only the fields its mapping names (OpenSpec keep-fields-an-import-does-not-name).
+
+Every case runs real import jobs on a real collection store through `record_memory`, as an agent does, and reads
+the stored rows back. The exports are invented: a course catalogue and a teaching plan that describe the same
+modules by id.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from test_collection_store_derived import DAYS, DERIVED, ROWS, _archive, _preserve, agent, finish
+from test_collection_store_derived import derived as derived
+from test_collection_store_import_exports import SAMPLES
+from test_collection_store_writer import store as store
+
+from exomem import commands
+from exomem.collection_store import tokens, typed_storage
+from exomem.collection_store.preview import preview_store
+from exomem.governance.principal import owner_principal, request_scope
+from exomem.record_memory import record_memory
+
+CID = "0b7e3c52-6d1a-4f0e-9b8c-2a4d6e8f1a3c"
+OWNER = owner_principal(surface="mcp")
+CATALOGUE = {"rows": "modules[]", "fields": {"module_id": "id", "name": "name", "credits": "credits"}}
+PLAN = {"rows": "units[]", "fields": {"module_id": "id", "kind": "kind", "hours": "hours"}, "on_invalid": "skip"}
+FIELDS = (
+    "  natural_key: [module_id]\n  fields:\n"
+    "    module_id: {type: string, required: true}\n    name: {type: string, required: true}\n"
+    "    credits: {type: integer}\n"
+    "    kind: {type: string}\n    hours: {type: integer}\n    note: {type: string}\n"
+)
+SOURCES = "    sources: {type: array, items: {type: link}}\n"
+
+
+def create_modules(store, *, sources=True):
+    imports = {"catalogue": {"format": "json-document", "mapping": CATALOGUE},
+               "plan": {"format": "json-document", "mapping": PLAN}}
+    store.create_collection(
+        "Knowledge Base/Records/Modules/_collection.md",
+        f"---\ntype: collection\nexomem_id: {CID}\ntitle: Modules\nsemantic_profile: records\n"
+        "collection_version: 1\nschema_version: 1\nlifecycle: active\nview_mode: summary\nstorage:\n"
+        "  strategy: markdown-items\n  source: Items\n  format_version: 1\n"
+        f"item_schema:\n{FIELDS}{SOURCES if sources else ''}imports: {json.dumps(imports)}\n---\n",
+        why="fixture", scaffold=False,
+    )
+    for _ in range(16):
+        if store.migrate_typed_encoding(CID) == "ready":
+            return
+    raise AssertionError("typed-v1 cutover did not finish")
+
+
+def save_export(store, name, document):
+    path = f"Knowledge Base/Evidence/portal/{name}.json"
+    target = Path(store.root) / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+def ask(store, **request):
+    with request_scope(OWNER), preview_store(store.root, store.handle):
+        return record_memory(store.root, action="import", collection=CID, import_request=request)
+
+
+def import_with(store, mapping, source_ref):
+    """Start an import through a saved mapping, as an agent does, and run it to its end."""
+    from exomem.collection_store import importer
+
+    job = ask(store, mode="start", source_ref=source_ref, mapping=mapping)
+    for _ in range(8):
+        with preview_store(store.root, store.handle):
+            importer.run_jobs(store.root)
+        done = ask(store, mode="status", continuation=job["continuation"])
+        if done["state"] != "running":
+            break
+    assert done["state"] == "complete", done
+    return done
+
+
+def rows(store):
+    return dict(typed_storage.collection_values(store.connection, CID))
+
+
+def key_of(store, module_id):
+    [key] = [key for key, values in rows(store).items() if values["module_id"] == module_id]
+    return key
+
+
+def set_field(store, module_id, changes):
+    """A person's own edit of one imported row."""
+    key = key_of(store, module_id)
+    version, payload = store.connection.execute(
+        "SELECT row_version,payload_hash FROM items WHERE collection_id=? AND item_key=?", (CID, key)).fetchone()
+    store.update_record(CID, item_key=key, changes=changes, why="a person's own note",
+                        expected_container_hash=store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"],
+                        expected_item_version=tokens.item_version(CID, key, version, payload))
+
+
+def row_effects(store):
+    """Every row write the collection's audit holds: an insert, update or retraction is one effect."""
+    return store.connection.execute(
+        "SELECT COUNT(*) FROM audit_effects e JOIN txns t ON t.txn_id=e.txn_id WHERE t.collection_id=?",
+        (CID,)).fetchone()[0]
+
+
+def test_a_persons_own_field_survives_a_refresh_through_the_saved_mapping(store):
+    """Before this change a refresh replaced the whole row, so the person's note vanished without a warning."""
+    create_modules(store)
+    first = save_export(store, "catalogue-2026-09", {"modules": [
+        {"id": "m1", "name": "Soil basics", "credits": 3}, {"id": "m2", "name": "Animal care", "credits": 5}]})
+    import_with(store, "catalogue", first)
+    set_field(store, "m1", {"note": "ask about the field trip"})
+
+    newer = save_export(store, "catalogue-2026-11", {"modules": [
+        {"id": "m1", "name": "Soil basics II", "credits": 4}, {"id": "m2", "name": "Animal care", "credits": 5}]})
+    import_with(store, "catalogue", newer)
+
+    m1 = rows(store)[key_of(store, "m1")]
+    assert (m1["name"], m1["credits"], m1["note"]) == ("Soil basics II", 4, "ask about the field trip")
+    assert len(m1["sources"]) == 2
+
+
+def test_two_mappings_that_share_a_key_fill_one_row_and_a_refresh_of_either_keeps_the_other(store):
+    """Before this change the second mapping's import erased the fields the first one filled. The plan does not name the
+    required name, so a preview and a job that check its rows as whole new rows refuse each one; a plan row that no
+    stored row holds is such a new row, and preview counts it as the job does."""
+    create_modules(store)
+    import_with(store, "catalogue", save_export(store, "catalogue", {"modules": [
+        {"id": "m1", "name": "Soil basics", "credits": 3}]}))
+    plan = save_export(store, "plan", {"units": [{"id": "m1", "kind": "core", "hours": 40}, {"id": "m9", "kind": "trip"}]})
+    preview = ask(store, mode="preview", source_ref=plan, mapping="plan")
+    done = import_with(store, "plan", plan)
+    set_field(store, "m1", {"note": "bring boots"})
+    import_with(store, "catalogue", save_export(store, "catalogue-newer", {"modules": [
+        {"id": "m1", "name": "Soil basics", "credits": 4}]}))
+
+    m1 = rows(store)[key_of(store, "m1")]
+    assert {name: m1.get(name) for name in ("name", "credits", "kind", "hours", "note")} == {
+        "name": "Soil basics", "credits": 4, "kind": "core", "hours": 40, "note": "bring boots"}
+    assert len(m1["sources"]) == 3 and len(rows(store)) == 1
+    refused = {code: (found["rows"], [entry["at"] for entry in found["first"]])
+               for code, found in preview["would_reject"].items()}
+    assert (preview["would_match_stored"], preview["would_insert"], refused) == (
+        1, 0, {"SCHEMA_REQUIRED_FIELD": (1, ["name"])})
+    assert (done["rows"]["updated"], done["rows"]["inserted"], done["rows"]["rejected"]) == (1, 0, 1)
+    assert [(entry["code"], entry["at"]) for entry in done["rejections"]] == [("SCHEMA_REQUIRED_FIELD", "name")]
+
+
+def test_a_named_field_that_the_newer_export_lacks_is_cleared(store):
+    """A merge that also kept named fields would leave a stale value that the newer export no longer states."""
+    create_modules(store)
+    import_with(store, "catalogue", save_export(store, "catalogue", {"modules": [
+        {"id": "m1", "name": "Soil basics", "credits": 3}]}))
+    set_field(store, "m1", {"note": "bring boots"})
+    import_with(store, "catalogue", save_export(store, "catalogue-newer", {"modules": [
+        {"id": "m1", "name": "Soil basics"}]}))
+
+    m1 = rows(store)[key_of(store, "m1")]
+    assert "credits" not in m1
+    assert (m1["name"], m1["note"]) == ("Soil basics", "bring boots")
+
+
+def test_a_retracted_row_revives_from_the_export_alone(store):
+    """A merge that read the retracted version would bring back a note the person had taken out with the row."""
+    create_modules(store)
+    import_with(store, "catalogue", save_export(store, "catalogue", {"modules": [
+        {"id": "m1", "name": "Soil basics", "credits": 3}]}))
+    set_field(store, "m1", {"note": "bring boots"})
+    key = key_of(store, "m1")
+    version, payload = store.connection.execute(
+        "SELECT row_version,payload_hash FROM items WHERE collection_id=? AND item_key=?", (CID, key)).fetchone()
+    store.retract_record(CID, item_key=key, why="cancelled",
+                         expected_container_hash=store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"],
+                         expected_item_version=tokens.item_version(CID, key, version, payload))
+    import_with(store, "catalogue", save_export(store, "catalogue-newer", {"modules": [
+        {"id": "m1", "name": "Soil basics", "credits": 3}]}))
+
+    revived = rows(store)[key]
+    assert "note" not in revived and revived["name"] == "Soil basics"
+
+
+def test_restating_the_same_rows_writes_nothing_and_counts_each_as_restated(store):
+    """Before this change the restatement cleared the person's note, so every noted row was rewritten."""
+    create_modules(store, sources=False)
+    modules = {"modules": [{"id": "m1", "name": "Soil basics", "credits": 3}, {"id": "m2", "name": "Animal care"}]}
+    import_with(store, "catalogue", save_export(store, "catalogue", modules))
+    set_field(store, "m1", {"note": "bring boots"})
+    before = row_effects(store)
+
+    done = import_with(store, "catalogue", save_export(store, "catalogue-copy", modules))
+
+    counts = done["rows"]
+    assert (counts["unchanged"], counts["updated"], counts["inserted"], counts["restated_existing"]) == (2, 0, 0, 2)
+    assert row_effects(store) == before
+    assert rows(store)[key_of(store, "m1")]["note"] == "bring boots"
+
+
+def test_a_direct_bulk_upsert_still_replaces_the_row(store):
+    """bulk_upsert's contract replaces a restated row wholesale; the merge belongs to import jobs only."""
+    create_modules(store, sources=False)
+    source = save_export(store, "catalogue", {"modules": [{"id": "m1", "name": "Soil basics", "credits": 3}]})
+    import_with(store, "catalogue", source)
+    set_field(store, "m1", {"note": "bring boots"})
+
+    store.bulk_upsert_records(
+        CID, rows=[{"item": {"module_id": "m1", "name": "Soil basics"}}], why="replace", source=source,
+        expected_container_hash=store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"])
+
+    assert rows(store)[key_of(store, "m1")] == {"module_id": "m1", "name": "Soil basics"}
+
+
+def query_rows(writer):
+    with request_scope(OWNER), preview_store(writer.root, writer.handle):
+        return commands.op_record_memory(writer.root, action="query", collection=DERIVED, query=ROWS)["rows"]
+
+
+def test_a_derived_collection_still_replaces_a_restated_row(derived):
+    """A derived collection rebuilds from its import log, which holds each member's rows as the file supplied them.
+
+    A merge there would make a rebuild disagree with the rows the import wrote, so a narrower mapping replaces.
+    """
+    writer, job = derived("narrower")
+    assert finish(writer, job)["state"] == "complete"
+    assert {row["device"] for row in query_rows(writer)} == {"unit-1"}
+    without_device = {**SAMPLES, "fields": {name: spec for name, spec in SAMPLES["fields"].items() if name != "device"}}
+    again = agent(writer, mode="start", source_ref=_preserve(writer.root, _archive(DAYS))["path"],
+                  format="json-document", members="samples/*", mapping=without_device)
+    assert finish(writer, again)["state"] == "complete"
+
+    stored = query_rows(writer)
+    assert len(stored) == 12 and all(row.get("device") is None and row["value"] for row in stored), stored[:1]
