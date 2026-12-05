@@ -370,3 +370,9 @@ def test_under_advisory_capture_the_draft_says_to_propose_it(store):
     draft = drafted(store, [{"id": 1}, {"id": 2}])
     assert draft["proactive_capture"] == setting != "silent"
     assert ("propose it to the person" in draft["next"]) == (setting == "advisory")
+
+
+def test_a_key_named_as_a_list_of_one_field_is_taken(store):
+    """Defect: a collection's natural_key is a list, so an agent sends that shape, and the preview refused it."""
+    path = save(store, "loans.csv", "id,code,title\n1,A1,Atlas\n2,B2,Herbal\n")
+    assert preview(store, path, natural_key=["code"])["draft"]["key"]["field"] == "code"

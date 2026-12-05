@@ -522,9 +522,14 @@ def _parse_request(raw: Any) -> _Request:
             allowed=["all"],
             expected="members",
         )
-    for name in ("title", "natural_key"):
-        if name in supplied and (type(raw[name]) is not str or not raw[name].strip() or len(raw[name].encode()) > _PATH_BYTES):
-            _invalid(f"import_request.{name}", f"{name} is a short text", expected="string")
+    named = {"title": raw.get("title"), "natural_key": raw.get("natural_key")}
+    if type(named["natural_key"]) is list and len(named["natural_key"]) == 1:
+        # A collection's natural_key is a list of fields, so an agent may send a draft's one field in that shape.
+        named["natural_key"] = named["natural_key"][0]
+    for name, value in named.items():
+        if name in supplied and (type(value) is not str or not value.strip() or len(value.encode()) > _PATH_BYTES):
+            _invalid(f"import_request.{name}", "natural_key names one field" if name == "natural_key"
+                     else f"{name} is a short text", expected="string")
     job_id = None
     if "continuation" in supplied:
         matched = (
@@ -536,7 +541,7 @@ def _parse_request(raw: Any) -> _Request:
     return _Request(
         mode, raw.get("source_ref"), raw.get("format"), raw.get("mapping"), job_id, members,
         raw.get("reimport"), check_sum=_check_sum(raw["check_sum"]) if "check_sum" in supplied else None,
-        title=raw.get("title"), natural_key=raw.get("natural_key"),
+        title=named["title"], natural_key=named["natural_key"],
     )
 
 
