@@ -122,3 +122,25 @@ def test_a_source_saved_as_prose_names_no_table(vault, mcp):
     reply = call(mcp, "save_source", {"title": "Club notice", "source_kind": "dataset", "why": "the person's notice",
                                       "content": "Dear members, the hall opens at nine.\nBring cups, plates, and a chair."})
     assert "tables" not in reply
+
+
+def test_a_source_handed_over_by_the_client_names_its_table(vault, mcp, tmp_path, monkeypatch):
+    """Defect: a file that the person handed to the client, saved as a Source through its handle, named no table."""
+    import hashlib
+
+    from exomem import client_artifacts
+
+    def staged(file, _budget, **_kwargs):
+        path = tmp_path / "handed-over.csv"
+        path.write_bytes(EXPORT)
+        return client_artifacts.StagedArtifact(file_id=file["file_id"], path=path, size=len(EXPORT),
+                                               sha256=hashlib.sha256(EXPORT).hexdigest(), content_type="text/csv",
+                                               filename="loans.csv")
+
+    monkeypatch.setattr(client_artifacts, "stage_artifact", staged)
+    reply = call(mcp, "save_source", {
+        "title": "Loans export", "source_kind": "dataset", "why": "the person's export",
+        "files": [{"download_url": "https://files.example/loans", "file_id": "offer"}],
+        "options": {"adoption": {"key": "loans:handed", "trigger": "handed_over", "selected_file_id": "offer"}}})
+    [row] = reply["files"]
+    assert row["outcome"] == "stored" and one_table(row["tables"]) == (None, 12)
