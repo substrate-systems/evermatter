@@ -1754,6 +1754,130 @@ def test_a_note_of_an_unsupported_type_behind_the_queue_is_refused_at_once_and_n
     _wait_for_state(vault, first, "applied")
 
 
+_HUB = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout"
+_OTHER = "Knowledge Base/Notes/Insights/rrf-fusion-beats-score-normalization"
+_LINKED_PAGE = "Knowledge Base/Notes/Insights/rollout-links.md"
+
+
+def _warm_the_corpus(vault: Path) -> None:
+    """Leave the semantic corpus resident, as the serving process keeps it, by previewing one save."""
+    op_remember(vault, validate_only=True, **_NOTE)
+
+
+def _write_a_page_that_links_the_hub(vault: Path) -> None:
+    """A page whose `## Relations` already holds a plain link, as a page written before the barrier did."""
+    (vault / _LINKED_PAGE).write_text(
+        "---\ntype: insight\nstatus: active\ncreated: 2026-05-22\nupdated: 2026-05-22\nsources: []\n"
+        "tags: [rollout]\n---\n\n# Rollout links\n\n## Claim\n\nStaged rollout limits blast radius.\n\n"
+        f"## Relations\n\n- links_to [[{_HUB}]]\n",
+        encoding="utf-8",
+    )
+
+
+def _refused_before_queueing(vault: Path, command: str, call: dict, *, first: str) -> ValueError:
+    """The refusal of a save sent behind the queued `first`, with proof that nothing queued for it."""
+    with pytest.raises(ValueError) as refused:
+        _send(_command(command), vault, call, scope="principal:session-b")
+    assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    return refused.value
+
+
+def test_a_note_that_adds_a_plain_link_to_an_existing_page_is_refused_at_once_and_never_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect: a note whose `## Relations` bullet is a plain link to a page that exists came back queued,
+    and the replay refused it with PLAIN_LINK_REFUSED where no caller could read it."""
+    _writer, holder = managers
+    call = {**_NOTE, "content": f"# Rollout\n\n## Relations\n\n- links_to [[{_HUB}]]\n"}
+    _warm_the_corpus(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        refused = _refused_before_queueing(vault, "remember", call, first=first)
+        with pytest.raises(ValueError) as committed:
+            op_remember(vault, **call)
+        assert str(refused).startswith("PLAIN_LINK_REFUSED:")
+        assert str(refused) == str(committed.value)
+        assert refused.__cause__.details == committed.value.__cause__.details
+        assert refused.__cause__.details["options"]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_note_that_links_a_page_which_does_not_exist_yet_is_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A forward reference commits, so the check that refuses a link to an existing page leaves it queued."""
+    _writer, holder = managers
+    call = {**_NOTE, "content": "# Rollout\n\n## Relations\n\n- links_to [[A page nobody has written yet]]\n"}
+    _warm_the_corpus(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("remember"), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_a_note_is_queued_when_no_corpus_is_resident_to_judge_its_link(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The check never builds the corpus on the request thread: without a resident one, the replay judges the link."""
+    _writer, holder = managers
+    call = {**_NOTE, "content": f"# Rollout\n\n## Relations\n\n- links_to [[{_HUB}]]\n"}
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("remember"), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+@pytest.mark.parametrize("operation", [
+    {"kind": "edit_section", "heading": "Relations", "new_string": f"- links_to [[{_OTHER}]]"},
+    {"kind": "patch_frontmatter", "field": "related", "value": [f"[[{_OTHER}]]"]},
+], ids=["relations-bullet", "related-entry"])
+def test_an_edit_that_adds_a_plain_link_to_an_existing_page_is_refused_at_once_and_never_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch, operation: dict,
+) -> None:
+    """Defect: an edit that added a plain link to a page that exists came back queued and failed at the replay."""
+    _writer, holder = managers
+    _write_a_page_that_links_the_hub(vault)
+    call = {"path": _LINKED_PAGE, "why": "link the other page", "operation": operation}
+    _warm_the_corpus(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        refused = _refused_before_queueing(vault, "edit_memory", call, first=first)
+        with pytest.raises(ValueError) as committed:
+            commands.op_edit_memory(vault, **call)
+        assert str(refused).startswith("PLAIN_LINK_REFUSED:")
+        assert str(refused) == str(committed.value)
+        assert refused.__cause__.__cause__.details["options"]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
+def test_an_edit_that_leaves_an_existing_plain_link_untouched_is_queued(
+    vault: Path, corpus_cache_on, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The barrier judges only the edges an edit adds, so a page that already holds a plain link can still be edited."""
+    _writer, holder = managers
+    _write_a_page_that_links_the_hub(vault)
+    call = {"path": _LINKED_PAGE, "why": "fix a word", "operation": {
+        "kind": "replace_string", "old_string": "limits blast radius", "new_string": "limits the blast radius"}}
+    _warm_the_corpus(vault)
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        receipt = _send(_command("edit_memory"), vault, call, scope="principal:session-b")
+        assert receipt["state"] == "queued"
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+
 _FLAG_PAGE = "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md"
 _ADD_TO_THE_FLAG_PAGE = {
     "path": _FLAG_PAGE, "operation": "add", "category": "operating_constraint", "content": "Keep each step small",

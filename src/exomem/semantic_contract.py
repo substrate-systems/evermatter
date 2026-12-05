@@ -2577,6 +2577,21 @@ def _resident_corpus_entry(
     return None
 
 
+def corpus_is_resident(vault_root: Path) -> bool:
+    """Whether a corpus context for this vault is already resident, so a build over it refreshes it and starts none.
+
+    It proves the configuration that the context was built under, not that no page changed since.
+    `borrow_published_corpus` proves currency, and needs a live watcher.
+    """
+    root = Path(vault_root)
+    return corpus_context_cache_enabled() and _resident_corpus_entry(
+        root,
+        _corpus_cache_key(root),
+        relation_registry.core_registry(),
+        semantic_language_registry.core_registry(),
+    ) is not None
+
+
 def _published_corpus_entry(
     root: Path,
     cache_key: tuple[str, str],

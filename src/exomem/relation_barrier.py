@@ -106,6 +106,25 @@ REMEDIATIONS = {
     ENTITY_CODE: ENTITY_REMEDIATION,
     FALLBACK_CODE: FALLBACK_REMEDIATION,
 }
+#: The refusals of a generic relation or a plain link that a write adds. A weak relation's refusal is not
+#: among them: a reviewed write passes it, and a preview only lists it.
+UNTYPED_CODES = frozenset({CODE, ENTITY_CODE, PLAIN_LINK_CODE})
+
+
+def is_untyped_refusal(error: BaseException | None) -> bool:
+    """Whether `error`, or the error that it was raised from, is the barrier's refusal of a generic relation or a plain link.
+
+    A writer wraps the barrier's `SemanticWriteError` in its own error type (`NoteError`, `EditError`),
+    and the surface wraps that again, so the code is read down the `__cause__` chain.
+    """
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        if getattr(error, "code", None) in UNTYPED_CODES:
+            return True
+        seen.add(id(error))
+        error = error.__cause__
+    return False
+
 
 #: A `## Relations` bullet and a `related:` entry both author a plain link; a body wikilink (a prose
 #: link) has the origin `wikilink` and is never judged. `frontmatter` is the origin that the

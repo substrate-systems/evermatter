@@ -458,9 +458,9 @@ class Command:
     busy_intake: bool = False
     #: A queueable save (`busy_intake`) that can set any frontmatter field of an existing page it names,
     #: a collection manifest's declared fields included. Queued, it can change what a collection declares
-    #: before a later save replays, so `commands.declared_refusal_before_queueing` refuses nothing behind
-    #: it. A save that writes only fixed fields of its own, such as a supersession's `status` and
-    #: `superseded_by`, leaves it unset.
+    #: before a later save replays, so `commands.declared_refusal_before_queueing` refuses no declared value
+    #: behind it (its relation check reads no declaration). A save that writes only fixed fields of its own,
+    #: such as a supersession's `status` and `superseded_by`, leaves it unset.
     sets_any_frontmatter_field: bool = False
     #: Resolve read-only handles before writer admission; the leaf revalidates the bound guards.
     prepare_arguments: Callable[..., dict[str, typing.Any]] | None = field(
