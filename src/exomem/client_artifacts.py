@@ -1526,6 +1526,16 @@ def _stored_outcome(
     return outcome
 
 
+def _name_tables(vault_root: Path, outcome: dict[str, object], artifact: StagedArtifact) -> None:
+    """Name a stored Source file's tables in its outcome. A Source save keeps the file as it came without inspecting
+    it, so its staged copy is read (`table_calls.file_inspection`)."""
+    stored_path = outcome.get("stored_path")
+    if isinstance(stored_path, str) and (tables := table_calls.save_reply(
+        vault_root, source_ref=stored_path, inspection=table_calls.file_inspection(artifact.path, artifact.filename),
+    )) is not None:
+        outcome["tables"] = tables
+
+
 def _adoption_inputs(
     files: list[Mapping[str, object]], adoption: object
 ) -> tuple[AdoptionEnvelope, int] | dict:
@@ -1668,6 +1678,7 @@ def _capture_source_adoption(
                 outcomes[selected_index] = _stored_outcome(
                     artifact, payload, source=True
                 )
+                _name_tables(vault_root, outcomes[selected_index], artifact)
         except (SafeFetchError, PreserveError) as error:
             outcomes[selected_index] = _failed(artifact.file_id, error)
         except add_module.AddError as error:
@@ -2210,11 +2221,7 @@ def _commit_staged_sources(
                 }
                 if transcript:
                     outcomes[index]["transcription"] = {"state": "recorded", "page": payload["path"]}
-                if isinstance(stored_path, str) and (tables := table_calls.save_reply(
-                    vault_root, source_ref=stored_path,
-                    inspection=table_calls.file_inspection(artifact.path, artifact.filename),
-                )) is not None:
-                    outcomes[index]["tables"] = tables
+                _name_tables(vault_root, outcomes[index], artifact)
                 if isinstance(payload.get("document_container"), Mapping):
                     outcomes[index]["document_container"] = dict(payload["document_container"])
                 if identity is not None:
