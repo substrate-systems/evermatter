@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change promote-vocabulary-with-domain-registers. Update Purpose after archive.
+How a vault adds its own vocabulary entries (entity types, relations, semantic kinds and labels) so that each one behaves like a shipped entry, and how a domain tie lets agents working in that domain find and reuse the entry instead of promoting a duplicate.
 
 ## Requirements
 
