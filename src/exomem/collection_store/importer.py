@@ -174,6 +174,10 @@ def contract() -> dict[str, Any]:
             ),
             "title": "preview without a collection only: the drafted collection's title",
             "natural_key": "preview without a collection only: the key candidate that the draft takes as its key",
+            "draft": (
+                "preview with a collection only: revise drafts draft.revise, which adds the fields of the file that "
+                "the collection lacks and saves the mapping; collections lists the preview that sends it"
+            ),
             "check_sum": (
                 "preview only: {field, group_by?}. field is a number or integer target field; the preview "
                 "sums it over the rows it counts as importing, per group_by value when given, in decimal"
@@ -305,7 +309,8 @@ def contract() -> dict[str, Any]:
             "draft.create and draft.start, ready to send; draft.next leads with the capture rule that a save reply's "
             "tables section states, and says when to send them. collections names each collection that already holds "
             "some of its ids, with a refresh preview per fitting saved import and an extension preview. A preview of "
-            "a collection with a mapping that is not saved drafts draft.revise and draft.start. After a save whose "
+            "a collection with draft: revise and a mapping that is not saved drafts draft.revise and draft.start; "
+            "no other preview of a collection drafts. After a save whose "
             "reply lists tables, the text of its tables section leads with which tables to keep under the vault's "
             "capture setting: follow it"
         ),
@@ -474,6 +479,12 @@ class _Request:
     #: A preview without a collection: the drafted collection's title, and the candidate that is its key.
     title: str | None = None
     natural_key: str | None = None
+    #: The draft that a preview asks for (`DRAFTS`); a preview of a collection drafts nothing without it.
+    draft: str | None = None
+
+
+#: The drafts that an import preview may ask for. The request grammar fixes them.
+DRAFTS = ("revise",)
 
 
 def _parse_request(raw: Any) -> _Request:
@@ -490,8 +501,8 @@ def _parse_request(raw: Any) -> _Request:
             expected=f"<= {MAX_REQUEST_BYTES} bytes",
         )
     # nosemgrep: ep-word-set -- The import request grammar fixes these keys.
-    keys = ["check_sum", "continuation", "format", "mapping", "members", "mode", "natural_key", "reimport", "source_ref",
-            "title"]
+    keys = ["check_sum", "continuation", "draft", "format", "mapping", "members", "mode", "natural_key", "reimport",
+            "source_ref", "title"]
     unknown = sorted(set(raw) - set(keys))
     if unknown:
         _invalid(f"import_request.{unknown[0]}", "unknown import_request key", allowed=keys)
@@ -523,6 +534,8 @@ def _parse_request(raw: Any) -> _Request:
             allowed=["all"],
             expected="members",
         )
+    if "draft" in supplied and raw["draft"] not in DRAFTS:
+        _invalid("import_request.draft", "unsupported draft", allowed=list(DRAFTS))
     named = {"title": raw.get("title"), "natural_key": raw.get("natural_key")}
     if type(named["natural_key"]) is list and len(named["natural_key"]) == 1:
         # A collection's natural_key is a list of fields, so an agent may send a draft's one field in that shape.
@@ -542,7 +555,7 @@ def _parse_request(raw: Any) -> _Request:
     return _Request(
         mode, raw.get("source_ref"), raw.get("format"), raw.get("mapping"), job_id, members,
         raw.get("reimport"), check_sum=_check_sum(raw["check_sum"]) if "check_sum" in supplied else None,
-        title=named["title"], natural_key=named["natural_key"],
+        title=named["title"], natural_key=named["natural_key"], draft=raw.get("draft"),
     )
 
 
@@ -4177,6 +4190,8 @@ def dispatch(vault_root: Path, writer, collection: str | None, raw: Any) -> dict
     if collection is None:
         if request.mode != "preview":
             _invalid("collection", f"{request.mode} names the collection that the import writes to", expected="collection")
+        if request.draft == "revise":
+            _invalid("import_request.draft", "a revise extends a collection: name the collection", expected="collection")
         from . import import_draft
 
         return import_draft.preview(root, writer, request, raw)
@@ -4965,15 +4980,6 @@ def _preview(root: Path, writer, collection: str, request: _Request) -> dict[str
             "SELECT manifest_text FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
             (row["collection_id"], row["manifest_version"]),
         ).fetchone()[0]
-    # A mapping that is not saved drafts the revise that extends the collection with it. It reads before the
-    # survey, so its draft gets the budget first.
-    drafted = None
-    if isinstance(request.mapping, Mapping) and request.members is None and request.format != "markdown-table":
-        try:
-            drafted = import_draft.extension(root, writer, row, manifest, manifest_text, request, source, size, deadline)
-        except (collections.CollectionError, connection.CollectionStoreError, OpError) as error:
-            # The draft is a hint beside the preview: a refusal while making it names why, and the preview stands.
-            drafted = {"none": f"no extension could be drafted: {getattr(error, 'reason', None) or error}"}
     # The whole-source pass holds no snapshot of its own; the hold budget bounds how long it reads.
     survey = None
     if plan is not None:
@@ -4986,6 +4992,20 @@ def _preview(root: Path, writer, collection: str, request: _Request) -> dict[str
                 _surveyed(survey, plan, reader, deadline)
         except (_Lost, OSError, vault.PathGuardError):
             _source_not_found()
+    # Only the preview that asks for it drafts the revise. It runs after the survey, with the lookup's own time.
+    drafted = None
+    if request.draft == "revise":
+        if request.saved is not None or not isinstance(request.mapping, Mapping):
+            drafted = {"none": "a saved import is already in the manifest: a revise drafts from a mapping object"}
+        elif request.members is not None or request.format == "markdown-table":
+            drafted = {"none": "a revise drafts from a json, ndjson or csv file, not from export members or a page"}
+        else:
+            try:
+                drafted = import_draft.extension(root, writer, row, manifest, manifest_text, request, source, size,
+                                                 deadline)
+            except (collections.CollectionError, connection.CollectionStoreError, OpError) as error:
+                # The draft is a hint beside the preview: a refusal while making it names why, and the preview stands.
+                drafted = {"none": f"no extension could be drafted: {getattr(error, 'reason', None) or error}"}
     produced = None if plan is None else plan.targets
     inferred = {
         target: path

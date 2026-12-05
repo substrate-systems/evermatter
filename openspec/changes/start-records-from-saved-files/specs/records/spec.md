@@ -133,12 +133,17 @@ Two paths that would give one field name SHALL each take the parent's name in fr
 
 ### Requirement: A preview drafts the extension of a collection
 
-A preview with a store collection and an unsaved mapping SHALL return a ready `records.revise` call that adds the drafted fields which the collection lacks and saves the mapping, and that changes nothing else in the manifest. It SHALL map the natural key, from the path that the mapping names or from the candidate whose values match the most stored keys. The reply SHALL say how many of the rows read match a stored row and how many an import would insert.
+A preview with a store collection, an unsaved mapping and `draft: "revise"` SHALL return a ready `records.revise` call that adds the drafted fields which the collection lacks and saves the mapping, and that changes nothing else in the manifest. Any other preview of a collection SHALL draft nothing. It SHALL map the natural key, from the path that the mapping names or from the candidate whose values match the most stored keys. The reply SHALL say how many of the rows read match a stored row and how many an import would insert.
 
 #### Scenario: A second file fills its own fields
 
 - **WHEN** a collection holds modules with `id`, `name` and `credits`, and an agent previews a second file with `id`, `name`, `kind` and `hours`, then sends the drafted revise and the start
 - **THEN** the rows with the same `id` gain `kind` and `hours`, every stored `name` and `credits` stays, and the preview said that `name` was left out
+
+#### Scenario: A refresh through a saved import
+
+- **WHEN** an agent previews a newer export through the collection's saved import
+- **THEN** the reply drafts no revise
 
 #### Scenario: Some rows do not match
 

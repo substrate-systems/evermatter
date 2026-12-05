@@ -11,8 +11,8 @@ READ_ONLY_MODES = frozenset({"preview", "status"})
 #: Each mode's required and optional request fields.
 MODE_FIELDS = {
     # A preview derives the format from the file when it names none, and only a preview without a collection takes
-    # `title` or `natural_key`, for the collection it drafts.
-    "preview": ({"source_ref"}, {"format", "mapping", "members", "check_sum", "title", "natural_key"}),
+    # `title` or `natural_key`, for the collection it drafts. `draft` asks for a draft.
+    "preview": ({"source_ref"}, {"format", "mapping", "members", "check_sum", "title", "natural_key", "draft"}),
     "start": ({"source_ref", "format", "mapping"}, {"members", "reimport"}),
     "status": ({"continuation"}, set()),
     "cancel": ({"continuation"}, set()),
