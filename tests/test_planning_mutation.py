@@ -3,8 +3,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from test_collection_store_wire import paired as paired
+from test_collection_store_wire import paired_create
+from test_collection_store_writer import CID
 from test_collection_store_writer import store as store
 
+from exomem import capabilities, collection_profiles
 from exomem import structured_collections as collections
 from exomem.governance.principal import RequestPrincipal, request_scope
 from exomem.structured_collections import CollectionError
@@ -920,8 +924,36 @@ def test_planning_refusal_names_each_failing_core_field(tmp_path: Path) -> None:
     assert "add `lifecycle: {type: string}`" in reason
     assert "`kind` is enum; declare `type: string`" in reason
     assert "`title` is not required; declare `required: true`" in reason
+    # Only `kind` is governed by the values registry, so only it is named as such.
+    assert "registry governs the values of kind)" in reason
     named = {problem["field"] for problem in raised.value.details["fields"]}
     assert named == {"title", "kind", "lifecycle"}
+
+
+def test_planning_refusal_of_ungoverned_fields_cites_no_values_registry(tmp_path: Path) -> None:
+    """`title` and `lifecycle` are not registry families, so their refusal must not send the author there."""
+    from exomem import planning
+
+    _log_vault(tmp_path)
+    broken = _manifest().replace(
+        "    lifecycle:\n      type: string\n", "    lifecycle:\n      type: integer\n", 1
+    ).replace(
+        "    title:\n      type: string\n      required: true\n",
+        "    title:\n      type: string\n",
+        1,
+    )
+
+    with pytest.raises(CollectionError) as raised:
+        planning.validate(
+            tmp_path,
+            mode="create",
+            manifest_path="Knowledge Base/Planning/Work/_collection.md",
+            manifest_text=broken,
+            scaffold=False,
+        )
+
+    assert "`lifecycle` is integer; declare `type: string`" in raised.value.reason
+    assert "registry" not in raised.value.reason
 
 
 def test_planning_scaffold_supplies_the_core_fields_a_manifest_omits(tmp_path: Path) -> None:
@@ -941,6 +973,11 @@ def test_planning_scaffold_supplies_the_core_fields_a_manifest_omits(tmp_path: P
         tmp_path, manifest_path, minimal, why="capture intended work"
     )
     assert receipt["operation"] == "create"
+    # Both results name the seven fields the scaffold added: every core field but the declared `title`.
+    for result in (checked, receipt):
+        (note,) = [w for w in result["warnings"] if "PLANNING_CORE_FIELDS_ADDED" in str(w)]
+        assert all(f"`{name}`" in str(note) for name in planning.PLANNING_CORE_FIELDS if name != "title")
+        assert "`title`" not in str(note)
     added = plan_memory(
         tmp_path,
         "add",
@@ -982,27 +1019,79 @@ def test_planning_scaffold_never_retypes_a_declared_field(tmp_path: Path) -> Non
     assert "`kind` is integer; declare `type: string`" in raised.value.reason
 
 
-def test_planning_scaffold_supplies_core_fields_on_a_store_create(store) -> None:
-    """The store writer's create, under the Planning tool's profile, supplies the core fields too."""
-    minimal = _minimal_manifest().replace("strategy: markdown-items", "strategy: sqlite")
-    # The profile the Planning tool binds before it validates or creates (`admission._prepare_create`).
-    store._facade_profile = "planning"
+def test_planning_scaffold_supplies_core_fields_on_a_store_create(paired) -> None:
+    """The store vault's Planning create supplies the core fields, as the file vault's does."""
+    invoke, _, _ = paired
+    manifest_path = "Knowledge Base/Planning/Work/_collection.md"
+    minimal = _minimal_manifest()
 
-    store.validate_create("Knowledge Base/Planning/Work/_collection.md", minimal)
-    receipt = store.create_collection(
-        "Knowledge Base/Planning/Work/_collection.md",
-        minimal,
+    checked = invoke(1, "planning", "validate", manifest_path=manifest_path, manifest_text=minimal)
+    assert checked["valid"] is True
+    receipt = invoke(
+        1, "planning", "create", manifest_path=manifest_path, manifest_text=minimal,
         why="capture intended work",
-        scaffold=True,
     )
     assert receipt["operation"] == "create"
-    added = store.append_record(
-        "2db90f18-70df-4e41-986e-2d7d7db1caca",
-        item={"title": "Keep this for later"},
-        item_key="11111111-1111-4111-8111-111111111111",
+    for result in (checked, receipt):
+        assert any("PLANNING_CORE_FIELDS_ADDED" in str(w) for w in result["warnings"])
+    added = invoke(
+        1, "planning", "add", collection=CID, item={"title": "Keep this for later"},
         why="capture future work",
     )
-    assert added["outcome"] == "committed"
+    assert added["operation"] == "add"
+
+
+def test_planning_scaffold_supplies_the_fields_a_view_and_a_presentation_name(tmp_path: Path) -> None:
+    """A view or presentation naming an omitted core field is scaffolded, not refused, and gets no second `views`."""
+    from exomem import planning
+    from exomem.plan_memory import plan_memory
+
+    _log_vault(tmp_path)
+    manifest_path = "Knowledge Base/Planning/Work/_collection.md"
+    draft = _minimal_manifest().replace(
+        "---\n\nOne file",
+        """item_presentation:
+  version: 1
+  title: title
+  summary: [kind]
+views:
+  this-week:
+    query:
+      filters:
+        - column: horizon
+          op: eq
+          value: week
+---
+
+One file""",
+        1,
+    )
+
+    assert plan_memory(tmp_path, "validate", manifest_path=manifest_path, manifest_text=draft)["valid"] is True
+    planning.create_collection(tmp_path, manifest_path, draft, why="capture intended work")
+    added = plan_memory(
+        tmp_path, "add", collection=manifest_path, item={"title": "Keep this for later"},
+        why="capture future work",
+    )
+    assert added["operation"] == "add"
+    created = collections.load_manifest(tmp_path, tmp_path / manifest_path)
+    assert set(created.views) == {"this-week"}
+    assert set(planning.PLANNING_CORE_FIELDS) <= set(created.schema.fields)
+
+
+def test_planning_scaffold_does_not_declare_views_a_draft_already_declared_empty(tmp_path: Path) -> None:
+    """A draft's own `views: {}` stays the one `views` key; the scaffold adds no horizon views beside it."""
+    from exomem import planning
+
+    _log_vault(tmp_path)
+    manifest_path = "Knowledge Base/Planning/Work/_collection.md"
+    draft = _minimal_manifest().replace("---\n\nOne file", "views: {}\n---\n\nOne file", 1)
+
+    planning.create_collection(tmp_path, manifest_path, draft, why="capture intended work")
+
+    stored = (tmp_path / manifest_path).read_text(encoding="utf-8")
+    assert stored.count("\nviews:") == 1
+    assert collections.load_manifest(tmp_path, tmp_path / manifest_path).views == {}
 
 
 def test_the_described_planning_example_validates_creates_and_takes_an_item(
@@ -1029,6 +1118,7 @@ def test_the_described_planning_example_validates_creates_and_takes_an_item(
         why="capture intended work",
     )
     assert created["operation"] == "create"
+    assert not any("PLANNING_CORE_FIELDS_ADDED" in str(w) for w in created.get("warnings", ()))
     added = plan_memory(
         tmp_path,
         "add",
@@ -1043,6 +1133,8 @@ def test_the_described_planning_example_creates_in_a_store_vault(store) -> None:
     """The Planning example's store form validates and creates through the store writer."""
     example = collections.manifest_authoring_contract(store=True)["examples"]["planning_work"]
     text, assigned = collections.assign_missing_id(example["manifest_text"])
+    # The profile that preview.py's `_validate_create` and `dispatch` set once the Planning tool reaches a store
+    # vault; a sqlite create needs a served enrolment, which the dispatch fixtures do not stand up.
     store._facade_profile = "planning"
 
     store.validate_create(example["manifest_path"], text)
@@ -1059,10 +1151,28 @@ def test_the_described_planning_example_creates_in_a_store_vault(store) -> None:
     assert added["outcome"] == "committed"
 
 
+def _public_surface():
+    """The public tool shape, which spells each operation as its own tool rather than a grouped action."""
+    return capabilities.active_surface(
+        capabilities.ActiveSurfaceDescriptor(
+            surface="mcp",
+            profile="product",
+            tier2_enabled=True,
+            product_commands=("plan_memory", "record_memory"),
+            tool_shape="public",
+        )
+    )
+
+
+def _call(profile: str, action: str) -> str:
+    """One operation of `profile`'s tool, spelled for the surface serving this call."""
+    return capabilities.active_call_text(collection_profiles.profile_for(profile).tool, {"action": action})
+
+
 def test_records_validate_of_a_planning_manifest_names_the_planning_route(
     tmp_path: Path,
 ) -> None:
-    """A Planning manifest refused by the Records route must be told the Planning route."""
+    """A Planning manifest refused by the Records route must be told the matching Planning operation."""
     from exomem.cli_ops import OpError
     from exomem.record_memory import record_memory
 
@@ -1076,6 +1186,42 @@ def test_records_validate_of_a_planning_manifest_names_the_planning_route(
 
     assert raised.value.code == "RECORDS_PROFILE_REQUIRED"
     message = str(raised.value)
-    assert "plans.validate" in message
-    assert "plans.create" in message
+    assert _call("planning", "validate") in message
     assert "semantic_profile: records" in message
+
+
+def test_a_records_append_to_a_planning_collection_names_the_planning_add(paired) -> None:
+    """An item action on the wrong profile names the item action to use, in the serving surface's spelling."""
+    from exomem.cli_ops import OpError
+
+    invoke, _, _ = paired
+    paired_create(paired, "planning")
+
+    for mode in (0, 1):
+        with _public_surface(), pytest.raises(OpError) as raised:
+            invoke(mode, "records", "append", collection=CID, item={"title": "x"}, why="capture")
+        message = str(raised.value)
+        with _public_surface():
+            expected = _call("planning", "add")
+        assert raised.value.code == "RECORDS_PROFILE_REQUIRED"
+        assert expected in message
+        assert expected != _call("planning", "add")
+        assert "validate" not in message
+
+
+def test_a_planning_add_to_a_records_collection_names_the_records_append(paired) -> None:
+    """The store writer's refusal of a Planning item action names the Records item action."""
+    from exomem.cli_ops import OpError
+
+    invoke, _, _ = paired
+    paired_create(paired, "records")
+
+    for mode in (0, 1):
+        with _public_surface(), pytest.raises(OpError) as raised:
+            invoke(mode, "planning", "add", collection=CID, item={"title": "x"}, why="capture")
+        message = str(raised.value)
+        with _public_surface():
+            expected = _call("records", "append")
+        assert raised.value.code == "PLANNING_PROFILE_REQUIRED"
+        assert expected in message
+        assert "validate" not in message

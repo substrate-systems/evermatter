@@ -97,10 +97,11 @@ guards, and never replay an obsolete intent blindly.
 **Authoring a Planning manifest.** `records.describe` carries a known-good example under
 `examples.planning_work`. A Planning manifest declares `semantic_profile: planning` and eight core
 `item_schema.fields`: a required `title` plus `kind`, `status`, `lifecycle`, `priority`, `commitment`,
-`horizon`, and `health`, each `type: string` — the vault's planning-values registry governs the values
-(`lifecycle` is a fixed `active`/`archived` set). `scaffold: true`, the create and validate default,
-supplies any of the eight a draft omits. Validate it with `plans.validate`, create it with `plans.create`,
-never the `records.*` route.
+`horizon`, and `health`, each `type: string`. The vault's planning-values registry governs the values of
+all but `title` and `lifecycle`, a fixed `active`/`archived` set. `scaffold: true`, the create and validate
+default, supplies any of the eight a draft omits and lists them in a warning; it rebuilds the frontmatter, so
+comments in it are not kept. Validate it with `plans.validate`, create it with `plans.create`, never the
+`records.*` route.
 
 **Linking a page to its collection.** When a page's subject has its entries in a Records or Planning collection,
 name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. Copy `manifest_path` from

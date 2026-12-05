@@ -210,21 +210,37 @@ def enum_listing(options: Iterable[Any]) -> str:
     return listed_within(json.dumps(option, ensure_ascii=False) for option in options)
 
 
-def profile_route_reason(manifest: CollectionManifest, wanted: str, *, authoring: bool = False) -> str:
-    """The reason a `wanted`-profile operation refuses `manifest`: the operations its own profile belongs to.
+def _own_operation_text(attempted: str, own: str, action: str | None) -> str:
+    """What the profile `own` offers in place of `action` on profile `attempted`, spelled for the serving surface.
 
-    `authoring` adds how to write a manifest for `wanted`, for a refusal of a draft rather than of a collection.
+    An item add stands for the other profile's item add, and any other action for its namesake where
+    `own`'s tool has one. Where none matches, the text names the tool alone: no action is invented.
+    """
+    from . import capabilities, operation_entries
+
+    attempted_profile, own_profile = profile_for(attempted), profile_for(own)
+    matching = own_profile.add_action if action == attempted_profile.add_action else action
+    if matching is not None and matching in operation_entries.OPERATIONS[own_profile.tool].actions():
+        return f"use {capabilities.active_call_text(own_profile.tool, {'action': matching})}"
+    return f"its operations belong to {capabilities.active_tools_text(own_profile.tool)}"
+
+
+def profile_route_reason(
+    manifest: CollectionManifest, wanted: str, action: str | None, *, authoring: bool = False
+) -> str:
+    """The reason the `action` of profile `wanted` refuses `manifest`: the matching operation of its own profile.
+
+    `action` is the attempted action's name on `wanted`'s tool, or None where the caller has no such action.
+    `authoring` is for a refusal of a draft, which may instead declare `wanted`.
     """
     own = manifest.semantic_profile
-    family = "plans" if own == "planning" else own
-    reason = (
-        f"`semantic_profile: {own}` belongs to the `{family}.*` operations "
-        f"(`{family}.validate` on inspect_memory, `{family}.create`/`{family}.revise`/"
-        f"`{family}.rebaseline` on manage_memory)"
-    )
+    route = _own_operation_text(wanted, own, action)
     if authoring:
-        reason += f"; a {wanted.title()} manifest declares `semantic_profile: {wanted}`"
-    return reason
+        return (
+            f"this manifest declares `semantic_profile: {own}`; {route}, or declare "
+            f"`semantic_profile: {wanted}` for a {profile_for(wanted).placement_layer} collection"
+        )
+    return f"this collection has `semantic_profile: {own}`, not `{wanted}`; {route}"
 
 
 def sqlite_store_required() -> CollectionError:
@@ -581,6 +597,13 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
     }
 
 
+def _planning_call(action: str) -> str:
+    """One Planning operation, spelled for the surface serving this call."""
+    from . import capabilities
+
+    return capabilities.active_call_text(profile_for("planning").tool, {"action": action})
+
+
 def _manifest_authoring_examples(*, store: bool = False) -> dict[str, dict[str, Any]]:
     """The worked manifests; ``store`` gives the sqlite form that a vault with a collection store creates."""
     strategy = SQLITE_STORAGE if store else "markdown-items"
@@ -875,8 +898,8 @@ item_schema:
             "manifest_text": planning_text,
             "semantic_profile": "planning",
             "route": (
-                "a Planning manifest validates and creates through the Planning operations: "
-                "`plans.validate` on inspect_memory and `plans.create` on manage_memory"
+                f"a Planning manifest validates with {_planning_call('validate')} "
+                f"and creates with {_planning_call('create')}"
             ),
             "append_item": {"title": "Example outcome", "kind": "outcome"},
         },

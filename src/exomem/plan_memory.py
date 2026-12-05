@@ -181,7 +181,9 @@ def plan_memory(
 
             # Resolved under the caller's authority first, so the refusal never confirms a withheld collection.
             assert collection is not None
-            planning.require_planning_profile(record_governance.resolve_collection(vault_root, collection))
+            planning.require_planning_profile(
+                record_governance.resolve_collection(vault_root, collection), action
+            )
             raise CollectionError(
                 "QUERY_UNAVAILABLE", "a query with plan_id reads a store-routed collection; this one keeps "
                 f"each body in its item file, so read that file with {capabilities.active_tools_text('read_memory')}"
@@ -413,7 +415,7 @@ def value_refusal(
         writer = preview.selected_writer(root, manifest)
         if writer is None:
             return None
-        planning.require_planning_profile(manifest)
+        planning.require_planning_profile(manifest, action)
         call = dict(arguments)
         del call["action"]
         call.pop("item_id", None)
