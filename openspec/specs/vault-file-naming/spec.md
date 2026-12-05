@@ -103,18 +103,7 @@ value, when set, applies without reading the file.
 
 ### Requirement: Filesystem-Safe Title Names
 
-Under `title` style, a derived filename SHALL be safe on Windows, macOS and Linux
-alike, by applying the union of their restrictions everywhere rather than the
-host's own, and SHALL be safe as a wikilink target. Exomem SHALL remove the
-characters `< > : " / \ | ? *`, all control characters, and any trailing dot or
-space; SHALL replace each of `# [ ] ^ |` with a space and drop leading dots, so
-that a link to the name resolves; SHALL treat a title that resolves to a Windows
-reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9`, `LPT1`-`LPT9`) as
-having no usable name; SHALL cut the name under the filename byte cap; and SHALL
-normalise the result to NFC. A title that sanitises to an empty string, or that is
-a reserved device name, SHALL fall back to the slug style for that note rather than
-producing an unnamed file. The slug of a device name is the same word in lowercase
-(`nul.md`), which Windows still reserves: this capability does not rename it.
+Under `title` style, a derived filename SHALL be safe on Windows, macOS and Linux alike, and safe as a wikilink target, by applying the union of their restrictions everywhere. Exomem SHALL remove or replace each character that those restrictions forbid, fall back to the slug style for a title with no usable name, cut the name under the filename byte cap, and normalise the result to NFKC.
 
 #### Scenario: Reserved characters are removed, not transliterated
 
@@ -137,10 +126,30 @@ producing an unnamed file. The slug of a device name is the same word in lowerca
 - **THEN** the filename falls back to the slug style
 - **AND** the write succeeds rather than failing
 
+#### Scenario: Link-breaking characters are replaced and edge characters dropped
+
+- **GIVEN** a vault configured with filename style `title`
+- **WHEN** a note titled `.Plan [v2] #3 ^a|b. ` is written
+- **THEN** each of `# [ ] ^ |` is replaced with a space and the leading dot is dropped
+- **AND** a trailing dot or space and every control character are removed
+
+#### Scenario: A reserved device name has no usable name
+
+- **GIVEN** a title that resolves to `CON`, `PRN`, `AUX`, `NUL`, `COM1`-`COM9` or `LPT1`-`LPT9`
+- **THEN** the note falls back to the slug style
+- **AND** the slug `nul.md` stays reserved on Windows, which this capability does not rename
+
 #### Scenario: A name authored on one platform opens on another
 
 - **WHEN** any note is written under `title` style on any supported platform
 - **THEN** the resulting filename is representable on Windows, macOS and Linux
+
+#### Scenario: Full-width punctuation becomes its plain form in the filename
+
+- **GIVEN** a vault configured with filename style `title`
+- **WHEN** a note titled `検索の失敗：再現（２回目）！` is written
+- **THEN** the filename is `検索の失敗再現(2回目)!.md` or another name that NFKC leaves unchanged
+- **AND** the stored title is `検索の失敗：再現（２回目）！`
 
 ### Requirement: A Changed Filename Is Reported
 
@@ -228,11 +237,7 @@ appear as a failed check that names the source, not as an error from the command
 
 ### Requirement: Case-Insensitive Collision Detection
 
-Because `title` style preserves capitals, two distinct titles can differ only by
-case and collide on a case-insensitive filesystem. Exomem SHALL detect a
-case-insensitive collision with an existing file before writing, and SHALL
-disambiguate through the same mechanism the `slug` style already uses, so a write
-never silently overwrites an unrelated note.
+Because `title` style preserves capitals, two titles can differ only by case, and two names can differ only by a compatibility character such as a full-width bracket. Exomem SHALL detect a collision with an existing file, by case folding and NFKC normalisation, before writing, and SHALL disambiguate through the mechanism the `slug` style uses. A write never overwrites an unrelated note and never leaves two notes that one path cannot tell apart.
 
 #### Scenario: Titles differing only by case do not overwrite each other
 
@@ -240,6 +245,13 @@ never silently overwrites an unrelated note.
 - **WHEN** a note titled `budget review` is written
 - **THEN** the existing file's content is unchanged
 - **AND** the new note is written under a disambiguated name
+
+#### Scenario: A title that NFKC folds onto an existing name is numbered
+
+- **GIVEN** a vault configured with filename style `title` containing `検索の失敗（再現）.md`
+- **WHEN** a note titled `検索の失敗（再現）` is written
+- **THEN** the new note is written as `検索の失敗(再現)-2.md`
+- **AND** both notes stay readable by their paths, because a path that matches two names by NFKC is refused
 
 ### Requirement: A New Name Does Not Take A Live Page's Title
 
