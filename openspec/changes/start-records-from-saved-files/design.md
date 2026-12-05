@@ -33,6 +33,8 @@ Each table has the ready preview call where a collection store exists, the forma
 
 An `imports.file` run files text data as Source pages. Its finished reply lists the tables of the files that it filed. It reads the files in filing order until it has read 8 MiB, lists at most 20 files, and gives the number of files that it did not check. A preview call names the file that adoption stored beside its page, else the page that holds the file.
 
+A Source save of text keeps no file, and an import reads only a kept file. So when the text as a whole is one table, its reply names that table and its row count, and gives no preview call. The text is a table when it parses whole as JSON that holds a table, or as CSV with a header and at least two rows that all have the same two or more fields. Two lines of prose with commas are not one. Where the caller may preview, the reply's text leads with the rule of decision 5, then names the evidence save that keeps the same text as a file, whose reply lists the table with its preview. This tests the text's shape with the two parsers, not its meaning: whether the table is worth keeping stays the agent's call under that rule. A save that reuses a Source, keeps text for custody only, or holds more than 1 MiB names no table.
+
 The dataset card does not change. A nested path can hold data, such as an address used as a key, and a reader who may not read the file may find the card. The reply goes only to the caller that sent the file.
 
 `query_dataset` does not change. It keeps its own choice of the array to read, because stored citations and dataset collections rest on that choice.
