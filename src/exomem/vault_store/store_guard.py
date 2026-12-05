@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import sqlite3
 import weakref
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 
@@ -130,18 +130,19 @@ DENIED = frozenset(
 _FTS5_SHADOW_SUFFIXES = ("data", "idx", "content", "docsize", "config")
 
 
-def unclassified(conn: sqlite3.Connection) -> list[str]:
+def unclassified(conn: sqlite3.Connection, registry: Mapping[str, object] = REGISTRY) -> list[str]:
     """The tables of the store file's main schema that the registry does not classify, by name.
 
     `PRAGMA table_list` gives the set, and the schema fixes it. A shadow table follows the entry of its virtual table.
+    `registry` names a sidecar file's own registry instead (`sidecar_registry`).
     """
     rows = conn.execute("PRAGMA table_list").fetchall()
     missing = []
     for schema, name, kind, *_ in rows:
-        if schema != "main" or name in REGISTRY:
+        if schema != "main" or name in registry:
             continue
         owners = [name.removesuffix(f"_{suffix}") for suffix in _FTS5_SHADOW_SUFFIXES if name.endswith(f"_{suffix}")]
-        if not (kind == "shadow" and any(owner in REGISTRY for owner in owners)):
+        if not (kind == "shadow" and any(owner in registry for owner in owners)):
             missing.append(name)
     return sorted(missing)
 
