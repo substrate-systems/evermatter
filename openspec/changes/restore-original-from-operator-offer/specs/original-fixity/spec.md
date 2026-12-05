@@ -120,7 +120,7 @@ When a copy verified but could not be put in place, fixity SHALL keep that copy 
 
 ### Requirement: A kept copy is untrusted and serves every unresolved row of its digest
 
-Fixity SHALL read a kept copy only when it is a regular file and not a link. It SHALL hash the bytes as it copies them and SHALL compare the hash before it puts them in place. A kept copy SHALL serve every `missing` or `corrupt_no_copy` row of kind `file` or `blob` bound to its digest that fixity has not refused. A pass SHALL handle such a row outside its re-hash budget. Fixity SHALL remove a kept copy only in its sweep, once no such row is bound to its digest.
+Fixity SHALL read a kept copy only when it is a regular file and not a link. It SHALL hash the bytes as it copies them and SHALL compare the hash before it puts them in place. A kept copy SHALL serve every `missing` or `corrupt_no_copy` row of kind `file` or `blob` bound to its digest that fixity has not refused. A pass SHALL handle such a row outside its re-hash budget. Fixity SHALL remove a kept copy only in its sweep, once every such row bound to its digest is resolved or refused that copy.
 
 #### Scenario: A kept copy with the wrong bytes
 
@@ -148,7 +148,7 @@ The sweep of kept copies SHALL look up only their digests, in bounded batches th
 
 ### Requirement: A kept copy restores a missing original where its filing reads
 
-For a missing `file` row in an archive whose pool is enabled, when its filing reads the pool object once that object exists, fixity SHALL publish the pool object, so every filing of the digest reads it again. A filing reads the pool object when its path may share bytes, the store does not serve it and its companion is not retired. For any other `file` row, and for a `blob` row, fixity SHALL restore the bytes at the row's path in the row's own encoding.
+For a missing `file` row in an archive whose pool is enabled, when its filing reads the pool object once that object exists, fixity SHALL publish the pool object, so every filing of the digest reads it again. A filing reads the pool object when its path may share bytes and is not in Trash, the store does not serve it, and its companion is not retired. For any other `file` row, and for a `blob` row, fixity SHALL restore the bytes at the row's path in the row's own encoding.
 
 #### Scenario: A deleted pool object is restored from a kept copy
 
@@ -167,7 +167,7 @@ For a missing `file` row in an archive whose pool is enabled, when its filing re
 
 ### Requirement: A restore of a missing original re-checks under the guard and refuses what no filing reads
 
-Under the vault mutation guard, before it restores a missing original, fixity SHALL check that the binding still names the digest and that the path holds no file. It SHALL NOT replace a file. A failed check SHALL move nothing and keep the kept copy. A row whose filing would read neither a pool object nor its path SHALL record a refusal code, and fixity SHALL NOT retry it from the kept copy. A `text` original SHALL NOT be restored.
+Under the vault mutation guard, before it restores a missing original, fixity SHALL check that the binding still names the digest and that the path holds no file. It SHALL NOT replace a file. A failed check SHALL move nothing and keep the kept copy. A row whose filing would read neither a pool object nor its path SHALL record a refusal in its route that names the kept copy's file identity. Fixity SHALL NOT retry the row from that copy, but SHALL try a kept copy with another identity. A `text` original SHALL NOT be restored.
 
 #### Scenario: The owner reuses the path before the pass
 
@@ -177,7 +177,8 @@ Under the vault mutation guard, before it restores a missing original, fixity SH
 #### Scenario: The filing's companion is retired
 
 - **WHEN** a missing row's companion is retired to Trash and a kept copy of its digest exists
-- **THEN** the row records a refusal code, no bytes are written, and later passes do not retry it from the kept copy
+- **THEN** the row records a refusal, no bytes are written, and later passes do not retry it from that kept copy
+- **AND** a new kept copy of the digest is tried again
 
 ### Requirement: A damaged file that hides a good pool object moves to Trash
 
@@ -190,7 +191,7 @@ In an archive whose pool is enabled, a file at a path whose filing would read th
 
 ### Requirement: A restore is recorded only after the original reads back
 
-After any restore, fixity SHALL read each affected row back and hash it. It SHALL record the row `restored` only when the hash matches the binding. A row that does not match SHALL record a code in its route and stay `missing` or `corrupt_no_copy`, and fixity SHALL NOT retry it from the kept copy.
+After any restore, fixity SHALL read each affected row back and hash it. It SHALL record the row `restored` only when the hash matches the binding. A row that does not match SHALL stay `missing` or `corrupt_no_copy` with a refusal in its route that names the kept copy's file identity, and fixity SHALL NOT retry it from that copy.
 
 #### Scenario: A restored original does not read back
 
