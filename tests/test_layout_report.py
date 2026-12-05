@@ -96,6 +96,20 @@ def test_a_record_with_a_leftover_second_schema_folder_reports_both_and_keeps_th
     assert check.details["record"]["layout"] == "root"
 
 
+def test_an_unmanaged_entry_that_holds_a_product_name_is_reported_with_its_fix(vault: Path, capsys) -> None:
+    """Resolution accepts such a record, so trash and collection writes into the entry fail with no word unless status says why."""
+    _lay_out_schema_at_the_vault_root(vault)
+    _write(vault, RECORD, "layout: root\nunmanaged: [_trash, Reference]\n")
+
+    status = _status(vault, capsys)
+    check = _doctor_layout_check(vault)
+
+    assert status["layout"] == "root"
+    assert status["owned_unmanaged"] == ["_trash"]
+    assert "'_trash'" in status["remedy"] and "Reference" not in status["remedy"]
+    assert check.status == "warn"
+
+
 def test_a_vault_root_schema_folder_beside_the_wrapper_with_no_record_is_a_leftover_beside_a_nested_vault(
     vault: Path, capsys
 ) -> None:

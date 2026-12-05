@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import layout
+from .held_fs import vault_name_key
 
 #: The report's `layout` value when the record and folders cannot decide a layout, or when
 #: the read failed: both are states to show, never a guess at `nested` or `root`. A closed
@@ -61,7 +62,11 @@ def _stray_remedy(folders: tuple[str, ...]) -> str:
 
 def settled(found: dict[str, Any]) -> bool:
     """Whether a `report` result shows a layout that nothing leaves in doubt: resolved, with no second schema folder."""
-    return found["layout"] not in (UNRESOLVED, UNKNOWN) and not found["leftover_schema_folders"]
+    return (
+        found["layout"] not in (UNRESOLVED, UNKNOWN)
+        and not found["leftover_schema_folders"]
+        and not found["owned_unmanaged"]
+    )
 
 
 def _unknown_remedy(error: Exception, reason: str) -> str:
@@ -87,6 +92,7 @@ def _unknown(outcome: str, remedy: str | None, diagnostics: dict[str, Any]) -> d
         "layout": UNKNOWN,
         "record": None,
         "leftover_schema_folders": [],
+        "owned_unmanaged": [],
         "remedy": remedy,
         "diagnostics": diagnostics,
     }
@@ -97,7 +103,8 @@ def report(vault_root: Path) -> dict[str, Any]:
 
     Keys: `outcome` (a sentence to repeat as it is), `layout` (`nested`, `root`, `unresolved`
     or `unknown`), `record` (its `path`, `layout` and `unmanaged`, or None when the vault has
-    none), `leftover_schema_folders` (a second schema folder beside a record), `remedy` (what
+    none), `leftover_schema_folders` (a second schema folder beside a record), `owned_unmanaged`
+    (record entries that hold a name the product writes into), `remedy` (what
     to change, or None when nothing needs a person) and `diagnostics` (the error's code, with
     its message when the layout is unresolved, else None).
     """
@@ -109,6 +116,7 @@ def report(vault_root: Path) -> dict[str, Any]:
             "layout": UNRESOLVED,
             "record": None,
             "leftover_schema_folders": [],
+            "owned_unmanaged": [],
             "remedy": error.remediation,
             "diagnostics": {"code": error.code, "message": error.message},
         }
@@ -131,6 +139,17 @@ def report(vault_root: Path) -> dict[str, Any]:
     if leftover:
         outcome += f" A second schema folder remains at {', '.join(f'{folder}/' for folder in leftover)}."
         remedy = _leftover_remedy(leftover, record) if record is not None else _stray_remedy(leftover)
+    owned = _owned_unmanaged(vault_root, record)
+    if owned:
+        # Resolution accepts such a record (a later release can add the name), so the report is where it shows:
+        # the trash and the collection writers would write into the entry or refuse their own feature there.
+        names = ", ".join(repr(entry) for entry in owned)
+        outcome += f" The record lists {names} under `unmanaged`, and Evermatter keeps its own files under that name."
+        owned_remedy = (
+            f"Remove {names} from `unmanaged` in {record.path} and move your own files out of it, "
+            "so that Evermatter manages it."
+        )
+        remedy = owned_remedy if remedy is None else f"{remedy} {owned_remedy}"
     return {
         "outcome": outcome,
         "layout": resolved.layout.value,
@@ -140,6 +159,15 @@ def report(vault_root: Path) -> dict[str, Any]:
             else {"path": record.path, "layout": record.layout.value, "unmanaged": list(record.unmanaged)}
         ),
         "leftover_schema_folders": list(leftover),
+        "owned_unmanaged": owned,
         "remedy": remedy,
         "diagnostics": None,
     }
+
+
+def _owned_unmanaged(vault_root: Path, record: layout.LayoutRecord | None) -> list[str]:
+    """The record's `unmanaged` entries that hold a name the product owns at the managed root."""
+    if record is None or record.layout is not layout.Layout.ROOT or not record.unmanaged:
+        return []
+    owned = layout.product_names(vault_root)
+    return [entry for entry in record.unmanaged if vault_name_key(entry) in owned]
