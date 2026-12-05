@@ -9336,6 +9336,30 @@ def _release_decides_for(
         return False
 
 
+def request_caller_cut(vault_root: Path, keep: Callable[[str], bool], purpose: str | None) -> Any:
+    """The request caller's `released_pages` cut as a reader of a sidecar applies it (`read.SidecarCut`), when `keep`
+    provably decides pages as that caller under `purpose`; None otherwise, and when no cut is available.
+
+    `keep` is a `ReaderView` that decides as the request caller, or a `CallerRelease` for the bound principal whose
+    declared purpose is the one that `purpose` declares. The cut then decides each page that the store holds in
+    `keep`'s place (D9). Any other `keep`, a request with no store snapshot and admission rows that are behind leave
+    the reader on `keep` for every path.
+    """
+    from ..vault_store import read as store_read
+
+    if isinstance(keep, ReaderView):
+        if not keep.decides_as_request_caller():
+            return None
+        purpose = keep.purpose
+    else:
+        who = effective_principal()
+        if not _release_decides_for(vault_root, keep, who, purpose):
+            return None
+        # The bound principal's own purpose is the cut's default; naming it again would open a second caller view.
+        purpose = None if purpose == who.purpose else purpose
+    return store_read.sidecar_cut(vault_root, "released_pages", purpose=purpose)
+
+
 def policy_empty_without_writer(vault_root: Path, policy: Policy) -> bool:
     """An empty policy and no bound writer: ordinary files keep the empty-policy answer.
 

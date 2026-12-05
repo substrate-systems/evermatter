@@ -77,3 +77,17 @@ WORKING_SET: dict[str, Cut | Excluded] = {
     **_excluded("names no page", "index_meta", "meta"),
     **_excluded("belongs to SQLite", "sqlite_schema", "sqlite_sequence"),
 }
+
+#: `.context-catalogue.sqlite`, the context catalogue that activation's map reads.
+CONTEXT_CATALOGUE: dict[str, Cut | Excluded] = {
+    **_cut(_RELEASED, "activation's map world (context_views._world): the cut decides an entry path or plan ref on a "
+           "page that the store holds. Task discovery (working_set._task_entries) still decides each entry; it reaches "
+           "a filtering caller only with released-corpus tasks on", "entries"),
+    **_cut(_RELEASED, "a turn's reach (reached_ids) names entry ids, which the map world then decides by the cut",
+           "entry_projects", "entry_tags"),
+    **_cut(_RELEASED, "read only for the entries that the map world admits (ContextCatalogue.memberships)",
+           "declared_topics_raw", "membership_edges", "source_refs"),
+    **_excluded("a writer's queue of paths to fold; no reader serves or counts them for a caller", "pending"),
+    **_excluded("names no page", "catalogue_meta", "meta"),
+    **_excluded("belongs to SQLite", "sqlite_schema", "sqlite_sequence"),
+}

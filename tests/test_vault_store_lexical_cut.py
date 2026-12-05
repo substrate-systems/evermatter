@@ -35,6 +35,13 @@ def unit_page(title, unit, front=""):
     return f"---\ntitle: {title}\ntype: note\n{front}---\n\n# {title}\n\n- [constraint] {unit}\n"
 
 
+def entity_page(title, front=""):
+    return (
+        f"---\ntitle: {title}\ntype: entity\nentity_type: person\nstatus: active\n{front}---\n\n"
+        f"# {title}\n\n## Summary\n\nKeeps the vantry window.\n"
+    )
+
+
 def store_vault(root, released, withheld):
     """The vault in store mode, with `withheld` hidden from the external caller."""
     write_pages(root, {**released, **withheld})
@@ -339,5 +346,57 @@ def test_a_dispatched_restricted_activation_carry_decides_no_stored_page_on_its_
     absent = carried()
 
     assert not present[0] and present[1] == "ready" and CARRY_PAGE in present[2]
+    assert present == absent
+    assert asked & withheld.keys() == set()
+
+
+def test_a_dispatched_restricted_activation_decides_no_withheld_stored_page_on_its_own(
+    vault, budget_free, monkeypatch,
+):
+    """The whole dispatched `activate_context` request, its map lane included, takes the caller's
+    cut for the pages that the store holds. The map decided each catalogue entry on its own,
+    withheld pages included, before it chose a single row."""
+    from exomem import writer_lease
+
+    _seed_carry_pages(vault)
+    write_pages(vault, {"Knowledge Base/Entities/People/Ada Quillon.md": entity_page("Ada Quillon")})
+    withheld = {
+        **{
+            f"Knowledge Base/Notes/Shed/Quillon Log {n:02d}.md":
+            unit_page(f"Quillon Log {n:02d}", f"Quillon vantry window log {n}. ^l", SECRET_TAG)
+            for n in range(8)
+        },
+        # Entities are map rows, so the map lane reads them.
+        **{
+            f"Knowledge Base/Entities/People/Shed Keeper {n:02d}.md": entity_page(f"Shed Keeper {n:02d}", SECRET_TAG)
+            for n in range(4)
+        },
+    }
+    write_pages(vault, withheld)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    command = next(command for command in commands.COMMANDS if command.name == "activate_context")
+
+    def activated():
+        clear_reader_caches(vault)
+        with request_scope(EXTERNAL):
+            packet = writer_lease.invoke_command(command, vault, turn=CARRY_TURN, max_chars=4000)
+        return packet["abstained"], packet["map"]["items"], packet["turn_slice"]["items"]
+
+    decided = decisions_of(monkeypatch)
+    publish = lexstore.LexicalStore._publish_verdicts
+
+    def publishing(self, plan, admission):
+        decided.extend(plan.missing)
+        return publish(self, plan, admission)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_publish_verdicts", publishing)
+    present = activated()
+    asked = set(decided)
+    delete_pages(vault, withheld)
+    absent = activated()
+
+    assert not present[0] and present[1] and CARRY_PAGE in {item["path"] for item in present[2]}
     assert present == absent
     assert asked & withheld.keys() == set()

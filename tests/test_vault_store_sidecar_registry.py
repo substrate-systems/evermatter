@@ -1,7 +1,7 @@
 """The registry of each sidecar file's tables: a table that joins a sidecar needs a decision about the page cut.
 
 OpenSpec join-page-visibility-in-the-store, D9. Every pull request runs this module (`pr_guard_modules.txt`), because a
-change anywhere that adds a table to the embedding sidecar or the working-set index breaks it.
+change anywhere that adds a table to the embedding sidecar, the working-set index or the context catalogue breaks it.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from contextlib import closing
 import numpy as np
 import pytest
 
-from exomem import embeddings, passage_terms, vecstore, working_set_index
+from exomem import context_catalogue, embeddings, passage_terms, vecstore, working_set_index
 from exomem.embedding_index import CHUNK_PATH_LOG, EmbeddingIndex, _ensure_store_stamps
 from exomem.vault_store import sidecar_registry, store_guard
 
@@ -71,3 +71,15 @@ def test_every_table_of_a_working_set_index_has_a_registry_entry_and_a_new_one_f
         assert store_guard.unclassified(conn, sidecar_registry.WORKING_SET) == []
         conn.execute("CREATE TABLE a_table_with_no_entry(path TEXT)")
         assert store_guard.unclassified(conn, sidecar_registry.WORKING_SET) == ["a_table_with_no_entry"]
+
+
+def test_every_table_of_a_context_catalogue_has_a_registry_entry_and_a_new_one_fails_the_walk(tmp_path):
+    """Defect: a table that joins the context catalogue with no decision whether activation's map takes the cut."""
+    (tmp_path / "Knowledge Base").mkdir()
+    catalogue = context_catalogue.ContextCatalogue(tmp_path)
+    assert catalogue.readable()
+    catalogue.close()
+    with closing(sqlite3.connect(catalogue.path)) as conn:
+        assert store_guard.unclassified(conn, sidecar_registry.CONTEXT_CATALOGUE) == []
+        conn.execute("CREATE TABLE a_table_with_no_entry(path TEXT)")
+        assert store_guard.unclassified(conn, sidecar_registry.CONTEXT_CATALOGUE) == ["a_table_with_no_entry"]

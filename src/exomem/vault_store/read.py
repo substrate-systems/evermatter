@@ -1668,6 +1668,10 @@ class SidecarCut:
         """Whether the cut leaves a row of `path` to serve; a path outside the store's pages is its reader's."""
         return path in self.cut.paths or path not in self.withheld
 
+    def decides(self, path: str) -> bool:
+        """Whether the cut alone decides `path`: a page that the store holds."""
+        return path in self.cut.paths or path in self.withheld
+
     def admits(self, path: str, check: Callable[[str], bool]) -> bool:
         """Whether a row of `path` serves: the cut decides a page that the store holds, `check` any other path."""
         return path in self.cut.paths or (path not in self.withheld and bool(check(path)))
