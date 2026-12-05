@@ -1381,6 +1381,41 @@ def _check_vault_store_records(vault_root: Path | None) -> DoctorCheck | None:
     return None
 
 
+def _check_store_case_twins(vault_root: Path | None) -> DoctorCheck | None:
+    """Warn when a store-mode vault holds paths that differ only by case; None when it holds none.
+
+    The twins stay readable and editable, and a volume that folds case would merge each pair into one
+    entry, so the check names the fix. It counts at the call, never from a stored figure.
+    """
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .vault_store import mode
+
+    in_store_mode, unreadable = mode.store_mode_or_unreadable(vault_root)
+    if unreadable is not None or not in_store_mode:
+        # The vault store checks name an unreadable record; a file-mode vault has no stored paths to pair.
+        return None
+    try:
+        figure = mode.case_twins_now(vault_root)
+    except (OSError, sqlite3.Error, RuntimeError) as error:
+        return _check(
+            "vault_store_case_twins", "warn",
+            f"The store's case twins could not be counted ({getattr(error, 'code', type(error).__name__)}).",
+            "Fix the store failure that the vault store checks in this report name.",
+        )
+    if not figure["count"]:
+        return None
+    shown = "; ".join(" and ".join(f"`{name}`" for name in pair) for pair in figure["shown"])
+    more = figure["count"] - len(figure["shown"])
+    return _check(
+        "vault_store_case_twins", "warn",
+        f"The store holds {figure['count']} pair(s) of paths that differ only by case: {shown}"
+        + (f", and {more} more." if more > 0 else "."),
+        figure["fix"],
+        details=figure,
+    )
+
+
 def _check_graph_sync_state(vault_root: Path | None) -> DoctorCheck:
     """graph_sync epoch health: whether the derived graph is servable.
 
@@ -4900,6 +4935,9 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
     vault_store_records = _check_vault_store_records(vault_root)
     if vault_store_records is not None:
         checks.append(vault_store_records)
+    store_case_twins = _check_store_case_twins(vault_root)
+    if store_case_twins is not None:
+        checks.append(store_case_twins)
     runtime_processes = _check_runtime_processes()
     if runtime_processes is not None:
         checks.append(runtime_processes)

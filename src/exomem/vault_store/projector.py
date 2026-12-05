@@ -812,6 +812,14 @@ class Projector:
         already_moved = facts.manifest is not None and facts.manifest.revision == intent.revision
         old_disk = None if already_moved else observe(filesystem, old.path)
         new_disk = observe(filesystem, intent.path)
+        # A filesystem that folds case answers for the new spelling with the old file: one file, two
+        # names, which the rename below settles in place.
+        in_place = (
+            old_disk is not None and new_disk is not None and new_disk.identity == old_disk.identity
+            and vault.vault_casefolds(self._root)
+        )
+        if in_place:
+            new_disk = None
         old_relation = relationship_files.path_for(old.path)
         if ownership.relation_source(old_relation) is not None:
             related = self._facts(old_relation)
@@ -833,7 +841,7 @@ class Projector:
             and new_disk is None
         ):
             renamed = self._with_authority(
-                lambda check: _rename(filesystem, old.path, intent.path, old_disk, check)
+                lambda check: _rename(filesystem, old.path, intent.path, old_disk, check, in_place=in_place)
             )
             self._with_authority(
                 lambda check: _move_parts(filesystem, old.path, intent.path, check)
@@ -1779,9 +1787,14 @@ def _rename(
     new: str,
     expected: OnDisk,
     check: Callable[[], None],
+    *,
+    in_place: bool = False,
 ) -> OnDisk:
     """Rename the old file to a free path, only while it is still the exact file that was judged,
     and only right after ``check``, on every try.
+
+    ``in_place`` says that the new path is another spelling of the old one on a filesystem that folds
+    case, so the new name is not free but names this same file; the rename then replaces it with itself.
 
     The source is checked before the destination folder is made, so a refused rename leaves no new
     folder. On POSIX the rename flushes both folders; this flushes the folders above any new one.
@@ -1797,7 +1810,7 @@ def _rename(
 
                 def rename() -> held_fs.HeldResult:
                     check()
-                    return filesystem.rename(file, new_parent, new_leaf, replace=False)
+                    return filesystem.rename(file, new_parent, new_leaf, replace=in_place)
 
                 _retrying(rename)
                 _flush_above(filesystem, created)

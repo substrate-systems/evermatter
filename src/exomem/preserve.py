@@ -558,6 +558,17 @@ def evidence_artifact(
     return evidence_folder(vault_root, scope, category) / name, protected
 
 
+def stored_case_twin(vault_root: Path, artifact_path: Path) -> str | None:
+    """The stored spelling that the artifact's path would split by case; None in file mode.
+
+    The store refuses such a name when its commit runs, after the bytes are on disk, so every door
+    that checks that a name is free asks this too.
+    """
+    from .vault_store import read
+
+    return read.stored_case_twin(vault_root, artifact_path.relative_to(vault_root).as_posix())
+
+
 def too_large(limit: int) -> PreserveError:
     """The refusal for bytes past `limit`, raised while they are copied in and again when an upload door stages them."""
     return PreserveError(code="TOO_LARGE", missing=["file"], reason=f"upload exceeds the {limit:,}-byte limit")
@@ -723,6 +734,20 @@ def preserve(
         taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
     except originals.RetirementUnconfirmed:
         taken = True  # A filing whose deletion its witness cannot confirm still holds its name.
+    # The store refuses a name that differs only by case from a stored path, and its bytes would already be on
+    # disk by then, so a twin of the stored name counts as taken here, before any bytes land.
+    twin = None if taken else stored_case_twin(vault_root, artifact_path)
+    if twin is not None:
+        if _allocation is not None:
+            raise DefiniteNoEffect.destination_exists(_allocation["destination"])
+        return _raise(
+            "ARTIFACT_EXISTS",
+            ["filename"],
+            (
+                f"{artifact_path.relative_to(vault_root).as_posix()!r} differs only by case from the stored "
+                f"{twin!r}, and one vault cannot hold both. Evidence is append-only; pick a new filename."
+            ),
+        )
     if taken:
         if _allocation is not None:
             raise DefiniteNoEffect.destination_exists(_allocation["destination"])

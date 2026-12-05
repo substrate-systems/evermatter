@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -242,8 +243,12 @@ STORE_FIGURES = (
     "name_changes_pending",
     "name_changes_failed",
     "unit_anchors",
+    "case_twins",
     "wal",
 )
+
+#: The case twins that a status or the doctor names; the count says how many more there are.
+CASE_TWINS_SHOWN = 5
 
 
 def status(vault_root: Path) -> dict:
@@ -361,6 +366,8 @@ def _store_figures(vault_root: Path) -> dict:
             unit_anchors.figures(vault_root, reader)
             if "store_unit_anchor_requests" in present else UNKNOWN
         )
+        # Counted at this call, from the stored paths: a count that a write or a move changes never ages.
+        twins = case_twin_figure(reader) if "store_path_keys" in present else UNKNOWN
     return {
         "revision": revision,
         "release": release,
@@ -385,5 +392,35 @@ def _store_figures(vault_root: Path) -> dict:
         "required_parser_version": semantic_index.PARSER_VERSION,
         "unowned_rows_as_of": unowned.get("at"),
         "unit_anchors": anchors,
+        "case_twins": twins,
         "wal": wal,
+    }
+
+
+def case_twins_now(vault_root: Path) -> dict:
+    """``case_twin_figure`` for the store of ``vault_root``, read on a read-only connection at the call."""
+    reader, _ = connection._open_read_only(
+        connection.store_path(vault_root), connection.BUSY_TIMEOUT_MS
+    )
+    with closing(reader):
+        return case_twin_figure(reader)
+
+
+def case_twin_figure(reader: sqlite3.Connection) -> dict:
+    """The case twins that the store holds now: their count, the first few as lists of spellings, and the fix.
+
+    It reads the stored paths at the call, so the count follows every write and every path-variants move
+    and never ages. A store that holds none reports a count of zero.
+    """
+    from ..vault_portability import case_twins
+
+    twins = case_twins(path for (path,) in reader.execute("SELECT path FROM store_path_keys"))
+    return {
+        "count": len(twins),
+        "shown": [list(twin.spellings) for twin in twins[:CASE_TWINS_SHOWN]],
+        "fix": (
+            "Preview and apply the path-variants merge for folders, and rename files by hand; "
+            "a write into either spelling keeps working until then."
+            if twins else None
+        ),
     }
