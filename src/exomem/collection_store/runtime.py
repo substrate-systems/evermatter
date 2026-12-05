@@ -2290,7 +2290,9 @@ class StoreServer:
                     if inherited is not None:
                         until = min(until, time.monotonic() + inherited.remaining())
                     # This read runs on its caller's thread, so a coordinator sample waits within the read's own
-                    # allowance for the sole slot that another read holds; only the store thread fails at once.
+                    # allowance for the sole slot that another read holds, as a Records query does under its
+                    # admission checkpoint. A read queued for the store thread refuses at once instead, so that it
+                    # never holds the thread and the writes queued behind it (`query_engine.runtime._QueryCheckpoint`).
                     check = request_budget.ReadCheckpoint(
                         request_budget.RequestBudget(seconds=until - time.monotonic()), bound_disclosure=True,
                         bound_store_reads=True, wait_for_coordinator_slot=True,

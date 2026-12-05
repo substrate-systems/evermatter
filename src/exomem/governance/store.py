@@ -116,9 +116,7 @@ def _open_existing_read_connection(
                     "governance-store",
                     create=False,
                 ) as retained_path:
-                    connection = sqlite3.connect(
-                        f"{retained_path.as_uri()}?mode=ro", uri=True, timeout=_lock_wait(deadline, 5),
-                    )
+                    connection = _connect_read(f"{retained_path.as_uri()}?mode=ro", deadline, 5)
                     _interrupt_at_deadline(connection, deadline)
                     connection.execute("PRAGMA query_only=ON")
                     version = int(
@@ -343,12 +341,34 @@ class GovernanceStoreBusy(request_budget.ReadBudgetExhausted):
 
 
 def _lock_wait(deadline: float | None, unbounded: float) -> float:
-    """The seconds a read's open waits for a lock that a write holds: until the read's deadline, else ``unbounded``.
+    """The seconds a read waits for a lock that a write holds: until the read's deadline, else ``unbounded``.
 
     SQLite does not call the progress handler (`_interrupt_at_deadline`) during that wait, so the wait has a bound of
     its own.
     """
     return unbounded if deadline is None else max(0.0, deadline - time.monotonic())
+
+
+class _BoundedReadConnection(sqlite3.Connection):
+    """A read connection whose lock waits together end at the read's deadline.
+
+    SQLite bounds each busy wait on its own, so each statement first cuts that bound to what remains.
+    """
+
+    deadline: float | None = None
+
+    def execute(self, sql, parameters=(), /):
+        if self.deadline is not None:
+            super().execute(f"PRAGMA busy_timeout={int(_lock_wait(self.deadline, 0) * 1000)}")
+        return super().execute(sql, parameters)
+
+
+def _connect_read(uri: str, deadline: float | None, unbounded: float) -> sqlite3.Connection:
+    """Open a read-only connection whose lock waits end at ``deadline``, else after ``unbounded`` seconds each."""
+    connection = sqlite3.connect(uri, uri=True, timeout=_lock_wait(deadline, unbounded),
+                                 factory=_BoundedReadConnection)
+    connection.deadline = deadline
+    return connection
 
 
 def _stop_contended_read(error: BaseException, deadline: float | None) -> None:
@@ -390,11 +410,7 @@ def _acquire_policy_read(
                     "governance-store",
                     create=False,
                 ) as retained_path:
-                    connection = sqlite3.connect(
-                        f"{retained_path.as_uri()}?mode=ro",
-                        uri=True,
-                        timeout=_lock_wait(deadline, 5),
-                    )
+                    connection = _connect_read(f"{retained_path.as_uri()}?mode=ro", deadline, 5)
                     _interrupt_at_deadline(connection, deadline)
                     from . import schema_v4
 
@@ -1356,11 +1372,7 @@ def _guard_generation_probe_retained(
     *,
     deadline: float | None = None,
 ) -> dict[str, object]:
-    conn = sqlite3.connect(
-        f"{retained_path.as_uri()}?mode=ro",
-        uri=True,
-        timeout=_lock_wait(deadline, 0.05),
-    )
+    conn = _connect_read(f"{retained_path.as_uri()}?mode=ro", deadline, 0.05)
     try:
         _interrupt_at_deadline(conn, deadline)
         reserved_paths._publish_sqlite_owner_family(

@@ -181,10 +181,8 @@ class _QueryCheckpoint(request_budget.ReadCheckpoint):
         budget = request_budget.RequestBudget(seconds=query.wall_ms / 1000, entry=query._wall)
         super().__init__(budget, bound_disclosure=releasing or queued, bound_store_reads=True,
                          wait_for_store_read_slot=releasing,
-                         # A read on either route waits for the sole passive coordinator slot within its own
-                         # deadline: the slot's holder ends within the coordinator timeout, and a queued read
-                         # that failed at once was refused whenever another read sampled the lease (task 4.2).
-                         wait_for_coordinator_slot=True)
+                         # A read queued for the store thread never holds it waiting for a slot; one on its own thread may.
+                         wait_for_coordinator_slot=not queued)
         self._query = query
         self.queued = queued
         self.starts_on_take = queued

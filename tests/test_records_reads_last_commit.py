@@ -15,6 +15,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext
 from functools import partial
+from pathlib import Path
 
 import pytest
 from test_collection_store_importer import ndjson, write_source
@@ -164,40 +165,72 @@ def test_an_owner_read_answers_while_a_job_holds_the_store_thread_and_an_export_
 
 
 def test_a_restricted_read_answers_while_a_job_holds_the_store_thread_and_an_export_flush_waits(service, monkeypatch):
-    """The restricted half of the acceptance test: a caller whose rules withhold a row, under an Access exclusion,
-    gets the rows, counts and withheld marks of an idle store, and its disclosure receipt commits."""
+    """The restricted half of the acceptance test. A guest whose release rule withholds a row, and the owner whose
+    Access exclusion withholds a page that a row links to, each get the rows, counts and withheld marks of an idle
+    store, and each read's disclosure receipt commits before it returns. The owner may be shown the withheld link's
+    saved text, which the reply marks as naming no page (`links_without_page`)."""
     from test_collection_field_admission import GUEST
     from test_records_read_routes_agree import (
+        LINKED,
+        a_collection_with_a_link,
         a_rule_that_withholds_one_row,
         disclosure_outcomes,
         normalised,
     )
 
-    from exomem import access
+    from exomem import access, context_refs
 
     root, server = service.root, runtime._server(service.root)
     a_rule_that_withholds_one_row(root)
-    access.access_config_path(root).write_text("excluded: ['Unrelated/**']\n", encoding="utf-8")
-    idle = read_as(root, GUEST, QUERY)
-    assert [row["title"] for row in idle["rows"]] == ["Canonical"] and idle["total_matched"] == 1
-    flushed = []
-    with monkeypatch.context() as short, store_thread_held(server) as (holder, _release):
-        short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
-        flush = threading.Thread(target=lambda: flushed.append(runtime.flush_for_export(root, timeout=20)))
-        flush.start()
-        _until(lambda: service.manager._store_handoff)
+    visible, hidden = "Knowledge Base/Related/Visible.md", "Knowledge Base/Unrelated/Hidden.md"
+    for page in (visible, hidden):
+        (root / page).parent.mkdir(parents=True, exist_ok=True)
+        (root / page).write_text(f"# {Path(page).stem}\n", encoding="utf-8")
+    shown, withheld = context_refs.vault_ref(visible), context_refs.vault_ref(hidden)
+    a_collection_with_a_link(root, reference=withheld)
+    call(root, "record_memory", action="append", collection=LINKED, why="a row with a shown link",
+         item={"title": "Shown lead", "related": [shown]})
+    links = dict(action="query", collection=LINKED, columns=["title", "related"], limit=10)
+    before = call(root, "record_memory", **links)
+    assert {row["title"]: row["related"] for row in before["rows"]} == {"Lead": [withheld], "Shown lead": [shown]}
+    assert "links_without_page" not in before, "before the exclusion both links name a page"
+    # An Access entry names a folder and all below it; it is a prefix, not a glob.
+    access.access_config_path(root).write_text("excluded: ['Unrelated']\n", encoding="utf-8")
+    reads = {"guest": lambda: read_as(root, GUEST, QUERY), "owner": lambda: call(root, "record_memory", **links)}
+
+    def disclosed(read):
         start, _ = disclosure_outcomes(root, 0)
-        started = time.monotonic()
-        held, spans = with_spans(lambda: read_as(root, GUEST, QUERY))
-        assert time.monotonic() - started < 3, "the read waited for the store thread or the flush"
-        _, disclosed = disclosure_outcomes(root, start)
-        names = {span["name"].split("@", 1)[0]: span for span in spans}
-        assert names["store.read_beside"]["fields"]["served"] == 1 and "store.call" not in names
-        assert not holder.done() and flush.is_alive(), "the hold and the flush still run when the read returns"
-    flush.join(20)
+        reply = read()
+        return reply, disclosure_outcomes(root, start)[1]
+
+    idle = {name: disclosed(read) for name, read in reads.items()}
+    guest, owner = idle["guest"][0], idle["owner"][0]
+    assert [row["title"] for row in guest["rows"]] == ["Canonical"] and guest["total_matched"] == 1
+    assert {row["title"]: row["related"] for row in owner["rows"]} == {"Lead": [withheld], "Shown lead": [shown]}
+    assert owner["links_without_page"]["values"] == [withheld], "the excluded page's link is marked as naming none"
+    assert owner["total_matched"] == 2
+    flushed, held = [], {}
+    flush = threading.Thread(target=lambda: flushed.append(runtime.flush_for_export(root, timeout=20)))
+    try:
+        with monkeypatch.context() as short, store_thread_held(server) as (holder, _release):
+            short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
+            flush.start()
+            _until(lambda: service.manager._store_handoff)
+            for name, read in reads.items():
+                started = time.monotonic()
+                held[name], spans = with_spans(partial(disclosed, read))
+                assert time.monotonic() - started < 3, f"the {name}'s read waited for the store thread or the flush"
+                names = {span["name"].split("@", 1)[0]: span for span in spans}
+                assert names["store.read_beside"]["fields"]["served"] == 1 and "store.call" not in names, name
+            assert not holder.done() and flush.is_alive(), "the hold and the flush still run when the reads return"
+    finally:
+        if flush.ident is not None:  # a failed read must not leave the flush pending when the service stops
+            flush.join(20)
     assert flushed and flushed[0], "the export flush finishes after the hold ends"
-    assert normalised(held) == normalised(idle)
-    assert disclosed == [[]], "the read's disclosure receipt committed before it returned"
+    for name in reads:
+        assert normalised(held[name][0]) == normalised(idle[name][0]), name
+        assert held[name][1] == idle[name][1], f"the {name}'s disclosure receipt committed before its read returned"
+    assert idle["guest"][1] == [[]]
 
 
 def test_a_held_row_whose_metadata_cannot_be_read_refuses_the_read_instead_of_failing(service):
@@ -653,6 +686,33 @@ def test_a_read_that_the_governance_store_lock_outlasts_names_the_store(
         ended = time.monotonic() - started
     assert refused.value.code == "QUERY_BUSY" and "governance store" in str(refused.value)
     assert ended < 2 * query_runtime.WALL_BACKSTOP_MS / 1000, "the read waited past its own deadline"
+
+
+def test_a_read_that_spent_its_deadline_elsewhere_stops_waiting_for_the_governance_store_lock_at_it(service, monkeypatch):
+    """SQLite bounds each lock wait on its own. A read connection opened early in its deadline still stops waiting at
+    that deadline, not one whole wait later. The store runs on the default journal, as where WAL is unavailable: there
+    an idle reader holds no lock, so a write can take the lock between two of its statements."""
+    from exomem.governance import store as governance_store
+
+    root = service.root
+    # A views tick's own policy read would set the store back to WAL.
+    monkeypatch.setattr(runtime._server(root), "_views_tick", lambda: 3600.0)
+    governance_store.open_connection(root).close()
+    with closing(sqlite3.connect(governance_store.sidecar_path(root), isolation_level=None)) as switch:
+        assert switch.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+    deadline = time.monotonic() + 0.6
+    connection = governance_store.open_receipt_read_connection(root, deadline=deadline)
+    holder = sqlite3.connect(governance_store.sidecar_path(root), isolation_level=None)
+    try:
+        time.sleep(0.4)  # the read spends most of its deadline before its next statement
+        holder.execute("BEGIN EXCLUSIVE")
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        past_deadline = time.monotonic() - deadline
+    finally:
+        holder.close()
+        connection.close()
+    assert past_deadline < 0.15, "the read waited a whole lock wait past its deadline"
 
 
 def test_a_restricted_caller_reads_a_file_collection_by_title_while_the_store_thread_is_held(service, monkeypatch):
@@ -1925,21 +1985,34 @@ def test_a_records_deadline_charges_row_visits_on_the_snapshot_route():
             query_runtime.charge_queued_record_visits(1)
 
 
-def test_a_queued_records_read_waits_for_the_sole_coordinator_slot_within_its_deadline(service):
-    """Defect: a Records read queued for the store thread failed at once when another read held the
-    sole passive coordinator slot, so restricted reads were refused whenever reads ran together."""
+def test_a_queued_read_that_meets_the_held_coordinator_slot_gives_the_store_thread_back(service):
+    """A read queued for the store thread never waits there for the sole passive coordinator slot, since every write
+    queued behind it would wait too. Its coordinator sample refuses at once; a read on its caller's thread waits."""
     from exomem import request_budget
     from exomem.query_engine import runtime as query_runtime
 
-    client, slot = service.manager.client, writer_lease._PASSIVE_COORDINATOR_READ
-    check = query_runtime.Deadline(5000).queued_checkpoint()
+    server, slot = runtime._server(service.root), writer_lease._PASSIVE_COORDINATOR_READ
+    sampled = []
+
+    def sample_the_lease():
+        started = time.monotonic()
+        try:
+            service.manager.client.status()
+            sampled.append(("answered", time.monotonic() - started))
+        except OpError as error:
+            sampled.append((error.code, time.monotonic() - started))
+
     assert slot.acquire(timeout=5)
-    threading.Timer(0.2, slot.release).start()
-    started = time.monotonic()
-    with request_budget.checking(check):
-        status = client.status()
-    assert status.fencing_token == service.manager._fencing_token
-    assert time.monotonic() - started < 3
+    freed = threading.Timer(2.0, slot.release)  # another read's coordinator call
+    freed.start()
+    try:
+        with request_scope(OWNER), query_runtime.deadline_scope(query_runtime.Deadline(5000)) as deadline, \
+                request_budget.checking(deadline.queued_checkpoint()):
+            server.call(sample_the_lease, wake_maintenance=False, read_only=True)
+    finally:
+        freed.join()
+    code, seconds = sampled[0]
+    assert code == "WRITER_COORDINATOR_UNAVAILABLE" and seconds < 0.5, sampled
 
 
 @pytest.mark.timeout(180)  # it seeds 100,000 rows, and the stop copies them to the replica

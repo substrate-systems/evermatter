@@ -49,8 +49,9 @@ from test_records_reads_last_commit import (
     with_spans,
 )
 
-from exomem import context_refs, episode_workflow, memory_refs
+from exomem import commands, context_refs, episode_workflow, memory_refs, writer_lease
 from exomem.governance import receipts
+from exomem.governance.principal import request_scope
 
 
 @dataclass(frozen=True)
@@ -191,6 +192,95 @@ def test_a_read_answers_the_same_on_both_routes(service, monkeypatch, shape):
     assert beside_route == ("queue" if shape.exit else "snapshot"), f"{shape.name} moved: flip its exit to None"
     assert exits == ([shape.exit] if shape.exit else []), "the read names the exit that keeps it on the queue"
     assert inside == ([shape.inside] if shape.inside else []), "the read names the ordinary path it took beside the store"
+
+
+def a_guest_under_a_release_rule(root, monkeypatch):
+    from test_collection_field_admission import GUEST
+
+    a_rule_that_withholds_one_row(root)
+    return GUEST
+
+
+def the_owner_under_an_access_exclusion(root, monkeypatch):
+    """The owner, with an Access exclusion of the store collection's manifest."""
+    from test_collection_store_service import OWNER
+
+    from exomem import access
+    from exomem.kbdir import managed_split
+
+    access.access_config_path(root).write_text(f"excluded: ['{managed_split(manifest_path())}']\n", encoding="utf-8")
+    return OWNER
+
+
+def a_source_restricted_owner(root, monkeypatch):
+    """The owner on a connection whose source access is limited, as a RAW protection or a connector ceiling limits it."""
+    from test_collection_store_service import OWNER
+
+    from exomem.governance import raw_protection
+
+    monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda root, principal, **_: False)
+    return OWNER
+
+
+RESTRICTED_CALLERS = [a_guest_under_a_release_rule, the_owner_under_an_access_exclusion, a_source_restricted_owner]
+#: The shapes that a restricted caller's read took to the queue before stage S2: every store read but a Records query,
+#: whose restricted classes have their own cases below, and one filtered page for the source-restricted owner.
+RESTRICTED_SHAPES = [shape for shape in SHAPES if shape.name == "filtered page" or shape.arguments.get("action") != "query"
+                     or shape.tool != "record_memory"]
+
+
+def reply_or_refusal(read):
+    """The read's reply, or the code and message of its refusal: two routes must agree on either."""
+    from exomem.cli_ops import OpError
+
+    def answer():
+        try:
+            return read()
+        except OpError as error:
+            return {"refused": error.code, "message": str(error)}
+
+    return answer
+
+
+def taken_route(spans):
+    """The route that answered a read, read from its spans, and the exits it named.
+
+    A read that the store thread ran records a read store call; one that ran on its own thread records only
+    `store.read_beside`, also when its work refused; one that neither records never reached the store.
+    """
+    names = {span["name"].split("@", 1)[0]: span for span in spans}
+    exits = sorted(name.removeprefix("store.read_exit.") for name in names if name.startswith("store.read_exit."))
+    if names.get("store.call", {}).get("fields", {}).get("read"):
+        return "queue", exits
+    return ("snapshot" if "store.read_beside" in names else "never reached the store"), exits
+
+
+def as_caller(root, who, tool, arguments):
+    command = next(command for command in commands.product_commands_for("mcp") if command.name == tool)
+    with request_scope(who):
+        return writer_lease.invoke_command(command, root, **arguments)
+
+
+@pytest.mark.parametrize("caller", RESTRICTED_CALLERS, ids=lambda caller: caller.__name__.replace("_", " "))
+@pytest.mark.parametrize("shape", RESTRICTED_SHAPES, ids=lambda shape: shape.name)
+def test_a_restricted_read_answers_the_same_on_both_routes(service, monkeypatch, shape, caller):
+    """A guest under a release rule, the owner under an Access exclusion and a source-restricted owner read every
+    shape on their own snapshot, not on the queue (task 4.2, design D5), and get the queue's reply or refusal."""
+    root, server = service.root, runtime._server(service.root)
+    if shape.setup is not None:
+        shape.setup(root)
+    who = caller(root, monkeypatch)
+    read = reply_or_refusal(lambda: as_caller(root, who, shape.tool, shape.arguments))
+    start, _ = disclosure_outcomes(root, 0)
+    queued, queue_route, _, _ = read_on(server, monkeypatch, "queue", read)
+    after_queue, queue_disclosures = disclosure_outcomes(root, start)
+    beside, spans = with_spans(read)
+    _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
+
+    assert queue_route == "queue"
+    assert taken_route(spans) == ("snapshot", []), f"{shape.name} left the snapshot route"
+    assert normalised(beside) == normalised(queued)
+    assert snapshot_disclosures == queue_disclosures
 
 
 @pytest.mark.parametrize("files_present", [False, True], ids=["metadata-only", "files-present"])
@@ -368,6 +458,30 @@ def test_an_access_exclusion_keeps_the_owners_reads_on_the_snapshot_route(servic
     assert query_route == ("snapshot", [], ["restricted_release"])
 
 
+def test_a_host_requirement_that_cannot_be_read_withholds_the_collection_on_both_routes(service, monkeypatch):
+    """A host requirement that appears but cannot be read limits the owner's connection. The owner's query reads on
+    its own snapshot and answers what the queue answers (task 4.2)."""
+    from pathlib import Path
+
+    from exomem.governance import connector_boundary
+
+    root, server = service.root, runtime._server(service.root)
+    requirement = root / connector_boundary.requirement_relative_path()
+    stamp = root.parent / "host-requirement-stamp"
+    stamp.touch()
+    lstat = Path.lstat
+    read = reply_or_refusal(lambda: call(root, "record_memory", **QUERY))
+    # The service's own stop checks its custody through the same path, so the requirement ends with the reads.
+    with monkeypatch.context() as unreadable:
+        unreadable.setattr(Path, "lstat", lambda path: lstat(stamp) if path == requirement else lstat(path))
+        queued, _, _, _ = read_on(server, monkeypatch, "queue", read)
+        beside, spans = with_spans(read)
+
+    assert queued.get("refused") == "COLLECTION_NOT_FOUND", queued
+    assert normalised(beside) == normalised(queued)
+    assert taken_route(spans) == ("snapshot", [])
+
+
 @pytest.mark.parametrize("delegated, route", [
     (True, ("queue", ["delegated_session"], [])), (False, ("snapshot", [], ["restricted_release"]))],
     ids=["delegated session", "guest"])
@@ -499,6 +613,62 @@ def test_a_curation_preview_status_and_episode_coverage_answer_the_same_on_both_
             _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
             assert queue_route == "queue", name
             assert beside_route == "snapshot" and exits == [] and inside == [], f"{name} left the snapshot route: {exits}"
+            assert normalised(beside) == normalised(queued), name
+            assert snapshot_disclosures == queue_disclosures, name
+    finally:
+        service.stop()
+
+
+@pytest.mark.parametrize("caller", ["a guest under a release rule", "the owner under an Access exclusion",
+                                    "a source-restricted owner"])
+def test_a_restricted_curation_preview_status_and_episode_coverage_answer_the_same_on_both_routes(
+        env, capsys, monkeypatch, caller):  # noqa: F811
+    """Each restricted caller's curation preview, curation status and episode coverage read on its own snapshot and
+    get the queue's reply or refusal (task 4.2). The guest reads a run of its own episode, and its rule and the owner's
+    exclusion withhold the item that the run's collection holds."""
+    from test_collection_store_file_writers import (
+        EXTERNAL_CALLER,
+        ORIGINAL_ITEM,
+        commit_one_leaf_as_external,
+        episode_as,
+        maintain_as,
+        withhold_from_external,
+    )
+    from test_collection_store_service import OWNER
+
+    from exomem import access
+    from exomem.governance import raw_protection
+
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
+    root = legacy_vault(env)
+    service = migrated(root, capsys)
+    try:
+        if caller == "a guest under a release rule":
+            who, run_id = EXTERNAL_CALLER, commit_one_leaf_as_external(root)
+            withhold_from_external(root, ORIGINAL_ITEM)
+        else:
+            who = OWNER
+            record_an_episode(root)
+            run_id, *_ = prepare_and_route(root, leaf_into_work(container_of(root)))
+            if caller == "the owner under an Access exclusion":
+                access.access_config_path(root).write_text(f"excluded: ['{ORIGINAL_ITEM}']\n", encoding="utf-8")
+            else:
+                monkeypatch.setattr(raw_protection, "has_unrestricted_access", lambda root, principal, **_: False)
+        server = runtime._server(root)
+        reads = {
+            "preview": lambda: maintain_as(who, root, curation_action="preview", run_id=run_id),
+            "status": lambda: maintain_as(who, root, curation_action="status", run_id=run_id),
+            "episode coverage": lambda: episode_as(who, root, action="coverage"),
+        }
+        for name, read in reads.items():
+            read = reply_or_refusal(read)
+            start, _ = disclosure_outcomes(root, 0)
+            queued, queue_route, _, _ = read_on(server, monkeypatch, "queue", read)
+            after_queue, queue_disclosures = disclosure_outcomes(root, start)
+            beside, spans = with_spans(read)
+            _, snapshot_disclosures = disclosure_outcomes(root, after_queue)
+            assert queue_route == "queue", name
+            assert taken_route(spans) == ("snapshot", []), f"{name} left the snapshot route"
             assert normalised(beside) == normalised(queued), name
             assert snapshot_disclosures == queue_disclosures, name
     finally:

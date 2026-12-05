@@ -2,7 +2,7 @@
 
 ### Requirement: A Store Read Answers Beside The Store Thread
 
-A read-only invocation routed to a vault's collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the last commit, unless an interim exit queues it. It MUST NOT queue behind store-thread work or wait for derivation. Within its deadline it MAY wait for a writer while none is admitted, for its connection's save, or for a takeover's settlement, an adoption's installation included. Routing SHALL use only the read classification.
+A read-only invocation routed to a collection store, such as a Records, Planning or curation read, SHALL run on the request's own thread over one snapshot of the last commit, unless an interim exit queues it. It MUST NOT queue behind store-thread work or wait for derivation. Within its deadline it MAY wait for an admitted writer, its connection's save, a takeover's settlement or installation, the coordinator slot or a governance-store lock. Routing SHALL use only the read classification.
 
 #### Scenario: A maintenance job holds the store thread
 
@@ -97,6 +97,13 @@ A read-only invocation routed to a vault's collection store, such as a Records, 
 - **AND** the next save takes the writer back, then holds the store thread
 - **THEN** a read that arrives while the save runs answers from the last commit before the save ends
 
+#### Scenario: A queued read meets the held coordinator slot
+
+- **WHEN** an interim exit queues a read that asks the coordinator about its lease
+- **AND** another read holds the coordinator's sole passive slot
+- **THEN** the queued read answers `WRITER_COORDINATOR_UNAVAILABLE` at once
+- **AND** the store thread takes its next request
+
 ### Requirement: A Snapshot Read Releases Only What The Rules Permit At Its Commit
 
 A snapshot read SHALL keep a writer that refuses every write bound for the whole read, and SHALL apply the caller's Access rules, release policy, delegated authorization and lifecycle checks at the commit it read, within the Records row-visit allowance. Before it returns a page it SHALL recheck writer authority, the policy and Access fingerprint of its decision and its contributors, and SHALL commit any required disclosure receipt. A change MUST withhold the page.
@@ -183,6 +190,18 @@ A read the snapshot route serves SHALL answer `COLLECTION_STORE_BUSY` only for a
 
 - **WHEN** an idle release or a shutdown is still running at the read's deadline
 - **THEN** the read answers `COLLECTION_STORE_BUSY` with a message that names the move of the lease
+
+#### Scenario: The coordinator does not answer within the read's deadline
+
+- **WHEN** a read on its own thread asks the coordinator about its lease
+- **AND** neither the coordinator's answer nor its sole passive slot comes before the read's deadline or the coordinator's timeout
+- **THEN** the read answers `WRITER_COORDINATOR_UNAVAILABLE` with a message that names the coordinator
+
+#### Scenario: A lock on the governance store outlasts the read
+
+- **WHEN** a write holds the governance store's lock past a read's deadline
+- **THEN** the read stops waiting at its deadline
+- **AND** it answers `QUERY_BUSY` with a message that names the governance store
 
 ### Requirement: Snapshot Reads Pass One Bounded Reader Gate
 
@@ -280,7 +299,7 @@ A Records or Planning read reply SHALL carry the caller's `unsettled_writes` blo
 
 ### Requirement: The Records Load Target Holds While The Store Thread Is Occupied
 
-The filtered-page bounds of "Records records its load target" SHALL hold at the vault save target while a maintenance job runs units, some longer than the mutation timeout. The drill SHALL target 2.4 saves per second per collection and report achieved commit rates for the vault and each collection by cell and policy window. It SHALL report `COLLECTION_STORE_BUSY` refusals, store-thread read exit reasons, reader-gate wait, and save latency with and without readers.
+The filtered-page bounds of "Records records its load target" SHALL hold at the vault save target while a maintenance job runs units, some longer than the mutation timeout. The drill's saver SHALL target 2.4 saves per second into the linked collection, so the paged collection keeps its stated size. The drill SHALL report the commit rate by cell and policy window, `COLLECTION_STORE_BUSY` refusals, store-thread read exit reasons, reader-gate wait, and save latency with and without readers.
 
 #### Scenario: The contended Records cell
 
