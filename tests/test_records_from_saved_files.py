@@ -15,7 +15,7 @@ from test_collection_store_derived import DERIVED
 from test_collection_store_derived import derived as derived  # noqa: F401 - the fixture, by name
 from test_collection_store_writer import store as store  # noqa: F401 - the fixture, by name
 
-from exomem import commands, envelope, prominence
+from exomem import commands, envelope, prominence, table_calls
 from exomem.collection_store import importer, tokens, typed_storage
 from exomem.collection_store.preview import preview_store
 from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
@@ -364,12 +364,12 @@ def test_an_extension_waits_for_a_running_or_paused_import_and_not_for_a_strande
     assert extend(store, cid, plan, {"fields": {"id": "id"}})["operation"] == "revise"
 
 
-def test_under_advisory_capture_the_draft_says_to_propose_it(store):
-    prominence.write_prominence("quiet")
-    setting = envelope.active()["proactive_capture"]
+def test_under_advisory_capture_the_draft_states_the_save_reply_rule_to_propose_it(store):
+    """Defect: the draft mapped the capture setting to its own words beside the save reply's rule, and they differed."""
+    envelope.set_disposition("proactive_capture", "advisory")
     draft = drafted(store, [{"id": 1}, {"id": 2}])
-    assert draft["proactive_capture"] == setting != "silent"
-    assert ("propose it to the person" in draft["next"]) == (setting == "advisory")
+    assert draft["proactive_capture"] == "advisory"
+    assert draft["next"].startswith(table_calls.keep_rule()) and "after they confirm" in draft["next"]
 
 
 def test_a_key_named_as_a_list_of_one_field_is_taken(store):

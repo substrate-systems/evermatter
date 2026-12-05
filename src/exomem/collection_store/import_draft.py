@@ -547,15 +547,12 @@ def _route(arguments: Mapping[str, Any]) -> dict[str, Any]:
     return capabilities.active_call_route("record_memory", dict(arguments))
 
 
-def _disposition() -> tuple[str, str]:
-    """The effective `proactive_capture`, and what it lets the agent do with a draft."""
+def _capture(action: str) -> dict[str, str]:
+    """The effective `proactive_capture`, and a draft's `next`: the save reply's rule for it, then `action`."""
     from .. import envelope
+    from ..table_calls import keep_rule
 
-    setting = envelope.active()["proactive_capture"]
-    return setting, {
-        "silent": "send the draft, then tell the person in one sentence",
-        "advisory": "propose it to the person and send it after they confirm",
-    }.get(setting, "send it only if the person asked for it")
+    return {"proactive_capture": envelope.active()["proactive_capture"], "next": f"{keep_rule()} {action}"}
 
 
 def _saved_name(source_ref: str, taken: Mapping[str, Any]) -> str:
@@ -765,7 +762,6 @@ def _create_draft(root: Path, writer, request, table: _Table, read_from: str, ro
         importer.saved_imports(manifest, front)
     except collections.CollectionError as error:
         return {"none": f"the drafted manifest is not valid: {error.reason}", "candidates": []}
-    setting, act = _disposition()
     start = {"mode": "start", "source_ref": source_ref, "mapping": saved}
     return {
         "operation": "create",
@@ -778,8 +774,7 @@ def _create_draft(root: Path, writer, request, table: _Table, read_from: str, ro
                    for name, spec in fields.types.items()},
         "left_out": {"mixed_types": fields.mixed, "always_empty": fields.empty, "beyond_64": fields.beyond,
                      "nested_tables": sorted(table.nested)},
-        "proactive_capture": setting,
-        "next": f"Review the fields, then {act}. Then send the start call.",
+        **_capture("To keep this table, send the create call, then the start call."),
         "create": _route({"action": "create", "manifest_path": path, "manifest_text": text,
                           "why": f"Records from the saved file {Path(source_ref).name}", "automatic": True}),
         "start": _route({"action": "import", "collection": cid, "import_request": start}),
@@ -856,7 +851,6 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
                 matching += _counts(writer, [cid], part).get(cid, 0)
                 checked += len(values[checked:checked + 500])
     counted = matching is not None and checked == table.rows
-    setting, act = _disposition()
     start = {"mode": "start", "source_ref": source.ref,
              **({"mapping": saved} if saved is not None else {"format": request.format, "mapping": import_mapping})}
     return {
@@ -871,9 +865,8 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
                      "beyond_64": fields.beyond, "nested_tables": sorted(table.nested)},
         **({"saved_imports_full": f"the collection holds {importer.MAX_SAVED_IMPORTS} saved imports, so the start "
                                   "call carries the whole mapping"} if full else {}),
-        "proactive_capture": setting,
-        "next": (f"An import inserts the {table.rows - matching} rows that match no stored row. " if counted
-                 and table.rows > matching else "") + f"Review the fields, then {act}. Then send the start call.",
+        **_capture((f"An import inserts the {table.rows - matching} rows that match no stored row. " if counted
+                    and table.rows > matching else "") + "To add these fields, send the revise call, then the start call."),
         "revise": _route({"action": "revise", "collection": cid, "manifest_text": revised, **guards,
                           "why": f"Add the fields of the saved file {Path(source.ref).name}"}),
         "start": _route({"action": "import", "collection": cid, "import_request": start}),
