@@ -1,0 +1,43 @@
+"""Bounded reads of Kubernetes objects for the platform executor (contain-cloud-controller-compromise D4).
+
+The client carries the executor's own credential and pinned cluster TLS. A missing object refuses, because the
+executor then holds nothing to act on; an unreadable or oversized answer leaves the request pending.
+"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+
+from .cloud_restore_executor import PermissionRefused, PermissionUnavailable
+
+_KUBERNETES_BYTES = 512 * 1024
+
+
+async def kubernetes_object(api: httpx.AsyncClient, path: str, *, absent: str) -> dict:
+    """The JSON object at `path`. `absent` is the refusal when Kubernetes holds no such object."""
+    body = bytearray()
+    try:
+        async with api.stream("GET", path, follow_redirects=False) as response:
+            if response.status_code == 404:
+                raise PermissionRefused(absent)
+            if not response.is_success:
+                raise PermissionUnavailable("Kubernetes refused the read")
+            async for chunk in response.aiter_bytes(chunk_size=8192):
+                if len(body) + len(chunk) > _KUBERNETES_BYTES:
+                    raise PermissionUnavailable("Kubernetes' reply exceeded its bound")
+                body += chunk
+        document = json.loads(body)
+    except (httpx.HTTPError, ValueError, RecursionError):
+        raise PermissionUnavailable("Kubernetes could not answer the read") from None
+    if not isinstance(document, dict):
+        raise PermissionUnavailable("Kubernetes returned an unreadable object")
+    return document
+
+
+def field(document: object, *path: str) -> object:
+    """The value at `path` in nested objects, or None where any step is missing or not an object."""
+    for key in path:
+        document = document.get(key) if isinstance(document, dict) else None
+    return document

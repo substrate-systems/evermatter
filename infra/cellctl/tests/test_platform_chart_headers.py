@@ -14,6 +14,7 @@ thing, or its rate limiting would silently key on nothing useful.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import re
@@ -1667,6 +1668,101 @@ def test_closed_workloads_drop_every_clip_alias_that_cellctl_drops() -> None:
     assert variable["expression"].count("_DISABLE_CLIP'") == len(expected), variable["expression"]
 
 
+def test_the_chart_copy_of_the_model_environment_set_equals_cellctls() -> None:
+    """The failure: cellctl gains or drops a model setting and the chart's copy keeps the old set, so the chart
+    refuses a name cellctl accepts or renders one that cellctl refuses when it starts."""
+    from cellctl.manifests import MODEL_ENV_KEYS
+    from cellctl.setting_alias import ALIAS_PREFIXES, CANONICAL_PREFIX
+
+    copy = json.loads((PLATFORM_CHART / "files/cell-model-environment-v1.json").read_text(encoding="utf-8"))
+    assert set(copy["names"]) == MODEL_ENV_KEYS and len(copy["names"]) == len(MODEL_ENV_KEYS)
+    assert copy["canonicalPrefix"] == CANONICAL_PREFIX
+    assert tuple(copy["aliasPrefixes"]) == ALIAS_PREFIXES
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_chart_renders_every_model_environment_name_cellctl_accepts() -> None:
+    from cellctl.manifests import MODEL_ENV_KEYS, check_model_env
+    from cellctl.setting_alias import ALIAS_PREFIXES, CANONICAL_PREFIX
+
+    # Each setting appears once, under each accepted prefix in turn: a repeat under an alias is refused elsewhere.
+    prefixes = (CANONICAL_PREFIX, *ALIAS_PREFIXES)
+    model_env = {prefixes[index % len(prefixes)] + name.removeprefix(CANONICAL_PREFIX): "1"
+                 for index, name in enumerate(sorted(MODEL_ENV_KEYS))}
+    assert {prefix for name in model_env for prefix in prefixes if name.startswith(prefix)} == set(prefixes)
+    check_model_env(model_env)
+    documents = _helm_template("--set-json", f"cellctl.modelEnvironment={json.dumps(model_env)}")
+    assert json.loads(_cellctl_env(documents)["CELLCTL_CELL_MODEL_ENV"]) == model_env
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("name", ["EXOMEM_UNKNOWN_SETTING", "KB_MCP_UNKNOWN_SETTING", "EXOMEM_CLOUD_CELL", "exomem_whisper_model"])
+def test_the_chart_refuses_a_model_environment_name_cellctl_would_not_start_on(name: str) -> None:
+    from cellctl.manifests import check_model_env
+
+    with pytest.raises(ValueError, match="model environment"):
+        check_model_env({name: "1"})
+    result = _helm_template_result("--set-json", f"cellctl.modelEnvironment={json.dumps({name: '1'})}")
+    assert result.returncode != 0
+    assert f"cellctl.modelEnvironment may not set {name}." in result.stderr, result.stderr
+    assert "EXOMEM_WHISPER_MODEL" in result.stderr, "the message must name the names to use"
+
+
+# The cell Job roles that closed pod templates admit whatever the values are: the controller's manifest contract.
+ALWAYS_ADMITTED_JOB_ROLES = {
+    "backup", "restore", "restic-verify", "prepare", "import", "export", "export-pause", "export-pack",
+}
+
+
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+@pytest.mark.parametrize("prewarm", [True, False])
+def test_closed_workloads_admit_a_job_role_only_with_the_rules_that_pin_its_environment_and_volumes(
+    prewarm: bool,
+) -> None:
+    """The failure: a role joins the role rule with no rule that pins its environment and mounts, so a compromised
+    controller could run that Job with a forged variable or a Secret beside the writable vault."""
+    documents = _helm_template(
+        *ARTIFACT_BROKER_ARGS, "--set", "cloudGateway.artifactTransportEnabled=true",
+        "--set", "cellOperations.enforcePodTemplates=true",
+        "--set", "operatorDeploy.enabled=true",
+        "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
+        "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
+        "--set-string", "operatorDeploy.minimumRelease=1.2.3",
+        "--set-json", f"cellOperations.proofPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set-json", f"cellOperations.grantPublicKeys={json.dumps([_public_key_pem()])}",
+        "--set", f"cellctl.cataloguePrewarm={str(prewarm).lower()}",
+    )
+    spec = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")["spec"]
+    variables = {variable["name"]: variable["expression"] for variable in spec["variables"]}
+    # No CEL parser is available here. The role rule is the one that compares the Job label with the container
+    # name, and its role list is a closed literal of plain names.
+    (role_rule,) = [rule["expression"] for rule in spec["validations"]
+                    if "variables.labels['exomem.io/cell-job'] == variables.servingContainer.name" in rule["expression"]]
+    admitted = set(re.search(r"variables\.servingContainer\.name in \[([^\]]*)\]", role_rule)[1].replace("'", "").split(", "))
+    assert admitted == ALWAYS_ADMITTED_JOB_ROLES | ({"catalogue-build"} if prewarm else set())
+
+    roles = ALWAYS_ADMITTED_JOB_ROLES | {"catalogue-build"}
+
+    @functools.cache
+    def named_by_variable(name: str) -> frozenset[str]:
+        return named(variables[name])
+
+    def named(expression: str) -> frozenset[str]:
+        """The roles that an expression names, directly or through a variable it reads."""
+        found = {role for role in roles if f"'{role}'" in expression}
+        for name in re.findall(r"variables\.(\w+)", expression):
+            if name in variables:
+                found |= named_by_variable(name)
+        return frozenset(found)
+
+    pin_rules = [(named(rule["expression"]), rule["expression"]) for rule in spec["validations"]
+                 if rule["expression"] != role_rule]
+    for role in sorted(roles):
+        pins_environment = any(role in found and re.search(r"\.\??env\b", rule) for found, rule in pin_rules)
+        pins_volumes = any(role in found and re.search(r"volumeMounts|\.volumes\b", rule) for found, rule in pin_rules)
+        assert (pins_environment and pins_volumes) == (role in admitted), (role, pins_environment, pins_volumes)
+
+
 @pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
 def test_closed_workloads_receive_both_slots_of_their_keys() -> None:
     proof, next_proof, grant, next_grant = (_public_key_pem() for _ in range(4))
@@ -1740,6 +1836,15 @@ def test_the_download_route_reaches_the_gateway_for_selected_cells() -> None:
     assert download["services"] == [CLOUD_GATEWAY_SERVICE]
 
 
+@pytest.mark.skipif(HELM is None, reason="helm binary not on PATH")
+def test_the_import_recipient_lookup_uses_the_trusted_gateway_without_upload_enrolment() -> None:
+    routes = _find(_helm_template(), "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
+    (recipient,) = [route for route in routes if "/import-recipient" in route["match"]]
+    assert recipient["match"] == "Host(`mcp.example.test`) && Path(`/import-recipient`) && Method(`GET`)"
+    assert recipient["middlewares"] == [{"name": "exomem-cloud-trusted-ingress"}]
+    assert recipient["services"] == [CLOUD_GATEWAY_SERVICE]
+
+
 # --- Additional hostnames: the gateway serves and accepts a second host while the first keeps working ---
 
 OLD_HOST, NEW_HOST = "mcp.example.test", "mcp.new.example.test"
@@ -1749,7 +1854,7 @@ EVERY_ROUTE_ARGS = (*UPLOAD_ARGS, "--set", "cloudIngress.functionalHealthEnabled
 
 def _cloud_route_matches(documents: list[dict[str, Any]]) -> list[str]:
     routes = _find(documents, "IngressRoute", "exomem-cloud-gateway")["spec"]["routes"]
-    assert len(routes) == 6, "the test must cover every route the chart can render"
+    assert len(routes) == 7, "the test must cover every route the chart can render"
     return [route["match"] for route in routes]
 
 

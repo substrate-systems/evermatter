@@ -209,7 +209,7 @@ _TEXT_BASENAMES = frozenset(
         ".gitkeep",
         "Dockerfile",
         "env.example",
-        # The Go toolchain's module files are text, and infra/seccomp/cellctl has one pair.
+        # Go dependency manifests are text. Match their exact names.
         "go.mod",
         "go.sum",
         ".openspec-target",

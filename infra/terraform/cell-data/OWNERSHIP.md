@@ -27,6 +27,11 @@ retention and each version's lock, and extends a lock; it holds no write, delete
 key capability, and a compliance lock cannot be shortened (`infra/key-custodian`,
 `keycustodian.lock_extender`).
 
+When enabling encrypted exports in Home, set `staging_export_allowed_origins`
+to its exact HTTPS origins. The staging bucket allows those origins to read
+with signed GET URLs. Pin the resulting `corsRules` in the same rollout and
+verify the watcher against the observed bucket settings.
+
 Keys are created here only for the five roles above. The watcher's account-level
 list-only key, and the key that applies this root when it is not the account's master
 key, are operator-created. The watcher's pinned set lists every one of these keys.

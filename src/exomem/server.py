@@ -63,6 +63,7 @@ from .server_rest import register_rest_facade
 from .server_runtime import LocalRuntimeActivation, initialize_runtime
 from .server_transfer import (
     register_cloud_download_route,
+    register_cloud_import_recipient_route,
     register_cloud_upload_route,
     register_transfer_routes,
 )
@@ -1174,14 +1175,20 @@ def build_server(
         )
     lifespan = runtime_resources.lifespan(runtime_activation.lifespan())
     traffic = None
+    import_registration = None
     if cloud:
         # automate-cloud-releases D4: the cell's hourly counts live in its state root,
         # under its custody home (/data/host) and outside the vault, so no vault
         # listing or export holds them.
         from . import cell_traffic, state_paths
+        from .cloud_import_reply import ServingImportRegistration
 
         traffic = cell_traffic.CellTraffic(state_paths.state_store_root() / cell_traffic.FILE_NAME)
         lifespan = cell_traffic.shutdown_lifespan(lifespan, traffic)
+        if cloud_origin.verification_enabled():
+            import_registration = ServingImportRegistration.from_env()
+            if import_registration is not None:
+                lifespan = import_registration.lifespan(lifespan)
     health_listener = None
     health_port = cloud_cell.health_port() if cloud else None
     if health_port is not None:
@@ -1220,7 +1227,8 @@ def build_server(
         # OAuth metadata routes are never registered on a cloud cell. A cell
         # configured for gateway upload handoffs adds only the private ticket
         # receiver (bridge-cloud-agent-uploads) and the gateway-proved
-        # `/download` for exact originals.
+        # `/download` for exact originals. A configured gateway proof key also
+        # enables the proof-bound import recipient lookup.
         readiness = register_health_routes(mcp, on_liveness=runtime_activation.start, cell_traffic=traffic)
         mcp._exomem_cell_traffic = traffic
         if health_listener is not None:
@@ -1229,6 +1237,11 @@ def build_server(
         if upload_bridge:
             register_cloud_upload_route(mcp, vault_root=runtime.vault_root)
             register_cloud_download_route(mcp, vault_root=runtime.vault_root)
+        if cloud_origin.verification_enabled():
+            register_cloud_import_recipient_route(
+                mcp, vault_root=runtime.vault_root,
+                current_registration=import_registration.current if import_registration is not None else None,
+            )
     else:
         register_asset_routes(
             mcp,

@@ -1,10 +1,11 @@
 # exomem — multi-stage container image.
 #
-# Four final targets share this one file:
+# Five final targets share this one file:
 #   lean (target `lean`, DEFAULT — base deps only, no torch, no model download)
 #   ml   (target `ml`   — the `embeddings` extra, CPU-only torch, no CUDA runtime)
 #   cuda (target `cuda` — the `embeddings` extra, CUDA-capable torch, CPU-default at idle)
 #   cloud (target `cloud` — Evermatter Cloud cell runtime, derived from `cell-runtime`)
+#   protected-executor (target `protected-executor` — the platform's restore-permission executor, no cell runtime)
 #
 # `lean` is intentionally the LAST stage in this file: `docker build .` / `docker
 # buildx build .` with no `--target` builds the final stage in the file, and lean
@@ -276,7 +277,7 @@ RUN case "${TARGETARCH}" in \
  && apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl bzip2 \
  && rm -rf /var/lib/apt/lists/* \
- && curl -fsSL -o /tmp/restic.bz2 \
+ && curl -fsSL --retry 4 --retry-all-errors -o /tmp/restic.bz2 \
       "https://github.com/restic/restic/releases/download/v${RESTIC_VERSION}/restic_${RESTIC_VERSION}_linux_${TARGETARCH}.bz2" \
  && echo "${restic_sha256}  /tmp/restic.bz2" | sha256sum -c - \
  && bunzip2 /tmp/restic.bz2 \
@@ -390,6 +391,34 @@ ENTRYPOINT ["exomem"]
 CMD ["--transport", "http", "--port", "8765"]
 
 ########################################################################
+# The fixed pack helper runs without a tool download in the protected worker.
+########################################################################
+FROM --platform=$BUILDPLATFORM golang:1.26.5-bookworm@sha256:53eeac89074db483fdf0ab3be1df32bf6e47562263d2d0d6baa7f26acb4957dd AS export-pack-builder
+ARG TARGETOS
+ARG TARGETARCH
+ENV GOTOOLCHAIN=local
+WORKDIR /export-pack
+COPY infra/tool-versions.env /tool-versions.env
+COPY infra/cloud-export-worker/ ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+    . /tool-versions.env \
+ && test "$(go env GOVERSION)" = "go${GO_VERSION}" \
+ && export CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" \
+ && go build -mod=readonly -trimpath -buildvcs=false -o /evermatter-export-pack ./cmd/export-pack \
+ && go list -mod=readonly -deps -f '{{with .Module}}{{if not .Main}}{{.Path}} {{.Dir}}{{end}}{{end}}' \
+      ./cmd/export-pack > /tmp/export-pack-modules \
+ && printf 'go %s\n' "$(go env GOROOT)" >> /tmp/export-pack-modules \
+ && sort -u /tmp/export-pack-modules | while read -r module directory; do \
+      if [ -n "$directory" ]; then \
+        for notice in LICENSE NOTICE PATENTS; do \
+          if [ -f "$directory/$notice" ]; then \
+            install -D -m644 "$directory/$notice" "/export-pack-notices/$module/$notice" || exit 1; \
+          fi; \
+        done; \
+      fi; \
+    done
+
+########################################################################
 # Final: cloud (target `cloud`). Evermatter Cloud cell runtime (design D1/D2/D8).
 #
 # Derived from `cell-runtime`: the offline ONNX model environment,
@@ -415,6 +444,8 @@ CMD ["--transport", "http", "--port", "8765"]
 # image under the ValidatingAdmissionPolicy (D4, D8).
 ########################################################################
 FROM cell-runtime AS cloud
+COPY --from=export-pack-builder /evermatter-export-pack /usr/local/bin/evermatter-export-pack
+COPY --from=export-pack-builder /export-pack-notices/ /usr/share/doc/evermatter-export-pack/
 COPY --from=restic-fetch /usr/local/bin/restic /usr/local/bin/restic
 COPY --from=builder-cloud-model /opt/exomem-cloud-models /opt/exomem-models
 USER root
@@ -560,6 +591,39 @@ USER 10001:10001
 EXPOSE 8765
 ENTRYPOINT ["exomem"]
 CMD ["--transport", "http", "--host", "0.0.0.0", "--port", "8765"]
+
+########################################################################
+# Final: protected-executor (target `protected-executor`) — the platform's
+# protected executor (contain-cloud-controller-compromise D4), entry point
+# `exomem.cloud_executor_service`.
+#
+# It is built from the same source and the same release attestation as the cloud
+# image and holds none of the cell runtime: the base dependencies and the
+# `cloud-executor` extra (asyncpg, prometheus-client) only, so no torch, ONNX
+# runtime, model weights or media engines. It reads storage evidence from the
+# Kubernetes API, so it carries no node tooling. The user is fixed at 10001.
+########################################################################
+FROM builder-lean AS builder-protected-executor
+RUN uv sync --frozen --no-dev --no-editable --extra cloud-executor \
+ && /app/.venv/bin/python -c "import importlib.util; assert importlib.util.find_spec('torch') is None, 'torch reached the protected executor'"
+
+FROM python:3.12-slim AS protected-executor
+COPY --from=builder-protected-executor /app/.venv /app/.venv
+COPY LICENSE /LICENSE
+RUN groupadd --gid 10001 exomem \
+ && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin exomem
+
+ENV PATH=/app/.venv/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+LABEL org.opencontainers.image.source="https://github.com/substrate-systems/evermatter" \
+      org.opencontainers.image.licenses="FSL-1.1-ALv2 AND Apache-2.0" \
+      org.opencontainers.image.description="Evermatter Cloud protected executor (fixed UID/GID 10001, no cell runtime)"
+
+USER 10001:10001
+EXPOSE 8770 9090
+ENTRYPOINT ["python", "-m", "exomem.cloud_executor_service"]
 
 ########################################################################
 # Final: lean (target `lean`) — the DEFAULT stage (last in this file; see

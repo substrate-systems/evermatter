@@ -47,6 +47,10 @@
           "path": "uv.lock"
         },
         {
+          "type": "generic",
+          "path": "infra/cellctl/uv.lock"
+        },
+        {
           "type": "json",
           "path": "server.json",
           "jsonpath": "$.version"

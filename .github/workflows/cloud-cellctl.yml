@@ -13,6 +13,18 @@ on:
       - "src/exomem/cloud_export*.py"
       - "src/exomem/cell_backup.py"
       - "src/exomem/cloud_grant.py"
+      - "src/exomem/cloud_writer_fence.py"
+      - "src/exomem/cloud_binding_store.py"
+      - "src/exomem/cloud_serving_registration.py"
+      - "src/exomem/cloud_executor*.py"
+      - "src/exomem/cloud_service_tls.py"
+      - "src/exomem/cloud_restore*.py"
+      - "src/exomem/cloud_storage_binding.py"
+      - "src/exomem/cloud_kubernetes.py"
+      - "src/exomem/cloud_worker_identity.py"
+      - "src/exomem/cloud_mount.py"
+      - "src/exomem/cloud_service_config.py"
+      - "tests/test_hosted_k3s_admission.py"
       - "Dockerfile"
       - "pyproject.toml"
       - "uv.lock"
@@ -32,6 +44,18 @@ on:
       - "src/exomem/cloud_export*.py"
       - "src/exomem/cell_backup.py"
       - "src/exomem/cloud_grant.py"
+      - "src/exomem/cloud_writer_fence.py"
+      - "src/exomem/cloud_binding_store.py"
+      - "src/exomem/cloud_serving_registration.py"
+      - "src/exomem/cloud_executor*.py"
+      - "src/exomem/cloud_service_tls.py"
+      - "src/exomem/cloud_restore*.py"
+      - "src/exomem/cloud_storage_binding.py"
+      - "src/exomem/cloud_kubernetes.py"
+      - "src/exomem/cloud_worker_identity.py"
+      - "src/exomem/cloud_mount.py"
+      - "src/exomem/cloud_service_config.py"
+      - "tests/test_hosted_k3s_admission.py"
       - "Dockerfile"
       - "pyproject.toml"
       - "uv.lock"
@@ -175,11 +199,12 @@ jobs:
           # all platform templates (including cellctl's scope policy), the
           # values schema and validation values, the vendored subcharts, the
           # cell manifest renderer, the node audit policy it mounts, and the
-          # live suite, import commands, image inputs and this workflow. values.yaml
+          # live suite, its shared Kyverno setup, import commands, the protected executor's modules,
+          # image inputs and this workflow. values.yaml
           # is left out because release bumps touch it; chart tests pin the
           # invariants it carries. Git quotes a path with special or
           # non-ASCII characters, hence the optional leading quote.
-          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/key-custodian/src/keycustodian/cells\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/exomem/cloud_(import[^/]*|export[^/]*|grant)\.py$|src/exomem/cell_backup\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
+          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/key-custodian/src/keycustodian/cells\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/exomem/cloud_(import[^/]*|export[^/]*|grant|executor[^/]*|restore[^/]*|service_tls|service_config|writer_fence|binding_store|storage_binding|serving_registration|kubernetes|worker_identity|mount)\.py$|src/exomem/cell_backup\.py$|tests/test_hosted_k3s_admission\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
         run: |
           case "$EVENT" in
             # Reusable workflows retain the full-CI caller's scheduled event.
@@ -296,6 +321,20 @@ jobs:
             EXOMEM_RELEASE_BUILD_TIME=${{ steps.import-meta.outputs.build_time }}
           cache-from: type=gha,scope=cloud-k3s
           cache-to: type=gha,mode=max,scope=cloud-k3s
+      # The protected executor scenario runs the platform's executor from its own slim
+      # target, not from the cell image.
+      - name: Build the protected executor image
+        if: matrix.suite == 'protected-import'
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        timeout-minutes: 25
+        with:
+          context: .
+          target: protected-executor
+          load: true
+          push: false
+          tags: cellctl-protected-executor:ci-${{ github.sha }}
+          cache-from: type=gha,scope=cloud-k3s-executor
+          cache-to: type=gha,mode=max,scope=cloud-k3s-executor
       # The export transport tests need a real S3 store with encryption at
       # rest; this MinIO uses the live suite's pinned image and a KMS key.
       - name: Start the MinIO for the export transport tests
@@ -316,17 +355,19 @@ jobs:
         env:
           RUN_CELLCTL_K3S_TEST: "1"
           CELLCTL_K3S_IMPORT_IMAGE: ${{ matrix.suite == 'protected-import' && format('cellctl-import-source:ci-{0}', github.sha) || '' }}
+          CELLCTL_K3S_PROTECTED_EXECUTOR_IMAGE: ${{ matrix.suite == 'protected-import' && format('cellctl-protected-executor:ci-{0}', github.sha) || '' }}
           PYTHONUNBUFFERED: "1"
           SUITE_GROUP: ${{ matrix.suite }}
           SUITE_SHARD: ${{ matrix.shard }}
           SUITE_SHARDS: ${{ matrix.shards }}
           # These fixed test identities partition the existing suite, including all their parameters.
-          # These tests run the product's own commands from the source-built image and belong to the
+          # These tests run the product's own commands from the source-built images and belong to the
           # protected-import group. The platform group runs every other case.
           PROTECTED_IMPORT_SELECTION: >-
             test_protected_import_waits_for_real_cleanup_pod_gc or
             test_owner_export_packs_the_real_volume_and_serves_one_verified_archive or
-            test_source_cell_subcommands_back_up_prune_and_restore
+            test_source_cell_subcommands_back_up_prune_and_restore or
+            test_protected_executor_refuses_a_worker_that_the_api_chain_does_not_confirm
         run: |
           selection="$PROTECTED_IMPORT_SELECTION"
           if test "$SUITE_GROUP" = platform; then
