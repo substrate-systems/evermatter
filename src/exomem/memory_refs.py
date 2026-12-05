@@ -1949,12 +1949,17 @@ def _store_identity_owners(
     wanted = list(dict.fromkeys(ids))
     root = Path(vault_root)
     return _from_store_identities(
-        vault_root, lambda conn: _owners_at(conn, root, wanted, _pending_claimants(conn, root, wanted))
+        vault_root,
+        lambda conn: _owners_at(conn, root, wanted, _pending_claimants(conn, root, wanted)),
     )
 
 
 def _pending_claimants(
-    conn: sqlite3.Connection, root: Path, ids: Iterable[str] = (), *, id_range: tuple[str, str] | None = None,
+    conn: sqlite3.Connection,
+    root: Path,
+    ids: Iterable[str] = (),
+    *,
+    id_range: tuple[str, str] | None = None,
 ) -> dict[str, IdentityRow | None]:
     """The identity rows, from their stored bytes, of the pending pages that could hold one of
     ``ids`` or an id in ``id_range`` (from, before).
@@ -2316,7 +2321,10 @@ def _identity_of_text(text: str) -> NoteIdentity:
 
 
 def may_claim_id(rel: str) -> bool:
-    """Whether a page at ``rel`` can hold an id: a Markdown page, whatever the scan rule of the moment."""
+    """Whether a page at ``rel`` can hold an id.
+
+    Any Markdown page can, whatever the scan rule of the moment.
+    """
     return rel.lower().endswith(".md")
 
 
