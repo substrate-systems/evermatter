@@ -981,7 +981,17 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
                 part = _serialized(keyed, values[checked:checked + 500])
                 matching += _counts(writer, [cid], part).get(cid, 0)
                 checked += len(values[checked:checked + 500])
-    counted = matching is not None and checked == table.rows
+    # Exact only when every row of the file was read and checked; else what was checked is a lower bound.
+    counted = matching is not None and complete and checked == table.rows
+    if counted:
+        inserts = (f"An import inserts the {table.rows - matching} rows that match no stored row. "
+                   if table.rows > matching else "")
+    elif matching is None:
+        inserts = ("An import also inserts every row that matches no stored row, which this preview cannot count: "
+                   "the file's values at the key's path repeat or are not ids. ")
+    else:
+        inserts = (f"An import also inserts every row that matches no stored row, and this preview read "
+                   f"{_read_from(table, complete, stopped)} and checked {checked}, so it did not count them all. ")
     start = {"mode": "start", "source_ref": source.ref,
              **({"mapping": saved} if saved is not None else {"format": request.format, "mapping": import_mapping})}
     return {
@@ -990,14 +1000,14 @@ def extension(root: Path, writer, row: Mapping[str, Any], manifest, manifest_tex
         "key": {"field": key_name, "path": key.path},
         "rows": {"read": table.rows, "checked": checked, "match_stored": matching if counted else None,
                  "match_stored_at_least": None if counted else matching,
-                 "would_insert": table.rows - matching if counted else None},
+                 "would_insert": table.rows - matching if counted else None,
+                 "would_insert_at_least": None if counted or matching is None else checked - matching},
         "added_fields": {name: {"path": fields.paths.get(name), "type": added[name]} for name in added},
         "left_out": {"declared_names": fields.declared, "mixed_types": fields.mixed, "always_empty": fields.empty,
                      "beyond_64": fields.beyond, "nested_tables": sorted(table.nested)},
         **({"saved_imports_full": f"the collection holds {importer.MAX_SAVED_IMPORTS} saved imports, so the start "
                                   "call carries the whole mapping"} if full else {}),
-        **_capture((f"An import inserts the {table.rows - matching} rows that match no stored row. " if counted
-                    and table.rows > matching else "") + "To add these fields, send the revise call, then the start call."),
+        **_capture(f"{inserts}To add these fields, send the revise call, then the start call."),
         "revise": _route({"action": "revise", "collection": cid, "manifest_text": revised, **guards,
                           "why": f"Add the fields of the saved file {Path(source.ref).name}"}),
         "start": _route({"action": "import", "collection": cid, "import_request": start}),

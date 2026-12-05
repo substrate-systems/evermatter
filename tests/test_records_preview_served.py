@@ -198,3 +198,28 @@ def test_the_collection_whose_rows_agree_is_listed_though_others_hold_more_of_th
 
     assert reply["collections"]["listed"][0]["collection_id"] == venues
     assert "create" not in reply["draft"]
+
+
+def test_an_extension_draft_from_a_read_the_limit_cut_short_counts_at_least(service, monkeypatch):
+    """Defect: the survey used the preview's second, the draft read only its first rows, and it reported those rows'
+    counts as the file's: every row read matched, so it said no row would be inserted, and the start inserted most."""
+    loans = keep(service.root, "loans.csv", "id,title\n" + "".join(f"{n},Book {n}\n" for n in range(1, 601)))
+    newer = saved(service.root, "loans-full.csv",
+                  "id,title,branch\n" + "".join(f"{n},Book {n},b{n % 4}\n" for n in range(1, 3001)))
+    survey = importer._surveyed
+
+    def slow_survey(*args, **kwargs):
+        survey(*args, **kwargs)
+        time.sleep(importer.PREVIEW_HOLD_SECONDS)  # the survey of a large file reaches the deadline
+
+    monkeypatch.setattr(importer, "_surveyed", slow_survey)
+
+    draft = served_call(service.root, "record_memory", action="import", collection=loans, import_request={
+        "mode": "preview", "source_ref": newer, "format": "csv", "draft": "revise",
+        "mapping": {"fields": {"id": {"from": "id", "type": "integer"}}}})["draft"]
+
+    rows = draft["rows"]
+    assert rows["read"] < 3000 and draft["from"].endswith("within the time limit")
+    assert (rows["match_stored"], rows["would_insert"]) == (None, None)
+    assert rows["match_stored_at_least"] == rows["read"] and rows["would_insert_at_least"] == 0
+    assert "insert" in draft["next"]  # the agent is told that the import inserts rows this preview did not count
