@@ -284,3 +284,60 @@ def test_a_restricted_activation_carry_decides_no_stored_page_on_its_own(
     assert not present[0] and CARRY_PAGE in present[1]
     assert present == absent
     assert asked & withheld.keys() == set()
+
+
+def test_a_dispatched_restricted_activation_carry_decides_no_stored_page_on_its_own(
+    vault, budget_free, monkeypatch,
+):
+    """`activate_context` through the tool dispatcher hands its carry the release decision that
+    the request already built for its caller. That decision is the caller's own release, so the
+    carry's admission takes the caller's cut for the pages that the store holds. Read as a
+    decision that another caller handed in, each stored page cost a release decision, withheld
+    pages included, although the direct compile asked for none. The map lane reads the context
+    catalogue, which this change leaves unguarded, so only the carry's admission is watched."""
+    from exomem import writer_lease
+
+    _seed_carry_pages(vault)
+    withheld = {
+        f"Knowledge Base/Notes/Shed/Quillon Log {n:02d}.md":
+        unit_page(f"Quillon Log {n:02d}", f"Quillon vantry window log {n}. ^l", SECRET_TAG)
+        for n in range(12)
+    }
+    write_pages(vault, withheld)
+    restrict_external(vault, 'tags: ["secret"]')
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0
+    command = next(command for command in commands.COMMANDS if command.name == "activate_context")
+
+    def carried():
+        clear_reader_caches(vault)
+        with request_scope(EXTERNAL):
+            packet = writer_lease.invoke_command(command, vault, turn=CARRY_TURN, max_chars=4000)
+        turn_slice = packet["turn_slice"]
+        return packet["abstained"], turn_slice["state"], [item["path"] for item in turn_slice["items"]]
+
+    decided, in_carry = decisions_of(monkeypatch), []
+    admit, publish = lexstore.LexicalStore._request_admitted_paths, lexstore.LexicalStore._publish_verdicts
+
+    def admitting(self, conn, context, scope="kb"):
+        start = len(decided)
+        try:
+            return admit(self, conn, context, scope)
+        finally:
+            in_carry.append(decided[start:])
+
+    def publishing(self, plan, admission):
+        decided.extend(plan.missing)
+        return publish(self, plan, admission)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "_request_admitted_paths", admitting)
+    monkeypatch.setattr(lexstore.LexicalStore, "_publish_verdicts", publishing)
+    present = carried()
+    asked = {path for window in in_carry for path in window}
+    assert in_carry, "the dispatched carry ranked on no admission"
+    delete_pages(vault, withheld)
+    absent = carried()
+
+    assert not present[0] and present[1] == "ready" and CARRY_PAGE in present[2]
+    assert present == absent
+    assert asked & withheld.keys() == set()

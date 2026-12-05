@@ -9160,6 +9160,8 @@ def release_walk_filter(
     without parsing it.
     """
     policy = policy_module.load(Path(vault_root))
+    # A filter over supplied bytes or a handed-in tombstone set decides otherwise than its caller's own release.
+    whole_release = read_page is None and tombstones is None
     if tombstones is None:
         tombstones = lifecycle.tombstoned_paths(vault_root)
     if _file_policy_empty(vault_root, policy) and not tombstones:
@@ -9290,7 +9292,8 @@ def release_walk_filter(
             key = (named, who, policy.conflicted, membership_module.subject_inputs(vault_root, policy))
             return admission_memo.decide(vault_root, key, paths, decide_for_memo, who)
 
-    keep = AdmittedPredicate(Admission(identity, judge, judge_many, judge_kept))
+    admission = Admission(identity, judge, judge_many, judge_kept)
+    keep = CallerRelease(admission, who, declared_purpose) if whole_release else AdmittedPredicate(admission)
 
     owned = None if tombstones or fail_closed else _marker_owned_paths(vault_root, policy)
     if owned is not None:
@@ -9302,6 +9305,35 @@ def release_walk_filter(
             keep(rel_path) if owned(rel_path) else content_ok(rel_path)
         )
     return keep
+
+
+class CallerRelease(AdmittedPredicate):
+    """One caller's whole release decision from `release_walk_filter`, naming the caller and the declared purpose
+    that it decides for.
+
+    A request hands its caller's decision on to the readers after it. The names let `reader_view` prove that the
+    decision is the request caller's own, so the caller's page cut may decide the pages that the store holds (D9).
+    """
+
+    __slots__ = ("principal", "purpose")
+
+    def __init__(self, admission: Admission, principal: RequestPrincipal, purpose: str | None) -> None:
+        super().__init__(admission)
+        self.principal = principal
+        self.purpose = purpose
+
+
+def _release_decides_for(
+    vault_root: Path, keep: Callable[[str], bool], who: RequestPrincipal, purpose: str | None,
+) -> bool:
+    """Whether `keep` is `who`'s own whole release under the purpose that `purpose` declares for it: the decision
+    that `reader_view` would build itself. A purpose that cannot be read proves nothing."""
+    if not isinstance(keep, CallerRelease) or keep.principal != who:
+        return False
+    try:
+        return keep.purpose == _declared_purpose(vault_root, who, purpose)
+    except AuthorizationSessionDecisionUnavailable:
+        return False
 
 
 def policy_empty_without_writer(vault_root: Path, policy: Policy) -> bool:
@@ -9958,8 +9990,9 @@ class ReaderView:
         (`vault_store.read.page_cut`) may decide the pages the store owns in its place.
 
         True for a view that `reader_view` built over the principal bound at that time, with its own release decision
-        and no explicit withheld set, while that principal is still the one bound. A view for another caller, one
-        built over a decision that a request handed in (`keep`), or one with its own withheld set decides differently.
+        or a handed-in one that is that caller's own release under the view's purpose, and no explicit withheld set,
+        while that principal is still the one bound. A view for another caller, one over any other handed-in decision
+        (`keep`), or one with its own withheld set decides differently.
         """
         return self._requests_own and self._principal == effective_principal()
 
@@ -10036,7 +10069,9 @@ def reader_view(
     (`visible_page_filter`: the owner, or no bound caller). `withheld` is its
     argument of the same name. `keep` is a restricted caller's release
     decision that the request already built (`page_filter_over`), so its
-    verdicts are reused."""
+    verdicts are reused. A `keep` that is the bound caller's own release under
+    `purpose` (a `CallerRelease`) decides as that caller, as the view's own
+    filter would."""
     who = principal if principal is not None else current_principal()
     pages = (
         visible_page_filter(vault_root, principal=who, purpose=purpose, withheld=withheld)
@@ -10045,10 +10080,13 @@ def reader_view(
     )
     if pages is None:
         return None
+    viewer = who if who is not None else effective_principal()
     return ReaderView(
-        vault_root, pages, principal=who if who is not None else effective_principal(),
+        vault_root, pages, principal=viewer,
         purpose=purpose, unit_identity_only=unit_identity_only,
-        requests_own=principal is None and withheld is None and keep is None,
+        requests_own=principal is None and withheld is None and (
+            keep is None or _release_decides_for(vault_root, keep, viewer, purpose)
+        ),
     )
 
 
