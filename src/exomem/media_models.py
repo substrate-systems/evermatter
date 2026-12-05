@@ -52,6 +52,11 @@ def ensure_media_model(kind: str) -> MediaModel:
     return MediaModel(root=root, spec=spec, digest=digest)
 
 
+def cached_media_model(kind: str) -> MediaModel | None:
+    """The installed pinned bytes, or None; unlike `ensure_media_model` it never acquires anything."""
+    return ensure_media_model(kind) if media_model_cached(kind) else None
+
+
 def media_model_cached(kind: str) -> bool:
     """Report whether all pinned bytes are installed, without acquiring them."""
     spec = model_spec(kind)

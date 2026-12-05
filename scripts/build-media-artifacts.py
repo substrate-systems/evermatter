@@ -49,6 +49,27 @@ def optimize_offline(graph: Path) -> None:
 
 
 FACE_KINDS = ("face-detect", "face-embed")
+OCR_SECOND_READER = "ocr-second-reader"
+
+
+def build_ocr_second_reader(source: Path, spec: dict, root: Path) -> None:
+    """Pack the pinned Cyrillic ONNX export unchanged, with its character list from `inference.yml`.
+
+    The upstream export carries its characters in `inference.yml`, not in the graph. The reader gives
+    RapidOCR the list as a file, so the build writes it once, one character per line, and checks it
+    against the hash the entry pins.
+    """
+    import yaml
+
+    cyrillic = spec["recognisers"]["cyrillic"]
+    shutil.copyfile(source / "inference.onnx", root / cyrillic["model"]["file"])
+    config = yaml.safe_load((source / "inference.yml").read_text(encoding="utf-8"))
+    characters = config["PostProcess"]["character_dict"]
+    listed = root / cyrillic["characters"]["file"]
+    listed.write_text("\n".join(characters) + "\n", encoding="utf-8")
+    if sha256(listed) != cyrillic["characters"]["sha256"]:
+        raise ValueError("the character list differs from the one the entry pins")
+    shutil.copyfile(source / spec["source"]["license_file"], root / "LICENSES.txt")
 
 
 def build_face_graph(source: Path, spec: dict, root: Path) -> None:
@@ -164,7 +185,7 @@ def pack(root: Path, spec: dict, destination: Path) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=["image", "image-query", "speech", *FACE_KINDS])
+    parser.add_argument("kind", choices=["image", "image-query", "speech", *FACE_KINDS, OCR_SECOND_READER])
     parser.add_argument("--registry", type=Path, required=True)
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
@@ -173,7 +194,8 @@ def main() -> None:
     parser.add_argument("--compare", type=Path, help="Face kinds: fixture images to compare with OpenCV (build time only)")
     parser.add_argument("--detector-source", type=Path, help="face-embed --compare: the pinned detector's source folder")
     args = parser.parse_args()
-    import onnx
+    # The Cyrillic recogniser is copied as bytes, so its build needs no ONNX tooling.
+    onnx = None if args.kind == OCR_SECOND_READER else __import__("onnx")
 
     from exomem.media_models import check_entry
 
@@ -188,7 +210,7 @@ def main() -> None:
             raise ValueError(f"the pinned source file does not match: {name}")
     root = args.output / args.kind
     root.mkdir(parents=True, exist_ok=False)
-    for name in spec["metadata_files"]:
+    for name in spec.get("metadata_files", []):
         shutil.copyfile(args.source / name, root / name)
     if args.kind == "image":
         import torch
@@ -267,6 +289,8 @@ def main() -> None:
             del model.graph.output[:]
             model.graph.output.extend([helper.make_tensor_value_info(spec["output_name"], TensorProto.FLOAT, ["batch_size", spec["dimensions"]])])
             onnx.save_model(model, root / "model.onnx", save_as_external_data=True, all_tensors_to_one_file=True, location="model.onnx.data", size_threshold=1024)
+    elif args.kind == OCR_SECOND_READER:
+        build_ocr_second_reader(args.source, spec, root)
     elif args.kind in FACE_KINDS:
         build_face_graph(args.source, spec, root)
         if args.compare is not None:
@@ -295,7 +319,8 @@ def main() -> None:
     provenance = {
         "model": spec["model"], "revision": spec["artifact"]["revision"],
         "source": spec["source"], "recipe": spec["recipe"],
-        "qualified_external_input": args.externalized, "onnx": onnx.__version__,
+        "qualified_external_input": args.externalized,
+        **({"onnx": onnx.__version__} if onnx else {}),
         **({"torch": __import__("torch").__version__, "transformers": __import__("transformers").__version__} if args.kind == "image" else {}),
         **({"onnxruntime": __import__("onnxruntime").__version__} if spec["recipe"].get("offline_optimized") else {}),
         "recipe_sha256": sha256(Path(__file__)),
