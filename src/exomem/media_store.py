@@ -1247,23 +1247,32 @@ class _RefusalVerdict:
                 == (current.binary_sha256, current.binary_size, current.reference))
 
 
-def _queueable_original(vault: Path, path: Path) -> tuple[dict[str, object], OriginalSnapshot] | None:
-    """The offload policy and the snapshot of an original that is local and offloadable now; else none."""
+def _queueable_original(
+    vault: Path, path: Path, *, seen: OriginalSnapshot | None = None,
+) -> tuple[dict[str, object], OriginalSnapshot] | None:
+    """The offload policy and the snapshot of an original that is local and offloadable now; else none.
+
+    `seen` is the snapshot that the scan's walk just resolved. Only a verdict that the hold checks again takes
+    it; an admission passes none and reads the original itself.
+    """
     config = originals.configuration(vault)
     if config is None:
         return None
-    snapshot = original_state(vault, path)
+    snapshot = seen if seen is not None else original_state(vault, path)
     if snapshot.state != "local" or snapshot.binary_sha256 is None or not snapshot.offloadable:
         return None
     return config, snapshot
 
 
 def _decide_refusal(
-    vault: Path, path: Path, store: MediaJobStore, *, usage: media_allowance.ReferenceUsage | None, census: bool,
+    vault: Path, seen: OriginalSnapshot, store: MediaJobStore, *, usage: media_allowance.ReferenceUsage | None,
+    census: bool,
 ) -> _RefusalVerdict | None:
-    """Decide one original's refusal outside its hold: an allowance refusal re-checks the allowance, which
-    selects reuse and reads the ledger under the admission's own hold, and a save waits behind any hold."""
-    found = _queueable_original(vault, path)
+    """Decide one original's refusal outside its hold, on the snapshot that the scan's walk resolved: an
+    allowance refusal re-checks the allowance, which selects reuse and reads the ledger under the admission's
+    own hold, and a save waits behind any hold. `_enqueue_offload` takes the verdict only for the bytes and
+    reference that its own read under the hold still names."""
+    found = _queueable_original(vault, seen.path, seen=seen)
     if found is None:
         return None
     config, snapshot = found
@@ -1302,7 +1311,12 @@ def _enqueue_offload(
     return 1
 
 
-def enqueue_offloads(vault: Path) -> int:
+def enqueue_offloads(vault: Path, *, limit: int | None = None) -> int:
+    """Queue each local original that offload may take, and return how many it queued.
+
+    With a `limit`, a pass checks at most that many projected bindings and the next pass resumes behind them
+    (`_offload_candidates`); with none, it checks every one.
+    """
     from . import foreground_priority, media_bindings, original_pool
     from .vault_store import mode
     from .writer_lease import get_manager
@@ -1335,42 +1349,54 @@ def enqueue_offloads(vault: Path) -> int:
         if rows and allowance is not None:
             usage = (_projected_census(vault, config) if projected
                      else media_allowance.advisory_reference_usage(vault))
-        for path in foreground_priority.yielding(_offload_candidates(vault)):
+        for seen in foreground_priority.yielding(_offload_candidates(vault, limit=limit)):
             if store is None:
                 # One ledger handle per scan, built outside every hold: its setup takes the ledger's write lock.
                 store = MediaJobStore(vault)
-            decided = _decide_refusal(vault, path, store, usage=usage, census=usage is not None)
+            decided = _decide_refusal(vault, seen, store, usage=usage, census=usage is not None)
             # Its own name: a hold log then tells one original's enqueue from the scan's allowance read.
             with get_manager().consistency_guard(vault, operation="media_offload_enqueue", holder_kind="background"):
-                queued += _enqueue_offload(vault, path, census=False, store=store, decided=decided)
+                queued += _enqueue_offload(vault, seen.path, census=False, store=store, decided=decided)
     return queued
 
 
-def _offload_candidates(vault: Path) -> Iterator[Path]:
-    """Each bound original that the offload scan checks.
+def _offload_candidates(vault: Path, *, limit: int | None = None) -> Iterator[OriginalSnapshot]:
+    """Each bound original that the offload scan checks, as the scan's walk resolved it.
 
-    A shared archive resolves only the bindings of its current projection that hold no recovery reference, so a
-    scan of an offloaded archive reads no companion. Any other archive, and a projection that its census could not
-    make current, walks every companion. A projected binding resolves as the walk resolves the companion it meets.
+    A current projection lists the bindings that hold no recovery reference, so a scan resolves only those and
+    reads no page that binds nothing and no companion of an offloaded original. `media_bindings.unreferenced` is
+    the one test of that: it answers only while the projection is current (a pooled archive, a store-mode archive
+    with an allowance, or a protection policy keeps one), so any other archive, and a projection that its census
+    could not make current, walks every companion. A projected binding resolves as the walk resolves the
+    companion it meets.
+
+    A `limit` bounds the projected rows of one pass. The next pass resumes behind the last row that this one
+    examined, and the pass that reaches the end starts over; the cursor lives in the media ledger. The walk has
+    no cursor, so a limit does not bound it.
     """
-    from . import media_bindings, original_pool
+    from . import media_bindings
     from .vault import VAULT_SCAN_SKIP_DIRS
     from .vault_store import read as store_read
 
     root = Path(vault).resolve()
-    rows = media_bindings.unreferenced(root) if original_pool.enabled(root) else None
+    start = after = MediaJobStore(root, create=False).offload_scan_cursor() if limit is not None else ""
+    rows = media_bindings.unreferenced(root, after=start, limit=limit)
     if rows is None:
-        yield from (item.path for item in bound_originals(vault, unconfirmed=skip_unknown_original))
+        yield from bound_originals(vault, unconfirmed=skip_unknown_original)
         return
     managed = managed_root(root)
+    archive = originals.ArchiveReads(root)  # one read of the store binding for the pass's resolutions
+    examined = 0
     for binary_rel, companion_rel in rows:
+        examined += 1
+        after = binary_rel
         binary = root / binary_rel
         # The walk meets only a companion beside its original, under the managed root, below no folder it prunes.
         if (companion_rel not in originals.companion_paths(binary_rel) or not binary.is_relative_to(managed)
                 or any(part in VAULT_SCAN_SKIP_DIRS for part in binary.parent.relative_to(managed).parts)):
             continue
         try:
-            snapshot = _bound_file(root, binary_rel)
+            snapshot = _bound_file(root, binary_rel, archive=archive)
         except originals.RetirementUnconfirmed as error:
             skip_unknown_original(error)
             continue
@@ -1380,7 +1406,12 @@ def _offload_candidates(vault: Path) -> Iterator[Path]:
                 continue
             raise
         if snapshot is not None:
-            yield snapshot.path
+            yield snapshot
+    if limit is not None:
+        # A short page ended the projection; a full one may leave rows, which the next pass reads.
+        resume = after if examined >= limit else ""
+        if resume != start:
+            MediaJobStore(root, create=False).set_offload_scan_cursor(resume)
 
 
 def skip_unknown_original(error: originals.RetirementUnconfirmed) -> None:
@@ -3801,10 +3832,12 @@ def _stored_chunks(backend: Store, reference: StoredObject, *, deadline: float |
             yield chunk
 
 
-def _bound_file(vault: Path, relative: str) -> OriginalSnapshot | None:
+def _bound_file(
+    vault: Path, relative: str, *, archive: originals.ArchiveReads | None = None,
+) -> OriginalSnapshot | None:
     """The binding of one original path, as `bound_originals` would yield it, read from its own companions only."""
     try:
-        snapshot = original_state(vault, relative)
+        snapshot = original_state(vault, relative, archive=archive)
     except originals.RetirementUnconfirmed:
         raise  # Its original is unknown; an operation that left it out would read as complete.
     except (UnicodeError, ValueError):

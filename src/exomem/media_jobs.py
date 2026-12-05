@@ -47,6 +47,7 @@ STATUS_JOB_LIMIT = 100
 # Bump when _key's composition changes so existing stores re-key on next open.
 _JOB_KEY_VERSION = "2"
 DISCOVERY_CURSOR_KEY = "discovery_cursor"
+OFFLOAD_SCAN_CURSOR_KEY = "offload_scan_cursor"
 #: `meta` keys for the facts an operator needs while jobs look merely pending: speech work waits for a
 #: busy GPU, the media child runs without the GPU after a failed preflight, the serving worker hides
 #: CUDA from its torch models, and media children keep dying by a signal.
@@ -2851,6 +2852,25 @@ class MediaJobStore:
                     """,
                     (DISCOVERY_CURSOR_KEY, cursor),
                 )
+        finally:
+            conn.close()
+
+    def offload_scan_cursor(self) -> str:
+        """The last projected binding that the bounded offload scan examined; empty where a pass starts over."""
+        if not self.path.exists():
+            return ""
+        conn = self._connect(readonly=True)
+        try:
+            return str((_read_meta_json(conn, OFFLOAD_SCAN_CURSOR_KEY) or {}).get("after", ""))
+        finally:
+            conn.close()
+
+    def set_offload_scan_cursor(self, after: str) -> None:
+        """Durably move the bounded offload scan to a vault-relative path; empty starts the next pass over."""
+        conn = self._connect()
+        try:
+            with conn:
+                self._set_meta_json(conn, OFFLOAD_SCAN_CURSOR_KEY, {"after": after})
         finally:
             conn.close()
 
