@@ -1183,7 +1183,7 @@ class QueryPlanItems(Wire):
     more: str | None = Field(default=None, description="Continuation token.")
     current: PlanDateWindow | PlanItemIdentity | None = Field(
         default=None,
-        description="Local YYYY-MM-DD bounds or a stable plan_id. Say when a read is incomplete. "
+        description="Local date bounds or a stable plan_id. Say when a read is incomplete. "
         "Leave out superseded details unless asked.",
     )
     options: dict[str, Any] | None = Field(
