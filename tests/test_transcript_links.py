@@ -908,7 +908,7 @@ def test_the_link_reads_as_one_relation_from_both_pages_and_the_page_tells_a_mat
 # --- The search (D2) --------------------------------------------------------------------
 
 
-def test_the_search_ranks_the_right_transcript_first_among_others_that_share_its_words_or_its_opening(tmp_path):
+def test_the_search_ranks_the_right_transcript_first_beside_an_excerpt_a_recording_and_unrelated_transcripts(tmp_path):
     """The phrase search returns at most eight pages with the right one first, even beside a short excerpt of the
     same talk, which ranks higher on the one sample it holds, and a recording whose page holds the same words."""
     from exomem import lexstore
