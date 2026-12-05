@@ -1,9 +1,10 @@
-"""A note whose file name holds a character that NFKC changes behaves like any other note.
+"""A note whose file name holds a character that NFKC changes can be read, edited, observed and listed.
 
 Full-width brackets and punctuation (`（RRF）`), and a decomposed (NFD) name copied from a Mac,
 stay in a file name as they were typed. Every door that opens a page by its path used to turn
 the name into its NFKC form first, so a note named that way read fine but could not take an
-edit or an observation, and one such file made its whole folder fail to list.
+edit or an observation, and one such file made its whole folder fail to list. Append, delete and
+replace still refuse such a name, as before.
 """
 
 from __future__ import annotations
@@ -154,6 +155,28 @@ def test_a_move_to_a_name_whose_nfkc_form_adds_a_folder_is_refused(vault: Path) 
 
     assert (vault / rel).is_file()
     assert not (vault / INSIGHTS / "A").exists()
+
+
+def test_a_name_that_nfkc_turns_into_a_folder_path_answers_not_found_to_every_door(vault: Path) -> None:
+    """`Ａ／Ｂ.md` is one file name on disk, but every door reads that path as folder `A`, file `B.md`."""
+    rel = _copy_page_as(vault, INSIGHTS, "Ａ／Ｂ.md")
+    before = (vault / rel).read_bytes()
+    with pytest.raises(ValueError, match="NOT_FOUND") as read_refusal:
+        commands.op_read_memory(vault, path=rel)
+
+    with pytest.raises(ValueError, match="NOT_FOUND") as observe_refusal:
+        commands.op_observe_memory(vault, path=rel, category="finding", content="A follow-up.")
+    with pytest.raises(ValueError, match="NOT_FOUND") as edit_refusal:
+        commands.op_edit_memory(
+            vault,
+            path=rel,
+            why="record a follow-up",
+            operation={"kind": "edit_section", "heading": "Follow-up", "new_string": "A follow-up.", "create_missing": True},
+        )
+
+    for refusal in (read_refusal, observe_refusal, edit_refusal):
+        assert f"file does not exist: {rel}" in str(refusal.value)
+    assert (vault / rel).read_bytes() == before
 
 
 def test_a_filename_from_a_title_turns_fullwidth_punctuation_into_its_nfkc_form() -> None:

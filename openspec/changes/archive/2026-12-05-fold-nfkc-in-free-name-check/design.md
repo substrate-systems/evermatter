@@ -19,6 +19,17 @@ Changing that key would change an index-wide identity for no case that this chan
 Existing files are not renamed.
 A folder that already holds two such names stays ambiguous until one is moved; this change prevents a new one.
 
+## Effects on existing pages
+
+The NFKC file-name rule also reaches pages that already exist.
+Name drift plans each title-named page's name with the same rule, so it now offers renames for names that hold full-width brackets, `…`, half-width katakana or Korean compatibility jamo.
+It only offers: nothing renames without the owner's yes.
+The fold turns Korean compatibility jamo into conjoining jamo (`ㅋㅋㅋ` becomes `ᄏᄏᄏ`), which look alike but are different characters; the title keeps what was typed.
+The fold is not changed here, because NFKC is the form every door opens a path by.
+
+A note with such a name reads, edits, takes observations and lists.
+Append, delete and replace still refuse it, as before; this change does not reach them.
+
 ## Alternatives not taken
 
 Refusing the second save, or merging it into the first, was not taken: a save of an existing title already gets a numbered name, and the same rule covers this case.

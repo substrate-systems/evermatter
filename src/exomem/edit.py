@@ -499,7 +499,12 @@ def _missing_page_error(vault_root: Path, path: str, rel: str) -> EditError:
     return EditError(code="NOT_FOUND", missing=["path"], reason=f"file does not exist: {rel}")
 
 
-def _resolve(vault_root: Path, path: str) -> tuple[Path, str]:
+def _resolve(vault_root: Path, path: str) -> tuple[Path, str, bool]:
+    """The file and vault-relative path that `path` names, and whether that path is a spelling found on disk.
+
+    A spelling found on disk is opened as it is. Any other path opens as every door opens one, by its NFKC
+    form, so an edit answers a path as `read_memory` does.
+    """
     if not path or not path.strip():
         raise EditError(code="INVALID_PATH", missing=["path"], reason="path is empty")
     # Shared with `replace._resolve_kb_path` and the hosted protected-tree
@@ -508,7 +513,7 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str]:
     try:
         stored = resolve_stored_page_target(vault_root, rel)
         if stored is not None:
-            return stored
+            return *stored, False
         admit_write_target(vault_root, rel)
     except VaultPathError as refusal:
         if refusal.code == "NOT_FOUND":
@@ -531,6 +536,7 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str]:
                 reason=f"file does not exist: {rel}",
             )
         raise EditError(code=refusal[0], missing=["path"], reason=refusal[1])
+    found_on_disk = physical is not None
     if physical is not None:
         candidate, rel = Path(vault_root) / physical, physical
     try:
@@ -567,7 +573,7 @@ def _resolve(vault_root: Path, path: str) -> tuple[Path, str]:
         canonical = managed_join(canonical)
         if is_casing_only_rewrite(canonical, rel):
             rel = canonical
-    return candidate, rel
+    return candidate, rel, found_on_disk
 
 
 # ---------------- shared load / apply / commit (edit + multi_edit) ----------------
@@ -608,7 +614,7 @@ def load_editable(
     Shared by `edit` and `multi_edit`.
     """
     try:
-        abs_path, rel_path = _resolve(vault_root, path)
+        abs_path, rel_path, found_on_disk = _resolve(vault_root, path)
         append_only = in_append_only_tree(rel_path)
         if append_only is not None:
             from . import source_corrections
@@ -622,8 +628,9 @@ def load_editable(
                 missing=["path"],
                 reason=f"{rel_path} is in {append_only}/, which is append-only (SKILL.md rule 2). {route}",
             )
-        # `rel_path` is the spelling found on disk, so it opens as found (see `_resolve`).
-        snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path, physical=True)
+        # Only a spelling that `_resolve` found on disk opens as found. A path it did not find opens by its
+        # NFKC form, so a name that NFKC turns into another path answers NOT_FOUND, as `read_memory` does.
+        snapshot = reserved_paths.read_generic_bytes(vault_root, rel_path, physical=found_on_disk)
     except OpError as error:
         if error.code == "MUTATION_WARMING" and error.details.get("warming_component") == reserved_paths.IDENTITY_WARMING_COMPONENT:
             # The edit has only read its inputs. Intake can retain the original request safely.

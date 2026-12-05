@@ -6176,13 +6176,17 @@ def _create_parent_dirs(parent: Path, created_dirs: list[Path | _CreatedDirector
 
 
 def sibling_name_variants(parent: Path, name: str) -> list[str]:
-    """Names in `parent` that share `name`'s `vault_name_key` but not its spelling.
+    """Names in `parent` that share `name`'s `free_name_key` but not its spelling.
 
-    Sorted, empty when `parent` is unreadable or absent.
+    The key is NFKC: a derived name is NFKC, and a path opens only one name with that spelling, so a
+    sibling that NFKC folds onto `name` is its twin. Sorted, empty when `parent` is unreadable or absent.
     """
+    key = free_name_key(name)
     try:
         with os.scandir(parent) as entries:
-            return held_fs.name_variants((entry.name for entry in entries), name)
+            return sorted(
+                entry.name for entry in entries if entry.name != name and free_name_key(entry.name) == key
+            )
     except OSError:
         return []
 
