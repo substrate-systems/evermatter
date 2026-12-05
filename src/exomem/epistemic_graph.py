@@ -19433,12 +19433,13 @@ def named_in_field(vault_root: Path, field: str, rel_paths: Iterable[str]) -> se
     try:
         found: set[str] = set()
         ordered = sorted(keys)
+        edges = trusted_source(conn, "graph_edges")
         for start in range(0, len(ordered), 500):
             batch = ordered[start : start + 500]
             found.update(
                 keys[str(row[0])]
                 for row in conn.execute(
-                    f"SELECT DISTINCT {named_end} FROM graph_edges WHERE {named_end} IN ({_marks(batch)}) "  # noqa: S608
+                    f"SELECT DISTINCT {named_end} FROM {edges} WHERE {named_end} IN ({_marks(batch)}) "  # noqa: S608
                     "AND origin = 'frontmatter' AND source_anchor = ?",
                     (*batch, field),
                 )
