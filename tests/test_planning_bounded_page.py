@@ -241,6 +241,35 @@ def test_an_item_too_long_for_the_page_leaves_the_other_items_on_it(planning_sto
     assert {row["values"]["title"] for row in reply["rows"]} == {"Check the fixtures", "Review the bearing"}
 
 
+def test_a_page_ends_at_the_first_item_that_misses_the_space_left(planning_store):
+    # Each long item fits an empty page alone, but not after another one, so the page stops there.
+    for title in ("Inspect the drive", "Inspect the bearing"):
+        planning_store.append_record(
+            CID, item={"title": title, "kind": "outcome", "due_on": FIRST, "venue": "North hall " * 1000},
+            why="plan the inspection",
+        )
+    reply = query(planning_store, bounded=True, date_column="due_on", date_from=FIRST, date_to=SECOND)
+    assert reply["state"] == "partial"
+    assert {row["values"]["due_on"] for row in reply["rows"]} == {FIRST}
+
+
+def test_a_file_window_holding_an_item_too_large_for_the_ordinary_reply_is_partial(tmp_path):
+    from test_planning_mutation import _manifest
+
+    (tmp_path / "Knowledge Base").mkdir()
+    (tmp_path / "Knowledge Base" / "log.md").write_text("# Log\n", encoding="utf-8")
+    path = "Knowledge Base/Planning/Work/_collection.md"
+    manifest = _manifest().replace("    area:\n", "    due_on:\n      type: date\n    venue:\n      type: string\n    area:\n")
+    planning.create_collection(tmp_path, path, manifest, why="create the schedule")
+    for key, venue in ((KEY, "North hall " * 2800), (OTHER, "South hall")):
+        planning.add(tmp_path, path, item={"title": f"Inspect {key[:4]}", "kind": "outcome", "due_on": FIRST,
+                                           "venue": venue}, plan_id=key, why="plan the inspection")
+    page = plan_memory(tmp_path, "query", collection=path, bounded=True, date_column="due_on",
+                       date_from=FIRST, date_to=FIRST)
+    assert page["state"] == "partial"
+    assert KEY not in {row["plan_id"] for row in page["rows"]}
+
+
 def test_a_page_stays_within_the_budget_after_the_scrubber_masks_credentials(planning_store):
     # The terminal scrubber replaces each credential-shaped token with a longer marker before the client sees it.
     for number in range(40):
