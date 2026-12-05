@@ -109,11 +109,13 @@ def _is_cli_only_invocation(raw: list[str]) -> bool:
     return raw[0] in _simple_cli_action_names()
 
 
-# The backup Job's commands, which `main` runs before it loads the CLI, the server framework or the native
-# runtime: each bounds itself in seconds on one CPU.
+# The cell Jobs' commands, which `main` runs before it loads the CLI, the server framework or the native
+# runtime: each bounds itself in seconds on one CPU. A Job pod is not a Cloud-mode process, so the runtime bootstrap
+# would refuse the cell image's service resource profile.
 # nosemgrep: ep-word-set -- This CLI's own parser registers these subcommand names.
 _LEAN_COMMANDS: frozenset[str] = frozenset(
-    {"cell-backup", "cell-restore", "cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect"}
+    {"cell-backup", "cell-restore", "cell-media-census", "cell-media-storage", "cell-media-manifest", "cell-media-collect",
+     "cell-original-offer"}
 )
 
 

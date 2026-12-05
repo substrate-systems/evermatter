@@ -184,3 +184,18 @@ def test_the_kept_copy_slot_matches_the_exclude_that_the_cell_and_cellctl_keep(a
     cell_state = "/data/host/.local/state/exomem/state/*/"
     assert ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES == tuple(cell_state + name for name in reserved_paths.ORIGINAL_KEPT_COPY_NAMES)
     assert set(ORIGINAL_KEPT_COPY_BACKUP_EXCLUDES) <= set(STATE_BACKUP_EXCLUDES)
+
+
+def test_the_offer_command_runs_in_a_job_pod_whose_image_selects_the_service_profile(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The cell image selects the service profile for every process, and a Job pod is not in Cloud mode."""
+    from exomem import __main__ as cli
+    from exomem import cloud_grant
+
+    monkeypatch.setenv("EXOMEM_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EXOMEM_CLOUD_CELL", raising=False)
+    monkeypatch.setattr(cloud_grant, "check_repository", lambda **kwargs: None)
+
+    assert cli.main(["cell-original-offer", "--request-dir", str(tmp_path / "no-request")]) == 1
+
+    assert capsys.readouterr().out.splitlines() == ["offer refused: invalid_request"]
