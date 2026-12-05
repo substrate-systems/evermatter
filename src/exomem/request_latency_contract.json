@@ -39,7 +39,6 @@
         "store_thread_corpus_reconciles": {"max": 0, "requirement": "openspec/changes/keep-saves-off-the-store-thread/specs/write-path-resilience/spec.md#requirement-no-corpus-build-or-reconcile-runs-on-the-store-thread"},
         "conflict_outcomes": {"cell": "conflict", "equal_to_arm": "baseline"},
         "filter_fallback_by_reason": {},
-        "advice_fallback_by_reason": {},
         "advice_unavailable_by_reason": {},
         "cut_replies": {"max": 0, "requirement": "openspec/changes/keep-saves-off-the-store-thread/specs/hosted-mutation-safety/spec.md#requirement-a-committed-save-never-answers-busy-because-its-filter-cannot-run"},
         "cut_replies_by_reason": {},

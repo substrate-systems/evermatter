@@ -512,6 +512,25 @@ class CollectionWriter:
             return tuple(cid for cid in identities
                          if cid in paths and self._shown(cid, paths[cid], authorize_path))
 
+    def released_item_keys(self, collection_id, item_keys):
+        """The item keys of ``item_keys`` that name a Planning row of ``collection_id`` that this caller may read.
+
+        The collection is admitted as a Planning query admits it, so a collection the caller may not read, an
+        unknown one and one of another profile release nothing. The rows are then decided together
+        (`OperationAuthorization.released_rows`): one decision for each set of rows that the policy treats alike.
+        """
+        wanted = json.dumps(sorted(set(item_keys)))
+        with self.read_snapshot():
+            try:
+                self._collection(collection_id, facade_profile="planning")
+            except collections.CollectionError:
+                return frozenset()
+            rows = dict(self.connection.execute(
+                "SELECT item_key, row_id FROM items WHERE collection_id=? "
+                "AND item_key IN (SELECT value FROM json_each(?))", (collection_id, wanted)))
+            released = self._operation.released_rows(collection_id, rows.values())
+            return frozenset(key for key, row_id in rows.items() if row_id in released)
+
     def _shown(self, cid, path, authorize_path):
         """Whether the caller may see this collection's manifest: its path is authorized and its subject releases."""
         if authorize_path is not None and not authorize_path(path):
@@ -3171,18 +3190,16 @@ class CollectionWriter:
                 _import(self, result)
         writer_lease.mark_active_mutation_committed()
         advisory = None
-        recurrence = None
+        recurring = records.RecurrenceCarrier(self.root, manifest)
         # Reuse placement within this synchronous batch; each carrier still reads live state.
         with state_paths.resolution_scope():
             for key, values, _, path, before, _ in plans:
                 advisory = records._due_state_carrier(
                     self.root, manifest, path=path or manifest.path, key=key, values=values,
                     previous=None if before is None or _revived(before) else json.loads(before["values_json"]))
-                recurrence = records._recurrence_carrier(
-                    self.root, manifest, path=path or manifest.path, key=key, values=values,
-                ) or recurrence
+                recurring.add(path=path or manifest.path, key=key, values=values)
         result = {"due_state": advisory, **result} if advisory else result
-        result = {**result, "recurrence": recurrence} if recurrence else result
+        result = recurring.carry(result)
         result = self._reference_check(result, manifest, [values for _, values, *_ in plans])
         created = [outcome["item_key"] for outcome in outcomes if outcome["outcome"] == "inserted"]
         related = prepared.related.notes(created) if prepared.related is not None else {}
@@ -3200,10 +3217,9 @@ class CollectionWriter:
         sweep = records._capture_sweep_carrier(self.root, manifest, key=key)
         result = {"due_state": advisory, **result} if advisory else result
         result = {"capture_sweep": sweep, **result} if sweep else result
-        recurrence = records._recurrence_carrier(
-            self.root, manifest, path=path, key=key, values=values
-        )
-        result = {**result, "recurrence": recurrence} if recurrence else result
+        recurring = records.RecurrenceCarrier(self.root, manifest)
+        recurring.add(path=path, key=key, values=values)
+        result = recurring.carry(result)
         result = self._reference_check(result, manifest, [values] if values is not None else [])
         if manifest.semantic_profile == "planning" and previous is not None and values is not None:
             result = {**result, **planning.completion_advisory(self.root, manifest, previous, values)}

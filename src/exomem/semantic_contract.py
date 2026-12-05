@@ -2889,7 +2889,8 @@ def borrow_link_snapshot(
         # proves the stored pages. The files that the store does not own are lent as of the last
         # build, like the pending outside edits that the file-mode borrow tolerates: the watcher's
         # importer commits each outside change to one (`StoreChange.refresh`), and that commit moves
-        # this corpus (`advance_corpus_for_store_commit`); every corpus build proves them by a walk.
+        # this corpus (`advance_corpus_for_store_commit`, or `advance_corpus_to_audit_point` on the
+        # S1 arm); every corpus build proves them by a walk.
         published = borrow_published_corpus(root)
         if published is None:
             decline(CORPUS_ABSENT)
@@ -4721,11 +4722,15 @@ def advance_corpus_for_store_commit(
     return True
 
 
-def advance_corpus_to_audit_point(vault_root: Path, *, for_reader: bool = False) -> bool:
+def advance_corpus_to_audit_point(
+    vault_root: Path, *, for_reader: bool = False, named: Iterable[str] = ()
+) -> bool:
     """Advance the resident corpus to a pinned audit point by the pages the log names since its own.
 
-    The S1 arm's advance. A commit's hook reads the latest point and leaves the files that the
-    store does not own to the next reader. A reader whose store-hit missed (``for_reader``) advances
+    The S1 arm's advance. A commit's hook reads the latest point, and also patches each Markdown
+    path that its commit ``named``, as the switch-off advance does. Those include the files that the
+    store does not own which the commit refreshed (``StoreChange.refresh``), which the link snapshot
+    lends without a walk. It leaves other such files to the next reader. A reader whose store-hit missed (``for_reader``) advances
     to its own pin, never past it, and also patches each of those files that its walk finds
     changed, so that it pays a page delta where it would otherwise reconcile every stored page
     (task 2.4). The log names a commit by any writer of this store, this release or another. Any
@@ -4739,14 +4744,14 @@ def advance_corpus_to_audit_point(vault_root: Path, *, for_reader: bool = False)
         return False
     root = Path(vault_root)
     cache_key = _corpus_cache_key(root)
-    moved: tuple[str, ...] = ()
+    moved = tuple(rel for rel in named if PurePosixPath(rel).suffix.casefold() == ".md")
     if for_reader:
         # The walk runs before the update lock, so that a commit's hook never waits for it.
         with _CORPUS_CONTEXT_CACHE_LOCK:
             walked = _CORPUS_CONTEXT_CACHE.get(cache_key)
         if walked is None or (found := _moved_unowned_pages(root, walked[0])) is None:
             return False
-        moved = found
+        moved = (*moved, *found)
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         with _CORPUS_CONTEXT_CACHE_LOCK:
             entry = _CORPUS_CONTEXT_CACHE.get(cache_key)

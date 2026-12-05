@@ -23,5 +23,6 @@
 
 - [x] 3.1 Play one selected case on arm `S` within a $1 budget cap, judge it and read its trace.
   - Evidence, 2026-12-04: played, judged and traced on credits within the cap; the record is kept outside the repository. The trace showed two harness faults: search still warming, fixed by the search wait, and the Records store not served, which task 2.6 covers.
-- [ ] 3.2 State the cost, then play the selected cases on arm `S` at one draw and mark each trace's first wrong step.
+- [x] 3.2 State the cost, then play the selected cases on arm `S` at one draw and mark each trace's first wrong step.
+  - Evidence, 2026-12-05: the cost was agreed first, every selected case was played on credits at one draw, and each failing trace's first wrong step was marked; the record is kept outside the repository.
 - [ ] 3.3 Define the next arm. A later arm is undefined until a decision names it and its inputs. Pairing across runs is open and is not built.
