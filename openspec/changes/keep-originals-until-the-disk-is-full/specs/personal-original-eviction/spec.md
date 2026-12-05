@@ -81,6 +81,11 @@ An allocation for an original SHALL meet only the hard floor: the owner's `small
 - **WHEN** the policy sets `small_save_floor_bytes` to 0
 - **THEN** a save meets no hard floor
 
+#### Scenario: The floor is set with no media store
+
+- **WHEN** a personal install has no media store and its policy entry carries only `small_save_floor_bytes`
+- **THEN** that value is the hard floor, and a policy entry that carries any other key without a store is still refused
+
 #### Scenario: A setting that is not a whole number
 
 - **WHEN** the policy sets `small_save_floor_bytes` or `small_save_bytes` to text, a negative number or a fraction
@@ -112,8 +117,9 @@ A check before an upload's body, on a store that proves a copy by HEAD, SHALL ev
 
 #### Scenario: Eviction cannot run
 
-- **WHEN** an allocation is refused and the policy does not authorise eviction, or the store is not mounted
+- **WHEN** an allocation is refused and the vault has no media store, the policy does not authorise eviction, or the store is not mounted
 - **THEN** the evictable bytes are 0 and the message names what to change: authorise eviction, mount the store, or free disk space
+- **AND** a vault with no media store is told to add one, free disk space or set `small_save_floor_bytes`, never to turn on a store's eviction
 - **AND** the refusal offers no wait and carries no `Retry-After`
 
 #### Scenario: More candidates than one read covers

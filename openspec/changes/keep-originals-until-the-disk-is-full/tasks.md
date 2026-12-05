@@ -46,3 +46,4 @@
 ## 7. Review round 5
 
 - [x] 7.1 Add a failing test: an install below its eviction target, refused for room that its idle copies cover, frees that shortfall on the woken pass. Carry the shortfall in the wake, coalesced to the largest and expiring, and honour it on a personal and a served pass.
+- [x] 7.2 Add failing tests: a personal install with no media store switches its hard floor off by `small_save_floor_bytes` alone, and its refusal names only what that vault can do. Read the floor from a policy entry that needs no store, and keep any other store-less entry an error.

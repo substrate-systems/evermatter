@@ -50,6 +50,7 @@ class RefusalFacts:
 
 #: What a person can do when eviction cannot run, by the reason `media_store` gives; each ends the advice sentence.
 _EVICTION_BLOCKED = {
+    "no_store": "The vault has no media store, so no original can be evicted; add one, or",
     "off": "Eviction of local originals is turned off in the media store policy; turn it on, or",
     "not_authorised": "The storage protection policy does not authorise eviction of local originals; "
                       "authorise it there, or",
@@ -143,7 +144,10 @@ class SpaceRefusal(OpError):
         blocked = None if facts is None else facts.eviction_blocked
         at_least = facts is not None and facts.evictable_at_least
         waiting = blocked is None and evictable is not None and evictable >= self.shortfall
-        free_space = "free disk space on the vault's volume, or lower the floor."
+        # With no media store there is no upload floor: the hard floor is the only one to lower, by this key.
+        lower = "set `small_save_floor_bytes` lower in the media store policy" if blocked == "no_store" \
+            else "lower the floor"
+        free_space = f"free disk space on the vault's volume, or {lower}."
         if blocked is not None:
             advice = f"{_EVICTION_BLOCKED[blocked]} {free_space}"
         elif evictable is None:

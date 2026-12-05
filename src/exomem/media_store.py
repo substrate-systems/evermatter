@@ -5080,10 +5080,11 @@ def recorded_local_originals(vault: Path) -> dict[str, object] | None:
     return {"bytes": local["bytes"], "observed_at": observed, "evicted": count if type(count) is int else None}
 
 
-#: Why eviction cannot free room now: the policy asks for none, the protection policy has not authorised it, the
-#: store holding the verified copies cannot be reached, or a retained store has drained its evicted originals.
+#: Why eviction cannot free room now: the vault has no media store, the policy asks for none, the protection policy
+#: has not authorised it, the store holding the verified copies cannot be reached, or a retained store has drained
+#: its evicted originals.
 EVICTION_OFF, EVICTION_NOT_AUTHORISED = "off", "not_authorised"
-EVICTION_STORE_UNAVAILABLE, EVICTION_DRAINED = "store_unavailable", "drained"
+EVICTION_STORE_UNAVAILABLE, EVICTION_DRAINED, EVICTION_NO_STORE = "store_unavailable", "drained", "no_store"
 
 
 @dataclass(frozen=True, slots=True)
@@ -5148,13 +5149,15 @@ def evictable_room(vault: Path) -> Evictable | None:
     try:
         config = originals.configuration(vault)
         if config is None:
-            return Evictable(0, blocked=EVICTION_OFF)
+            return Evictable(0, blocked=EVICTION_NO_STORE)
         if (blocked := _eviction_blocked(vault, config)) is not None:
             return Evictable(0, blocked=blocked)
         bounds = media_capacity.bounds_for(config, vault)
         ledger = MediaJobStore(vault, create=False)
-        if bounds is None or not ledger.path.exists():
+        if bounds is None:
             return Evictable(0, blocked=EVICTION_OFF)
+        if not ledger.path.exists():
+            return Evictable(0)  # No original was ever cached, so none can leave.
         rows, beyond = _window_candidates(ledger, {"hydration": bounds.hydration_bytes,
                                                    "idle_before": time.time() - float(config["minimum_idle_seconds"])})
         return Evictable(sum(size for _relative, size in rows), at_least=beyond)

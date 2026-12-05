@@ -22,7 +22,7 @@ store cannot: it verifies a copy by hashing the whole stored file, so a request 
 - Every original, of any size, meets only a hard floor that stops the disk filling, on every vault that Evermatter
   meters: a personal install, and any vault with an upload floor. The unset hard floor is 1 % of the volume, never
   below the larger of 1 GiB and `max_temporary_bytes` and never above 10 GiB. The owner's `small_save_floor_bytes`
-  overrides it, and `0` switches it off. The hydration of an evicted original above `small_save_bytes` (default
+  overrides it, and `0` switches it off; the key works in a policy entry that names no media store. The hydration of an evicted original above `small_save_bytes` (default
   1 MiB) keeps `upload_floor_bytes`, or the hard floor when none is set; a smaller one meets the hard floor, as before.
 - Before a pre-body check refuses for room on a store that verifies with a HEAD check, it evicts idle cached
   copies for the shortfall, least valuable first, within about two seconds and with no lock held, and checks the room

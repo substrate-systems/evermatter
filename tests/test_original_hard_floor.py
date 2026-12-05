@@ -143,6 +143,31 @@ def test_a_personal_vault_without_an_upload_floor_still_meets_the_hard_floor(vau
     assert not list(vault.rglob("recording.bin*"))
 
 
+def test_a_policy_entry_without_a_store_may_set_only_the_floor(vault, monkeypatch):  # noqa: F811
+    """Catches a half-written store entry that is read as "no store", which would make evicted originals look deleted."""
+    personal_vault_with_floor(vault, monkeypatch, free=MiB)
+    set_policy(vault, {"small_save_floor_bytes": 0, "eviction_enabled": True})
+
+    with pytest.raises(ValueError, match="stable store identity"):
+        media_capacity.floors(vault)
+    with pytest.raises(ValueError, match="stable store identity"):
+        originals.configuration(vault)
+
+
+def test_a_vault_with_no_media_store_is_told_only_what_it_can_do(vault, monkeypatch):  # noqa: F811
+    """Catches advice to turn on a store's eviction, or to lower a floor that this vault cannot reach, when it has no store."""
+    personal_vault_with_floor(vault, monkeypatch, free=HARD_FLOOR - GiB)
+    originals.local_configuration_path(vault).unlink()
+
+    with pytest.raises(OpError) as refused:
+        save_evidence(vault, b"x" * MiB)
+
+    message = refused.value.message
+    assert "no media store" in message and "add one" in message and "`small_save_floor_bytes`" in message
+    assert "turn it on" not in message and "turned off" not in message
+    assert refused.value.details["eviction_blocked"] == "no_store" and refused.value.details["waiting_can_help"] is False
+
+
 def test_a_vault_without_an_upload_floor_keeps_an_original_above_the_hard_floor(vault, monkeypatch):  # noqa: F811
     """Catches a hard floor that turns an owner's save away while the disk has real headroom."""
     personal_vault_with_floor(vault, monkeypatch, free=HARD_FLOOR + GiB)
@@ -160,10 +185,15 @@ def test_a_hydration_with_no_upload_floor_meets_the_hard_floor(vault, monkeypatc
         assert room.floor_for(2 * MiB, hydration=False) == HARD_FLOOR
 
 
-def test_a_hard_floor_of_zero_switches_the_floor_off(vault, monkeypatch):  # noqa: F811
-    """Catches an owner who cannot turn the volume-sized floor off: 0 is the documented switch."""
+@pytest.mark.parametrize("entry", [{"store": "test", "small_save_floor_bytes": 0}, {"small_save_floor_bytes": 0}],
+                         ids=["with-a-media-store", "without-a-media-store"])
+def test_a_hard_floor_of_zero_switches_the_floor_off(vault, monkeypatch, entry):  # noqa: F811
+    """Catches an owner who cannot turn the volume-sized floor off: 0 is the documented switch.
+
+    A personal install with no media store meets the floor too, so its owner must be able to set it there.
+    """
     personal_vault_with_floor(vault, monkeypatch, free=MiB)
-    set_policy(vault, {"store": "test", "small_save_floor_bytes": 0})
+    set_policy(vault, entry)
 
     assert media_capacity.floors(vault) == media_capacity.Floors(None, 0)
     assert (vault / save_evidence(vault, b"x" * 100).path).read_bytes() == b"x" * 100

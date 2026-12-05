@@ -44,10 +44,12 @@ A ticket is a one-shot or resumable record that `claim_upload` deletes before th
   A served cell's woken pass honours the shortfall the same way. This is what makes "waiting helps" true.
 - **Waiting can help only when eviction can run and its copies cover the shortfall.** The shortfall is the bytes
   needed plus the reserved bytes plus the floor, less the free bytes. The evictable bytes apply the worker's own
-  gate: the owner's protection policy authorises eviction, the store is mounted and its identity reads, and the
-  retained-store drain has not stopped it. A gate that fails counts 0 evictable bytes and the message names what the
-  person can change: authorise eviction, mount the store, or free disk space. `Retry-After` and "retry shortly" need
-  `evictable >= shortfall`; a smaller total says how many bytes eviction can free at most.
+  gate: the vault has a media store, the owner's protection policy authorises eviction, the store is mounted and
+  its identity reads, and the retained-store drain has not stopped it. A gate that fails counts 0 evictable bytes and
+  the message names what the person can change in that vault: add a media store, authorise eviction, mount the
+  store, free disk space, or lower the floor. A vault with no store is never told to turn on a store's eviction.
+  `Retry-After` and "retry shortly" need `evictable >= shortfall`; a smaller total says how many bytes eviction can
+  free at most.
 - **A refusal reads recorded figures only, and bounded ones.** `SpaceRefusal` carries the room's own figures and
   completes after the lock is released, from the last inventory of the originals and a read of the cached-copy rows.
   That read is an index seek over `(evicted, size)` for a fixed window of 256 rows, the largest copies first, never
@@ -109,7 +111,8 @@ A ticket is a one-shot or resumable record that `claim_upload` deletes before th
   sets `upload_floor_bytes` to half of the free space that the owner asked for. A hydration above `small_save_bytes`
   still meets that floor. Saves and small hydrations no longer do.
 - A personal install that had no floor now refuses saves below the volume-sized hard floor, where it used to fill
-  the disk. The owner sets `small_save_floor_bytes` to change it, or `0` to switch it off.
+  the disk. The owner sets `small_save_floor_bytes` to change it, or `0` to switch it off, in the same policy file and with
+  or without a media store: an entry that carries only that key is valid and names no store.
 - The binding projection's key gains the page-names-a-reference fact, so an existing projection rebuilds once at the
   first start after this change. The rebuild reads every companion page once and keeps the earlier binding of each
   page that it read, so a page that lost its binding stays unknown across it. Until it ends, the media total

@@ -200,7 +200,8 @@ def _floor_policy(vault: Path) -> FloorPolicy | None:
     """
     from . import originals
 
-    config = originals.configuration(vault)
+    # The policy entry, not the store's: a personal install with no media store still sets its hard floor.
+    config = originals.policy_entry(vault)
     floor = config.get("upload_floor_bytes") if config is not None else None
     if floor is None:
         return _policy(config or {}, None) if _personal_install() else None
