@@ -1976,7 +1976,7 @@ def test_a_busy_add_record_refuses_a_short_held_id_now_and_queues_a_full_one(
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
     try:
         with pytest.raises(OpError) as early:
-            _send(record, vault, {**call, "held": "38a30417"}, scope="principal:session-b")
+            _send(record, vault, {**call, "held": "0badc0de"}, scope="principal:session-b")
         assert early.value.code == "HELD_NOT_FOUND"
         assert "coverage.held_refs[].held_id" in early.value.remediation
         assert [item["ref"] for item in _queue_listing(vault)] == [first]

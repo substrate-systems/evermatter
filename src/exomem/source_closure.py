@@ -18,9 +18,9 @@ PUBLIC_SOURCE_VALUE_BYTES = 256
 UNRESOLVED_CODE = "UNRESOLVED_SOURCE_CITATION"
 UNRESOLVED_MESSAGE = "one or more explicit sources do not resolve to captured material"
 UNRESOLVED_REMEDIATION = (
-    "Cite each saved Source by a path from `cite_as` in the reply that saved it, not by its title: "
-    "a title can fail for a Source saved a moment ago. When the material is not saved yet, capture it "
-    "as a governed Source or Evidence first, then retry the unchanged write; otherwise remove the "
+    "Capture the original material as a governed Source or Evidence first, then retry the unchanged "
+    "write. Cite a page saved a moment ago by the path its save reply names (`cite_as` after "
+    "save_source), not by its title: a title can fail until search catches up. Otherwise remove the "
     "unsupported citation."
 )
 
@@ -148,15 +148,6 @@ def _eligible_path(path: str) -> bool:
     return relative.startswith("Sources/") or relative.startswith("Evidence/")
 
 
-def _names_file(root: Path, key: str) -> bool:
-    """Whether the explicit path `key` names a Markdown file under the vault."""
-    try:
-        vault.resolve_under_vault(root, f"{key}.md", must_exist=True, must_be_file=True)
-    except vault.VaultPathError:
-        return False
-    return True
-
-
 def locate(
     root: Path,
     supplied: str,
@@ -193,7 +184,7 @@ def locate(
                     target,
                     root,
                     resolver=resolver,
-                    targeted_namespace_contains=lambda key: _names_file(root, key),
+                    targeted_namespace_contains=lambda key: vault.names_markdown_file(root, key),
                     strict=True,
                 )
             if warning:

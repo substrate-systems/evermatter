@@ -10325,14 +10325,14 @@ def op_capture_source(
         out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)
     # The pages a note cites for this save, by path: a path names its file before any search row exists, and
-    # a title does not. They are the pages the caller may read, in the order `semantic_compilation` lists them.
-    cite_as = [route["args"]["path"] for route in out["semantic_compilation"].get("full_source_reads", ())]
+    # a title does not. Every saved page the caller may read is listed; one call stores at most
+    # `client_artifacts.MAX_FILES` pages, so the list stays short without the guidance routes' cap.
+    cite_as = source_coverage_module.released_source_paths(vault_root, source_paths)
     if cite_as:
         out["cite_as"] = cite_as
-        source_result_attribution.carry(
-            out["semantic_compilation"], out,
-            moves={("full_source_reads", index): ("cite_as", index) for index in range(len(cite_as))},
-        )
+        if source_result_attribution.active():
+            for index, path in enumerate(cite_as):
+                source_result_attribution.bind(out, source_refs.get(path, ()), paths=(("cite_as", index),))
     if compile_guidance:
         if stores_original:
             # Originals remain usable while extraction is pending; preparation is optional.
