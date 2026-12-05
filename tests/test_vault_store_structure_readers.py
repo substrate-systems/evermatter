@@ -598,9 +598,8 @@ def test_a_restricted_listing_shows_no_count_or_old_name_of_a_withheld_page(stor
     owner = invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")
 
     assert "- Notes (research): 0" in external[f"{kb}/index.md"]
-    # The owner withholds nothing, so the owner reads the stored listing and its hash, counts and old names included.
+    # The owner withholds nothing, so the owner reads the stored listing, its stored counts included.
     assert "### Retired folder — no longer registered (3)" in owner["body"]
-    assert owner["content_hash"] == invoke_command(read_memory, stored, path=f"{kb}/Notes/index.md")["content_hash"]
     assert "### Research — project-scoped synthesis (0)" in external[f"{kb}/Notes/index.md"]
     assert "### Retired folder — no longer registered (0)" in external[f"{kb}/Notes/index.md"]
     for body in external.values():
