@@ -4416,6 +4416,30 @@ def test_parallel_resends_from_one_login_never_report_their_own_save_missing(
         assert [answer or resend(argument) for answer, argument in zip(answers, arguments, strict=True)] == refs
 
 
+def test_a_busy_hosts_slow_login_check_queues_the_save_instead_of_refusing_it(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+
+    checks = []
+
+    def busy_issuer(_who, *, require_owner=False):
+        # Slower than a status read's whole allowance, as the login store answered on a loaded host.
+        checks.append(require_owner)
+        time.sleep(0.7)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", busy_issuer)
+    with _Hold(holder, vault):
+        answer = _send(_command("remember"), vault, _remember_kwargs(vault, 961), principal=sender)
+    assert checks, "the save never checked its login"
+    assert answer["queued_write"]["status"] == "accepted"
+    assert answer["queued_write"]["ref"].startswith("exomem://queued-write/")
+
+
 def test_legacy_alias_backfill_skips_logins_without_rotating_access_ids(vault: Path) -> None:
     from exomem.governance.principal import LOCAL_INGRESS_ISSUER_FAMILY
 
@@ -5557,7 +5581,8 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             withhold_notice = False
             change_notice_boundary = True
             changed = await call(writes[2])
-            assert changed["isError"] and ref not in str(changed)
+            assert changed["structuredContent"]["error"]["code"] == "AUTHORIZATION_CHANGED_BEFORE_RESULT"
+            assert ref not in str(changed)
             change_notice_boundary = False
             for write in writes[3:]:
                 noticed = await call(write)
