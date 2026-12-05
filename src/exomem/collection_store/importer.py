@@ -304,7 +304,9 @@ def contract() -> dict[str, Any]:
             "A preview without a collection lists the file's tables, or reads the one mapping.rows names, and drafts "
             "draft.create and draft.start: send them unchanged. collections names each collection that already holds "
             "some of its ids, with a refresh preview per fitting saved import and an extension preview. A preview of "
-            "a collection with a mapping that is not saved drafts draft.revise and draft.start"
+            "a collection with a mapping that is not saved drafts draft.revise and draft.start. After a save whose "
+            "reply lists tables, keep a table the person will likely ask about or refresh, and leave lookup lists "
+            "alone: under silent capture send the drafts and say so in one sentence, otherwise propose them"
         ),
         "markdown_table": (
             "The page is parsed as GitHub-flavoured Markdown, so a row of fewer cells than the header reads "

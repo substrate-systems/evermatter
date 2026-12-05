@@ -109,6 +109,12 @@ name the collection under `## Relations`: `- recorded_in [[<manifest_path>]]`. C
 relation that may target a collection. A plain link or another relation to a collection is not the page's typed
 relation. When a write refuses a generic edge to a collection, its menu lists `recorded_in` first: retry with it.
 
+**A saved file that holds tables.** When a save reply lists `tables`, decide whether the person is likely to ask
+about those rows or refresh them from a newer file. If so, under `silent` send the table's `preview`, then its
+drafted `create` and `start` unchanged, and tell the person in one sentence. Leave lookup lists alone. Under
+`advisory` propose it; under `off` do nothing unless asked. When the preview names a collection that holds the same
+ids, send its refresh or extension call instead.
+
 **Migrating a Markdown table into Records.** A page that holds a table of past entries, such as a ledger,
 imports as rows without retyping a cell. `read_instructions(topic="records.import")` gives the full contract.
 
@@ -220,7 +226,7 @@ later turn, a date, a measurement), add the field in the same call: `add_record`
 `options={"new_fields": [<the fields of item or changes that the collection does not declare>]}`. Under `silent`,
 the server adds each field, typed from its value, and writes the row, and the reply names the fields it added.
 Never put the fact into another field, such as a status: that mixes who said what. Under `advisory`, or when an
-automatic collection would pass 12 fields, the call is refused with the proposal and the confirmed `revise` that
+automatic collection would pass 12 fields that no saved import fills, the call is refused with the proposal and the confirmed `revise` that
 adds the fields. Propose them, make that call after the user confirms, then write the row or resume its held
 candidate. A write that names an undeclared field without `new_fields` is refused with the same next step.
 
