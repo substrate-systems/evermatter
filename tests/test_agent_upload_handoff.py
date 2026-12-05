@@ -2144,6 +2144,27 @@ def test_a_hold_refused_for_room_answers_with_the_retry_hint_and_the_figures(upl
     assert f"{_HARD_FLOOR - _GiB:,} bytes free" in refused.value.reason
 
 
+def test_a_resumable_create_refused_for_room_carries_the_retry_hint_when_waiting_can_help(upload_env, monkeypatch):
+    # Catches an owner's resumable create that turns the refusal for room into a bare 503 with no Retry-After,
+    # where a hold and a ticket's create already carry it.
+    from exomem import media_store, upload_sessions
+
+    vault = upload_env[0]
+    _disk(vault, monkeypatch, free=[_HARD_FLOOR - _GiB])
+    create = {"binding": "owner", "length": len(_TWO_MIB), "sha256": "0" * 64, "target": {}, "max_bytes": 1 << 30}
+
+    monkeypatch.setattr(media_store, "evictable_room", lambda _vault: media_store.Evictable(10 * _GiB))
+    with pytest.raises(upload_sessions.SessionError) as waits:
+        upload_sessions.create(vault, **create)
+    monkeypatch.setattr(media_store, "evictable_room", lambda _vault: media_store.Evictable(0))
+    with pytest.raises(upload_sessions.SessionError) as stays:
+        upload_sessions.create(vault, **create)
+
+    assert (waits.value.code, waits.value.status) == ("MEDIA_SPACE_BUSY", 503)
+    assert waits.value.headers.get("Retry-After")
+    assert stays.value.headers == {}
+
+
 def _open_session(app, descriptor, data, *, request_id=None):
     """The tus creation request that a resumable Source ticket authorises, and the client that sent it."""
     from exomem import upload_sessions

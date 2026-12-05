@@ -99,8 +99,7 @@ class _AllowanceSessionError(upload_sessions.SessionError):
     """A resumable session's allowance answer, with the headers that a busy answer carries."""
 
     def __init__(self, answer: _AllowanceAnswer) -> None:
-        super().__init__(answer.body["code"], answer.body["reason"], answer.status)
-        self.headers = answer.headers
+        super().__init__(answer.body["code"], answer.body["reason"], answer.status, answer.headers)
 
 
 async def _ticket_admission(vault_root: Path, request: Request, ticket: Mapping[str, Any]) -> None:
@@ -2033,7 +2032,7 @@ def register_transfer_routes(
         except add.AddError as exc:
             return _tus_refusal(exc.code, exc.reason, 400)
         except upload_sessions.SessionError as exc:
-            return refused_before_record(exc.code, exc.reason, exc.status, **getattr(exc, "headers", {}))
+            return refused_before_record(exc.code, exc.reason, exc.status, **exc.headers)
         except OSError:
             if ticket is None:
                 raise
@@ -2146,7 +2145,7 @@ def register_transfer_routes(
             new_offset, complete = await run_in_threadpool(patch.close)
         if refusal is not None:
             return _tus_refusal(
-                refusal.code, refusal.reason, refusal.status, **{"Upload-Offset": str(new_offset)}
+                refusal.code, refusal.reason, refusal.status, **refusal.headers, **{"Upload-Offset": str(new_offset)}
             )
         if complete:
             await run_in_threadpool(upload_sessions.start_commit, session, commit)

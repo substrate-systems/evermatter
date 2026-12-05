@@ -115,8 +115,8 @@ def checkpoint_of(root):
 def side_row(root, rel):
     with closing(media_jobs.MediaJobStore(root)._connect(readonly=True)) as conn:
         conn.row_factory = sqlite3.Row
-        return conn.execute("SELECT counted, flagged, reason FROM media_reference_rows WHERE companion_rel = ?",
-                            (rel,)).fetchone()
+        return conn.execute("SELECT counted, flagged, reason, binary_rel FROM media_reference_rows "
+                            "WHERE companion_rel = ?", (rel,)).fetchone()
 
 
 def lag_of(root):
@@ -1010,6 +1010,32 @@ def test_a_bound_page_edited_to_lose_its_binding_keeps_the_total_unknown(stored,
     assert media_bindings.follow_store(stored)
     companion = originals.sidecar_path(path).relative_to(stored).as_posix()
     assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+
+    put_page(store_thread, companion, b"---\ntitle: an owner's edit\n---\n")
+    assert media_bindings.follow_store(stored)
+
+    head = media_bindings.head_total(stored)
+    assert head.state == media_bindings.UNKNOWN
+    assert [blocked for blocked, _reason in head.blockers] == [companion]
+
+
+def test_a_rebuild_keeps_the_original_a_page_lost_so_a_later_edit_cannot_forget_it(stored, selected_store, store_thread):
+    """Catches a rebuild that reads a bound page without its earlier binding: a page edited to a broken reference
+    would get an unknown row that names no original, and the next edit that drops the reference would then leave
+    the total counted with that original's bytes gone. The unknown row names the original, so the total stays
+    unknown until a save restores the binding."""
+    assert media_bindings.recover(stored)
+    path = stored_original(stored, store_thread)
+    assert media_store.offload(stored, path) is not None
+    assert media_bindings.follow_store(stored)
+    companion = originals.sidecar_path(path).relative_to(stored).as_posix()
+    assert media_bindings.head_total(stored).state == media_bindings.COUNTED
+    bound = originals.sidecar_path(path).with_suffix("").relative_to(stored).as_posix()
+
+    put_page(store_thread, companion, b"---\nstored_object:\n  schema: 1\n---\n")
+    assert media_bindings.rebuild(stored)
+    row = side_row(stored, companion)
+    assert (row["counted"], row["flagged"], row["binary_rel"]) == (0, 1, bound), row["reason"]
 
     put_page(store_thread, companion, b"---\ntitle: an owner's edit\n---\n")
     assert media_bindings.follow_store(stored)

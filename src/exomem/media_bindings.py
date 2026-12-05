@@ -1228,6 +1228,9 @@ def _rows_naming(conn: sqlite3.Connection, binaries: Iterable[str]) -> set[str]:
     return found
 
 
+_PRIOR_BATCH = 256  # the pages whose prior binaries one ledger read covers
+
+
 def _published_binaries(conn: sqlite3.Connection, companions: Iterable[str]) -> dict[str, str]:
     companions = tuple(companions)
     found: dict[str, str] = {}
@@ -2438,14 +2441,19 @@ def _rebuild_store(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
 
             prefix = managed_join("")
             pages = trusted_views.source(view.connection, "store_pages")
-            for rel, data in view.connection.execute(
-                    f"SELECT path, body FROM {pages} WHERE path >= ? AND path < ? ORDER BY path",  # noqa: S608
-                    (prefix, prefix + "\U0010ffff")):
-                if _skipped(rel):
-                    continue
-                reading[:] = [rel]
-                take(rel, classify(vault, rel, data, selected=selected, placements=placements, include_retired=True),
-                     owned=True)
+            walk = view.connection.execute(
+                f"SELECT path, body FROM {pages} WHERE path >= ? AND path < ? ORDER BY path",  # noqa: S608
+                (prefix, prefix + "\U0010ffff"))
+            while batch := walk.fetchmany(_PRIOR_BATCH):
+                # A page that was bound before this census and no longer names its original stays unknown (D3): the
+                # prior binary is read for each batch of pages, never one query per page.
+                prior = _published_binaries(conn, (rel for rel, _data in batch))
+                for rel, data in batch:
+                    if _skipped(rel):
+                        continue
+                    reading[:] = [rel]
+                    take(rel, classify(vault, rel, data, selected=selected, placements=placements,
+                                       include_retired=True, prior_binary=prior.get(rel)), owned=True)
             for rel, data, error in _left_out(vault, reading):
                 if data is None:
                     _put_sides(conn, [_unknown(rel, error, flagged=False, owned=False)], table="side_census")
@@ -2467,8 +2475,9 @@ def _rebuild_store(vault: Path, ledger, *, drain: DrainSnapshot | None = None) -
                     "WHERE d.companion_rel = b.companion_rel AND d.binary_rel = b.binary_rel) "
                     "AND NOT EXISTS(SELECT 1 FROM retired_census r "
                     "WHERE r.companion_rel = b.companion_rel AND r.binary_rel = b.binary_rel) "
+                    # Only a row that names a reference keeps the total unknown; one that names none proves nothing.
                     "AND NOT EXISTS(SELECT 1 FROM side_census s "
-                    "WHERE s.companion_rel = b.companion_rel AND s.counted = 0)").fetchall():
+                    "WHERE s.companion_rel = b.companion_rel AND s.counted = 0 AND s.names_reference = 1)").fetchall():
                 if _page_exists(vault, companion):
                     fault(companion, binary, ValueError(_LOST_BINDING))
             for (binary,) in conn.execute("SELECT binary_rel FROM binding_census GROUP BY binary_rel "
