@@ -272,8 +272,8 @@ Keep `/data/.restore-prior-<run ID>` until cellctl's next scheduled backup of th
 ## Restore one original
 
 Use this when `cell-originals-damaged` fires and the owner asks for one stored original from a backup.
-The cell's fixity check restores a `missing` or damaged original from a copy that it finds.
-It reports `missing` or `corrupt_no_copy` when no copy in the cell matches the original's SHA-256.
+The cell's fixity check restores a `missing` or damaged original from a kept copy only: an offer, or a copy that a failed repair kept.
+It reports `missing` or `corrupt_no_copy` when it has no kept copy and no candidate in the cell matches the original's SHA-256.
 The owner's attention item names the original's path, its kind, its expected SHA-256 and the candidate copies it found.
 
 The procedure offers the backup's bytes to the running cell.
@@ -292,12 +292,15 @@ The kind decides what the expected SHA-256 covers:
 2. Set up `kubectl` and `ADMIN_KUBECONFIG` as the export runbook's setup block does.
 3. Set `CELLCTL_PYTHON` as the export runbook does, and run every block from the reviewed release's checkout root.
 4. Set `CELL_ID`, `SNAPSHOT`, `ORIGINAL` (the vault-relative path), `KIND` (`file` or `blob`) and `EXPECTED` (the SHA-256). Choose a snapshot that holds the original.
-5. Run the first block. Expect `offer ready`. The block refuses inside cellctl's backup window, because the backup's prune takes restic's exclusive lock.
-6. Wait for the cell's next fixity pass, up to one hour. A pass that was already running can miss the offer, so allow a second pass.
-7. Run the second block. It removes the Job and its Secret, then prints the cell's `originals` readiness. Expect `unresolved` lower by at least one, because a shared pool object lowers it by each filing that reads it.
-8. If the count is unchanged after two passes, ask the owner for the finding's `kept_copy` route entry.
+5. Read the cell's `originals.unresolved` and note it: `kubectl get --raw "/api/v1/namespaces/exo-cell-$CELL_ID/pods/cell-0:8766/proxy/health/ready" | "$CELLCTL_PYTHON" -I -c 'import json, sys; print("originals", json.dumps(json.load(sys.stdin).get("originals")))'`. Expect `originals` with an `unresolved` count.
+6. Run the first block. Expect `offer ready`. The block refuses inside cellctl's backup window, because the backup's prune takes restic's exclusive lock.
+7. Wait for the cell's next fixity pass, up to one hour. A pass that was already running can miss the offer, so allow a second pass.
+8. Run the second block. It removes the Job and its Secret, then prints the cell's `originals` readiness. Expect `unresolved` lower by at least one than the reading in step 5, because a shared pool object lowers it by each filing that reads it.
+9. If the count is unchanged after two passes, ask the owner for the finding's `kept_copy` route entry.
    - `refused` with `hash_mismatch`, `not_regular` or `unreadable`: the offered copy was unusable. Run the procedure again with an offer from another snapshot.
    - `refused` with `companion_retired` or `read_back_failed`: the filing cannot be restored this way. Record it and stop.
+   - `failed` with a code such as `OSError`: the pass could not read the offered copy into place, for example for want of space. The next pass tries again. Check the volume's free space, then wait for one more pass.
+   - No `kept_copy` entry: an offer that the pass never saw, or one that the sweep removed in a tiny window. Run the procedure again.
 
 The first block stores the request in a Secret, so the Job's spec and log never name the path.
 The Job tries the snapshot's pool object for the digest first, then the file at the path. It keeps the first copy that hashes to the expected SHA-256.
@@ -306,6 +309,7 @@ It prints one line: `offer ready`, or `offer refused: <code>`. Read it with `kub
 - `no_matching_copy`: the snapshot holds no copy that matches. Run the second block, choose another snapshot, and run again.
 - `snapshot_unreadable`: restic cannot read the snapshot. Check `SNAPSHOT`, then check that no prune or other exclusive lock holds the repository.
 - `not_enough_space`: the cell's volume has too little free space for the copy. Grow the volume first.
+- `interrupted`: the cell's server restarted and cleared the offer's staging file. Run the Job again.
 - `invalid_request` or `unsupported_kind`: a value in step 4 is wrong. Correct it.
 
 ```bash

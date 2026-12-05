@@ -77,8 +77,8 @@ from pathlib import Path
 from exomem.governance.principal import library_scope
 from exomem.preserve import MAX_UPLOAD_BYTES, preserve_stream
 vault = Path(os.environ['EXOMEM_VAULT_PATH'])
-start, stop, mean, category, keep = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
-paths, total = [], 0
+start, stop, mean, category = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+count, total = 0, 0
 with library_scope():
     for index in range(start, stop):
         # Seeded by index, so every run draws the same sizes; index 0 is exactly the mean.
@@ -86,9 +86,9 @@ with library_scope():
         size = min(MAX_UPLOAD_BYTES, max(1, drawn))  # preserve refuses a larger upload
         result = preserve_stream(vault, scope='rehearsal', category=category, filename=f'original-{index:05d}.bin',
                                  stream=io.BytesIO(os.urandom(size)), content_type='application/octet-stream')
-        paths.append(result.path)
+        count += 1
         total += size
-print(json.dumps({'first': paths[:keep], 'count': len(paths), 'bytes': total}))
+print(json.dumps({'count': count, 'bytes': total}))
 """
 
 # Runs inside the cell: plain notes with no stored original, which the walk reads past.
@@ -232,15 +232,16 @@ from exomem import original_fixity as fixity
 print(json.dumps({'off': fixity.disabled(), 'status': fixity.status(Path(os.environ['EXOMEM_VAULT_PATH']))}))
 """
 
-# Runs inside the cell: the `originals` block of the readiness answer cellctl reads, and nothing else.
+# Runs inside the cell: whether the cell answers ready, and the `originals` block of the answer cellctl reads.
 READINESS = """
 import json, sys, urllib.error, urllib.request
+ready = True
 try:
     with urllib.request.urlopen(f'http://127.0.0.1:{sys.argv[1]}{sys.argv[2]}', timeout=10) as reply:
         body = reply.read()
 except urllib.error.HTTPError as refused:  # a cell that is not ready still answers with its readiness body
-    body = refused.read()
-print(json.dumps({'originals': json.loads(body).get('originals')}))
+    body, ready = refused.read(), False
+print(json.dumps({'ready': ready, 'originals': json.loads(body).get('originals')}))
 """
 
 
@@ -324,14 +325,25 @@ async def _await_server_pass(ctx: Context, cell_id: str) -> dict:
 _UNSET = object()
 
 
-async def _await_passes(ctx: Context, cell_id: str, count: int = PASSES_TO_WAIT) -> dict:
-    """Wait for the cell's own fixity thread to finish `count` more passes, so one began after the caller's change."""
+def _read_readiness(ctx: Context, cell_id: str) -> dict:
+    """The cell's readiness answer: whether it answers ready, and its `originals` block."""
+    return _in_cell(ctx, cell_id, READINESS, str(CELL_HEALTH_PORT), CELL_READINESS_PATH, what="the readiness read")
+
+
+async def _await_passes(ctx: Context, cell_id: str, count: int = PASSES_TO_WAIT, *,
+                        ready: list[bool] | None = None) -> dict:
+    """Wait for the cell's own fixity thread to finish `count` more passes, so one began after the caller's change.
+
+    With `ready`, each poll also samples whether the cell answers ready, and appends the answer to it.
+    """
 
     deadline = time.monotonic() + SERVER_PASS_TIMEOUT
     baseline: Any = _UNSET
     seen: set[str] = set()
     while True:
         answer = _in_cell(ctx, cell_id, STATUS, what="the fixity status read")
+        if ready is not None:
+            ready.append(_read_readiness(ctx, cell_id)["ready"])
         if answer["off"]:
             raise StepFailure("original fixity is off in the cell")
         last = answer["status"].get("last_pass_at")
@@ -367,14 +379,19 @@ def _shorten_pass_interval(ctx: Context, cell_id: str) -> None:
     ctx.kubectl("rollout", "status", "statefulset/cell", "--namespace", namespace, f"--timeout={ROLLOUT_TIMEOUT}s")
 
 
-async def _await_originals(ctx: Context, cell_id: str, unresolved: int) -> dict | None:
-    """Read the cell's readiness until its `originals` block counts `unresolved`, or the wait ends."""
+async def _await_originals(ctx: Context, cell_id: str, unresolved: int, *, ready: list[bool] | None = None) -> dict | None:
+    """Read the cell's readiness until its `originals` block counts `unresolved`, or the wait ends.
+
+    With `ready`, each read also appends whether the cell answered ready.
+    """
 
     expected = {"state": ORIGINALS_MEASURED, "unresolved": unresolved}
     deadline = time.monotonic() + READINESS_TIMEOUT
     while True:
-        seen = _in_cell(ctx, cell_id, READINESS, str(CELL_HEALTH_PORT), CELL_READINESS_PATH,
-                        what="the readiness read")["originals"]
+        answer = _read_readiness(ctx, cell_id)
+        if ready is not None:
+            ready.append(answer["ready"])
+        seen = answer["originals"]
         if seen == expected or time.monotonic() > deadline:
             return seen
         await asyncio.sleep(5)
@@ -470,7 +487,7 @@ async def run_original_fixity(ctx: Context, plan: FixityPlan) -> dict:
         for start in range(0, plan.originals, SEED_BATCH):
             stop = min(plan.originals, start + SEED_BATCH)
             batch = _in_cell(ctx, cell_id, SEED, str(start), str(stop), str(plan.mean_bytes),
-                             f"fixity-{start // SEED_BATCH:03d}", "0", what="the original seed")
+                             f"fixity-{start // SEED_BATCH:03d}", what="the original seed")
             seeded += batch["count"]
             seeded_bytes += batch["bytes"]
         record["fixture"] = {"originals": seeded, "bytes": seeded_bytes, "notes": plan.notes,
@@ -529,8 +546,11 @@ async def run_original_fixity(ctx: Context, plan: FixityPlan) -> dict:
             check(f"{loss.name}_offer_ready", entry["offer"]["exit_code"] == 0
                   and OFFER_READY in entry["offer"]["printed"])
 
-            await _await_passes(ctx, cell_id)
-            await _await_originals(ctx, cell_id, 0)
+            samples: list[bool] = []  # the cell serves throughout: every read while fixity works must answer ready
+            await _await_passes(ctx, cell_id, ready=samples)
+            await _await_originals(ctx, cell_id, 0, ready=samples)
+            entry["ready_samples"] = {"count": len(samples), "not_ready": samples.count(False)}
+            check(f"{loss.name}_cell_answered_ready_throughout", bool(samples) and all(samples))
             entry["cleanup"] = _run_block(ctx, blocks[1], variables)
             save()
             check(f"{loss.name}_cleanup_block_exit_zero", entry["cleanup"]["exit_code"] == 0)

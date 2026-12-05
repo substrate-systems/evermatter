@@ -6,6 +6,7 @@ flow runs here against a stub `kubectl` and a stub cellctl interpreter.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
@@ -145,3 +146,25 @@ def test_the_second_block_reads_nothing_when_the_request_could_not_be_removed(tm
 
     assert result.returncode != 0 and result.stdout == ""
     assert not [call for call in _calls(tmp_path, "kubectl-calls") if "get --raw" in call]
+
+
+def test_the_wait_for_fixity_samples_whether_the_cell_answers_ready_on_each_poll(monkeypatch):
+    # The spec says the cell answers ready throughout the offer procedure: a sample that is not ready must reach the check.
+    passes = iter(["t0", "t1", "t2"])
+    answers = iter([True, False, True])
+
+    def in_cell(ctx, cell_id, script, *args, what):
+        if script == original_fixity.READINESS:
+            return {"ready": next(answers), "originals": None}
+        return {"off": False, "status": {"last_pass_at": next(passes)}}
+
+    async def no_sleep(seconds):
+        return None
+
+    monkeypatch.setattr(original_fixity, "_in_cell", in_cell)
+    monkeypatch.setattr(original_fixity.asyncio, "sleep", no_sleep)
+    samples: list[bool] = []
+
+    asyncio.run(original_fixity._await_passes(None, CELL_ID, 2, ready=samples))
+
+    assert samples == [True, False, True]

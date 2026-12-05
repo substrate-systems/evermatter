@@ -307,6 +307,39 @@ def test_a_damaged_file_that_hides_a_good_pool_object_goes_to_trash_and_the_fili
     assert [step["source"] for step in finding.meta["route"]] == ["shared_original"]
 
 
+def test_a_hiding_file_whose_bytes_an_earlier_failed_replace_put_in_trash_adds_no_second_trash_copy(
+        vault: Path, tmp_path: Path, monkeypatch) -> None:
+    added = _pooled_capture(vault, tmp_path, monkeypatch, "side-a.txt", TRANSCRIPT)
+    digest = hashlib.sha256(TRANSCRIPT).hexdigest()
+    original_fixity.walk(vault)
+    assert original_fixity.run_pass(vault).outcomes == {"verified": 1}
+    path = vault / added.artifact_path
+    path.write_bytes(DAMAGED)
+    object_path = original_pool.object_path(vault, digest)
+    shared = object_path.read_bytes()
+    object_path.unlink()  # no good object yet: the first attempt installs the offered copy over the file
+    _offer(vault)
+    rename = original_fixity._rename
+
+    def locked(*args, replace: bool = False, **kwargs):
+        if replace:
+            raise PermissionError("held open by another program")
+        return rename(*args, replace=replace, **kwargs)
+
+    monkeypatch.setattr(original_fixity, "_rename", locked)
+    assert original_fixity.run_pass(vault).outcomes == {"corrupt_no_copy": 1}
+    assert _trashed(vault) == [DAMAGED]
+    monkeypatch.setattr(original_fixity, "_rename", rename)
+    with original_pool.prepare(vault, digest, len(shared), held_fs.Chunks(lambda: [shared])) as staged:
+        staged.publish()  # the object is whole again, so the damaged file only hides it
+
+    assert original_fixity.run_pass(vault).outcomes == {"restored": 1}
+
+    assert not path.exists()
+    assert _trashed(vault) == [DAMAGED]
+    assert originals.pooled(vault, added.artifact_path).local_path.read_bytes() == TRANSCRIPT
+
+
 def test_a_deleted_suffixless_original_is_restored_at_its_path_and_never_into_the_pool(
         vault: Path, monkeypatch) -> None:
     """A suffix-less filing keeps an ordinary file: pool-only, its companion would read as a note."""

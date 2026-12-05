@@ -121,6 +121,28 @@ def test_nothing_is_kept_and_the_path_is_not_printed_when_no_copy_matches(archiv
     assert (archive.parent.parent / "termination").read_text() == cell_original_offer.NO_MATCH
 
 
+def test_an_offer_whose_part_file_the_server_removed_ends_with_one_line_and_keeps_nothing(archive, capsys, monkeypatch):
+    """The server's start clears `.part` files: the Job then refuses with a code, not a traceback."""
+    _write(archive, ORIGINAL, PAYLOAD)
+    snapshot = _snapshot(archive)
+    stage = cell_original_offer._stage
+
+    def staged_then_cleared(*args, **kwargs):
+        part = stage(*args, **kwargs)
+        original_fixity.clear_staging(archive)
+        return part
+
+    monkeypatch.setattr(cell_original_offer, "_stage", staged_then_cleared)
+
+    status = _offer(archive, snapshot)
+
+    heard = capsys.readouterr()
+    assert status != 0
+    assert heard.out.strip() == "offer refused: interrupted" and "Traceback" not in heard.err
+    assert not list(_folder(archive).glob("*.kept"))
+    assert (archive.parent.parent / "termination").read_text() == cell_original_offer.INTERRUPTED
+
+
 @pytest.mark.parametrize(("change", "code"), [
     ({"kind": "text"}, cell_original_offer.UNSUPPORTED_KIND),
     ({"path": "Knowledge Base/../../host/secret"}, cell_original_offer.INVALID_REQUEST),

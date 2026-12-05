@@ -161,6 +161,7 @@ def test_damage_without_a_matching_copy_changes_nothing_and_asks_the_owner(vault
     assert _trash(vault) == {}
     [finding] = _findings(vault)
     assert (finding.severity, finding.meta["state"], finding.meta["route"]) == ("error", "corrupt_no_copy", [])
+    assert "restore it from a backup" in finding.proposed_fix and "cell-original-offer" not in finding.proposed_fix
     # The owner sees it without naming the category.
     assert attention.attention(vault, record_surfacing=False).summary.get("original_fixity") == 1
     assert original_fixity.readiness(vault) == {"state": "measured", "unresolved": 1}
@@ -178,8 +179,9 @@ def test_a_deleted_original_is_reported_with_its_copies_and_never_restored(vault
     assert not original.exists()  # the deletion may be deliberate
     [finding] = _findings(vault)
     assert finding.meta["route"] == [{"source": "stored_original", "path": spare.relative_to(vault).as_posix()}]
-    assert "exomem cell-original-offer" in finding.proposed_fix  # the owner learns how the operator restores it
-    assert "operator's offer or a copy that a failed repair kept" in finding.proposed_fix  # both sources of a kept copy
+    assert "restore it from a backup" in finding.proposed_fix  # a step that every install can take
+    assert "support's offer or a failed repair" in finding.proposed_fix  # both sources of a kept copy
+    assert "cell-original-offer" not in finding.proposed_fix  # an internal command is no advice for an owner
     assert original_fixity.readiness(vault) == {"state": "measured", "unresolved": 1}
 
 
@@ -210,6 +212,34 @@ def test_a_deleted_original_is_restored_from_a_kept_copy_outside_the_budget(vaul
     assert (finding.severity, [step["source"] for step in finding.meta["route"]]) == ("info", ["kept_copy"])
     assert original_fixity.readiness(vault) == {"state": "measured", "unresolved": 0}
     assert original_fixity.run_pass(vault, budget=0).outcomes == {}
+
+
+def test_a_kept_copy_that_cannot_be_staged_for_want_of_space_is_named_in_the_route_and_tried_again(
+        vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original.unlink()
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+    kept = _offer(vault)
+    copy_parts = original_fixity._copy_parts
+
+    def full_disk(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "no space left on device")
+
+    monkeypatch.setattr(original_fixity, "_copy_parts", full_disk)
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+
+    assert not original.exists() and kept.exists()
+    [finding] = _findings(vault)
+    assert {"source": "kept_copy", "failed": "OSError"} in finding.meta["route"]  # the runbook reads the code here
+    assert all("refused" not in step for step in finding.meta["route"])
+    monkeypatch.setattr(original_fixity, "_copy_parts", copy_parts)
+
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"restored": 1}
+    assert original.read_bytes() == TRANSCRIPT
 
 
 def test_two_deleted_originals_of_one_digest_both_come_back_from_one_kept_copy(vault: Path) -> None:

@@ -731,6 +731,9 @@ def _restore_from_kept(vault: Path, row: Row, offered: Identity, reading: str, p
             _refuse(vault, row, staged, offered)
         else:
             result.rescheduled += 1  # No fault of the copy: the next pass tries it again.
+            # The code is for the operator's runbook to read; it is no refusal, so the next pass tries again.
+            _record(vault, row, state=MISSING, identity=row.identity, route=[
+                *(step for step in row.route if step.get("source") != KEPT_COPY), {**copy, "failed": staged}])
         return False
     try:
         if reading == originals.POOL_OBJECT:
@@ -1156,6 +1159,8 @@ def _drop_unneeded_kept_copies(vault: Path, connection: sqlite3.Connection) -> N
             if sha256 not in needed:
                 kept = kept_path(vault, sha256)
                 with suppress(OSError):
+                    # The identity is read again here, just before the unlink. An offer that lands in the tiny window
+                    # between this read and the unlink is lost, which costs one offer that runbook step 9 repeats.
                     if Identity.of(kept.lstat()) == kept_copies[sha256]:
                         kept.unlink(missing_ok=True)
 
@@ -1478,7 +1483,8 @@ def _trash_over_pool_object(vault: Path, row: Row, hashed: _Hashed, staged: None
     """Move a damaged file to Trash, so that its filing reads the good shared object; nothing is written (design D4).
 
     The binding and the file are checked again under the vault guard. The file itself moves, by its identity, so a
-    write that lands after the check is in Trash with the rest.
+    write that lands after the check is in Trash with the rest. `kept` names the Trash copy that an earlier failed
+    replace left of these same bytes, and then no second copy is made: the file is only removed.
     """
     from . import media_store
 
@@ -1492,6 +1498,11 @@ def _trash_over_pool_object(vault: Path, row: Row, hashed: _Hashed, staged: None
                 if damaged.version() != hashed.version:
                     raise _Changed
                 written = {target.name: damaged.identity}
+                if kept is not None:
+                    # An earlier failed replace already put these bytes in Trash: the file only goes, as `_install` does.
+                    filesystem.unlink(damaged).require()
+                    filesystem.flush_directory(parent).require()
+                    return
             trashed.append(_trash_changed(vault, filesystem, parent, target.name, written, row, hashed, cause))
 
 
@@ -1720,20 +1731,21 @@ def _fix(state: str) -> str:
                 "in Trash. This item clears when the check verifies the original again, which takes up to one "
                 f"verification cycle ({cycle_seconds() / 86400:g} days).")
     if state == MISSING:
-        return ("Each route entry is a candidate copy that Evermatter has not read. In a Cloud cell the operator "
-                "restores the original with `exomem cell-original-offer`, which leaves one verified copy for the "
-                "next check to put back where the filing reads it. Evermatter restores a missing original only "
-                "from a kept copy, which is an operator's offer or a copy that a failed repair kept, because the "
-                "deletion may be deliberate. An entry marked refused names a kept copy that the check will not use "
-                "again until a new offer.")
+        return ("Each route entry is a candidate copy that Evermatter has not read. Check a candidate's SHA-256 and "
+                "copy it back to the path, or restore the file from a backup. On Evermatter Cloud, ask support to "
+                "restore it from a backup. Evermatter restores a missing original only from a kept copy, because the "
+                "deletion may be deliberate. A kept copy, from support's offer or a failed repair, restores it on "
+                "the next check. An entry marked refused names a kept copy that the check will not use again until "
+                "a new offer.")
     return ("Restore the file from a backup, or copy a candidate from the route after checking its SHA-256. "
+            "On Evermatter Cloud, ask support to restore it from a backup. "
             "A replica entry names an encrypted object in a store: decrypt it with the identity of its key version. "
             "An entry marked failed says why fixity did not restore from it; owner_restores means its store is not "
             "immediate, so the owner retrieves it, and quarantined means a check found its bytes damaged. An entry "
             "with a code verified but could not be put in place, and the next pass tries it again from a copy that "
-            "it keeps (kept_copy), so it downloads nothing twice. In a Cloud cell the operator can also restore it "
-            "with `exomem cell-original-offer`; a kept_copy entry marked refused names an offered copy that the "
-            "check will not use again until a new offer. "
+            "it keeps (kept_copy), so it downloads nothing twice. A kept copy, from support's offer or a failed "
+            "repair, restores the original on the next check; a kept_copy entry marked refused names an offered "
+            "copy that the check will not use again until a new offer. "
             "A vault_store entry is the store's own page: settle the held item with keep-store. "
             "The original is as Evermatter found it.")
 

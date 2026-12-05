@@ -52,6 +52,7 @@ STATE_UNAVAILABLE = "state_unavailable"
 NO_MATCH = "no_matching_copy"
 NOT_ENOUGH_SPACE = "not_enough_space"
 STAGE_FAILED = "stage_failed"
+INTERRUPTED = "interrupted"  # the server's start removed the `.part` file before it was put in place: run the Job again
 # The kinds whose bytes a kept copy can hold: a text original is a Source page, which an operator cannot restore.
 OFFERED_KINDS = (original_fixity.FILE, original_fixity.BLOB)
 
@@ -168,8 +169,14 @@ def offer(request: dict[str, str], vault: Path, *, seconds: float = OFFER_SECOND
         except OSError as error:
             raise _Refused(STAGE_FAILED) from error
         if staged is not None:
-            os.replace(staged, kept)
-            private_state.sync_directory(kept.parent)
+            try:
+                os.replace(staged, kept)
+                private_state.sync_directory(kept.parent)
+            except FileNotFoundError as error:
+                raise _Refused(INTERRUPTED) from error
+            except OSError as error:
+                staged.unlink(missing_ok=True)
+                raise _Refused(STAGE_FAILED) from error
             return
     raise _Refused(NO_MATCH)
 
