@@ -2036,12 +2036,20 @@ Cloud's gateway takes every file in one request, so it keeps its own limit. A
 file above `EVERMATTER_UPLOAD_SESSION_MAX_BYTES` is refused before any byte,
 and the refusal names that setting.
 
-Two settings bound uploads on a personal server. `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`
-(default 10 GiB) is the largest file that one upload may hold, on every route.
-`EVERMATTER_UPLOAD_MAX_BYTES` (default 100 MB, Cloudflare's edge cap on one request
-body) is the most that one `/upload` request carries; a larger file goes in parts.
-It never exceeds the first setting. Raise it only when no proxy with a smaller
-body cap sits in front of the listener.
+Three settings bound uploads on a personal server. `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`
+(default 10 GiB) is the largest file that one upload may hold, on every route
+except an import archive (below). `EVERMATTER_UPLOAD_MAX_BYTES` (default 100 MB) is
+the most that one `/upload` request carries; a larger file goes in parts. It never
+exceeds the first setting. `EVERMATTER_UPLOAD_EDGE_MAX_BYTES` (default 100 MB,
+Cloudflare's edge cap on one request body) is the most that an `upload_files`
+ticket sends in one request; a ticket sends a larger file in parts even when the
+second setting is higher. Raise the second and third settings only when no proxy
+with a smaller body cap sits in front of the listener.
+
+An import archive has a lower bound. `upload_files` with lane `import` refuses an
+archive larger than `EVERMATTER_IMPORT_MAX_EXPANDED_BYTES` (default 512 MiB), the
+most that one import unpacks, before any byte is sent. A zip member above 2 GiB
+is refused when the archive is unpacked.
 
 A Source capability does not grant read access to its destination. If governance
 withholds the custody receipt, the session retains the bytes and reports

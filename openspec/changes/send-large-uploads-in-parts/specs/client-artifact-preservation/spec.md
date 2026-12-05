@@ -35,23 +35,23 @@ When a Source request to `upload_files` specifies `size_bytes` above the one-sho
 
 ### Requirement: Every personal upload lane sends a large file in parts
 
-When `upload_files` on a personal server declares `size_bytes` above the single-request limit and within the per-file limit, the tool SHALL return a resumable handoff for the Evidence, Source and import lanes. Its `next` steps SHALL open the session, send the file in parts and check the result, as POSIX shell lines that need only `sh` and `curl`. The session SHALL end as a one-request send under the same ticket ends.
+When `upload_files` on a personal server declares `size_bytes` above the ticket's request limit and within the per-file limit, the tool SHALL return a resumable handoff for the Evidence, Source and import lanes. Its `next` steps SHALL open the session, send the file in parts and check the result, as POSIX shell lines that need only `sh` and `curl`. The session SHALL end as a one-request send under the same ticket ends.
 
 #### Scenario: Held Evidence sent in parts from a shell
 
-- **WHEN** an agent asks for Evidence above the single-request limit and runs the `open`, `send` and `check` lines in order
+- **WHEN** an agent asks for Evidence above the request limit and runs the `open`, `send` and `check` lines in order
 - **THEN** the check reports a held file with the declared digest and size
 - **AND** `save_evidence` with that file stores the exact bytes
 
 #### Scenario: An Evidence ticket that names its destination
 
-- **WHEN** an agent asks for Evidence above the single-request limit with a scope and a category, and runs the three lines
+- **WHEN** an agent asks for Evidence above the request limit with a scope and a category, and runs the three lines
 - **THEN** the session saves the file there
 - **AND** the ticket's status reports `saved` with the same digest
 
 #### Scenario: An import archive sent in parts
 
-- **WHEN** an agent sends an import archive above the single-request limit through the three lines
+- **WHEN** an agent sends an import archive above the request limit through the three lines
 - **THEN** `imports.file` with the ticket's token finds the archive and unpacks its files
 
 #### Scenario: A file above the old 2 GiB session default
@@ -60,9 +60,31 @@ When `upload_files` on a personal server declares `size_bytes` above the single-
 - **THEN** the tool returns a resumable handoff
 - **AND** the listener opens a session for the declared length
 
-### Requirement: One setting bounds a file on every upload route
+#### Scenario: A login that cannot open an upload in parts
 
-On a standalone server, `EXOMEM_UPLOAD_SESSION_MAX_BYTES` SHALL bound one file on every upload route: an upload session, a plain `/upload` request on either listener, a held upload and a pulled file handle. Its default SHALL be 10 GiB. No single-request limit SHALL exceed it. The tool SHALL refuse a declared file above it with `TOO_LARGE` and name the file's size, the limit and the setting.
+- **WHEN** a login without the owner's unrestricted access declares a file above the request limit
+- **THEN** `upload_files` refuses with `UPLOAD_HANDOFF_UNAVAILABLE`
+- **AND** the reason says that this login cannot open an upload in parts, that the owner's login can, and which size goes in one request
+
+#### Scenario: A send page ticket above the request limit without a digest
+
+- **WHEN** an agent asks for an Evidence ticket with a destination and no `expected_sha256`, for a file above the request limit
+- **THEN** `upload_files` refuses with `INVALID_UPLOAD_HANDOFF`
+- **AND** the reason says that a sandbox can send the file in parts with its digest, or that the person can run `evermatter attach` on the server
+
+### Requirement: A ticket stays within the proxy edge's request limit
+
+A ticket SHALL send in one request at most the smaller of `EXOMEM_UPLOAD_MAX_BYTES` and `EXOMEM_UPLOAD_EDGE_MAX_BYTES`, whose default SHALL be 100 MiB, and SHALL send a larger declared file in parts.
+
+#### Scenario: A raised single-request setting
+
+- **WHEN** `EXOMEM_UPLOAD_MAX_BYTES` is 1 GiB, the edge setting is unset, and an agent declares a file of 200 MiB
+- **THEN** `upload_files` returns a resumable handoff
+- **AND** with the edge setting also at 1 GiB, it returns a one-request ticket
+
+### Requirement: One setting bounds a file on the session, request, hold and pull routes
+
+On a standalone server, `EXOMEM_UPLOAD_SESSION_MAX_BYTES` SHALL bound one file in an upload session, a plain `/upload` request on either listener, a held upload and a pulled file handle. Its default SHALL be 10 GiB. No single-request limit SHALL exceed it. The tool SHALL refuse a declared file above it with `TOO_LARGE` and name the file's size, the limit and the setting.
 
 #### Scenario: A file above the setting
 
@@ -74,3 +96,21 @@ On a standalone server, `EXOMEM_UPLOAD_SESSION_MAX_BYTES` SHALL bound one file o
 
 - **WHEN** the setting is below `EXOMEM_UPLOAD_MAX_BYTES`
 - **THEN** one request on the public and the loopback listener carries at most the setting
+
+### Requirement: An import ticket refuses an archive larger than one import unpacks
+
+`upload_files` with lane `import` SHALL refuse a declared `size_bytes` above `EXOMEM_IMPORT_MAX_EXPANDED_BYTES` with `ARCHIVE_TOO_LARGE`, before any byte is sent, and SHALL name the limit and the setting. `imports.file` SHALL keep refusing an archive that unpacks past that setting, and a zip member above 2 GiB.
+
+#### Scenario: An archive above the expansion cap
+
+- **WHEN** the setting is unset and an agent declares an import archive of 512 MiB and one byte
+- **THEN** `upload_files` refuses with `ARCHIVE_TOO_LARGE`, naming `EVERMATTER_IMPORT_MAX_EXPANDED_BYTES`
+
+### Requirement: A held session's commit keeps one copy of the file
+
+A held session's commit SHALL give its verified part a name in the hold store without copying its bytes where the volume allows, so the file is one copy on disk until a save makes the vault's copy. Where it must copy, it SHALL check the room for that copy first.
+
+#### Scenario: A file saved on arrival
+
+- **WHEN** a destination ticket's session commits and starts its save
+- **THEN** the private state holds one copy of the file
