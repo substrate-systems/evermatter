@@ -43,10 +43,11 @@ def test_default_compute_policy_is_host_cooperative(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.parametrize(
-    ("workers", "admission"), [("2", 1), ("3", 1), ("4", 2), ("8", 4), ("16", 4)]
+    ("workers", "admission", "store_reads"),
+    [("2", 1, 1), ("3", 1, 1), ("4", 2, 2), ("8", 4, 6), ("16", 4, 13), ("64", 4, 55)],
 )
 def test_sync_override_matrix_preserves_general_capacity(
-    monkeypatch: pytest.MonkeyPatch, workers: str, admission: int
+    monkeypatch: pytest.MonkeyPatch, workers: str, admission: int, store_reads: int
 ) -> None:
     monkeypatch.setenv("EXOMEM_SYNC_WORKERS", workers)
 
@@ -55,6 +56,11 @@ def test_sync_override_matrix_preserves_general_capacity(
     assert policy.model_admission == admission
     assert policy.sync_workers - policy.model_admission >= 1
     assert policy.model_admission <= policy.sync_workers // 2
+    # Store reads grow with the workers (design D6), and from three workers the reads that run and the reserve
+    # stay below them.
+    assert policy.store_read_slots == store_reads
+    if policy.sync_workers > 2:
+        assert policy.store_read_slots + policy.store_read_reserve < policy.sync_workers
 
 
 @pytest.mark.parametrize(

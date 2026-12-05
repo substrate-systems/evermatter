@@ -1937,6 +1937,7 @@ class OperationAuthorization:
                 (cid, query.remaining_record_visits(limit) + 1),
             ).fetchone()[0]
             query.charge_record_visits(rows, limit)
+            query.summary_rows[cid] = rows
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         visible = hashlib.sha256(b"exomem.collection-summary-visible.v1\0" + selection.manifest.basis.fingerprint.encode())
         if selection.uniform_rows_complete is not None:
@@ -2317,10 +2318,11 @@ class OperationAuthorization:
         if head is not None:  # Its manifest is withheld from this caller.
             self.refuse_manifest(head[0])
         if not complete:
-            from ..query_engine.runtime import current_queued_checkpoint
+            from ..query_engine.runtime import records_deadline
 
-            if current_queued_checkpoint() is not None:
-                # Admit the manifest by point read. The adapter pays for the catalog when it reads rows.
+            if records_deadline() is not None:
+                # Admit the manifest by point read. The adapter pays for the catalog when it reads rows,
+                # under the Records row-visit allowance (design D11).
                 manifest = self.manifest_subject(cid)
                 if self.decision(manifest).level < 6:
                     self.refuse()
@@ -3357,7 +3359,7 @@ class OperationAuthorization:
             QueryLimits,
             charge_queued_record_visits,
             current_deadline,
-            current_queued_checkpoint,
+            records_deadline,
             records_refusal,
         )
         limits = QueryLimits()
@@ -3390,7 +3392,7 @@ class OperationAuthorization:
         if release.released:
             charge_queued_record_visits(release.rows)
             uniform = release.released == release.rows
-            batch_subjects = not uniform and query is not None and current_queued_checkpoint() is not None
+            batch_subjects = not uniform and records_deadline() is not None
             if batch_subjects:
                 # The filtered payload pass revisits canonical policy metadata for each row.
                 charge_queued_record_visits(release.rows)
@@ -3410,7 +3412,7 @@ class OperationAuthorization:
                     rows.extend(batch)
         rows.sort(key=_key_order)
         held = {subject.row_id for subject, decision in release.held if decision.level >= 6}
-        if current_queued_checkpoint() is not None:
+        if records_deadline() is not None:
             from . import typed_storage
 
             charge_queued_record_visits(sum(row["encoding"] != typed_storage.JSON_V1 for row in rows))

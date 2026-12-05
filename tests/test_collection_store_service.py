@@ -2038,9 +2038,12 @@ def test_contended_records_keep_packing_within_one_query_allowance(service, monk
 
 
 def test_detached_records_rechecks_empty_policy_inside_the_body_snapshot(service, monkeypatch):
+    """A release rule that lands after routing withholds the detached page. One fresh snapshot then reads by the
+    ordinary release path, beside the held store thread (design D4)."""
     from concurrent.futures import ThreadPoolExecutor
 
     from test_governance_egress import write_rule, write_scope
+    from test_records_reads_last_commit import with_spans
 
     root, server = service.root, runtime._server(service.root)
     query = dict(action="query", collection=CID, columns=["title"])
@@ -2051,8 +2054,8 @@ def test_detached_records_rechecks_empty_policy_inside_the_body_snapshot(service
         occupied.set()
         assert release.wait(5)
 
-    def change_after_routing():
-        admitted = permits()
+    def change_after_routing(**checked):
+        admitted = permits(**checked)
         if admitted and not installed.is_set():
             write_scope(root, paths="Unrelated/**")
             write_rule(root, ceiling=0, audience=OWNER.audience_id)
@@ -2066,13 +2069,14 @@ def test_detached_records_rechecks_empty_policy_inside_the_body_snapshot(service
             with monkeypatch.context() as held:
                 held.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
                 held.setattr(server, "permits_records_snapshot", change_after_routing)
-                with pytest.raises(OpError) as refused:
-                    call(root, "record_memory", **query)
-            assert installed.is_set() and refused.value.code == "QUERY_RELEASE_CHANGED"
+                reply, spans = with_spans(lambda: call(root, "record_memory", **query))
+            names = {span["name"].split("@", 1)[0] for span in spans}
+            assert installed.is_set() and not holder.done()
+            assert "store.read_inside.restricted_release" in names and "store.call" not in names
         finally:
             release.set()
             holder.result(timeout=5)
-    assert call(root, "record_memory", **query)["rows"][0]["title"] == "Canonical"
+    assert reply["rows"] == call(root, "record_memory", **query)["rows"]
 
 
 def test_a_records_query_returns_during_an_active_derivation_slice(service, monkeypatch):
@@ -2534,7 +2538,11 @@ def keep_legacy_summary_encoding(monkeypatch, condition):
 ))], indirect=True)
 @pytest.mark.usefixtures("keep_legacy_summary_encoding")
 def test_a_summary_that_cannot_use_bounded_selection_uses_ordinary_dispatch(service, monkeypatch, condition):
+    """An old encoding queues for the store thread. A release that differs by row reads by the ordinary release path
+    on its own snapshot, beside the held store thread (task 4.2)."""
     from concurrent.futures import ThreadPoolExecutor
+
+    from test_records_reads_last_commit import with_spans
 
     from exomem.collection_store import typed_storage
     from exomem.governance import lifecycle
@@ -2564,9 +2572,14 @@ def test_a_summary_that_cannot_use_bounded_selection_uses_ordinary_dispatch(serv
             assert occupied.wait(5)
             with monkeypatch.context() as short:
                 short.setattr(service.manager, "_mutation_timeout_seconds", 0.25)
-                with pytest.raises(OpError) as busy:
-                    call(root, "record_memory", **query)
-            assert busy.value.code == "COLLECTION_STORE_BUSY"
+                if condition == "old-encoding":
+                    with pytest.raises(OpError) as busy:
+                        call(root, "record_memory", **query)
+                    assert busy.value.code == "COLLECTION_STORE_BUSY"
+                else:
+                    reply, spans = with_spans(lambda: call(root, "record_memory", **query))
+                    assert reply["rows"] == expected["rows"] and not held.done()
+                    assert "store.read_inside.restricted_release" in {span["name"].split("@", 1)[0] for span in spans}
         finally:
             release.set()
             held.result(timeout=5)
@@ -2596,8 +2609,8 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
     initial_timeouts = []
     reading_thread = None
 
-    def can_refresh():
-        return (refresh != "authority_changed" or not release.is_set()) and permits_records_snapshot()
+    def can_refresh(**checked):
+        return (refresh != "authority_changed" or not release.is_set()) and permits_records_snapshot(**checked)
 
     def open_reader(path, *, busy_timeout_ms):
         if threading.get_ident() == reading_thread:
@@ -2644,9 +2657,11 @@ def test_records_release_rechecks_a_contributor_rewritten_during_final_authority
             assert fresh["snapshot"] != original["snapshot"]
             assert refresh_timeouts == [0]
         elif refresh == "authority_changed":
-            with pytest.raises(OpError) as stopped:
-                reading.result(timeout=5)
-            assert stopped.value.code == "QUERY_RELEASE_CHANGED" and refresh_timeouts == []
+            # A caller that the Records snapshot proof no longer covers rereads by the ordinary release path, on the
+            # read's one fresh snapshot (task 4.2), on its own thread. The fresh try opens two query readers: the
+            # snapshot of its admission and collection check, then the ordinary read's query session (design D5).
+            fresh = reading.result(timeout=5)
+            assert [row["title"] for row in fresh["rows"]] == ["Replacement"] and len(refresh_timeouts) == 2
         else:
             with pytest.raises(OpError) as stopped:
                 reading.result(timeout=5)
@@ -2895,7 +2910,9 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
 
     def record_release(*args, **kwargs):
         result = append_event(*args, **kwargs)
-        if threading.get_ident() == reader_thread and kwargs["event_type"] == "disclosure":
+        # A receipt that names no outcome claims no release.
+        if threading.get_ident() == reader_thread and kwargs["event_type"] == "disclosure" \
+                and kwargs["payload"].get("outcomes"):
             appended.append(result["event_id"])
         return result
 
@@ -2967,23 +2984,32 @@ def test_records_receipt_admission_rechecks_the_page_after_filtering(service, mo
         finally:
             free_store.set()
             deliver.set()
-        if hide:
+        if change in {"withhold-off-page", "access-after-proof"}:
+            # The ordinary release path decides the changed rules on the read's one fresh snapshot (task 4.2).
+            fresh = reading.result(timeout=5)
+        elif hide:
             try:
                 with pytest.raises((CollectionStoreError, OpError)) as held:
                     reading.result(timeout=5)
             finally:
                 if change in {"lifecycle-marker", "lifecycle-after-proof"}:
                     marker.unlink(missing_ok=True)
-            assert held.value.code == "QUERY_RELEASE_CHANGED"
+            # A host requirement that the reader sees but cannot read withholds the collection on that snapshot.
+            assert held.value.code == ("COLLECTION_NOT_FOUND" if change == "host-ceiling" else "QUERY_RELEASE_CHANGED")
         else:
             # A publication step keeps the lease, so it never refuses the fresh snapshot.
             fresh = reading.result(timeout=5)
             assert len(appended) == 1
+    if change in {"withhold-off-page", "access-after-proof"}:
+        # Only the fresh snapshot's page has a receipt: the page decided under the earlier rules is withheld.
+        assert len(appended) == 1
+        after = call(root, "record_memory", **query)
+        assert (fresh["total_matched"], fresh["rows"]) == (after["total_matched"], after["rows"])
+        if change == "withhold-off-page":
+            assert fresh["total_matched"] == 1 and [row["title"] for row in fresh["rows"]] == ["Before"]
+        return
     if hide:
         assert appended == []
-        if change == "withhold-off-page":
-            fresh = call(root, "record_memory", **query)
-            assert fresh["total_matched"] == 1 and [row["title"] for row in fresh["rows"]] == ["Before"]
         return
     assert fresh["snapshot"] != original["snapshot"]
     assert [row["title"] for row in fresh["rows"] if row.get("target_path") == page] == ["After"]

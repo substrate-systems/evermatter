@@ -2061,7 +2061,8 @@ def query_collection_and_links(
             else:
                 if (getattr(writer.handle, "query_snapshot", None) is not None
                         and not writer._operation.permits_records_snapshot()):
-                    raise connection.RecordsSnapshotIneligible("restricted_caller")
+                    # A release that differs by row reads by the ordinary path on this same commit.
+                    raise connection.RecordsSnapshotIneligible("restricted_release", beside=True)
                 manifest = writer._collection(collection, facade_profile=semantic_profile)[1]
                 policy = writer._operation.policy
                 authorize_path = writer._operation.allows_file
