@@ -3433,17 +3433,22 @@ class MediaJobStore:
         try:
             clauses = " OR ".join("lower(last_error) LIKE ?" for _ in COMPUTE_RUNTIME_MARKERS)
             # A returned job is no work before its retry time; the supervisor's forced
-            # recheck finds it within a minute after. Speech that waits for subtitles is no
-            # work either, because the child would not claim it (`speech_waits_for_subtitles`).
-            waiting = sorted(media_engines.SPEECH_KINDS) if _speech_waits_for_subtitles(conn) else []
-            work = conn.execute(
-                f"SELECT 1 FROM jobs WHERE {_ORDINARY_JOB} AND (state = 'running' OR (" + _CLAIMABLE
-                + f" AND media_type NOT IN ({', '.join('?' for _ in waiting)}))) "
-                "AND NOT EXISTS (SELECT 1 FROM media_job_results "
-                "WHERE media_job_results.job_id = jobs.id) "
-                "UNION ALL SELECT 1 FROM jobs WHERE state = 'running' AND media_type = ? LIMIT 1",
-                (time.time(), *waiting, PREVIEW_MEDIA_TYPE),
-            ).fetchone()
+            # recheck finds it within a minute after.
+            def ordinary_work(skipped: list[str]):
+                return conn.execute(
+                    f"SELECT 1 FROM jobs WHERE {_ORDINARY_JOB} AND (state = 'running' OR (" + _CLAIMABLE
+                    + f" AND media_type NOT IN ({', '.join('?' for _ in skipped)}))) "
+                    "AND NOT EXISTS (SELECT 1 FROM media_job_results "
+                    "WHERE media_job_results.job_id = jobs.id) "
+                    "UNION ALL SELECT 1 FROM jobs WHERE state = 'running' AND media_type = ? LIMIT 1",
+                    (time.time(), *skipped, PREVIEW_MEDIA_TYPE),
+                ).fetchone()
+
+            work = ordinary_work([])
+            # Speech that waits for subtitles is no work, because the child would not claim it
+            # (`speech_waits_for_subtitles`). Only found work pays for the second look.
+            if work is not None and _speech_waits_for_subtitles(conn):
+                work = ordinary_work(sorted(media_engines.SPEECH_KINDS))
             if work is None and media_engines.preview_generation_enabled():
                 work = conn.execute(
                     f"SELECT 1 FROM jobs INDEXED BY {_PREVIEW_DUE_INDEX} "
