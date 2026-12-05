@@ -770,7 +770,6 @@ class ClaimIndex:
             with reserved_paths._identity_coordination_scope(
                 self.vault_root,
                 descriptor_ids=("claims-store",),
-                identity_may_change=False,
             ):
                 with reserved_paths._sqlite_owner_target_scope(
                     self.vault_root,
@@ -1074,7 +1073,7 @@ def publication_current(vault_root: Path, rel_path: str, checksum: str | None) -
     if not path.exists():
         return checksum is None
     with reserved_paths._subsystem_authority_scope("claims"):
-        with reserved_paths._identity_coordination_scope(vault_root, descriptor_ids=("claims-store",), identity_may_change=False):
+        with reserved_paths._identity_coordination_scope(vault_root, descriptor_ids=("claims-store",)):
             with reserved_paths._sqlite_owner_target_scope(vault_root, path, "claims-store", create=False) as retained:
                 conn = _sqlite_connect_owned(f"{retained.as_uri()}?mode=ro", uri=True)
                 try:
