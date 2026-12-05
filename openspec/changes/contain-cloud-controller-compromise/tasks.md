@@ -61,6 +61,6 @@
 
 ## 9. Controller seccomp
 
-- [ ] 9.1 Generate `cellctl`'s profile from containerd's default minus the D10 families. Render it through `cellctl.seccompProfile`, install and label it through the k3s role, and run every rehearsal's `cellctl` under it with a probe of the removed calls.
-- [ ] 9.2 Operator: install the profile on every node, deploy with `cellctl.seccompProfile=Localhost`, and confirm `cellctl`'s rollout and a clean pass.
+- [ ] 9.1 Generate `cellctl`'s profile from containerd's default minus the D10 calls. Render it through `cellctl.seccompProfile`, install and label it through the k3s role, refuse an upgrade with no labelled node, and run the rehearsal's `cellctl` under it. Evidence: a P3 run on the pull request shows `cellctl` ready under the profile and every probed call refused.
+- [ ] 9.2 Operator, after D3 enforcement (task 4.2): install the profile on every node and run P3 on the release to deploy. Then deploy with `cellctl.seccompProfile=Localhost`. Evidence: `cellctl`'s rollout completes, and its pass log shows no syscall error through one backup window.
 - [ ] 9.3 Give cells the same shape, after the image builder and the cell specs that require `RuntimeDefault` are settled.

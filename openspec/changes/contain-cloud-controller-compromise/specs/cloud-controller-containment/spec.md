@@ -378,9 +378,9 @@ When the operator enables it, `cellctl`'s Pod SHALL run under a seccomp profile 
 - **WHEN** `cellctl` runs under the profile and a process in its container calls `splice`, `ptrace`, `msgget` or `memfd_create`, or opens an `AF_TIPC` socket
 - **THEN** the call fails with `EPERM`, and an `AF_INET` socket still opens
 
-#### Scenario: A node lacks the profile
-- **WHEN** the operator enables the profile and no amd64 node carries the label for its digest
-- **THEN** `cellctl`'s Pod stays Pending, and no cell stops serving
+#### Scenario: No node holds the profile
+- **WHEN** the operator upgrades the platform with the profile enabled and no amd64 node carries the label for its digest
+- **THEN** the upgrade refuses before it changes `cellctl`, and the running `cellctl` keeps its current profile
 
 #### Scenario: The generated profile drifts
 - **WHEN** the committed profile differs from what the generator produces
