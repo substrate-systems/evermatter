@@ -37,6 +37,7 @@ from exomem import (
     working_set_heat,
     working_set_index,
 )
+from exomem import vault as product_vault
 
 from ..incidents.store import store_unit
 from ..isolation import REPO_ROOT, child_env, server_alive
@@ -176,6 +177,8 @@ SERVER_OWN: tuple[tuple[str, Callable[[str], bool]], ...] = (
         "both stay compared",
         lambda path: (
             path.rpartition("/")[2].startswith((".graph-rebuild-", ".embeddings."))
+            # A search index rebuild writes a temporary twin beside the index; the product's own name check.
+            or product_vault.is_lexical_rebuild_runtime_file_name(path.rpartition("/")[2])
             or _family(
                 GRAPH_SIDECAR,
                 ".refs.sqlite",
