@@ -639,11 +639,11 @@ The store SHALL key each stored page path and binary path with one fold: Unicode
 - **THEN** the commit is refused with `CASE_COLLISION`, naming `files` and `Files`
 
 ### Requirement: A governed commit refuses a case twin of a path it newly occupies
-A governed commit SHALL check each path it newly occupies (a created page, a moved page's destination, a new binary record, a moved binary's destination) and each folder spelling that one of them introduces. It SHALL refuse with `CASE_COLLISION`, naming the spelling to use, when a key equals that of another remaining spelling or of another new path of the commit. It SHALL NOT check an edit of an existing path. A case-only rename SHALL succeed.
+A governed commit SHALL check each path it newly occupies (a created page, a moved page's destination, a new binary record, a moved binary's destination) and each folder spelling that one of them introduces. It SHALL refuse with `CASE_COLLISION` when a key equals that of another remaining spelling or of another new path of the commit. It SHALL NOT check an edit of an existing path. A case-only rename SHALL succeed.
 
 #### Scenario: A create beside a page that differs only by case is refused
 - **WHEN** a governed commit creates `Notes/foo.md` while the store holds `Notes/Foo.md` (commit level)
-- **THEN** the commit is refused with `CASE_COLLISION`, naming `Notes/foo.md` and `Notes/Foo.md`
+- **THEN** the commit is refused with `CASE_COLLISION`, naming `Notes/foo.md` and `Notes/Foo.md` and asking for another name
 - **AND** the store's revision does not change
 
 #### Scenario: A create in a folder that differs only by case is refused
@@ -669,7 +669,7 @@ The case check SHALL read rows by key. For each new path it SHALL read the rows 
 - **AND** each query of the check searches the key index
 
 ### Requirement: Validation reads the same keys before any bytes land
-The names function and folder steering SHALL read the keys of every spelling of a folder before any bytes land. A new folder whose key an existing folder holds SHALL be steered to the existing spelling, and a new file whose key an existing file holds SHALL take a numbered suffix. A door that takes its path from its caller, such as a create, a move or an upload, SHALL refuse what the commit would refuse, with the commit's own code and advice, before any write.
+The names function and folder steering SHALL read the keys of every spelling of a folder before any bytes land. A new folder whose key an existing folder holds SHALL be steered to the existing spelling, and a new file whose key an existing file holds SHALL take a numbered suffix. A door that takes its path from its caller, such as a create, a move or an upload, SHALL refuse what the commit would refuse, with the commit's advice, before any write.
 
 #### Scenario: A governed create in a third spelling is steered to an existing spelling
 - **WHEN** a governed write creates `GARDEN/d.md` in a store that holds `Garden/a.md` and `garden/b.md`
@@ -727,6 +727,11 @@ A store that holds case twins SHALL start. A write into either existing spelling
 - **WHEN** `store-mode status` or the doctor reads a store that holds no case keys, because no build with them has opened it
 - **THEN** the figure is `unknown` and the doctor says the twins are not counted yet and asks for a restart
 - **AND** the doctor reports no store failure
+
+#### Scenario: A twin that shares one file with the other spelling stays held without a choice
+- **WHEN** the filesystem folds case, the store holds `x.md` and `X.md`, and the projector holds `X.md` because its file holds the bytes of `x.md`
+- **THEN** the held item lists no resolution and names `x.md`
+- **AND** a keep-mine or keep-store resolution of it is refused with `CASE_COLLISION`, and neither page nor the file changes
 
 ### Requirement: The migration preflight refuses case twins
 The migration preflight SHALL refuse a vault that holds case twins, a folder split included, with `CASE_COLLISION`. The refusal SHALL name each pair and the rename that resolves it: the path-variants merge, or a hand rename where path-variants declines. The dry run, the managed upgrade and the first-start migration SHALL each run it, and the vault SHALL stay in file mode.

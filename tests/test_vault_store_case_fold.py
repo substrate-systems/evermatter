@@ -26,7 +26,7 @@ from exomem.collection_store import connection, schema
 from exomem.collection_store.writer import CollectionWriter
 from exomem.create_file import CreateFileError
 from exomem.vault_portability import PortabilityError, case_twins, check_path_collisions
-from exomem.vault_store import case_check, importer, mode, path_keys, projector, read, write
+from exomem.vault_store import case_check, held, importer, mode, path_keys, projector, read, write
 
 NOTES = "Knowledge Base/Notes"
 SPLIT_UPPER, SPLIT_LOWER = f"{NOTES}/Garden/a.md", f"{NOTES}/garden/b.md"
@@ -399,12 +399,13 @@ def _volume_folds_case(directory: Path) -> bool:
         probe.unlink()
 
 
-def test_a_twin_page_is_held_and_never_written_over_the_file_that_the_other_spelling_projected(stored, writer):  # noqa: F811
+def test_a_twin_page_is_held_unresolvable_and_never_written_over_the_file_that_the_other_spelling_projected(stored, writer):  # noqa: F811
     """Where the volume folds case, two stored spellings open one file, which a hard link stands for here.
 
     The importer leaves the twin's path to the projector while its write is queued. The projector finds the
     other spelling's bytes at that path: it holds them as an outside edit and leaves the file and both stored
-    pages as they are.
+    pages as they are. Keep-mine would import the other page's bytes as the twin's, and keep-store would write
+    the twin over the other page's file, so the hold lists no choice and a resolve refuses both.
     """
     twin = f"{NOTES}/alpha.md"
     twin_body = BODY.replace(b"Seed", b"Twin")
@@ -421,6 +422,16 @@ def test_a_twin_page_is_held_and_never_written_over_the_file_that_the_other_spel
     assert report.held == 1 and not report.deferred
     assert (stored / ALPHA).read_bytes() == projected and (stored / twin).read_bytes() == projected
     assert rows(stored, "SELECT path FROM store_held") == [(twin,)]
+    assert rows(stored, "SELECT sha256 FROM store_pages WHERE path = ?", twin) == [(sha(twin_body),)]
+
+    (item,) = held.list_held(stored)
+    assert item.choices == () and f"`{ALPHA}`" in item.blocked
+    for choice in (held.KEEP_MINE, held.KEEP_STORE):
+        with pytest.raises(OpError) as refused:
+            held.resolve_held(stored, twin, choice, why="keep one", seen=item.item_version, writer=writer)
+        assert refused.value.code == case_check.COLLISION
+    assert (stored / ALPHA).read_bytes() == projected
+    assert rows(stored, "SELECT sha256 FROM store_pages WHERE path = ?", ALPHA) == alpha_sha
     assert rows(stored, "SELECT sha256 FROM store_pages WHERE path = ?", twin) == [(sha(twin_body),)]
 
 
