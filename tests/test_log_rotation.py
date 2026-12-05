@@ -9,10 +9,14 @@ history is preserved byte-exact, just relocated.
 
 from __future__ import annotations
 
+import datetime as dt
 from pathlib import Path
 
 import pytest
 
+from exomem import add as add_module
+from exomem import preserve as preserve_module
+from exomem import schema as schema_module
 from exomem import vault as vault_module
 from exomem.vault import (
     LOG_ROTATE_KEEP_ENTRIES,
@@ -108,6 +112,38 @@ def test_write_log_entry_triggers_rotation(
     assert archives, "write_log_entry should have triggered a rotation"
     live = (vault / "Knowledge Base" / "log.md").read_text(encoding="utf-8")
     assert "rotation trigger probe" in live  # the new entry stays live
+
+
+def test_a_source_save_rotates_a_log_past_the_threshold(
+    vault: Path, source_schema: schema_module.SourceSchema, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Saves are the log's most frequent writer; one that skipped rotation let the log grow without bound."""
+    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    log_file, seeded = _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, "\n")
+
+    add_module.add(vault, source_schema, content="Tide table notes.", source_type="session", title="Tide tables")
+
+    live = log_file.read_text(encoding="utf-8")
+    assert live.count("## [") == LOG_ROTATE_KEEP_ENTRIES
+    assert "Tide tables" in live  # the new entry stays live
+    (archive,) = (vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md")
+    assert archive.read_text(encoding="utf-8").endswith(seeded[seeded.index(_entry(LOG_ROTATE_KEEP_ENTRIES - 1)):])
+
+
+def test_an_evidence_capture_rotates_a_log_past_the_threshold(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evidence captures write the log on their own path; one that skipped rotation let the log grow without bound."""
+    monkeypatch.setenv("EXOMEM_LOG_ROTATE_BYTES", "1000")
+    log_file, _ = _seed_log(vault, LOG_ROTATE_KEEP_ENTRIES + 5, "\n")
+
+    preserve_module.preserve(
+        vault, scope="Harbour", category="letters", filename="tide-notice.txt",
+        content="The tide table moved an hour.", today=dt.date(2026, 1, 2),
+    )
+
+    live = log_file.read_text(encoding="utf-8")
+    assert live.count("## [") == LOG_ROTATE_KEEP_ENTRIES
+    assert "tide-notice.txt" in live  # the new entry stays live
+    assert len(list((vault / "Knowledge Base" / "_archive" / "logs").glob("log-*.md"))) == 1
 
 
 def test_log_rotation_plan_is_pure_deterministic_and_replay_stable(

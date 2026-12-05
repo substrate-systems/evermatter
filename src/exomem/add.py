@@ -74,6 +74,7 @@ from .vault import (
     filename_adjusted_warning,
     kb_root,
     parse_frontmatter,
+    plan_log_content,
     read_guarded_text,
     refuse_busy_if_planned_write_moved,
     render_wikilink_target,
@@ -2090,17 +2091,25 @@ def _derived_index_writes(
 
     kb = kb_root(vault_root)
     effect_admitted = connector_boundary.effect_admission(vault_root)
-    return [
+    derived = [
         (role, write) for role, write in (
             ("index", PlannedWrite(
                 path=indexes.sources_index_path(vault_root), content=update.sources_index_content,
                 guard=update.sources_index_guard,
             )),
             ("index", PlannedWrite(path=kb / "index.md", content=top_index_content, guard=update.top_index_guard)),
-            ("operation-log", PlannedWrite(path=kb / "log.md", content=update.log_content, guard=update.log_guard)),
         )
         if effect_admitted(write.path)
     ]
+    if effect_admitted(kb / "log.md"):
+        # The log write carries its rotation, as every other log writer's does, so saves keep the live log
+        # bounded. The final text names the archive: a retry of the same write plans the same archive.
+        log_plan = plan_log_content(
+            vault_root, log_text=update.log_content, live_guard=update.log_guard,
+            operation_token="source-log:" + hashlib.sha256(update.log_content.encode("utf-8")).hexdigest(),
+        )
+        derived.extend(("operation-log", write) for write in log_plan.writes)
+    return derived
 
 
 def revision_activity_writes(

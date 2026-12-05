@@ -11891,7 +11891,7 @@ def _find_log_separator(log_text: str) -> tuple[int, str]:
     file leaves CRLF behind, and the separator then carries a CR before each
     LF. Both callers degrade silently when the lookup misses: `prepend_log_entry`
     appends the entry at the bottom instead of below the header, and
-    `_plan_log_content` stops rotating and lets the log grow unbounded, which
+    `plan_log_content` stops rotating and lets the log grow unbounded, which
     puts every write back to O(log size). Return the separator that actually
     matched so callers keep the file's own newlines.
     """
@@ -11977,14 +11977,17 @@ def _log_rotate_bytes() -> int:
     return LOG_ROTATE_BYTES_DEFAULT
 
 
-def _plan_log_content(
+def plan_log_content(
     vault_root: Path,
     *,
     log_text: str,
     live_guard: PathGuard,
     operation_token: str,
 ) -> LogWritePlan:
-    """Plan deterministic rotation for already-final live-log bytes."""
+    """Plan writing already-final live-log bytes, with the deterministic rotation that their size calls for.
+
+    A writer of the live log plans through here, so its write rotates a log that has passed the threshold.
+    """
     root = Path(vault_root)
     log_file = kb_root(root) / "log.md"
     token_hash = hashlib.sha256(operation_token.encode("utf-8")).hexdigest()
@@ -12106,7 +12109,7 @@ def plan_log_entries(
             provenance=provenance,
             machine_generated=machine_generated,
         )
-    return _plan_log_content(
+    return plan_log_content(
         vault_root,
         log_text=updated,
         live_guard=live_guard,
@@ -12339,7 +12342,7 @@ def rotate_log_if_needed(vault_root: Path) -> str | None:
         if not log_file.exists() or log_file.stat().st_size <= _log_rotate_bytes():
             return None
         text, live_guard = read_guarded_text(vault_root, log_file)
-        plan = _plan_log_content(
+        plan = plan_log_content(
             vault_root,
             log_text=text,
             live_guard=live_guard,
