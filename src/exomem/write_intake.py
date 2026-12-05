@@ -3784,8 +3784,9 @@ def _unsettled_sentence(names: list[str], own: int, own_failed: int,
         sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
                          f"named, then redeem {each} with the call in its entry.")
     if own_failed and not cloud:
-        sentences.append("The owner clears a failed save with `evermatter intake dismiss <ref>` on the machine "
-                         "that hosts the vault. It can only be cleared there.")
+        # The agent prepares a dismissal and only the person confirms it; the local command is in the diagnostics.
+        sentences.append(f"If the person no longer wants {_plural(own_failed, 'that save', 'one of those saves')}, "
+                         "you can prepare its dismissal for them to confirm.")
     return " ".join(sentences)
 
 
@@ -3956,6 +3957,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         **({"unmatched_failed": older_unresolved} if older_unresolved else {}),
         # An older own failure is counted but not named; the owner's local list names it.
         **({"next_step": "evermatter intake list"} if not cloud and (others or older_unresolved or older_own) else {}),
+        # The person's own way to remove a failed save; each save's `ref` is in `saves`.
+        **({"dismiss_command": "evermatter intake dismiss <ref>"} if own_failed and not cloud else {}),
     }
     if diagnostics:
         block["diagnostics"] = diagnostics
