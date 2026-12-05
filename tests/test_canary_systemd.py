@@ -119,7 +119,9 @@ def installed(tmp_path, configuration, monkeypatch):
         "TEST_TOKEN",
     ]
     properties = {
-        (monitor.SERVICE, "Unit"): dict(ActiveState="inactive", InvocationID=list(invocation)),
+        (monitor.SERVICE, "Unit"): dict(
+            ActiveState="inactive", InvocationID=list(invocation), NeedDaemonReload=False
+        ),
         (monitor.SERVICE, "Service"): dict(
             ExecStart=[[str(configuration["observer_python"]), arguments]],
             EnvironmentFiles=[[str(configuration["environment_file"]), False]],

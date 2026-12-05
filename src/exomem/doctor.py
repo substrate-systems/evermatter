@@ -4545,17 +4545,13 @@ def _check_recall_canary() -> DoctorCheck:
             else "`python -I -m exomem.canary_systemd upgrade` with the service's own interpreter"
         )
         if serving is not None and observer != serving:
-            message = (
-                f"Read-only MCP canary: not measuring the serving release. Its observer runs "
-                f"{observer}, and the service serves {serving}."
-            )
+            message = f"Read-only MCP canary: not measuring the serving release (observer {observer}, serving {serving})."
             remedy = f"Move the observer to the serving release: run {retry}."
         else:
             message = (
-                f"Read-only MCP canary: not measuring the serving release yet. The observer moved "
-                f"to {observer} and has not reported since."
+                f"Read-only MCP canary: not measuring the serving release yet (observer {observer}, no report since the move)."
             )
-            remedy = f"It reports after its next scheduled run. If this stays after that, run {retry}."
+            remedy = f"Check again after the observer's next scheduled run. If the warning stays, run {retry}."
     return _check("recall.canary", level, message, remedy, details=observed)
 
 

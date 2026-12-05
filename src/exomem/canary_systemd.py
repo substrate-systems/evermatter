@@ -515,12 +515,14 @@ def refresh(*, observer_python: Path, unit_dir: Path | None = None) -> dict:
 
 
 def _runs_from(python: Path) -> bool:
-    """Whether the loaded unit runs this interpreter; a unit that cannot be read counts as yes."""
+    """Whether the unit runs, or may run after its next reload, this interpreter; an unreadable unit counts as yes."""
     try:
         installed, _, _ = _configuration(_properties(SERVICE, "Service"), check_cases=False)
+        # A refresh can write the unit file and fail before systemd reloads it; the next reload runs the file's interpreter.
+        reload_pending = bool(_properties(SERVICE, "Unit").get("NeedDaemonReload", True))
     except Exception:  # noqa: BLE001 - when the unit cannot be read, the environment it may use stays
         return True
-    return installed == python
+    return installed == python or reload_pending
 
 
 def upgrade(*, unit_dir: Path | None = None) -> dict:
