@@ -224,7 +224,8 @@ def append(writer, row, manifest, declared, arguments):
         body = ""
     records._validate_body(body)
     records._refuse_excluded_authored_names(values)
-    values, coerced = records.coerce_supplied(manifest, values)
+    coerce = planning.coerce_supplied if declared.kind == "intended" else records.coerce_supplied
+    values, coerced = coerce(manifest, values)
     if manifest.storage.strategy == "markdown-log" and body:
         raise collections.CollectionError("UNREPRESENTABLE_RECORD_BODY", "markdown-log storage cannot represent item bodies")
     if declared.kind == "intended":
@@ -286,7 +287,8 @@ def update(writer, row, manifest, declared, arguments):
     if refresh and manifest.record_presentation is None and manifest.item_presentation is None:
         raise collections.CollectionError("INVALID_RECORD_PRESENTATION", "collection has no presentation recipe")
     records._refuse_excluded_authored_names(changes)
-    changes, coerced = records.coerce_supplied(manifest, changes)
+    coerce = planning.coerce_supplied if declared.kind == "intended" else records.coerce_supplied
+    changes, coerced = coerce(manifest, changes)
     old_values = json.loads(before["values_json"])
     final = dict(old_values)
     if declared.kind == "intended":
