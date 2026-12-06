@@ -101,7 +101,7 @@ def test_ingress_bypassed_is_a_terminal_refusal_with_actionable_remediation() ->
     error = cli_ops.error_dict(op_error)
     assert error["code"] == "INGRESS_BYPASSED"
     assert cli_ops.http_status_for(error["code"]) == 403
-    assert "EXOMEM_EDGE_STAMP_ENFORCE=0" in error["remediation"]
+    assert "EVERMATTER_EDGE_STAMP_ENFORCE=0" in error["remediation"]
 
 
 @pytest.mark.parametrize(

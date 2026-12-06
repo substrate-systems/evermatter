@@ -65,7 +65,7 @@ def elsewhere_remedy(order) -> str:
     claim = LEGACY_CLAIM if order.decision is None else order.decision.id
     return (
         f"{start} If that root is gone, stop every service, set "
-        "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN and run "
+        "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN and run "
         f"`evermatter store-mode release --apply --claim {claim} --why REASON` on this root."
     )
 
@@ -93,8 +93,8 @@ def require_supported_lease(config) -> None:
         raise connection.CollectionStoreError(
             MULTI_HOST,
             "this vault's pages live in the collection store, which nothing copies between hosts, so writer "
-            "authority must stay on this host: set EXOMEM_WRITER_LEASE_TOPOLOGY=single-host with a loopback "
-            f"EXOMEM_WRITER_LEASE_URL, or run {ROLLBACK} to return the pages to files")
+            "authority must stay on this host: set EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host with a loopback "
+            f"EVERMATTER_WRITER_LEASE_URL, or run {ROLLBACK} to return the pages to files")
 
 
 def require_no_governance_catalog(vault_root: Path) -> None:

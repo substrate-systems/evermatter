@@ -36,7 +36,7 @@ from mcp.shared.exceptions import McpError
 from .http import Resolver
 from .substrate import MCP_URL, OAUTH_CLIENT_ID, PUBLIC_BASE_URL
 
-SCOPES = "exomem.read exomem.write"
+SCOPES = "evermatter.read evermatter.write"
 
 
 class _HiddenInputs(html.parser.HTMLParser):

@@ -1815,7 +1815,7 @@ def start(vault_root: Path) -> threading.Thread | None:
     """Start the fixity daemon. Idempotent: a second call returns the live one."""
     global _thread
     if disabled():
-        log.info("original fixity disabled by EXOMEM_DISABLE_ORIGINAL_FIXITY")
+        log.info("original fixity disabled by EVERMATTER_DISABLE_ORIGINAL_FIXITY")
         return None
     with _LOCK:
         if _thread is not None and _thread.is_alive():

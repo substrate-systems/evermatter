@@ -349,7 +349,7 @@ def register_rest_facade(
             return (
                 _rest_err(
                     "REST_DISABLED",
-                    "REST API is off: set EXOMEM_REST_API_KEY to enable the /api/* facade",
+                    "REST API is off: set EVERMATTER_REST_API_KEY to enable the /api/* facade",
                     503,
                 ),
                 None,
@@ -798,7 +798,7 @@ def register_rest_facade(
     @mcp_app.custom_route("/api/openapi.json", methods=["GET"])
     async def _api_openapi(request: Request) -> JSONResponse:  # noqa: ARG001
         if not rest_enabled:
-            return _rest_err("REST_DISABLED", "set EXOMEM_REST_API_KEY to enable", 503)
+            return _rest_err("REST_DISABLED", "set EVERMATTER_REST_API_KEY to enable", 503)
         paths: dict = {}
         response_schemas: dict[str, Any] = {}
         for cmd in rest_commands:

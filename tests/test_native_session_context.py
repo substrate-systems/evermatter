@@ -24,7 +24,7 @@ import pytest
 from hook_requests import answer_requests
 
 from exomem import context_refs, server
-from exomem._hooks import exomem_retrieve_nudge as hook
+from exomem._hooks import evermatter_retrieve_nudge as hook
 
 SESSION = "native-session"
 SUBJECT = "Check the adapter decisions we made about the depot schedule"
@@ -112,7 +112,7 @@ def _prompt(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 
 
 def _log_text(tmp_path: Path) -> str:
-    return (tmp_path / "hook-home" / "exomem-retrieve-nudge.log").read_text(encoding="utf-8")
+    return (tmp_path / "hook-home" / "evermatter-retrieve-nudge.log").read_text(encoding="utf-8")
 
 
 def test_the_first_prompt_gets_the_session_blocks_before_the_activation_text(

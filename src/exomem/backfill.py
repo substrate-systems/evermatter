@@ -350,12 +350,12 @@ def backfill_media(
     diarize_default = extract._diarize_enabled()
     if rediarize and not diarize_default:
         log_fn(
-            "EXOMEM_DIARIZE is off; re-diarizing only recordings that request speaker labels"
+            "EVERMATTER_DIARIZE is off; re-diarizing only recordings that request speaker labels"
         )
     if retime and not semantic_segments.semantic_segments_enabled():
         log_fn(
-            "--retime requested but EXOMEM_SEMANTIC_SEGMENTS is not enabled; "
-            "skipping re-timing (set EXOMEM_SEMANTIC_SEGMENTS=1)"
+            "--retime requested but EVERMATTER_SEMANTIC_SEGMENTS is not enabled; "
+            "skipping re-timing (set EVERMATTER_SEMANTIC_SEGMENTS=1)"
         )
         retime = False
     # Warm the text-embedding model BEFORE any A/V extraction runs. Diarization

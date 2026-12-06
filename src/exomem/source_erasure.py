@@ -28,7 +28,7 @@ class SourceErasurePolicy(BaseModel):
             raise OpError(
                 "SOURCE_ERASURE_POLICY_UNAVAILABLE",
                 "Source erasure policy is unavailable",
-                "Set EXOMEM_SOURCE_ERASURE_POLICY to an object with an enabled_systems array of nonempty strings.",
+                "Set EVERMATTER_SOURCE_ERASURE_POLICY to an object with an enabled_systems array of nonempty strings.",
             ) from None
 
     def revision(self) -> str:

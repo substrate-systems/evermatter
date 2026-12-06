@@ -1702,7 +1702,7 @@ def test_a_summary_create_on_a_cloud_cell_names_no_remedy_its_tenant_cannot_appl
         call(root, "record_memory", action="create", manifest_path=DAILY_PATH, manifest_text=DAILY_TEXT,
              why="summary")
     assert refused.value.code == admission.COORDINATION_REQUIRED
-    assert "EXOMEM_WRITER_LEASE_URL" not in refused.value.reason
+    assert "EVERMATTER_WRITER_LEASE_URL" not in refused.value.reason
     assert not connection.store_path(root).exists()
 
 

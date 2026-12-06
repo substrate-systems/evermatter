@@ -1848,7 +1848,7 @@ def verifier_admission() -> VerifierAdmission:
         return VerifierAdmission(
             False,
             "gate-off",
-            detail="EXOMEM_CLAIM_POLARITY_NLI is not set (default off).",
+            detail="EVERMATTER_CLAIM_POLARITY_NLI is not set (default off).",
             ignored_model_env=ignored,
         )
     pin = _active_pin()

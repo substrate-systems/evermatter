@@ -192,7 +192,7 @@ def _claude_hooks(root: Path, target: Path) -> None:
     for stem in ("retrieve-nudge", "capture-nudge", "continuation-checkpoint"):
         # The registrations use Python exec form; local-install shell launchers
         # are unused here and their computed paths block directory validation.
-        filename = f"exomem_{stem.replace('-', '_')}.py"
+        filename = f"evermatter_{stem.replace('-', '_')}.py"
         shutil.copyfile(root / "src/exomem/_hooks" / filename, hooks / filename)
     # The self-hosted credential module reads local credentials and builds the
     # authenticated REST requests. The hooks load it only when it is deployed,
@@ -207,7 +207,7 @@ def _claude_hooks(root: Path, target: Path) -> None:
     registrations = {}
     for event, stem, matcher in events:
         args = [
-            f"${{CLAUDE_PLUGIN_ROOT}}/hooks/exomem_{stem.replace('-', '_')}.py",
+            f"${{CLAUDE_PLUGIN_ROOT}}/hooks/evermatter_{stem.replace('-', '_')}.py",
             "--client",
             "claude",
             "--hook-home-env",
@@ -387,7 +387,7 @@ def build_packages(
                     "By default the capture check runs after a turn that lands work (a commit, "
                     "push, merge, pull request or a file handed over). To check after each "
                     "substantial reply instead, within a short per-session cooldown, set "
-                    "`EXOMEM_PROMINENCE=maximal` in the session's environment.\n"
+                    "`EVERMATTER_PROMINENCE=maximal` in the session's environment.\n"
                 )
         if provider == "claude":
             manifest = {

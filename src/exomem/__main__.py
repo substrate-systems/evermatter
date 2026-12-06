@@ -208,7 +208,7 @@ def _unsupported_platform_refusal(raw: list[str]) -> str | None:
     support = held_fs.platform_support()
     if support.supported:
         return None
-    command = raw[0] if raw else "exomem"
+    command = raw[0] if raw else "evermatter"
     return (
         f"evermatter: {command} cannot run here. {support.reason}. "
         "Run `evermatter doctor` for the full report."
@@ -230,7 +230,7 @@ def _vault_flag_value(raw: list[str]) -> str | None:
 def _bind_vault_flag(raw: list[str]) -> Exception | None:
     """Bind the managed root of the vault this command reads, so it reads that vault's layout.
 
-    The vault is the one `--vault` names, else `EXOMEM_VAULT_PATH`, the order every command applies.
+    The vault is the one `--vault` names, else `EVERMATTER_VAULT_PATH`, the order every command applies.
     A process serves a single vault (design L2), and many commands read the vault path without
     `resolve_vault`, so they would read a `root` vault as `nested`. Return the failure when the vault
     cannot say its layout, else None. `_run_command` refuses a subcommand that declares that it reads
@@ -358,7 +358,7 @@ def _build_auth_session_authority():
     env_compat.promote_legacy()
     base_url = os.environ.get("EXOMEM_BASE_URL", "").strip().rstrip("/")
     if not base_url:
-        raise ValueError("EXOMEM_BASE_URL is required for session administration")
+        raise ValueError("EVERMATTER_BASE_URL is required for session administration")
     from .server_auth import build_session_authority
 
     return build_session_authority(base_url=base_url)
@@ -411,7 +411,7 @@ def _local_owner_identity():
     login = os.environ.get("EXOMEM_GITHUB_USERNAME", "").strip()
     if not raw_id.isascii() or not raw_id.isdigit() or not login:
         raise ValueError(
-            "issue-local needs EXOMEM_GITHUB_USER_ID and EXOMEM_GITHUB_USERNAME "
+            "issue-local needs EVERMATTER_GITHUB_USER_ID and EVERMATTER_GITHUB_USERNAME "
             "(the owner identity)"
         )
     return SessionIdentity(github_user_id=int(raw_id), github_login=login)
@@ -430,7 +430,7 @@ def _write_private_token(path: Path, bearer: str) -> None:
 
 
 def _issue_local_main(args: argparse.Namespace) -> int:
-    """`exomem auth issue-local`: mint a local client session into a 0600 file.
+    """`evermatter auth issue-local`: mint a local client session into a 0600 file.
 
     The token is never printed or logged. A file that cannot be written leaves
     no usable session behind: the new session is revoked before returning.
@@ -702,7 +702,7 @@ def _save_main(argv: list[str], *, client_factory=None, upload_transport=None) -
 
 
 def _attach_main(argv: list[str], *, transport=None) -> int:
-    """`exomem attach <file>`: send a file's bytes to the local `/upload`.
+    """`evermatter attach <file>`: send a file's bytes to the local `/upload`.
 
     Bytes, never a path: the service never reads the caller's filesystem.
     The request goes only to literal loopback, with a local client token, and
@@ -760,10 +760,10 @@ def _attach_main(argv: list[str], *, transport=None) -> int:
         "(evidence -> preserve_artifacts, source -> capture_source)",
     )
     parser.add_argument(
-        "--token-file", default="", help="local client token file (default $EXOMEM_LOCAL_TOKEN_FILE)"
+        "--token-file", default="", help="local client token file (default $EVERMATTER_LOCAL_TOKEN_FILE)"
     )
     parser.add_argument(
-        "--port", default="", help="local listener port (default $EXOMEM_LOCAL_PORT)"
+        "--port", default="", help="local listener port (default $EVERMATTER_LOCAL_PORT)"
     )
     parser.add_argument(
         "--handoff-file", default="", help="upload handoff JSON from this MCP session"
@@ -1303,7 +1303,7 @@ def _serve_main(argv: list[str]) -> int:
     parser.add_argument(
         "--host",
         default=None,
-        help="Bind address for HTTP transports (default: $EXOMEM_HOST, else 127.0.0.1; "
+        help="Bind address for HTTP transports (default: $EVERMATTER_HOST, else 127.0.0.1; "
         "fronted by Cloudflare Tunnel). Set 0.0.0.0 to also serve a direct Tailscale/LAN route.",
     )
     parser.add_argument(
@@ -1344,7 +1344,7 @@ def _studio_main(argv: list[str]) -> int:
     parser.add_argument(
         "--url",
         default=os.environ.get("EXOMEM_BASE_URL", "http://127.0.0.1:8765"),
-        help="Evermatter service base URL (default: $EXOMEM_BASE_URL or http://127.0.0.1:8765)",
+        help="Evermatter service base URL (default: $EVERMATTER_BASE_URL or http://127.0.0.1:8765)",
     )
     parser.add_argument(
         "--open",
@@ -1396,7 +1396,7 @@ def _tui_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=None,
-        help="vault root override for this session (default: $EXOMEM_VAULT_PATH)",
+        help="vault root override for this session (default: $EVERMATTER_VAULT_PATH)",
     )
     parser.add_argument(
         "--no-mouse",
@@ -1439,7 +1439,7 @@ def _backfill_media_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help="vault root (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EVERMATTER_VAULT_PATH)",
     )
     parser.add_argument(
         "--dry-run",
@@ -1456,20 +1456,20 @@ def _backfill_media_main(argv: list[str]) -> int:
         "--rediarize",
         action="store_true",
         help="add speaker labels to existing unlabeled recordings. An explicit recording choice "
-        "takes precedence over EXOMEM_DIARIZE in this shell.",
+        "takes precedence over EVERMATTER_DIARIZE in this shell.",
     )
     parser.add_argument(
         "--retime",
         action="store_true",
         help="re-extract audio/video transcribed before timed transcripts (extracted_by "
         "without '+timed') so they gain per-segment [m:ss] lines — the substrate for "
-        "semantic segments. Requires EXOMEM_SEMANTIC_SEGMENTS set in this shell (the CLI "
+        "semantic segments. Requires EVERMATTER_SEMANTIC_SEGMENTS set in this shell (the CLI "
         "does not read .env). One re-extraction serves --retime and --rediarize together. "
         "Re-timing a labeled recording requires an enabled speaker-label choice so it keeps its labels.",
     )
     args = parser.parse_args(argv)
     if not args.vault:
-        print("backfill-media: set --vault or EXOMEM_VAULT_PATH", file=sys.stderr)
+        print("backfill-media: set --vault or EVERMATTER_VAULT_PATH", file=sys.stderr)
         return 2
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -1508,13 +1508,13 @@ def _index_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help="vault root (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EVERMATTER_VAULT_PATH)",
     )
     parser.add_argument(
         "--scope",
         choices=("kb", "vault"),
         default=None,
-        help="index scope override; default reads EXOMEM_INDEX_SCOPE (else 'kb'). "
+        help="index scope override; default reads EVERMATTER_INDEX_SCOPE (else 'kb'). "
         "'vault' indexes the whole vault, not just the managed root.",
     )
     parser.add_argument(
@@ -1539,7 +1539,7 @@ def _index_main(argv: list[str]) -> int:
     )
     args = parser.parse_args(argv)
     if not args.vault:
-        print("index: set --vault or EXOMEM_VAULT_PATH", file=sys.stderr)
+        print("index: set --vault or EVERMATTER_VAULT_PATH", file=sys.stderr)
         return 2
     # Refuse BEFORE any graph claim is taken. Two processes contending for the
     # same graph ownership is not slow, it soft-deadlocks: the 2026-08 incident
@@ -1562,7 +1562,7 @@ def _index_main(argv: list[str]) -> int:
             f"for this vault (operation={owner.get('operation')!r}, "
             f"held {owner.get('age_seconds')}s). Two processes contending for the "
             "graph claim soft-deadlock rather than sharing it.\n"
-            "index: take a stop window — stop the exomem service, run this drain "
+            "index: take a stop window — stop the Evermatter service, run this drain "
             "to completion, then restart the service.",
             file=sys.stderr,
         )
@@ -1581,7 +1581,7 @@ def _index_main(argv: list[str]) -> int:
     if not args.dry_run:
         if os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
             print(
-                "index: EXOMEM_DISABLE_EMBEDDINGS is set; nothing to embed",
+                "index: EVERMATTER_DISABLE_EMBEDDINGS is set; nothing to embed",
                 file=sys.stderr,
             )
             return 2
@@ -1623,9 +1623,9 @@ def _index_main(argv: list[str]) -> int:
 
 
 def _prominence_main(argv: list[str]) -> int:
-    """`exomem prominence [off|light|balanced|maximal]` — how much Evermatter speaks up.
+    """`evermatter prominence [off|light|balanced|maximal]` — how much Evermatter speaks up.
 
-    Orthogonal to `exomem mode`, which governs machine footprint. Shares the same
+    Orthogonal to `evermatter mode`, which governs machine footprint. Shares the same
     config file so one write can never drop the other's setting. Torch-free, so it
     stays instant.
     """
@@ -1699,7 +1699,7 @@ def mode_config_path():
 
 
 def _mode_main(argv: list[str]) -> int:
-    """`exomem mode [quiet|normal|performance]` — show or set the per-machine compute mode.
+    """`evermatter mode [quiet|normal|performance]` — show or set the per-machine compute mode.
 
     Torch-free (no vault, no model import) so it stays instant. Writing persists to
     ~/.exomem/config.json, which the running server picks up live within ~10s and CLI
@@ -1768,7 +1768,7 @@ def _mode_main(argv: list[str]) -> int:
     except OSError:
         print(
             f"mode: could not persist {mode_mod.config_path()}; grant Modify permission "
-            "to the invoking account or change EXOMEM_CONFIG_PATH",
+            "to the invoking account or change EVERMATTER_CONFIG_PATH",
             file=sys.stderr,
         )
         return 1
@@ -1832,7 +1832,7 @@ def _dreamer_main(argv: list[str]) -> int:
 
         print(
             f"dreamer: could not persist {mode_mod.config_path()}; grant Modify permission "
-            "to the invoking account or change EXOMEM_CONFIG_PATH",
+            "to the invoking account or change EVERMATTER_CONFIG_PATH",
             file=sys.stderr,
         )
         return 1
@@ -1866,7 +1866,7 @@ def _status_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help="vault root (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EVERMATTER_VAULT_PATH)",
     )
     parser.add_argument("--json", action="store_true", help="emit stable JSON")
     args = parser.parse_args(argv)
@@ -1962,13 +1962,13 @@ def _doctor_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=None,
-        help="vault root (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EVERMATTER_VAULT_PATH)",
     )
     parser.add_argument(
         "--profile",
         choices=("lean", "hybrid", "standard", "media", "remote", "ha"),
         default=None,
-        help="capability profile to validate (default: infer from EXOMEM_PROFILE, else lean)",
+        help="capability profile to validate (default: infer from EVERMATTER_PROFILE, else lean)",
     )
     parser.add_argument("--json", action="store_true", help="emit stable JSON")
     parser.add_argument(
@@ -2040,7 +2040,7 @@ def _relations_main(argv: list[str]) -> int:
         default=None,
         help=(
             "vault root; reads its snapshot locally "
-            "instead of asking the service (default: the service, else $EXOMEM_VAULT_PATH)"
+            "instead of asking the service (default: the service, else $EVERMATTER_VAULT_PATH)"
         ),
     )
     census_parser.add_argument("--json", action="store_true", help="emit stable JSON")
@@ -2109,7 +2109,7 @@ def _relations_main(argv: list[str]) -> int:
             if not vault:
                 raise ValueError(
                     "VAULT_REQUIRED: no managed service answered; pass --vault or set "
-                    "EXOMEM_VAULT_PATH"
+                    "EVERMATTER_VAULT_PATH"
                 )
             vault_root = Path(vault).expanduser()
             served_by = "local-snapshot"
@@ -2177,7 +2177,7 @@ def _relations_main(argv: list[str]) -> int:
 
 
 def _warm_main(argv: list[str]) -> int:
-    """`exomem warm` — pre-download/load the search models on the user's terms.
+    """`evermatter warm` — pre-download/load the search models on the user's terms.
 
     The server warms these in the background by default; this command exists
     so a user (or a deploy/provisioning script) can pay the GB-scale first
@@ -2206,7 +2206,7 @@ def _warm_main(argv: list[str]) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     if os.environ.get("EXOMEM_DISABLE_EMBEDDINGS"):
         print(
-            "warm: EXOMEM_DISABLE_EMBEDDINGS is set — this install runs lexical-only, "
+            "warm: EVERMATTER_DISABLE_EMBEDDINGS is set — this install runs lexical-only, "
             "so there are no models to warm. Unset it (and `uv sync --extra embeddings`) "
             "for hybrid search."
         )
@@ -2274,7 +2274,7 @@ def _warm_main(argv: list[str]) -> int:
         else:
             print("  CLIP image model: skipped (Pillow is not installed, so images cannot be decoded)")
     else:
-        print("  CLIP: skipped (EXOMEM_DISABLE_CLIP)")
+        print("  CLIP: skipped (EVERMATTER_DISABLE_CLIP)")
 
     if vault_root is not None:
         from . import warmup
@@ -2355,7 +2355,7 @@ def _enroll_speaker_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help="vault root (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EVERMATTER_VAULT_PATH)",
     )
     from .cloud_import_client import add_endpoint_arguments
 
@@ -2431,7 +2431,7 @@ def _list_speakers_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help="vault root (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EVERMATTER_VAULT_PATH)",
     )
     args = parser.parse_args(argv)
 
@@ -2460,7 +2460,7 @@ def _remove_speaker_main(argv: list[str]) -> int:
     parser.add_argument(
         "--vault",
         default=os.environ.get("EXOMEM_VAULT_PATH"),
-        help="vault root (default: $EXOMEM_VAULT_PATH)",
+        help="vault root (default: $EVERMATTER_VAULT_PATH)",
     )
     args = parser.parse_args(argv)
 
@@ -2657,7 +2657,7 @@ def _lease_schema_admission_main(
     operator_token = os.environ.get("EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN", "").strip()
     if not operator_token:
         _lease_print_error(
-            "schema admission requires EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN.",
+            "schema admission requires EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN.",
             as_json=as_json,
         )
         return 1
@@ -2748,7 +2748,7 @@ def _collections_main(argv: list[str]) -> int:
     )
     step.add_argument(
         "--apply", action="store_true",
-        help="migrate, with the service stopped and EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set",
+        help="migrate, with the service stopped and EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set",
     )
     export = subcommands.add_parser(
         "export",
@@ -2760,7 +2760,7 @@ def _collections_main(argv: list[str]) -> int:
     export_step.add_argument(
         "--plan-id",
         help="apply exactly the preview with this identity, with the service stopped and "
-        "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set",
+        "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set",
     )
     export_step.add_argument(
         "--retire-local", action="store_true",
@@ -2782,7 +2782,7 @@ def _collections_main(argv: list[str]) -> int:
     cutover_step.add_argument(
         "--plan-id",
         help="apply, resume or repeat exactly the preview with this identity, with the service stopped and "
-        "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set",
+        "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set",
     )
     cutover.add_argument("--why", help="reason recorded with each conversion (required with --plan-id)")
     cutover.add_argument("--backup-to", type=Path,
@@ -2792,11 +2792,11 @@ def _collections_main(argv: list[str]) -> int:
         command.add_argument(
             "--vault",
             default=os.environ.get("EXOMEM_VAULT_PATH"),
-            help="vault root (default: $EXOMEM_VAULT_PATH)",
+            help="vault root (default: $EVERMATTER_VAULT_PATH)",
         )
     args = parser.parse_args(argv)
     if not args.vault:
-        print("collections: set --vault or EXOMEM_VAULT_PATH", file=sys.stderr)
+        print("collections: set --vault or EVERMATTER_VAULT_PATH", file=sys.stderr)
         return 2
 
     from .cli_ops import OpError
@@ -2894,7 +2894,7 @@ def _store_mode_main(argv: list[str]) -> int:
     migrate = subcommands.add_parser(
         "migrate",
         help="stage, verify and install the store. Run --apply with the service stopped "
-        "and EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set",
+        "and EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set",
     )
     migrate_step = migrate.add_mutually_exclusive_group(required=True)
     migrate_step.add_argument("--dry-run", action="store_true", help="run the read-only preflight; writes nothing")
@@ -2904,7 +2904,7 @@ def _store_mode_main(argv: list[str]) -> int:
     rollback = subcommands.add_parser(
         "rollback",
         help="return this vault to file mode, exporting the audit trail first; run apply with the "
-        "service stopped and EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set",
+        "service stopped and EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set",
     )
     rollback_step = rollback.add_mutually_exclusive_group(required=True)
     rollback_step.add_argument("--dry-run", action="store_true", help="report what a rollback would find; writes nothing")
@@ -2922,7 +2922,7 @@ def _store_mode_main(argv: list[str]) -> int:
         "release",
         help="decide file mode over another state root's store claim, for a refused root whose "
         "holder is gone; run apply with every service stopped and "
-        "EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set",
+        "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set",
     )
     release_step = release.add_mutually_exclusive_group(required=True)
     release_step.add_argument(
@@ -2953,11 +2953,11 @@ def _store_mode_main(argv: list[str]) -> int:
         command.add_argument(
             "--vault",
             default=os.environ.get("EXOMEM_VAULT_PATH"),
-            help="vault root (default: $EXOMEM_VAULT_PATH)",
+            help="vault root (default: $EVERMATTER_VAULT_PATH)",
         )
     args = parser.parse_args(argv)
     if not args.vault:
-        print("store-mode: set --vault or EXOMEM_VAULT_PATH", file=sys.stderr)
+        print("store-mode: set --vault or EVERMATTER_VAULT_PATH", file=sys.stderr)
         return 2
     applying = getattr(args, "apply", False)
     if applying and not (args.why or "").strip():
@@ -3042,7 +3042,7 @@ def _intake_main(argv: list[str]) -> int:
         ),
     )
     parser.add_argument(
-        "--vault", help="vault root (default: $EXOMEM_VAULT_PATH, then the service's vault)",
+        "--vault", help="vault root (default: $EVERMATTER_VAULT_PATH, then the service's vault)",
     )
     subcommands = parser.add_subparsers(dest="command", required=True)
     list_parser = subcommands.add_parser("list", help="list queued, applying and failed saves")
@@ -3080,7 +3080,7 @@ def _intake_main(argv: list[str]) -> int:
         return 1
     if root is None:
         print("evermatter intake: no vault found; pass --vault <vault root> or set "
-              "EXOMEM_VAULT_PATH to the vault the service uses", file=sys.stderr)
+              "EVERMATTER_VAULT_PATH to the vault the service uses", file=sys.stderr)
         return 1
     try:
         if args.command == "list":
@@ -3147,7 +3147,7 @@ def _lease_main(argv: list[str]) -> int:
     config = writer_lease.LeaseConfig.from_env()
     if not config.enabled:
         _lease_print_error(
-            "writer-lease coordination is not configured (EXOMEM_WRITER_LEASE_URL unset).",
+            "writer-lease coordination is not configured (EVERMATTER_WRITER_LEASE_URL unset).",
             as_json=args.json,
         )
         return 1
@@ -3651,7 +3651,7 @@ def _reclaim_schema_main(argv: list[str]) -> int:
     )
     parser.add_argument(
         "--vault",
-        help="Vault root (default: $EXOMEM_VAULT_PATH, else current dir).",
+        help="Vault root (default: $EVERMATTER_VAULT_PATH, else current dir).",
     )
     parser.add_argument(
         "--apply",
@@ -3780,7 +3780,7 @@ def _init_main(argv: list[str]) -> int:
     )
     parser.add_argument(
         "--vault",
-        help="Vault root to scaffold (default: $EXOMEM_VAULT_PATH, else current dir).",
+        help="Vault root to scaffold (default: $EVERMATTER_VAULT_PATH, else current dir).",
     )
     parser.add_argument(
         "--force",
@@ -3822,7 +3822,7 @@ def _init_main(argv: list[str]) -> int:
     print("  1. Point Claude Code at this vault (see QUICKSTART.md).")
     print(
         f"  2. Install the Evermatter {label} skill so Claude knows how to use it: "
-        "python -m exomem install-skill"
+        "evermatter install-skill"
     )
     print(f"  3. Adapt {managed_join('_Schema/project-keys.yaml')} to your own projects.")
     print(
@@ -4203,8 +4203,8 @@ def _install_hook_main(argv: list[str]) -> int:
         home = report["hook_home"] if args.activation_mode else (
             "~/.codex" if report["client"] == "codex" else "~/.claude"
         )
-        print(f"  {home}/exomem-capture-nudge.log   (write / capture)")
-        print(f"  {home}/exomem-retrieve-nudge.log  (read / retrieval)")
+        print(f"  {home}/evermatter-capture-nudge.log   (write / capture)")
+        print(f"  {home}/evermatter-retrieve-nudge.log  (read / retrieval)")
     else:
         print("Add this to your hook config (merge into hooks):")
         print(hook_module.snippet(report["installed"]))
@@ -4215,7 +4215,7 @@ def _install_hook_main(argv: list[str]) -> int:
 # Simple product actions (friendly CLI aliases over canonical registry commands)
 # --------------------------------------------------------------------------- #
 def _faces_main(argv: list[str]) -> int:
-    """`exomem faces on|off|status|set|name|delete ...`: `on` here; the rest through the registry command `manage_faces`."""
+    """`evermatter faces on|off|status|set|name|delete ...`: `on` here; the rest through the registry command `manage_faces`."""
     # nosemgrep: ep-word-set -- the help flags this CLI's parsers register.
     if not argv or argv[0] in {"-h", "--help"}:
         print(
@@ -4252,7 +4252,7 @@ def _faces_on_main(argv: list[str]) -> int:
             "the service resumes it at its next start."
         ),
     )
-    parser.add_argument("--vault", default=None, help="vault root (default: $EXOMEM_VAULT_PATH)")
+    parser.add_argument("--vault", default=None, help="vault root (default: $EVERMATTER_VAULT_PATH)")
     args = parser.parse_args(argv)
     root = Path(args.vault).expanduser() if args.vault else resolve_vault()
     refusal = face_store.deployment_refusal()
@@ -4908,7 +4908,7 @@ def _run_offline_state_migration(
 
     vault_root = _offline_vault_root(vault)
     authority = state_migration.assert_offline_migration_authority(
-        source="exomem maintain --migrate-state --offline",
+        source="evermatter maintain --migrate-state --offline",
     )
     if arm_connector_boundary:
         return state_migration.arm_connector_boundary_offline(vault_root, authority=authority)
@@ -5050,7 +5050,7 @@ def _simple_maintain_main(argv: list[str]) -> int:
 
             try:
                 authority = state_migration.assert_offline_migration_authority(
-                    source="exomem maintain --cleanup-held-upload-cancellations --offline",
+                    source="evermatter maintain --cleanup-held-upload-cancellations --offline",
                 )
                 # The launcher passes its own deadline; an operator's run gets a bounded default budget.
                 deadline = args.deadline_monotonic if args.deadline_monotonic is not None else time.monotonic() + 600
@@ -5631,8 +5631,8 @@ def _core_op_main(argv: list[str], *, local_transfer_transport=None) -> int:
         )
         _add_command_args(sp, cmd)
         if cmd.name == "transfer_artifact":
-            sp.add_argument("--token-file", default="", help="holding local client's token file (default EXOMEM_LOCAL_TOKEN_FILE)")
-            sp.add_argument("--port", default="", help="local listener port (default EXOMEM_LOCAL_PORT)")
+            sp.add_argument("--token-file", default="", help="holding local client's token file (default EVERMATTER_LOCAL_TOKEN_FILE)")
+            sp.add_argument("--port", default="", help="local listener port (default EVERMATTER_LOCAL_PORT)")
 
     args = parser.parse_args(argv)
     cmd = cmds[args.op]
@@ -5776,7 +5776,7 @@ def _media_replicas_main(argv: list[str]) -> int:
     )
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--vault", default=os.environ.get("EXOMEM_VAULT_PATH"),
-                        help="vault root (default: $EXOMEM_VAULT_PATH)")
+                        help="vault root (default: $EVERMATTER_VAULT_PATH)")
     actions = parser.add_subparsers(dest="action", required=True)
     declare = actions.add_parser("declare-store", parents=[common],
                                  help="write the identity marker into a filesystem store's root")
@@ -5803,7 +5803,7 @@ def _media_replicas_main(argv: list[str]) -> int:
     found.add_argument("--limit", type=int, default=100)
     args = parser.parse_args(argv)
     if not args.vault:
-        print("media-replicas: set --vault or EXOMEM_VAULT_PATH", file=sys.stderr)
+        print("media-replicas: set --vault or EVERMATTER_VAULT_PATH", file=sys.stderr)
         return 2
     from . import held_fs, media_replicas, media_store, personal_eviction, state_migration
     from .vault_store import cli_fence

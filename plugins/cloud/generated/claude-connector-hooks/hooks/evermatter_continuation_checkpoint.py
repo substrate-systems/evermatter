@@ -404,6 +404,9 @@ def resolve_home(client: str, environ: Mapping[str, str] | None = None) -> Path:
 
 
 def client_state_root(home: Path, client: str) -> Path:
+    # Keeps the pre-rename directory name: `_state_root_binding` hashes this path into every
+    # checkpoint and refresh-metadata file, so renaming it would invalidate each installed profile's
+    # saved state. The directory is in the person's home cache and no package or tool text shows it.
     return Path(home) / ".cache" / "exomem-continuation" / client
 
 
@@ -426,7 +429,7 @@ def activation_token_path(home: Path, client: str, session_id: str) -> Path:
     `abc-123`, `abc/123` and `abc 123` collapse onto one spelling, and any two
     long ids sharing a prefix collapse onto one more.
 
-    Kept identical in `exomem_retrieve_nudge.py`, which writes the token: two
+    Kept identical in `evermatter_retrieve_nudge.py`, which writes the token: two
     standalone hook scripts cannot import each other, and
     `tests/test_retrieve_nudge_working_set.py` asserts the two derivations agree.
     """
@@ -449,10 +452,10 @@ def _rearm_nudges(home: Path, session_id: str) -> None:
     always the short check). A compaction rewrites the context the retrieve text lived
     in, so the next retrieve fire must be the full one again, and the capture cooldown
     restarts with it. The names mirror
-    `_cooldown_ok` in `exomem_capture_nudge.py` and `exomem_retrieve_nudge.py`
+    `_cooldown_ok` in `evermatter_capture_nudge.py` and `evermatter_retrieve_nudge.py`
     (`tests/test_nudge_diet.py` asserts the derivations agree). Never raises.
     """
-    state_dir = Path(home) / ".cache" / "exomem-nudge"
+    state_dir = Path(home) / ".cache" / "evermatter-nudge"
     for name in (
         re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")[:128],
         "retrieve_" + re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")[:120],
@@ -1846,7 +1849,7 @@ def _require_nudge_file(directory: _SecureDirectory, name: str, fd: int) -> os.s
 def validate_nudge_home(home: Path, client: str | None = None) -> None:
     """Read-only installation preflight for the selected profile's state chain."""
     home = Path(home).absolute()
-    state = home / ".cache" / "exomem-nudge"
+    state = home / ".cache" / "evermatter-nudge"
     continuation = home / ".cache" / "exomem-continuation"
     directories = [home, home / ".cache", state, continuation]
     if client is not None:
@@ -1854,8 +1857,8 @@ def validate_nudge_home(home: Path, client: str | None = None) -> None:
     for directory in directories:
         _validate_nudge_parent(directory)
     for path in (
-        home / "exomem-retrieve-nudge.log",
-        home / "exomem-capture-nudge.log",
+        home / "evermatter-retrieve-nudge.log",
+        home / "evermatter-capture-nudge.log",
         state / "pending-restart",
     ):
         try:
@@ -4701,7 +4704,7 @@ def _log_conflict(home: Path, names: list[str], *, skipped: bool) -> None:
     try:
         outcome = "checkpoint skipped" if skipped else "checkpoint ran with the EXOMEM_ names"
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {outcome} | settings conflict: {_conflict_pairs(names)}\n"
-        write_nudge_file(home / "exomem-capture-nudge.log", row.encode("utf-8"), append=True)
+        write_nudge_file(home / "evermatter-capture-nudge.log", row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 - a hook never blocks the client
         pass
 

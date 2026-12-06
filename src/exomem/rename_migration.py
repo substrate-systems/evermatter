@@ -194,7 +194,7 @@ def _migrate_instruction_blocks(*, claude_home: Path, codex_home: Path, print_fn
 
 def _migrate_bindings(*, client: str, home: Path, print_fn, report) -> None:
     """Add each new tool prefix, plugin prefix included, beside its old one in the checkpoint bindings."""
-    from ._hooks import exomem_retrieve_nudge as retrieve
+    from ._hooks import evermatter_retrieve_nudge as retrieve
 
     step = f"bindings-{client}"
     hook_dir = home / "hooks"

@@ -1266,7 +1266,7 @@ def _run_diarization(path: Path) -> list[tuple[float, float, str]] | None:
     py = _diarizer_sidecar_python()
     if py is None:
         log.warning(
-            "EXOMEM_DIARIZE is set but the diarizer sidecar venv is not provisioned "
+            "EVERMATTER_DIARIZE is set but the diarizer sidecar venv is not provisioned "
             "(scripts/setup-diarizer.ps1); using plain transcript"
         )
         return None

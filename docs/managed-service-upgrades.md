@@ -55,7 +55,7 @@ installed interpreter/package identity in `provenance.json` beside it.
 
 ```sh
 <operator-python> -m exomem.service_upgrade --runtime-dir <runtime-dir> \
-  --wheel /absolute/path/to/exomem-0.80.0-py3-none-any.whl \
+  --wheel /absolute/path/to/evermatter-0.80.0-py3-none-any.whl \
   --source-revision <40-hex-commit> --profile standard
 ```
 
@@ -77,7 +77,7 @@ Once the target is confirmed active, the operator also re-runs `install-hook`,
 from the newly promoted release, for every local Claude Code profile that
 already wires the retrieve nudge hook: the default `~/.claude` plus any
 sibling `~/.claude-*` profile whose `settings.json` (resolved through a
-symlink, if it is one) names `exomem-retrieve-nudge.sh`. A profile that never
+symlink, if it is one) names `evermatter-retrieve-nudge.sh`. A profile that never
 wired the hook is left untouched. This never fails or rolls back the upgrade
 itself -- a per-profile error, such as the installer's own refusal of a
 group-writable config, is reported under `hook_refresh` in the upgrade result

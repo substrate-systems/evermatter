@@ -42,7 +42,7 @@ class CaptureAttemptConfig(BaseModel):
             raise OpError(
                 "CAPTURE_ATTEMPT_CONFIG_UNAVAILABLE",
                 "capture attempt policy requires finite positive seconds",
-                "Set EXOMEM_CAPTURE_ATTEMPT_ADMISSION_SECONDS and EXOMEM_CAPTURE_ATTEMPT_RETENTION_SECONDS to finite positive seconds.",
+                "Set EVERMATTER_CAPTURE_ATTEMPT_ADMISSION_SECONDS and EVERMATTER_CAPTURE_ATTEMPT_RETENTION_SECONDS to finite positive seconds.",
             ) from None
 
 

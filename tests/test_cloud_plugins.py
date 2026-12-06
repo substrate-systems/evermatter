@@ -132,9 +132,9 @@ def test_claude_cloud_hooks_use_canonical_bytes_and_native_mcp_binding(tmp_path:
                     if event in {"Stop", "UserPromptSubmit"}:
                         assert args[5:] == ["--activation-mode", "mcp"]
         for filename in (
-            "exomem_retrieve_nudge.py",
-            "exomem_capture_nudge.py",
-            "exomem_continuation_checkpoint.py",
+            "evermatter_retrieve_nudge.py",
+            "evermatter_capture_nudge.py",
+            "evermatter_continuation_checkpoint.py",
         ):
             assert (
                 archive.read("hooks/" + filename)
@@ -239,7 +239,7 @@ def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_pat
     # The standard library's network clients; the directory pairs a credential read with a send.
     network_modules = {"urllib", "http", "socket", "ssl"}
     with zipfile.ZipFile(tmp_path / "built/claude-hooks.zip") as archive:
-        assert "hooks/exomem_local_credentials.py" not in archive.namelist()
+        assert "hooks/evermatter_local_credentials.py" not in archive.namelist()
         for name in archive.namelist():
             if name.startswith("hooks/") and name.endswith(".py"):
                 for identifier in credential_identifiers:

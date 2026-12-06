@@ -85,7 +85,7 @@ DERIVED_NOT_COPIED = ("its rows rebuild from the store's import log and the sour
 #: The run records, beside the archives of the item files the conversions retired.
 RUNS = "cutover"
 APPLY = ("stop the service, then run `evermatter collections cutover --plan-id ID --why REASON --backup-to FILE` "
-         "on the host with EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set")
+         "on the host with EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set")
 _SETTLE = ("start the service until edit-back applies or holds every edit to the collection's views and its "
            "views are published, stop it, then preview again")
 

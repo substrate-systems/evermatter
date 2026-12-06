@@ -33,7 +33,7 @@ def _assert_contract(text: str) -> None:
     contract = semantic_authoring.AUTHORING_CONTRACT
     concise = semantic_authoring.render_concise()
     assert concise in normalized
-    assert f"exomem-semantic-authoring:v{contract.version}" in normalized
+    assert f"evermatter-semantic-authoring:v{contract.version}" in normalized
     assert contract.content_digest in normalized
 
 

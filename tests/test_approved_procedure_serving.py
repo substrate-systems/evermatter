@@ -131,8 +131,8 @@ def test_an_approved_method_without_an_authored_title_is_named_by_its_ref_never_
 
 
 def _hook():
-    script = Path(exomem.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
-    spec = importlib.util.spec_from_file_location("exomem_retrieve_nudge_approval_under_test", script)
+    script = Path(exomem.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
+    spec = importlib.util.spec_from_file_location("evermatter_retrieve_nudge_approval_under_test", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

@@ -1084,7 +1084,7 @@ def assemble_pack(
     if total > len(packed_groups):
         truncation.append(
             f"packed {len(packed_groups)} of {total} parent hits "
-            f"({total - len(packed_groups)} more not packed; raise EXOMEM_PACK_MAX_HITS)"
+            f"({total - len(packed_groups)} more not packed; raise EVERMATTER_PACK_MAX_HITS)"
         )
 
     def deadline_reached() -> bool:
@@ -1297,7 +1297,7 @@ def assemble_pack(
         if n_dropped > 0:
             truncation.append(
                 f"neighborhood capped at {max_neighbors} "
-                f"({n_dropped} more not shown; raise EXOMEM_PACK_MAX_NEIGHBORS)"
+                f"({n_dropped} more not shown; raise EVERMATTER_PACK_MAX_NEIGHBORS)"
             )
 
     superseded: list[dict] = []
@@ -1320,7 +1320,7 @@ def assemble_pack(
     if t_dropped > 0:
         truncation.append(
             f"tension pairs capped at {max_tension} "
-            f"({t_dropped} more not shown; raise EXOMEM_PACK_MAX_TENSION)"
+            f"({t_dropped} more not shown; raise EVERMATTER_PACK_MAX_TENSION)"
         )
 
     result = {

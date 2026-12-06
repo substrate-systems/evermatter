@@ -37,8 +37,8 @@ SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src" / "exomem"
 #: source; the rest are standalone hook scripts that cannot import it.
 DERIVERS = {
     "mode.py",
-    "_hooks/exomem_capture_nudge.py",
-    "_hooks/exomem_retrieve_nudge.py",
+    "_hooks/evermatter_capture_nudge.py",
+    "_hooks/evermatter_retrieve_nudge.py",
 }
 
 TIERS = ("PROGRAMDATA", "ALLUSERSPROFILE")
@@ -135,7 +135,7 @@ def test_config_and_log_paths_share_the_one_base(
 
 @pytest.mark.parametrize(
     "relative",
-    ["_hooks/exomem_capture_nudge.py", "_hooks/exomem_retrieve_nudge.py"],
+    ["_hooks/evermatter_capture_nudge.py", "_hooks/evermatter_retrieve_nudge.py"],
 )
 def test_the_standalone_hook_mirrors_keep_the_split(relative: str) -> None:
     """Mirrors are allowed; a mirror that drops the split is not.

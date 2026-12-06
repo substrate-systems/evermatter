@@ -223,7 +223,7 @@ def test_shared_storage_requires_stable_key_and_namespace(monkeypatch: pytest.Mo
     for key, value in base.items():
         monkeypatch.setenv(key, value)
     monkeypatch.delenv("EXOMEM_JWT_SIGNING_KEY", raising=False)
-    with pytest.raises(RuntimeError, match="EXOMEM_JWT_SIGNING_KEY"):
+    with pytest.raises(RuntimeError, match="EVERMATTER_JWT_SIGNING_KEY"):
         build_oauth(require_auth=True, base_url="https://memory.example")
 
     monkeypatch.setenv("EXOMEM_JWT_SIGNING_KEY", "stable-signing-key")

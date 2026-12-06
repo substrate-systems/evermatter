@@ -1124,7 +1124,7 @@ def verify_unit_binding(
         )
         if result.returncode:
             raise ValueError(
-                "set EXOMEM_HOSTED_STATE_ROOT to an absolute path and EXOMEM_STATE_ROOT to its "
+                "set EVERMATTER_HOSTED_STATE_ROOT to an absolute path and EVERMATTER_STATE_ROOT to its "
                 "vault-state directory before refreshing the launcher"
             )
     if main_pid != _unit_property(unit_path, "Service", "MainPID"):

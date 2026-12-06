@@ -5313,7 +5313,7 @@ def _check_derivation_double_counting(
                 ),
                 proposed_fix=(
                     "Re-run scoped to the densest chains, or raise "
-                    "EXOMEM_DERIVATION_MAX_DEPTH / EXOMEM_DERIVATION_MAX_EDGES."
+                    "EVERMATTER_DERIVATION_MAX_DEPTH / EVERMATTER_DERIVATION_MAX_EDGES."
                 ),
                 meta={
                     "kind": "truncated",
@@ -8101,7 +8101,7 @@ def _contradiction_top_n() -> int:
     try:
         return int(raw)
     except ValueError:
-        log.warning("invalid EXOMEM_CONTRADICTION_TOP_N=%r; using 40", raw)
+        log.warning("invalid EVERMATTER_CONTRADICTION_TOP_N=%r; using 40", raw)
         return 40
 
 
@@ -8121,7 +8121,7 @@ def _contradiction_w_dormancy() -> float:
     try:
         return float(raw)
     except ValueError:
-        log.warning("invalid EXOMEM_CONTRADICTION_W_DORMANCY=%r; using 0.5", raw)
+        log.warning("invalid EVERMATTER_CONTRADICTION_W_DORMANCY=%r; using 0.5", raw)
         return 0.5
 
 
@@ -9122,10 +9122,10 @@ def _proximity_contradictions(
             detail=(
                 f"{omitted} more lower-priority/same-family contradiction pair(s) "
                 f"not shown (showing top {top_n} of {len(scored)}; raise "
-                f"EXOMEM_CONTRADICTION_TOP_N or set it to 0 to see all)."
+                f"EVERMATTER_CONTRADICTION_TOP_N or set it to 0 to see all)."
             ),
             proposed_fix=(
-                "Work the surfaced pairs first; raise EXOMEM_CONTRADICTION_TOP_N "
+                "Work the surfaced pairs first; raise EVERMATTER_CONTRADICTION_TOP_N "
                 "(or set it to 0) to surface the remainder. Ordering/capping is "
                 "measurement-only — nothing is mutated or auto-acted."
             ),

@@ -81,7 +81,7 @@ def _manual_mode_decision(
     state: AutoQuietState, *, current_mode: str, env_pinned: bool
 ) -> AutoQuietDecision | None:
     if env_pinned:
-        return AutoQuietDecision("none", reason="EXOMEM_MODE pins mode")
+        return AutoQuietDecision("none", reason="EVERMATTER_MODE pins mode")
     if state.engaged and current_mode != "quiet":
         state.engaged = False
         state.previous_mode = None

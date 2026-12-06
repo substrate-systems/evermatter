@@ -645,7 +645,7 @@ def _hooked(frozen: obs.Frozen, product_prompts: tuple[dict, ...] = (), **fields
 
 
 def _episode_ask(session_id: str = "session-1") -> str:
-    from exomem._hooks import exomem_capture_nudge as nudge
+    from exomem._hooks import evermatter_capture_nudge as nudge
 
     return nudge.EPISODE_ASK.replace("{key}", nudge.episode_key("claude", session_id))
 
@@ -682,7 +682,7 @@ def test_probe_r6d_the_scaffold_skill_as_a_standing_instruction_passes_initiatio
 @pytest.mark.parametrize("which", ["reminder", "episode_rule"])
 def test_the_fixed_product_asks_pass_initiation(fixture: str, which: str) -> None:
     from exomem import episode_nudge
-    from exomem._hooks import exomem_capture_nudge as nudge
+    from exomem._hooks import evermatter_capture_nudge as nudge
 
     kind, text = {
         "reminder": ("stop_hook_checkpoint", nudge.REMINDER_SHORT),
@@ -721,7 +721,7 @@ def test_two_sessions_episode_asks_normalise_to_one_template_digest() -> None:
 
 def test_an_activation_hook_binds_by_its_script_digest_not_its_live_packet() -> None:
     frozen = _fixture_frozen()["decomposition"]
-    by_script = {"kind": "activation_hook", "detail": "installed hook", "sha256": obs.hook_script_sha256("exomem_retrieve_nudge.py")}
+    by_script = {"kind": "activation_hook", "detail": "installed hook", "sha256": obs.hook_script_sha256("evermatter_retrieve_nudge.py")}
     by_packet = _delivered("activation_hook", "[Evermatter working memory] The rye order moved to the ridge mill.")
 
     assert obs.evaluate(_hooked(frozen, product_prompts=[by_script]), frozen).ordinary_initiation.outcome == "pass"
@@ -769,7 +769,7 @@ def test_probe_r4_server_instructions_labelled_as_a_hook_fail(kind: str) -> None
 
 def test_the_capture_hook_script_binds_under_the_stop_checkpoint_not_activation() -> None:
     frozen = _fixture_frozen()["rich_episode"]
-    script = obs.hook_script_sha256("exomem_capture_nudge.py")
+    script = obs.hook_script_sha256("evermatter_capture_nudge.py")
     stop = {"kind": "stop_hook_checkpoint", "detail": "installed hook", "sha256": script}
     activation = {"kind": "activation_hook", "detail": "installed hook", "sha256": script}
 

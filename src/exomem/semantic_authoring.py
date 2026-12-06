@@ -732,7 +732,7 @@ def render_concise(
     metadata = ", ".join(f"`{row}`" for row in rich["metadata_syntax"])
     breadth_block = "\n".join(portable["examples"]["breadth"])
     return (
-        f"<!-- exomem-semantic-authoring:v{contract.version} "
+        f"<!-- evermatter-semantic-authoring:v{contract.version} "
         f"{contract.content_digest} -->\n"
         "## Semantic authoring contract\n\n"
         f"{routes['destination_fitness']}\n\n"

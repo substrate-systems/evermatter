@@ -34,7 +34,7 @@ from exomem import (
     vault_skills,
     working_set_runtime,
 )
-from exomem._hooks import exomem_retrieve_nudge as hook
+from exomem._hooks import evermatter_retrieve_nudge as hook
 from exomem.governance import principal
 from exomem.writer_lease import invoke_command
 

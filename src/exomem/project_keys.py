@@ -537,7 +537,7 @@ def _closest_existing_key(
 def _bootstrap_registry_text() -> str:
     lines = [
         "# Project keys for research-notes and cross-cutting projects: list.",
-        "# exomem loads this at startup and auto-appends new keys on use.",
+        "# Evermatter loads this at startup and auto-appends new keys on use.",
         "",
         "projects:",
     ]
@@ -637,7 +637,7 @@ def plan_project_keys(
         # A caller may name the folder, so it is written as a quoted scalar.
         folder = yaml.safe_dump(item.folder, default_style='"', allow_unicode=True, width=1 << 16)
         text += (
-            "\n  # auto-registered by exomem\n"
+            "\n  # auto-registered by evermatter\n"
             f"  {item.key}:\n"
             f"    folder: {folder.strip()}\n"
             f"    category: {item.category}\n"

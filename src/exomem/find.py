@@ -438,7 +438,7 @@ def _find_cache_size() -> int:
     try:
         return max(0, int(raw))
     except ValueError:
-        log.warning("EXOMEM_FIND_CACHE_SIZE=%r is not an int; using default", raw)
+        log.warning("EVERMATTER_FIND_CACHE_SIZE=%r is not an int; using default", raw)
         return _DEFAULT_FIND_CACHE_SIZE
 
 

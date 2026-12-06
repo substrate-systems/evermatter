@@ -1360,7 +1360,7 @@ def test_doctor_reports_a_cells_refused_sidecar_as_dense_recall_off(world, monke
     monkeypatch.setenv(recall_migration.REEMBED_ENV, "off")
     check = doctor._check_recall_reembed(vault)
     assert check.status == "warn"
-    assert "EXOMEM_RECALL_REEMBED=off keeps it off" in check.message
+    assert "EVERMATTER_RECALL_REEMBED=off keeps it off" in check.message
 
 
 def test_a_page_that_loses_every_unit_mid_build_does_not_stall_the_build(preseeded_world, monkeypatch) -> None:

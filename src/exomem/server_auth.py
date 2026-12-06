@@ -25,6 +25,7 @@ from key_value.aio.stores.filetree import (
 )
 from key_value.aio.wrappers.encryption import FernetEncryptionWrapper
 
+from . import env_compat
 from .auth_sessions import SessionAuthority
 from .governance.principal import remote_owner_binding_state
 from .remote_oauth_storage import ReadThroughMirrorStorage, RemoteOAuthStorage
@@ -175,7 +176,7 @@ class SingleUserGitHubVerifier(GitHubTokenVerifier):
 def _required_signing_root() -> str:
     signing_root = os.environ.get("EXOMEM_JWT_SIGNING_KEY", "").strip()
     if not signing_root:
-        raise RuntimeError("EXOMEM_JWT_SIGNING_KEY is required for durable OAuth sessions")
+        raise RuntimeError("EVERMATTER_JWT_SIGNING_KEY is required for durable OAuth sessions")
     return signing_root
 
 
@@ -188,8 +189,8 @@ def _shared_storage_settings() -> tuple[str, str, str, float] | None:
     if not storage_url:
         if lease.enabled and lease.topology == "multi-host":
             raise RuntimeError(
-                "EXOMEM_OAUTH_STORAGE_URL is required when "
-                "EXOMEM_WRITER_LEASE_URL enables HA coordination"
+                "EVERMATTER_OAUTH_STORAGE_URL is required when "
+                "EVERMATTER_WRITER_LEASE_URL enables HA coordination"
             )
         return None
     namespace = (
@@ -198,13 +199,13 @@ def _shared_storage_settings() -> tuple[str, str, str, float] | None:
     )
     if not namespace:
         raise RuntimeError(
-            "EXOMEM_OAUTH_STORAGE_NAMESPACE or EXOMEM_WRITER_LEASE_VAULT_ID "
+            "EVERMATTER_OAUTH_STORAGE_NAMESPACE or EVERMATTER_WRITER_LEASE_VAULT_ID "
             "is required for shared OAuth storage"
         )
     storage_token = os.environ.get("EXOMEM_OAUTH_STORAGE_TOKEN", "").strip()
     if not storage_token:
         raise RuntimeError(
-            "EXOMEM_OAUTH_STORAGE_TOKEN is required for shared OAuth storage"
+            "EVERMATTER_OAUTH_STORAGE_TOKEN is required for shared OAuth storage"
         )
     timeout = float(os.environ.get("EXOMEM_OAUTH_STORAGE_TIMEOUT", "5"))
     return storage_url, namespace, storage_token, timeout
@@ -323,10 +324,10 @@ def _session_stale_grace_seconds() -> float:
     try:
         value = float(raw)
     except ValueError:
-        raise RuntimeError("EXOMEM_SESSION_STALE_GRACE_SECONDS must be a number") from None
+        raise RuntimeError("EVERMATTER_SESSION_STALE_GRACE_SECONDS must be a number") from None
     if not math.isfinite(value) or value < 0:
         raise RuntimeError(
-            "EXOMEM_SESSION_STALE_GRACE_SECONDS must be a non-negative finite number"
+            "EVERMATTER_SESSION_STALE_GRACE_SECONDS must be a non-negative finite number"
         )
     return value
 
@@ -402,7 +403,7 @@ def build_oauth(
     ]
     if missing:
         raise RuntimeError(
-            f"Missing required env vars for GitHub OAuth: {', '.join(missing)}. "
+            f"Missing required env vars for GitHub OAuth: {', '.join(env_compat.emitted_name(name) for name in missing)}. "
             "See README.md section Install for setup steps."
         )
 
@@ -410,11 +411,11 @@ def build_oauth(
         github_user_id = int(raw_user_id)
     except ValueError as error:
         raise RuntimeError(
-            "EXOMEM_GITHUB_USER_ID must be a positive numeric GitHub user ID"
+            "EVERMATTER_GITHUB_USER_ID must be a positive numeric GitHub user ID"
         ) from error
     if github_user_id <= 0:
         raise RuntimeError(
-            "EXOMEM_GITHUB_USER_ID must be a positive numeric GitHub user ID"
+            "EVERMATTER_GITHUB_USER_ID must be a positive numeric GitHub user ID"
         )
 
     # The owner binding is optional: a malformed or unreachable value reads as

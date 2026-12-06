@@ -466,9 +466,9 @@ def _resolve_vault(vault: str | None) -> tuple[Path | None, DoctorCheck]:
         return None, _check(
             "vault.path",
             "fail",
-            "No vault path supplied and EXOMEM_VAULT_PATH is unset.",
-            "Set EXOMEM_VAULT_PATH to the vault root or pass --vault. Then run "
-            "`uv run python -m exomem init --vault <path>` if the vault is new.",
+            "No vault path supplied and EVERMATTER_VAULT_PATH is unset.",
+            "Set EVERMATTER_VAULT_PATH to the vault root or pass --vault. Then run "
+            "`uv run evermatter init --vault <path>` if the vault is new.",
         )
 
     path = Path(raw).expanduser()
@@ -482,7 +482,7 @@ def _resolve_vault(vault: str | None) -> tuple[Path | None, DoctorCheck]:
             f"{path} contains no Evermatter schema contract "
             f"(looked in .exomem/schema/ and {managed_join('_Schema/')}).",
             f"Pass the vault root, not the {managed_root_label()} folder. For a new vault, run "
-            "`uv run python -m exomem init --vault <path>`.",
+            "`uv run evermatter init --vault <path>`.",
         )
     return path, _check("vault.path", "pass", f"Vault found at {path}.")
 
@@ -541,14 +541,14 @@ def _check_uv() -> DoctorCheck:
 
 
 def _check_console_scripts() -> DoctorCheck:
-    found = [name for name in ("exomem", "kb") if shutil.which(name)]
+    found = [name for name in ("evermatter", "exomem", "kb") if shutil.which(name)]
     if found:
         return _check("cli.entrypoint", "pass", f"Console script(s) on PATH: {', '.join(found)}.")
     return _check(
         "cli.entrypoint",
         "warn",
-        "No `exomem` or `kb` console script found on PATH.",
-        "Run through `uv run python -m exomem ...`, or install the package into the active "
+        "No `evermatter` console script found on PATH.",
+        "Run through `uv run evermatter ...`, or install the package into the active "
         "environment with `uv sync` / `pip install -e .`.",
     )
 
@@ -561,7 +561,7 @@ def _check_package_import() -> DoctorCheck:
             "package.import",
             "fail",
             f"Could not import Evermatter: {e}",
-            "Run `uv sync` from the repo root, then retry with `uv run python -m exomem doctor`.",
+            "Run `uv sync` from the repo root, then retry with `uv run evermatter doctor`.",
         )
     return _check("package.import", "pass", "Evermatter imports successfully.")
 
@@ -620,7 +620,7 @@ def _check_schema_files(vault_root: Path | None) -> list[DoctorCheck]:
                 id_,
                 status,
                 f"{label} is missing.",
-                "Run `uv run python -m exomem init --vault <path>` for a new vault, or "
+                "Run `uv run evermatter init --vault <path>` for a new vault, or "
                 "restore the missing scaffold file from src/exomem/_scaffold/.",
             ))
     return checks
@@ -711,7 +711,7 @@ def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
                 "vault.filename_style",
                 "fail",
                 f"{error}.",
-                "Set `EXOMEM_FILENAME_STYLE` or `filename_style` in `_Schema/project-keys.yaml` "
+                "Set `EVERMATTER_FILENAME_STYLE` or `filename_style` in `_Schema/project-keys.yaml` "
                 f"to one of {', '.join(FILENAME_STYLES)}, or remove it to take the default.",
             )
         ]
@@ -898,9 +898,9 @@ def _check_lexical(vault_root: Path | None) -> DoctorCheck:
         return _check(
             "dep.fts5-lexical",
             "warn",
-            "EXOMEM_LEXICAL_BACKEND=python: the indexed lexical backend is "
+            "EVERMATTER_LEXICAL_BACKEND=python: the indexed lexical backend is "
             "switched off; bm25/keyword lanes scan in-process (O(N) per query).",
-            "Unset EXOMEM_LEXICAL_BACKEND (or set it to `auto`) to re-enable.",
+            "Unset EVERMATTER_LEXICAL_BACKEND (or set it to `auto`) to re-enable.",
         )
     if not lexstore.fts5_available():
         return _check(
@@ -995,7 +995,7 @@ def _check_deferred_index_backlog(vault_root: Path | None) -> DoctorCheck:
     the pre-existing relative WARN tier (10% of indexed pages) below it.
     Reconcile only re-embeds paths it itself changes — it never drains this
     queue — so remediation always names the one command that does:
-    `exomem index --vault <root> --scope vault`.
+    `evermatter index --vault <root> --scope vault`.
     """
     details: dict[str, object] = {
         "indexed_pages": 0,
@@ -1135,7 +1135,7 @@ def _check_fast_ack_custody(vault_root: Path | None) -> DoctorCheck:
             "Run `evermatter maintain --reconcile` on the host, or start a remote reconcile job "
             "(`repair_memory` with the preview's `plan_id`), to "
             "re-converge stranded batches from their current bytes. Setting "
-            "EXOMEM_FAST_DURABLE_ACK=0 stops new ones but does not repair these.",
+            "EVERMATTER_FAST_DURABLE_ACK=0 stops new ones but does not repair these.",
             details=details,
         )
     if visibility != "ready":
@@ -1439,7 +1439,7 @@ def _check_graph_sync_state(vault_root: Path | None) -> DoctorCheck:
                 "graph_sync.state",
                 "warn",
                 "The graph is disabled, so the store serves no graph rows.",
-                "Unset EXOMEM_DISABLE_GRAPH_INDEX and restart the service to serve the graph.",
+                "Unset EVERMATTER_DISABLE_GRAPH_INDEX and restart the service to serve the graph.",
                 details=details,
             )
         return _check(
@@ -1774,11 +1774,11 @@ def _check_rebuild_temp_orphans(vault_root: Path | None) -> DoctorCheck:
     (age-gated, the population thresholds actually act on), plus
     `stale_age_seconds`. Reclaiming a stale file requires the service stopped
     and no rebuild in flight, so remediation names `_REBUILD_VECTORS_CMD` run
-    out-of-process (it reads the vault from EXOMEM_VAULT_PATH, not `--vault`).
+    out-of-process (it reads the vault from EVERMATTER_VAULT_PATH, not `--vault`).
     That command must be the reconciling one: the sweeper that actually unlinks
     these files (`graph_sync.sweep_abandoned_temporaries`) has exactly one
     caller, inside `reconcile.reconcile()` and gated on `not dry_run`. Plain
-    `exomem maintain` runs the read-only audit, so naming it told an operator
+    `evermatter maintain` runs the read-only audit, so naming it told an operator
     to run something that exits 0 having reclaimed nothing -- a worse failure
     than naming no command at all, because success is indistinguishable from
     the remedy not applying.
@@ -1885,7 +1885,7 @@ def _check_rebuild_temp_orphans(vault_root: Path | None) -> DoctorCheck:
         )
     remediation = (
         f"Stop the Evermatter service, then run `{_REBUILD_VECTORS_CMD}` "
-        "out-of-process (it reads the vault from EXOMEM_VAULT_PATH, not "
+        "out-of-process (it reads the vault from EVERMATTER_VAULT_PATH, not "
         "--vault) to reclaim orphaned rebuild temporaries — reclaim is only "
         "safe once no rebuild is in flight."
     )
@@ -1973,23 +1973,23 @@ def _check_write_path_env_flags(vault_root: Path | None) -> DoctorCheck:
             return _check(
                 "write_path.env_flags",
                 level,
-                "EXOMEM_DISABLE_EVENT_INDEXES is set: the service runs no periodic "
+                "EVERMATTER_DISABLE_EVENT_INDEXES is set: the service runs no periodic "
                 f"drain, and {total} item(s) are already queued (semantic_upserts="
                 f"{semantic}, full_upserts={full}). This backlog will not shrink on "
                 "its own.",
-                f"Unset EXOMEM_DISABLE_EVENT_INDEXES, or run `{command}` manually.",
+                f"Unset EVERMATTER_DISABLE_EVENT_INDEXES, or run `{command}` manually.",
                 details=details,
             )
 
     notes = []
     if not corpus_cache:
-        notes.append("EXOMEM_DISABLE_CORPUS_CACHE is set (corpus-context cache off).")
+        notes.append("EVERMATTER_DISABLE_CORPUS_CACHE is set (corpus-context cache off).")
     if not event_indexes:
-        notes.append("EXOMEM_DISABLE_EVENT_INDEXES is set (no periodic drain).")
+        notes.append("EVERMATTER_DISABLE_EVENT_INDEXES is set (no periodic drain).")
     if unreadable is not None:
         notes.append(f"The queued index work was not inspected: the vault's mode could not be read ({unreadable}).")
     if not graph_scheduling:
-        notes.append("EXOMEM_DISABLE_GRAPH_SCHEDULING is set (no new graph work).")
+        notes.append("EVERMATTER_DISABLE_GRAPH_SCHEDULING is set (no new graph work).")
     if notes:
         return _check(
             "write_path.env_flags",
@@ -2015,7 +2015,7 @@ def _check_frozen_verifier() -> DoctorCheck:
     is the NORMAL state and reporting that as a failure would only train an
     operator to ignore doctor. It warns exactly where a stated intent is not
     being met: the gate is on but the verifier is refused, or a value is sitting
-    in the retired `EXOMEM_CLAIM_NLI_MODEL` knob selecting nothing.
+    in the retired `EVERMATTER_CLAIM_NLI_MODEL` knob selecting nothing.
 
     Stays inside doctor's "never fetches anything" guarantee: admission resolves
     the weights digest from the local model cache first and refuses before any
@@ -2055,7 +2055,7 @@ def _check_frozen_verifier() -> DoctorCheck:
             "verifier.frozen_stance",
             "warn" if ignored else "pass",
             (
-                "Frozen stance verifier is off (EXOMEM_CLAIM_POLARITY_NLI unset); "
+                "Frozen stance verifier is off (EVERMATTER_CLAIM_POLARITY_NLI unset); "
                 f"review-queue entries carry no model polarity label.{ignored_note}"
             ),
             ignored_fix,
@@ -2070,7 +2070,7 @@ def _check_frozen_verifier() -> DoctorCheck:
         ),
         ignored_fix
         or (
-            "Either unset EXOMEM_CLAIM_POLARITY_NLI, or install `uv sync --extra nli` "
+            "Either unset EVERMATTER_CLAIM_POLARITY_NLI, or install `uv sync --extra nli` "
             "and make the resident weights match a pin in the repository registry. "
             "A pin is only ever added in a reviewed diff."
         ),
@@ -2121,11 +2121,11 @@ def _check_embeddings_disabled() -> DoctorCheck:
         return _check(
             "embeddings.enabled",
             "fail",
-            "EXOMEM_DISABLE_EMBEDDINGS is set, so hybrid/vector search is disabled.",
-            "Unset EXOMEM_DISABLE_EMBEDDINGS for hybrid search after installing "
+            "EVERMATTER_DISABLE_EMBEDDINGS is set, so hybrid/vector search is disabled.",
+            "Unset EVERMATTER_DISABLE_EMBEDDINGS for hybrid search after installing "
             "`uv sync --extra embeddings`.",
         )
-    return _check("embeddings.enabled", "pass", "EXOMEM_DISABLE_EMBEDDINGS is not set.")
+    return _check("embeddings.enabled", "pass", "EVERMATTER_DISABLE_EMBEDDINGS is not set.")
 
 
 def _gpu_probe() -> cuda_containment.Preflight:
@@ -2204,7 +2204,7 @@ def _check_torch_cuda(probe: cuda_containment.Preflight | None = None) -> Doctor
                 "`uv pip install --python <venv> --default-index "
                 "https://download.pytorch.org/whl/cu132 torch==<version>+cu132` — or run "
                 "scripts/upgrade.ps1, which repairs this automatically. Set "
-                "EXOMEM_ALLOW_CPU_TORCH=1 to accept CPU on this host deliberately.",
+                "EVERMATTER_ALLOW_CPU_TORCH=1 to accept CPU on this host deliberately.",
             )
         return _check(
             "torch.cuda",
@@ -2309,7 +2309,7 @@ def _check_asr_prewarm() -> DoctorCheck:
             "asr.prewarm",
             "pass",
             "ASR prewarm is enabled; the media worker may load the ASR model at startup.",
-            "Set EXOMEM_ASR_PREWARM=0 to lazy-load ASR on the first media job.",
+            "Set EVERMATTER_ASR_PREWARM=0 to lazy-load ASR on the first media job.",
         )
     return _check(
         "asr.prewarm",
@@ -2364,8 +2364,8 @@ def _check_media_runtime(vault_root: Path | None) -> DoctorCheck | None:
             f"{over_budget} over this deployment's processing budget.",
             "Memory-blocked work resumes by itself when pressure stays low. Over-budget "
             "files resume when the cell's memory limit or the engine's budget changes "
-            "(EXOMEM_MEDIA_BUDGETS), or, for a file that ran past the job timeout, when "
-            "that timeout grows (EXOMEM_MEDIA_JOB_TIMEOUT_SECONDS).",
+            "(EVERMATTER_MEDIA_BUDGETS), or, for a file that ran past the job timeout, when "
+            "that timeout grows (EVERMATTER_MEDIA_JOB_TIMEOUT_SECONDS).",
             details=status,
         )
     queued = int(counts.get("pending", 0)) + int(counts.get("running", 0))
@@ -2424,7 +2424,7 @@ def _check_media_gpu(vault_root: Path | None) -> DoctorCheck | None:
             "warn",
             f"{status['gpu_waiting_count']} speech job(s) wait for the GPU since {wait['since']}: {wait['reason']}.",
             "The jobs run by themselves once another process frees the GPU memory. Close the program "
-            "that holds it, or select the CPU with EXOMEM_ASR_DEVICE=cpu to run them now.",
+            "that holds it, or select the CPU with EVERMATTER_ASR_DEVICE=cpu to run them now.",
             details=status,
         )
     facts = []
@@ -2466,7 +2466,7 @@ def _check_media_brakes() -> DoctorCheck | None:
 
 
 def _check_media_engines() -> DoctorCheck:
-    """Each media engine as enabled, disabled or unavailable (EXOMEM_MEDIA_ENGINES)."""
+    """Each media engine as enabled, disabled or unavailable (EVERMATTER_MEDIA_ENGINES)."""
     from . import media_engines
 
     states = media_engines.status()
@@ -2555,7 +2555,7 @@ def _windows_process_samples() -> list[tuple[int, int, str, int | None]]:
     """The same census on Windows, where there is no `ps`.
 
     `tasklist` cannot report a command line, and the check's whole filter is a
-    command-line filter -- it has to tell an exomem stdio server from any other
+    command-line filter -- it has to tell an evermatter stdio server from any other
     python.exe, and a media worker child from a session. So this reads
     `Win32_Process` through CIM, which carries `CommandLine` and
     `WorkingSetSize` together.
@@ -2590,7 +2590,7 @@ def _windows_process_samples() -> list[tuple[int, int, str, int | None]]:
 
 
 def _list_exomem_processes() -> list[dict[str, object]]:
-    """Every OTHER exomem session process, with what it costs.
+    """Every OTHER evermatter session process, with what it costs.
 
     The census is per-platform because the tools are; the filter is shared,
     because a lane that selects processes differently from the other reports a
@@ -2604,7 +2604,7 @@ def _list_exomem_processes() -> list[dict[str, object]]:
         if pid == current_pid:
             continue
         command_l = command.lower()
-        if "exomem" not in command_l:
+        if "exomem" not in command_l and "evermatter" not in command_l:
             continue
         if "exomem.media_worker_child" in command_l:
             continue
@@ -2633,7 +2633,7 @@ def _list_exomem_processes() -> list[dict[str, object]]:
 #: bearer key by accident.
 _LOOPBACK_SERVICE_HINT = (
     "For a local-only shared service, no public hostname or GitHub OAuth app is "
-    "needed (#482): leave EXOMEM_BASE_URL unset, set EXOMEM_REST_API_KEY, and run "
+    "needed (#482): leave EVERMATTER_BASE_URL unset, set EVERMATTER_REST_API_KEY, and run "
     "`evermatter --transport http --host 127.0.0.1 --port 8765`, then point each MCP "
     "client at that URL instead of launching its own stdio server."
 )
@@ -2750,9 +2750,9 @@ def _check_embedding_sidecar(vault_root: Path | None) -> DoctorCheck | None:
         return _check(
             "embeddings.sidecar",
             "warn",
-            "Embedding sidecar exists but EXOMEM_DISABLE_EMBEDDINGS is set, so the live "
+            "Embedding sidecar exists but EVERMATTER_DISABLE_EMBEDDINGS is set, so the live "
             "probe was skipped.",
-            "Unset EXOMEM_DISABLE_EMBEDDINGS to run the embed+search probe against it.",
+            "Unset EVERMATTER_DISABLE_EMBEDDINGS to run the embed+search probe against it.",
         )
     backend = _resolved_embedding_backend()
     if not _vector_stack_available(backend):
@@ -2896,8 +2896,8 @@ def _check_recall_reembed(vault_root: Path | None) -> DoctorCheck | None:
                 "embeddings.reembed",
                 "warn",
                 f"This cell encodes with {recall} and refuses its {serving['model']} sidecar; "
-                "dense recall is off and EXOMEM_RECALL_REEMBED=off keeps it off.",
-                "Unset EXOMEM_RECALL_REEMBED to let the cell re-embed and cut over.",
+                "dense recall is off and EVERMATTER_RECALL_REEMBED=off keeps it off.",
+                "Unset EVERMATTER_RECALL_REEMBED to let the cell re-embed and cut over.",
                 details=state,
             )
         return _check(
@@ -2924,8 +2924,8 @@ def _check_recall_reembed(vault_root: Path | None) -> DoctorCheck | None:
             "warn",
             f"Recall serves {serving['model']} vectors while a sidecar for {building['model']} "
             f"is partly built ({building['paths_done']}/{state['paths_total']} pages); "
-            "EXOMEM_RECALL_REEMBED=off keeps it from finishing.",
-            "Unset EXOMEM_RECALL_REEMBED to let the service finish and cut over.",
+            "EVERMATTER_RECALL_REEMBED=off keeps it from finishing.",
+            "Unset EVERMATTER_RECALL_REEMBED to let the service finish and cut over.",
             details=state,
         )
     return _check(
@@ -2994,7 +2994,7 @@ def _check_model_residency() -> DoctorCheck:
         f"{embeddings.MODEL_NAME} is cached but not loaded; the next embed loads it {where}.",
         None
         if preload
-        else "Run `evermatter mode performance` (or set EXOMEM_PRELOAD_MODELS=1) to load it at "
+        else "Run `evermatter mode performance` (or set EVERMATTER_PRELOAD_MODELS=1) to load it at "
         "startup instead of inside whichever request arrives first.",
         details=details,
     )
@@ -3059,7 +3059,7 @@ def _check_models_cache() -> DoctorCheck:
 def _check_tesseract(*, required: bool = True) -> DoctorCheck:
     """Report what the RUNTIME will resolve, not a narrower guess.
 
-    Doctor checked only `EXOMEM_TESSERACT_CMD` and PATH, while
+    Doctor checked only `EVERMATTER_TESSERACT_CMD` and PATH, while
     `extract.resolve_tesseract_cmd` also probes the standard install locations.
     The UB-Mannheim Windows package installs to one of those and does not touch
     PATH, so doctor reported FAIL on a host where OCR demonstrably worked — and
@@ -3080,7 +3080,7 @@ def _check_tesseract(*, required: bool = True) -> DoctorCheck:
         "fail" if required else "warn",
         "Tesseract OCR binary was not found.",
         "Install Tesseract (Windows: `winget install UB-Mannheim.TesseractOCR`) or set "
-        "EXOMEM_TESSERACT_CMD.",
+        "EVERMATTER_TESSERACT_CMD.",
     )
 
 
@@ -3222,27 +3222,27 @@ def _check_remote_env() -> list[DoctorCheck]:
         checks.append(_check(
             "env.EXOMEM_GITHUB_USER_ID",
             "pass",
-            "EXOMEM_GITHUB_USER_ID is a positive immutable GitHub subject.",
+            "EVERMATTER_GITHUB_USER_ID is a positive immutable GitHub subject.",
         ))
     else:
         checks.append(_check(
             "env.EXOMEM_GITHUB_USER_ID",
             "fail",
-            "EXOMEM_GITHUB_USER_ID is missing or invalid.",
-            "Set EXOMEM_GITHUB_USER_ID to the positive numeric ID returned by GitHub.",
+            "EVERMATTER_GITHUB_USER_ID is missing or invalid.",
+            "Set EVERMATTER_GITHUB_USER_ID to the positive numeric ID returned by GitHub.",
         ))
 
     checks.append(_check_remote_owner_binding())
 
     host = os.environ.get("EXOMEM_HOST", "127.0.0.1")
-    checks.append(_check("env.EXOMEM_HOST", "pass", f"EXOMEM_HOST resolves to {host}."))
+    checks.append(_check("env.EXOMEM_HOST", "pass", f"EVERMATTER_HOST resolves to {host}."))
     if os.environ.get("EXOMEM_REST_API_KEY"):
         checks.append(_check("env.EXOMEM_REST_API_KEY", "pass", "REST API key is set."))
     else:
         checks.append(_check(
             "env.EXOMEM_REST_API_KEY",
             "warn",
-            "EXOMEM_REST_API_KEY is unset; /api/* stays disabled.",
+            "EVERMATTER_REST_API_KEY is unset; /api/* stays disabled.",
             "Run `uv run --no-sync python scripts/set-rest-key.py` if you want REST access.",
         ))
     if os.environ.get("EXOMEM_UPLOAD_TOKEN"):
@@ -3251,7 +3251,7 @@ def _check_remote_env() -> list[DoctorCheck]:
         checks.append(_check(
             "env.EXOMEM_UPLOAD_TOKEN",
             "warn",
-            "EXOMEM_UPLOAD_TOKEN is unset; upload/download token minting stays disabled.",
+            "EVERMATTER_UPLOAD_TOKEN is unset; upload/download token minting stays disabled.",
             "Run `uv run python scripts/set-upload-token.py` if you want binary upload/download.",
         ))
     return checks
@@ -3289,7 +3289,7 @@ def _check_remote_owner_binding() -> DoctorCheck:
         return _check(
             check_id,
             "fail",
-            "EXOMEM_OWNER_OAUTH_SUBJECT is malformed. Treated as unset. "
+            "EVERMATTER_OWNER_OAUTH_SUBJECT is malformed. Treated as unset. "
             "Expected `github:<numeric id>`.",
             f"Set {_REMOTE_OWNER_LINE}, or remove it, and restart.",
         )
@@ -3346,7 +3346,7 @@ def _check_remote_owner_former_audience(vault_root: Path | None) -> list[DoctorC
             "warn",
             f"{total} rules/grants name your former remote audience and no longer "
             "apply to your remote sessions.",
-            "Review them; removing EXOMEM_OWNER_OAUTH_SUBJECT and restarting "
+            "Review them; removing EVERMATTER_OWNER_OAUTH_SUBJECT and restarting "
             "applies them again.",
             details=details,
         )]
@@ -3354,7 +3354,7 @@ def _check_remote_owner_former_audience(vault_root: Path | None) -> list[DoctorC
         "governance.remote_owner_former_audience",
         "pass",
         f"{total} rules/grants name your remote audience; they would stop applying "
-        "to your remote sessions if EXOMEM_OWNER_OAUTH_SUBJECT were set.",
+        "to your remote sessions if EVERMATTER_OWNER_OAUTH_SUBJECT were set.",
         details=details,
     )]
 
@@ -3394,7 +3394,7 @@ def _check_ha_env() -> list[DoctorCheck]:
             "ha.env.EXOMEM_WRITER_LEASE_TOKEN",
             "fail",
             "Writer lease token is not set.",
-            "Set EXOMEM_WRITER_LEASE_TOKEN to the coordinator's bearer credential.",
+            "Set EVERMATTER_WRITER_LEASE_TOKEN to the coordinator's bearer credential.",
         ))
     namespace = (
         os.environ.get("EXOMEM_OAUTH_STORAGE_NAMESPACE", "").strip()
@@ -3408,7 +3408,7 @@ def _check_ha_env() -> list[DoctorCheck]:
             if namespace
             else "OAuth storage namespace is not set.",
             None if namespace else (
-                "Set EXOMEM_OAUTH_STORAGE_NAMESPACE or EXOMEM_WRITER_LEASE_VAULT_ID."
+                "Set EVERMATTER_OAUTH_STORAGE_NAMESPACE or EVERMATTER_WRITER_LEASE_VAULT_ID."
             ),
         ))
     raw_user_id = os.environ.get("EXOMEM_GITHUB_USER_ID", "").strip()
@@ -3421,8 +3421,8 @@ def _check_ha_env() -> list[DoctorCheck]:
         "pass" if valid_user_id else "fail",
         "Immutable GitHub user ID is valid."
         if valid_user_id
-        else "EXOMEM_GITHUB_USER_ID is missing or invalid.",
-        None if valid_user_id else "Set a positive numeric EXOMEM_GITHUB_USER_ID.",
+        else "EVERMATTER_GITHUB_USER_ID is missing or invalid.",
+        None if valid_user_id else "Set a positive numeric EVERMATTER_GITHUB_USER_ID.",
     ))
     credential_values = [
         os.environ.get("EXOMEM_LEASE_COORDINATOR_TOKEN", "").strip(),
@@ -3451,7 +3451,7 @@ def _check_ha_env() -> list[DoctorCheck]:
             "ha.supported_contracts",
             "fail",
             str(exc),
-            "Set EXOMEM_HA_SUPPORTED_RUNTIME_CONTRACTS to comma-separated positive integers.",
+            "Set EVERMATTER_HA_SUPPORTED_RUNTIME_CONTRACTS to comma-separated positive integers.",
         ))
     else:
         checks.append(_check(
@@ -3548,7 +3548,7 @@ def _check_ha_probes(replica_urls: list[str]) -> list[DoctorCheck]:
             "ha.replica_urls",
             "fail",
             "HA probing requires at least two explicit replica origins.",
-            "Pass --replica-url once per replica or set EXOMEM_HA_REPLICA_URLS.",
+            "Pass --replica-url once per replica or set EVERMATTER_HA_REPLICA_URLS.",
         )]
     try:
         supported = _parse_runtime_contracts(
@@ -3620,7 +3620,7 @@ def _check_ha_probes(replica_urls: list[str]) -> list[DoctorCheck]:
             "ha.replica_identity",
             "fail",
             "Two or more ready replicas report the same replica identity.",
-            "Set a unique EXOMEM_WRITER_LEASE_REPLICA_ID on every replica.",
+            "Set a unique EVERMATTER_WRITER_LEASE_REPLICA_ID on every replica.",
         ))
     if len(set(releases)) > 1:
         checks.append(_check(
@@ -3706,7 +3706,7 @@ def _check_ha_auth_probes(*, prefix: str = "ha.auth") -> list[DoctorCheck]:
             f"{prefix}.storage_credential",
             "fail",
             "Cannot probe authoritative auth storage because its URL, namespace, or token is missing.",
-            "Set EXOMEM_OAUTH_STORAGE_URL, its namespace, and EXOMEM_OAUTH_STORAGE_TOKEN.",
+            "Set EVERMATTER_OAUTH_STORAGE_URL, its namespace, and EVERMATTER_OAUTH_STORAGE_TOKEN.",
         )]
 
     checks: list[DoctorCheck] = []
@@ -3949,14 +3949,14 @@ def _check_probe_oauth_discovery(base_url: str) -> DoctorCheck:
         "probe.oauth_discovery",
         "fail",
         f"{url} answered {status}, expected 200.",
-        "Verify the tunnel forwards to the server port and EXOMEM_BASE_URL matches the public hostname.",
+        "Verify the tunnel forwards to the server port and EVERMATTER_BASE_URL matches the public hostname.",
     )
 
 
 def _check_probe_protected_resource(base_url: str) -> DoctorCheck:
     """The claude.ai registration gate: the connector probes the BARE
     /.well-known/oauth-protected-resource path, and a 404 there aborts the
-    connect flow with `mcp_registration_failed`. exomem serves the path; this
+    connect flow with `mcp_registration_failed`. evermatter serves the path; this
     proves it is live through the actual tunnel."""
     url = f"{base_url}/.well-known/oauth-protected-resource"
     try:
@@ -3990,7 +3990,7 @@ def _check_probe_protected_resource(base_url: str) -> DoctorCheck:
             "probe.protected_resource",
             "fail",
             f"resource metadata is {resource!r}, expected {expected!r}.",
-            "EXOMEM_BASE_URL must exactly match the public origin the connector uses (scheme + host).",
+            "EVERMATTER_BASE_URL must exactly match the public origin the connector uses (scheme + host).",
         )
     return _check(
         "probe.protected_resource",
@@ -4010,8 +4010,8 @@ def _check_remote_probes() -> list[DoctorCheck]:
             checks.append(_check(
                 check_id,
                 "fail",
-                "EXOMEM_BASE_URL is not set; cannot probe the public endpoint.",
-                "Set EXOMEM_BASE_URL to the public HTTPS origin, e.g. https://kb.example.com.",
+                "EVERMATTER_BASE_URL is not set; cannot probe the public endpoint.",
+                "Set EVERMATTER_BASE_URL to the public HTTPS origin, e.g. https://kb.example.com.",
             ))
     return checks
 
@@ -4454,7 +4454,7 @@ def _check_observability() -> DoctorCheck:
             "observability",
             "fail",
             "; ".join(problems),
-            "Ensure the log directory is writable (check permissions or EXOMEM_LOG_DIR).",
+            "Ensure the log directory is writable (check permissions or EVERMATTER_LOG_DIR).",
             details=details,
         )
     if warnings:
@@ -4656,8 +4656,8 @@ def _check_unattended_upgrade() -> DoctorCheck:
 def _check_legacy_tool_references() -> DoctorCheck:
     """Warn about permission rules and hooks of the user's that no server answers any more.
 
-    A rule that names `mcp__exomem__` matches while the client holds an `exomem` server, and one
-    that names the plugin's `mcp__plugin_exomem_exomem__` matches while an `exomem` plugin is
+    A rule that names `mcp__exomem__` matches while the client holds an `evermatter` server, and one
+    that names the plugin's `mcp__plugin_exomem_exomem__` matches while an `evermatter` plugin is
     enabled. Each is dead once nothing answers it. A warning, never a failure: the install works
     either way. Read-only; setup never edits what the user wrote.
     """
@@ -4685,8 +4685,8 @@ def _check_legacy_tool_references() -> DoctorCheck:
             "migration.tool_prefix",
             "pass",
             f"checked {checked}: no permission rule or hook there names "
-            f"`{client_config.LEGACY_TOOL_PREFIX}` in a client without an `exomem` server, or "
-            f"`{client_config.LEGACY_PLUGIN_TOOL_PREFIX}` in a Claude Code without an `exomem` "
+            f"`{client_config.LEGACY_TOOL_PREFIX}` in a client without an `evermatter` server, or "
+            f"`{client_config.LEGACY_PLUGIN_TOOL_PREFIX}` in a Claude Code without an `evermatter` "
             "plugin. A rule that still names one matches that server or plugin. "
             "Rules kept anywhere else are not read.",
         )
@@ -4742,15 +4742,15 @@ def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
         checks.append(_check(
             "edge_ingress.lease_ttl",
             "warn",
-            f"EXOMEM_WRITER_LEASE_TTL is {config.ttl_seconds:g}s, below the supported "
+            f"EVERMATTER_WRITER_LEASE_TTL is {config.ttl_seconds:g}s, below the supported "
             "floor of 30s.",
-            "Raise EXOMEM_WRITER_LEASE_TTL to at least 30 seconds.",
+            "Raise EVERMATTER_WRITER_LEASE_TTL to at least 30 seconds.",
         ))
     else:
         checks.append(_check(
             "edge_ingress.lease_ttl",
             "pass",
-            f"EXOMEM_WRITER_LEASE_TTL is {config.ttl_seconds:g}s (>= 30s floor).",
+            f"EVERMATTER_WRITER_LEASE_TTL is {config.ttl_seconds:g}s (>= 30s floor).",
         ))
 
     if not probe:
@@ -4787,8 +4787,8 @@ def _check_edge_ingress(*, probe: bool) -> list[DoctorCheck]:
         checks.append(_check(
             "edge_ingress.base_url",
             "fail",
-            "EXOMEM_BASE_URL is not set; cannot probe the public ingress.",
-            "Set EXOMEM_BASE_URL to the public HTTPS origin.",
+            "EVERMATTER_BASE_URL is not set; cannot probe the public ingress.",
+            "Set EVERMATTER_BASE_URL to the public HTTPS origin.",
         ))
         return checks
 

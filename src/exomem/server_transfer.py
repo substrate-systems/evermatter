@@ -1519,8 +1519,8 @@ def register_transfer_routes(
             return JSONResponse(
                 {
                     "code": "UPLOAD_DISABLED",
-                    "reason": "uploads are off: set EXOMEM_UPLOAD_TOKEN (or configure "
-                    "Cloudflare Access via EXOMEM_CF_ACCESS_TEAM_DOMAIN + EXOMEM_CF_ACCESS_AUD)",
+                    "reason": "uploads are off: set EVERMATTER_UPLOAD_TOKEN (or configure "
+                    "Cloudflare Access via EVERMATTER_CF_ACCESS_TEAM_DOMAIN + EVERMATTER_CF_ACCESS_AUD)",
                 },
                 status_code=503,
             )
@@ -2151,8 +2151,8 @@ out.textContent=r.status+' '+await r.text();}}catch(err){{out.textContent='Error
             return JSONResponse(
                 {
                     "code": "DOWNLOAD_DISABLED",
-                    "reason": "downloads are off: set EXOMEM_UPLOAD_TOKEN (or configure "
-                    "Cloudflare Access via EXOMEM_CF_ACCESS_TEAM_DOMAIN + EXOMEM_CF_ACCESS_AUD)",
+                    "reason": "downloads are off: set EVERMATTER_UPLOAD_TOKEN (or configure "
+                    "Cloudflare Access via EVERMATTER_CF_ACCESS_TEAM_DOMAIN + EVERMATTER_CF_ACCESS_AUD)",
                 },
                 status_code=503,
             )

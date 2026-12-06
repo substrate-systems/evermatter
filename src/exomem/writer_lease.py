@@ -2281,7 +2281,7 @@ class LeaseConfig:
     def __post_init__(self) -> None:
         if self.topology not in {"multi-host", "single-host"}:  # nosemgrep: ep-word-set -- Closed deployment modes select implemented auth boundaries.
             raise ValueError(
-                "WRITER_LEASE_CONFIG: EXOMEM_WRITER_LEASE_TOPOLOGY must be multi-host or single-host"
+                "WRITER_LEASE_CONFIG: EVERMATTER_WRITER_LEASE_TOPOLOGY must be multi-host or single-host"
             )
         if self.topology == "single-host":
             # Local session identities are safe only while authority stays on this host.
@@ -2303,7 +2303,7 @@ class LeaseConfig:
                 or self.url not in (f"{origin.scheme}://{origin.netloc}", f"{origin.scheme}://{origin.netloc}/")
             ):
                 raise ValueError(
-                    "WRITER_LEASE_CONFIG: single-host requires EXOMEM_WRITER_LEASE_URL "
+                    "WRITER_LEASE_CONFIG: single-host requires EVERMATTER_WRITER_LEASE_URL "
                     "to be a credential-free literal loopback HTTP origin"
                 )
             object.__setattr__(self, "url", f"{origin.scheme}://{origin.netloc}")
@@ -2331,8 +2331,8 @@ class LeaseConfig:
             )
             if 0 < idle_release_seconds < ttl_seconds:
                 raise ValueError(
-                    "WRITER_LEASE_CONFIG: EXOMEM_WRITER_LEASE_IDLE_SECONDS must be 0 (disabled) "
-                    "or >= EXOMEM_WRITER_LEASE_TTL"
+                    "WRITER_LEASE_CONFIG: EVERMATTER_WRITER_LEASE_IDLE_SECONDS must be 0 (disabled) "
+                    "or >= EVERMATTER_WRITER_LEASE_TTL"
                 )
         elif topology == "single-host":
             # No other replica can reach a literal loopback coordinator, so an idle
@@ -2357,8 +2357,8 @@ class LeaseConfig:
         )
         if config.enabled and (not config.vault_id or not config.replica_id):
             raise ValueError(
-                "WRITER_LEASE_CONFIG: EXOMEM_WRITER_LEASE_VAULT_ID and "
-                "EXOMEM_WRITER_LEASE_REPLICA_ID are required when coordination is enabled"
+                "WRITER_LEASE_CONFIG: EVERMATTER_WRITER_LEASE_VAULT_ID and "
+                "EVERMATTER_WRITER_LEASE_REPLICA_ID are required when coordination is enabled"
             )
         return config
 
@@ -2973,7 +2973,7 @@ class LeaseCoordinatorClient:
                 raise OpError(
                     "SCHEMA_FENCE_OPERATOR_UNAVAILABLE",
                     "the coordinator rejected the operator credential",
-                    "Set EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN to the coordinator's operator token.",
+                    "Set EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN to the coordinator's operator token.",
                 ) from None
             raise _coordinator_unavailable_error(exc) from None
         except (urllib.error.URLError, TimeoutError, OSError) as exc:

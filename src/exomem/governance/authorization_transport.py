@@ -59,8 +59,14 @@ from .authorization_request import (
 )
 from .credential_carrier import CredentialCarrier
 
-AUTHORIZATION_SESSION_HEADER_NAME: Final = "X-Exomem-Authorization-Session"
+AUTHORIZATION_SESSION_HEADER_NAME: Final = "X-Evermatter-Authorization-Session"
+# Clients installed before the rename still send this name; both carry the same credential, and
+# stripping, counting and refusing must treat them as one header so neither path leaks a bearer.
+LEGACY_AUTHORIZATION_SESSION_HEADER_NAME: Final = "X-Exomem-Authorization-Session"
 AUTHORIZATION_SESSION_HEADER: Final = AUTHORIZATION_SESSION_HEADER_NAME.lower().encode()
+_AUTHORIZATION_SESSION_HEADERS: Final = frozenset(
+    {AUTHORIZATION_SESSION_HEADER, LEGACY_AUTHORIZATION_SESSION_HEADER_NAME.lower().encode()}
+)
 MCP_CREDENTIAL_PARAMETER: Final = "authorization_session_credential"
 _REDACTED_CREDENTIAL_VALUE: Final = "authorization-session-credential-removed"
 _MAX_MCP_JSON_BYTES: Final = 64 * 1024 * 1024
@@ -478,7 +484,7 @@ def strip_sensitive_authorization_header(
     values: list[bytes] = []
     sanitized: list[tuple[bytes, bytes]] = []
     for name, value in headers:
-        if name.lower() == AUTHORIZATION_SESSION_HEADER:
+        if name.lower() in _AUTHORIZATION_SESSION_HEADERS:
             values.append(value)
         else:
             sanitized.append((name, value))

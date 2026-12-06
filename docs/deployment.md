@@ -1,8 +1,8 @@
 <!-- authority:non-specification -->
 
-# exomem — remote deployment
+# Evermatter — remote deployment
 
-This guide covers the **remote tier**: running exomem as an always-on HTTP service
+This guide covers the **remote tier**: running Evermatter as an always-on HTTP service
 behind a public HTTPS endpoint so you can reach your vault from **claude.ai** on
 the web or mobile as a custom connector. The local-only path (Claude Code over
 stdio, no cloud) is in [../QUICKSTART.md](../QUICKSTART.md); start there if you
@@ -256,7 +256,7 @@ one person; upgrade or switch to Cloudflare if you outgrow the cap.
 
 **Why not Tailscale Funnel?** Funnel is beta, has non-configurable bandwidth
 caps, and its shared relay throttles claude.ai's connector request bursts —
-producing a "looks disconnected" failure that has nothing to do with exomem
+producing a "looks disconnected" failure that has nothing to do with Evermatter
 itself. It is no longer the recommended no-domain default (ngrok's static
 domain is more burst-tolerant), but existing Funnel deployments keep working.
 If you're already running it:
@@ -335,7 +335,7 @@ or `docker compose -f compose.yaml -f compose.cuda.yaml ...` for NVIDIA/Linux
 CUDA capability. The CUDA image remains CPU-default at idle unless you explicitly
 set performance mode. See [docker.md](docker.md). The native services below suit
 Windows live vaults (Docker Desktop/WSL2 bind mounts miss live file-watch events)
-and hosts where Docker isn't wanted. macOS is not a host exomem can serve: the
+and hosts where Docker isn't wanted. macOS is not a host Evermatter can serve: the
 held-filesystem substrate every governed write acquires a reserved-path root
 through has no darwin backend, so the server refuses there.
 
@@ -611,7 +611,7 @@ command with `--adopt-state external` or `--adopt-state vault` only after
 deciding which copy to keep.
 
 Belt and braces for vaults that carried historical state or may run an older
-exomem again: keep sync-agent ignore patterns for the state families, e.g. in
+Evermatter again: keep sync-agent ignore patterns for the state families, e.g. in
 Syncthing's `.stignore`:
 
 ```text
@@ -2476,7 +2476,7 @@ version after restart.
 ### The CUDA pin does not survive a PyPI upgrade
 
 `[tool.uv.sources]` pins torch to the `pytorch-cu132` index, but that is **repo
-configuration, not wheel metadata** — it does not travel with the published `exomem` wheel.
+configuration, not wheel metadata** — it does not travel with the published `evermatter` wheel.
 Upgrading a PyPI-backed venv with `uv pip install` therefore resolves torch from default
 PyPI, which on Windows is CPU-only, silently replacing `2.12.0+cu132` with a bare `2.13.0`.
 

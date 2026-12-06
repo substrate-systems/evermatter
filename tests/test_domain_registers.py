@@ -17,7 +17,7 @@ from test_context_catalogue import KB, _write
 from test_domain_profiles import _activate, _profile, _refresh, _set_budgets
 
 from exomem import commands, domain_registers, working_set_runtime
-from exomem._hooks import exomem_retrieve_nudge as hook
+from exomem._hooks import evermatter_retrieve_nudge as hook
 from exomem.governance import principal
 
 DENTAL_TURN = "When should I book the next dental cleaning"

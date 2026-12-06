@@ -15,7 +15,7 @@ import pytest
 
 from exomem import client_config, cloud_address, doctor, install_hook, rename_migration
 from exomem.__main__ import main
-from exomem._hooks import exomem_retrieve_nudge as retrieve
+from exomem._hooks import evermatter_retrieve_nudge as retrieve
 
 LEGACY_BLOCK = (
     f"{client_config.LEGACY_LEARNING_BEGIN}\nold wording\n{client_config.LEGACY_LEARNING_END}\n"

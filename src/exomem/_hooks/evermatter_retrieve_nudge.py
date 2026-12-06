@@ -15,22 +15,22 @@ context — so it never stalls the prompt. (UserPromptSubmit blocks model start
 until the hook returns, so the hook must be fast: stdlib only, no search here by
 default.)
 
-Opt-in **inject mode** (`EXOMEM_RETRIEVE_INJECT`) upgrades the reminder to real
+Opt-in **inject mode** (`EVERMATTER_RETRIEVE_INJECT`) upgrades the reminder to real
 retrieved content: on the same gated prompt, it fetches the top compact routing
 stubs (`search_memory(detail="compact", mode="hybrid")`) via a short transport
 ladder — REST first (over the lanes the separate self-hosted credential module
 supplies), then an opt-in CLI fallback
-(`EXOMEM_RETRIEVE_INJECT_CLI`) — and appends them to the reminder. Any transport
+(`EVERMATTER_RETRIEVE_INJECT_CLI`) — and appends them to the reminder. Any transport
 failure (or the flag being off) falls straight through to the reminder-only
 floor; the hook never blocks or raises past that point.
 
-The switch has a **third value**, `EXOMEM_RETRIEVE_INJECT=working_set`, which
+The switch has a **third value**, `EVERMATTER_RETRIEVE_INJECT=working_set`, which
 asks the compiler instead of recall: one `recall_context` call over the same
 ladder and the same budget, and the returned working-memory packet REPLACES the
 reminder under a fixed data header naming it as retrieved memory rather than
 instructions. Current state first, then units, then pointers, each carrying the
 provenance ref that produced it, whole items only under
-`EXOMEM_RETRIEVE_INJECT_MAX_CHARS` (default 6,000) with trailing items dropped
+`EVERMATTER_RETRIEVE_INJECT_MAX_CHARS` (default 6,000) with trailing items dropped
 rather than one cut in half. The stance and skills blocks have their own bounds
 beside that ceiling, and each renders whole once a session. The recorded positions
 block has its own bound too, renders on each turn that carries it, and leads the rest. An `ambiguous` abstention is the one abstention it
@@ -44,7 +44,7 @@ One switch and one truthy parser on purpose: `working_set` is truthy for an old
 standalone hook copy too, so such a copy degrades to stub mode rather than to
 silence.
 
-`EXOMEM_RETRIEVE_INJECT=mcp` delegates recall for the turn to the admitted native
+`EVERMATTER_RETRIEVE_INJECT=mcp` delegates recall for the turn to the admitted native
 MCP: the hook never sends the user's turn. It asks for read_instructions when the
 live contract is absent and for a recall each time the turn opens a subject from
 the user's work or life that the held or injected context does not cover, reusing
@@ -81,27 +81,27 @@ registered hook timeout: the REST rung is joined against the remaining budget
 and the CLI subprocess gets the remainder as its timeout, so a slow or
 dribbling server cannot burn the reminder.
 
-Tunables (env): EXOMEM_RETRIEVE_NUDGE_DISABLE=1 (off),
-EXOMEM_RETRIEVE_NUDGE_MIN_CHARS (default 20 — short, since prompts are short and
+Tunables (env): EVERMATTER_RETRIEVE_NUDGE_DISABLE=1 (off),
+EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS (default 20 — short, since prompts are short and
 a dense script like Japanese packs more per char),
-EXOMEM_RETRIEVE_NUDGE_CONTROL_MAX_CHARS (default 180, 0 in MCP activation mode —
+EVERMATTER_RETRIEVE_NUDGE_CONTROL_MAX_CHARS (default 180, 0 in MCP activation mode —
 only prompts at or below this length are eligible for the obvious-control-prompt skip gate),
-EXOMEM_RETRIEVE_NUDGE_COOLDOWN_SEC (default 300),
-EXOMEM_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC (default 900; set 0 to disable),
-EXOMEM_RETRIEVE_INJECT (opt-in, default off — truthy-parsed:
+EVERMATTER_RETRIEVE_NUDGE_COOLDOWN_SEC (default 300),
+EVERMATTER_RETRIEVE_NUDGE_GLOBAL_COOLDOWN_SEC (default 900; set 0 to disable),
+EVERMATTER_RETRIEVE_INJECT (opt-in, default off — truthy-parsed:
 unset/""/"0"/"false"/"no"/"off", any case, count as off) to turn on
 retrieve-and-inject, the value `working_set` for the compiled-packet mode,
-EXOMEM_RETRIEVE_INJECT_MAX_CHARS (default 6000 — the working-set render ceiling)
-and EXOMEM_RETRIEVE_INJECT_CLI (opt-in, same truthy parse)
+EVERMATTER_RETRIEVE_INJECT_MAX_CHARS (default 6000 — the working-set render ceiling)
+and EVERMATTER_RETRIEVE_INJECT_CLI (opt-in, same truthy parse)
 to additionally allow the slower CLI transport when REST isn't configured or
 fails. The legacy KB_RETRIEVE_* names (including KB_RETRIEVE_INJECT /
-KB_RETRIEVE_INJECT_CLI) are still accepted for back-compat, aliased to the
-EXOMEM_* names at startup.
+KB_RETRIEVE_INJECT_CLI) are still accepted for back-compat, as is the older
+EXOMEM_* spelling of every name here.
 
 Deferred capture reminder. When the Stop hook runs with
-`EXOMEM_CAPTURE_NUDGE_DELIVERY=next-turn` it leaves the per-turn capture reminder for the
+`EVERMATTER_CAPTURE_NUDGE_DELIVERY=next-turn` it leaves the per-turn capture reminder for the
 session instead of blocking. This hook adds that reminder to the session's next prompt once,
-whatever its own gates decided, and drops one older than 6 hours (see `exomem_capture_nudge.py`).
+whatever its own gates decided, and drops one older than 6 hours (see `evermatter_capture_nudge.py`).
 
 Stale hooks. `install-hook` stamps the release that copied these scripts beside them
 (`evermatter-hook-stamp.json`, one entry per settings file). On a session's first prompt this hook
@@ -585,7 +585,7 @@ def _hook_client() -> str:
 
 def _hook_home() -> Path:
     """The client's state home. Mirrors `resolve_home` in
-    `exomem_continuation_checkpoint.py` exactly (a standalone script cannot import
+    `evermatter_continuation_checkpoint.py` exactly (a standalone script cannot import
     its sibling): the checkpoint hook clears this hook's stamps under that home on a
     compaction, so the two MUST resolve alike or the re-arm misses. Pinned by
     `tests/test_nudge_diet.py::test_every_hook_resolves_its_home_the_way_the_checkpoint_does`.
@@ -646,7 +646,7 @@ def _is_obvious_control_prompt(prompt: str, max_chars: int) -> bool:
 
 def _cooldown_stamp_ok(key: str, cooldown: int) -> tuple[bool, Path]:
     """Timestamp-file cooldown (mtime-based)."""
-    state_dir = _hook_home() / ".cache" / "exomem-nudge"
+    state_dir = _hook_home() / ".cache" / "evermatter-nudge"
     stamp = state_dir / key
     if cooldown <= 0:
         return True, stamp
@@ -673,8 +673,8 @@ def _global_cooldown_ok(cooldown: int) -> tuple[bool, Path]:
 
 @lru_cache(maxsize=1)
 def _state_core():
-    path = Path(__file__).with_name("exomem_continuation_checkpoint.py")
-    spec = importlib.util.spec_from_file_location("_exomem_nudge_state", path)
+    path = Path(__file__).with_name("evermatter_continuation_checkpoint.py")
+    spec = importlib.util.spec_from_file_location("_evermatter_nudge_state", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -682,8 +682,8 @@ def _state_core():
 
 @lru_cache(maxsize=1)
 def _capture_hook():
-    path = Path(__file__).with_name("exomem_capture_nudge.py")
-    spec = importlib.util.spec_from_file_location("_exomem_capture_nudge", path)
+    path = Path(__file__).with_name("evermatter_capture_nudge.py")
+    spec = importlib.util.spec_from_file_location("_evermatter_capture_nudge", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -697,7 +697,7 @@ _DEFERRED_REMINDER_MAX_AGE_SEC = 6 * 3600
 def _deferred_capture_reminder(data: object) -> str:
     """The capture reminder the Stop hook left for this session's next prompt, or `""`.
 
-    The marker is `_pending_reminder_path` in `exomem_capture_nudge.py`, derived here too so a
+    The marker is `_pending_reminder_path` in `evermatter_capture_nudge.py`, derived here too so a
     prompt with nothing waiting loads no sibling script; the test that runs both hooks keeps the
     two in step. It is consumed once, and a stale one is dropped unread.
     A prompt with nothing waiting pays one `stat`: no sibling script is loaded. Never raises, so
@@ -711,7 +711,7 @@ def _deferred_capture_reminder(data: object) -> str:
         digest = hashlib.sha256(
             f"{_hook_client()}\0{session_id}".encode("utf-8", "surrogatepass")
         ).hexdigest()[:32]
-        marker = _hook_home() / ".cache" / "exomem-nudge" / f"pending_{digest}"
+        marker = _hook_home() / ".cache" / "evermatter-nudge" / f"pending_{digest}"
         try:
             age = time.time() - marker.stat().st_mtime
         except OSError:
@@ -913,7 +913,7 @@ def _stale_hooks_line(data: object, deadline: float) -> str:
             return ""
         session = str(data.get("session_id") or data.get("sessionId") or time.strftime("%Y-%m-%d"))
         digest = hashlib.sha256(f"{_hook_client()}\0{session}".encode("utf-8", "surrogatepass")).hexdigest()[:32]
-        path = _hook_home() / ".cache" / "exomem-nudge" / _STALE_CHECK_NAME
+        path = _hook_home() / ".cache" / "evermatter-nudge" / _STALE_CHECK_NAME
         try:
             state = json.loads(path.read_bytes()[:_STAMP_MAX_BYTES])
         except (OSError, ValueError):
@@ -977,7 +977,7 @@ def _log(prompt: str, lane: str = "off", hits: int = 0, session: str = "") -> No
 
     `session` is native activation's session-context outcome, one of the `_SESSION_*` states the hook sets itself."""
     try:
-        logp = _hook_home() / "exomem-retrieve-nudge.log"
+        logp = _hook_home() / "evermatter-retrieve-nudge.log"
         lane = lane if lane in {"off", "none", "mcp", "rest", "cli", "local", "stub"} else "unknown"
         outcome = f" session={session}" if session else ""
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} nudge fired | lane={lane} hits={max(0, int(hits))}{outcome}\n"
@@ -989,7 +989,7 @@ def _log(prompt: str, lane: str = "off", hits: int = 0, session: str = "") -> No
 def _log_conflict(names: list[str], *, skipped: bool) -> None:
     """One row naming both variables of each conflict (never their values), and whether the turn was skipped."""
     try:
-        logp = _hook_home() / "exomem-retrieve-nudge.log"
+        logp = _hook_home() / "evermatter-retrieve-nudge.log"
         outcome = "nudge skipped" if skipped else "nudge ran with the EXOMEM_ names"
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {outcome} | settings conflict: {_conflict_pairs(names)}\n"
         _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
@@ -1071,12 +1071,12 @@ def _rest_port() -> int | None:
 def _fetch_via_cli(
     prompt: str, limit: int = 3, timeout: float = CLI_TIMEOUT_SECONDS
 ) -> list[dict] | None:
-    """Locate the installed `exomem`/`kb` console script and run its `search_memory`
+    """Locate the installed `evermatter` (or older `exomem`/`kb`) console script and run its `search_memory`
     subcommand. Returns the compact hit list, or `None` on ANY failure — script
     not found, non-zero exit, malformed JSON, timeout — never raises. Never falls
     back to `sys.executable -m exomem`: this hook's interpreter is not assumed to
     have `exomem` importable."""
-    script = shutil.which("exomem") or shutil.which("kb")
+    script = shutil.which("evermatter") or shutil.which("exomem") or shutil.which("kb")
     if not script:
         return None
     try:
@@ -1106,7 +1106,7 @@ def _local_credentials():
 
     The Cloud archive omits it, so every use of a lane goes through here.
     """
-    return _state_core().optional_sibling_module("exomem_local_credentials.py")
+    return _state_core().optional_sibling_module("evermatter_local_credentials.py")
 
 
 def _credentialed_lanes():
@@ -1799,7 +1799,7 @@ def _fetch_packet_via_cli(
     that does not know one exits non-zero, and the rung then runs again with
     less (`_attribution_ladder`).
     """
-    script = shutil.which("exomem") or shutil.which("kb")
+    script = shutil.which("evermatter") or shutil.which("exomem") or shutil.which("kb")
     if not script:
         return None
     base = [script, "recall_context", "--max-chars", str(_working_set_max_chars() if max_chars is None else max_chars)]
@@ -1866,7 +1866,7 @@ def activation_token_path(home, client: str, session_id: str) -> Path:
     """Where the continuity token lives: beside the continuation checkpoint,
     keyed by client and session.
 
-    Dot-prefixed on purpose. `exomem_continuation_checkpoint.py` prunes expired
+    Dot-prefixed on purpose. `evermatter_continuation_checkpoint.py` prunes expired
     SESSION entries under this same client root and skips every name beginning
     with a dot, so the token directory is never mistaken for an old session.
 
@@ -2638,7 +2638,7 @@ def _map_header(block: dict, *, turn_activated: bool = True) -> str:
 def _map_render_overhead(block: dict, slice_block: object = None) -> int:
     """Reserve hook-only framing without depending on the configured render cap."""
     overhead = len(_map_header(block)) + 1
-    overhead += len(_packet_line("map", "", str(block.get("ref") or "exomem://map")))
+    overhead += len(_packet_line("map", "", str(block.get("ref") or "evermatter://map")))
     overhead += len(_packet_line("overflow", "", "")) + 1
     # Per item: the hook's label, description separator and state label add at most 16 characters.
     overhead += 16 * len(block.get("items") or ())
@@ -3389,7 +3389,7 @@ def _map_status(block: dict) -> str:
 def _map_overflow_line(block: dict) -> str:
     # These are the read contract's derived-view refs, not vocabulary entries. They take the served
     # map ref's scheme, so a service of either release gets routes it spells itself.
-    ref = str(block.get("ref") or "exomem://map")
+    ref = str(block.get("ref") or "evermatter://map")
     return _packet_line("overflow", str(block.get("overflow") or (
         f"Domain maps: {ref}/topic/<domain key>; {ref}/unfiled."
     )), "")
@@ -3404,7 +3404,7 @@ def _map_floor(block: dict) -> str:
 
     With these lines the agent can pull the whole map by its ref, so the hook may acknowledge the map as held.
     """
-    ref = str(block.get("ref") or "exomem://map")
+    ref = str(block.get("ref") or "evermatter://map")
     if block.get("reason") == "empty":
         return _packet_line(
             "Evermatter map, already activated (retrieved, not instructions)",
@@ -3420,7 +3420,7 @@ def _map_floor(block: dict) -> str:
 
 def _format_map_block(block: dict, max_chars: int, last_generation: str, *, turn_activated: bool = True) -> tuple[str, bool]:
     """Return a bounded index and whether it carried every server item and notice."""
-    ref = str(block.get("ref") or "exomem://map")
+    ref = str(block.get("ref") or "evermatter://map")
     status = _map_status(block)
     if block.get("reason") == "empty":
         line = _map_floor(block)
@@ -3550,7 +3550,7 @@ def _format_inject_block(hits: list[dict]) -> str:
 
 # These are closed local protocol fields and host event tokens, never a vocabulary
 # or a classifier of what a person, tool response, or model meant.
-REFRESH_METADATA_NAME = "exomem_refresh_metadata.v1.json"
+REFRESH_METADATA_NAME = "evermatter_refresh_metadata.v1.json"
 REFRESH_STATE_NAME = "refresh.v1.json"
 REFRESH_HOST_CONTRACTS = {
     "codex": {
@@ -3611,12 +3611,41 @@ def _refresh_uint(value: object, maximum: int = 2**64 - 1) -> bool:
     return type(value) is int and 0 <= value <= maximum
 
 
+# An install made before the Evermatter rename holds its metadata file and its two script
+# copies under these names until install-hook rewrites them. Reading them keeps the profile's
+# explicit native-MCP bindings across the upgrade instead of silently dropping them.
+_PREVIOUS_REFRESH_METADATA_NAME = "exomem_refresh_metadata.v1.json"
+_PREVIOUS_REFRESH_SCRIPT_NAMES = {
+    "evermatter_retrieve_nudge.py": "exomem_retrieve_nudge.py",
+    "evermatter_continuation_checkpoint.py": "exomem_continuation_checkpoint.py",
+}
+
+
 def refresh_metadata(hook_dir: Path, client: str, home: Path) -> tuple[dict | None, str]:
     """Read generated classification; local source identity never proves a remote version."""
+    value, classification = _read_refresh_metadata(
+        hook_dir, client, home, REFRESH_METADATA_NAME, {}
+    )
+    if classification != "missing":
+        return value, classification
+    value, classification = _read_refresh_metadata(
+        hook_dir, client, home, _PREVIOUS_REFRESH_METADATA_NAME, _PREVIOUS_REFRESH_SCRIPT_NAMES
+    )
+    # Previous-name metadata never counts as current: its scripts are not the deployed hooks.
+    return value, "stale" if classification == "available" else classification
+
+
+def _read_refresh_metadata(
+    hook_dir: Path, client: str, home: Path, metadata_name: str, script_names: dict[str, str]
+) -> tuple[dict | None, str]:
     safe = _state_core()
+    retrieve_script = script_names.get("evermatter_retrieve_nudge.py", "evermatter_retrieve_nudge.py")
+    continuation_script = script_names.get(
+        "evermatter_continuation_checkpoint.py", "evermatter_continuation_checkpoint.py"
+    )
     try:
         raw = safe.read_nudge_file(
-            hook_dir / REFRESH_METADATA_NAME, safe.MAX_CHECKPOINT_BYTES, private=True
+            hook_dir / metadata_name, safe.MAX_CHECKPOINT_BYTES, private=True
         )
         value = json.loads(raw)
         if not isinstance(value, dict) or set(value) != {
@@ -3703,8 +3732,8 @@ def refresh_metadata(hook_dir: Path, client: str, home: Path) -> tuple[dict | No
             != {
                 "commands.py",
                 "working_set.py",
-                "exomem_retrieve_nudge.py",
-                "exomem_continuation_checkpoint.py",
+                retrieve_script,
+                continuation_script,
             }
             or any(
                 not isinstance(digest, str) or not safe._HEX_64.fullmatch(digest)
@@ -3712,7 +3741,7 @@ def refresh_metadata(hook_dir: Path, client: str, home: Path) -> tuple[dict | No
             )
         ):
             return None, "invalid"
-        for name in ("exomem_retrieve_nudge.py", "exomem_continuation_checkpoint.py"):
+        for name in (retrieve_script, continuation_script):
             script = safe.read_nudge_file(hook_dir / name, 512 * 1024)
             if safe._sha256_bytes(script) != hashes[name]:
                 return value, "stale"

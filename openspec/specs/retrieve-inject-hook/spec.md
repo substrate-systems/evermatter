@@ -15,7 +15,7 @@ results, and never blocks indefinitely or raises.
 
 ### Requirement: Recall Injection Defaults Off
 
-The `UserPromptSubmit` retrieve hook (`exomem_retrieve_nudge.py`) SHALL keep its
+The `UserPromptSubmit` retrieve hook (`evermatter_retrieve_nudge.py`) SHALL keep its
 current reminder-only `additionalContext` behavior unchanged unless
 `EXOMEM_RETRIEVE_INJECT` is set truthy (per the repo's `_env_flag` truthy-parse
 convention: unset, `""`, `0`, `false`, `no`, `off` — any case — count as unset).

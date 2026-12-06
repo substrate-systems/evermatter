@@ -39,11 +39,11 @@ import pytest
 from benchmark_capabilities import has_posix_file_modes
 
 import exomem
-from exomem._hooks import exomem_continuation_checkpoint as checkpoint
+from exomem._hooks import evermatter_continuation_checkpoint as checkpoint
 
 HOOKS = Path(exomem.__file__).parent / "_hooks"
-RETRIEVE_SCRIPT = HOOKS / "exomem_retrieve_nudge.py"
-CHECKPOINT_SCRIPT = HOOKS / "exomem_continuation_checkpoint.py"
+RETRIEVE_SCRIPT = HOOKS / "evermatter_retrieve_nudge.py"
+CHECKPOINT_SCRIPT = HOOKS / "evermatter_continuation_checkpoint.py"
 
 SESSION = "journey-session"
 API_KEY = "journey-key"

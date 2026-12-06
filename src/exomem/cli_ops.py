@@ -131,7 +131,7 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     ),
     "INGRESS_BYPASSED": (
         "Public traffic must enter via the HA edge hostname; check DNS, tunnel ingress, "
-        "and worker route coverage, or set EXOMEM_EDGE_STAMP_ENFORCE=0 to break glass."
+        "and worker route coverage, or set EVERMATTER_EDGE_STAMP_ENFORCE=0 to break glass."
     ),
     "MUTATION_BUSY": "Retry after the active vault mutation finishes.",
     "MUTATION_WARMING": "Retry after semantic corpus warm-up completes.",

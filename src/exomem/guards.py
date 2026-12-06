@@ -66,7 +66,7 @@ def guard_text_content(content: str | None, *, tool: str, field: str = "content"
         raise ValueError(
             f"BINARY_BLOB_REJECTED: `{field}` for `{tool}` is {n:,} chars "
             f"(> {MAX_TEXT_CONTENT_BYTES:,} limit). Text tools are for markdown, not "
-            "binaries. If this is a real (huge) note, raise EXOMEM_MAX_TEXT_BYTES; if "
+            "binaries. If this is a real (huge) note, raise EVERMATTER_MAX_TEXT_BYTES; if "
             "it's an encoded file, use the POST /upload endpoint instead."
         )
     if _looks_like_base64_blob(content):

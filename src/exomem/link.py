@@ -724,7 +724,7 @@ def _activity_summary(
         modifier_parts.append(project)
     modifier = ", ".join(modifier_parts)
     return (
-        f"`{path_part}` ({modifier}, mobile via exomem) — \"{name}\""
+        f"`{path_part}` ({modifier}, mobile via evermatter) — \"{name}\""
     )
 
 
@@ -741,7 +741,7 @@ def _log_entry_body(
 ) -> str:
     parts: list[str] = []
     parts.append(
-        f"Mobile link via exomem. entity_type={entity_type}. \"{name}\"."
+        f"Mobile link via evermatter. entity_type={entity_type}. \"{name}\"."
     )
     if "domain" in fields and domain:
         parts.append(f"domain={domain}.")

@@ -17,8 +17,8 @@ from pathlib import Path
 import pytest
 
 from exomem import mode, prominence
-from exomem._hooks import exomem_capture_nudge as capture_hook
-from exomem._hooks import exomem_retrieve_nudge as retrieve_hook
+from exomem._hooks import evermatter_capture_nudge as capture_hook
+from exomem._hooks import evermatter_retrieve_nudge as retrieve_hook
 
 
 @pytest.fixture
@@ -295,8 +295,8 @@ def test_the_deployed_copy_matches_the_packaged_hook() -> None:
     no longer says.
     """
     root = Path(__file__).resolve().parents[1]
-    packaged = root / "src" / "exomem" / "_hooks" / "exomem_capture_nudge.py"
-    deployed = root / "plugins" / "claude-code" / "hooks" / "exomem_capture_nudge.py"
+    packaged = root / "src" / "exomem" / "_hooks" / "evermatter_capture_nudge.py"
+    deployed = root / "plugins" / "claude-code" / "hooks" / "evermatter_capture_nudge.py"
 
     assert deployed.read_bytes() == packaged.read_bytes()
 
@@ -509,7 +509,7 @@ def saved():
 #: the agent reads out to its user: a test that asserts `X == X` would pass
 #: through any rewording, including one that stopped being true.
 EXPECTED_HOOK_CADENCE = {
-    "reads": "operator environment, then this client machine's exomem configuration file",
+    "reads": "operator environment, then this client machine's Evermatter config file",
     "saved_preference_reaches_hooks": False,
     "change_with": (
         "evermatter prominence <level> on the client machine "

@@ -32,22 +32,22 @@ from benchmark_capabilities import has_no_follow_open, has_posix_file_modes
 from hook_requests import answer_requests
 
 import exomem
-from exomem._hooks import exomem_continuation_checkpoint as checkpoint
+from exomem._hooks import evermatter_continuation_checkpoint as checkpoint
 
-RETRIEVE_SCRIPT = Path(exomem.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
+RETRIEVE_SCRIPT = Path(exomem.__file__).parent / "_hooks" / "evermatter_retrieve_nudge.py"
 PLUGIN_RETRIEVE_SCRIPT = (
     Path(exomem.__file__).parents[2]
     / "plugins"
     / "claude-code"
     / "hooks"
-    / "exomem_retrieve_nudge.py"
+    / "evermatter_retrieve_nudge.py"
 )
 PLUGIN_CHECKPOINT_SCRIPT = (
     Path(exomem.__file__).parents[2]
     / "plugins"
     / "claude-code"
     / "hooks"
-    / "exomem_continuation_checkpoint.py"
+    / "evermatter_continuation_checkpoint.py"
 )
 
 PROMPT = (
@@ -59,7 +59,7 @@ SESSION = "session-under-test"
 
 def _load_hook_module():
     spec = importlib.util.spec_from_file_location(
-        "exomem_retrieve_nudge_working_set_under_test", RETRIEVE_SCRIPT
+        "evermatter_retrieve_nudge_working_set_under_test", RETRIEVE_SCRIPT
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -1735,7 +1735,7 @@ def test_an_unreadable_token_store_costs_continuity_and_nothing_else(
 def test_the_hook_copies_are_byte_identical() -> None:
     assert RETRIEVE_SCRIPT.read_bytes() == PLUGIN_RETRIEVE_SCRIPT.read_bytes()
     assert (
-        Path(exomem.__file__).parent / "_hooks" / "exomem_continuation_checkpoint.py"
+        Path(exomem.__file__).parent / "_hooks" / "evermatter_continuation_checkpoint.py"
     ).read_bytes() == PLUGIN_CHECKPOINT_SCRIPT.read_bytes()
 
 
@@ -1989,7 +1989,7 @@ def test_related_pages_render_as_a_list_the_agent_can_read_not_as_served_materia
 
 def _fresh_client_wide_stamp(home: Path) -> Path:
     """Another tab was nudged a moment ago."""
-    stamp = home / ".cache" / "exomem-nudge" / "retrieve_global"
+    stamp = home / ".cache" / "evermatter-nudge" / "retrieve_global"
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text("0", encoding="utf-8")
     old = time.time() - 30
@@ -2184,7 +2184,7 @@ def test_a_resolved_block_without_the_reminder_leaves_the_client_wide_stamp(
     """The reviewer's p13: tab A's resolved block printed no reminder but
     moved the stamp, so tab B's unresolved block then lost its reminder."""
     home = tmp_path / "home"
-    stamp = home / ".cache" / "exomem-nudge" / "retrieve_global"
+    stamp = home / ".cache" / "evermatter-nudge" / "retrieve_global"
     _serve(monkeypatch, _packet())
 
     context_a = _context(_run(monkeypatch, capsys, _event(session_id="tab-a"), home))
@@ -2211,7 +2211,7 @@ def test_stub_mode_still_stamps_every_printed_reminder(
     monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
     monkeypatch.setattr(hook, "_gather_hits_with_lane", lambda prompt: ([], "none"))
     home = tmp_path / "home"
-    stamp = home / ".cache" / "exomem-nudge" / "retrieve_global"
+    stamp = home / ".cache" / "evermatter-nudge" / "retrieve_global"
 
     context = _context(_run(monkeypatch, capsys, _event(session_id="stub-tab"), home))
 
@@ -2314,7 +2314,7 @@ def test_the_deployed_retrieve_hook_still_matches_the_packaged_one() -> None:
         / "plugins"
         / "claude-code"
         / "hooks"
-        / "exomem_retrieve_nudge.py"
+        / "evermatter_retrieve_nudge.py"
     ).read_bytes()
     assert deployed == packaged
 

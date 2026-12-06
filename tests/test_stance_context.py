@@ -557,7 +557,7 @@ runpy.run_module("exomem", run_name="__main__")
 
 
 def test_hook_uses_supplied_or_generated_moves_and_stance_generation():
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from exomem._hooks import evermatter_retrieve_nudge as hook
 
     old = {"abstained": True, "abstention": {"reason": "ambiguous"},
            "ambiguity": [{"title": "Sample", "ref": "sample.md"}]}
@@ -785,7 +785,7 @@ def test_method_reset_stance_and_move_fit_the_minimum_public_cap(stance_vault, m
 
 def test_hook_keeps_reset_stance_and_move_when_optional_routes_cannot_fit():
     """Hook framing must not swallow an invalidation while it remembers a fresh token."""
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from exomem._hooks import evermatter_retrieve_nudge as hook
 
     packet = {
         "map": {"generation": "map", "ref": "exomem://map", "items": [
@@ -934,7 +934,7 @@ def test_a_ready_stance_takes_nothing_from_the_turn_allowance(stance_vault, monk
 def test_the_hook_renders_the_same_working_set_with_the_stance_on_or_off(stance_vault, monkeypatch):
     """A first-turn render of a real packet: the stance once took the hook's room and cut the map and the slice."""
     from exomem import commands, working_set_runtime
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from exomem._hooks import evermatter_retrieve_nudge as hook
     from exomem.writer_lease import invoke_command
 
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
@@ -960,7 +960,7 @@ def test_the_hook_renders_the_same_working_set_with_the_stance_on_or_off(stance_
 def test_the_hook_stance_cap_is_the_most_a_vault_may_set():
     """A vault budget above the hook's cap would have the hook cut a well-formed stance and re-send it forever."""
     from exomem import activation_conventions
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from exomem._hooks import evermatter_retrieve_nudge as hook
 
     assert hook._STANCE_MAX_CHARS == activation_conventions.BUDGET_BOUNDS["stance_max_chars"][1]
 

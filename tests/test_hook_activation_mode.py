@@ -13,9 +13,9 @@ import pytest
 from benchmark_capabilities import require_posix_file_modes
 
 from exomem import install_hook as installer
-from exomem._hooks import exomem_capture_nudge as capture
-from exomem._hooks import exomem_continuation_checkpoint as continuation
-from exomem._hooks import exomem_retrieve_nudge as retrieve
+from exomem._hooks import evermatter_capture_nudge as capture
+from exomem._hooks import evermatter_continuation_checkpoint as continuation
+from exomem._hooks import evermatter_retrieve_nudge as retrieve
 
 
 @pytest.fixture(autouse=True)
@@ -198,14 +198,14 @@ def test_installed_mcp_commands_bind_shared_scripts_to_each_profile(tmp_path, cl
         context = json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
         assert "Evermatter" in context
         assert continuation.MEMORY_CITATION_GUIDANCE in context
-        assert (home / "exomem-retrieve-nudge.log").is_file()
+        assert (home / "evermatter-retrieve-nudge.log").is_file()
         health = installer.check_hooks(
             clients=(client,), hook_dir=shared, settings_path=settings, activation_mode="mcp"
         )
         assert health["success"]
         row = health["clients"][0]
         assert row["activation_mode"] == "mcp" and row["runtime_activation"] == "unverified"
-        assert row["logs"]["retrieve"]["path"] == str(home / "exomem-retrieve-nudge.log")
+        assert row["logs"]["retrieve"]["path"] == str(home / "evermatter-retrieve-nudge.log")
     assert not (tmp_path / "wrong").exists()
 
 
@@ -261,7 +261,7 @@ def test_mode_cli_names_the_bound_profile_log_path(tmp_path, capsys):
         )
         == 0
     )
-    assert f"{home}/exomem-retrieve-nudge.log" in capsys.readouterr().out
+    assert f"{home}/evermatter-retrieve-nudge.log" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("client", ["claude", "codex"])
@@ -379,7 +379,7 @@ def test_installed_capture_and_continuation_keep_same_session_in_separate_homes(
             check=True,
         )
         assert result.stdout == ""
-        state = home / ".cache" / "exomem-nudge" / f"episode_{session}"
+        state = home / ".cache" / "evermatter-nudge" / f"episode_{session}"
         assert json.loads(state.read_text())["substantive_since_record"] == 0
         compact = next(item for item in report["installed"] if item["event"] == "PreCompact")
         result = subprocess.run(
@@ -473,13 +473,13 @@ def test_mcp_respects_explicit_silence(monkeypatch, capsys, name, value):
 
 def test_windows_command_quotes_shell_metacharacters_without_spaces(tmp_path):
     command = installer._command_windows_for(
-        "exomem_retrieve_nudge.py",
+        "evermatter_retrieve_nudge.py",
         tmp_path / "scripts&more",
         client="codex",
         hook_home=tmp_path / "profile&more",
         activation_mode="mcp",
     )
-    assert f'"{tmp_path / "scripts&more" / "exomem_retrieve_nudge.py"}"' in command
+    assert f'"{tmp_path / "scripts&more" / "evermatter_retrieve_nudge.py"}"' in command
     assert f'--hook-home "{tmp_path / "profile&more"}"' in command
 
 
@@ -487,7 +487,7 @@ def test_windows_command_quotes_shell_metacharacters_without_spaces(tmp_path):
 @pytest.mark.skipif(os.name == "nt", reason="native Windows refuses instead of omitting")
 def test_unrepresentable_windows_override_is_omitted_on_unix(tmp_path, unsafe):
     command = installer._command_windows_for(
-        "exomem_retrieve_nudge.py",
+        "evermatter_retrieve_nudge.py",
         tmp_path / unsafe,
         client="codex",
         hook_home=tmp_path,
@@ -698,7 +698,7 @@ def test_installer_refuses_unsafe_selected_state_before_deployment(monkeypatch, 
     elif unsafe == "linked-cache":
         cache.symlink_to(tmp_path, target_is_directory=True)
     else:
-        state = cache / "exomem-nudge"
+        state = cache / "evermatter-nudge"
         state.mkdir(parents=True, mode=0o700)
         (state / "pending-restart").symlink_to(target)
     with pytest.raises(OSError):
@@ -720,15 +720,15 @@ def test_installer_refuses_unsafe_selected_state_before_deployment(monkeypatch, 
 )
 def test_nudge_writers_refuse_redirected_state(monkeypatch, tmp_path, writer, link):
     home = tmp_path / "state"
-    state = home / ".cache" / "exomem-nudge"
+    state = home / ".cache" / "evermatter-nudge"
     state.mkdir(parents=True, mode=0o700)
     monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
     monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
     target = tmp_path / "target"
     target.write_text("synthetic-target-unchanged")
     paths = {
-        "retrieve-log": home / "exomem-retrieve-nudge.log",
-        "capture-log": home / "exomem-capture-nudge.log",
+        "retrieve-log": home / "evermatter-retrieve-nudge.log",
+        "capture-log": home / "evermatter-capture-nudge.log",
         "retrieve-stamp": state / "retrieve_s",
         "capture-stamp": state / "s",
         "episode": state / "episode_s",
@@ -769,7 +769,7 @@ def test_fresh_mcp_codex_capture_checks_live_capabilities_without_restart_wait(
         hook_home=home,
         activation_mode="mcp",
     )
-    marker = home / ".cache" / "exomem-nudge" / "pending-restart"
+    marker = home / ".cache" / "evermatter-nudge" / "pending-restart"
     assert not marker.exists()
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("old-marker")
@@ -844,7 +844,7 @@ def test_non_mcp_installs_keep_restart_gate(tmp_path, monkeypatch, mode):
         settings_path=home / "hooks.json",
         activation_mode=mode,
     )
-    marker = home / ".cache" / "exomem-nudge" / "pending-restart"
+    marker = home / ".cache" / "evermatter-nudge" / "pending-restart"
     assert marker.exists()
     monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
     if mode:
@@ -891,14 +891,14 @@ def test_runtime_writers_refuse_unsafe_state_chain(monkeypatch, tmp_path, module
     else:
         cache.symlink_to(target, target_is_directory=True)
     monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    module._touch(cache / "exomem-nudge" / "s")
-    assert not (cache / "exomem-nudge").exists()
+    module._touch(cache / "evermatter-nudge" / "s")
+    assert not (cache / "evermatter-nudge").exists()
 
 
 def test_log_metadata_does_not_accept_arbitrary_lane_content(monkeypatch, tmp_path):
     monkeypatch.setenv("EXOMEM_HOOK_HOME", str(tmp_path))
     retrieve._log("private turn", "synthetic-secret-lane\n", 2)
-    row = (tmp_path / "exomem-retrieve-nudge.log").read_text()
+    row = (tmp_path / "evermatter-retrieve-nudge.log").read_text()
     assert "synthetic-secret" not in row and "private turn" not in row
     assert "lane=unknown hits=2" in row
 

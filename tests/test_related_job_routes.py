@@ -77,7 +77,7 @@ def test_query_filter_schema_comes_from_the_existing_query_contract():
 
 
 def test_non_capture_effects_do_not_satisfy_the_capture_hook():
-    from exomem._hooks.exomem_capture_nudge import _successful_kb_write
+    from exomem._hooks.evermatter_capture_nudge import _successful_kb_write
 
     for name, kind in (("change_settings", "set"), ("manage_authorization_session", "open"),
                        ("change_media", "retry")):

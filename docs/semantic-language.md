@@ -8,7 +8,7 @@ addressable through the public product commands. Markdown remains the source of
 truth; lexical, vector, and graph stores are rebuildable sidecars.
 
 <!-- BEGIN GENERATED SEMANTIC AUTHORING CONTRACT -->
-<!-- exomem-semantic-authoring:v12 sha256:982661221e4d00ca6f29fdfc598c364d58db5dd9c186dc56765e9a14b365c8f4 -->
+<!-- evermatter-semantic-authoring:v12 sha256:982661221e4d00ca6f29fdfc598c364d58db5dd9c186dc56765e9a14b365c8f4 -->
 ## Semantic authoring contract
 
 Choose homes by future use and accumulated content, not mentions or broad scope. Keep coherent long notes; reuse or create a home for independent material.

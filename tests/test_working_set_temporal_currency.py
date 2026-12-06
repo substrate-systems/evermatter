@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from exomem import context_roles, lexstore, working_set, working_set_currency, working_set_state
-from exomem._hooks import exomem_retrieve_nudge as hook
+from exomem._hooks import evermatter_retrieve_nudge as hook
 
 PAGE = "Knowledge Base/Notes/relay-trial.md"
 

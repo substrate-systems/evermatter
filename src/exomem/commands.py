@@ -188,7 +188,7 @@ from . import working_set_heat as working_set_heat_module
 from . import working_set_index as working_set_index_module
 from . import working_set_learning as working_set_learning_module
 from . import working_set_runtime as working_set_runtime_module
-from ._hooks.exomem_continuation_checkpoint import MEMORY_CITATION_GUIDANCE
+from ._hooks.evermatter_continuation_checkpoint import MEMORY_CITATION_GUIDANCE
 from .command_surface import (
     DESTRUCTIVE_OPS,  # noqa: F401 - re-exported for server.py
     GUARDED_WRITE_FIELDS,  # noqa: F401 - re-exported for server.py
@@ -7662,7 +7662,7 @@ def op_activate_context(
     # middleware: `request_budget.current()` is always None on the REST and
     # CLI doors, which makes every stage-boundary check below dead code
     # there — and those are the doors the shipped auto-activation hook uses
-    # (`_hooks/exomem_retrieve_nudge.py`: REST rung 4.0s, CLI rung 5.0s).
+    # (`_hooks/evermatter_retrieve_nudge.py`: REST rung 4.0s, CLI rung 5.0s).
     # Rather than binding a general REST/CLI budget (which would change
     # `find`/pack behaviour for every other operation), activation binds its
     # OWN short-lived budget here, only when none is already bound, for the

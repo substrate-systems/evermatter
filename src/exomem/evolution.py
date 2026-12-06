@@ -238,7 +238,7 @@ def build_timelines(
         if dropped:
             truncation.append(
                 f"timeline {timeline['chain_id']} capped at {max_versions} versions "
-                f"({dropped} older not shown; raise EXOMEM_EVOLUTION_MAX_VERSIONS)"
+                f"({dropped} older not shown; raise EVERMATTER_EVOLUTION_MAX_VERSIONS)"
             )
         timelines.append(timeline)
     return {"timelines": timelines, "truncation": truncation}

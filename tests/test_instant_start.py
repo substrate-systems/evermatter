@@ -1654,7 +1654,7 @@ def test_warm_cli_skip_message_when_embeddings_disabled() -> None:
         env={**os.environ, "EXOMEM_DISABLE_EMBEDDINGS": "1"},
     )
     assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
-    assert "EXOMEM_DISABLE_EMBEDDINGS" in proc.stdout
+    assert "EVERMATTER_DISABLE_EMBEDDINGS" in proc.stdout
 
 
 def test_warm_cli_success_with_faked_models_clip_left_disabled(

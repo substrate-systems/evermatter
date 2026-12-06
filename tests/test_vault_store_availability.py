@@ -107,7 +107,7 @@ def test_a_store_mode_vault_under_the_default_multi_host_topology_refuses_to_sta
     with pytest.raises(CollectionStoreError) as refused:
         availability.require_servable(store_mode_vault)
     assert refused.value.code == availability.MULTI_HOST
-    assert "EXOMEM_WRITER_LEASE_TOPOLOGY=single-host" in refused.value.reason
+    assert "EVERMATTER_WRITER_LEASE_TOPOLOGY=single-host" in refused.value.reason
 
 
 def test_startup_on_a_build_with_store_mode_disabled_names_the_rollback(store_mode_vault, monkeypatch):

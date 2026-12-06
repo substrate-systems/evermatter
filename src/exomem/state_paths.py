@@ -308,7 +308,7 @@ def state_store_root() -> Path:
     if raw is not None and raw != "":
         override = Path(raw)
         if not override.is_absolute():
-            raise ValueError("EXOMEM_STATE_ROOT must be an absolute path")
+            raise ValueError("EVERMATTER_STATE_ROOT must be an absolute path")
         return override
     return platform_default_state_root()
 
@@ -364,7 +364,7 @@ def validate_vault_state_directory(vault_root: Path, directory: Path) -> Path:
         resolved_directory.relative_to(resolved_vault)
     except ValueError:
         return Path(directory)
-    raise ValueError("EXOMEM_STATE_ROOT must resolve outside the vault")
+    raise ValueError("EVERMATTER_STATE_ROOT must resolve outside the vault")
 
 
 def vault_state_dir(vault_root: Path) -> Path:
@@ -398,13 +398,13 @@ def _hosted_state_root_for(directory: Path) -> Path | None:
         return None
     hosted_root = Path(raw)
     if not hosted_root.is_absolute():
-        raise ValueError("EXOMEM_HOSTED_STATE_ROOT must be an absolute path")
+        raise ValueError("EVERMATTER_HOSTED_STATE_ROOT must be an absolute path")
     expected_store = hosted_root / "vault-state"
     actual_store = directory.parent
     expected_text = os.path.normcase(os.path.abspath(expected_store))
     actual_text = os.path.normcase(os.path.abspath(actual_store))
     if actual_text != expected_text:
-        raise ValueError("EXOMEM_STATE_ROOT must be the hosted vault-state anchor")
+        raise ValueError("EVERMATTER_STATE_ROOT must be the hosted vault-state anchor")
     return hosted_root
 
 

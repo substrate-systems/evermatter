@@ -320,7 +320,7 @@ def test_the_id_backfill_skips_a_note_whose_identity_key_is_empty(tmp_path: Path
 @pytest.mark.parametrize("scheme", context_refs.SCHEMES)
 def test_the_retrieve_hook_counts_a_page_read_by_a_reference_in_either_scheme(scheme: str) -> None:
     # The hook cannot import the package, so it keeps its own copy of the scheme pair.
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from exomem._hooks import evermatter_retrieve_nudge as hook
 
     reference = f"{scheme}://memory/{memory_refs.new_id()}"
 

@@ -520,8 +520,8 @@ prompts, but it also suppresses obvious short control/status prompts such as
 `continue`, `thanks`, `are you done?`, `merge it`, and `restart the server` so
 the reminder does not churn through routine command flow. They write scripts to
 `~/.claude/hooks/` and wire the two hooks into your settings.json — restart Claude
-Code to activate. Triggers log to `~/.claude/exomem-capture-nudge.log` and
-`~/.claude/exomem-retrieve-nudge.log` so you can see the real rate. For Codex,
+Code to activate. Triggers log to `~/.claude/evermatter-capture-nudge.log` and
+`~/.claude/evermatter-retrieve-nudge.log` so you can see the real rate. For Codex,
 the same scripts go to `~/.codex/hooks/`, wire into `~/.codex/hooks.json`, and
 log under `~/.codex/`. Prefer to wire it by hand?
 `uv run python -m exomem install-hook --print-only` writes the scripts and prints
@@ -626,7 +626,7 @@ neither is configured or reachable, it falls straight back to the plain reminder
 — no network call is ever attempted unless `EVERMATTER_RETRIEVE_INJECT` is on. The
 stub block is cut by whole lines (600 characters), never inside a path, with a
 `… N more not shown` marker when a hit was dropped. Each fired nudge writes one line to
-`~/.claude/exomem-retrieve-nudge.log` (or `~/.codex/...`) naming the lane that
+`~/.claude/evermatter-retrieve-nudge.log` (or `~/.codex/...`) naming the lane that
 answered (`lane=rest|cli|none|off`) and the hit count, so a silent fall-through
 to the plain reminder is visible. (The legacy `KB_RETRIEVE_INJECT` /
 `KB_RETRIEVE_INJECT_CLI` names still work too.)

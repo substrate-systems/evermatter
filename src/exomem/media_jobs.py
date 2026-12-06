@@ -153,7 +153,7 @@ RUNTIME_UNAVAILABLE_CODE = "MediaRuntimeUnavailable"
 #: What the status and the blocked sidecars tell a person to do. The text ends at the restart: the
 #: next start requeues the work, so a retry or a second reprocess request afterwards does nothing.
 EXTRACTION_DISABLED_ACTION = (
-    "enable media extraction by clearing EXOMEM_DISABLE_MEDIA_EXTRACTION, restart the service"
+    "enable media extraction by clearing EVERMATTER_DISABLE_MEDIA_EXTRACTION, restart the service"
 )
 RUNTIME_UNAVAILABLE_ACTION = "fix the media runtime configuration, restart the service"
 #: The one owner of which errors are such a block: a closed set the service itself writes. The
@@ -4162,7 +4162,7 @@ def _status_job(row: Any) -> dict[str, Any]:
         actions[FAILED] = (
             "choose a language the speech model supports and "
             + ("reprocess the file again" if reprocess_failed else "process the file again with reprocess")
-            + ", or correct EXOMEM_ASR_LANGUAGE"
+            + ", or correct EVERMATTER_ASR_LANGUAGE"
         )
     elif reprocess_failed:
         actions[FAILED] = "the transcript was not replaced; reprocess the file again to replace it"

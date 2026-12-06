@@ -70,7 +70,7 @@ on Evermatter Cloud.
    or `save_evidence(scope="<scope>", category="<category>", files=[file])`, where `file` is that object.
 7. Tell the person the file is kept only when the save's receipt names the stored file and its hash
    matches the digest. The upload reply proves a temporary hold, not custody.
-8. If a held file will not be saved, release it with `cancel_uploads(uploads=["<exomem-held reference>"])`.
+8. If a held file will not be saved, release it with `cancel_uploads(uploads=["<held-upload reference>"])`.
 
 Every upload and download reply carries `if_transfer_fails`: read it before you report a failed send
 or link. Evermatter answered the call, so it is up; never report it as down.

@@ -70,6 +70,28 @@ def test_invalid_header_wins_before_rest_coercion(
     assert "not-a-bearer" not in response.text
 
 
+def test_new_and_legacy_header_names_are_both_read_and_never_both_accepted(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = _client(vault, monkeypatch)
+    for headers in (
+        {"X-Evermatter-Authorization-Session": "not-a-bearer"},
+        {"X-Exomem-Authorization-Session": "not-a-bearer"},
+        # One credential under two names is two carriers: refused, not picked between.
+        {
+            "X-Evermatter-Authorization-Session": "not-a-bearer",
+            "X-Exomem-Authorization-Session": "not-a-bearer",
+        },
+    ):
+        response = client.post(
+            "/api/ask_memory", json={"limit": 1}, headers={**_headers(), **headers}
+        )
+
+        assert response.status_code == 400
+        assert response.json()["error"]["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
+        assert "not-a-bearer" not in response.text
+
+
 def test_invalid_header_wins_before_rest_json_parsing(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -164,7 +186,7 @@ def test_rest_openapi_advertises_only_the_protected_header_carrier(
         operation = path["post"]
         assert operation["parameters"] == [
             {
-                "name": "X-Exomem-Authorization-Session",
+                "name": "X-Evermatter-Authorization-Session",
                 "in": "header",
                 "required": False,
                 "description": (

@@ -86,13 +86,13 @@ def build(*, prewarm: bool = False) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build the speaker-diarization sidecar venv.")
     parser.add_argument("--prewarm", "-p", action="store_true", help="download the pyannote weights now")
-    parser.add_argument("--if-enabled", action="store_true", help="do nothing unless EXOMEM_DIARIZE is on")
+    parser.add_argument("--if-enabled", action="store_true", help="do nothing unless EVERMATTER_DIARIZE is on")
     args = parser.parse_args(argv)
     if args.if_enabled:
         from . import extract  # imported here: extract imports this module
 
         if not extract._diarize_enabled():
-            print("diarizer sidecar: EXOMEM_DIARIZE is off; nothing to build")
+            print("diarizer sidecar: EVERMATTER_DIARIZE is off; nothing to build")
             return 0
     print(f"diarizer sidecar ready: {build(prewarm=args.prewarm)}")
     return 0

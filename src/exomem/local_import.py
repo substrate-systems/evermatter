@@ -575,7 +575,7 @@ def main(argv=None) -> int:
         description="Copy a folder from outside the vault into the vault's _Imports/ folder, verified, "
         "so adoption can scan it. The original folder is never changed.")
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--vault", type=Path, help="vault root (default: EXOMEM_VAULT_PATH)")
+    parser.add_argument("--vault", type=Path, help="vault root (default: EVERMATTER_VAULT_PATH)")
     import_selection.add_selection_arguments(parser)
     args = parser.parse_args(argv)
     progress = Progress()
@@ -588,7 +588,7 @@ def main(argv=None) -> int:
             try:
                 vault = resolve_vault()
             except RuntimeError:
-                raise LocalImportError("VAULT_NOT_FOUND", "set EXOMEM_VAULT_PATH or pass --vault") from None
+                raise LocalImportError("VAULT_NOT_FOUND", "set EVERMATTER_VAULT_PATH or pass --vault") from None
         cli_fence.require("import", vault)
         result = stage(args.folder, vault, include_hidden=args.include_hidden,
                        use_gitignore=not args.no_gitignore, progress=progress)

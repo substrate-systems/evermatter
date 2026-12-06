@@ -267,7 +267,7 @@ def mint_for_endpoint(
     caller that forgot to say who is asking must not be handed the owner's view.
     """
     if secret is None:
-        raise ValueError(f"{scope.upper()}_DISABLED: server has no EXOMEM_UPLOAD_TOKEN configured")
+        raise ValueError(f"{scope.upper()}_DISABLED: server has no EVERMATTER_UPLOAD_TOKEN configured")
     signing_root = private_signing_root(secret, signing_root)
     # The lane is signed into the scope but never into the URL: both lanes post
     # to the same endpoint, and the server reads the destination off the token.

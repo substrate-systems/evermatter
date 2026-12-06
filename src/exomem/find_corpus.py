@@ -47,7 +47,7 @@ def _page_cache_size() -> int:
     try:
         return max(0, int(raw))
     except ValueError:
-        log.warning("EXOMEM_PAGE_CACHE_SIZE=%r is not an int; using default", raw)
+        log.warning("EVERMATTER_PAGE_CACHE_SIZE=%r is not an int; using default", raw)
         return _DEFAULT_PAGE_CACHE_SIZE
 
 
@@ -61,7 +61,7 @@ def _page_cache_bytes() -> int | None:
     try:
         return max(0, int(raw))
     except ValueError:
-        log.warning("EXOMEM_PAGE_CACHE_BYTES is not an int; using default")
+        log.warning("EVERMATTER_PAGE_CACHE_BYTES is not an int; using default")
         return default
 
 

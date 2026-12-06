@@ -943,7 +943,7 @@ def test_setup_dispatches_from_main(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 
 # ============================================================================
 # _server_command — launch command preference order: uv in a repo checkout,
-# then the durable `exomem` console script, then `uvx exomem` as the
+# then the durable `evermatter` console script, then `uvx evermatter` as the
 # transient-install fallback.
 # ============================================================================
 
@@ -973,9 +973,9 @@ def test_server_command_falls_back_to_console_script_outside_checkout(
 ) -> None:
     _no_repo_checkout(monkeypatch, tmp_path)
     cmd = setup_wizard._server_command(
-        lambda name: "/usr/local/bin/exomem" if name == "exomem" else None
+        lambda name: "/usr/local/bin/evermatter" if name == "evermatter" else None
     )
-    assert cmd == ["/usr/local/bin/exomem", "--transport", "stdio"]
+    assert cmd == ["/usr/local/bin/evermatter", "--transport", "stdio"]
 
 
 def test_server_command_falls_back_to_uvx_when_nothing_found(
@@ -983,7 +983,33 @@ def test_server_command_falls_back_to_uvx_when_nothing_found(
 ) -> None:
     _no_repo_checkout(monkeypatch, tmp_path)
     cmd = setup_wizard._server_command(lambda name: None)
-    assert cmd == ["uvx", "exomem", "--transport", "stdio"]
+    assert cmd == ["uvx", "evermatter", "--transport", "stdio"]
+
+
+@pytest.mark.parametrize(
+    ("held_command", "held_args", "route_command"),
+    [
+        ("/usr/local/bin/exomem", ["--transport", "stdio"], ["/usr/local/bin/evermatter", "--transport", "stdio"]),
+        ("uvx", ["exomem", "--transport", "stdio"], ["uvx", "evermatter", "--transport", "stdio"]),
+    ],
+)
+def test_a_registration_made_under_the_old_launcher_is_still_ours(
+    held_command: str, held_args: list[str], route_command: list[str]
+) -> None:
+    """Catches setup asking to replace, on every rerun, an entry that an earlier release wrote."""
+    route = setup_wizard.client_config.McpRoute.stdio(route_command, {})
+    held = {"type": "stdio", "command": held_command, "args": held_args, "env": {}}
+
+    assert setup_wizard._registration_matches(route, held, {})
+
+
+def test_a_registration_with_another_launcher_path_is_not_ours() -> None:
+    route = setup_wizard.client_config.McpRoute.stdio(
+        ["/usr/local/bin/evermatter", "--transport", "stdio"], {}
+    )
+    held = {"type": "stdio", "command": "/opt/other/exomem", "args": ["--transport", "stdio"], "env": {}}
+
+    assert not setup_wizard._registration_matches(route, held, {})
 
 
 # ---- Codex registration: symmetric with Claude Code ----

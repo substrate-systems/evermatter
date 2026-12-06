@@ -236,7 +236,7 @@ def _refresh_seconds() -> float:
     try:
         return max(0.0, float(raw))
     except ValueError:
-        log.warning("EXOMEM_USAGE_REFRESH_S=%r is not a number; using default", raw)
+        log.warning("EVERMATTER_USAGE_REFRESH_S=%r is not a number; using default", raw)
         return _DEFAULT_REFRESH_S
 
 

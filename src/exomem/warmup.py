@@ -342,7 +342,7 @@ def warm_caches(
     when CPU cache preloading is otherwise allowed.
     """
     if not warmup_enabled():
-        log.info("cache warm-up disabled via EXOMEM_DISABLE_WARMUP")
+        log.info("cache warm-up disabled via EVERMATTER_DISABLE_WARMUP")
         return {}
     if preload_cpu_caches is None:
         from . import mode
@@ -845,7 +845,7 @@ def warm_all(vault_root: Path) -> dict[str, float]:
                 log.info("reranker model ready")
                 readiness.mark_ready("reranker")
         else:
-            log.info("reranker disabled (EXOMEM_DISABLE_RANKING); skipping preload")
+            log.info("reranker disabled (EVERMATTER_DISABLE_RANKING); skipping preload")
             readiness.mark_ready("reranker")
 
         try:

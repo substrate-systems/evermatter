@@ -903,7 +903,7 @@ def export_route(vault_root, *, plan_id=None, why=None, retire_local=False, aban
         raise CollectionStoreError(
             "COLLECTION_STORE_SERVICE_ACTIVE",
             "an export applies only offline: stop the service, then run `evermatter collections export --plan-id ID "
-            "--why REASON` with EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set")
+            "--why REASON` with EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set")
     step = export.abandon if abandon else export.apply
     # Abandon queues view recovery, so its closing owner must not publish those views.
     return _offline_owner(root, "export", lambda session, manager, fence_client: step(
@@ -946,11 +946,11 @@ def require_summary_manifest(root, manifest_path, manifest_text):
 
 
 ENROLLMENT_COMMAND = ("evermatter collections create --manifest-path PATH --manifest-file FILE --why REASON, "
-                      "with the service stopped and EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set")
+                      "with the service stopped and EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set")
 
 
 ADOPTION_COMMAND = ("evermatter collections adopt-local --why REASON --dry-run, then again with --preview-id ID "
-                    "instead of --dry-run, with the service stopped and EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set")
+                    "instead of --dry-run, with the service stopped and EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set")
 
 
 def migration_pending():
@@ -965,7 +965,7 @@ def export_pending():
     return CollectionStoreError(
         takeover.EXPORTING,
         "an unfinished export to files owns this store; finish it with `evermatter collections export --plan-id ID "
-        "--why REASON`, with the service stopped and EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set")
+        "--why REASON`, with the service stopped and EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN set")
 
 
 def _require_no_pending_migration(root):

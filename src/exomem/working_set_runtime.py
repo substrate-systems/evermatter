@@ -97,7 +97,7 @@ def activation_packet_mode() -> str:
         return mode
     with _CACHE_LOCK:
         if not _PACKET_WARNING_EMITTED:
-            log.warning("invalid EXOMEM_ACTIVATION_PACKET; using maps")
+            log.warning("invalid EVERMATTER_ACTIVATION_PACKET; using maps")
             _PACKET_WARNING_EMITTED = True
     return "maps"
 
@@ -114,7 +114,7 @@ def activation_turn_slice() -> bool:
         return value == "on"
     with _CACHE_LOCK:
         if not _SLICE_WARNING_EMITTED:
-            log.warning("invalid EXOMEM_ACTIVATION_TURN_SLICE; using on")
+            log.warning("invalid EVERMATTER_ACTIVATION_TURN_SLICE; using on")
             _SLICE_WARNING_EMITTED = True
     return True
 
@@ -134,7 +134,7 @@ def activation_released_corpus_tasks() -> bool:
         return value == "on"
     with _CACHE_LOCK:
         if not _RELEASED_CORPUS_TASKS_WARNING_EMITTED:
-            log.warning("invalid EXOMEM_ACTIVATION_RELEASED_CORPUS_TASKS; using off")
+            log.warning("invalid EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS; using off")
             _RELEASED_CORPUS_TASKS_WARNING_EMITTED = True
     return False
 

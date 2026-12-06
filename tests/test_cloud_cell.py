@@ -1170,7 +1170,7 @@ def test_auth_sessions_cli_never_reads_dotenv_in_cloud_mode(
 
     _cwd_with_dotenv(monkeypatch, tmp_path)
     _cloud_env(monkeypatch)
-    with pytest.raises(ValueError, match="EXOMEM_BASE_URL is required"):
+    with pytest.raises(ValueError, match="EVERMATTER_BASE_URL is required"):
         cli._build_auth_session_authority()
     assert _DOTENV_SENTINEL not in os.environ
 

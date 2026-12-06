@@ -428,7 +428,7 @@ def test_install_default_acl_never_grants_write(
 def test_rewrite_refuses_unsafe_created_temp(
     tmp_path: Path, private_group, monkeypatch: pytest.MonkeyPatch, reason: str,
 ) -> None:
-    from exomem._hooks import exomem_continuation_checkpoint as safe
+    from exomem._hooks import evermatter_continuation_checkpoint as safe
 
     config = tmp_path / "settings.json"
     original = b'{"theme":"dark"}\n'

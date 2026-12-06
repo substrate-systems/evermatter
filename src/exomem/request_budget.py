@@ -60,7 +60,7 @@ GRAPH_ENRICH_RESERVE_SECONDS = 5.0
 #: of continuing to spend server time nobody is waiting for: the shipped
 #: auto-activation hook's REST rung times out at 4.0s and its CLI rung at
 #: 5.0s (`REST_TIMEOUT_SECONDS`/`CLI_TIMEOUT_SECONDS` in
-#: `_hooks/exomem_retrieve_nudge.py`).
+#: `_hooks/evermatter_retrieve_nudge.py`).
 ACTIVATION_DOOR_BUDGET_SECONDS = 6.0
 #: Minimum headroom `working_set.budget_exhausted` requires before starting
 #: the NEXT activation stage boundary. Every other budget consumer in this

@@ -77,7 +77,7 @@ _FIXES = {
     "PLAYLIST_REFUSED": "the link is a playlist or collection; give the link of one post",
     "NO_MEDIA": "the post holds no media this command can download",
     "NO_SINGLE_FILE_FORMAT": "the post offers no single-file format, and this command cannot merge separate video and audio",
-    "TOO_LARGE": "the file is over the service's upload limit; raise EXOMEM_UPLOAD_SESSION_MAX_BYTES on the service, or skip this post",
+    "TOO_LARGE": "the file is over the service's upload limit; raise EVERMATTER_UPLOAD_SESSION_MAX_BYTES on the service, or skip this post",
     "DOWNLOAD_TOO_SLOW": "the download stayed under 256 KiB/s; run the command again to resume it",
     "DOWNLOAD_FAILED": "the download failed; run the command again to resume it",
     "UPLOAD_FAILED": "the file did not reach the service; run the command again to resume the upload",

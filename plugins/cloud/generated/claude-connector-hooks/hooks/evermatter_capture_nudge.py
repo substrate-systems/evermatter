@@ -31,22 +31,22 @@ consumes tokens. Self-disarms via `stop_hook_active` (no loops); the
 cooldown caps frequency; every trigger is logged under the active client home for
 tuning.
 
-Tunables (env): EXOMEM_CAPTURE_NUDGE_DISABLE=1 (off), EXOMEM_CAPTURE_NUDGE_MIN_CHARS
+Tunables (env): EVERMATTER_CAPTURE_NUDGE_DISABLE=1 (off), EVERMATTER_CAPTURE_NUDGE_MIN_CHARS
 (default 300 — the "maximal" length gate and the episode ask's "substantive turn"; lower
 it for a dense script like Japanese, which packs more meaning per char),
-EXOMEM_CAPTURE_NUDGE_COOLDOWN_SEC (default 300). The legacy KB_CAPTURE_NUDGE_*
-names are still accepted for back-compat (aliased to the EXOMEM_* names at startup).
+EVERMATTER_CAPTURE_NUDGE_COOLDOWN_SEC (default 300). The legacy KB_CAPTURE_NUDGE_*
+names are still accepted for back-compat, as is the older EXOMEM_* spelling of every name here.
 
 Delivery. By default the per-turn capture reminder blocks the Stop, which forces one
-extra model turn. With `EXOMEM_CAPTURE_NUDGE_DELIVERY=next-turn` (or the config key
+extra model turn. With `EVERMATTER_CAPTURE_NUDGE_DELIVERY=next-turn` (or the config key
 `capture_nudge_delivery`; anything else means `stop`) the same reminder, after the same
 gates and cooldown, is left as a pending marker for the session instead, the Stop is not
-blocked, and the UserPromptSubmit hook (`exomem_retrieve_nudge.py`) adds the reminder to
+blocked, and the UserPromptSubmit hook (`evermatter_retrieve_nudge.py`) adds the reminder to
 that session's next prompt, once, if it is under 6 hours old. The episode ask below
 blocks in both modes.
 
 Episode ask. Every K substantive turns (K and a cooldown by prominence,
-`_EPISODE_ASK_PRESETS`; EXOMEM_EPISODE_ASK_TURNS / EXOMEM_EPISODE_ASK_COOLDOWN_SEC
+`_EPISODE_ASK_PRESETS`; EVERMATTER_EPISODE_ASK_TURNS / EVERMATTER_EPISODE_ASK_COOLDOWN_SEC
 override), and only once work has LANDED since the last ask or record
 (`landed_since_ask`, set by the same `_successful_landing` the capture reminder
 uses), the hook asks for one `episode_memory` record under a key derived from
@@ -91,7 +91,7 @@ turn. A covered ledger is not read again until the session moves its workflow.
 A session that never prepared a candidate never reads it, and an unreachable
 door leaves the turn as it was.
 
-Native-MCP activation mode (`EXOMEM_RETRIEVE_INJECT=mcp`, or the explicit
+Native-MCP activation mode (`EVERMATTER_RETRIEVE_INJECT=mcp`, or the explicit
 `--activation-mode mcp`) disables both external inspection paths, including
 credential resolution. Transcript-based record detection and local episode
 bookkeeping stay active. `--client` and `--hook-home` bind them to the installed
@@ -394,7 +394,7 @@ def _hook_client() -> str:
 
 def _hook_home() -> Path:
     """The client's state home. Mirrors `resolve_home` in
-    `exomem_continuation_checkpoint.py` exactly (a standalone script cannot import
+    `evermatter_continuation_checkpoint.py` exactly (a standalone script cannot import
     its sibling): the checkpoint hook clears this hook's stamps under that home on a
     compaction, so the two MUST resolve alike or the re-arm misses. Pinned by
     `tests/test_nudge_diet.py::test_every_hook_resolves_its_home_the_way_the_checkpoint_does`.
@@ -854,7 +854,7 @@ def _handed_over_file(tools: list[dict], reply: str) -> bool:
     return False
 
 
-#: Written by `install-hook`, cleared once an exomem MCP tool is observed. The
+#: Written by `install-hook`, cleared once an Evermatter MCP tool is observed. The
 #: hooks take effect for the CURRENT session, but the MCP server they reference
 #: is not loaded until the client restarts — so on a fresh install the very
 #: first thing the product does is ask for `create_note` / `edit_note` /
@@ -863,7 +863,7 @@ def _handed_over_file(tools: list[dict], reply: str) -> bool:
 #: do nothing") cannot detect this case.
 PENDING_RESTART_MARKER = "pending-restart"
 
-#: Upper bound on the silence. The marker normally clears the moment an exomem
+#: Upper bound on the silence. The marker normally clears the moment an Evermatter
 #: tool appears, but a user who installs and never calls one would otherwise be
 #: muted forever — and the nudge is what prompts the first capture. After this,
 #: assume the restart happened.
@@ -918,7 +918,7 @@ def _workflow_episode(tools: list[dict]) -> str | None:
 
 def _episode_state_path(session_id: str) -> Path:
     key = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:120]
-    return _hook_home() / ".cache" / "exomem-nudge" / f"episode_{key}"
+    return _hook_home() / ".cache" / "evermatter-nudge" / f"episode_{key}"
 
 
 _EPISODE_STATE_DEFAULT = {
@@ -1009,7 +1009,7 @@ def _rest_port() -> int | None:
 def _rest_lane():
     """The credentialed REST lane, or `None`: no credential, one the host binding
     refuses, or no credential module deployed (the Cloud archive omits it)."""
-    credentials = _state_core().optional_sibling_module("exomem_local_credentials.py")
+    credentials = _state_core().optional_sibling_module("evermatter_local_credentials.py")
     return credentials.rest_lane(_rest_host()) if credentials is not None else None
 
 
@@ -1234,11 +1234,11 @@ def _note_continuation_record(session_id: str, tools: list[dict]) -> None:
 
 
 def _pending_restart_marker() -> Path:
-    return _hook_home() / ".cache" / "exomem-nudge" / PENDING_RESTART_MARKER
+    return _hook_home() / ".cache" / "evermatter-nudge" / PENDING_RESTART_MARKER
 
 
-def _exomem_tool_seen(tools: list[dict]) -> bool:
-    """Whether any exomem MCP tool appears this turn — read-only counts.
+def _evermatter_tool_seen(tools: list[dict]) -> bool:
+    """Whether any Evermatter MCP tool appears this turn — read-only counts.
 
     A read proves the server is loaded just as well as a write does, and this is
     only ever used to answer "did the client restart yet".
@@ -1257,7 +1257,7 @@ def _restart_pending(tools: list[dict]) -> bool:
     try:
         if not marker.exists():
             return False
-        if _exomem_tool_seen(tools) or (
+        if _evermatter_tool_seen(tools) or (
             time.time() - marker.stat().st_mtime > _PENDING_RESTART_MAX_AGE_SEC
         ):
             marker.unlink(missing_ok=True)
@@ -1269,7 +1269,7 @@ def _restart_pending(tools: list[dict]) -> bool:
 
 def _cooldown_ok(session_id: str, cooldown: int) -> tuple[bool, Path]:
     """Per-session timestamp file (mtime-based, so we never parse content)."""
-    state_dir = _hook_home() / ".cache" / "exomem-nudge"
+    state_dir = _hook_home() / ".cache" / "evermatter-nudge"
     key = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")[:128]
     stamp = state_dir / key
     try:
@@ -1282,8 +1282,8 @@ def _cooldown_ok(session_id: str, cooldown: int) -> tuple[bool, Path]:
 
 @lru_cache(maxsize=1)
 def _state_core():
-    path = Path(__file__).with_name("exomem_continuation_checkpoint.py")
-    spec = importlib.util.spec_from_file_location("_exomem_nudge_state", path)
+    path = Path(__file__).with_name("evermatter_continuation_checkpoint.py")
+    spec = importlib.util.spec_from_file_location("_evermatter_nudge_state", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -1301,14 +1301,14 @@ def _pending_reminder_path(session_id: str) -> Path:
 
     The name is a digest of the full `client\0session_id`, as the continuation token's is: a
     sanitised or truncated id maps distinct sessions onto one file, and one session would then
-    take another's reminder. `exomem_retrieve_nudge.py` derives the same name itself, so a
+    take another's reminder. `evermatter_retrieve_nudge.py` derives the same name itself, so a
     prompt with nothing waiting loads no sibling script; `tests/test_capture_nudge_next_turn.py`
     runs both hooks against one state home and checks that colliding ids stay apart.
     """
     digest = hashlib.sha256(
         f"{_hook_client()}\0{session_id}".encode("utf-8", "surrogatepass")
     ).hexdigest()[:32]
-    return _hook_home() / ".cache" / "exomem-nudge" / f"pending_{digest}"
+    return _hook_home() / ".cache" / "evermatter-nudge" / f"pending_{digest}"
 
 
 def _defer_reminder(session_id: str) -> bool:
@@ -1325,7 +1325,7 @@ def _defer_reminder(session_id: str) -> bool:
 def _log(text: str, outcome: str = "fired") -> None:
     """One metadata row per nudge: `fired` (the Stop blocked), `deferred` or `delivered` (next-turn mode)."""
     try:
-        logp = _hook_home() / "exomem-capture-nudge.log"
+        logp = _hook_home() / "evermatter-capture-nudge.log"
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} nudge {outcome}\n"
         _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
     except Exception:  # noqa: BLE001 — logging must never break a stop hook
@@ -1335,7 +1335,7 @@ def _log(text: str, outcome: str = "fired") -> None:
 def _log_conflict(names: list[str], *, skipped: bool) -> None:
     """One row naming both variables of each conflict (never their values), and whether the turn was skipped."""
     try:
-        logp = _hook_home() / "exomem-capture-nudge.log"
+        logp = _hook_home() / "evermatter-capture-nudge.log"
         outcome = "nudge skipped" if skipped else "nudge ran with the EXOMEM_ names"
         row = f"{time.strftime('%Y-%m-%d %H:%M:%S')} {outcome} | settings conflict: {_conflict_pairs(names)}\n"
         _state_core().write_nudge_file(logp, row.encode("utf-8"), append=True)
@@ -1352,7 +1352,7 @@ def _capture_reason(reason: str) -> str:
 def deferred_reminder() -> str:
     """The reminder text the prompt hook adds for a deferred reminder, logged as delivered.
 
-    Public because `exomem_retrieve_nudge.py` loads this module for it: the wording and
+    Public because `evermatter_retrieve_nudge.py` loads this module for it: the wording and
     its log row live here, once.
     """
     _log("", "delivered")

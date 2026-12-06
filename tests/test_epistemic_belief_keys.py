@@ -25,7 +25,7 @@ from exomem import (
 )
 from exomem import semantic_language_registry as language_registry
 from exomem import vault as vault_module
-from exomem._hooks import exomem_retrieve_nudge as hook
+from exomem._hooks import evermatter_retrieve_nudge as hook
 
 PATH = "Knowledge Base/Notes/Release outlook.md"
 

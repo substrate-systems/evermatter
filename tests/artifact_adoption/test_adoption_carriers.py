@@ -78,8 +78,8 @@ def test_scaffold_and_deployed_claude_code_copies_match() -> None:
         ).read_bytes() == (
             ROOT / "plugins/claude-code/skills/evermatter/references" / reference
         ).read_bytes()
-    assert (ROOT / "src/exomem/_hooks/exomem_capture_nudge.py").read_bytes() == (
-        ROOT / "plugins/claude-code/hooks/exomem_capture_nudge.py"
+    assert (ROOT / "src/exomem/_hooks/evermatter_capture_nudge.py").read_bytes() == (
+        ROOT / "plugins/claude-code/hooks/evermatter_capture_nudge.py"
     ).read_bytes()
 
 

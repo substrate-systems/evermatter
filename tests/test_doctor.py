@@ -260,14 +260,14 @@ def test_managed_hook_refresh_check_passes_when_opted_out(monkeypatch: pytest.Mo
 
     report = {
         "skipped": True,
-        "reason": "EXOMEM_DISABLE_UPGRADE_HOOK_REFRESH is set",
+        "reason": "EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH is set",
         "profiles": [],
         "success": True,
     }
     monkeypatch.setattr(hook_module, "read_last_upgrade_refresh", lambda home=None: report)
     check = doctor_module._check_managed_hook_refresh()
     assert check.status == "pass"
-    assert "EXOMEM_DISABLE_UPGRADE_HOOK_REFRESH" in check.message
+    assert "EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH" in check.message
 
 
 def _unattended_unit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -1163,7 +1163,7 @@ def test_sidecar_present_but_embeddings_disabled_skips_probe(
     check = doctor_module._check_embedding_sidecar(vault)
 
     assert check.status == "warn"
-    assert "EXOMEM_DISABLE_EMBEDDINGS" in check.message
+    assert "EVERMATTER_DISABLE_EMBEDDINGS" in check.message
 
 
 def test_sidecar_present_but_stack_missing_skips_probe(
@@ -2014,8 +2014,8 @@ def test_the_shared_service_advice_matches_the_gate_that_admits_it(
     assert "if this machine has a public base URL and a GitHub OAuth app" not in check.message
     # And the replacement actually tells the reader what to run.
     assert "no public hostname or GitHub OAuth app is needed" in check.message
-    assert "EXOMEM_REST_API_KEY" in check.message
-    assert "EXOMEM_BASE_URL unset" in check.message
+    assert "EVERMATTER_REST_API_KEY" in check.message
+    assert "EVERMATTER_BASE_URL unset" in check.message
     assert "--host 127.0.0.1" in check.message
 
     # And the gate really does admit exactly what the advice describes.
@@ -2065,7 +2065,7 @@ def test_the_shared_service_advice_appears_in_quiet_mode_too(
 
     assert check is not None
     assert check.details["mode"] == "quiet"
-    assert "EXOMEM_REST_API_KEY" in check.message
+    assert "EVERMATTER_REST_API_KEY" in check.message
     assert "127.0.0.1" in check.message
     assert "run one shared HTTP service if this machine has a public base URL" not in check.message
 

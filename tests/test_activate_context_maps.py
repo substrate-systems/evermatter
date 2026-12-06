@@ -91,7 +91,7 @@ def test_the_default_mode_is_maps_and_anchors_is_the_rollback(vault: Path, monke
     invalid = _activate(vault, **options)
     assert _without_response_id(absent) == _without_response_id(explicit) == _without_response_id(invalid)
     assert _without_response_id(_activate(vault, **options)) == _without_response_id(invalid)
-    assert sum("invalid EXOMEM_ACTIVATION_PACKET" in record.message for record in caplog.records) == 1
+    assert sum("invalid EVERMATTER_ACTIVATION_PACKET" in record.message for record in caplog.records) == 1
     assert absent["map"]["items"] and "anchors" not in absent
     # The rollback: the one setting restores the anchors packet.
     monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "anchors")

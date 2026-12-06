@@ -1449,7 +1449,7 @@ def test_a_turn_that_names_two_pages_lists_them_for_the_client(
 
 def test_the_hook_renders_the_named_pages_as_its_menu(carry_vault: Path, budget_free) -> None:
     """The client-facing half: the shipped hook injects the list."""
-    from exomem._hooks import exomem_retrieve_nudge as nudge
+    from exomem._hooks import evermatter_retrieve_nudge as nudge
 
     packet = working_set.compile_packet(carry_vault, turn=TIE_TURN, max_chars=4000)
 

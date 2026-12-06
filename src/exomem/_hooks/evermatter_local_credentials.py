@@ -13,15 +13,15 @@ and body, and never holds the secret or opens a connection itself.
 
 Sources, in the order a lane resolves them:
 
-- `EXOMEM_LOCAL_TOKEN_FILE` names a local client token (`exomem auth
-  issue-local`). With a local port (`EXOMEM_LOCAL_PORT`, else the managed
+- `EVERMATTER_LOCAL_TOKEN_FILE` names a local client token (`evermatter auth
+  issue-local`). With a local port (`EVERMATTER_LOCAL_PORT`, else the managed
   install's `service.env`) it yields the `local` lane: the managed service's
   local listener on `127.0.0.1`.
-- `EXOMEM_REST_API_KEY` in the environment, else the same name in the managed
-  install's `service.env` (`EXOMEM_SERVICE_ENV` overrides its path), yields the
+- `EVERMATTER_REST_API_KEY` in the environment, else the same name in the managed
+  install's `service.env` (`EVERMATTER_SERVICE_ENV` overrides its path), yields the
   `rest` lane against the hook's configured REST origin.
 
-A key read from `service.env` travels only to loopback: an `EXOMEM_HOST` that
+A key read from `service.env` travels only to loopback: an `EVERMATTER_HOST` that
 points anywhere else yields no `rest` lane for it, so the hook cannot become the
 primitive that posts a key it lifted off disk, plus the prompt, to another host.
 A key the user exported into the environment keeps its configured host, since

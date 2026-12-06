@@ -306,7 +306,7 @@ def _build_note(shown: int, total: int, truncated: int, upstream_truncated: int)
     if upstream_truncated > 0:
         parts.append(
             f"(+{upstream_truncated} contradiction pair(s) capped upstream by "
-            f"EXOMEM_CONTRADICTION_TOP_N; raise it to surface more.)"
+            f"EVERMATTER_CONTRADICTION_TOP_N; raise it to surface more.)"
         )
     return " ".join(parts)
 

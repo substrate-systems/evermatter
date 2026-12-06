@@ -49,7 +49,7 @@ from exomem import (
     working_set_index,
     working_set_runtime,
 )
-from exomem._hooks import exomem_retrieve_nudge as hook
+from exomem._hooks import evermatter_retrieve_nudge as hook
 from exomem.cli_ops import OpError
 from exomem.collection_store import ownership
 from exomem.governance import egress, principal

@@ -256,7 +256,7 @@ def configured_cell_id(env: Mapping[str, str] | None = None) -> str:
     values = os.environ if env is None else env
     cell_id = str(values.get("EXOMEM_CLOUD_CELL_ID", "")).strip()
     if not cell_id:
-        raise CloudConfigError("CLOUD_CELL_CONFIG_MISSING", "missing required env var EXOMEM_CLOUD_CELL_ID")
+        raise CloudConfigError("CLOUD_CELL_CONFIG_MISSING", "missing required env var EVERMATTER_CLOUD_CELL_ID")
     return cell_id
 
 

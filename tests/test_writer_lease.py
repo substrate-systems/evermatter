@@ -888,7 +888,7 @@ def test_single_host_coordination_refuses_origins_that_cannot_prove_locality(url
 
 
 def test_unknown_writer_topology_refuses_even_without_a_coordinator() -> None:
-    with pytest.raises(ValueError, match="EXOMEM_WRITER_LEASE_TOPOLOGY"):
+    with pytest.raises(ValueError, match="EVERMATTER_WRITER_LEASE_TOPOLOGY"):
         LeaseConfig.from_env({"EXOMEM_WRITER_LEASE_TOPOLOGY": "unrecognized"})
 
 
@@ -4929,7 +4929,7 @@ def test_idle_release_config_zero_disables_and_is_valid() -> None:
 
 
 def test_idle_release_config_rejects_a_value_between_zero_and_ttl() -> None:
-    with pytest.raises(ValueError, match="EXOMEM_WRITER_LEASE_IDLE_SECONDS"):
+    with pytest.raises(ValueError, match="EVERMATTER_WRITER_LEASE_IDLE_SECONDS"):
         LeaseConfig.from_env(
             {
                 "EXOMEM_WRITER_LEASE_URL": "https://lease.example",

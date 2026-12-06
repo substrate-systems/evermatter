@@ -48,8 +48,8 @@ def test_stdio_auth_disabled_needs_no_oauth_environment(
 @pytest.mark.parametrize(
     ("missing_key", "message"),
     [
-        ("EXOMEM_JWT_SIGNING_KEY", "EXOMEM_JWT_SIGNING_KEY"),
-        ("EXOMEM_GITHUB_USER_ID", "EXOMEM_GITHUB_USER_ID"),
+        ("EXOMEM_JWT_SIGNING_KEY", "EVERMATTER_JWT_SIGNING_KEY"),
+        ("EXOMEM_GITHUB_USER_ID", "EVERMATTER_GITHUB_USER_ID"),
     ],
 )
 def test_http_oauth_requires_explicit_trust_anchors(
@@ -125,7 +125,7 @@ def test_shared_session_authority_refuses_missing_storage_bearer(
         EXOMEM_OAUTH_STORAGE_TOKEN="",
     )
 
-    with pytest.raises(RuntimeError, match="EXOMEM_OAUTH_STORAGE_TOKEN"):
+    with pytest.raises(RuntimeError, match="EVERMATTER_OAUTH_STORAGE_TOKEN"):
         server_auth.build_session_authority(base_url="https://memory.example")
 
 
@@ -138,7 +138,7 @@ def test_ha_runtime_refuses_replica_local_session_authority(
     monkeypatch.setenv("EXOMEM_WRITER_LEASE_REPLICA_ID", "local")
     monkeypatch.delenv("EXOMEM_OAUTH_STORAGE_URL", raising=False)
 
-    with pytest.raises(RuntimeError, match="EXOMEM_OAUTH_STORAGE_URL"):
+    with pytest.raises(RuntimeError, match="EVERMATTER_OAUTH_STORAGE_URL"):
         server_auth.build_session_authority(base_url="https://memory.example")
 
 
@@ -183,7 +183,7 @@ def test_explicit_shared_auth_retains_validation_and_selection_in_single_host_mo
                    EXOMEM_OAUTH_STORAGE_URL="https://coordinator.example",
                    EXOMEM_OAUTH_STORAGE_TOKEN=storage_token)
     if not storage_token:
-        with pytest.raises(RuntimeError, match="EXOMEM_OAUTH_STORAGE_TOKEN"):
+        with pytest.raises(RuntimeError, match="EVERMATTER_OAUTH_STORAGE_TOKEN"):
             server_auth.build_session_authority(base_url="https://memory.example")
     else:
         authority = server_auth.build_session_authority(base_url="https://memory.example")

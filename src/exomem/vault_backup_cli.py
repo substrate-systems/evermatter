@@ -65,7 +65,7 @@ def _print_status(block: dict[str, Any]) -> None:
 
 def _vault(raw: str | None) -> Path:
     if not raw:
-        raise SystemExit("backup: set --vault or EXOMEM_VAULT_PATH")
+        raise SystemExit("backup: set --vault or EVERMATTER_VAULT_PATH")
     vault = Path(raw).expanduser()
     from . import managed_runtime, state_migration
 
@@ -98,7 +98,7 @@ def _parser() -> argparse.ArgumentParser:
         ("restore", "restore files from a snapshot into a new directory, never into the vault"),
     ):
         child = commands.add_parser(name, help=text)
-        child.add_argument("--vault", default=os.environ.get("EXOMEM_VAULT_PATH"), help="vault root (default: $EXOMEM_VAULT_PATH)")
+        child.add_argument("--vault", default=os.environ.get("EXOMEM_VAULT_PATH"), help="vault root (default: $EVERMATTER_VAULT_PATH)")
         child.add_argument("--json", action="store_true", help="emit stable JSON")
         if name == "run":
             child.add_argument("--init-repository", action="store_true", help="create the repository when it does not exist")

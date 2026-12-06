@@ -226,7 +226,7 @@ def test_the_hook_line_names_a_ref_its_own_advice_accepts(tmp_path: Path) -> Non
     a ref: that ref must resolve there, and the item's id must dispose of the item."""
     import re
 
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from exomem._hooks import evermatter_retrieve_nudge as hook
 
     vault = _journey_vault(tmp_path)
     start = time.time()
@@ -456,7 +456,7 @@ def test_a_working_set_prompt_shows_the_item_it_was_sent_beside_the_map_ref(
     from hook_requests import answer_requests
 
     from exomem import working_set_runtime
-    from exomem._hooks import exomem_retrieve_nudge as hook
+    from exomem._hooks import evermatter_retrieve_nudge as hook
 
     monkeypatch.setattr(upkeep, "_monotonic", lambda: 1_000_000.0)
     monkeypatch.setattr(upkeep, "_wall", lambda: time.time() + 3 * HOUR)

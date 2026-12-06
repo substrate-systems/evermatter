@@ -26,7 +26,7 @@ from exomem import (
     working_set,
     working_set_index,
 )
-from exomem._hooks import exomem_retrieve_nudge as hook
+from exomem._hooks import evermatter_retrieve_nudge as hook
 from exomem.governance import egress, principal
 from exomem.semantic_language_registry import validate_proposal
 

@@ -215,7 +215,7 @@ The individual steps (`evermatter init` / `doctor` / `install-skill` /
 `install-hook`, plus `claude mcp add`) still exist as the manual path — see
 [QUICKSTART.md](QUICKSTART.md).
 
-The skill installs under the Claude Code name `exomem` — the same name as the
+The skill installs under the Claude Code name `evermatter` — the same name as the
 connector, so skill, server, and tools all read as one product. The skill is
 recommended for Claude Code —
 the server gives Claude the tools, the skill is what makes it use them. Hooks
@@ -293,7 +293,7 @@ uv run evermatter demo
 <summary>Codex CLI</summary>
 
 ```bash
-codex mcp add exomem --env EVERMATTER_VAULT_PATH="/path/to/vault" -- exomem --transport stdio
+codex mcp add evermatter --env EVERMATTER_VAULT_PATH="/path/to/vault" -- evermatter --transport stdio
 ```
 
 Optional local hooks, using the same Evermatter scripts as Claude Code:
@@ -315,7 +315,7 @@ Or add it directly to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.evermatter]
-command = "exomem"
+command = "evermatter"
 args = ["--transport", "stdio"]
 env = { EVERMATTER_VAULT_PATH = "/path/to/vault" }
 ```
@@ -326,7 +326,7 @@ env = { EVERMATTER_VAULT_PATH = "/path/to/vault" }
 <summary>Any MCP client (generic stdio)</summary>
 
 ```json
-{"mcpServers": {"evermatter": {"command": "exomem", "args": ["--transport", "stdio"], "env": {"EVERMATTER_VAULT_PATH": "/path/to/vault"}}}}
+{"mcpServers": {"evermatter": {"command": "evermatter", "args": ["--transport", "stdio"], "env": {"EVERMATTER_VAULT_PATH": "/path/to/vault"}}}}
 ```
 
 After connecting, ask the agent to call `read_instructions()` before using the KB. Claude
@@ -358,7 +358,7 @@ tunnel sidecar — see [docs/docker.md](docs/docker.md). Windows users with a li
 vault should usually prefer the native install (WSL2 bind mounts miss live
 file-watch events). macOS cannot serve a vault today: Evermatter's held-filesystem
 substrate, which every governed write acquires a reserved-path root through, has
-a Linux backend and a Windows backend and no darwin implementation, so `exomem`
+a Linux backend and a Windows backend and no darwin implementation, so `evermatter`
 refuses there and `evermatter doctor` says why.
 
 </details>

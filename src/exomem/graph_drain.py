@@ -961,7 +961,7 @@ def start(vault_root: Path) -> threading.Thread | None:
     """Start the drain daemon. Idempotent -- a second call returns the live one."""
     global _thread, _last_debt
     if disabled():
-        log.info("graph drain disabled by EXOMEM_DISABLE_GRAPH_DRAIN")
+        log.info("graph drain disabled by EVERMATTER_DISABLE_GRAPH_DRAIN")
         return None
     with _LOCK:
         if _thread is not None and _thread.is_alive():

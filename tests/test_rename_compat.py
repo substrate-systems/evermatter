@@ -324,7 +324,7 @@ def test_help_runs_under_a_placement_conflict(tmp_path) -> None:
 def test_the_credential_hook_finds_a_key_that_service_env_names_with_the_product_prefix(
     monkeypatch, tmp_path
 ) -> None:
-    from exomem._hooks import exomem_local_credentials
+    from exomem._hooks import evermatter_local_credentials
 
     service_env = tmp_path / "service.env"
     service_env.write_text("EVERMATTER_REST_API_KEY=synthetic-key\n")
@@ -332,13 +332,13 @@ def test_the_credential_hook_finds_a_key_that_service_env_names_with_the_product
     monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(service_env))
 
-    assert exomem_local_credentials.rest_key() == ("synthetic-key", "file")
+    assert evermatter_local_credentials.rest_key() == ("synthetic-key", "file")
 
 
 def test_the_credential_hook_sends_no_key_when_service_env_names_two_different_ones(
     monkeypatch, tmp_path
 ) -> None:
-    from exomem._hooks import exomem_local_credentials
+    from exomem._hooks import evermatter_local_credentials
 
     service_env = tmp_path / "service.env"
     service_env.write_text("EVERMATTER_REST_API_KEY=alias-key\nEXOMEM_REST_API_KEY=explicit-key\n")
@@ -346,7 +346,7 @@ def test_the_credential_hook_sends_no_key_when_service_env_names_two_different_o
     monkeypatch.delenv("EVERMATTER_REST_API_KEY", raising=False)
     monkeypatch.setenv("EXOMEM_SERVICE_ENV", str(service_env))
 
-    assert exomem_local_credentials.rest_key() == ("", "")
+    assert evermatter_local_credentials.rest_key() == ("", "")
 
 
 def test_a_writer_persists_the_public_name_and_a_rewrite_reaches_every_spelling() -> None:

@@ -863,7 +863,7 @@ def test_the_replay_stages_the_arms_prompt_hook_in_mcp_mode_under_an_isolated_ho
     )
     settings = json.loads(Path(fake.argv[fake.argv.index("--settings") + 1]).read_text())
     commands = json.dumps(settings["hooks"]["UserPromptSubmit"])
-    assert "exomem-retrieve-nudge" in commands and "${CLAUDE_PLUGIN_ROOT}" not in commands and str(ROOT) in commands
+    assert "evermatter-retrieve-nudge" in commands and "${CLAUDE_PLUGIN_ROOT}" not in commands and str(ROOT) in commands
     assert "--include-hook-events" in fake.argv
     assert fake.env["EXOMEM_RETRIEVE_INJECT"] == "mcp" and fake.env["EXOMEM_PROMINENCE"] == "balanced"
     assert Path(fake.env["EXOMEM_HOOK_HOME"]).is_relative_to(tmp_path / "run")

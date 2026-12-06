@@ -22,9 +22,9 @@ def local_listener(token_file: str = "", port: str = "") -> tuple[str, int]:
     token_path = token_file or os.environ.get("EXOMEM_LOCAL_TOKEN_FILE", "").strip()
     raw_port = str(port or os.environ.get("EXOMEM_LOCAL_PORT", "")).strip()
     if not token_path:
-        raise LocalListenerUnset("a local client token file is required (--token-file or EXOMEM_LOCAL_TOKEN_FILE)")
+        raise LocalListenerUnset("a local client token file is required (--token-file or EVERMATTER_LOCAL_TOKEN_FILE)")
     if not raw_port.isascii() or not raw_port.isdigit() or not 0 < int(raw_port) < 65536:
-        raise LocalListenerUnset("a valid local port is required (--port or EXOMEM_LOCAL_PORT)")
+        raise LocalListenerUnset("a valid local port is required (--port or EVERMATTER_LOCAL_PORT)")
     try:
         token = Path(token_path).expanduser().read_text(encoding="ascii").strip()
     except (OSError, UnicodeError):

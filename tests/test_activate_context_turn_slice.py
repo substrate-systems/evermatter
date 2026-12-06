@@ -686,7 +686,7 @@ def test_the_setting_off_preserves_independent_task_context(vault: Path, monkeyp
     _cold()
     assert _activate(vault, turn=SLED_TURN)["turn_slice"]["state"] == "ready"
     _activate(vault, turn=SLED_TURN)
-    assert sum("invalid EXOMEM_ACTIVATION_TURN_SLICE" in record.message for record in caplog.records) == 1
+    assert sum("invalid EVERMATTER_ACTIVATION_TURN_SLICE" in record.message for record in caplog.records) == 1
 
 
 @pytest.mark.parametrize("setting", ["on", "off"])

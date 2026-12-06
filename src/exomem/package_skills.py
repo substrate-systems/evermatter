@@ -287,17 +287,17 @@ PLUGIN_NAME = "evermatter"
 # and the CLI installer stay behaviourally identical. The checkpoint serves `compact|resume`; the
 # notice has its own `startup` entry, so it does not widen the checkpoint's.
 _PLUGIN_HOOKS: tuple[tuple[str, str | None, str], ...] = (
-    ("Stop", None, "exomem-capture-nudge.sh"),
-    ("UserPromptSubmit", None, "exomem-retrieve-nudge.sh"),
-    ("PreCompact", "manual|auto", "exomem-continuation-checkpoint.sh"),
-    ("SessionEnd", None, "exomem-continuation-checkpoint.sh"),
-    ("SessionStart", "compact|resume", "exomem-continuation-checkpoint.sh"),
+    ("Stop", None, "evermatter-capture-nudge.sh"),
+    ("UserPromptSubmit", None, "evermatter-retrieve-nudge.sh"),
+    ("PreCompact", "manual|auto", "evermatter-continuation-checkpoint.sh"),
+    ("SessionEnd", None, "evermatter-continuation-checkpoint.sh"),
+    ("SessionStart", "compact|resume", "evermatter-continuation-checkpoint.sh"),
     ("SessionStart", "startup", "evermatter-sign-in-notice.sh"),
 )
 # The checkpoint core requires --client; the nudge cores infer it, so only this wrapper
 # needs it. The value comes from the installer's own continuation command.
 _PLUGIN_HOOK_ARGS: dict[str, str] = {
-    "exomem-continuation-checkpoint.sh": CLAUDE_CONTINUATION_CLIENT_ARG,
+    "evermatter-continuation-checkpoint.sh": CLAUDE_CONTINUATION_CLIENT_ARG,
 }
 
 
@@ -321,7 +321,7 @@ def _plugin_manifest() -> dict:
             "Evermatter: governed long-term memory over a markdown "
             "vault. Raw sources stay immutable, conclusions are compiled with "
             "provenance, and nothing is deleted - it is superseded. Requires "
-            "EXOMEM_VAULT_PATH to point at your vault; run `evermatter setup` if "
+            "EVERMATTER_VAULT_PATH to point at your vault; run `evermatter setup` if "
             "you do not have one yet."
         ),
         "version": _package_version(),

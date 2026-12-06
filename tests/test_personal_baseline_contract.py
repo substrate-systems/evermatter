@@ -675,7 +675,7 @@ def test_generated_active_copies_match_each_named_source_block() -> None:
             plugin / "skills" / "evermatter-capture" / "SKILL.md",
         ),
         (schema / "references" / "engagement.md", plugin / "skills" / "evermatter" / "references" / "engagement.md"),
-        (ROOT / "src" / "exomem" / "_hooks" / "exomem_capture_nudge.py", plugin / "hooks" / "exomem_capture_nudge.py"),
+        (ROOT / "src" / "exomem" / "_hooks" / "evermatter_capture_nudge.py", plugin / "hooks" / "evermatter_capture_nudge.py"),
     )
     for source, generated in pairs:
         assert generated.read_bytes() == source.read_bytes(), generated
@@ -739,7 +739,7 @@ def test_reduced_surface_keeps_command_free_baseline_authority_mapping(
 
 
 def test_capture_reminder_is_structural_bounded_and_model_free() -> None:
-    source = (ROOT / "src" / "exomem" / "_hooks" / "exomem_capture_nudge.py").read_text(
+    source = (ROOT / "src" / "exomem" / "_hooks" / "evermatter_capture_nudge.py").read_text(
         encoding="utf-8"
     ).lower()
     assert "language-agnostic" in source

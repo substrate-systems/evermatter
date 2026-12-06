@@ -47,7 +47,7 @@ def test_auth_still_loads_a_normal_working_directory_env(
     monkeypatch.chdir(service_root)
     _forget_leaked_env(monkeypatch)
 
-    with pytest.raises(RuntimeError, match="EXOMEM_JWT_SIGNING_KEY"):
+    with pytest.raises(RuntimeError, match="EVERMATTER_JWT_SIGNING_KEY"):
         # base_url now resolves from the planted .env, so auth proceeds past
         # its own check and fails on the next missing setting instead.
         cli._build_auth_session_authority()
@@ -63,7 +63,7 @@ def test_auth_refuses_a_dotenv_planted_at_the_vault_root(
     monkeypatch.chdir(vault)
     _forget_leaked_env(monkeypatch)
 
-    with pytest.raises(ValueError, match="EXOMEM_BASE_URL is required"):
+    with pytest.raises(ValueError, match="EVERMATTER_BASE_URL is required"):
         cli._build_auth_session_authority()
     assert _SENTINEL not in os.environ
 
@@ -79,7 +79,7 @@ def test_auth_refuses_a_working_directory_reached_via_a_symlinked_vault(
     monkeypatch.chdir(linked_root)
     _forget_leaked_env(monkeypatch)
 
-    with pytest.raises(ValueError, match="EXOMEM_BASE_URL is required"):
+    with pytest.raises(ValueError, match="EVERMATTER_BASE_URL is required"):
         cli._build_auth_session_authority()
     assert _SENTINEL not in os.environ
 
@@ -97,7 +97,7 @@ def test_auth_refuses_a_symlinked_env_file_into_the_vault(
     monkeypatch.chdir(service_root)
     _forget_leaked_env(monkeypatch)
 
-    with pytest.raises(ValueError, match="EXOMEM_BASE_URL is required"):
+    with pytest.raises(ValueError, match="EVERMATTER_BASE_URL is required"):
         cli._build_auth_session_authority()
     assert _SENTINEL not in os.environ
 

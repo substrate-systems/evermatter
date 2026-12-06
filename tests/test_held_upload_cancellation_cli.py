@@ -181,7 +181,7 @@ def test_cli_forwards_the_protected_authorization_session_only_to_the_local_list
     assert code == 0
     [(host, path, headers, body)] = seen
     assert (host, path) == ("127.0.0.1", "/api/transfer_artifact")
-    assert headers["x-exomem-authorization-session"] == credential
+    assert headers["x-evermatter-authorization-session"] == credential
     assert headers["authorization"] == "Bearer holding-local-token"
     assert credential not in body
     assert credential not in output.out + output.err

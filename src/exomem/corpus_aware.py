@@ -145,7 +145,7 @@ def _dup_threshold() -> float:
     try:
         return float(raw)
     except ValueError:
-        log.warning("invalid EXOMEM_DUP_THRESHOLD=%r; using %s", raw, DUP_THRESHOLD)
+        log.warning("invalid EVERMATTER_DUP_THRESHOLD=%r; using %s", raw, DUP_THRESHOLD)
         return DUP_THRESHOLD
 
 
@@ -164,7 +164,7 @@ def _contradiction_floor() -> float:
         return float(raw)
     except ValueError:
         log.warning(
-            "invalid EXOMEM_CONTRADICTION_FLOOR=%r; using %s", raw, CONTRADICTION_FLOOR
+            "invalid EVERMATTER_CONTRADICTION_FLOOR=%r; using %s", raw, CONTRADICTION_FLOOR
         )
         return CONTRADICTION_FLOOR
 
@@ -1358,7 +1358,7 @@ def detect_contradictions(
     ceiling = _dup_threshold()
     if floor >= ceiling:
         log.warning(
-            "EXOMEM_CONTRADICTION_FLOOR (%s) >= dup ceiling (%s); "
+            "EVERMATTER_CONTRADICTION_FLOOR (%s) >= dup ceiling (%s); "
             "contradiction band disabled this call",
             floor, ceiling,
         )

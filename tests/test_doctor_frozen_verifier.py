@@ -87,7 +87,7 @@ def test_doctor_reports_the_absent_tier_without_failing_warm(monkeypatch) -> Non
     check = doctor._check_frozen_verifier()
     assert check.id == "verifier.frozen_stance"
     assert check.status == "pass"
-    assert "EXOMEM_CLAIM_POLARITY_NLI" in check.message
+    assert "EVERMATTER_CLAIM_POLARITY_NLI" in check.message
     assert check.details["reason"] == "gate-off"
 
 

@@ -558,7 +558,7 @@ def stage_artifact(
 ) -> StagedArtifact:
     """Download one handle to a private temporary file before vault mutation.
 
-    A local client's held upload (`exomem-held:`) is claimed from machine-local
+    A local client's held upload (`evermatter-held:`) is claimed from machine-local
     state instead; it never reaches the network code below.
     """
     from . import write_intake_pins

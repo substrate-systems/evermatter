@@ -138,7 +138,7 @@ _FAILED_ACTION = "repair or replace the media artifact, then retry"
 _TRACKS_ACTION = "reprocess the recording with its tracks"
 _LANGUAGE_ACTION = (
     "choose a language the speech model supports and process the file again with reprocess, "
-    "or correct EXOMEM_ASR_LANGUAGE"
+    "or correct EVERMATTER_ASR_LANGUAGE"
 )
 _COMPUTE_RUNTIME_ACTION = (
     "repair the CUDA/cuBLAS/cuDNN runtime or explicitly select bounded CPU, then retry"
