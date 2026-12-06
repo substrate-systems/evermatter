@@ -302,11 +302,11 @@ Each `acquire` grant SHALL be single-use, keyed on its `jti`, as today's grants 
 
 ### Requirement: The service drops a URL fragment before it fetches
 
-The service SHALL drop a URL fragment before it fetches, on the personal server and in the broker, because a fragment is never sent to the origin. The link record SHALL keep the given URL.
+The service SHALL drop a URL fragment before it fetches, on the personal server and in the broker, because a fragment is never sent to the origin. The link record SHALL keep the canonical URL, as today.
 
 #### Scenario: A link with a fragment on the personal server
 - **WHEN** an agent calls `save_source(title, url)` on a personal server with `https://site.example/a#part`
-- **THEN** the service fetches `https://site.example/a` and keeps the given URL in the link record
+- **THEN** the service fetches `https://site.example/a` and keeps the canonical URL in the link record, as today
 
 #### Scenario: A link with a fragment on Cloud
 - **WHEN** a cell asks the broker to fetch `https://site.example/a#part` under an `acquire` grant for that exact string
