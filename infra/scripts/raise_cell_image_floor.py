@@ -45,6 +45,7 @@ from cellctl.manifests import (  # noqa: E402
     _container_security_context,
     _pod_security_fields,
 )
+from keycustodian.cells import namespace_name  # noqa: E402
 from platform_upgrade import (  # noqa: E402
     CLOUD_NAMESPACE,
     PLATFORM_NAMESPACE,
@@ -68,22 +69,29 @@ REPORT_LINES = 50
 # The record schema's floor format: stable SemVer with no tag prefix and no leading zeros.
 FLOOR_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
-# Configured targets live in the control database, which only the cellctl pod reaches. This reads two values.
+# Configured targets live in the control database, which only the cellctl pod reaches. The removed images
+# arrive as arguments, so the read returns only the cells that run one, never the whole fleet.
 TARGETS_BOOTSTRAP = """\
-import asyncio, json, os
+import asyncio, json, os, sys
 import asyncpg
 async def main():
     connection = await asyncpg.connect(os.environ["CELLCTL_DATABASE_DSN"])
     try:
         value = await connection.fetchval("SELECT value FROM exomem_cloud_settings WHERE key = 'cell_image'")
-        rows = await connection.fetch(
+        desired = await connection.fetch(
             "SELECT DISTINCT desired_image FROM exomem_cloud_cells "
             "WHERE desired_image IS NOT NULL AND desired_state <> 'deleted'")
+        observed = await connection.fetch(
+            "SELECT cell_id, observed_image FROM exomem_cloud_cells "
+            "WHERE observed_image = ANY($1::text[]) AND desired_state <> 'deleted' ORDER BY cell_id", sys.argv[1:])
+        last_good = await connection.fetchval("SELECT last_good_image FROM exomem_cloud_rollout WHERE id = 1")
     finally:
         await connection.close()
     decoded = json.loads(value) if isinstance(value, str) else value
     print(json.dumps({"cell_image": decoded if isinstance(decoded, str) else None,
-                      "desired_images": sorted(row["desired_image"] for row in rows)}))
+                      "desired_images": sorted(row["desired_image"] for row in desired),
+                      "observed_images": {row["cell_id"]: row["observed_image"] for row in observed},
+                      "last_good_image": last_good}))
 asyncio.run(main())
 """
 
@@ -125,6 +133,8 @@ class Census:
     blockers: list[Reference] = field(default_factory=list)
     unrecorded: list[Reference] = field(default_factory=list)
     probe_namespaces: list[str] = field(default_factory=list)
+    # Admitted namespaces that hold a StatefulSet, at any replica count. A cell outside them restarts from the database.
+    statefulset_namespaces: set[str] = field(default_factory=set)
 
 
 def release(version: str) -> tuple[int, int, int]:
@@ -188,6 +198,7 @@ def take_census(runner: Runner, images: dict[str, str], removed: frozenset[str])
         namespace, owner = item["metadata"]["namespace"], f"StatefulSet {item['metadata']['name']}"
         if namespace not in admitted:
             continue
+        census.statefulset_namespaces.add(namespace)
         found += [Reference(namespace, owner, label, image) for label, image in template_images(item["spec"].get("template"))]
         annotations = item["metadata"].get("annotations") or {}
         found += [Reference(namespace, owner, label, annotations[name])
@@ -273,20 +284,46 @@ def confirm_admission(runner: Runner, namespaces: list[str], removed_image: str,
         sleep(POLL_SECONDS)
 
 
-def target_warnings(runner: Runner, images: dict[str, str], removed: frozenset[str]) -> list[str]:
-    """Warn about each configured target that the raise removes, or say that the targets are unknown."""
+def target_warnings(runner: Runner, images: dict[str, str], removed: frozenset[str], census: Census) -> list[str]:
+    """Warn about each image that the control database would start a cell on and the raise removes.
+
+    The census cannot see the database. A warning stays a warning because the read can fail, and a failed
+    read is reported as unknown, never as clean.
+    """
+    if not removed:
+        return []
     result = runner(["kubectl", "--namespace", CLOUD_NAMESPACE, "exec", "deploy/cellctl", "--",
-                     "/opt/cellctl/bin/python", "-c", TARGETS_BOOTSTRAP], None, None)
+                     "/opt/cellctl/bin/python", "-c", TARGETS_BOOTSTRAP, *sorted(removed)], None, None)
     try:
         if result.returncode != 0:
             raise ValueError(result.stderr.strip() or result.stdout.strip())
         read = json.loads(result.stdout)
-        targets = {"the fleet cell image": [read["cell_image"]], "a cell's desired image": read["desired_images"]}
+        targets = {"the fleet cell image": [read["cell_image"]], "a cell's desired image": read["desired_images"],
+                   "the rollout's last good image": [read["last_good_image"]]}
+        observed = read["observed_images"]
     except (ValueError, KeyError) as error:
         return [f"warning: the configured targets are unknown, so none was checked against the new floor: {error}"]
-    return [f"warning: {label} {image} (version {images[image]}) is below the new floor. A cell that has never served "
-            "starts on its target, and admission would refuse it. Move the target to a kept image first."
-            for label, found in targets.items() for image in found if image in removed]
+    never_served = ("A cell that has never served starts on its target, and admission would refuse it. "
+                    "Move the target to a kept image first.")
+    explain = {
+        "the fleet cell image": never_served,
+        "a cell's desired image": never_served,
+        "the rollout's last good image": "A cell that has never served starts on it while the rollout is paused, and "
+                                         "admission would refuse it. Move the fleet cell image to a kept image, and let "
+                                         "one cell become ready on it, first.",
+    }
+    warnings = [f"warning: {label} {image} (version {images[image]}) is below the new floor. {explain[label]}"
+                for label, found in targets.items() for image in found if image in removed]
+    # A cell whose StatefulSet is gone restarts on the image it last ran, so a removed image there strands it.
+    stranded = [(cell_id, image) for cell_id, image in sorted(observed.items())
+                if image in removed and namespace_name(cell_id) not in census.statefulset_namespaces]
+    warnings += [f"warning: cell {cell_id} last ran {image} (version {images[image]}), which is below the new floor, and "
+                 "no StatefulSet of it is in the census. cellctl restarts it on that image, and admission would refuse "
+                 "it. Let cellctl recreate the StatefulSet and move the cell onto a kept image first."
+                 for cell_id, image in stranded[:REPORT_LINES]]
+    if len(stranded) > REPORT_LINES:
+        warnings.append(f"warning: {len(stranded) - REPORT_LINES} more cells without a StatefulSet last ran a removed image.")
+    return warnings
 
 
 def unrecorded_notes(census: Census) -> list[str]:
@@ -364,7 +401,7 @@ def raise_floor(argv: list[str], runner: Runner, *, sleep: Callable[[float], Non
         raise Stop("record", f"every recorded image is below {args.floor}, and the record needs one at or above the floor: "
                              "wait for the release verifier to append one, then run the command again")
     census = take_census(runner, images, removed)
-    diagnostics += unrecorded_notes(census) + target_warnings(runner, images, removed)
+    diagnostics += unrecorded_notes(census) + target_warnings(runner, images, removed, census)
     if census.blockers:
         raise Refused("census", f"the raise to {args.floor} would remove images that workloads or recoveries still need "
                                 f"(references: {len(census.blockers)}).", [

@@ -169,7 +169,14 @@ First, as soon as the API answers, re-issue the routine reader, as in [cloud-ope
       ```
 
    3. Leave the row's `volume_id` as it is. After cellctl resumes, it relocates the cell from its backup.
-6. Resume cellctl:
+6. While cellctl is paused, run the raise for the floor of your last raise, as in
+   [Raise the cell image floor](cloud-platform-deploy.md#raise-the-cell-image-floor). The snapshot holds the record as it
+   stood then. It can hold a lower floor and images that a later raise removed.
+
+   Expect `The floor is already X.Y.Z. Nothing changed.` when the snapshot held that floor, or `Raised the cell image floor`
+   when it did not. A `Refused` line lists the restored workloads that still name a removed image. Clear them as that section says.
+
+7. Resume cellctl:
 
    ```bash
    kubectl -n exomem-cloud scale deployment cellctl --replicas=1

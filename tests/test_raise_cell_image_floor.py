@@ -95,7 +95,8 @@ class Cluster:
         ]
         self.statefulsets: list[dict] = []
         self.jobs: list[dict] = []
-        self.targets: dict | str = {"cell_image": None, "desired_images": []}
+        # What the control database holds; a string is the error that a failed read returns.
+        self.targets: dict | str = {"cell_image": None, "desired_images": [], "observed_images": {}, "last_good_image": None}
         self.removed_admitted_for = 0  # dry-run creates of a removed image that the API server still admits
         self.after_patch = lambda: None
         self.calls: list[list[str]] = []
@@ -140,7 +141,12 @@ class Cluster:
                 return ok("pod/cell-image-floor-probe")
             return Completed(1, "", DENIAL)
         if "exec" in argv:
-            return Completed(0, json.dumps(self.targets)) if isinstance(self.targets, dict) else Completed(1, "", self.targets)
+            if isinstance(self.targets, str):
+                return Completed(1, "", self.targets)
+            # The database read returns only the cells that run an image named after the bootstrap code.
+            asked = argv[argv.index("-c") + 2:]
+            observed = {cell: image for cell, image in self.targets["observed_images"].items() if image in asked}
+            return Completed(0, json.dumps({**self.targets, "observed_images": observed}))
         raise AssertionError(f"the fake cluster does not answer {argv}")
 
 
@@ -258,12 +264,45 @@ def test_a_workload_that_appears_after_the_census_is_listed_as_incomplete(cluste
 
 
 def test_a_configured_target_below_the_new_floor_is_warned(cluster: Cluster) -> None:
-    cluster.targets = {"cell_image": OLD, "desired_images": [NEW]}
+    cluster.targets.update(cell_image=OLD, desired_images=[NEW])
     code, lines = raise_to(cluster)
     assert code == 0
     assert [line for line in lines if line.startswith("warning:")] == [
         f"warning: the fleet cell image {OLD} (version 1.2.0) is below the new floor. A cell that has never served "
         "starts on its target, and admission would refuse it. Move the target to a kept image first."]
+
+
+def test_a_cell_without_a_statefulset_that_last_ran_a_removed_image_is_warned(cluster: Cluster) -> None:
+    # Namespace names follow the cell id (exo-cell-<id>). A cell with a StatefulSet is covered by the census.
+    label = {"exomem.io/cloud-cell": "x"}
+    cluster.namespaces += [{"metadata": {"name": "exo-cell-gone", "labels": label}},
+                           {"metadata": {"name": "exo-cell-live", "labels": label}}]
+    cluster.statefulsets.append(statefulset("exo-cell-live", NEW))
+    cluster.targets["observed_images"] = {"gone": OLD, "live": OLD, "fine": NEW}
+    code, lines = raise_to(cluster)
+    assert code == 0
+    assert [line for line in lines if line.startswith("warning:")] == [
+        f"warning: cell gone last ran {OLD} (version 1.2.0), which is below the new floor, and no StatefulSet of it is "
+        "in the census. cellctl restarts it on that image, and admission would refuse it. Let cellctl recreate the "
+        "StatefulSet and move the cell onto a kept image first."]
+
+
+def test_a_last_good_image_below_the_new_floor_is_warned(cluster: Cluster) -> None:
+    cluster.targets.update(last_good_image=OLD)
+    code, lines = raise_to(cluster)
+    assert code == 0
+    assert [line for line in lines if line.startswith("warning:")] == [
+        f"warning: the rollout's last good image {OLD} (version 1.2.0) is below the new floor. A cell that has never "
+        "served starts on it while the rollout is paused, and admission would refuse it. Move the fleet cell image to "
+        "a kept image, and let one cell become ready on it, first."]
+
+
+def test_the_database_warnings_stay_in_the_report_when_the_raise_ends_with_work_left(cluster: Cluster) -> None:
+    cluster.targets.update(last_good_image=OLD)
+    cluster.after_patch = lambda: cluster.jobs.append(job("cell-a", "late-restore", OLD))
+    code, lines = raise_to(cluster)
+    assert code == 2
+    assert any(line.startswith("warning: the rollout's last good image") for line in lines)
 
 
 def test_targets_that_cannot_be_read_are_reported_as_unknown(cluster: Cluster) -> None:

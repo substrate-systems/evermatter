@@ -294,14 +294,21 @@ release that the platform runs, in an admin session.
 Treat a raise as irreversible. Only a cluster-admin can undo it, by deleting the record and creating it again with a
 lower floor. While the record is missing, admission refuses every cell start. Never delete the record for another reason.
 
+An etcd snapshot restore from before a raise also brings back the old floor and the removed images. After such a
+restore, run the raise again, as step 6 of
+[After restoring etcd from an older snapshot](cloud-node-loss.md#after-restoring-etcd-from-an-older-snapshot) says.
+
 1. Move the fleet `cell_image` and every cell's desired image to an image at or above the new floor.
 2. Wait until the release verifier has recorded an image at or above the new floor.
 3. Run `uv run --frozen python infra/scripts/raise_cell_image_floor.py X.Y.Z`, with the floor written without a `v`.
 4. Read the first output line.
 
 Expected result: the first line reads `Raised the cell image floor from A to X.Y.Z`, followed by `Admission refuses the
-removed images and admits the kept ones`. A `warning:` line names a configured target below the new floor: repeat
-step 1 for it. A `note:` line names an image that the record never held, which admission already refuses.
+removed images and admits the kept ones`. A `warning:` line names an image below the new floor that the control
+database can start a cell on: the fleet `cell_image`, a desired image, the rollout's last good image, or the last
+image of a cell that has no StatefulSet. Repeat step 1 for it. A `warning:` line that says the targets are unknown
+means the database read failed, so none of those images was checked. A `note:` line names an image that the record
+never held, which admission already refuses.
 
 When the first line starts with `Refused`, the command changed nothing. Each listed item names its next action.
 
@@ -313,6 +320,17 @@ When the first line starts with `Refused`, the command changed nothing. Each lis
 6. When the command raises the floor, scale `cellctl` back to the noted replica count.
 
 Expected result: the command raises the floor, and `cellctl` runs at its noted replica count.
+
+When the first line starts with `Record raised, but workloads or recoveries still name a removed image`, the floor is
+raised and admission refuses each listed item. A compromised `cellctl` that moved a cell onto a removed image during
+the raise leaves that cell stuck here, even after `cellctl` is honest again.
+
+1. Read each listed item. Each names its next action.
+2. If an item has no explanation, run `kubectl -n exomem-cloud scale deployment/cellctl --replicas=0` and keep it there.
+3. Clear each item, or wait for it to finish.
+4. For each removed image that a listed item names, run the command with `X.Y.Z --probe IMAGE`.
+
+Expected result: each probe prints `The floor is X.Y.Z. Admission refuses the removed images and admits the kept ones.`
 
 When the first line starts with `Record raised, enforcement unconfirmed`, no probe has shown that admission refuses a
 removed image. Treat the removed images as still admitted, and keep `cellctl` at 0 if you paused it.
