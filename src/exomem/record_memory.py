@@ -26,6 +26,7 @@ from . import (
     writer_lease,
 )
 from .cli_ops import OpError, action_argument_contract
+from .kbdir import managed_join
 from .query_compat import public_filter_annotation
 from .structured_collections import CollectionError, collection_remediation
 
@@ -335,6 +336,13 @@ def record_memory(
             # Resolve under the caller's authority first: an absent or withheld selector
             # answers exactly as a sealed store-routed collection does, so the refusal
             # below never confirms that a collection exists.
+            if action == "import" and collection is None:
+                # A file collection refuses an import as well, so the refusal sends the agent to no second one.
+                raise CollectionError(
+                    "IMPORT_UNAVAILABLE", "an import needs a collection store, and none serves this vault, so no file "
+                    "imports here, with or without a collection: the saved file stays kept, and a row can still be "
+                    "added one at a time"
+                )
             assert collection is not None
             record_governance.resolve_collection(vault_root, collection)
             if action == "import":
@@ -729,7 +737,7 @@ def _with_new_fields(
     added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
     if added:
         try:
-            automatic_collection.require_field_bounds(vault_root, manifest, added, store_created=store_created)
+            automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
         except CollectionError as refusal:
             raise CollectionError(
                 refusal.code, refusal.reason,
@@ -767,7 +775,7 @@ def _unknown_field_route(
         manifest, text, store_created = _current_manifest(vault_root, values["collection"], action)
         added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
         try:
-            automatic_collection.require_field_bounds(vault_root, manifest, added, store_created=store_created)
+            automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
             # A layout that `new_fields` cannot extend in place refuses that retry too, so it is not offered.
             automatic_collection.with_added_fields(text, added)
         except CollectionError as refusal:
@@ -1008,10 +1016,10 @@ def _bulk_upsert_contract(*, store_mode: bool = False) -> dict[str, Any]:
         ),
         "example": {
             "action": "bulk_upsert",
-            "collection": "Knowledge Base/Records/Publications/_collection.md",
+            "collection": managed_join("Records/Publications/_collection.md"),
             "why": "import a normalised export",
             "expected_container_hash": "<hash from inspect or the previous response>",
-            "source": "Knowledge Base/Evidence/export-2026-09.md",
+            "source": managed_join("Evidence/export-2026-09.md"),
             "rows": [
                 {"item": {"published_on": "2026-09-01", "slug": "entry-one"}},
                 {"item": {"published_on": "2026-09-02", "slug": "entry-two"}, "body": "Notes."},
@@ -1274,13 +1282,21 @@ def value_refusal(
 
 
 def reference_refusal(arguments: Mapping[str, Any]) -> OpError | None:
-    """What a save's spelling alone condemns: an edited row's id, or a plain append's collection.
+    """What a save's spelling alone condemns: an edited row's id, a held id, or a plain append's collection.
 
     The commit resolves the collection first, so a call that also names a collection it refuses
     is refused here for its id, and for its collection once the id is right.
     """
     if arguments.get("item_id") is not None:
         return collection_refs.unbindable_row_refusal(arguments["item_id"], profile="records")
+    if (held := arguments.get("held")) is not None:
+        # The leaf's own check of the id, so a busy save refuses a short id now and not at its replay.
+        try:
+            records._validate_held_reference(held)
+        except CollectionError as error:
+            return OpError(error.code, error.reason, collection_remediation(error),
+                           details=_json_safe_details(error.details))
+        return None  # A held id leaves the plain append below.
     # These are the fields of the plain append. Other forms can bind a row, resume a hold or start a collection first.
     plain = {"action", "collection", "item", "why", "new_fields"}  # nosemgrep: ep-word-membership -- closed facade fields.
     if arguments.get("action") != "append" or any(value is not None and key not in plain

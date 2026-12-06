@@ -542,8 +542,8 @@ def test_a_write_takes_the_boundary_while_the_offload_scan_walks_the_vault(
             probe["waited"] = time.monotonic() - started
             entered.set()
 
-    def walk_with_a_write_waiting(root: Path):
-        candidates = walk(root)
+    def walk_with_a_write_waiting(root: Path, **options):
+        candidates = walk(root, **options)
         first = next(candidates, None)
         writer = threading.Thread(target=write_meanwhile)
         writer.start()
@@ -631,16 +631,16 @@ def test_an_allowance_refusal_recorded_during_the_offload_scan_takes_no_census_u
         censuses.append("census")
         return real_census(*args, **kwargs)
 
-    def walk_with_a_refusal_ahead_of_it(root: Path):
-        for index, path in enumerate(walk(root)):
+    def walk_with_a_refusal_ahead_of_it(root: Path, **options):
+        for index, candidate in enumerate(walk(root, **options)):
             if index == 0:  # the worker refuses the original that the walk has not reached yet
-                later = second if Path(path).resolve() == first.resolve() else first
+                later = second if candidate.path.resolve() == first.resolve() else first
                 with pytest.raises(media_store.MediaStoreError):  # it records the refusal, then raises it
                     media_store._require_allowance(
                         ledger, originals.original_state(vault, later),
                         sorted(media_allowance.ALLOWANCE_REFUSAL_CODES)[0],
                     )
-            yield path
+            yield candidate
 
     monkeypatch.setattr(media_store, "_offload_candidates", walk_with_a_refusal_ahead_of_it)
     monkeypatch.setattr(media_allowance, "reference_usage", counted_census)

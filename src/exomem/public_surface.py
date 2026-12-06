@@ -282,7 +282,8 @@ class PublicSurface:
         wire = {**nested, **carried}
         try:
             return resolve_invocation(
-                op.rendering, wire, commands, passthrough=passthrough, strict=strict, subject=f"{name} {operation}"
+                op.rendering, wire, commands, passthrough=passthrough, strict=strict, subject=f"{name} {operation}",
+                sibling=elsewhere.get(operation),
             )
         except OpError as error:
             if getattr(error, "command", None) is None:

@@ -3,8 +3,8 @@
 ``adopt`` is the product-facing companion to ``overview``: it says what Evermatter
 found, what remains untouched, which packs look relevant, and which safe next
 actions are available. The default mode is read-only and must work before
-``Knowledge Base/`` exists. Write modes are explicit and only write under the
-governed Knowledge Base layer.
+the managed root exists. Write modes are explicit and only write under the
+governed layer.
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ from . import (
 )
 from . import compile_proposal as compile_proposal_module
 from . import overview as overview_module
-from .kbdir import managed_join, managed_relative, managed_root, managed_split
+from .kbdir import managed_join, managed_relative, managed_root, managed_root_label, managed_split
 from .source_coverage import CAPTURE_HEADING, fence_for, fenced_capture
 from .vault import (
     MISSING_CONTENT_HASH,
@@ -54,6 +54,7 @@ from .vault import (
     relative_posix,
     resolve_under_vault,
     unique_path,
+    written_link_target,
     yaml_scalar,
 )
 
@@ -164,7 +165,7 @@ def _safe_next_actions(kb_present: bool, carrier_review: dict | None = None) -> 
                 "action": "initialize-kb",
                 "status": "available",
                 "description": (
-                    f"Run setup/init to create {managed_join('')} beside existing files "
+                    f"Run setup/init to create {managed_root_label()} beside existing files "
                     "before saving manifests or compiled knowledge."
                 ),
             }
@@ -181,7 +182,7 @@ def _governance(scan: dict) -> dict:
         "kb_present": present,
         "governed_path": kb.get("path") if present else None,
         "read_only_input": (
-            "All existing files outside the governed Knowledge Base are searchable "
+            "All existing files outside the managed root are searchable "
             "read-only input. Evermatter does not rewrite, move, delete, or add "
             "frontmatter to them by default."
         ),
@@ -192,7 +193,7 @@ def _require_kb(root: Path) -> None:
     if not managed_root(root).is_dir():
         raise AdoptError(
             "KB_NOT_INITIALIZED",
-            f"{managed_join('')} is required for this adopt mode; run setup/init first",
+            f"{managed_root_label(sentence_start=True)} is required for this adopt mode; run setup/init first",
         )
 
 
@@ -212,7 +213,7 @@ def _resolve_manifest_path(root: Path, manifest_path: str | None, today: dt.date
     if managed_split(raw) is None:
         raise AdoptError(
             "INVALID_MANIFEST_PATH",
-            f"manifest_path must be under {managed_join('')}",
+            f"manifest_path must be under {managed_root_label()}",
         )
     if not raw.lower().endswith(".md"):
         raw += ".md"
@@ -223,7 +224,7 @@ def _resolve_manifest_path(root: Path, manifest_path: str | None, today: dt.date
     if managed_split(rel) is None:
         raise AdoptError(
             "INVALID_MANIFEST_PATH",
-            f"manifest_path must be under {managed_join('')}",
+            f"manifest_path must be under {managed_root_label()}",
         )
     from .governance import connector_boundary
 
@@ -380,13 +381,16 @@ def _clean_inline(value: str) -> str:
     return " ".join(value.replace("`", "'").split())
 
 
-def _links_section(planned: Mapping[str, Any]) -> list[str]:
+def _links_section(planned: Mapping[str, Any], root: Path | None = None) -> list[str]:
     """The generated `## Links` section, which sits outside the verbatim fence.
 
     A wikilink in a Source body becomes a graph edge, so each resolved target is
     one plain wikilink to that target's frozen Source page, keeping the fragment
     the original link named. An unresolved target is listed as text: a guessed
     edge would be worse than a missing one.
+
+    With `root`, a `root` vault gets each link in its shortest unique form; a caller without a vault keeps
+    the vault path.
     """
     links = planned.get("links") or {}
     resolved = links.get("resolved") or []
@@ -402,6 +406,8 @@ def _links_section(planned: Mapping[str, Any]) -> list[str]:
         # wikilink (the wikilink grammar's own delimiters); such a fragment is dropped.
         if fragment and not any(ch in fragment for ch in "[]|\r\n"):
             target = f"{target}#{fragment}"
+        if root is not None:
+            target = written_link_target(target, root)
         if target not in seen:
             seen.add(target)
             lines.append(f"- [[{target}]]")
@@ -462,8 +468,13 @@ def _kind_lines(planned: Mapping[str, Any]) -> tuple[str, list[str]]:
 
 
 def render_text_source(
-    planned: Mapping[str, Any], text: str, *, date_iso: str, collection: str | None,
+    planned: Mapping[str, Any],
+    text: str,
+    *,
+    date_iso: str,
+    collection: str | None,
     provenance: Sequence[page_fields.ProvenanceField] = (),
+    root: Path | None = None,
 ) -> str:
     """The imported-Source page of a text original.
 
@@ -501,7 +512,7 @@ def render_text_source(
         f"- SHA-256: `{planned['original_sha256']}`",
         f"- Bytes: {planned['original_bytes']}",
         "",
-        *_links_section(planned),
+        *_links_section(planned, root),
         CAPTURE_HEADING,
         "",
     ]
@@ -551,7 +562,7 @@ def render_artifact_source(
     )
 
 
-def note_body(planned: Mapping[str, Any], text: str) -> str:
+def note_body(planned: Mapping[str, Any], text: str, root: Path | None = None) -> str:
     """The own note's body: the original body after its front matter, then the generated links.
 
     The links section is the one a Source gets, with each own-note target replaced by that
@@ -559,7 +570,7 @@ def note_body(planned: Mapping[str, Any], text: str) -> str:
     are kept as read, and the section follows after a blank line.
     """
     body = parse_frontmatter(text)[1]
-    links = _links_section({"links": planned["note"]["links"]})
+    links = _links_section({"links": planned["note"]["links"]}, root)
     if not links:
         return body
     separator = "" if not body else "\n" if body.endswith("\n") else "\n\n"
@@ -584,7 +595,7 @@ def _draft_arguments(
 
     note = planned["note"]
     return {
-        "content": note_body(planned, text),
+        "content": note_body(planned, text, root),
         "note_type": note["note_type"],
         "title": note["title"],
         "slug": note.get("slug"),
@@ -759,7 +770,7 @@ def _resolve_selected_text_file(root: Path, raw: str) -> tuple[Path, str] | dict
         return {
             "path": rel,
             "code": "ALREADY_GOVERNED",
-            "reason": f"copy-as-sources expects legacy files outside {managed_join('')}",
+            "reason": f"copy-as-sources expects legacy files outside {managed_root_label()}",
             "ref": context_refs.vault_ref(rel),
         }
     if abs_path.suffix.lower() not in _TEXT_IMPORT_SUFFIXES:
@@ -827,7 +838,8 @@ def import_item(
     else:
         assert text is not None
         content = render_text_source(
-            planned, text, date_iso=date_iso, collection=collection, provenance=provenance)
+            planned, text, date_iso=date_iso, collection=collection, provenance=provenance, root=root
+        )
     return ImportItem(
         original_path=planned["original_path"],
         target_rel=planned["target_path"],
@@ -1174,7 +1186,9 @@ def commit_import_items(
 
         sources_dir = kb / "Sources"
         pre_counts = (
-            indexes._count_sources(sources_dir) if reconcile or source_counts is None else dict(source_counts)
+            indexes._count_sources(sources_dir, vault_root=root)
+            if reconcile or source_counts is None
+            else dict(source_counts)
         )
         post_counts = dict(pre_counts)
         for row in copied:
@@ -1514,7 +1528,7 @@ def adopt(
     Args:
         path: Optional vault subtree to scan. Defaults to the vault root.
         mode: Adoption mode. ``scan-only`` is read-only; write modes are
-            explicit and only write under ``Knowledge Base/``.
+            explicit and only write under the managed root.
         max_depth: Folder-tree depth cap passed to ``overview``.
         include_hidden: Include hidden files/directories in the scan.
         samples: Sample filename count per folder.
@@ -1553,10 +1567,10 @@ def adopt(
         "mode": mode,
         "implemented_modes": list(SUPPORTED_MODES),
         "planned_modes": list(PLANNED_MODES),
-        "scope_note": overview_module.SCOPE_NOTE,
+        "scope_note": overview_module.scope_note(),
         "write_contract": (
             "Default adoption is read-only. Originals stay where they are. "
-            "Governed Evermatter writes happen only under Knowledge Base/ after an "
+            f"Governed Evermatter writes happen only under {managed_root_label()} after an "
             "explicit save/copy/compile action."
         ),
         "governance": governance,

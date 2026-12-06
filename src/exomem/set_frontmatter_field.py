@@ -21,6 +21,8 @@ from typing import Any
 
 from . import (
     capabilities,
+    kind_move,
+    memory_refs,
     page_fields,
     page_ids,
     page_lineage,
@@ -45,7 +47,6 @@ from .vault import (
     governed_frontmatter_reason,
     in_append_only_tree,
     in_curated_tree,
-    kb_root,
     parse_frontmatter,
     plan_log_writes,
     read_guarded_text,
@@ -190,6 +191,14 @@ def set_frontmatter_field(
         )
     fm_text = m.group(1)
     body = m.group(2)
+    front = parse_frontmatter(text)[0]
+
+    # Before any other check, preview and commit alike: a change of kind is a move, so no preview of
+    # it offers a review token that the commit would then refuse.
+    try:
+        kind_move.refuse_kind_change(vault_root, rel_path=rel_path, front=front, field=field, value=value)
+    except kind_move.KindMoveError as error:
+        raise SetFrontmatterError(code=error.code, reason=error.reason) from error
 
     if field == sensitivity_classes.FIELD and value is not None:
         # The same registered keys that a capture and `files.classify` accept, so a plain edit
@@ -210,17 +219,17 @@ def set_frontmatter_field(
     except semantic_writes.SemanticWriteError as error:
         raise SetFrontmatterError(error.code, error.reason) from error
 
-    value = _governed_enum_value(
+    value = governed_value(
         field,
         value,
         page_type=_read_yaml_field(fm_text, "type"),
-        page=(vault_root, rel_path, parse_frontmatter(text)[0]),
+        page=(vault_root, rel_path, front),
     )
 
     topic_writes: tuple[PlannedWrite, ...] = ()
     topic_plan: source_taxonomy.TaxonomyPlan | None = None
     topic_warnings: list[str] = []
-    if field == "topics":
+    if field == TOPICS_FIELD:
         try:
             value, topic_plan, topic_warnings = vocabulary_resolution.plan_topic_registrations(vault_root, value)
         except vocabulary_resolution.VocabularyResolutionError as error:
@@ -340,8 +349,13 @@ def set_frontmatter_field(
     )
 
 
+#: The page key whose values `edit_note` resolves and registers as topic keys. The page schema
+#: fixes it; it is a protocol key, not vocabulary.
+TOPICS_FIELD = "topics"
+
+
 def _require_settable(field: str, why: str) -> None:
-    """Refuse a field that no frontmatter write may set: the write stamp, lineage or an excluded key."""
+    """Refuse a write that names no field or gives no reason, then a field no write may set."""
     if not field or not field.strip():
         raise SetFrontmatterError(
             code="INVALID_SET", reason="field is required"
@@ -351,6 +365,15 @@ def _require_settable(field: str, why: str) -> None:
             code="INVALID_SET",
             reason="why is required — frontmatter edits without rationale aren't auditable",
         )
+    require_writable_field(field)
+
+
+def require_writable_field(field: str) -> None:
+    """Refuse a field no frontmatter write may set: a system-owned key or an excluded one.
+
+    `edit_note` applies this to its field, and a move with `fields` applies it to each of its
+    keys, so one rule decides what a caller may never write.
+    """
     if field == UPDATED_FIELD:
         raise SetFrontmatterError(
             code="INVALID_SET",
@@ -366,6 +389,11 @@ def _require_settable(field: str, why: str) -> None:
                 f"cannot set `{field}:` directly — a page's lineage is written only by the move, "
                 "undo or reclassification that relocates it"
             ),
+        )
+    if field in memory_refs.IDENTITY_KEYS:
+        raise SetFrontmatterError(
+            code="INVALID_SET",
+            reason=f"cannot set `{field}:` directly — it is the page's identity and never changes",
         )
     excluded_reason = excluded_frontmatter_reason(field)
     if excluded_reason is not None:
@@ -480,12 +508,18 @@ def set_pointer_field(
             reason=f"{rel_path} has no frontmatter block; a pointer correction never synthesizes one.",
         )
     old_value = front.get(field)
-    value = _governed_enum_value(field, value, page_type=front.get("type"), page=(vault_root, rel_path, front))
+    value = governed_value(
+        field, value, page_type=front.get("type"), page=(vault_root, rel_path, front)
+    )
     project_plan = _plan_project_keys(vault_root, field, value)
+    changes = _with_coupled_fields(vault_root, front, {field: value})
+    # Imported here: the module brings the media stack, which a server start does not load.
+    from . import transcript_links
+
     try:
-        after = splice_markdown_frontmatter(text, {field: value})
+        after = splice_markdown_frontmatter(text, changes)
         write = pointer_write.plan(
-            vault_root, rel_path, text, after, pointer_write.Declared(fields={field}),
+            vault_root, rel_path, text, after, pointer_write.Declared(fields=set(changes)),
             reason=why.strip(),
         )
     except (FrontmatterSpliceError, pointer_write.PointerWriteError) as error:
@@ -504,6 +538,9 @@ def set_pointer_field(
             path=rel_path, field=field, old_value=old_value, new_value=value,
             validate_only=True, semantic=landed.semantic,
         )
+    if field == transcript_links.TRANSCRIPTS:
+        # Removing the link that supplied a recording's text asks for its own transcription (D4).
+        transcript_links.queue_undo(vault_root, rel_path, after)
     return SetFrontmatterResult(
         path=rel_path, field=field, old_value=old_value, new_value=value,
         warnings=landed.warnings, semantic=landed.semantic, pointer_write=landed.record_id,
@@ -662,6 +699,21 @@ def _land_pointer_write(
     return _Landed(semantic=committed.as_dict(), record_id=record_id, warnings=warnings)
 
 
+def _with_coupled_fields(vault_root: Path, front: Mapping[str, Any], changes: Mapping[str, Any]) -> dict[str, Any]:
+    """`changes` with the fields that a pointer write changes together with them, so that a sealed preview of the
+    write (`apply_pointer_patch`) and the write itself (`set_pointer_field`) land the same bytes."""
+    coupled = dict(changes)
+    # Imported here: the module brings the media stack, which a server start does not load.
+    from . import transcript_links
+
+    if transcript_links.TRANSCRIPTS in changes and transcript_links.MATCHED in front:
+        # A link the person removed leaves the comparison's list too, or it would still count as a link.
+        coupled[transcript_links.MATCHED] = transcript_links.unmatched(
+            vault_root, front, transcript_links.links_in(changes[transcript_links.TRANSCRIPTS])
+        )
+    return coupled
+
+
 def apply_pointer_patch(
     vault_root: Path, rel_path: str, text: str, fields: Mapping[str, Any]
 ) -> str:
@@ -680,13 +732,13 @@ def apply_pointer_patch(
             reason=f"{rel_path} has no frontmatter block to hold the patched fields",
         )
     values = {
-        field: _governed_enum_value(
+        field: governed_value(
             field, value, page_type=front.get("type"), page=(vault_root, rel_path, front)
         )
         for field, value in fields.items()
     }
     try:
-        return splice_markdown_frontmatter(text, values)
+        return splice_markdown_frontmatter(text, _with_coupled_fields(vault_root, front, values))
     except FrontmatterSpliceError as error:
         raise SetFrontmatterError(error.code, error.reason) from error
 
@@ -746,7 +798,7 @@ def _plan_project_keys(
 
     # Keep the auxiliary target/content digest stable across an exact retry
     # after a newly introduced key was written but before the primary page.
-    registry_path = kb_root(vault_root) / "_Schema" / "project-keys.yaml"
+    registry_path = vault_root / project_keys.registry_relpath(vault_root)
     try:
         current, guard = read_guarded_text(vault_root, registry_path)
     except FileNotFoundError:
@@ -754,7 +806,7 @@ def _plan_project_keys(
     return (PlannedWrite(registry_path, current, guard=guard),)
 
 
-def _governed_enum_value(
+def governed_value(
     field: str, value: Any, *, page_type: Any, page: tuple[Path, str, dict[str, Any]]
 ) -> Any:
     """Return the canonical value, or refuse a governed field written wrongly.

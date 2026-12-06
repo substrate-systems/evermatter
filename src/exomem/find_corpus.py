@@ -20,7 +20,7 @@ import yaml
 
 from . import freshness, privacy_log, request_budget
 from .find_types import ParsedPage
-from .kbdir import managed_root, managed_split
+from .kbdir import managed_root, managed_split, outside_managed_root
 from .vault import _FM_PATTERN as FRONTMATTER_PATTERN
 from .vault import CORPUS_EXCLUDED_DIR_NAMES, markdown_lf, opens_frontmatter_fence, relative_posix
 
@@ -455,7 +455,7 @@ class StoreCorpus:
     disk.
 
     It lists the pages that the store serves, then the Markdown files that the store does not own (a
-    Records or Planning layer, a page outside the Knowledge Base folder), which a walk of the disk
+    Records or Planning layer, a page outside the managed root folder), which a walk of the disk
     finds. A file that lies at a path that the store owns is the projection of a stored page, or a
     stray: the store decides, so the walk's copy of it is left out.
     """
@@ -658,7 +658,7 @@ def corpus_pages(
 
 
 def kb_walk_member(rel: str) -> bool:
-    """Whether ``walk_md`` over the Knowledge Base folder reaches the file at this vault-relative
+    """Whether ``walk_md`` over the managed root folder reaches the file at this vault-relative
     path, by path alone.
 
     The walk's entry rule (`_classify_walk_entry`) also lstat's each entry, and a stored page may
@@ -692,7 +692,7 @@ class EntryKind(StrEnum):
 
 
 def entry_kind(path: Path | str, info: os.stat_result) -> EntryKind:
-    """The entry rule that every Knowledge Base walk shares; ``info`` is ``lstat(path)``.
+    """The entry rule that every managed root walk shares; ``info`` is ``lstat(path)``.
 
     ``os.path.isjunction`` exists from Python 3.12, so older interpreters see no junctions.
     """
@@ -741,6 +741,10 @@ def _classify_walk_entry(
         relative = relative_posix(child.absolute(), anchor.absolute())
     except ValueError:
         return None, None
+    # The anchor is the managed root. In a `root` vault that is the vault root, whose own entries
+    # include the ones that sit outside the managed root; below them the walk is as in `nested`.
+    if "/" not in relative and outside_managed_root(child.name):
+        return None, None
     if reserved_paths.classify_logical(relative).blocked:
         return None, None
     try:
@@ -774,7 +778,11 @@ def walk_md(
     on_error: Callable[[OSError], None] | None = None,
     skip: Callable[[Path], bool] | None = None,
 ):
-    """Yield every .md path under root, skipping excluded subtrees.
+    """Yield every .md path under root, the managed root, skipping excluded subtrees.
+
+    In a `root` vault the managed root is the vault root, so the walk also leaves out its top-level
+    entries that `kbdir.outside_managed_root` names. A caller that walks a folder below the managed
+    root would meet that rule on that folder's entries, so none does today.
 
     Skips Obsidian `*.sync-conflict-*.md` files — transient conflict
     duplicates that would otherwise pollute the index and search results.

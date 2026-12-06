@@ -25,7 +25,7 @@ from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
 from . import capabilities, context_refs, held_fs, note_types, trash_metadata, vault
-from .collection_profiles import PLANNING_PROFILE
+from .collection_profiles import PLANNING_PROFILE, RECORDS_PROFILE
 from .kbdir import managed_root, managed_split
 from .vault import (
     BatchWriteError,
@@ -724,7 +724,7 @@ def _require_string(value: Any, field: str, *, max_chars: int = MAX_PLAN_BYTES) 
     return value
 
 
-#: Casefolded top-level Knowledge Base trees another typed owner governs.
+#: Casefolded top-level managed root trees another typed owner governs.
 #: Curation cannot target them and tag maintenance never rewrites them.
 PROTECTED_TREES: Final = frozenset(
     {
@@ -797,7 +797,7 @@ def normalize_target_path(
     if allow_records:
         # The exact layer `structured_collections._require_profile_layer` places
         # Records collections under; no folded spelling stands in for it.
-        if parts[0] != "Records" or len(parts) < 2:
+        if parts[0] != RECORDS_PROFILE.placement_layer or len(parts) < 2:
             raise _error("CURATION_TARGET_PROTECTED", f"{field} must stay inside Records")
         return raw
     if (
@@ -2045,7 +2045,9 @@ def _move_call(vault_root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
 
     The step moves bytes and lineage. Its `fields` patch rides the move's content transform, so the
     page changes where it belongs in the same commit; the plan's `repoint-links` step rewrites the
-    links, so the leaf's `update_wikilinks` stays off.
+    links, so the leaf's `update_wikilinks` stays off. A pointer field goes through the pointer
+    patch; every other field is the move's own `fields`, which change the page's kind with the
+    move's checks (`kind_move`). The inverse restores the sealed bytes, so it restores both.
     """
     from . import move_file as move_module
     from . import page_fields
@@ -2057,16 +2059,14 @@ def _move_call(vault_root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         if key in args
     }
     call["update_wikilinks"] = False
-    fields = dict(args.get("fields") or {})
+    requested = dict(args.get("fields") or {})
+    pointers = page_fields.pointer_fields(vault_root)
+    kind = {name: value for name, value in requested.items() if name not in pointers}
+    if kind:
+        call["fields"] = kind
+    fields = {name: value for name, value in requested.items() if name in pointers}
     if not fields:
         return call
-    pointers = page_fields.pointer_fields(vault_root)
-    refused = sorted(name for name in fields if name not in pointers)
-    if refused:
-        raise _error(
-            "CURATION_STEP_INVALID",
-            f"a move's fields patch sets only pointer fields, and {refused[0]!r} is not one",
-        )
     # The classify operation alone changes a page's class: it checks the classes against the registry and
     # leaves one reason record to revert. A rehome that carried the field would skip both.
     # (Fields owned by the reclassify, custody and closure writers pass here today: old debt, reported.)
@@ -2377,6 +2377,11 @@ def _prepare_step(
                 raise _error("CURATION_BINDING_STALE", f"entity destination {path!r} exists")
             expected_absent = True
             prepared = {"destination": path}
+            if validation.relations_left_out:
+                # The step saves the entity without these edges, as the call does; the plan shows them.
+                prepared["relations_left_out"] = [
+                    edge.as_dict() for edge in validation.relations_left_out
+                ]
             after_hash = None
             effect_before = [{"path": path, "absent": True}]
             effect_after = [{"path": path, "exists": True}]
@@ -3127,18 +3132,25 @@ def seal_proposal(
 
 
 def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
-    """What a plan's preparation could not check, shown beside the plan, not only in a binding.
+    """What a plan's preparation could not check or will leave out, shown beside the plan, not only in a binding.
 
     A repoint step whose catalogue lookup could not answer leaves prose mentions of the old
-    paths unchecked (`repoint_links.prepare`).
+    paths unchecked (`repoint_links.prepare`). A create-entity step saves its entity without the
+    edges the relation barrier refuses (`link`).
     """
-    from . import path_mentions
+    from . import path_mentions, relation_barrier
 
-    unchecked = any(
-        isinstance(item.get("prepared"), Mapping) and item["prepared"].get("mentions_unchecked")
-        for item in binding_manifest
+    items = [item for item in binding_manifest if isinstance(item.get("prepared"), Mapping)]
+    warnings = (
+        [path_mentions.NOT_CHECKED]
+        if any(item["prepared"].get("mentions_unchecked") for item in items)
+        else []
     )
-    return [path_mentions.NOT_CHECKED] if unchecked else []
+    for item in items:
+        if left_out := item["prepared"].get("relations_left_out"):
+            outcome = relation_barrier.left_out_outcome(left_out, preview=True)
+            warnings.append(f"Step {item['step_id']}: {outcome}.")
+    return warnings
 
 
 def prepare_proposal(

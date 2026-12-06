@@ -54,7 +54,7 @@ PROFILES = {
     "onnx": "embeddings-onnx",
     "hybrid": "embeddings",
     "standard": "embeddings,media",
-    "media": "embeddings,media,vision,diarization",
+    "media": "embeddings,media,vision,diarization,ocr-second-reader",
 }
 
 

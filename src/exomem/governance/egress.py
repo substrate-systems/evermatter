@@ -5321,7 +5321,7 @@ def _is_page_shaped(text: str) -> bool:
     item's OTHER references insufficient, and it never by itself supplies
     the "at least one admitted page reference" half of that invariant
     either. Every real vault path the compiler emits carries a directory
-    (`Knowledge Base/...`), so this only ever excludes a genuinely opaque
+    (`<managed root>/...`), so this only ever excludes a genuinely opaque
     string, never a real page reference.
 
     Correction round 4, T2: this classifier now gates exactly ONE thing --
@@ -5739,7 +5739,7 @@ def _is_admitted_typed_reference(value: str, invalid_refs: frozenset[str]) -> bo
     No `_is_page_shaped` gate here (round 4's fix): `_working_set_paths`
     decided this value WITHOUT one, since it came from a typed field
     (`strict=True`) -- `secret`/`secret.markdown` are exactly as candidate
-    as `Knowledge Base/Notes/real-page.md` there. Re-applying the gate here
+    as `<managed root>/Notes/real-page.md` there. Re-applying the gate here
     would incorrectly call a genuinely decided-and-admitted bare-word
     candidate "not admitted" merely for not looking like a path.
 
@@ -6178,6 +6178,16 @@ _FRONTMATTER_PROVENANCE_FIELDS = (
     "parent_media",
     "ingested_into",
 )
+
+
+def _frontmatter_reference_fields() -> tuple[str, ...]:
+    """The frontmatter fields whose values name other pages: the fixed provenance fields, and every field
+    that the shipped `page-fields` pack says carries page links. The shipped pack alone decides, so a vault
+    overlay that retires such a field never makes a link to a withheld page readable."""
+    from .. import page_fields
+
+    linked = page_fields.fields_carrying(None, page_fields.CARRIES_PAGE_LINK)
+    return _FRONTMATTER_PROVENANCE_FIELDS + tuple(name for name in linked if name not in _FRONTMATTER_PROVENANCE_FIELDS)
 
 
 def _iter_path_strings(value: Any) -> Iterable[str]:
@@ -6698,7 +6708,7 @@ def _annotate_page(
     frontmatter = page.get("frontmatter")
     if isinstance(frontmatter, Mapping):
         targets: set[str] = set()
-        for name in _FRONTMATTER_PROVENANCE_FIELDS:
+        for name in _frontmatter_reference_fields():
             value = frontmatter.get(name)
             referenced.update(_iter_path_strings(value))
             # These fields are reference containers by definition, exactly
@@ -6765,13 +6775,18 @@ def _annotate_page(
             decision.release_strip,
             direct_page=True,
         )
-    return _attach_raw_content(out, snapshot_content) if include_raw and not origin_redacted else out
+    if origin_redacted or any(out.get(part) != page.get(part) for part in ("frontmatter", "body")):
+        # The raw text is the whole file, so it still names what this read withheld from the page's
+        # frontmatter or body: a read that withheld anything there is never an exact raw read.
+        out.pop("content", None)
+        return out
+    return _attach_raw_content(out, snapshot_content) if include_raw else out
 
 
 def _iter_reference_targets(value: Any) -> Iterable[str]:
     """Directory-carrying reference tokens inside a reference container.
 
-    Frontmatter provenance stores WIKILINKS (`[[Knowledge Base/Notes/x]]`,
+    Frontmatter provenance stores WIKILINKS (`[[<managed root>/Notes/x]]`,
     `[[Notes/x]]`), which carry no `.md` suffix, so `_iter_path_strings`
     yielded nothing for them and the item they name was never decided —
     leaving `_strip_page_provenance` with an empty withheld set and the
@@ -6825,7 +6840,7 @@ def _strip_page_provenance(
     frontmatter = page.get("frontmatter")
     if isinstance(frontmatter, Mapping):
         clean_fm = dict(frontmatter)
-        for name in _FRONTMATTER_PROVENANCE_FIELDS:
+        for name in _frontmatter_reference_fields():
             value = clean_fm.get(name)
             if isinstance(value, list):
                 kept = [v for v in value if not names(v, withheld_paths)]
@@ -7526,7 +7541,7 @@ def _caller_supplied_references(
             if canonical is not None:
                 out.add(canonical[0])
                 # Mirror `_withheld_keys`: a supplied `Notes/x.md` and a
-                # volunteered `Knowledge Base/Notes/x.md` are the same item.
+                # volunteered `<managed root>/Notes/x.md` are the same item.
                 stripped = _kb_stripped(canonical[0])
                 if stripped:
                     out.add(stripped)
@@ -10373,7 +10388,7 @@ def _decode_pathish(value: str) -> str | None:
 
     Ordered AHEAD of every shape test, which is the fix for a real gap:
     `_path_like` used to require a literal `/` in the RAW string, so
-    `Knowledge Base%2FNotes%2F….md` failed the shape test and never reached
+    `<managed root>%2FNotes%2F….md` failed the shape test and never reached
     the resolver that would have unquoted it. A decoder that runs after the
     test it is supposed to inform is not a decoder.
 

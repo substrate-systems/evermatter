@@ -40,7 +40,15 @@ from . import (
     request_budget,
 )
 from .cli_ops import OpError
-from .kbdir import managed_join, managed_root_rel, managed_split_parts
+from .kbdir import (
+    Layout,
+    managed_join,
+    managed_root_parts,
+    managed_root_rel,
+    managed_split_parts,
+    managed_state,
+    outside_managed_root,
+)
 
 if TYPE_CHECKING:
     from .vault_store import read
@@ -71,6 +79,15 @@ FACE_INDEX_PATH = f"{FACES_DIRNAME}/index.sqlite"
 FACE_PEOPLE_PATH = f"{FACES_DIRNAME}/people.sqlite"
 # The receipt of the last face store delete: its time and counts, no face data. It outlives the face store.
 FACE_DELETION_DIRNAME = "face-deletion"
+# The vault's layout record decides which folder holds every page, so only `layout.write_record` and the relayout
+# write it. `layout.RECORD_NAME` reads the file name from here. The schema folder's name is the casefolded
+# `vault.SCHEMA_OVERLAY_DIRNAME`, which this module cannot import; a test keeps the two in step.
+LAYOUT_RECORD_DESCRIPTOR_ID = "layout-record"
+LAYOUT_RECORD_NAME = "vault-layout.yaml"
+LAYOUT_RECORD_PATH = f"_schema/{LAYOUT_RECORD_NAME}"
+# The wrapper's record, as a `root` vault's managed root (the vault root) spells it: with no vault-root record it
+# decides the layout, so a generic write must not create it either. Read once, at import, like the registry below.
+LAYOUT_WRAPPER_RECORD_PATH = managed_join(LAYOUT_RECORD_PATH, layout=Layout.NESTED).casefold()
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: A recall sidecar named for the vector space it holds (`index_paths.space_sidecar_name`).
@@ -683,6 +700,10 @@ CATALOGUE_BACKUP_EXCLUDE_NAMES = (
     *_sqlite_family(f"{_LEXICAL_REBUILD_PREFIX}*{_LEXICAL_REBUILD_SUFFIX}"),
 )
 FACE_INDEX_NAMES = _sqlite_family(FACE_INDEX_PATH)
+# A pending kept copy of fixity (an operator's offer or a failed repair) holds an original's full bytes, which the backup
+# already holds in their place. The folder and suffix are `original_fixity.STORE_DIRNAME` and its kept-copy suffix;
+# tests/test_cell_original_offer.py pins both. cellctl keeps a mirror, as it does for the face index.
+ORIGINAL_KEPT_COPY_NAMES = ("original-fixity/*.kept",)
 
 
 _REGISTRY = (
@@ -752,6 +773,12 @@ _REGISTRY = (
     InternalStateDescriptor(
         RELATIONS_FILE_DESCRIPTOR_ID, "vault_store.relationships", StatePlacement.VAULT_CANONICAL,
         leaf_patterns=(re.compile(r".+\.md" + re.escape(RELATIONS_FILE_SUFFIX)),),
+    ),
+    InternalStateDescriptor(
+        LAYOUT_RECORD_DESCRIPTOR_ID, "layout", StatePlacement.VAULT_CANONICAL,
+        # Store mode holds the record as a page, so the store keeps owning it.
+        vault_store=True,
+        exact=(LAYOUT_RECORD_PATH, LAYOUT_WRAPPER_RECORD_PATH),
     ),
     InternalStateDescriptor(
         CONNECTOR_BOUNDARY_DESCRIPTOR_ID,
@@ -1126,7 +1153,7 @@ _REGISTRY = (
         "held_fs",
         StatePlacement.TARGET_ADJACENT,
         # A capability probe's scratch in the root it tests, which can lie inside the
-        # Knowledge Base; it exists only while the probe runs. Every vault scan skips these
+        # managed root; it exists only while the probe runs. Every vault scan skips these
         # names, so they are reserved at any depth and no write can place content there.
         component_tree_patterns=(held_fs.PROBE_ENTRY_RE,),
     ),
@@ -2480,6 +2507,13 @@ def _note_census(
     artifact_census.note_touched(vault_root, removed)
 
 
+def _note_machinery(vault_root: Path, rels: Iterable[str]) -> None:
+    """Tell the link writers' machinery listing about files this writer placed or removed, before it returns."""
+    from . import vault
+
+    vault.machinery_changed(vault_root, rels)
+
+
 def _refuse_stored_pages(
     vault_root: Path, operation: str, *values: object, folder: bool = False
 ) -> None:
@@ -2605,7 +2639,9 @@ def publish_generic_bytes(
                 identity = published.require()
                 _refuse_private_identity(identity, current)
                 _require_current_generic_directory(filesystem, parent)
-                _note_census(vault_root, [leaf if parent_path == "." else f"{parent_path}/{leaf}"])
+                published_rel = leaf if parent_path == "." else f"{parent_path}/{leaf}"
+                _note_census(vault_root, [published_rel])
+                _note_machinery(vault_root, [published_rel])
                 return identity
 
 
@@ -2774,6 +2810,7 @@ def move_generic_path(
             rollback=rollback,
         )
     _note_census(vault_root, arrived, removed=[os.fspath(source)])
+    _note_machinery(vault_root, [*arrived, os.fspath(source)])
 
 
 def _move_generic_path_held(
@@ -3705,14 +3742,16 @@ def classify_logical(value: object) -> PathClassification:
     """Classify one KB-relative or vault-prefixed spelling without touching disk."""
 
     if type(value) is str:
-        return _classify_logical_text(value, managed_root_rel(), id(_REGISTRY))
+        return _classify_logical_text(value, managed_state(), id(_REGISTRY))
     return _classify_logical(value)
 
 
 # A whole-vault walk classifies every entry, and the answer depends only on the
-# spelling, the KB folder name and the registry, which the key carries.
+# spelling, the managed root's name and unmanaged entries and the registry, which the key carries.
 @functools.lru_cache(maxsize=65_536)
-def _classify_logical_text(value: str, _kb: str, _registry_id: int) -> PathClassification:
+def _classify_logical_text(
+    value: str, _managed: tuple[str, tuple[str, ...]], _registry_id: int
+) -> PathClassification:
     return _classify_logical(value)
 
 
@@ -3900,6 +3939,15 @@ class IdentityCatalogue:
                             managed_join(relative),
                         )
                     if record.identity.kind != "directory":
+                        continue
+                    if (
+                        not prefix
+                        and outside_managed_root(record.relative_path)
+                        and logical.disposition is not PathDisposition.RESERVED
+                    ):
+                        # An entry outside a root vault's managed root holds no private state unless the
+                        # registry reserves it, and an unreadable folder in it (a repository's, an
+                        # editor's) must not fail the whole catalogue.
                         continue
                     key = _identity_key(record.identity)
                     if key in seen_directories:
@@ -6125,7 +6173,7 @@ def classify_physical(
     physical_text = unicodedata.normalize("NFKC", os.fspath(value)).replace("\\", "/")
     physical_parts = tuple(physical_text.split("/"))
     below = managed_split_parts(physical_parts, key=_fold)
-    physical_parts = (managed_root_rel(), *(physical_parts if below is None else below))
+    physical_parts = (*managed_root_parts(), *(physical_parts if below is None else below))
     candidate = root.joinpath(*physical_parts)
 
     try:

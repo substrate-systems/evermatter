@@ -1,6 +1,6 @@
-"""Read-only search across the Knowledge Base.
+"""Read-only search across the managed root.
 
-Scans every `.md` under `Knowledge Base/`, parses YAML frontmatter, filters by
+Scans every `.md` under the managed root, parses YAML frontmatter, filters by
 structured fields, then does case-insensitive substring matching on
 title + body. A typical vault is hundreds of pages — full-scan is fast enough.
 
@@ -1160,7 +1160,7 @@ def _corpus_walk(vault_root: Path, scope: str) -> Iterable[Path]:
 
 
 def _kb_missing(vault_root: Path) -> bool:
-    """Whether the Knowledge Base folder is missing: a store-mode vault holds its pages in the
+    """Whether the managed root folder is missing: a store-mode vault holds its pages in the
     store, so it needs no folder.
     """
     return not managed_root(vault_root).is_dir() and not find_corpus.store_serves(vault_root)
@@ -1757,9 +1757,9 @@ def find(
     selected units, which `dimension_display.group_hits` turns into the groups.
 
     `scope` controls the walk root:
-    - "kb" (default): only `Knowledge Base/`. Compiled material + sources.
+    - "kb" (default): only the managed root. Compiled material + sources.
     - "vault": full vault, including sibling folders outside
-      `Knowledge Base/` (e.g. curated, read-only material kept in its own
+      the managed root (e.g. curated, read-only material kept in its own
       top-level folders). Use when you need to discover content outside the
       KB. Existing filters still apply — such pages typically lack structured
       frontmatter so `types`/`projects`/`tags` filters won't match many of
@@ -1839,7 +1839,7 @@ def find(
     `EXOMEM_DISABLE_USAGE_BOOST`. Bypasses the hot find cache.
 
     `widen_outside_kb`: when True (OFF by default), `scope="kb"` reserves up
-    to `limit - 1` slots for pages OUTSIDE `Knowledge Base/` (see the reserve
+    to `limit - 1` slots for pages OUTSIDE the managed root (see the reserve
     note at the widening call site). Off, `scope="kb"` serves the knowledge
     base and nothing else. The reserve used to run on every default recall and
     cost the reader a whole-corpus lexical pass, so it is now something a
@@ -3059,7 +3059,7 @@ def find(
 
         # Requested widening: reach into the wider vault (sibling folders like
         # Tracking/, Reference/, plus curated trees) so content outside
-        # Knowledge Base/ isn't silently invisible. Only for scope="kb" (not
+        # the managed root isn't silently invisible. Only for scope="kb" (not
         # "kb-only"/"vault"), non-empty queries (an empty query has no signal to
         # widen on), and only when the caller asked for it.
         #
@@ -7173,11 +7173,10 @@ def _transcript_match(
 
 def _cites_source(vault_root: Path, page: ParsedPage, source_path: str) -> bool:
     from . import epistemic_graph, transcript_passages
-    from .vault import kb_root
 
     targets = epistemic_graph._frontmatter_links(page.frontmatter.get("sources"))
     targets.extend(find_results.wikilink_targets(page.search_body))
-    return transcript_passages.cites_path(targets, source_path, kb_name=kb_root(vault_root).name)
+    return transcript_passages.cites_path(targets, source_path)
 
 
 def _part_match(
@@ -8482,7 +8481,7 @@ def _find_outside_kb(
     type_basis: note_types.Basis | None = None,
 ) -> list[Hit] | _OutsideSelection:
     """BM25/keyword recall over the vault, RESTRICTED to paths outside
-    `Knowledge Base/`. Powers the requested `scope="kb"` widening.
+    the managed root. Powers the requested `scope="kb"` widening.
 
     Recall here is BM25-only (the vector lane already searches the WHOLE sidecar,
     so under `EXOMEM_INDEX_SCOPE=vault` out-of-KB notes surface semantically via
@@ -8857,7 +8856,7 @@ def _stem_word_coverage(
 
 
 def _outside_kb_keyword_paths(vault_root: Path, query_norm: str) -> list[str]:
-    """BM25-unavailable fallback: walk vault .md outside Knowledge Base/, keep
+    """BM25-unavailable fallback: walk vault .md outside the managed root, keep
     files where >=1 query stem is present, ordered most-recent first."""
     vault_resolved = vault_root.resolve()
     matches: list[tuple[str, str]] = []
@@ -9572,6 +9571,19 @@ def borrow_query_resolver(
     return None
 
 
+def writer_resolver_is_resident(vault_root: Path) -> bool:
+    """Whether `writer_resolver_snapshot` has a built resolver to fork, so it walks no vault to answer.
+
+    A store-mode snapshot reads the resident corpus and builds from no disk, so only the corpus matters there
+    (`semantic_contract.corpus_is_resident`). A file-mode snapshot forks the shared resolver when it is current,
+    and otherwise proves the corpus by walking every Markdown path. This reads presence only and takes no lock,
+    because a build holds `_RESOLVER_LOCK` for the whole vault; a resolver that has since gone stale costs the
+    caller's budget, which bounds the walk.
+    """
+    root = Path(vault_root)
+    return find_corpus.store_serves(root) or _RESOLVER_CACHE.get(root) is not None
+
+
 def borrow_preview_resolver(vault_root: Path):
     """Borrow the current file-mode resolver without hashing or waiting for a build."""
     root = Path(vault_root)
@@ -10155,10 +10167,14 @@ def on_resolver_files_changed(
     event-index kill switch is set (reverts to pure digest-keyed
     rebuild-on-change, matching freshness/inbound rollback).
     """
-    if not freshness.event_indexes_enabled():
-        return
     changed_list = list(changed_rels)
     deleted_list = list(deleted_rels)
+    from . import vault as vault_module
+
+    # A writer's own batch may place a file below a machinery folder, whatever the kill switch says.
+    vault_module.machinery_changed(vault_root, [*changed_list, *deleted_list])
+    if not freshness.event_indexes_enabled():
+        return
     if not (changed_list or deleted_list):
         return
     root = Path(vault_root)
@@ -10173,8 +10189,6 @@ def on_resolver_files_changed(
 
     if projected_cached is None:
         return
-    from . import vault as vault_module
-
     cached_identity, projected, _publication = projected_cached
     checkpoint = _RECALL_RESOLVER_CHECKPOINTS.get(root)
 
@@ -10486,8 +10500,10 @@ def evict_resolver_caches(vault_root: Path) -> int:
     """Withdraw both resolver projections for one vault after an event gap."""
     root = Path(vault_root)
     from . import graph_read_publication
+    from . import vault as vault_module
 
     graph_read_publication.forget(root)
+    vault_module.machinery_changed(root)
     with _RESOLVER_LOCK:
         removed = int(root in _RESOLVER_CACHE) + int(root in _RECALL_RESOLVER_CACHE)
         _evict_resolver(root)

@@ -333,18 +333,21 @@ def test_a_created_file_with_a_weak_relation_is_refused_with_the_edit_note_route
     assert not (vault / page).exists()
 
 
-def test_an_entity_with_a_weak_relation_is_refused_with_the_edit_note_route(
+def test_an_entity_with_a_weak_relation_is_created_without_it_and_names_the_reviewed_edit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, call = _served(tmp_path, monkeypatch)
     ben = _target(_entity(call, "person", "Ben Quay"))
 
-    refused = _entity(call, "person", "Cy Dock", relations=[{"kind": "knows", "target": ben}])
+    saved = _entity(call, "person", "Cy Dock", relations=[{"kind": "knows", "target": ben}])
 
-    assert refused["error"]["code"] == CODE, refused
-    routes = refused["diagnostics"]["error"]["routes"]
-    assert "edit_note" in routes["add_later"]["do"]
-    assert not (vault / "Knowledge Base/Entities/People/Cy Dock.md").exists()
+    assert "error" not in saved, saved
+    assert "knows" not in _page(vault, _page_path(saved))
+    assert "saved without its link to Ben Quay" in saved["user_summary"]
+    next_action = saved["next_action"]
+    assert "edit_note on Cy Dock" in next_action
+    assert "knows" in next_action
+    assert "preview the edit" in next_action and "`review_token`" in next_action
 
 
 def test_accepting_a_knows_candidate_from_the_queue_commits_as_its_own_review(

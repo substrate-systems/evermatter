@@ -574,6 +574,8 @@ READ_PLANS = "read_plans"
 CHANGE_PLANS = "change_plans"
 
 _RECORD_IMPORT_FIELDS = ("collection", "import_request")
+#: Only a preview may leave out the collection, to draft one; the importer asks every other mode for it.
+_RECORD_IMPORT_REQUIRED = ("import_request",)
 #: The arguments that each select the one row `history` reads; a call gives exactly one of them.
 HISTORY_SELECTORS = ("item_key", "item_id", "natural_key")
 _RECORD_QUERY_FIELDS = (
@@ -643,11 +645,11 @@ RECORDS = CommandOperations(
             ("collection",), effect="read",
         ),
         _entry(
-            "import", READ_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_FIELDS,
+            "import", READ_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_REQUIRED,
             effect="read", constraints=(LiteralConstraint(("import_request", "mode"), "preview"),),
         ),
         _entry(
-            "import", READ_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_FIELDS,
+            "import", READ_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_REQUIRED,
             effect="read", constraints=(LiteralConstraint(("import_request", "mode"), "status"),),
         ),
         _entry(
@@ -717,12 +719,12 @@ RECORDS = CommandOperations(
         ),
         # A start replaces the values of rows it re-imports; cancelling a job removes nothing.
         _entry(
-            "import", CHANGE_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_FIELDS,
+            "import", CHANGE_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_REQUIRED,
             effect="write", destructive=True, outcome_verb="saved", queues_when_busy=False,
             constraints=(LiteralConstraint(("import_request", "mode"), "start"),),
         ),
         _entry(
-            "import", CHANGE_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_FIELDS,
+            "import", CHANGE_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_REQUIRED,
             effect="write", outcome_verb="discarded", queues_when_busy=False,
             constraints=(LiteralConstraint(("import_request", "mode"), "cancel"),),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         ),
@@ -1001,8 +1003,8 @@ _REMAINING = {
         _row("propose-reclassification", "browse_memory", ("path", "source_kind", "domain", "reason", "preview_run_id", "cursor"), ("path",)),
         *(_row(action, "change_files", ("path", "content", "frontmatter", "overwrite", "allow_curated", "kind", "parents", "validate_only", "draft_id", "draft_hash", "draft_token", "semantic_transition_token", "relation_disposition", "relation_review_hash", "relation_review_reason", "promotion_reason"), ("path",), constraints=(_literal("validate_only", False, True),), destructive=action == "append", verb="updated" if action == "append" else "saved") for action in ("create", "append")),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         *(_row(action, "browse_memory", ("path", "content", "frontmatter", "overwrite", "allow_curated", "kind", "parents", "validate_only", "draft_id", "draft_hash", "draft_token", "semantic_transition_token", "relation_disposition", "relation_review_hash", "relation_review_reason", "promotion_reason"), ("path",), kind=f"validate-{action}", constraints=(_literal("validate_only", True, implied=True),)) for action in ("create", "append")),
-        _row("move", "change_files", ("old_path", "new_path", "update_wikilinks", "allow_curated", "promotion_reason", "validate_only", "preview_digest"), ("old_path", "new_path"), constraints=(_literal("validate_only", False, True),), destructive=True, verb="moved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
-        _row("move", "browse_memory", ("old_path", "new_path", "update_wikilinks", "allow_curated", "promotion_reason", "validate_only"), ("old_path", "new_path"), kind="validate-move", constraints=(_literal("validate_only", True, implied=True),)),
+        _row("move", "change_files", ("old_path", "new_path", "update_wikilinks", "allow_curated", "promotion_reason", "validate_only", "preview_digest", "fields"), ("old_path", "new_path"), constraints=(_literal("validate_only", False, True),), destructive=True, verb="moved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("move", "browse_memory", ("old_path", "new_path", "update_wikilinks", "allow_curated", "promotion_reason", "validate_only", "fields"), ("old_path", "new_path"), kind="validate-move", constraints=(_literal("validate_only", True, implied=True),)),
         _row("delete", "change_files", ("path", "confirm", "recursive", "force_orphan", "force_superseded", "allow_curated", "expected_dead_inbound"), ("path",), destructive=True, verb="deleted"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("recover", "change_files", ("trash_path", "path", "restore_path"), (), verb="restored"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("reclassify", "change_files", ("path", "old_path", "source_kind", "domain", "artifact_path", "reason", "preview_digest"), ("reason",), destructive=True, verb="moved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.

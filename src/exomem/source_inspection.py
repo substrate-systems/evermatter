@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import codecs
 import csv
+import dataclasses
 import html
 import io
 import itertools
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from . import query_data
+from .collection_store.import_modes import PATH_BYTES
 
 DATASET_PREVIEW_BYTES = 1024 * 1024
 TEXT_PREVIEW_BYTES = 64 * 1024
@@ -51,11 +53,22 @@ LITERAL_SUFFIXES = frozenset({".yaml", ".yml", ".jsonl", ".ndjson", ".xml", ".to
 
 
 @dataclass(frozen=True)
+class Table:
+    """One table of a data file: the import row path that names it and its row count."""
+
+    #: A json-document row path such as `a.b[]`; None is the rows of a CSV or TSV file.
+    rows_path: str | None
+    rows: int
+
+
+@dataclass(frozen=True)
 class Inspection:
     status: str
     body: str
     dataset_format: str | None = None
     rows: int | None = None
+    #: The file's tables, largest first, when the save parsed the file; None when it did not. The card never shows them.
+    tables: tuple[Table, ...] | None = None
 
 
 def is_dataset_name(filename: str) -> bool:
@@ -102,8 +115,13 @@ def _literal_field(value: str) -> str:
     return f"`{encoded}`"
 
 
-def _parse_dataset(data: bytes, suffix: str) -> tuple[str, list[dict], list[str]] | str:
-    """`(format, rows, columns)` within the shape budgets, or the failure status as a string."""
+def _parse_dataset(
+    data: bytes, suffix: str, document: list | None = None
+) -> tuple[str, list[dict], list[str]] | str:
+    """`(format, rows, columns)` within the shape budgets, or the failure status as a string.
+
+    `document` receives a JSON file's parsed document, even when its rows are over the row limit.
+    """
     try:
         data.decode("utf-8")  # distinguish encoding from format, including JSON
     except UnicodeDecodeError:
@@ -113,7 +131,7 @@ def _parse_dataset(data: bytes, suffix: str) -> tuple[str, list[dict], list[str]
     try:
         if suffix in {".csv", ".tsv"} and _table_shape_exceeds_budget(data, suffix):
             return "shape_limit"
-        fmt, rows, columns, _warnings = query_data.load_rows_bytes(data, suffix)
+        fmt, rows, columns, _warnings = query_data.load_rows_bytes(data, suffix, document=document)
     except query_data.QueryDataError as error:
         return "row_limit" if error.code == "TOO_MANY_ROWS" else "invalid_data"
     except (csv.Error, RecursionError, ValueError):
@@ -121,10 +139,41 @@ def _parse_dataset(data: bytes, suffix: str) -> tuple[str, list[dict], list[str]
     return fmt, rows, columns
 
 
+def json_tables(document: object) -> tuple[Table, ...]:
+    """The tables of a parsed JSON document, largest first: each array of two or more objects that a row path names.
+
+    Only structure decides. A key is a segment of the path and never a word, and the objects of one path count
+    together wherever an enclosing array repeats it. A key that a row path cannot spell (empty, or holding `.`,
+    `[` or `]`) hides what is under it, and so does a path longer than a row path may be.
+    """
+    counts: dict[str, int] = {}
+
+    def walk(value: object, path: str) -> None:
+        if isinstance(value, dict):
+            for key, member in value.items():
+                if isinstance(member, dict | list) and key and not any(mark in key for mark in ".[]"):
+                    walk(member, f"{path}.{key}" if path else key)
+        elif isinstance(value, list):
+            here = f"{path}[]"
+            if len(here.encode()) > PATH_BYTES:
+                return
+            for element in value:
+                if isinstance(element, dict):
+                    counts[here] = counts.get(here, 0) + 1
+                if isinstance(element, dict | list):
+                    walk(element, here)
+
+    walk(document, "")
+    # sorted() is stable, so tables of one size keep the order the document holds them in.
+    return tuple(sorted((Table(path, rows) for path, rows in counts.items() if rows >= 2), key=lambda t: -t.rows))
+
+
 def _inspect_dataset(data: bytes, suffix: str) -> Inspection:
-    parsed = _parse_dataset(data, suffix)
+    document: list = []
+    parsed = _parse_dataset(data, suffix, document)
     if isinstance(parsed, str):
-        return _dataset_unavailable(suffix, parsed)
+        unavailable = _dataset_unavailable(suffix, parsed)
+        return dataclasses.replace(unavailable, tables=json_tables(document[0])) if document else unavailable
     fmt, rows, columns = parsed
 
     if fmt in {"csv", "tsv"}:
@@ -136,6 +185,7 @@ def _inspect_dataset(data: bytes, suffix: str) -> Inspection:
             "Use query_dataset with data_file for authorized fields, rows and aggregates.",
             fmt,
             len(rows),
+            (Table(None, len(rows)),) if rows else (),
         )
 
     # JSON column inference observes the first 500 records. Describe that
@@ -155,7 +205,9 @@ def _inspect_dataset(data: bytes, suffix: str) -> Inspection:
         body.extend(["", "Field listing is limited or sampled; use an exact query to inspect records."])
     body.extend(["", "Use query_dataset with data_file for exact rows, filters and aggregates. "
                  "Row values are not copied into this card."])
-    return Inspection(STATUS_LIMITED if limited else STATUS_READY, "\n".join(body), fmt, len(rows))
+    return Inspection(
+        STATUS_LIMITED if limited else STATUS_READY, "\n".join(body), fmt, len(rows), json_tables(document[0])
+    )
 
 
 @dataclass(frozen=True)

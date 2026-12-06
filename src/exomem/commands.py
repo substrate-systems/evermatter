@@ -109,6 +109,7 @@ from . import import_windows as import_windows_module
 from . import install_info as install_info_module
 from . import kind_takeover as kind_takeover_module
 from . import knowledge_packs as knowledge_packs_module
+from . import layout as layout_module
 from . import lifecycle_statuses as lifecycle_statuses_module
 from . import link as link_module
 from . import link_summary as link_summary_module
@@ -145,6 +146,7 @@ from . import record_memory as record_memory_module
 from . import recover_from_trash as recover_from_trash_module
 from . import referent_runtime as referent_runtime_module
 from . import registry_history as registry_history_module
+from . import relation_barrier as relation_barrier_module
 from . import relation_census as relation_census_module
 from . import relation_queue as relation_queue_module
 from . import relation_registry as relation_registry_module
@@ -157,6 +159,7 @@ from . import review_context as review_context_module
 from . import review_ids as review_ids_module
 from . import review_state as review_state_module
 from . import semantic_authoring as semantic_authoring_module
+from . import semantic_contract as semantic_contract_module
 from . import semantic_kinds as semantic_kinds_module
 from . import semantic_labels as semantic_labels_module
 from . import semantic_language_registry as semantic_language_registry_module
@@ -220,6 +223,7 @@ from .kbdir import (
     kb_page_target,
     managed_join,
     managed_root,
+    managed_root_label,
     managed_root_rel,
     managed_split,
 )
@@ -1964,7 +1968,7 @@ def op_bootstrap(
                 f"run {call_text('connect_memory', {'operation': 'suggest-links'})} and, when directional meaning matters, suggest-relations on the draft",
                 (
                     "write accepted note-level edges under `## Relations`, for example "
-                    "`- supports [[Knowledge Base/Notes/Research/example-target]]`; "
+                    f"`- supports [[{layout_module.example_note_path('Research', 'example-target')}]]`; "
                     "Dataview-style `supports:: [[...]]` fields are not relation syntax"
                 ),
                 f"write with create_note, {tools_text('observe_memory', 'write')}, edit_note, supersede_note, capture_source, preserve_evidence, or {tools_text('connect_memory', 'write')}",
@@ -2250,7 +2254,7 @@ def op_bootstrap(
                     "validate_call": {
                         "tool": "edit_note",
                         "arguments": {
-                            "path": "Knowledge Base/Notes/Research/example.md",
+                            "path": layout_module.example_note_path("Research", "example.md"),
                             "why": "refresh relation review",
                             "operation": {
                                 "kind": "replace_string",
@@ -2263,7 +2267,7 @@ def op_bootstrap(
                     "commit_call": {
                         "tool": "edit_note",
                         "arguments": {
-                            "path": "Knowledge Base/Notes/Research/example.md",
+                            "path": layout_module.example_note_path("Research", "example.md"),
                             "why": "refresh relation review",
                             "operation": {
                                 "kind": "replace_string",
@@ -2522,18 +2526,32 @@ def op_bootstrap(
     #
     # Inside the command's own disclosure boundary: this aggregates across pages,
     # so the release plane has to decide every path before anything is counted.
+    due_stage = "bootstrap.due_state"
     due_block: dict | None = None
+    budget = request_budget_module.current()
+    check = request_budget_module.current_checkpoint()
+    if check is None and budget is not None:
+        check = request_budget_module.ReadCheckpoint(budget)
     try:
         from . import due_state as due_state_module
 
-        with egress_module.disclosure_boundary(vault_root, "bootstrap"):
-            due_block = due_state_module.served(vault_root)
+        if not request_budget_module.skipped_at_deadline(due_stage):
+            with request_budget_module.checking(check), egress_module.disclosure_boundary(vault_root, "bootstrap"):
+                request_budget_module.checkpoint()
+                due_block = due_state_module.served(vault_root)
+                request_budget_module.checkpoint()
         if due_block is not None:
             # Attached unconditionally, and RECORDED only where the full block is
             # actually handed over (see the end of this function): the compact core
             # serves a counts summary, and recording that as the delivery would burn
             # the session's one emission, so the next recall would omit the list.
             payload["due_state"] = due_block
+    except request_budget_module.ReadBudgetExhausted:
+        if budget is None:
+            raise
+        # A busy read stops at once, with time left; the list is the only thing lost, never the instructions.
+        due_block = None
+        budget.note_truncated(due_stage)
     except Exception:  # noqa: BLE001 — a due-state count never breaks a bootstrap
         log.debug("due-state projection unavailable for bootstrap", exc_info=True)
     try:
@@ -2605,6 +2623,8 @@ def op_bootstrap(
             due_state_module.mark_emitted(due_block, vault_root=vault_root)
         except Exception:  # noqa: BLE001 — a ledger write never breaks a bootstrap
             log.debug("due-state emission not recorded for bootstrap", exc_info=True)
+    if budget is not None and (budget_block := budget.as_response_block()) is not None:
+        result = {**result, "budget": budget_block}
     return result
 
 
@@ -2845,7 +2865,7 @@ def op_find(
     explain: bool = False,
     purpose: str | None = None,
 ) -> list[RetrievalHit] | FindEnvelope:
-    """Search / find / look up / query / retrieve / recall pages in the Knowledge Base (KB vault): notes, sources, insights, failures, patterns, experiments, entities. Hybrid semantic + keyword search, read-only. Deterministic entity cues may add an abstention-aware `referents` envelope block without changing hits. Filters are AND'd; tag/project lists are OR'd within.
+    """Search / find / look up / query / retrieve / recall pages in the Evermatter vault: notes, sources, insights, failures, patterns, experiments, entities. Hybrid semantic + keyword search, read-only. Deterministic entity cues may add an abstention-aware `referents` envelope block without changing hits. Filters are AND'd; tag/project lists are OR'd within.
 
     Args:
         query: Free-text search string. In "hybrid"/"vector" mode it's
@@ -2889,10 +2909,12 @@ def op_find(
         continuation: Opaque governed-projection continuation returned by a prior page.
             It is bound to the same principal, authorization session, purpose, request,
             and retained projected snapshot. Omit for the first page.
-        scope: "kb" (default) searches Knowledge Base/ only. "vault"
-            searches the whole vault, including sibling folders
-            (Tracking/, Reference/, Finance/, ... and curated,
-            read-only trees kept outside Knowledge Base/). "kb-only" is
+        scope: "kb" (default) searches the managed root only: in a
+            nested vault a folder inside the vault, in a root vault the
+            vault root itself. Paths in these descriptions are relative to
+            it. "vault" searches the whole vault, including sibling
+            folders (Tracking/, Reference/, Finance/, ... and curated,
+            read-only trees kept outside the managed root). "kb-only" is
             the strict form of "kb": it can never widen even on
             request. `_Schema/`, `_trash/`, `_attachments/`, and
             `.obsidian/` are excluded under every scope. NOTE: an
@@ -2952,7 +2974,7 @@ def op_find(
             neutral knowledge lookup.
         widen_outside_kb: When true (OFF by default), scope="kb" also
             RESERVES up to `limit - 1` slots for pages outside
-            Knowledge Base/, so content in sibling folders is not
+            the managed root, so content in sibling folders is not
             silently invisible; reserved hits carry `outside_kb: true`.
             Out-of-KB recall is BM25/keyword (the vector sidecar is
             KB-scoped) over the maintained catalogue, with a relaxed
@@ -3014,7 +3036,7 @@ def op_find(
         excerpt[, outside_kb]
         [, status][, superseded_by][, signals]}. `outside_kb: true` is
         present only on hits the "kb" auto-widen pulled from beyond
-        Knowledge Base/ (the `path` also shows the sibling folder).
+        the managed root (the `path` also shows the sibling folder).
         `status` + `superseded_by` appear only when a hit is NOT plain
         `active` — i.e. a superseded tombstone (or draft) — so you can tell
         it from a live conclusion and follow `superseded_by` to the replacement.
@@ -3716,7 +3738,7 @@ def op_search(
     limit: int = 10,
     scope: str = "kb",
 ) -> SearchResponse:
-    """Search the Knowledge Base with a portable metadata-only response. Read-only.
+    """Search the vault with a portable metadata-only response. Read-only.
 
     This is the conservative companion to `find`: it returns result IDs, titles,
     URLs, and string metadata only. It never returns note excerpts, graph/ranking
@@ -3730,7 +3752,7 @@ def op_search(
         projects: Optional project filter; values are OR'd within the filter.
         tags: Optional tag filter; values are OR'd within the filter.
         limit: Maximum number of results. Capped to 50.
-        scope: "kb" for Knowledge Base first, or "vault" to search the broader vault.
+        scope: "kb" for the managed root first, or "vault" to search the broader vault.
 
     Returns:
         {"results": [{"id", "title", "url", "metadata"}, ...]}. `id` is the
@@ -3811,7 +3833,7 @@ def op_fetch(
     id: str,
     max_chars: int = 3000,
 ) -> FetchResponse:
-    """Fetch one Knowledge Base document by `search` result ID with bounded text. Read-only.
+    """Fetch one document by `search` result ID with bounded text. Read-only.
 
     This is a bounded read step between metadata-only `search` and full `get`.
     It returns the markdown body without raw frontmatter and caps body text at
@@ -4273,7 +4295,7 @@ def op_add(
     projects: list[str] | None = None,
     raw_protection: bool = False,
 ) -> dict:
-    """Capture raw content as an immutable source page in the Knowledge Base.
+    """Capture raw content as an immutable source page in the managed root.
 
     Writes a frontmatter-compliant page to Sources/<Kind>/[<Domain>/]YYYY-MM-DD-<slug>.md
     and updates Sources/index.md, the top-level index.md (Recent activity
@@ -4327,7 +4349,7 @@ def op_audit(
     detail: Literal["actionable", "full"] = "actionable",
     legacy_sample_limit: _AuditSampleLimit = audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT,
 ) -> dict:
-    """Audit / lint / health-check the Knowledge Base: find orphans, broken wikilinks, supersession gaps, stale unprocessed sources, and stale-review candidates. Read-only.
+    """Audit / lint / health-check the vault: find orphans, broken wikilinks, supersession gaps, stale unprocessed sources, and stale-review candidates. Read-only.
 
     Returns a structured report Claude can read to propose follow-up
     edits via `note`/`add`. Does NOT modify anything.
@@ -4417,7 +4439,7 @@ def op_attention(
     limit: int = 25,
     state: str = "open",
 ) -> dict:
-    """Your review queue: the one ranked list of what in the Knowledge Base needs your attention today. Read-only.
+    """Your review queue: the one ranked list of what in the vault needs your attention today. Read-only.
 
     Composes the six default measurement-only epistemic queues into a single
     list, ranked by Reciprocal Rank Fusion over each queue's own ordering — a
@@ -4733,7 +4755,7 @@ def op_provenance_report(
         key: Filter to rows carrying this provenance key.
         value: With key, require this exact value.
         path: Restrict the scan to one vault-relative file (else the whole
-            Knowledge Base is walked).
+            managed root is walked).
 
     Returns:
         {findings: [{path, line_number, row_text, tags}], summary:
@@ -4769,7 +4791,7 @@ def op_propose_compilation(
     Args:
         sources: Vault-relative paths/wikilinks to the source(s) to compile.
             Same path conventions as `note.sources` (brackets and the
-            leading `Knowledge Base/` are tolerated).
+            leading `<managed root>/` are tolerated).
         suggested_title: Optional title override; otherwise one is derived
             from the source titles.
 
@@ -4809,9 +4831,9 @@ def op_get(
 ) -> GetResponse:
     """Read / open / fetch / load the full contents of a KB or vault page by path. Returns frontmatter + body (+ raw content on request).
 
-    Reads anywhere under the vault root — not just `Knowledge Base/`.
+    Reads anywhere under the vault root — not just the managed root.
     This lets you cite from curated, read-only sibling folders (e.g.
-    `Reference/`) kept outside Knowledge Base/ when compiling. Those are
+    `Reference/`) kept outside the managed root when compiling. Those are
     read-only by convention (marked in `_access.yaml`); `get` honors that
     by only reading.
 
@@ -4820,9 +4842,9 @@ def op_get(
 
     Args:
         path: Vault-relative path. Accepted shapes:
-            - `Knowledge Base/Notes/Insights/foo.md`
+            - `<managed root>/Notes/Insights/foo.md`
             - `Reference/Strategy.md`
-            - `Notes/Insights/foo` (auto-prepends `Knowledge Base/` if
+            - `Notes/Insights/foo` (auto-prepends `<managed root>/` if
               literal path doesn't resolve; auto-adds `.md`).
         frontmatter_only: If true, return ONLY the frontmatter (no body) —
             cheap for scanning many files by field (folds in the former
@@ -5187,6 +5209,10 @@ def op_edit(
         (snippet not unique and replace_all=False); ALREADY_SUPERSEDED;
         STALE_EDIT (expected_hash mismatch — file changed since read);
         FRONTMATTER_REQUIRED (a metadata operation targeted ordinary Markdown);
+        KIND_CHANGE_NEEDS_MOVE (a frontmatter patch of `type` or `entity_type`
+        that changes the page's kind, which changes its folder: preview and
+        commit refuse alike, and the message gives the `files.move` call with
+        `fields` for this page);
         UNREADABLE.
     """
     path = page_names_module.resolve_page(
@@ -5255,18 +5281,15 @@ def op_edit(
                 # and scalar types; a fragment can belong to nested metadata.
                 before, _, _ = vault.parse_frontmatter(before_source)
                 after, _, _ = vault.parse_frontmatter(after_source, strict=True)
-                for name_field in ("aliases", working_set_index_module.LEARNED_ALIASES_FIELD):
+                for name_field in entity_candidates_module.alias_fields():
                     if name_field not in after:
                         continue
                     if name_field != field and before.get(name_field) == after[name_field]:
                         continue
                     patch_fields[name_field] = after[name_field]
-                    claimed_value = after[name_field]
-                    if name_field == working_set_index_module.LEARNED_ALIASES_FIELD:
-                        verdicts = _learned_alias_verdicts(vault_root, claimed_value)
-                        if verdicts is not None:
-                            claimed_value = list(verdicts[0])
-                    _refuse_claimed_aliases(vault_root, path, claimed_value, identity_decision)
+                    entity_candidates_module.refuse_claimed_aliases(
+                        vault_root, path, name_field, after[name_field], identity_decision
+                    )
 
             result = set_frontmatter_field_module.set_frontmatter_field(
                 vault_root,
@@ -5677,11 +5700,12 @@ def op_link(
         tags: Lowercase dash-separated; normalized by the server.
         connections: List of vault-relative wikilink targets, written as prose links
             under `## See also`. Same path conventions as `note.sources`. A target that
-            is an entity page is refused with UNTYPED_ENTITY_RELATION_REFUSED: name how
-            the two relate in `relations`.
+            is an entity page is left out: name how the two relate in `relations`.
         relations: `{kind, target}` objects written under `## Relations`
             as `- kind [[target]]`; kind is a registered specific relation key, target
-            follows `connections` conventions. A generic kind is refused.
+            follows `connections` conventions. A generic, plain or weak kind is left out.
+            The entity is saved without each left-out edge; the reply's `next_action`
+            names the `edit_note` call that adds it with the listed relations.
         (per-type fields): see the bullet list above.
         identity_decision: `{outcome: "distinct", candidate_fingerprint}` when
             the name already denotes other active entities and this is a
@@ -5699,8 +5723,9 @@ def op_link(
         ref: The page or write that led to this entity, kept in the log entry.
 
     Returns:
-        {path, warnings}, or a non-mutating `identity_preparation` when the
-        name already denotes active entities of other types only.
+        {path, warnings}, with `relations_left_out` and `next_action` when the
+        entity was saved without an edge, or a non-mutating `identity_preparation`
+        when the name already denotes active entities of other types only.
 
     Errors:
         ENTITY_TYPE_UNKNOWN (entity_type not in the active registry);
@@ -6014,7 +6039,7 @@ def op_note(
     topics: str | list[str] | None = None,
     sensitivity: list[str] | None = None,
 ) -> dict:
-    """Create a compiled note in the Knowledge Base.
+    """Create a compiled note in the managed root.
 
     Use this for distilled thinking — not raw capture. For raw capture
     (an article you read, a session transcript), use `add` instead.
@@ -6073,9 +6098,9 @@ def op_note(
         projects: List of project keys (plural). Optional for insight,
             failure, pattern, production-log. __PROJECT_KEYS_HINT__
         sources: Vault-relative wikilinks to existing pages this note draws
-            from, e.g. `["Knowledge Base/Sources/Articles/2026-05-18-foo"]`
-            or `["[[Knowledge Base/Sources/Articles/2026-05-18-foo]]"]`.
-                Brackets and the leading `Knowledge Base/` are tolerated. Every
+            from, e.g. `["<managed root>/Sources/Articles/2026-05-18-foo"]`
+            or `["[[<managed root>/Sources/Articles/2026-05-18-foo]]"]`.
+                Brackets and the leading `<managed root>/` are tolerated. Every
                 non-empty entry must already resolve to authorized captured Source
                 or Evidence material. A URL, connector ID, remote file ID, working
                 script, or derivative summary is not a substitute: capture the
@@ -6200,17 +6225,28 @@ def _invoke_note(
     | vocabulary_resolution.VocabularyPreparation
 ):
     """Keep the prepared result behind the same public note argument contract."""
-    arguments = inspect.signature(op_note).bind(vault_root, **kwargs)
-    arguments.apply_defaults()
-    try:
-        result = note_module.note(**arguments.arguments)
-    except note_module.NoteError as e:
-        raise ValueError(_leaf_error_message(e)) from e
+    result, sources = _call_note(vault_root, kwargs)
     if written_path := getattr(result, "path", None):
-        sources = arguments.arguments["sources"]
         query_log.log_write_call(tool="note", written_path=written_path, cited_sources=sources)
         working_set_heat_module.note_citations(vault_root, sources or ())
     return result
+
+
+def _call_note(
+    vault_root: Path, kwargs: Mapping[str, Any]
+) -> tuple[
+    note_module.NoteResult
+    | semantic_writes_module.CreationPreflight
+    | vocabulary_resolution.VocabularyPreparation,
+    list[str] | None,
+]:
+    """The note leaf's result for `op_note`'s arguments, with the sources it cites, and nothing logged."""
+    arguments = inspect.signature(op_note).bind(vault_root, **kwargs)
+    arguments.apply_defaults()
+    try:
+        return note_module.note(**arguments.arguments), arguments.arguments["sources"]
+    except note_module.NoteError as e:
+        raise ValueError(_leaf_error_message(e)) from e
 
 
 def op_query_data(
@@ -6362,7 +6398,7 @@ def op_create_file(
     - Existing files unless `overwrite=true`.
 
     Args:
-        path: Vault-relative, e.g. `Knowledge Base/Identity/Career.md`.
+        path: Vault-relative, e.g. `<managed root>/Identity/Career.md`.
             Forward or back slashes accepted. Path-escape guarded.
         content: File body (or full file if `frontmatter` is None). Text
             only; for binaries use the /upload endpoint.
@@ -6440,14 +6476,13 @@ def op_overview(
 
     Answers "what does this vault look like?" in ONE call — use this instead
     of reading files one by one for structural questions. Reports totals,
-    whether a `Knowledge Base/` tree is present, a depth/breadth-capped folder
+    whether a managed root is present, a depth/breadth-capped folder
     tree (per-folder file counts, frontmatter coverage %, wikilink/md-link
     counts, dominant filename patterns, sample names), junk candidates
     (zero-byte files, sync-conflict duplicates like `note 2.md`), largest and
     oldest-unmodified files, and skipped items. Restricted store readers see
     counts from admitted files and no skipped directory names. Lists are capped.
-    Works on vaults with no initialized
-    `Knowledge Base/` (`kb.present` false).
+    Works on vaults with no initialized managed root (`kb.present` false).
 
     Args:
         path: Vault-relative subtree to report on. Empty string (default)
@@ -6495,7 +6530,7 @@ def op_adopt(
     notes, media, records, or project folders. `mode="scan-only"` returns a
     bounded read-only adoption report: what Evermatter found, which content is
     governed versus read-only input, likely knowledge packs, and safe next
-    actions. Explicit write modes only write under `Knowledge Base/`:
+    actions. Explicit write modes only write under the managed root:
     `save-manifest` saves the report, `copy-as-sources` copies selected
     legacy text files into governed Sources with original path/hash provenance,
     and `compile-selected` copies selected legacy files when needed then returns
@@ -6512,7 +6547,7 @@ def op_adopt(
         include_hidden: Include hidden files/directories in the scan.
         samples: Sample filename count per folder.
         pack_limit: Maximum knowledge-pack suggestions to return.
-        manifest_path: Optional markdown destination under Knowledge Base/ for
+        manifest_path: Optional markdown destination under the managed root for
             save-manifest. A default under _Adoption/ is used when omitted.
         selected_paths: Explicit vault-relative legacy files for copy-as-sources or compile-selected.
         semantic_max_files: Maximum Markdown files read by the scan-only semantic census.
@@ -6632,6 +6667,7 @@ def op_move_file(
     promotion_reason: str | None = None,
     validate_only: bool = False,
     preview_digest: str | None = None,
+    fields: dict[str, Any] | None = None,
 ) -> dict:
     """Tier 2: relocate a file, optionally rewriting inbound wikilinks.
 
@@ -6657,6 +6693,16 @@ def op_move_file(
     see and a `preview_digest`. A move that repoints a Source or Evidence page
     commits only with that digest.
 
+    `fields` changes the page's kind with the move: the frontmatter values to
+    set, a null value removing its key. For example, a profile note becomes a
+    person entity with `fields` `{type: entity, entity_type: person}` and a
+    `new_path` in the people folder. The new kind decides the folder, and the
+    move runs its writer checks: for an entity, the registered type, its
+    fields and facets, and the name checks of `create_entity`. Identity and
+    lineage keys are refused. The page keeps its identity, body and links.
+    Its lineage entry records each prior value, so a move back with those
+    values restores the page.
+
     Args:
         old_path: Vault-relative source.
         new_path: Vault-relative destination (must not exist).
@@ -6666,17 +6712,25 @@ def op_move_file(
             recorded in the activity log as the audit trail for the
             reclassification.
         validate_only: Preview the move without writing.
-        preview_digest: The preview's digest, which approves its repoints.
+        preview_digest: The preview's digest, which approves its repoints and
+            binds its `fields`.
+        fields: Frontmatter values that change with the move; null removes a key.
 
     Returns: {old_path, new_path, wikilinks_updated, path_mentions_updated,
     files_touched, warnings[, pointer_writes]}; a preview adds referrers and
     preview_digest, and store_rows, the one outcome of the rows the collection
     store keeps without a page, when the vault keeps collections in the store.
+    A move with `fields` adds undeclared_fields, the keys the page keeps that
+    its new kind does not declare, and inbound_debt, each link to the page
+    that now needs a specific relation, with an outcome and a next_action.
     Errors: INVALID_PATH; NOT_FOUND; DEST_EXISTS; APPEND_ONLY;
             POINTER_PREVIEW_REQUIRED; CURATED_PROTECTED;
             PROMOTION_REASON_REQUIRED; COLLECTION_VIEW_PATH (either end is a
             store collection's view path); SHARED_ORIGINAL_NEEDS_EXTENSION
-            (a shared original renamed to a name without an extension).
+            (a shared original renamed to a name without an extension);
+            with `fields`: FIELD_PROTECTED; INVALID_SET; EXCLUDED_FIELD; INVALID_OUTCOME;
+            KIND_FOLDER_MISMATCH; KIND_UNKNOWN; ENTITY_TYPE_UNKNOWN; ENTITY_EXISTS;
+            ENTITY_NAME_SHARED.
     """
     old_path = _resolve_memory_identifier(vault_root, old_path)
     try:
@@ -6689,6 +6743,7 @@ def op_move_file(
             promotion_reason=promotion_reason,
             preview=validate_only,
             preview_digest=preview_digest,
+            fields=fields,
         )
     except move_file_module.MoveFileError as e:
         raise ValueError(f"{e.code}: {e.reason}") from e
@@ -6719,11 +6774,11 @@ def op_delete(
     apply to files; `recursive` applies to folders.
 
     Deletes are NEVER permanent at this layer. The file moves to
-    `Knowledge Base/_trash/YYYY-MM-DD/HHMMSS-<sanitized-original-path>.md`
+    `<managed root>/_trash/YYYY-MM-DD/HHMMSS-<sanitized-original-path>.md`
     with a `.meta.json` sidecar capturing original path, timestamp,
     inbound link count, and which force-flags were used. Recovery is
     `move_file` from the trash path back. Permanent removal happens
-    desk-side via `rm Knowledge Base/_trash/...`.
+    desk-side via `rm <managed root>/_trash/...`.
 
     Per SKILL.md rule 6, supersession via `replace` is still preferred
     for compiled material. Use this op for scratch, mistakes outside the
@@ -6878,7 +6933,7 @@ def op_append_to_file(
 def op_list_trash(vault_root: Path, date: str | None = None) -> dict:
     """Tier 2: enumerate recoverable trash entries. Read-only.
 
-    Walks Knowledge Base/_trash/YYYY-MM-DD/ and parses each .meta.json
+    Walks <managed root>/_trash/YYYY-MM-DD/ and parses each .meta.json
     sidecar. Returns entries most-recent-first with original path,
     timestamp, kind (file or directory), and which force-flags fired
     at trash time. Also surfaces drift: orphan_sidecars (sidecars with
@@ -6916,7 +6971,7 @@ def op_recover_from_trash(
 
     Args:
         trash_path: Vault-relative path to the trashed entry
-            (under `Knowledge Base/_trash/...`).
+            (under `<managed root>/_trash/...`).
         restore_path: Optional override; defaults to the original
             location from the sidecar.
         allow_curated: Required if restoring into a curated tree.
@@ -6950,7 +7005,7 @@ def op_list_inbound_links(
 
     Useful before `move_file` (preview what update_wikilinks will touch)
     or `delete_file` (preview what would break). Matches three forms:
-    - Full path: `[[Knowledge Base/Notes/Insights/foo]]`
+    - Full path: `[[<managed root>/Notes/Insights/foo]]`
     - KB-stripped: `[[Notes/Insights/foo]]`
     - Bare basename (only when unique vault-wide): `[[foo]]`
 
@@ -9535,7 +9590,7 @@ def op_remember(
         project: Required for research-note. __PROJECT_KEYS_HINT__
         projects: Cross-project keys. __PROJECT_KEYS_HINT__
         sources: Wikilinks to governed pages this draws from, e.g.
-            ["Knowledge Base/Sources/Articles/2026-05-18-example"]; each gets
+            ["<managed root>/Sources/Articles/2026-05-18-example"]; each gets
             this note in its `ingested_into:`. Omitting on research-note,
             insight, failure or pattern only warns.
         bridge_of: Source paths or stable refs for a cross-domain bridge;
@@ -9595,49 +9650,6 @@ def op_remember(
 
 
 
-def _refuse_claimed_aliases(
-    vault_root: Path, path: str, value: object, identity_decision: dict | None = None
-) -> None:
-    """Refuse an owner or learned alias naming what another page already answers to.
-
-    The same guard `create-entity` runs (`entity_candidates.claimed_names`):
-    an alias another page holds would make a turn naming it resolve both. The
-    page's own title and current aliases are never a collision. A genuinely
-    shared name is admitted by an explicit `distinct` `identity_decision`
-    bound to that alias's candidate fingerprint; a page the caller may not see
-    never claims an alias, so a restricted caller is neither refused nor asked.
-    """
-    names = [value] if isinstance(value, str) else value if isinstance(value, list) else []
-    aliases = [str(item).strip() for item in names if isinstance(item, str) and str(item).strip()]
-    if not aliases:
-        return
-    rel = path if path.endswith(".md") else f"{path}.md"
-    claimed = entity_candidates_module.claimed_names(vault_root, aliases, exclude_path=rel)
-    if not claimed:
-        return
-    fingerprint = entity_candidates_module.claim_set_fingerprint(
-        vault_root, list(claimed), exclude_path=rel
-    )
-    if identity_decision is None:
-        alias, paths = next(iter(claimed.items()))
-        raise ValueError(
-            f"ENTITY_EXISTS: another page already answers to the alias {alias!r} "
-            f"({', '.join(paths)}); pick a name only this page answers to, or pass "
-            "identity_decision {outcome: distinct} with this candidate_fingerprint if it "
-            f"is a different identity (candidate_fingerprint: {fingerprint})"
-        )
-    try:
-        decision = link_module._identity_decision(identity_decision)  # noqa: SLF001
-    except link_module.LinkError as error:
-        raise ValueError(f"{error.code}: {error.reason}") from error
-    if decision["candidate_fingerprint"] != fingerprint:
-        raise ValueError(
-            "STALE_IDENTITY_DECISION: what these aliases resolve to changed since the "
-            "decision, or the decision was made for other names; decide again "
-            f"(candidate_fingerprint: {fingerprint})"
-        )
-
-
 def op_edit_memory(
     vault_root: Path,
     path: str,
@@ -9657,7 +9669,7 @@ def op_edit_memory(
     unrelated edits leave legacy citations alone.
 
     Author typed relations under `## Relations`, for example
-    `- supports [[Knowledge Base/Notes/Research/example-target]]`.
+    `- supports [[<managed root>/Notes/Research/example-target]]`.
     Dataview `supports:: [[...]]` is not supported relation syntax.
     See references/writing.md.
 
@@ -9685,27 +9697,11 @@ def op_edit_memory(
     return op_edit(vault_root, **normalized)
 
 
-def _learned_alias_verdicts(
-    vault_root: Path, value: Any
-) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]] | None:
-    """Use the index's admission rules for both claim checks and write advice."""
-    try:
-        conventions = activation_conventions_module.load_conventions(vault_root).conventions
-        return working_set_index_module.learned_alias_verdicts(
-            value,
-            stopwords=conventions.stopwords,
-            filler=activation_conventions_module.shipped_conventions().conventions.referential_filler,
-        )
-    except Exception:  # noqa: BLE001 - unavailable advice cannot disable the claim guard
-        log.debug("learned_aliases verdict unavailable", exc_info=True)
-        return None
-
-
 def _warn_on_skipped_learned_aliases(vault_root: Path, value: Any, result: Any) -> None:
     """Tell the agent about entries the activation index skips without blocking."""
     if not isinstance(result, dict):
         return
-    verdicts = _learned_alias_verdicts(vault_root, value)
+    verdicts = entity_candidates_module.learned_alias_verdicts(vault_root, value)
     if verdicts is None:
         return
     _accepted, rejected = verdicts
@@ -9871,7 +9867,7 @@ def op_observe_memory(
         is_in_managed_root(resolved_path)
     ):
         raise ValueError(
-            f"INVALID_PATH: observe_memory parent reference resolves outside {managed_join('')}"
+            f"INVALID_PATH: observe_memory parent reference resolves outside {managed_root_label()}"
         )
     # Every operation, preview included, sees the same kept text, so a validate token still matches its add.
     content, context, observation_warnings = _kept_observation_text(content, context)
@@ -10192,7 +10188,13 @@ def op_capture_source(
         if not files and not metadata_only:
             source_capture.verify_sha256(expected_sha256, hashlib.sha256(content.encode("utf-8")).hexdigest())
     if files and content:
-        raise ValueError("INVALID_SOURCE: supply content or files, not both")
+        # One Source holds one original: the text sent, or the file sent. Text that goes with a file is that
+        # file's transcription, which `transcriptions` binds to the file by its `file_id`.
+        raise ValueError(
+            "INVALID_SOURCE: send content or files, not both. To keep only the text, remove files. To keep the "
+            "original file, remove content; text you hold for a file goes in transcriptions as [{file_id, text}] "
+            "(inside options for save_source)"
+        )
     # After the caller's digest is checked against what it sent, and before anything is stored: a kept
     # Source text never holds a card number or a labelled credential. Passages are redacted one by one so
     # their keys still name whole passages.
@@ -10310,6 +10312,11 @@ def op_capture_source(
         if source_redaction_warnings:
             source["warnings"] = [*source_redaction_warnings, *(source.get("warnings") or [])]
         out = {"source": source, "text_only": True}
+        if isinstance(content, str) and source.get("capture_outcome") != "reused" and custody_only is not True:
+            from . import table_calls
+
+            if (tables := table_calls.text_reply(vault_root, content)) is not None:
+                out["tables"] = tables
         if custody_only is True:
             out["custody_only"] = True
         if source_identity is not None:
@@ -10334,6 +10341,15 @@ def op_capture_source(
     if link_warnings:
         out["warnings"] = [*link_warnings, *(out.get("warnings") or [])]
     out["semantic_compilation"] = source_coverage_module.compilation_guidance(vault_root, source_paths, source_refs=source_refs)
+    # The pages a note cites for this save, by path: a path names its file before any search row exists, and
+    # a title does not. Every saved page the caller may read is listed; one call stores at most
+    # `client_artifacts.MAX_FILES` pages, so the list stays short without the guidance routes' cap.
+    cite_as = source_coverage_module.released_source_paths(vault_root, source_paths)
+    if cite_as:
+        out["cite_as"] = cite_as
+        if source_result_attribution.active():
+            for index, path in enumerate(cite_as):
+                source_result_attribution.bind(out, source_refs.get(path, ()), paths=(("cite_as", index),))
     if compile_guidance:
         if stores_original:
             # Originals remain usable while extraction is pending; preparation is optional.
@@ -11542,7 +11558,7 @@ def _process_media(
     except ValueError as exc:
         raise OpError(
             "MEDIA_PATH_OUTSIDE_KB",
-            f"media path must be inside {managed_root_rel()}: {path}",
+            f"media path must be inside {managed_root_label()}: {path}",
         ) from exc
     from . import document_containers
 
@@ -11649,7 +11665,7 @@ def _selected_media_paths(
         except ValueError as error:
             raise OpError(
                 "MEDIA_PATH_OUTSIDE_KB",
-                f"media path must be inside {managed_root_rel()}: {value}",
+                f"media path must be inside {managed_root_label()}: {value}",
             ) from error
         relative = canonical_vault_rel(root, relative)
         if relative in seen:
@@ -13448,7 +13464,7 @@ def op_adoption_studio(
         path: For `file`, the staged folder `_Imports/<id>`; not with `upload`. For `start`, subtree
             (default: whole vault; ask which folder). For `status`, count filed originals under it.
         include_hidden: For `start`, include hidden files.
-        initialize_kb: For `start`, bootstrap a missing Knowledge Base.
+        initialize_kb: For `start`, bootstrap a missing managed root.
         collection: For `file` or `start`, a name kept across re-imports.
         include: For `select`, paths or folder rules {path, source_kind?,
             domain?} using registered keys; {path, adopt_as: note, note_type,
@@ -15032,6 +15048,9 @@ def op_schema_memory(
                     if current.aliases.get(label) == canonical:
                         observed.add(label)
                 held = _held_snapshots(vault_root, (relation_registry_module.SPEC,))
+                from .vocabulary import load as load_vocabulary
+
+                before = load_vocabulary(relation_registry_module.SPEC, vault_root)
                 result["saved"] = relation_registry_module.save_registry(
                     vault_root,
                     proposal,
@@ -15040,6 +15059,18 @@ def op_schema_memory(
                     why=why,
                     operation="infer",
                 )
+                # The infer save takes a whole overlay: an extension row without `direction` left it unstated.
+                rows = proposal.get("extensions") if isinstance(proposal, dict) else None
+                notices = relation_registry_module.inherited_direction_findings(
+                    before.entries,
+                    load_vocabulary(relation_registry_module.SPEC, vault_root).entries,
+                    [
+                        key for key, row in (rows if isinstance(rows, dict) else {}).items()
+                        if not (isinstance(row, dict) and row.get("direction"))
+                    ],
+                    "direction",
+                )
+                result.update(vocabulary_contract.warnings_of(notices))
                 result.update(_document_receipt(vault_root, held, result["saved"]["history"]["version"]))
             return result
         if save:
@@ -15875,6 +15906,7 @@ def op_manage_memory_file(
     sensitivity: list[str] | None = None,
     revert_record: str | None = None,
     expected_hash: str | None = None,
+    fields: dict[str, Any] | None = None,
 ) -> dict:
     """Manage files when typed tools do not fit.
 
@@ -15908,6 +15940,9 @@ def op_manage_memory_file(
         promotion_reason: Required for a move promoting Sources/ to Evidence/.
         preview_digest: A move or reclassify that repoints Source or Evidence pages passes
             its preview's `preview_digest`.
+        fields: move only: the frontmatter values that change with the move, null removing
+            a key, so the page changes kind in one move; for example `type: entity` and
+            `entity_type: person` with a `new_path` in the people folder.
         preview_run_id: Follow a background reclassification preview for the same Source.
         cursor: Read the next page of that preview's completed reference report.
     """
@@ -15989,6 +16024,7 @@ def op_manage_memory_file(
             promotion_reason=promotion_reason,
             validate_only=validate_only,
             preview_digest=preview_digest,
+            fields=fields,
         )
     if operation == "delete":
         return op_delete(
@@ -17013,6 +17049,72 @@ def _note_type_value_refusal(
     return ValueError(_leaf_error_message(note_module.NoteError("INVALID_NOTE", ["note_type"], refusal)))
 
 
+def _preview_remember(vault_root: Path, arguments: Mapping[str, Any]) -> None:
+    """Run the preview of a `remember` save: its own `validate_only` leaf, with nothing logged."""
+    _call_note(vault_root, {**_arguments_with_defaults(op_remember, arguments), "validate_only": True})
+
+
+def _preview_edit_memory(vault_root: Path, arguments: Mapping[str, Any]) -> None:
+    """Run the preview of an `edit_memory` save: its own `validate_only` leaf."""
+    op_edit_memory(vault_root, **{**arguments, "validate_only": True})
+
+
+def _added_relation_refusal(
+    preview: Callable[[Path, Mapping[str, Any]], None],
+    vault_root: Path,
+    arguments: Mapping[str, Any],
+    budget: Any,
+) -> Exception | None:
+    """The refusal the relation barrier gives a save for the generic relation or plain link it adds, or None.
+
+    The save's own preview runs the barrier, so the refusal has the commit's code, reason and options, and an
+    edit is judged only on the edges it adds. The preview runs only over a corpus and a link resolver that are
+    both resident and current: a preview that had to build either would hold the request thread for the whole
+    vault, and the budget is spent before that build ends. A link to a page that does not resolve is allowed by
+    the barrier, so the save queues. A preview that fails any other way, or runs out of `budget`, leaves the
+    save to its replay.
+
+    The barrier judges the page's status and the target's kind, and a queued or in-flight save that sets a
+    frontmatter field (`Command.sets_any_frontmatter_field`, whichever page it names) can change either before
+    this save replays, for instance by setting the page to a draft, which the barrier exempts. No query of the
+    queue answers by page path at a cost that stays flat as the queue grows, so the check reads the one that
+    answers by that kind of save, as the declared value check does: the queue is marked before the preview, and
+    a refusal stands only while no such save was open at the mark or has been accepted since
+    (`write_intake.declaration_mark`), and none is in flight (`save_answer.others_in_flight`). Otherwise the
+    save queues and its replay judges the link against the page the earlier save left.
+    """
+    from . import save_answer, write_intake
+
+    if not (
+        semantic_contract_module.corpus_is_resident(vault_root)
+        and find_module.writer_resolver_is_resident(vault_root)
+    ):
+        return None
+    if _frontmatter_save_in_flight(save_answer):
+        return None
+    marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining())
+    if marker is None:
+        return None
+    try:
+        with request_budget_module.checking(request_budget_module.ReadCheckpoint(budget)):
+            preview(vault_root, arguments)
+    except request_budget_module.ReadBudgetExhausted:
+        return None
+    except Exception as error:  # noqa: BLE001 - only the barrier's refusal is certain; the replay judges any other
+        if not relation_barrier_module.is_untyped_refusal(error) or budget.remaining() <= 0:
+            return None
+        if _frontmatter_save_in_flight(save_answer):
+            return None
+        changed = write_intake.declaration_changed_since(vault_root, marker, seconds=budget.remaining())
+        return error if changed is False else None
+    return None
+
+
+def _frontmatter_save_in_flight(save_answer: Any) -> bool:
+    """Whether a save in flight in this process may set a frontmatter field of any page."""
+    return any(entry.declares for entry in save_answer.others_in_flight())
+
+
 def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
     arguments = _arguments_with_defaults(op_remember, arguments)
     error = note_module.summary_refusal(arguments.get("summary"))
@@ -17115,8 +17217,37 @@ _DECLARED_VALUE_REFUSALS = MappingProxyType({
 })
 
 
+#: The preview that runs the relation barrier for each command whose save can add a generic relation or a plain
+#: link (`_added_relation_refusal`). A queued or in-flight save that sets a frontmatter field leaves the save to its replay.
+_RELATION_PREVIEWS = MappingProxyType({
+    "remember": _preview_remember,  # nosemgrep: ep-word-dict -- a registered command name.
+    "edit_memory": _preview_edit_memory,  # nosemgrep: ep-word-dict -- a registered command name.
+})
+
+
 def declared_refusal_before_queueing(
     command: Command, arguments: Mapping[str, Any], vault_root: Path
+) -> Exception | None:
+    """The refusal that a save's values get from what the vault holds, or None.
+
+    `refusal_before_queueing` decides from the arguments alone. This one reads the vault, so the intake runs it only for a save
+    that is about to queue. Every read shares one budget, and an answer after it queues the save. It checks
+    what a collection or the note types declare (`_declared_value_refusal`), then the generic relation or plain
+    link that a `remember` or an `edit_memory` save adds (`_added_relation_refusal`).
+    """
+    from . import request_budget
+
+    budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
+    leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
+    if (refusal := _declared_value_refusal(command, leaf_arguments, vault_root, budget)) is not None:
+        return refusal
+    if (preview := _RELATION_PREVIEWS.get(command.name)) is None:
+        return None
+    return _added_relation_refusal(preview, vault_root, leaf_arguments, budget)
+
+
+def _declared_value_refusal(
+    command: Command, leaf_arguments: Mapping[str, Any], vault_root: Path, budget: Any
 ) -> Exception | None:
     """The refusal that a save's values get from what the vault declares, or None.
 
@@ -17128,23 +17259,20 @@ def declared_refusal_before_queueing(
     carries a manifest's text (`write_intake.may_change_declaration`, which each queued save keeps). The queue
     is marked before the declaration is read, and only a refusal looks at it again from that mark, each at a
     cost that does not grow with the queue (`write_intake.declaration_mark`), so a queued save that commits
-    between the two reads queues this one too. Every read shares one budget, and an answer after it queues the
-    save. A declaration change made outside the queue and not committed at this check, such as a
-    direct revise that holds the boundary or a saved Planning value, is not seen: the check refuses
-    a value that the change adds, and the refusal tells the caller to send it again once that change
+    between the two reads queues this one too. A declaration change made outside the queue and not committed at
+    this check, such as a direct revise that holds the boundary or a saved Planning value, is not seen: the check
+    refuses a value that the change adds, and the refusal tells the caller to send it again once that change
     has committed. A Records update, and any edit by `item_id`, also depends on its current row, so
     any open or newly accepted save leaves that check to replay. A save in flight in this process
     counts as open too (`_changed_in_flight`).
     """
-    from . import request_budget, write_intake
+    from . import write_intake
 
     value_refusal = _DECLARED_VALUE_REFUSALS.get(command.name)
     if value_refusal is None:
         return None
-    budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
-    leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
-    guard_sensitive = arguments.get("item_id") is not None or (
-        command.name == operation_entries.RECORDS.command and arguments.get("action") == "update")
+    guard_sensitive = leaf_arguments.get("item_id") is not None or (
+        command.name == operation_entries.RECORDS.command and leaf_arguments.get("action") == "update")
     marker = write_intake.declaration_mark(vault_root, seconds=budget.remaining(), guard_sensitive=guard_sensitive)
     if marker is None:
         return None
@@ -18585,7 +18713,7 @@ def product_front_door_catalog(
             if action in out:
                 out[action][bucket].extend(names)
     out["adopt"]["contract"] = (
-        "scan-only by default; write modes preserve originals and stay under Knowledge Base/"
+        "scan-only by default; write modes preserve originals and stay under the managed root"
     )
     out["ask"]["contract"] = (
         "retrieve with citations; prefer compiled notes, then sources/evidence for provenance"

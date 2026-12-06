@@ -42,6 +42,10 @@ ROUND_ITEMS = 64
 ROUND_SECONDS = 0.05
 #: The longest wait before a refused round, or a refused rebuild, tries again.
 RETRY_SECONDS = 1.0
+#: The least time between the end of one rebuild that failed applies asked for and the start of
+#: the next. Until it passes, readers are told that the projection may be stale. An allowance.
+#: Counting from the end keeps the bound when a rebuild itself takes longer than this.
+FAILED_APPLY_REBUILD_SECONDS = 60.0
 #: The least time between the end of one save and the start of the next. An allowance.
 SAVE_INTERVAL_SECONDS = 10.0
 #: How long a request worker waits for its own items before it marks its due block. An allowance.
@@ -424,6 +428,11 @@ class _Projection:
         self.keep = False
         self.handed: tuple[dict[str, Any], Points | None, int] | None = None
         self.rebuilding = False
+        #: Set when an item failed to apply, until a build starts that reads its commit.
+        self.failed_apply = False
+        #: When the last build that answered a failed apply ended, or infinity while one runs
+        #: (``_hold_off``).
+        self.failed_rebuild_at: float | None = None
         #: Builds that run and have not been handed to the drainer: items are kept while any runs.
         self.building = 0
         #: Kept items up to this sequence number committed before a build's snapshot opened.
@@ -552,8 +561,10 @@ class _Projection:
             with owner_local_producer(self.root, "due_state_projection"):
                 self._round()
 
-        # These items are this process's own commits. Where no writer is open to read beside, as
-        # while the store opens, the round runs on the store thread rather than wait for a request.
+        # These items are this process's own commits, so a round does not wait for a request to open
+        # a writer. With no writer admitted, as after the store released its lease when idle,
+        # `queue` lets the read send one empty admission unit to the store thread. The round then
+        # reads beside the writer that unit opens, on this thread.
         runtime.read_served(self.root, work, queue=True)
 
     def _round(self) -> None:
@@ -639,6 +650,8 @@ class _Projection:
             item.apply()
         except Exception:  # noqa: BLE001 -- a failed apply is a lost update, which a rebuild repairs
             log.warning("due-state delta failed to apply for %s", self.root, exc_info=True)
+            with self.lock:
+                self.failed_apply = True
             return payload, False
         finally:
             _DRAINING.reset(token)
@@ -714,6 +727,7 @@ class _Projection:
 
             delay = 1.0
             try:
+                self._hold_off()
                 while not self.stopping:
                     try:
                         with background_scope(self.root), library_scope():
@@ -732,6 +746,22 @@ class _Projection:
                     due_state._WARMING.discard(str(self.root))
 
         threading.Thread(target=run, name="exomem-due-state-rebuild", daemon=True).start()
+
+    def _hold_off(self) -> None:
+        """Start a rebuild that a failed apply asked for no sooner than ``FAILED_APPLY_REBUILD_SECONDS``
+        after the last such rebuild ended.
+
+        A delta that fails on every apply would otherwise keep rebuilds of the whole projection
+        running back to back while saves land. The lost update stays marked while the rebuild
+        waits, and the rebuild then reads every commit up to its snapshot, so the wait costs
+        staleness that readers are told of, not an update.
+        """
+        with self.lock:
+            while not self.stopping and self.failed_apply and self.failed_rebuild_at is not None:
+                remaining = self.failed_rebuild_at + FAILED_APPLY_REBUILD_SECONDS - time.monotonic()
+                if remaining <= 0:
+                    break
+                self.lock.wait(min(remaining, 1.0))
 
     def _may_wait(self) -> bool:
         """Whether this thread may wait for the drainer: the store thread and the drainer never do."""
@@ -773,14 +803,25 @@ class _Projection:
             self.building += 1
             lost_count = self.lost_count
             publishes = self.publishes
+            answers_failed = self.failed_apply
+            if answers_failed:
+                # This build reads every commit whose apply failed, so it answers them all. The
+                # next rebuild that a failure asks for waits from this one's end.
+                self.failed_apply, self.failed_rebuild_at = False, float("inf")
         try:
             points, payload = self._build_served(build)
         except BaseException:
             with self.lock:
                 self.building -= 1
+                if answers_failed:
+                    # Not answered: the retry rebuilds for these failures without a wait.
+                    self.failed_apply, self.failed_rebuild_at = True, None
+                    self.lock.notify_all()
             raise
         with self.lock:
             self.building -= 1
+            if answers_failed:
+                self.failed_rebuild_at = time.monotonic()
             self.handed = (payload, points, lost_count)
             self.lock.notify_all()
             deadline = time.monotonic() + (wait if wait is not None else 1e9)

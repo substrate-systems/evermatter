@@ -38,7 +38,7 @@ from typing import TYPE_CHECKING, Literal
 from . import __version__, cuda_containment, install_info, media_types, process_memory
 from .cli_ops import OpError
 from .collection_store.ownership import reader as ownership_reader
-from .kbdir import managed_join, managed_root, managed_root_rel
+from .kbdir import managed_join, managed_root, managed_root_label
 
 if TYPE_CHECKING:
     from .writer_lease import LeaseConfig
@@ -481,7 +481,7 @@ def _resolve_vault(vault: str | None) -> tuple[Path | None, DoctorCheck]:
             "fail",
             f"{path} contains no Evermatter schema contract "
             f"(looked in .exomem/schema/ and {managed_join('_Schema/')}).",
-            f"Pass the vault root, not the {managed_root_rel()} folder. For a new vault, run "
+            f"Pass the vault root, not the {managed_root_label()} folder. For a new vault, run "
             "`uv run python -m exomem init --vault <path>`.",
         )
     return path, _check("vault.path", "pass", f"Vault found at {path}.")
@@ -626,15 +626,28 @@ def _check_schema_files(vault_root: Path | None) -> list[DoctorCheck]:
     return checks
 
 
-def _check_vault_layout(vault_root: Path | None) -> list[DoctorCheck]:
+def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> list[DoctorCheck]:
     """Report the vault's layout, and warn on whatever leaves it unsettled; it never refuses.
 
-    A vault-root schema folder with no layout record is a warning that names the record to
-    write: no other code reads the layout yet, so nothing here may fail on it. A remedy means a
-    person should act, so it is the single test between a pass and a warning.
+    The layout is read from a vault, so a failed `vault.path` check leaves nothing to read: the
+    check then warns that no layout was read, and never reports `nested` for a folder that is
+    no vault. Otherwise the warning follows the layout's state (`layout_report.settled`): an
+    unresolved or unknown layout, a second schema folder (beside the record, or beside the
+    wrapper's when there is no record), or an `unmanaged` entry that holds a product name (or a
+    check of it that could not run) is not settled, whether or not the report found a remedy to name.
     """
     if vault_root is None:
         return []
+    if vault_check.status != "pass":
+        return [
+            _check(
+                "vault.layout",
+                "warn",
+                f"The layout was not read: the {vault_check.id} check did not pass, so there is no vault to read.",
+                f"Fix {vault_check.id} first; the layout is checked once it passes.",
+                details={"layout": None, "depends_on": vault_check.id},
+            )
+        ]
     from . import layout_report
 
     found = layout_report.report(vault_root)
@@ -644,7 +657,7 @@ def _check_vault_layout(vault_root: Path | None) -> list[DoctorCheck]:
     return [
         _check(
             "vault.layout",
-            "warn" if remedy else "pass",
+            "pass" if layout_report.settled(found) else "warn",
             outcome,
             remedy,
             details=facts,
@@ -661,6 +674,7 @@ def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
     """
     if vault_root is None:
         return []
+    from .layout import LayoutError
     from .vault import (
         FILENAME_STYLES,
         InvalidSlugError,
@@ -670,6 +684,17 @@ def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:
 
     try:
         style, source = filename_style_source(vault_root)
+    except LayoutError:
+        # The registry that holds the style sits in the schema folder, which an unsettled layout cannot locate.
+        return [
+            _check(
+                "vault.filename_style",
+                "warn",
+                "The filename style was not read: the vault layout is not resolved, so the registry that holds it cannot be found.",
+                "Fix vault.layout first; the style is checked once the layout resolves.",
+                details={"style": None, "depends_on": "vault.layout"},
+            )
+        ]
     except UnparseableFilenameStyleError as error:
         return [
             _check(
@@ -3102,6 +3127,60 @@ def _check_ocr_always_langs() -> DoctorCheck | None:
     )
 
 
+def _check_ocr_second_reader() -> list[DoctorCheck]:
+    """When the second OCR reader is set, say whether it can run and which scripts it reads.
+
+    It reads `ocr_second_reader.diagnose`, the same decision the read path makes, and hashes the model
+    files without downloading one. Unset or off, there is nothing to report.
+    """
+    from . import env_compat, extract, ocr_models, ocr_second_reader
+
+    variable = env_compat.emitted_name(ocr_second_reader.SETTING_ENV)
+    always = env_compat.emitted_name(ocr_models.ALWAYS_LANGS_ENV)
+    diagnosis = ocr_second_reader.diagnose(tesseract_cmd=extract.resolve_tesseract_cmd())
+    if diagnosis is None:
+        return []
+    details = {
+        "setting": diagnosis.value,
+        "scripts": list(diagnosis.scripts),
+        "runnable": list(diagnosis.runnable),
+        "unshipped": list(diagnosis.unshipped),
+    }
+    checks = [
+        _check(
+            "ocr.second_reader", "warn",
+            f"{variable} names {name!r}, which the second reader does not ship, so it reads no {name} text.",
+            f"Remove {name!r} from {variable}, or use `on` for every shipped script.",
+            details=details,
+        )
+        for name in diagnosis.unshipped
+    ]
+    remedies = {
+        "extra": f"Install the `{ocr_second_reader.EXTRA}` extra of the Evermatter package (a managed service gets it with the `media` profile), then restart.",
+        "version": f"Install the `{ocr_second_reader.EXTRA}` extra, which pins the RapidOCR version the entry was measured on, then restart.",
+        "model-file": f"Reinstall the `{ocr_second_reader.EXTRA}` extra so the RapidOCR wheel's model files are the pinned ones.",
+        "artifact": "The reader fetches the served Cyrillic artifact itself when it is published and reachable; until then name only the scripts that run.",
+        "always-read": f"Set {always} to installed Tesseract models, because the second reader reads after that pass.",
+        "cloud": f"Remove {variable} from the cell's environment.",
+    }
+    checks.extend(
+        _check(
+            "ocr.second_reader", "warn",
+            f"The second OCR reader cannot run as set: {problem.detail}.",
+            remedies[problem.cause],
+            details=details,
+        )
+        for problem in diagnosis.problems
+    )
+    if diagnosis.runnable and not diagnosis.problems:
+        checks.append(_check(
+            "ocr.second_reader", "pass",
+            f"The second OCR reader reads {', '.join(diagnosis.runnable)} text in pictures.",
+            details=details,
+        ))
+    return checks
+
+
 def _check_remote_env() -> list[DoctorCheck]:
     required = {
         "EXOMEM_BASE_URL": "Set the public HTTPS base URL, e.g. https://kb.example.com.",
@@ -4778,7 +4857,7 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
         _check_package_import(),
         vault_check,
         *_check_schema_files(vault_root),
-        *_check_vault_layout(vault_root),
+        *_check_vault_layout(vault_root, vault_check),
         *_check_filename_style(vault_root),
         _check_repo_env(),
         _check_registry(),
@@ -4852,6 +4931,7 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
             _check_dependency("markitdown", "media"),
             _check_tesseract(required=profile == "media"),
             *filter(None, [_check_ocr_always_langs()]),
+            *_check_ocr_second_reader(),
             _check_asr_backend(),
             _check_asr_prewarm(),
         ])

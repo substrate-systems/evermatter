@@ -6,5 +6,5 @@
 ## 2. Delivery
 
 - [x] 2.1 Add one sentence to the shipped skill's `vault-care.md` and a `user-notes/` entry. Run the scoped suites and the guard modules in `tests/pr_guard_modules.txt`.
-- [ ] 2.2 After release, run the job on the owner's vault outside an install window: preview, then ask the owner's go with the exact count, sample pages and the kept `.md.bin` name, then write, then preview again and report the counts of extracted, pending and failed pages.
-- [ ] 2.3 Synchronise the delta into the canonical spec and archive this change.
+- [x] 2.2 After release, run the job on the owner's vault outside an install window: preview, then ask the owner's go with the exact count, sample pages and the kept `.md.bin` name, then write, then preview again and report the counts of extracted, pending and failed pages. Evidence: a private run record.
+- [x] 2.3 Synchronise the delta into the canonical spec and archive this change.
