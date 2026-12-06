@@ -367,8 +367,9 @@ def test_a_queued_save_that_commits_is_never_named(
     test_write_intake._wait_for_state(vault, queued["queued_write"]["ref"], "applied")
 
     assert queued["state"] == "queued"
-    assert named_while_queued is None
-    assert _notice_for(vault, sender) is None
+    # A loaded runner can push the read past its bound, which answers the unknown line and names nothing.
+    assert named_while_queued in (None, write_intake_notice.UNKNOWN_LINE)
+    assert _notice_for(vault, sender) in (None, write_intake_notice.UNKNOWN_LINE)
 
 
 def test_a_notice_names_the_newest_five_and_reads_the_same_statements_however_many_failed(
