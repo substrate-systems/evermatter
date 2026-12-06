@@ -649,6 +649,8 @@ class _Claim:
     #: refused others. The next replay commits only the refused files and carries the stored outcomes.
     progress: dict[str, Any] | None = None
     requeued_refusal: str | None = None
+    #: The save was stored before the issuer could verify its login (`write_intake_capacity.hold_unverified`).
+    unverified: bool = False
 
 
 @dataclass
@@ -1715,6 +1717,7 @@ def _claim_head(vault_root: Path) -> _Claim | float | None:
                     replay_digest=row["replay_digest"] if "replay_digest" in row.keys() else None,
                     progress=_progress(row) if inputs is not None else None,
                     requeued_refusal=row["error_code"] if row["state"] == QUEUED and not row["commit_reached"] else None,
+                    unverified="unverified_login" in row.keys() and row["unverified_login"] is not None,
                 )
                 break
     except FileNotFoundError:
@@ -1919,7 +1922,9 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
                 raise _unproved_replay_effect()
             return (FAILED, LOGIN_REVOKED, {
                 "code": LOGIN_REVOKED,
-                "message": "the login that sent this save has ended, so the service did not apply it",
+                "message": ("the service could not verify the login that sent this save when it arrived, and found "
+                            "the login not valid before the save ran, so it did not apply it" if claim.unverified
+                            else "the login that sent this save has ended, so the service did not apply it"),
                 "remediation": "Sign in again and send the save again with its arguments below.",
                 "committed": False,
             })
@@ -2138,9 +2143,10 @@ def _finish_gave_up(vault_root: Path, claim: _Claim, code: str, *, proved_no_eff
 
 def _gave_up(code: str) -> dict[str, Any]:
     """The failure of a save with no effect that retryable refusals held at the head of the queue past the head wait."""
+    held = "could not verify the login that sent this save" if code == LOGIN_UNREADABLE else "retried this save"
     return {
         "code": code,
-        "message": f"the service retried this save for {_head_wait_text()} and gave up so the saves behind it can run",
+        "message": f"the service {held} for {_head_wait_text()} and gave up so the saves behind it can run",
         "remediation": "Send the same save again once the service is available. It queues again under this reference.",
         "committed": False,
     }
@@ -2864,10 +2870,13 @@ class Admission:
         now = time.time()
 
         def reopen() -> tuple[sqlite3.Row | None, int | None, bool]:
+            from . import write_intake_capacity
+
             with _write(self.drainer.vault_root) as conn:
                 reopened = _requeue_at_tail(conn, intake_id, self.origin, self.origin_ttl, now)
                 if reopened:
                     self._enforce_capacity(conn)
+                    write_intake_capacity.forget_unverified(conn, intake_id)
                 row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake "
                                    "WHERE id = ?", (intake_id,)).fetchone()
                 open_row = row is not None and row["state"] in _OPEN_STATES
@@ -2907,9 +2916,7 @@ class Admission:
         receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started,
                                                                      settles_through=settles_through,
                                                                      hold_head=hold_head, verified=verified))
-        if verified:
-            _release_admission(principal)
-        # Otherwise the reply names only the save that this call sent, so it needs no receipt release check.
+        _release_admission(principal, verified=verified)
         return receipt
 
     def _accept_source(self, call: Callable[[], Any]) -> dict[str, Any]:
@@ -2931,8 +2938,9 @@ class Admission:
         if self.source_mode == "recover" and not has_receipts:
             self.drainer.note_no_source_receipts()
             return call()
-        # Refuse an ended login before fetching; `_publish_source` checks again for the receipt it writes.
-        verified = _admit_login(effective_principal())
+        # A fetched Source is refused retryably while its login check cannot finish: no link is fetched for a login
+        # that the issuer has not verified, and the receipt keeps no signed link that a replay could fetch later.
+        _check_admission_authority(effective_principal(), accepted=False)
         validate_fetched_source_admission(self.arguments)
         max_bytes = fetch_budget().max_total_bytes
         if self.source_mode == "recover" or retained_bytes > 0:
@@ -2941,8 +2949,7 @@ class Admission:
                 if borrowed.files:
                     manifest = inputs.Preparation("", borrowed.files).manifest(borrowed.refusals)
                     replay = inputs.source_replay(self.arguments, manifest)
-                    content = self._source_content_key(replay.content_identity)
-                    if (winner := self._link_source_alias(content, verified=verified)) is not None:
+                    if (winner := self._link_source_alias(self._source_content_key(replay.content_identity))) is not None:
                         return self._source_receipt(winner)
                 if self.source_mode == "recover" or not borrowed.files:
                     with inputs.source_attempt(vault_root, borrowed):
@@ -2977,13 +2984,12 @@ class Admission:
             raise _scoped_retry_unavailable()
         return content.intake_key
 
-    def _link_source_alias(self, content: str, *, verified: bool) -> str | None:
+    def _link_source_alias(self, content: str) -> str | None:
         from . import write_intake_inputs as inputs
 
         with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
             winner = inputs.bind_source_receipt(conn, self.origin, content, None)
             if winner is not None:
-                _refuse_unverified_resend(verified)
                 self._require_source_binding(conn, winner)
             return winner
 
@@ -2992,7 +2998,7 @@ class Admission:
         if not write_intake_access.exact_lookup_matches(conn, binding, self.principal, self.receipt_scopes):
             raise _receipt_unavailable()
 
-    def _source_receipt(self, intake_id: str, *, accepted: bool = False, verified: bool = True) -> dict[str, Any]:
+    def _source_receipt(self, intake_id: str, *, accepted: bool = False) -> dict[str, Any]:
         from .governance.principal import effective_principal
 
         if not accepted:
@@ -3001,10 +3007,10 @@ class Admission:
             self._require_source_binding(conn, intake_id)
             row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake WHERE id = ?",
                                (intake_id,)).fetchone()
-        if not accepted:
-            self._check_receipt_access()
-        elif verified:
+        if accepted:
             _release_admission(effective_principal())
+        else:
+            self._check_receipt_access()
         if row["state"] in _OPEN_STATES:
             return _receipt(row, position=None)
         if row["state"] == APPLIED:
@@ -3019,7 +3025,7 @@ class Admission:
         from . import write_intake_inputs as inputs
         from .governance.principal import effective_principal
 
-        verified = _admit_login(effective_principal())
+        _check_admission_authority(effective_principal(), accepted=False)
         intake_id = uuid.uuid4().hex
         now, inserted = time.time(), False
         self.drainer.begin_insert()
@@ -3029,7 +3035,6 @@ class Admission:
                 if winner != intake_id:
                     # Do not create an alias to another login's receipt.
                     assert winner is not None
-                    _refuse_unverified_resend(verified)
                     self._require_source_binding(conn, winner)
                 else:
                     if self._insert_row(conn, intake_id, now, "before_dispatch", encoded=_json(arguments),
@@ -3047,7 +3052,7 @@ class Admission:
             self.drainer.end_insert()
         if inserted:
             _journal_queued(self, intake_id, "before_dispatch", started)
-        return self._source_receipt(winner, accepted=inserted, verified=verified)
+        return self._source_receipt(winner, accepted=inserted)
 
     def _accept_once(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None,
                      hold_head: bool = False, verified: bool) -> dict[str, Any]:
@@ -3127,6 +3132,8 @@ class Admission:
                     raise _scoped_retry_unavailable()
                 return _RetainedClaim(retained["id"], retained["state"], now), None
             self._enforce_capacity(conn)
+            if not verified:
+                self._hold_unverified(conn, intake_id)
             if settles_through is not None:
                 _add_replay_key(conn)
                 # The identical claim may already have written, so the receipt starts as commit unconfirmed. One
@@ -3154,6 +3161,17 @@ class Admission:
         from .write_intake_inputs import without_download_links
 
         return _json(without_download_links(self.arguments))
+
+    def _hold_unverified(self, conn: sqlite3.Connection, intake_id: str) -> None:
+        from . import write_intake_capacity
+
+        if not write_intake_capacity.hold_unverified(conn, intake_id, write_intake_access.recorded_scope(self.principal)):
+            raise _UnverifiedCapacityRefusal(
+                "WRITE_INTAKE_BUSY", "the save queue holds as many saves from this login as it keeps before the "
+                "service verifies the login",
+                "Retry the same request after the service verifies this login or finishes its earlier saves.",
+                details={"status": "retryable", "committed": False, "cause": "write_intake_unverified_full"},
+            )
 
     def _enforce_capacity(self, conn: sqlite3.Connection) -> None:
         from . import write_intake_capacity
@@ -3583,6 +3601,8 @@ class ReceiptDelivery:
 
     receipt: bool = False
     admission: bool = False
+    #: The reply accepts a new save whose admission check could not finish; it names only that save.
+    unverified: bool = False
     #: The vault and caller scopes whose `unsettled_writes` block the reply carries after release.
     unsettled: tuple[Path, tuple[str, ...]] | None = None
     reference_started: float | None = None
@@ -3613,7 +3633,11 @@ class ReceiptDelivery:
         if not has_unsettled and not self.receipt:
             return False
         if self.admission:
-            _check_admission_authority(principal, accepted=True)
+            state = _admission_state(principal)
+            if self.unverified and state is auth_sessions.OriginLogin.UNREADABLE:
+                # The save's own receipt still leaves; an `unsettled_writes` block is added as unknown.
+                return False
+            _require_login(state, write=True, accepted=True)
         else:
             with write_intake_access.receipt_issuer_binding(self.read_reservation):
                 state = write_intake_access.release_state(principal)
@@ -3652,6 +3676,12 @@ def receipt_delivery(
         _RECEIPT_DELIVERY.reset(token)
         if delivery.read_reservation is not None:
             delivery.read_reservation.close()
+
+
+def unverified_acceptance() -> bool:
+    """Whether this call's reply accepts a save whose login check could not finish, so it may name nothing else."""
+    delivery = _RECEIPT_DELIVERY.get()
+    return delivery is not None and delivery.unverified
 
 
 def prepare_reference_result(result: Any) -> Any:
@@ -4286,9 +4316,10 @@ class _StatusUnavailable(_ReceiptUnavailable):
 def refuses_login(error: BaseException) -> bool:
     """Whether `error` refused the caller's login, as not valid or not verifiable now.
 
-    That is an authority refusal, so the seam keeps no input for it.
+    That is an authority refusal, so the seam keeps no input for it. A refusal over the bound of saves stored before
+    their login is verified is one too: keeping its input would spend the kept capacity that every login shares.
     """
-    return isinstance(error, _ReceiptUnavailable)
+    return isinstance(error, _ReceiptUnavailable | _UnverifiedCapacityRefusal)
 
 
 class _ReceiptCountsUnavailable(Exception):
@@ -4364,16 +4395,23 @@ def _check_login(
         delivery.receipt = True
 
 
-def _release_admission(principal: RequestPrincipal) -> None:
+def _release_admission(principal: RequestPrincipal, *, verified: bool = True) -> None:
+    """Mark the reply of a new save for the transport's bounded release check, or run that check now."""
     delivery = _RECEIPT_DELIVERY.get()
     if delivery is not None and write_intake_access.needs_authoritative_release(principal):
         delivery.receipt = delivery.admission = True
-    else:
+        delivery.unverified = delivery.unverified or not verified
+    elif verified:
         _check_admission_authority(principal, accepted=True)
+    # Otherwise the reply names only the save that this call sent, so a check that cannot finish withholds nothing.
 
 
 class _IntakeCapacityRefusal(OpError):
     """An intake producer could not retain another save."""
+
+
+class _UnverifiedCapacityRefusal(_IntakeCapacityRefusal):
+    """A login whose check could not finish already holds its bound of open saves (`write_intake_capacity`)."""
 
 
 def _intake_capacity_refusal(*, ready: bool) -> _IntakeCapacityRefusal:

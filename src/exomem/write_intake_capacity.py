@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from dataclasses import dataclass
 
@@ -60,6 +61,43 @@ def fits(conn: sqlite3.Connection, *, max_open: int, max_bytes: int) -> bool:
     """Check the inclusive limits after a proposed insert, before its transaction commits."""
     current = usage(conn)
     return current.open_saves <= max_open and current.retained_bytes <= max_bytes
+
+
+#: The open saves one login may hold before the service verifies it. They are stored before the issuer check,
+#: so without this bound one login whose check cannot finish could fill the queue that other logins share.
+_UNVERIFIED_PER_LOGIN = 8
+_UNVERIFIED_INDEX = ("CREATE INDEX IF NOT EXISTS intake_unverified_open ON intake(unverified_login) "
+                     "WHERE unverified_login IS NOT NULL AND state IN ('queued', 'applying')")
+
+
+def unverified_limit() -> int:
+    """The configured bound on one login's open saves that are stored before its login is verified."""
+    try:
+        value = int(os.environ.get("EXOMEM_WRITE_INTAKE_MAX_UNVERIFIED_PER_LOGIN", str(_UNVERIFIED_PER_LOGIN)))
+    except ValueError:
+        return _UNVERIFIED_PER_LOGIN
+    return value if 0 < value < 2**63 else _UNVERIFIED_PER_LOGIN
+
+
+def hold_unverified(conn: sqlite3.Connection, intake_id: str, login: str) -> bool:
+    """Mark a new save as stored before its login was verified, in the caller's write transaction.
+
+    Returns whether `login` stays within `unverified_limit` with this save; the caller rolls back when it does not.
+    """
+    if "unverified_login" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
+        conn.execute("ALTER TABLE intake ADD COLUMN unverified_login TEXT")
+    conn.execute(_UNVERIFIED_INDEX)
+    conn.execute("UPDATE intake SET unverified_login = ? WHERE id = ?", (login, intake_id))
+    # The literal states match the partial index, so the count reads only this login's open entries.
+    held = conn.execute("SELECT COUNT(*) FROM intake WHERE unverified_login = ? AND state IN ('queued', 'applying')",
+                        (login,)).fetchone()[0]
+    return held <= unverified_limit()
+
+
+def forget_unverified(conn: sqlite3.Connection, intake_id: str) -> None:
+    """Clear the mark of a save that an admission which verified its login queues again."""
+    if "unverified_login" in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
+        conn.execute("UPDATE intake SET unverified_login = NULL WHERE id = ?", (intake_id,))
 
 
 def _open_charge(row: str, open_states: str) -> str:
