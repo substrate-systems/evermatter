@@ -9516,8 +9516,13 @@ def _request_caller_unfiltered(vault_root: Path, keep: Callable[[str], bool], pu
 
 
 class CutRelease:
-    """A listing's release filter: the request caller's `released_pages` cut decides each page that the store holds,
-    and the reader's own `keep` decides any other path (D9)."""
+    """A reader's release filter: the request caller's page cut decides each page that the store holds, and the
+    reader's own `keep` decides any other path (D9).
+
+    It is the one wrapper every cut reader uses: it carries what a consumer reads off `keep` beside the path decision,
+    the Planning-row release (`plan_rows`, which `working_set_resolve.anchor_visible` reads) and the declared purpose,
+    so a plan anchor whose row the store withholds stays withheld behind a cut.
+    """
 
     __slots__ = ("cut", "keep")
 
@@ -9527,6 +9532,14 @@ class CutRelease:
 
     def __call__(self, path: str) -> bool:
         return self.cut.admits(path, self.keep)
+
+    @property
+    def plan_rows(self) -> Any:
+        return getattr(self.keep, "plan_rows", None)
+
+    @property
+    def purpose(self) -> str | None:
+        return getattr(self.keep, "purpose", None)
 
 
 def cut_release_filter(vault_root: Path, keep: Callable[[str], bool] | None) -> Callable[[str], bool] | None:

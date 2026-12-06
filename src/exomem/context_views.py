@@ -577,7 +577,7 @@ def _world(
         cut = None if visible is None else egress.request_caller_cut(catalogue.vault_root, visible, caller.purpose)
         # The caller's cut decides an entry path or plan ref on a page that the store holds by set membership (D9);
         # every other path keeps the caller's own decision.
-        sees = visible if cut is None else (lambda path: cut.admits(path, visible))
+        sees = visible if cut is None else egress.CutRelease(cut, visible)
         # A page the collection store owns is decided on the store thread. Naming every entry that the cut leaves
         # to the command first lets the first such decision answer all of them in one store request, not one per entry.
         published_admission.announce(

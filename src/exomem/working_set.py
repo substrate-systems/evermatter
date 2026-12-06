@@ -2366,7 +2366,7 @@ def _task_entries(vault_root: Path, catalogue: Any, caller: Any) -> list[Any]:
 
     keep = egress.release_walk_filter(vault_root, purpose=caller.purpose)
     cut = None if keep is None else egress.request_caller_cut(vault_root, keep, caller.purpose)
-    page_visible = keep if cut is None else (lambda path: cut.admits(path, keep))
+    page_visible = keep if cut is None else egress.CutRelease(cut, keep)
     visible = caller.visible
     seen = None if visible is None else egress.request_caller_cut(vault_root, visible, caller.purpose)
     sees = visible if seen is None else (lambda path: seen.admits(path, visible))
@@ -5113,21 +5113,24 @@ def _follow_up_packet(
     )
 
 
-def _anchor_cut(root: Path, purpose: str | None):
+def _anchor_cut(root: Path, purpose: str | None, visible: Callable[[str], bool]):
     """The filtering caller's `released_pages` cut for its anchors (D9), or
-    None when the caller's view decides each anchor (no store request, or
-    admission rows behind) or nothing is withheld from it."""
-    from .vault_store import read as store_read
+    None when `visible` is not provably the request caller's own view, or the
+    caller's view decides each anchor (no store request, or admission rows
+    behind) or nothing is withheld from it (`egress.request_caller_cut`)."""
+    from .governance import egress
 
-    return store_read.sidecar_cut(root, "released_pages", purpose=purpose)
+    return egress.request_caller_cut(root, visible, purpose)
 
 
 def _anchor_sees(
     root: Path, purpose: str | None, visible: Callable[[str], bool] | None
 ) -> Callable[[str], bool] | None:
     """`visible` as it decides an index row: by the caller's page cut where it has one."""
-    cut = _anchor_cut(root, purpose) if visible is not None else None
-    return visible if cut is None else partial(cut.admits, check=visible)
+    cut = _anchor_cut(root, purpose, visible) if visible is not None else None
+    from .governance import egress
+
+    return visible if cut is None else egress.CutRelease(cut, visible)
 
 
 def _reader_view(root: Path, purpose: str | None):
@@ -5359,8 +5362,10 @@ def _compile_packet(
     # and only an anchor outside the store's pages takes the view's own
     # decision. Its neighbourhoods lose the cut's withheld pages the same way,
     # before any cap, count or ranking reads them.
-    anchor_cut = _anchor_cut(root, purpose) if visible is not None else None
-    sees = visible if anchor_cut is None else partial(anchor_cut.admits, check=visible)
+    from .governance import egress
+
+    anchor_cut = _anchor_cut(root, purpose, visible) if visible is not None else None
+    sees = visible if anchor_cut is None else egress.CutRelease(anchor_cut, visible)
     # "Missing or stale profiles SHALL report their state": `current` (live
     # watcher, complete delta), `partial` (no watcher: governed activity only),
     # `seeded`, `behind` (a reconcile is pending) or `empty`. The session start

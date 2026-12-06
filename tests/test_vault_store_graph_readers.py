@@ -2297,7 +2297,8 @@ def test_a_new_caller_views_first_find_checks_content_floors_only_for_exception_
             restrict_external(stored, f'tags: ["{cohort}"]')
         first = admission_sample(stored, "few withheld", "find")
         warm = admission_sample(stored, "few withheld", "find")
-        assert first["publication_decisions"] > links
+        # A store-mode find takes its admission from the page cut and publishes no verdict (D9).
+        assert first["publication_decisions"] == 0, first
         assert first["content_floor_checks"] == warm["content_floor_checks"], (first, warm)
         assert warm["ownership_classifications"] == warm["distinct_classified"], warm
 

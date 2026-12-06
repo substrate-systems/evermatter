@@ -15834,7 +15834,8 @@ class LexicalStore:
             if plans is not None and refs_by_rowid is not None and matched > _OCCURRENCE_TRANSPORT_BATCH:
                 bound = matched * corpus.pages // (corpus.pages + matched)
                 candidates_first = conn.execute(
-                    f"SELECT u.rowid FROM semantic_units u{page_join} WHERE {where} LIMIT ?", [*params, bound + 1],
+                    f"SELECT u.rowid FROM {lexical_source(conn, 'semantic_units')} u{page_join} WHERE {where} LIMIT ?",
+                    [*params, bound + 1],
                 ).fetchall()
                 if len(candidates_first) <= bound:
                     proposed_refs = {

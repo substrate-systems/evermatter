@@ -1188,49 +1188,30 @@ def compute_subindex_writes(
     from .vault_store import read as store_read
 
     admitted = connector_boundary.effect_admission(vault_root)
-    kb = kb_root(vault_root)
     writes: list[PlannedWrite] = []
     planned_bases = {
         page_relative_path(path, vault_root): write for path, write in (base_writes or {}).items()
     }
 
-    sources_dir = kb / "Sources"
     compiled_parent = note_types.compiled_parent()
-    notes_dir = kb.joinpath(*compiled_parent)
-    # The Notes hub (`Notes/index.md` and its per-folder sections) exists only below the `Notes/` parent of a
-    # `nested` vault. In `root` the compiled areas sit at the managed root, beside the top index.
-    has_notes_hub = bool(compiled_parent)
-    entities_dir = kb / "Entities"
     entity_registry = load_entity_types(vault_root)
     home_set = homes.load(vault_root)
     notes_owners = _notes_owners(home_set, vault_root)
+    areas = _listing_areas(vault_root, notes_owners)
+    sources_dir, notes_dir, entities_dir, has_notes_hub = areas.sources, areas.notes, areas.entities, areas.has_notes_hub
     count_dirs: tuple[Path, ...] = (notes_dir, entities_dir)
     if sources_counts is None:
         count_dirs = (sources_dir, *count_dirs)
-    only = _compiled_areas_only(notes_owners)
     with call_spans.span("indexes.stored_folder_counts"):
-        stored_folders = _stored_index_folders(
-            *count_dirs, vault_root=vault_root, only=None if only is None else {notes_dir: only}
-        ) or {}
+        stored_folders = _stored_index_folders(*count_dirs, vault_root=vault_root, only=areas.only) or {}
 
-    if sources_counts is None:
-        with call_spans.span("indexes.source_census"):
-            sources_counts = _count_sources(
-                sources_dir, stored_folders=stored_folders.get(sources_dir), vault_root=vault_root
-            )
-    else:
-        sources_counts = dict(sources_counts)
-    notes_folders = stored_folders.get(notes_dir)
-    notes_counts = _count_notes(
-        notes_dir, home_set=home_set, stored_folders=notes_folders, vault_root=vault_root
-    )
-    entities_counts = _count_entities(
-        entities_dir, registry=entity_registry,
-        stored_folders=stored_folders.get(entities_dir), vault_root=vault_root,
-    )
-    notes_by_subfolder = (
-        _count_notes_by_subfolder(notes_dir, stored_folders=notes_folders) if has_notes_hub else {}
-    )
+    with call_spans.span("indexes.source_census"):
+        counts = _listing_counts(
+            vault_root, areas, stored_folders, home_set=home_set, registry=entity_registry,
+            sources_counts=sources_counts,
+        )
+    sources_counts, notes_counts = counts.sources, counts.notes
+    entities_counts, notes_by_subfolder = counts.entities, counts.notes_by_subfolder
 
     # Virtually count each pending path so the index shows post-write state.
     for raw_path in pending_paths or []:
@@ -1265,10 +1246,8 @@ def compute_subindex_writes(
     if top_index_text is not None:
         new_top_text = _rewritten_in_place(
             top_index_text,
-            lambda logical: _rewrite_top_index_notes_and_entities_counts(
-                _rewrite_sources_count(logical, counts=sources_counts),
-                notes_counts=notes_counts,
-                entities_counts=entities_counts,
+            lambda logical: _render_listing(
+                "top", logical, counts, vault_root=vault_root, owners=notes_owners, registry=entity_registry
             ),
         )
         new_top_text = render_wikilinks_for_vault(new_top_text, vault_root)
@@ -1288,12 +1267,9 @@ def compute_subindex_writes(
             with call_spans.span("indexes.sources_render"):
                 new = _rewritten_in_place(
                     base,
-                    lambda logical: _replace_by_type_section(
-                        logical,
-                        folder_title="Articles",
-                        folder_description=_LEGACY_FOLDER_DESCRIPTIONS["Articles"],
-                        counts=sources_counts,
-                        vault_root=vault_root,
+                    lambda logical: _render_listing(
+                        "sources", logical, counts, vault_root=vault_root, owners=notes_owners,
+                        registry=entity_registry,
                     ),
                 )
                 new = render_wikilinks_for_vault(new, vault_root)
@@ -1320,11 +1296,8 @@ def compute_subindex_writes(
             base = base_write.content if base_write is not None else current
             new = _rewritten_in_place(
                 base,
-                lambda logical: _refresh_notes_subindex_text(
-                    logical,
-                    counts_by_type=notes_counts,
-                    counts_by_subfolder=notes_by_subfolder,
-                    owners=notes_owners,
+                lambda logical: _render_listing(
+                    "notes", logical, counts, vault_root=vault_root, owners=notes_owners, registry=entity_registry
                 ),
             )
             new = render_wikilinks_for_vault(new, vault_root)
@@ -1347,9 +1320,8 @@ def compute_subindex_writes(
             base = base_write.content if base_write is not None else current
             new = _rewritten_in_place(
                 base,
-                lambda logical: _refresh_entities_subindex_text(
-                    logical,
-                    counts_by_type=entities_counts,
+                lambda logical: _render_listing(
+                    "entities", logical, counts, vault_root=vault_root, owners=notes_owners,
                     registry=entity_registry,
                 ),
             )
@@ -1362,6 +1334,100 @@ def compute_subindex_writes(
                 ))
 
     return writes, new_top_text
+
+
+@dataclass(frozen=True)
+class _ListingAreas:
+    """The folders that the generated listings count, as the owner refresh and a restricted read both take them."""
+
+    sources: Path
+    notes: Path
+    entities: Path
+    # The Notes hub (`Notes/index.md` and its per-folder sections) exists only below the `Notes/` parent of a
+    # `nested` vault. In `root` the compiled areas sit at the managed root, beside the top index.
+    has_notes_hub: bool
+    # In `root` the Notes area is the managed root, narrowed to the compiled areas.
+    only: Mapping[Path, tuple[str, ...]] | None
+
+
+def _listing_areas(vault_root: Path, notes_owners: tuple[_NotesOwner, ...]) -> _ListingAreas:
+    kb = kb_root(vault_root)
+    compiled_parent = note_types.compiled_parent()
+    notes_dir = kb.joinpath(*compiled_parent)
+    only = _compiled_areas_only(notes_owners)
+    return _ListingAreas(
+        sources=kb / "Sources", notes=notes_dir, entities=kb / "Entities", has_notes_hub=bool(compiled_parent),
+        only=None if only is None else {notes_dir: only},
+    )
+
+
+@dataclass
+class _ListingCounts:
+    """The counts that the generated listings show: by Sources folder, Notes owner, entity type and Notes folder."""
+
+    sources: dict[str, int]
+    notes: dict[str, int]
+    entities: dict[str, int]
+    notes_by_subfolder: dict[str, dict[str, int]]
+
+
+def _listing_counts(
+    vault_root: Path,
+    areas: _ListingAreas,
+    stored_folders: Mapping[Path, Mapping[str, int]],
+    *,
+    home_set: homes.HomeSet,
+    registry: EntityTypeRegistry,
+    sources_counts: Mapping[str, int] | None = None,
+) -> _ListingCounts:
+    """The listings' counts over ``stored_folders`` (`_stored_index_folders`), or over disk for an area it lacks."""
+    sources = (
+        _count_sources(areas.sources, stored_folders=stored_folders.get(areas.sources), vault_root=vault_root)
+        if sources_counts is None else dict(sources_counts)
+    )
+    notes_folders = stored_folders.get(areas.notes)
+    return _ListingCounts(
+        sources=sources,
+        notes=_count_notes(areas.notes, home_set=home_set, stored_folders=notes_folders, vault_root=vault_root),
+        entities=_count_entities(
+            areas.entities, registry=registry, stored_folders=stored_folders.get(areas.entities),
+            vault_root=vault_root,
+        ),
+        notes_by_subfolder=(
+            _count_notes_by_subfolder(areas.notes, stored_folders=notes_folders) if areas.has_notes_hub else {}
+        ),
+    )
+
+
+def _render_listing(
+    kind: str,
+    logical: str,
+    counts: _ListingCounts,
+    *,
+    vault_root: Path,
+    owners: tuple[_NotesOwner, ...],
+    registry: EntityTypeRegistry,
+) -> str:
+    """A generated index's text (`top`, `sources`, `notes` or `entities`) with ``counts`` written into it."""
+    if kind == "top":
+        return _rewrite_top_index_notes_and_entities_counts(
+            _rewrite_sources_count(logical, counts=counts.sources),
+            notes_counts=counts.notes,
+            entities_counts=counts.entities,
+        )
+    if kind == "sources":
+        return _replace_by_type_section(
+            logical,
+            folder_title="Articles",
+            folder_description=_LEGACY_FOLDER_DESCRIPTIONS["Articles"],
+            counts=counts.sources,
+            vault_root=vault_root,
+        )
+    if kind == "notes":
+        return _refresh_notes_subindex_text(
+            logical, counts_by_type=counts.notes, counts_by_subfolder=counts.notes_by_subfolder, owners=owners,
+        )
+    return _refresh_entities_subindex_text(logical, counts_by_type=counts.entities, registry=registry)
 
 
 def _update_log(
@@ -1446,7 +1512,6 @@ def released_listing(
     """
     from .vault_store import mode
 
-    kb = kb_root(vault_root)
     kind = generated_listing_kind(vault_root, rel_path)
     if kind is None or not mode.store_mode_for_reads(vault_root):
         return None
@@ -1455,48 +1520,36 @@ def released_listing(
             text, lambda logical: _released_log(logical, withholds=withholds, undecided=undecided)
         )
 
-    sources_dir, notes_dir, entities_dir = kb / "Sources", kb.joinpath(*note_types.compiled_parent()), kb / "Entities"
-    areas = (sources_dir, notes_dir, entities_dir)
     home_set = homes.load(vault_root)
-    # As the refresh does: in `root` the Notes area is the managed root, narrowed to the compiled areas.
-    only = _compiled_areas_only(_notes_owners(home_set, vault_root))
-    narrowed = None if only is None else {notes_dir: only}
-    released = _stored_index_folders(*areas, vault_root=vault_root, only=narrowed, keep=keep)
-    every = _stored_index_folders(*areas, vault_root=vault_root, only=narrowed)
+    owners = _notes_owners(home_set, vault_root)
+    areas = _listing_areas(vault_root, owners)
+    counted = (areas.sources, areas.notes, areas.entities)
+    released = _stored_index_folders(*counted, vault_root=vault_root, only=areas.only, keep=keep)
+    every = _stored_index_folders(*counted, vault_root=vault_root, only=areas.only)
     if released is None or every is None:
-        return None
+        # Without the folder counts nothing here can be decided, so a filtering caller reads no entry and no count.
+        return ""
     shown_folders = _folders_holding_pages(vault_root, released)
     hidden_folders = _folders_holding_pages(vault_root, every) - shown_folders
+    registry = load_entity_types(vault_root)
+    owned = _listing_counts(vault_root, areas, released, home_set=home_set, registry=registry)
+    # The refresh's counts, over released pages only: a row of a type or folder that holds none reads 0.
+    counts = _ListingCounts(
+        sources=_ReleasedCounts(owned.sources),
+        notes=_ReleasedCounts(owned.notes),
+        entities=_ReleasedCounts(owned.entities),
+        notes_by_subfolder=_ReleasedCounts(
+            {folder: _ReleasedCounts(inner) for folder, inner in owned.notes_by_subfolder.items()},
+            missing=_ReleasedCounts({}),
+        ),
+    )
 
     def _rewrite(logical: str) -> str:
         logical = _released_items(
             logical, vault_root, withholds=withholds, undecided=undecided,
             hidden_folders=hidden_folders, shown_folders=shown_folders,
         )
-        sources_counts = _count_sources(sources_dir, stored_folders=released[sources_dir], vault_root=vault_root)
-        if kind == "sources":
-            return _replace_by_type_section(
-                logical,
-                folder_title="Articles",
-                folder_description=_LEGACY_FOLDER_DESCRIPTIONS["Articles"],
-                counts=sources_counts,
-                vault_root=vault_root,
-            )
-        notes_counts = _ReleasedCounts(_count_notes(
-            notes_dir, home_set=home_set, stored_folders=released[notes_dir], vault_root=vault_root
-        ))
-        entity_registry = load_entity_types(vault_root)
-        entities_counts = _ReleasedCounts(_count_entities(
-            entities_dir, registry=entity_registry, stored_folders=released[entities_dir], vault_root=vault_root
-        ))
-        if kind == "top":
-            return _rewrite_top_index_notes_and_entities_counts(
-                _rewrite_sources_count(logical, counts=sources_counts),
-                notes_counts=notes_counts,
-                entities_counts=entities_counts,
-            )
         if kind == "notes":
-            owners = _notes_owners(home_set, vault_root)
             titled = {title.casefold() for owner in owners for title in owner.titles}
             # A heading of no registered folder keeps its stored count in the refresh; here it reads 0.
             logical = _NOTES_H3_COUNT.sub(
@@ -1504,21 +1557,7 @@ def released_listing(
                 else f"{m.group(1)}{m.group(3) or ''} (0)",
                 logical,
             )
-            return _refresh_notes_subindex_text(
-                logical,
-                counts_by_type=notes_counts,
-                counts_by_subfolder=_ReleasedCounts(
-                    {
-                        folder: _ReleasedCounts(inner)
-                        for folder, inner in _count_notes_by_subfolder(
-                            notes_dir, stored_folders=released[notes_dir]
-                        ).items()
-                    },
-                    missing=_ReleasedCounts({}),
-                ),
-                owners=_notes_owners(home_set, vault_root),
-            )
-        return _refresh_entities_subindex_text(logical, counts_by_type=entities_counts, registry=entity_registry)
+        return _render_listing(kind, logical, counts, vault_root=vault_root, owners=owners, registry=registry)
 
     return render_wikilinks_for_vault(_rewritten_in_place(text, _rewrite), vault_root)
 

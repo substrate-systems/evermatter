@@ -68,6 +68,8 @@ WORKING_SET: dict[str, Cut | Excluded] = {
     **_cut(_RELEASED, "read into its anchor's row, which the cut decides",
            "anchor_aliases", "anchor_categories", "anchor_entity_types", "anchor_relationships", "anchor_terms",
            "anchor_term_rows"),
+    **_cut(_RELEASED, "a plan anchor's canonical row ref, read into its anchor's row, which the cut decides; recall "
+           "then releases the row through the collection store's row decision", "anchor_rows"),
     **_cut(_RELEASED, "name-term counts: activation takes each withheld owner of a turn term off its count "
            "(working_set_resolve.audience_view)", "term_anchor_counts"),
     **_excluded("activation's signature band, which a restricted caller never receives (band_audience_allowed)",
@@ -81,8 +83,8 @@ WORKING_SET: dict[str, Cut | Excluded] = {
 #: `.context-catalogue.sqlite`, the context catalogue that activation's map reads.
 CONTEXT_CATALOGUE: dict[str, Cut | Excluded] = {
     **_cut(_RELEASED, "activation's map world (context_views._world): the cut decides an entry path or plan ref on a "
-           "page that the store holds. Task discovery (working_set._task_entries) still decides each entry; it reaches "
-           "a filtering caller only with released-corpus tasks on", "entries"),
+           "page that the store holds. Task discovery (working_set._task_entries) takes the same cut; it reaches a "
+           "filtering caller only with released-corpus tasks on", "entries"),
     **_cut(_RELEASED, "a turn's reach (reached_ids) names entry ids, which the map world then decides by the cut",
            "entry_projects", "entry_tags"),
     **_cut(_RELEASED, "read only for the entries that the map world admits (ContextCatalogue.memberships)",

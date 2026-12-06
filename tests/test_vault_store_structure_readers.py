@@ -7,6 +7,7 @@ import shutil
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_root_store import stored_root  # noqa: F401
 from test_vault_store_admitted_view import settle
 from test_vault_store_graph_readers import record_store_reads
 from test_vault_store_migration import vault  # noqa: F401
@@ -14,8 +15,9 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 
 from exomem import access, commands, find, overview, semantic_census
-from exomem.governance import trusted_views
-from exomem.governance.principal import request_scope
+from exomem.collection_store import preview
+from exomem.governance import policy, trusted_views
+from exomem.governance.principal import library_scope, request_scope
 from exomem.vault_store import derivation, read, write
 from exomem.writer_lease import invoke_command
 
@@ -640,3 +642,51 @@ def test_a_restricted_listing_names_no_imported_folder_that_holds_only_withheld_
     assert "Sealed" not in external and "Archive" not in external
     assert "`Sources/Papers/` (imported sources) - copied 1" in external
     assert "Sources/Sealed/" in owner and "Sources/Archive/" in owner
+
+
+def test_a_restricted_caller_reads_a_root_vault_listings_without_withheld_pages(stored_root):  # noqa: F811
+    """A root vault keeps its generated listings at the vault root. The filter named them under the wrapper folder of a
+    nested vault, matched none of them and served each whole, withheld page names included."""
+    secret = b"---\ntags: [secret]\n---\n# Withheld\n"
+    governance = policy.governance_root(stored_root)
+    (governance / "scopes").mkdir(parents=True)
+    (governance / "rules").mkdir()
+    (governance / "scopes" / "secret.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Secret\ntags: ["secret"]\n'
+    )
+    (governance / "rules" / "secret-external.yaml").write_text(
+        "governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FB0\n"
+        'scope_ids: ["01ARZ3NDEKTSV4RRFFQ69G5FAV"]\naudience: external\nceiling: 0\n'
+    )
+    listings = {
+        "index.md": (
+            "# Index\n\n## Recent activity\n\n"
+            '- 2026-01-02 — `Sources/Sealed/Withheld study` (article) — "Withheld study"\n'
+            '- 2026-01-01 — `Sources/Papers/Open study` (article) — "Open study"\n'
+        ),
+        "log.md": (
+            "# Log\n\n---\n\n"
+            "## [2026-01-02] add | Sources/Sealed/Withheld study\n\n> Captured a study.\n\n"
+            "## [2026-01-01] add | Sources/Papers/Open study\n\n> Captured a study.\n"
+        ),
+    }
+    bound = preview._BOUND.get()[1]
+    write.commit(bound, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut("Sources/Papers/Open study.md", b"# Open study\n"),
+            write.PagePut("Sources/Sealed/Withheld study.md", secret),
+            *(write.PagePut(path, text.encode()) for path, text in listings.items()),
+        ),
+    ))
+    settle(stored_root, bound)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    with request_scope(EXTERNAL):
+        external = {path: invoke_command(read_memory, stored_root, path=path)["body"] for path in listings}
+    with library_scope():
+        owner = {path: invoke_command(read_memory, stored_root, path=path)["body"] for path in listings}
+
+    for path in listings:
+        assert "Withheld study" not in external[path], path
+        assert "Open study" in external[path], path
+        assert "Withheld study" in owner[path], path

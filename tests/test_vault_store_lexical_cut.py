@@ -94,6 +94,28 @@ def test_a_restricted_unit_query_weighs_words_as_if_the_withheld_pages_were_abse
     assert present == absent
 
 
+def test_a_restricted_unit_query_over_more_matches_than_one_transport_batch_completes(vault, monkeypatch):
+    """Defect: past one transport batch of matched rows, the unit query read its candidates straight from
+    `semantic_units`, which the store guard refuses a filtering caller, so the answer was "stale" with no units."""
+    released = {
+        f"Knowledge Base/Notes/Grove/Ladder {n:02d}.md": unit_page(f"Ladder {n:02d}", f"Orchard ladder {n}. ^c")
+        for n in range(12)
+    }
+    withheld = {
+        f"Knowledge Base/Notes/Shed/Shears {n:02d}.md":
+        unit_page(f"Shears {n:02d}", f"Orchard shears {n}. ^s", SECRET_TAG)
+        for n in range(6)
+    }
+    store_vault(vault, released, withheld)
+    # A common word in a large vault matches more rows than a batch; here one row is a batch.
+    monkeypatch.setattr(lexstore, "_OCCURRENCE_TRANSPORT_BATCH", 1)
+
+    hits = ranked_units(vault, "orchard", 5)
+
+    assert len(hits) == 5
+    assert all(path in released for path, _ref, _score in hits)
+
+
 #: The witness statement of `LexicalStore.family_target_resolutions`, one for each page of a key's
 #: candidates.
 WITNESS = "json_extract(r.value, '$[1]')"
@@ -433,3 +455,32 @@ def test_a_restricted_task_discovery_decides_no_stored_page_on_its_own(vault, mo
 
     assert offered == set(released)
     assert [path for path in decided if path.startswith("Knowledge Base/Notes/")] == []
+
+
+def test_a_plan_anchor_whose_row_the_store_withholds_stays_withheld_behind_the_page_cut(vault, monkeypatch):  # noqa: F811
+    """Defect: the cut wrappers were plain functions, which dropped the caller view's Planning-row release, so a plan
+    anchor whose row the store withholds passed the map, task discovery and resolution once a cut applied."""
+    from test_vault_store_page_cut import SECRET_TAG, note, store_vault
+
+    from exomem import plan_row_release
+    from exomem.working_set_resolve import AnchorFacts, anchor_visible
+
+    board = "Knowledge Base/Planning/Board.md"
+    store_vault(
+        vault,
+        {board: note("Board", "Plan board."), "Knowledge Base/Notes/Open.md": note("Open", "Open note.")},
+        {"Knowledge Base/Notes/Secret.md": note("Secret", "Secret note.", SECRET_TAG)},
+    )
+    # The store withholds the row that the anchor names, though its page is released.
+    monkeypatch.setattr(plan_row_release.PlanRowRelease, "released", lambda self, anchor_id: False)
+    row = AnchorFacts(
+        anchor_id="row-1", path=board, ref="exomem://plan/board/row-1", title="Row", kind="plan",
+        lifecycle="active", aliases=(), terms=(), categories=(), neighbourhood=frozenset(),
+    )
+    with request_scope(EXTERNAL), read.request_snapshot(vault):
+        caller = plan_row_release.PagesWithPlanRows(
+            egress.restricted_release_filter(vault), plan_row_release.PlanRowRelease(vault)
+        )
+        assert egress.request_caller_cut(vault, caller, None) is not None
+        assert not anchor_visible(row, caller)
+        assert not anchor_visible(row, working_set._anchor_sees(vault, None, caller))
