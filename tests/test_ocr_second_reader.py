@@ -812,7 +812,11 @@ def test_the_doctor_warns_about_a_missing_artifact_without_downloading_it(doctor
     assert check.status == "warn" and "artifact" in check.message and "cyrillic" in check.message
 
 
-def test_warm_fetches_a_missing_artifact_so_the_doctor_then_passes(doctor_check, reader: Harness, monkeypatch) -> None:
+def test_warm_fetches_a_missing_artifact_so_the_doctor_then_passes(doctor_check, reader: Harness, monkeypatch, capsys) -> None:
+    from exomem.__main__ import _warm_main
+
+    # A lexical-only install loads no search models; the second reader still needs its artifact.
+    monkeypatch.setenv("EXOMEM_DISABLE_EMBEDDINGS", "1")
     marker = embedding_backend.artifact_dir(reader.entry["model"], media_models.artifact_spec(reader.entry)) / "artifact.json"
     kept = marker.read_bytes()
     marker.unlink()
@@ -826,7 +830,8 @@ def test_warm_fetches_a_missing_artifact_so_the_doctor_then_passes(doctor_check,
     monkeypatch.setattr(media_models, "ensure_media_model", download)
     assert doctor_check()[0].status == "warn"
 
-    assert ocr_second_reader.fetch_models() == ("japanese", "cyrillic")
+    assert _warm_main([]) == 0
+    assert "second OCR reader models: ready" in capsys.readouterr().out
     assert fetched == [ocr_second_reader.KIND]
     assert [check.status for check in doctor_check()] == ["pass"]
 
