@@ -155,6 +155,16 @@ def _validate_openai(root: Path, package: Path) -> None:
             (root / "plugins/cloud/schemas" / f"{stem}.schema.json").read_text(encoding="utf-8")
         )
         value = json.loads((package / filename).read_text(encoding="utf-8"))
+        if stem == "mcp":
+            # OpenAI requires each server's extensions["com.openai"].auth, which the
+            # Agent Plugins 1.0.0 schema does not list yet; validate everything else.
+            value = {
+                **value,
+                "mcpServers": {
+                    key: {k: v for k, v in server.items() if k != "extensions"}
+                    for key, server in value["mcpServers"].items()
+                },
+            }
         jsonschema.validate(value, schema)
 
 
@@ -476,6 +486,7 @@ def build_packages(
                             definition["server_key"]: {
                                 "type": "streamable-http",
                                 "url": definition["resource"],
+                                "extensions": {"com.openai": {"auth": definition["openai_auth"]}},
                             }
                         },
                     }
