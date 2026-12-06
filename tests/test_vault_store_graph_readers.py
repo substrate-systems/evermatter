@@ -2683,7 +2683,8 @@ def judge_against_base(budgets, base_budgets):
     The workflow runs this branch's drill module on main's code, so both runs time each cell the same way.
     ``budgets`` and ``base_budgets`` are the `budgets` of this run's report and of the base run's. Each cell keeps
     its row and gains an `acceptance`:
-    - "regression": slower than main beyond both tolerances, inside its bar, over it or with no bar;
+    - "regression": slower than main beyond both tolerances, inside its bar, over it or with no bar, and with even its
+      fastest sample slower than main's median, so one fast or slow sample of three does not decide the cell;
     - "debt": over its bar and no worse than main;
     - "over-bar": over its bar with no main cell, so judged on its bar alone;
     - "within-bar": inside its bar and no regression;
@@ -2695,7 +2696,7 @@ def judge_against_base(budgets, base_budgets):
         slower_by = row["p50_ms"] - base["p50_ms"] if base else 0
         regressed = (
             bool(base) and row["p50_ms"] > base["p50_ms"] * REGRESSION_RATIO and slower_by > REGRESSION_FLOOR_MS
-            and row.get("min_ms", row["p50_ms"]) > base.get("max_ms", base["p50_ms"])
+            and row.get("min_ms", row["p50_ms"]) > base["p50_ms"]
         )
         if regressed:
             acceptance = "regression"
@@ -2864,19 +2865,33 @@ def test_noise_inside_the_tolerance_passes():
         assert_no_regression(budgets, base)
 
 
-def test_a_slower_median_whose_samples_overlap_main_is_not_a_regression():
-    """A cold first sample, slow on both sides, leaves medians that differ by more than the ratio while the runs'
-    samples overlap: the difference is inside the cell's own spread."""
+def test_a_slower_median_with_a_sample_at_main_median_is_not_a_regression():
+    """One of three samples as fast as main's median: the medians differ by more than the ratio inside the cell's
+    own spread."""
+    cell = "owner/recall_context/warm"
+    base = drill_budgets(declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (4400, 4450, 4500)]})
+    budgets = drill_budgets(
+        declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (4420, 4950, 5000)]}
+    )
+
+    assert judge_against_base(budgets, base)[cell]["acceptance"] == "unbudgeted"
+    assert_no_regression(budgets, base)
+
+
+def test_a_slow_first_sample_of_main_does_not_excuse_a_slower_cell():
+    """Defect: the judge compared this run's fastest sample with main's slowest, so main's cold first sample let a
+    cell half as slow again pass."""
     cell = "owner/recall_context/first after commit"
     base = drill_budgets(
         declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (9000, 4400, 4450)]}
     )
     budgets = drill_budgets(
-        declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (9500, 4500, 4950)]}
+        declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (9500, 6600, 6700)]}
     )
 
-    assert judge_against_base(budgets, base)[cell]["acceptance"] == "unbudgeted"
-    assert_no_regression(budgets, base)
+    assert judge_against_base(budgets, base)[cell]["acceptance"] == "regression"
+    with pytest.raises(AssertionError, match="slower than main"):
+        assert_no_regression(budgets, base)
 
 
 def test_a_cell_that_main_lacks_fails_when_it_is_over_its_bar():
