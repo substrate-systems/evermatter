@@ -386,7 +386,7 @@ def test_a_later_save_of_the_same_title_closes_a_queued_save_whose_replay_failed
     assert closed["queued_write"]["state"] == "kept"
     assert closed["queued_write"]["superseded"] is True
     assert "redeem" not in closed["queued_write"]
-    assert closed["user_summary"].startswith("Not saved: ")
+    assert closed["user_summary"] == "The queued save failed, and a later save wrote the same target. Nothing is left to send."
 
 
 def test_a_later_save_does_not_close_a_queued_save_whose_outcome_is_unknown(

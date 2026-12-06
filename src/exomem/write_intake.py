@@ -4644,6 +4644,10 @@ def read(
             if view.get("input_kept") is False:
                 summary = ("Not saved: a later save wrote the same target. This save's input was "
                            "not kept.")
+                if row["arguments"] is not None:
+                    # A queued save that failed keeps its arguments without custody: the later save answered it.
+                    summary = ("The queued save failed, and a later save wrote the same target. "
+                               "Nothing is left to send.")
         if view.get("fill") and view["state"] == KEPT:
             summary += f" {view['fill']}"
         if view["state"] == QUEUED and row["commit_reached"]:
