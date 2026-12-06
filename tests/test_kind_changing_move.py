@@ -583,6 +583,19 @@ def test_a_type_that_is_neither_a_note_type_nor_an_entity_type_keeps_its_plain_r
     assert "files.move" not in refusal["message"]
 
 
+def test_the_move_call_a_compiled_type_mismatch_names_reaches_the_agent_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+
+    finding = _set_field(call, {"type": "gadget"}, preview=True)["semantic"]["contract_result"]["blocking_findings"][0]
+
+    assert finding["code"] == "COMPILED_TYPE_MISMATCH"
+    assert "\u2026" not in finding["remediation"]
+    assert finding["remediation"].endswith("'fields': {'type': 'entity', 'entity_type': '<type>'}}).")
+
+
 ORGANIZATION = "Knowledge Base/Entities/Organizations/Cy Dock.md"
 
 
@@ -632,6 +645,97 @@ def test_an_entity_type_that_stays_in_the_pages_entity_folder_is_not_refused_as_
             {"note": PERSON, "why": "no change of kind", "action": "set_fields", "fields": fields, "preview": True},
         )
         assert reply.get("error", {}).get("code") != "KIND_CHANGE_NEEDS_MOVE", (fields, reply)
+
+
+def test_an_entity_type_that_no_entity_type_owns_is_refused_on_an_entity_page_with_the_active_types(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches `edit_note` writing `entity_type: gadget` on a person page: the page then names a
+    type the registry does not hold, which `create_entity` and a move both refuse."""
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    assert "error" not in _move(call, PERSON, fields=AS_PERSON)
+    before = (root / PERSON).read_bytes()
+
+    for refusal in (
+        _set_field(call, {"entity_type": "gadget"}, note=PERSON, preview=True),
+        _set_field(call, {"entity_type": "gadget"}, note=PERSON),
+    ):
+        error = refusal["error"]
+        assert error["code"] == "ENTITY_TYPE_UNKNOWN"
+        assert "'gadget' is not active" in error["message"]
+        assert "'person'" in error["message"] and "'organization'" in error["message"]
+    assert (root / PERSON).read_bytes() == before
+
+
+def test_a_type_that_names_an_entity_type_is_refused_on_an_entity_page_with_the_edit_for_its_entity_type(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches `edit_note` writing `type: person` on an entity page: the page then has no note type
+    the vault knows, though the agent meant its entity type."""
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    assert "error" not in _move(call, PERSON, fields=AS_PERSON)
+    untyped = "Knowledge Base/Entities/People/Ben Quay.md"
+    _page(
+        root,
+        untyped,
+        f"---\nexomem_id: {memory_refs.new_id()}\ntype: entity\ntitle: Ben Quay\nstatus: active\n"
+        "created: 2026-12-01\nupdated: 2026-12-01\n---\n\n# Ben Quay\n",
+    )
+    held, lacking = (root / PERSON).read_bytes(), (root / untyped).read_bytes()
+
+    for refusal in (
+        _set_field(call, {"type": "person"}, note=PERSON, preview=True),
+        _set_field(call, {"type": "person"}, note=PERSON),
+    ):
+        error = refusal["error"]
+        assert error["code"] == "KIND_UNKNOWN"
+        assert "`type: person` is not a registered note type" in error["message"]
+        assert "already holds `entity_type: person`" in error["message"]
+    for refusal in (
+        _set_field(call, {"type": "person"}, note=untyped, preview=True),
+        _set_field(call, {"type": "person"}, note=untyped),
+    ):
+        error = refusal["error"]
+        assert error["code"] == "KIND_UNKNOWN"
+        assert "'entity_type': 'person'" in error["message"] and f"{untyped}" in error["message"]
+    assert (root / PERSON).read_bytes() == held
+    assert (root / untyped).read_bytes() == lacking
+
+
+def test_a_type_that_is_neither_a_note_type_nor_an_entity_type_is_refused_on_an_entity_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches `edit_note` writing `type: gizmo` on a person page: the page then has no note type the
+    vault knows and no kind its entity type could restore."""
+    root, call = _served(tmp_path, monkeypatch)
+    _profile(root)
+    assert "error" not in _move(call, PERSON, fields=AS_PERSON)
+    before = (root / PERSON).read_bytes()
+
+    for refusal in (
+        _set_field(call, {"type": "gizmo"}, note=PERSON, preview=True),
+        _set_field(call, {"type": "gizmo"}, note=PERSON),
+    ):
+        error = refusal["error"]
+        assert error["code"] == "KIND_UNKNOWN"
+        assert "`type: gizmo` is not a registered note type, and 'gizmo' names no entity type" in error["message"]
+        assert "keeps `type: entity` and its kind in `entity_type`" in error["message"]
+        assert "This page's entity type is `person`; leave `type` as it is." in error["message"]
+    assert (root / PERSON).read_bytes() == before
+
+    untyped = "Knowledge Base/Entities/People/Ben Quay.md"
+    _page(
+        root,
+        untyped,
+        f"---\nexomem_id: {memory_refs.new_id()}\ntype: entity\ntitle: Ben Quay\nstatus: active\n"
+        "created: 2026-12-01\nupdated: 2026-12-01\n---\n\n# Ben Quay\n",
+    )
+    error = _set_field(call, {"type": "gizmo"}, note=untyped)["error"]
+    assert error["code"] == "KIND_UNKNOWN"
+    assert "`person`" in error["message"] and "`organization`" in error["message"]
+    assert "'entity_type': '<entity type>'" in error["message"]
 
 
 def test_a_move_to_the_folder_the_vaults_layout_gives_the_kind_is_not_refused_for_its_folder(
