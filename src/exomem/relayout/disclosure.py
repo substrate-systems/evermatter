@@ -301,13 +301,13 @@ def _load_access(root: Path) -> tuple[str, dict[str, list[str]], str]:
     try:
         raw = access.access_config_path(root).read_bytes()
     except FileNotFoundError:
-        return STATE_NONE, nothing, "no _access.yaml"
+        return STATE_NONE, nothing, f"no {access.ACCESS_FILENAME}"
     except OSError as error:
-        return STATE_UNKNOWN, nothing, f"_access.yaml could not be read: {type(error).__name__}"
+        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} could not be read: {type(error).__name__}"
     try:
-        return STATE_EVALUATED, access.parse_config(raw), "_access.yaml"
+        return STATE_EVALUATED, access.parse_config(raw), access.ACCESS_FILENAME
     except (UnicodeError, yaml.YAMLError) as error:
-        return STATE_UNKNOWN, nothing, f"_access.yaml did not parse: {type(error).__name__}"
+        return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} did not parse: {type(error).__name__}"
 
 
 # --------------------------------------------------------------------------- #

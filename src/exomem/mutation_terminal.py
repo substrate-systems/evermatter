@@ -1217,15 +1217,13 @@ def _review_identity(value: Mapping[str, Any]) -> tuple[str, str] | None:
     """The validated `(ref, fingerprint)` of the review item a suggestion names, or None."""
     from . import review_state
 
-    given = str(value.get("ref") or "").strip()
+    # The ref is emitted in the new scheme, also when a result replayed from before the writer
+    # switch names it in the old one: the suggestion is the service's text, not the caller's. The
+    # item's id hashes the stored spelling, so it is the same either way.
     try:
-        ref = review_state.review_ref(review_state.parse_review_ref(given))
+        ref = review_state.review_ref(review_state.parse_review_ref(str(value.get("ref") or "").strip()))
     except ValueError:
         return None
-    # A suggestion that names its review item in the stored spelling keeps it; the writer
-    # switch moves this replay to the emitter (rename-stored-identifiers task 4.1).
-    if context_refs.stored(given) == given:
-        ref = context_refs.stored(ref)
     fingerprint = value.get("fingerprint")
     if (
         not isinstance(fingerprint, str)

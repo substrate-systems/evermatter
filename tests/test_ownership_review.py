@@ -20,6 +20,7 @@ from exomem import (
     attention,
     capabilities,
     commands,
+    context_refs,
     curation,
     due_state,
     mutation_terminal,
@@ -1078,11 +1079,11 @@ def test_serving_due_state_runs_the_days_rotation_and_reports_what_is_left(
 
 _VALID = {
     "kind": "ownership",
-    "ref": "exomem://review/0123456789abcdef01234567",
+    "ref": f"{review_state.REVIEW_PREFIX}0123456789abcdef01234567",
     "fingerprint": "0123456789abcdef01234567",
     "id": review_ids.item_id(
         {
-            "ref": "exomem://review/0123456789abcdef01234567",
+            "ref": f"{review_state.REVIEW_PREFIX}0123456789abcdef01234567",
             "fingerprint": "0123456789abcdef01234567",
         }
     ),
@@ -1100,6 +1101,14 @@ def _compact(suggestion: dict) -> dict:
 
 def test_the_response_layer_forwards_a_valid_question_unchanged() -> None:
     assert _compact(_VALID)["structure_suggestion"] == _VALID
+
+
+def test_a_question_replayed_in_the_old_scheme_names_its_item_in_the_new_one() -> None:
+    """A result kept before the writer switch is served with the new scheme and the same item id."""
+    old_ref = context_refs.stored(_VALID["ref"])
+    assert old_ref != _VALID["ref"]
+
+    assert _compact({**_VALID, "ref": old_ref})["structure_suggestion"] == _VALID
 
 
 @pytest.mark.parametrize(

@@ -50,7 +50,7 @@ def test_warm_nonuniform_writes_classify_only_the_changed_subject_across_binding
     finally:
         store.connection.set_trace_callback(None)
     assert second["outcome"] == "committed"
-    assert classified == [(collections.record_ref(CID, KEY),)]
+    assert classified == [(context_refs.stored(collections.record_ref(CID, KEY)),)]
     assert not any("FROM items WHERE collection_id=" in statement and "item_key" not in statement.partition("WHERE")[2]
                    for statement in statements if statement.startswith("SELECT row_id,item_key"))
     assert store.connection.execute("SELECT row_version FROM items WHERE item_key=?", (KEY,)).fetchone() == (2,)
@@ -563,7 +563,7 @@ def test_grant_only_release_change_refreshes_a_warm_filename_group(store, monkey
         conn = authority_store.open_authorization_session_connection(store.root)
         try:
             conn.execute("UPDATE governance_session_grants SET status='revoked' WHERE json_extract(paths,'$[0]')=?",
-                         (collections.record_ref(CID, KEY),))
+                         (context_refs.stored(collections.record_ref(CID, KEY)),))
             conn.commit()
         finally:
             conn.close()

@@ -17,7 +17,6 @@ from dataclasses import dataclass
 from .. import layout, obsidian_links, vault
 from ..held_fs import vault_name_key
 from .facts import PageFact
-from .links import LinkNote
 from .sampled import Sampled
 
 # A note type declares no partition with this value; the note-type registry schema fixes it.
@@ -166,23 +165,6 @@ def drift(
     }
 
 
-def trailing_path_links(
-    unresolved: Sequence[LinkNote], today_paths: Iterable[str]
-) -> dict[str, object]:
-    """Links that today's resolver leaves open but Obsidian's rule resolves over today's paths."""
-    resolver = obsidian_links.IndexResolver(obsidian_links.build_index(today_paths))
-    recovered = [
-        {"page": note.page, "text": note.text}
-        for note in unresolved
-        if resolver.resolve(vault.split_wikilink_target(note.text)[0]).outcome
-        is obsidian_links.Resolution.RESOLVED
-    ]
-    return {
-        "unresolved_links": len(unresolved),
-        "resolved_by_trailing_path": Sampled(recovered),
-    }
-
-
 def corrections(
     placements: Sequence[layout.Placement], primary: layout.Allocations
 ) -> dict[str, object]:
@@ -214,8 +196,6 @@ def build(
     primary_paths: Mapping[str, str],
     facts: Mapping[str, PageFact],
     registry: layout.Registry,
-    unresolved: Sequence[LinkNote],
-    today_paths: Iterable[str],
 ) -> Alternatives:
     """Every alternative's counts. `flattened` holds the new path of each file that O1 places elsewhere than `primary_paths`."""
     o1_report, o1_paths = flatten(placements, primary, facts, registry)
@@ -224,10 +204,7 @@ def build(
         "o2_slug": slug_names(placements, primary),
         "o3_per_folder": per_folder(placements, primary),
         "o5_drift": drift(placements, facts),
-        "o7": {
-            **trailing_path_links(unresolved, today_paths),
-            "name_corrections": corrections(placements, primary),
-        },
+        "o7": {"name_corrections": corrections(placements, primary)},
     }
     differing = {path: new for path, new in o1_paths.items() if primary_paths.get(path) != new}
     return Alternatives(report, differing)

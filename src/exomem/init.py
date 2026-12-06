@@ -56,7 +56,12 @@ def _area_folders(vault_layout: Layout, vault_root: Path | None) -> tuple[str, .
         if note_types.entity(note_type):
             folders.extend(f"{area}/{definition.folder}" for definition in ENTITY_TYPE_REGISTRY)
     if vault_layout is Layout.ROOT and vault_root is not None:
-        folders.extend(sorted(layout.load_registry(vault_root).areas))
+        try:
+            areas = layout.load_registry(vault_root).areas
+        except PathGuardError as error:
+            # A linked or unreadable registry: init names the file to fix, as status and doctor do.
+            raise layout.registry_read_error(vault_root) from error
+        folders.extend(sorted(areas))
     return tuple(dict.fromkeys(folders))
 
 

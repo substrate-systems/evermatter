@@ -1038,15 +1038,15 @@ def test_adopt_compile_selected_copies_and_returns_reviewable_plan(
     assert plan["proposal"]["suggested_sources"] == [
         "Knowledge Base/Sources/Imported/2026-07-07-laptop-receipt"
     ]
-    assert plan["proposal"]["proposal_ref"].startswith("exomem://proposal/")
+    assert plan["proposal"]["proposal_ref"].startswith("evermatter://proposal/")
     assert plan["next_step"].startswith("Review outline_markdown")
 
     [source] = plan["sources"]
     assert source["original_path"] == "Warranty Case/laptop-receipt.md"
-    assert source["original_ref"] == "exomem://vault/Warranty%20Case/laptop-receipt.md"
+    assert source["original_ref"] == "evermatter://vault/Warranty%20Case/laptop-receipt.md"
     assert source["source_path"] == "Knowledge Base/Sources/Imported/2026-07-07-laptop-receipt.md"
     assert source["source_ref"] == (
-        "exomem://source/Knowledge%20Base/Sources/Imported/2026-07-07-laptop-receipt"
+        "evermatter://source/Knowledge%20Base/Sources/Imported/2026-07-07-laptop-receipt"
     )
     assert source["already_governed"] is False
 
@@ -1078,7 +1078,7 @@ def test_adopt_compile_selected_skips_unsupported_without_writing(tmp_path: Path
             "path": "scan.jpg",
             "code": "UNSUPPORTED_IMPORT_TYPE",
             "reason": "compile-selected currently imports text/markdown-like files only",
-            "ref": "exomem://vault/scan.jpg",
+            "ref": "evermatter://vault/scan.jpg",
         }
     ]
 

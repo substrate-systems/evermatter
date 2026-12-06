@@ -424,6 +424,9 @@ def prepare_catalog(
     """
     from ..governance import catalog_publication
 
+    # A served store-mode vault returns None here: `availability.require_no_governance_catalog` admits
+    # no governance store at schema v4, and a v3 store prepares no catalog. Only a catalog enrolled by
+    # library calls after the start reaches the publication, as the governed-writer trials do.
     try:
         return catalog_publication.prepare_catalog_membership_batch(
             vault_root,
@@ -444,7 +447,8 @@ def publish_catalog(target: object | None, *, error_class: Callable[..., Excepti
     """Publish a prepared catalog after the commit that it names, as file mode does.
 
     The commit is durable, so a publication that fails raises ``error_class`` with
-    GOVERNANCE_CATALOG_PUBLICATION_UNCERTAIN; reconcile's catalog acknowledgement repairs it.
+    GOVERNANCE_CATALOG_PUBLICATION_UNCERTAIN, and nothing repairs the catalog afterwards. That is
+    why store mode admits no enrolled catalog (``availability.require_no_governance_catalog``).
     ``what`` names the committed change in that error ("the file was trashed").
     """
     from ..governance import catalog_publication

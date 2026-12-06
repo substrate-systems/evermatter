@@ -23,6 +23,7 @@ from record_presentation_fixtures import ITEM_KEY, manifest_text, setup_collecti
 from record_presentation_fixtures import values as observation
 
 from exomem import (
+    context_refs,
     freshness,
     memory_refs,
     plan_progress,
@@ -1895,7 +1896,7 @@ def test_exact_record_link_does_not_build_a_candidate_index(
 
     projected = record_governance._project_links(tmp_path, manifest, {"asset": reference})
 
-    assert projected == {"asset": reference}
+    assert projected == {"asset": context_refs.emitted(reference)}
 
 
 def test_over_cap_bare_link_resolution_fails_closed(

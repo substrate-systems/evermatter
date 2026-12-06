@@ -519,9 +519,11 @@ class ReadScope:
         except Exception as error:  # noqa: BLE001 - an unresolved final binding cannot release the earlier payload
             from .governance import _StaleQueryHistoryProjection
 
-            # A move of the lease is its own retryable refusal; any other failure leaves the binding unproved.
+            # A move of the lease is its own retryable refusal, and a coordinator that did not answer names
+            # itself; any other failure leaves the binding unproved.
             if (isinstance(error, _StaleQueryHistoryProjection)
-                    or getattr(error, "code", None) in ("COLLECTION_STORE_BUSY", "QUERY_RELEASE_CHANGED")):
+                    or getattr(error, "code", None) in ("COLLECTION_STORE_BUSY", "QUERY_RELEASE_CHANGED",
+                                                        "WRITER_COORDINATOR_UNAVAILABLE")):
                 refusal = error
         writer = bound_writer(self.root)
         if writer is not None:
