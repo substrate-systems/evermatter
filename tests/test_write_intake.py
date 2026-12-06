@@ -4279,10 +4279,12 @@ def test_a_senders_lookup_whose_issuer_check_times_out_retries(vault, monkeypatc
                      origin_session=OriginSessionBinding("login-a", "1", "mcp"))
     foreign = replace(sender, client_binding=ClientBinding("https://issuer.invalid", "client-two"))
     checks = {"made": 0, "slow_from": None}
+    slow_threads = []
 
     def login_state(_who, **_kwargs):
         checks["made"] += 1
         if checks["slow_from"] is not None and checks["made"] >= checks["slow_from"]:
+            slow_threads.append(threading.current_thread())
             time.sleep(0.3)
         return auth_sessions.OriginLogin.VALID
 
@@ -4307,6 +4309,10 @@ def test_a_senders_lookup_whose_issuer_check_times_out_retries(vault, monkeypatc
     with pytest.raises(OpError) as unchecked:
         write_intake.read(vault, ref=ref, principal=sender)
     assert unchecked.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+    # The overrunning check keeps its login's issuer slot until its thread ends; a later test must not inherit it.
+    for thread in slow_threads:
+        thread.join(2)
+        assert not thread.is_alive()
 
 
 @pytest.mark.parametrize("store_exists", [True, False])

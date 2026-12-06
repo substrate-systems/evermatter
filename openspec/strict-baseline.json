@@ -1418,7 +1418,6 @@
     "too-long spec/note-knowledge-time :: Ordering Two Recorded Values Is Four-Valued",
     "too-long spec/note-knowledge-time :: Sub-Day Retrieval Bounds Report What They Cannot Determine",
     "too-long spec/original-fixity :: A Cloud cell reports fixity without content",
-    "too-long spec/original-fixity :: A mismatch restores only from a copy whose hash matches the binding",
     "too-long spec/original-fixity :: A text original is verified and never repaired automatically",
     "too-long spec/original-fixity :: Fixity keeps its own state and finds originals through their bindings",
     "too-long spec/original-fixity :: Fixity results reach the owner without new agent steps",

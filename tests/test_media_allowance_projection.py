@@ -20,6 +20,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -56,6 +57,7 @@ from exomem import (
     originals,
     preserve,
     recover_from_trash,
+    reserved_paths,
     server_transfer,
     trash_metadata,
     writer_lease,
@@ -799,6 +801,84 @@ def test_the_offload_scan_does_not_admit_an_original_on_a_verdict_for_other_byte
     assert media_store.enqueue_offloads(stored) == 0
 
     assert ledger.get_by_binary(path, media_type=media_jobs.OFFLOAD_MEDIA_TYPE) is None
+
+
+def unqueued_originals(stored, store_thread, count):
+    """`count` real originals that no store holds, each with the companion that the importer wrote, none queued."""
+    paths = [f"{NOTES}/unreferenced-{number}.png" for number in range(count)]
+    for number, rel in enumerate(paths):
+        (stored / rel).write_bytes(PICTURE_BYTES + bytes([number]))
+    importer.Importer(stored, run=store_thread.run).import_paths(paths)
+    projector.Projector(stored, run=store_thread.run).run_pass()
+    # The import queued each one; the scan must decide anew.
+    with closing(media_jobs.MediaJobStore(stored)._connect()) as conn, conn:
+        conn.execute("DELETE FROM jobs WHERE media_type = ?", (media_jobs.OFFLOAD_MEDIA_TYPE,))
+    return paths
+
+
+def plain_notes(store_thread, count, *, first=0):
+    for number in range(first, first + count):
+        put_page(store_thread, f"{NOTES}/plain-{number}.md", b"A note that binds no original.\n")
+
+
+def test_the_offload_scan_reads_only_the_unreferenced_bindings_of_an_archive_with_no_pool(
+        stored, selected_store, store_thread, monkeypatch):
+    """Catches a scan that walks every note of a store-mode archive, whose projection is current, because the
+    archive holds no shared pool: each pass then read every page, and resolved each binding three times."""
+    allow(selected_store, stored, 1 << 30)
+    assert media_bindings.recover(stored)
+    originals_rel = unqueued_originals(stored, store_thread, 3)
+    plain_notes(store_thread, 4)
+    assert not original_pool.enabled(stored)
+    pages_read: list[str] = []
+    resolved: list[tuple[str, bool]] = []
+    read_page, resolve = reserved_paths.read_generic_bytes, media_store.original_state
+
+    def reading(vault, rel, *args, **kwargs):
+        pages_read.append(rel)
+        return read_page(vault, rel, *args, **kwargs)
+
+    def resolving(vault, path, *args, **kwargs):
+        resolved.append((Path(path).relative_to(stored).as_posix() if Path(path).is_absolute() else str(path),
+                         mutation_lock.current_thread_holds_boundary()))
+        return resolve(vault, path, *args, **kwargs)
+
+    monkeypatch.setattr(reserved_paths, "read_generic_bytes", reading)
+    monkeypatch.setattr(media_store, "original_state", resolving)
+
+    assert media_store.enqueue_offloads(stored) == 3
+
+    companions = {rel + ".md" for rel in originals_rel}
+    assert set(pages_read) <= companions
+    # Outside the boundary the scan resolves each binding once; its hold reads that original again.
+    assert Counter(resolved) == Counter({(rel, held): 1 for rel in originals_rel for held in (False, True)})
+    reads_before = len(pages_read)
+
+    plain_notes(store_thread, 4, first=4)  # twice the notes, the same bindings
+    pages_read.clear()
+    media_store.enqueue_offloads(stored)
+
+    assert len(pages_read) == reads_before
+
+
+def test_a_bounded_offload_scan_covers_every_unreferenced_binding_over_its_passes(
+        stored, selected_store, store_thread):
+    """Catches a bounded pass that starts over at the first binding each time, or skips the rows behind its limit."""
+    allow(selected_store, stored, 1 << 30)
+    assert media_bindings.recover(stored)
+    originals_rel = unqueued_originals(stored, store_thread, 5)
+    ledger = media_jobs.MediaJobStore(stored)
+
+    def queued():
+        with closing(ledger._connect(readonly=True)) as conn:
+            return {row[0] for row in conn.execute(
+                "SELECT binary_rel FROM jobs WHERE media_type = ?", (media_jobs.OFFLOAD_MEDIA_TYPE,))}
+
+    passes = [media_store.enqueue_offloads(stored, limit=2) for _ in range(3)]
+
+    assert passes == [2, 2, 1]
+    assert queued() == set(originals_rel)
+    assert ledger.offload_scan_cursor() == ""  # the third pass reached the end, so the next one starts over
 
 
 # Tasks 2.4, 2.7 and 3.6: a total that is not known now.

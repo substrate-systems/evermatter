@@ -65,7 +65,7 @@ The agent-facing Records contract SHALL route durable observed events and state,
 
 #### Scenario: Every bound is checked
 - **WHEN** an agent creates a collection with `automatic: true`
-- **THEN** the server creates it only if the effective `proactive_capture` is `silent`, the manifest uses the Records profile and declares a natural key, the item schema has at most 12 fields counting the properties of an object field and of an array's items, the manifest has no key beyond those of the minimal manifest (`type`, `exomem_id`, `title`, `semantic_profile`, `collection_version`, `schema_version`, `lifecycle`, `storage` and `item_schema`, whose own keys are `natural_key` and `fields`) and declares no reference, and the vault created fewer than 3 collections automatically in the last 24 hours
+- **THEN** the server creates it only if the effective `proactive_capture` is `silent`, the manifest uses the Records profile and declares a natural key, the item schema has at most 12 fields that no saved import of the manifest fills, counting the properties of an object field and of an array's items, the manifest has no key beyond `imports` and those of the minimal manifest (`type`, `exomem_id`, `title`, `semantic_profile`, `collection_version`, `schema_version`, `lifecycle`, `storage` and `item_schema`, whose own keys are `natural_key` and `fields`) and declares no reference, and the vault created fewer than 10 collections automatically in the last 24 hours
 
 #### Scenario: A refusal leaves the confirmed create available
 - **WHEN** an automatic creation is refused
@@ -96,7 +96,7 @@ The agent-facing Records contract SHALL route durable observed events and state,
 - **THEN** the first refusal says to propose the collection and create it after the user confirms, and the second says to create it only if the user asked for it
 
 #### Scenario: A schema over the bound is refused
-- **WHEN** an agent creates a collection with 13 fields, or with no natural key, with `automatic: true`
+- **WHEN** an agent creates a collection with 13 fields that no saved import fills, or with no natural key, with `automatic: true`
 - **THEN** the server refuses `AUTOMATIC_CREATION_REFUSED` naming that bound, and the same manifest without the flag still creates normally
 
 #### Scenario: Nested properties count toward the field bound
@@ -108,7 +108,7 @@ The agent-facing Records contract SHALL route durable observed events and state,
 - **THEN** the server refuses `AUTOMATIC_CREATION_REFUSED` naming the authored features, and the same manifest without the flag still creates
 
 #### Scenario: The daily bound holds
-- **WHEN** the vault created 3 collections automatically in the last 24 hours and an agent creates a fourth with `automatic: true`
+- **WHEN** the vault created 10 collections automatically in the last 24 hours and an agent creates an eleventh with `automatic: true`
 - **THEN** the server refuses `AUTOMATIC_CREATION_REFUSED` naming the daily bound
 
 ### Requirement: `add_record` creates a minimal collection for its first row
@@ -172,11 +172,11 @@ The agent-facing Records contract SHALL route durable observed events and state,
 - **THEN** the reply records `automatic: true`, existing fields and rows stay untouched, and an existing row holds no value for a new field
 
 #### Scenario: The create record decides the field-count bound
-- **WHEN** an addition would pass 12 fields
+- **WHEN** an addition would pass 12 fields that no saved import of the collection fills
 - **THEN** a collection that the owner made, or that a confirmed create made, takes the fields with no field-count bound; the server decides that from the collection's own create record, a store collection's create transaction or a file collection's create line in the activity log, and treats a collection whose create record it cannot read in full as not created automatically
 
 #### Scenario: A refusal changes nothing and carries the proposal
-- **WHEN** the effective `proactive_capture` is not `silent`, or a collection created automatically would declare more than 12 item fields
+- **WHEN** the effective `proactive_capture` is not `silent`, or a collection created automatically would declare more than 12 item fields that no saved import fills
 - **THEN** the server refuses `AUTOMATIC_FIELDS_REFUSED` naming the failed bound and changes nothing; the refusal carries the proposal and the confirmed `revise`, keeps the proposal and names why in `retry_unavailable` when that revise cannot be drafted, and under `off` says to make the change only if the user asked for it
 
 #### Scenario: The revise edits only the fields
@@ -216,11 +216,11 @@ The agent-facing Records contract SHALL route durable observed events and state,
 - **THEN** the refusal carries no call with `new_fields`
 
 #### Scenario: An automatic collection at the field bound refuses one more field
-- **WHEN** a collection on a file-only vault that was created automatically declares 11 fields, and an agent adds one field and then a second
+- **WHEN** a collection on a file-only vault that was created automatically declares 11 fields, none of them filled by a saved import, and an agent adds one field and then a second
 - **THEN** the first call adds the twelfth field and the second is refused `AUTOMATIC_FIELDS_REFUSED` naming the field bound, with no field added and no row written
 
 #### Scenario: An automatic store collection at the field bound refuses one more field
-- **WHEN** a store collection that was created automatically declares 12 fields and an agent adds a field
+- **WHEN** a store collection that was created automatically declares 12 fields that no saved import fills and an agent adds a field
 - **THEN** the call is refused `AUTOMATIC_FIELDS_REFUSED` naming the field bound, with no field added and no row written
 
 #### Scenario: A collection the owner made takes a field past 12 on a file-only vault

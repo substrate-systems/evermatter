@@ -254,9 +254,12 @@ def load_generic_rows(
 
 def load_rows_bytes(
     data: bytes, suffix: str, record_path: str | None = None,
-    *, provenance: dict[str, Any] | None = None,
+    *, provenance: dict[str, Any] | None = None, document: list | None = None,
 ) -> tuple[str, list[dict], list[str], list[str]]:
-    """Parse one already-read canonical dataset snapshot without a second file read."""
+    """Parse one already-read canonical dataset snapshot without a second file read.
+
+    `document` receives a JSON file's parsed document before its rows are located and bounded.
+    """
     suffix = suffix.lower()
     if len(data) > MAX_FILE_BYTES:
         raise QueryDataError("TOO_LARGE", "dataset exceeds the byte limit")
@@ -280,6 +283,8 @@ def load_rows_bytes(
             payload = json.loads(data.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             raise QueryDataError("BAD_JSON", f"could not parse JSON: {e}") from None
+        if document is not None:
+            document.append(payload)
         arr, record_kind, resolved_path = _locate_array(payload, record_path, warnings)
         if len(arr) > MAX_PARSED_ROWS:
             raise QueryDataError("TOO_MANY_ROWS", "dataset exceeds the parsed row limit")

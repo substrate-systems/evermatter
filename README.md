@@ -127,7 +127,7 @@ evermatter setup --migrate
 
 1. Setup renames the `exomem` server key to `evermatter` in Claude Code and Codex, for stdio and URL servers.
 2. For each URL server it renames, setup prints the sign-in step to use if the server shows as not connected. Both clients store a sign-in under the server name, so you sign in once.
-   A URL server that points at Evermatter Cloud keeps its `exomem` key. It moves with the Cloud plugin's address change, so you sign in once.
+   A URL server at the old Evermatter Cloud address also moves to the new address `https://mcp.evermatter.ai/mcp` in the same step, so you sign in once.
 3. It rewrites the managed instruction block in `CLAUDE.md` and `AGENTS.md`.
 4. It adds the `mcp__evermatter__` prefix beside the old one in explicit checkpoint bindings.
 5. It backs up each file it changes beside the original, once per run, as `<file>.exomem-bak`.
