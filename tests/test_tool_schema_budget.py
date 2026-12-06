@@ -122,7 +122,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Each fragment reply explains how to reassemble the row.
 # `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
 # measures 36,307 B and the total rounds it up to 10.
-TOTAL_BUDGET = 36_310
+# `save_source` says that a title and an https `url` alone fetch the link (2026-12-06, acquire-sources-from-links): 80 B,
+# so the wire measures 36,382 B, save_source 1,913 B, and the total and that ceiling round up to 10.
+TOTAL_BUDGET = 36_390
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -158,7 +160,8 @@ TOOL_CEILINGS: dict[str, int] = {
     "recall_context": 2930,
     "save_episode": 1600,
     "save_evidence": 1650,
-    "save_source": 1850,
+    # The one-call fetch sentence took it to 1,913 B on 2026-12-06 (acquire-sources-from-links).
+    "save_source": 1920,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24

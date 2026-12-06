@@ -1,0 +1,880 @@
+"""link-acquisition: `save_source(title, url)` asks the service to fetch the link, and this module runs the fetch.
+
+One call validates the address, checks that no Source already holds the content, and starts one job for the link's
+canonical address. The call waits at most `WAIT_SECONDS` for the job and answers with one closed outcome, or with an
+acquisition ref that `read_page` reads without waiting.
+
+A job is a private record, `<state>/link-acquisition/<id>.json`, owned by the principal that made the call. A thread
+fetches the link under the setting and the `link-providers` pack (`acquisition_policy`), keeps the original through a
+held upload, and files it with the normal `capture_source` write path, as the owner who asked. Each vault has a small
+lane and a large lane, each with one running job, and at most `MAX_OPEN_JOBS` open jobs.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import hashlib
+import json
+import logging
+import tempfile
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from . import acquisition_policy as policy
+from . import client_artifacts as artifacts
+from . import context_refs, link_providers, private_state
+from .cli_ops import OpError
+
+log = logging.getLogger(__name__)
+
+RECORDS = "link-acquisition"
+STAGING = "link-acquisition-staging"
+RECORD_VERSION = 1
+#: The namespace of an acquisition ref, `exomem://acquisition/<id>`, as `queued-write/` is for a queued save.
+NAMESPACE = "acquisition/"
+REF_PREFIX = f"{context_refs.SCHEME}://{NAMESPACE}"
+
+# The closed outcomes of a fetch, as the spec names them. A reply carries exactly one.
+SAVED, SAVED_LINK_ONLY, ALREADY_SAVED = "saved", "saved_link_only", "already_saved"  # nosemgrep: ep-word-set -- the closed outcomes the spec fixes.
+STILL_WORKING, REFUSED, FAILED, UNCLASSIFIED = "still_working", "refused", "failed", "unclassified"  # nosemgrep: ep-word-set -- the closed outcomes the spec fixes.
+# The closed text states of a `saved` reply.
+TEXT_READY, TEXT_PENDING, TEXT_NONE = "ready", "pending", "none"  # nosemgrep: ep-word-set -- the closed text states the spec fixes.
+_OPEN, _CLOSED = "open", "closed"  # nosemgrep: ep-word-set -- the two states of a job record.
+
+#: How long one call waits for its job; a longer fetch is read later through the ref.
+WAIT_SECONDS = 10.0
+#: How long a record, and so its ref, is kept.
+RETENTION_DAYS = 30
+#: Open jobs one vault holds; a further call is told to ask again.
+MAX_OPEN_JOBS = 5
+#: The most characters a `url` may have. On Cloud the gateway signs a grant only for a URL up to this long, so the cell
+#: refuses a longer one with its fix before it looks for a grant.
+MAX_URL_CHARS = 2048
+#: The biggest transfer the small lane takes. A bigger one waits for the large lane.
+SMALL_LANE_BYTES = 25 * 1024 * 1024
+_BUSY_RETRY_MS = 30_000
+#: Hold lifetime left that a resumed filing still trusts; a shorter one fetches again.
+_HOLD_MARGIN_SECONDS = 120
+
+_SAVE_TEXT = "save the text with content and keep url"
+
+
+class _Stop(Exception):
+    """The policy ends the fetch with a closed outcome. Raised from the fetch gate and caught by the job."""
+
+    def __init__(self, outcome: str, reason: str, fix: str, *, retry_after_ms: int | None = None) -> None:
+        super().__init__(reason)
+        self.outcome, self.reason, self.fix, self.retry_after_ms = outcome, reason, fix, retry_after_ms
+
+
+class _NeedsLargeLane(Exception):
+    """The response is too big for the small lane; the job fetches again once it holds the large lane."""
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.UTC).isoformat().replace("+00:00", "Z")
+
+
+# --------------------------------------------------------------------------- the address
+
+
+@dataclass(frozen=True, slots=True)
+class Address:
+    """A link as the call gave it, its canonical form for the link record and the duplicate check, and the form fetched."""
+
+    given: str
+    canonical: str
+    fetch: str
+    host: str
+
+
+def validate_address(value: object) -> Address:
+    """The link's address, or a ValueError that names the fix. Nothing is fetched or stored on a refusal."""
+    from . import duplicates
+
+    text = value.strip() if isinstance(value, str) else ""
+    if len(text) > MAX_URL_CHARS:
+        raise ValueError(
+            "URL_TOO_LONG: shorten the address (remove tracking parameters) or save the text with content "
+            f"(an address holds at most {MAX_URL_CHARS} characters)"
+        )
+    try:
+        parts = urlsplit(text)
+        parts.port  # noqa: B018 - a bad port raises ValueError
+    except ValueError:
+        parts = None
+    if parts is None or not parts.scheme or not parts.hostname:
+        raise ValueError(
+            "INVALID_URL: this is not a web address. Give the item's web address; find it with your own web search first."
+        )
+    if parts.scheme.lower() == "http":
+        raise ValueError("INVALID_URL: use the https address")
+    if parts.scheme.lower() != "https":
+        raise ValueError(
+            "INVALID_URL: this is not a web address. Give the item's web address; find it with your own web search first."
+        )
+    if parts.username is not None or parts.password is not None:
+        raise ValueError("INVALID_URL: remove the login from the address; Evermatter fetches public pages only")
+    canonical = duplicates.canonical_url(text)
+    if canonical is None:
+        raise ValueError(
+            "INVALID_URL: this is not a web address. Give the item's web address; find it with your own web search first."
+        )
+    # A fragment is never sent to an origin, and the hardened fetcher refuses one.
+    fetch = parts._replace(fragment="").geturl()
+    return Address(text, canonical, fetch, (parts.hostname or "").lower())
+
+
+# --------------------------------------------------------------------------- the records
+
+
+def _store(vault_root: Path) -> Path:
+    return private_state.store(vault_root, RECORDS)
+
+
+def _record_path(vault_root: Path, job_id: str) -> Path:
+    return _store(vault_root) / f"{job_id}.json"
+
+
+def ref_for(job_id: str) -> str:
+    return f"{REF_PREFIX}{job_id}"
+
+
+def _read(vault_root: Path, job_id: str) -> dict[str, Any] | None:
+    try:
+        document = json.loads(_record_path(vault_root, job_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    ok = isinstance(document, dict) and document.get("id") == job_id and document.get("version") == RECORD_VERSION
+    return document if ok else None
+
+
+def _write(vault_root: Path, record: dict[str, Any]) -> None:
+    store = _store(vault_root)
+    private_state.write_record(store, record["id"], record, temp_suffix=".tmp", durable=True)
+    private_state.sync_directory(store)
+
+
+def _scopes(principal: Any) -> list[str] | None:
+    """The stable identifiers of the principal that owns a job, or None for a caller whose job could not be replayed."""
+    from . import write_intake, write_intake_access
+
+    record = write_intake.principal_record(principal)
+    return list(write_intake_access.scopes(record)) if record is not None else None
+
+
+# --------------------------------------------------------------------------- the acquirer
+
+
+class Acquirer:
+    """One vault's jobs: the lanes, the open-job index and a thread for each running job."""
+
+    def __init__(self, vault_root: Path) -> None:
+        self.vault_root = vault_root
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._small = threading.Semaphore(1)
+        self._large = threading.Semaphore(1)
+        #: Open jobs by id, with the event that a closing job sets.
+        self._open: dict[str, threading.Event] = {}
+        #: The open job of each canonical address and owner, so a repeat call joins it.
+        self._by_address: dict[tuple[str, str], str] = {}
+        self._threads: dict[str, threading.Thread] = {}
+        self._swept = 0.0
+
+    # ----- lifecycle
+
+    def resume(self) -> None:
+        """Index the open jobs a restart left and run each again; delete the records past their retention."""
+        for path in sorted(_store(self.vault_root).glob("*.json")):
+            record = _read(self.vault_root, path.stem)
+            if record is not None and record["state"] == _OPEN:
+                self._adopt(record)
+        self._sweep()
+
+    def stop(self, *, timeout: float) -> None:
+        self._stop.set()
+        with self._lock:
+            threads = list(self._threads.values())
+        for thread in threads:
+            if thread is not threading.current_thread():
+                thread.join(timeout)
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop.is_set()
+
+    def _sweep(self) -> None:
+        """Delete closed records past `RETENTION_DAYS`; at most once an hour."""
+        now = time.time()
+        if now - self._swept < 3600:
+            return
+        self._swept = now
+        for path in _store(self.vault_root).glob("*.json"):
+            record = _read(self.vault_root, path.stem)
+            if record is not None and record["state"] == _CLOSED and record["expires_at"] < _now():
+                private_state.remove(path)
+
+    # ----- jobs
+
+    def open_count(self) -> int:
+        with self._lock:
+            return len(self._open)
+
+    def join_or_create(self, record: dict[str, Any]) -> tuple[str, bool] | None:
+        """The open job for this address and owner and False, a new job and True, or None when the vault holds `MAX_OPEN_JOBS`."""
+        key = (record["request"]["canonical"], record["scopes"][0])
+        with self._lock:
+            existing = self._by_address.get(key)
+            if existing is not None and existing in self._open:
+                return existing, False
+            if len(self._open) >= MAX_OPEN_JOBS:
+                return None
+            self._index(record)
+        _write(self.vault_root, record)
+        self._run(record["id"])
+        return record["id"], True
+
+    def _index(self, record: dict[str, Any]) -> None:
+        self._open[record["id"]] = threading.Event()
+        self._by_address[(record["request"]["canonical"], record["scopes"][0])] = record["id"]
+
+    def _adopt(self, record: dict[str, Any]) -> None:
+        with self._lock:
+            if record["id"] in self._open:
+                return
+            self._index(record)
+        self._run(record["id"])
+
+    def _run(self, job_id: str) -> None:
+        thread = threading.Thread(target=self._work, args=(job_id,), name="exomem-link-acquirer", daemon=True)
+        with self._lock:
+            self._threads[job_id] = thread
+        thread.start()
+
+    def wait(self, job_id: str, seconds: float) -> None:
+        with self._lock:
+            event = self._open.get(job_id)
+        if event is not None:
+            event.wait(seconds)
+
+    def _finish(self, record: dict[str, Any]) -> None:
+        with self._lock:
+            event = self._open.pop(record["id"], None)
+            self._by_address.pop((record["request"]["canonical"], record["scopes"][0]), None)
+            self._threads.pop(record["id"], None)
+        if event is not None:
+            event.set()
+
+    def _work(self, job_id: str) -> None:
+        record = _read(self.vault_root, job_id)
+        if record is None:
+            return
+        try:
+            result = _Job(self, record).run()
+        except Exception:  # noqa: BLE001 - a fault in one job must not stop the others, and the caller still gets an outcome
+            log.warning("link acquisition job %s failed", job_id, exc_info=True)
+            result = {"outcome": UNCLASSIFIED, "reason": "the fetch failed for a reason the service cannot name",
+                      "fix": "try again later", "diagnostics": {"cause": "internal"}}
+        if self._stop.is_set() and result is None:
+            return  # the service is stopping: the open record resumes at the next start
+        record = _read(self.vault_root, job_id) or record
+        if result is not None:
+            record.update(state=_CLOSED, result=result, updated_at=_now())
+            _write(self.vault_root, record)
+        self._finish(record)
+
+    # ----- lanes
+
+    @contextlib.contextmanager
+    def lane(self, name: str) -> Iterator[None]:
+        gate = self._large if name == "large" else self._small
+        gate.acquire()
+        try:
+            yield
+        finally:
+            gate.release()
+
+    def lane_free(self, name: str) -> bool:
+        gate = self._large if name == "large" else self._small
+        if gate.acquire(blocking=False):
+            gate.release()
+            return True
+        return False
+
+
+_ACQUIRERS: dict[Path, Acquirer] = {}  # nosemgrep: ep-word-dict -- one acquirer per vault, keyed by the vault path.
+_ACQUIRERS_LOCK = threading.Lock()
+
+
+def _acquirer(vault_root: Path) -> tuple[Acquirer, bool]:
+    key = Path(vault_root).resolve()
+    with _ACQUIRERS_LOCK:
+        existing = _ACQUIRERS.get(key)
+        if existing is not None and not existing.stopped:
+            return existing, False
+        acquirer = _ACQUIRERS[key] = Acquirer(key)
+    return acquirer, True
+
+
+def start(vault_root: Path) -> Acquirer:
+    """Start this process's acquirer for one vault and run its open jobs again: the serving runtime calls it once."""
+    acquirer, created = _acquirer(vault_root)
+    if created:
+        acquirer.resume()
+    return acquirer
+
+
+def stop(vault_root: Path, *, timeout: float = 10.0) -> None:
+    key = Path(vault_root).resolve()
+    with _ACQUIRERS_LOCK:
+        acquirer = _ACQUIRERS.pop(key, None)
+    if acquirer is not None:
+        acquirer.stop(timeout=timeout)
+
+
+def stop_all(*, timeout: float = 10.0) -> None:
+    """Stop every acquirer of this process; a test's cleanup, and the end of a process that served several vaults."""
+    with _ACQUIRERS_LOCK:
+        acquirers = list(_ACQUIRERS.values())
+        _ACQUIRERS.clear()
+    for acquirer in acquirers:
+        acquirer.stop(timeout=timeout)
+
+
+def acquirer_for(vault_root: Path) -> Acquirer:
+    """The acquirer of a call. One that no runtime started runs only its own call's jobs, so two processes never share a record."""
+    return _acquirer(vault_root)[0]
+
+
+# --------------------------------------------------------------------------- the call
+
+
+def acquire(
+    vault_root: Path, *, title: str, url: str | None, source_kind: str | None = None, domain: str | None = None,
+    projects: list[str] | None = None, tags: list[str] | None = None, why: str | None = None,
+    sensitivity: list[str] | None = None, document_form: str | None = None,
+) -> dict[str, Any]:
+    """The reply of one fetch call: an outcome, or `still_working` with the ref that `read_page` reads."""
+    from . import sources_by_url, write_intake
+    from .governance.principal import effective_principal
+
+    address = validate_address(url)
+    principal = effective_principal()
+    scopes = _scopes(principal)
+    if scopes is None:
+        return _reply_for(None, {
+            "outcome": REFUSED, "reason": "this sign-in cannot start a fetch that runs after the call ends",
+            "fix": f"sign in as the owner, or {_SAVE_TEXT}"}, title=title)
+    _check_kind(vault_root, source_kind)
+    grant = cloud_grant_or_refusal()
+    if isinstance(grant, dict):
+        return _reply_for(None, grant, title=title)
+    found = sources_by_url.lookup(vault_root, address.canonical)
+    if found["state"] == "unknown":
+        return _reply_for(None, _busy("the check for an earlier save could not finish"), title=title)
+    holding = next((s for s in found["sources"] if s["holds_content"]), None)
+    if holding is not None:
+        return _reply_for(None, {"outcome": ALREADY_SAVED, "source": {"ref": holding["ref"], "path": holding["path"]}},
+                          title=title)
+    link_only = next((s for s in found["sources"] if not s["holds_content"]), None)
+    job_id = uuid.uuid4().hex
+    record: dict[str, Any] = {
+        "version": RECORD_VERSION, "id": job_id, "state": _OPEN, "phase": "queued", "created_at": _now(),
+        "updated_at": _now(), "expires_at": (dt.datetime.now(dt.UTC) + dt.timedelta(days=RETENTION_DAYS))
+        .isoformat().replace("+00:00", "Z"),
+        "principal": write_intake.principal_record(principal), "scopes": scopes, "surface": write_intake.surface_record(),
+        "request": {
+            "title": title, "given": address.given, "canonical": address.canonical, "fetch": address.fetch,
+            "source_kind": source_kind, "domain": domain, "projects": projects, "tags": tags, "why": why,
+            "sensitivity": sensitivity, "document_form": document_form,
+            "existing_link_only": {"ref": link_only["ref"], "path": link_only["path"]} if link_only else None,
+        },
+        "grant": grant,
+        "result": None,
+    }
+    acquirer = acquirer_for(vault_root)
+    placed = acquirer.join_or_create(record)
+    if placed is None:
+        return _reply_for(None, _busy("this vault already has five links being fetched"), title=title)
+    job_id, _created = placed
+    acquirer.wait(job_id, WAIT_SECONDS)
+    return _reply_for(_read(vault_root, job_id), None, title=title)
+
+
+def _busy(why: str) -> dict[str, Any]:
+    return {"outcome": FAILED, "reason": f"the service is busy; call again ({why})", "fix": "call save_source again shortly",
+            "retry_after_ms": _BUSY_RETRY_MS}
+
+
+def cloud_grant_or_refusal() -> dict[str, Any] | None:
+    """On Cloud, the acquire grant the gateway signed for this call, or the refusal when it signed none; None elsewhere."""
+    return None
+
+
+def _check_kind(vault_root: Path, supplied: str | None) -> None:
+    """Refuse a kind that no capture takes, before anything is fetched: the same refusals the filing would give."""
+    from . import add, source_taxonomy
+
+    if supplied is None or not supplied.strip():
+        return
+    try:
+        key = source_taxonomy.load_taxonomy(vault_root).resolve_kind_for_write(supplied).key
+    except source_taxonomy.TaxonomyError as error:
+        raise ValueError(f"INVALID_SOURCE: {error}") from error
+    try:
+        add.refuse_reserved_kind(key)
+    except add.AddError as error:
+        raise ValueError(f"{error.code}: {error.reason}") from error
+
+
+def read_reply(vault_root: Path, ref: str, principal: Any) -> dict[str, Any]:
+    """The current state of a job by its ref, without waiting. A ref that is not the caller's answers as one that is gone."""
+    job_id = context_refs.parse_ref(ref, NAMESPACE)
+    record = _read(vault_root, job_id) if job_id else None
+    mine = _scopes(principal)
+    if record is None or mine is None or not set(mine) & set(record["scopes"]):
+        raise OpError("NOT_FOUND", "path does not exist")
+    return _reply_for(record, None, title=record["request"]["title"])
+
+
+# --------------------------------------------------------------------------- the reply
+
+
+def _reply_for(record: dict[str, Any] | None, result: dict[str, Any] | None, *, title: str) -> dict[str, Any]:
+    """The reply a caller reads: the outcome leads, with its reason and next step, and diagnostics apart."""
+    if result is None:
+        result = (record or {}).get("result") or {"outcome": STILL_WORKING}
+    outcome = result["outcome"]
+    reply: dict[str, Any] = {"outcome": outcome}
+    if record is not None:
+        reply["ref"] = ref_for(record["id"])
+    source = result.get("source")
+    if source:
+        reply["source"] = source
+    if outcome == SAVED:
+        reply["text"] = result["text"]
+    for key in ("reason", "fix", "retry_after_ms", "episodes", "queued_write"):
+        if result.get(key) is not None:
+            reply[key if key != "fix" else "next_step"] = result[key]
+    reply["user_summary"] = _summary(outcome, result, title)
+    if result.get("diagnostics"):
+        reply["diagnostics"] = result["diagnostics"]
+    return reply
+
+
+def _summary(outcome: str, result: Mapping[str, Any], title: str) -> str:
+    if outcome == SAVED:
+        text = {TEXT_READY: "its text is ready to read", TEXT_PENDING: "its text is ready once extraction finishes",
+                TEXT_NONE: "this service does not extract its text"}[result["text"]]
+        return f"Saved {title}. The original is stored; {text}."
+    if outcome == SAVED_LINK_ONLY:
+        return f"Saved the link to {title} without its content: {result.get('reason')}."
+    if outcome == ALREADY_SAVED:
+        return f"Already saved: {(result.get('source') or {}).get('path')} holds this link's content."
+    if outcome == STILL_WORKING:
+        if result.get("queued_write"):
+            return f"The fetch of {title} finished and its save is queued behind another write."
+        return f"Still fetching {title}; read the ref again shortly."
+    return f"Not saved: {result.get('reason')}."
+
+
+# --------------------------------------------------------------------------- the job
+
+
+@dataclass(slots=True)
+class _Fetched:
+    staged: artifacts.StagedArtifact
+    row: link_providers.ProviderRow
+    headers: Mapping[str, str]
+    reservation: policy.Reservation | None
+
+
+class _Job:
+    """One fetch, from its first policy check to its filing, run on its own thread."""
+
+    def __init__(self, acquirer: Acquirer, record: dict[str, Any]) -> None:
+        self.acquirer = acquirer
+        self.vault_root = acquirer.vault_root
+        self.record = record
+        self.request = record["request"]
+        self.setting = policy.load_setting()
+        self.address = Address(self.request["given"], self.request["canonical"], self.request["fetch"],
+                               (urlsplit(self.request["fetch"]).hostname or "").lower())
+        self.lane = record.get("lane", "small")
+        self.cap = 0
+        self.reservation: policy.Reservation | None = None
+        self.row: link_providers.ProviderRow | None = None
+
+    # ----- bookkeeping
+
+    def _note(self, **changes: Any) -> None:
+        self.record = _read(self.vault_root, self.record["id"]) or self.record
+        self.record.update(changes, updated_at=_now())
+        _write(self.vault_root, self.record)
+
+    # ----- the run
+
+    def run(self) -> dict[str, Any] | None:
+        """The job's result, or None when the service is stopping and the record stays open for the next start."""
+        from . import write_intake
+
+        with write_intake.replay_scope(self.record["principal"]) as principal:
+            try:
+                return self._pipeline(principal)
+            except _Stop as stop:
+                return self._stopped(principal, stop)
+            except artifacts.SafeFetchError as error:
+                if self.acquirer.stopped:
+                    return None
+                failure = policy.classify(error, cap=self.cap or None)
+                return _failure_result(failure)
+            except OpError as error:
+                # The write path refused the save; its error names the fix, and it holds no page content.
+                return {"outcome": FAILED, "reason": f"the save was refused: {error.message}", "fix": error.remediation}
+
+    def _stopped(self, principal: Any, stop: _Stop) -> dict[str, Any]:
+        if stop.outcome == SAVED_LINK_ONLY:
+            return self._file_link_only(principal, stop.reason)
+        result = {"outcome": stop.outcome, "reason": stop.reason, "fix": stop.fix}
+        if stop.retry_after_ms is not None:
+            result["retry_after_ms"] = stop.retry_after_ms
+        return result
+
+    def _pipeline(self, principal: Any) -> dict[str, Any] | None:
+        verdict = self._precheck()
+        if verdict is not None:
+            raise verdict
+        if self.record.get("phase") == "filing" and self.record.get("handle") is not None and _still_held(self.record["handle"]):
+            return self._file_held(principal, self.record["handle"], self.record["filing"])
+        with tempfile.TemporaryDirectory(dir=_staging(self.vault_root)) as scratch:
+            fetched = self._fetch_in_lane(Path(scratch))
+            if fetched is None or self.acquirer.stopped:
+                return None  # the service is stopping: the open record fetches again at the next start
+            return self._route(principal, fetched, Path(scratch))
+
+    # ----- policy before the fetch
+
+    def _precheck(self) -> _Stop | None:
+        """Stop before any request when the setting leaves no row that could fetch this address."""
+        if policy.any_route_on(self.setting, self.address.host):
+            return None
+        rows = [policy.host_row(self.address.host)] if policy.host_row(self.address.host) else [
+            r for r in link_providers.rows() if r.mime]
+        verdicts = [policy.verdict(r, self.address.host, self.setting) for r in rows if r is not None]
+        kept = next((v for v in verdicts if v.state == "link-only"), None)
+        if kept is not None:
+            return _Stop(SAVED_LINK_ONLY, kept.reason or "this service keeps only the link for this kind of address", "")
+        reason = verdicts[0].reason if verdicts else "this kind of link is turned off"
+        return _Stop(REFUSED, reason or "this kind of link is turned off",
+                     f"{_SAVE_TEXT}, or ask the operator of this service to turn it on")
+
+    # ----- fetching
+
+    def _fetch_in_lane(self, scratch: Path) -> _Fetched | None:
+        """Fetch once the job holds its lane. A response too big for the small lane fetches again in the large lane."""
+        while True:
+            with self.acquirer.lane(self.lane):
+                if self.acquirer.stopped:
+                    return None
+                try:
+                    return self._fetch(scratch)
+                except _NeedsLargeLane:
+                    self.lane = "large"
+                    self._note(lane="large")
+
+    def _fetch(self, scratch: Path) -> _Fetched:
+        self._note(phase="fetching")
+        self._site_policy(scratch)
+        chosen: dict[str, Any] = {}
+        file = {"file_id": "link", "download_url": self.address.fetch}
+
+        def attempt() -> artifacts.StagedArtifact:
+            # A fresh budget for each attempt: the gate narrows it, and a repeat after a reset must not inherit the bytes read.
+            budget = artifacts.FetchBudget(
+                max_file_bytes=policy.largest_cap(self.setting, self.address.host), max_total_bytes=1 << 40,
+                min_bytes_per_second=artifacts.MIN_BYTES_PER_SECOND)
+            return artifacts.stage_direct_artifact(
+                file, budget, directory=scratch, user_agent=policy.USER_AGENT, max_redirects=policy.AUDIO_REDIRECTS,
+                final_redirect_limit=_redirect_limit, gate=lambda response: self._gate(response, chosen),
+                cancelled=self.acquirer._stop)
+
+        staged = self._with_retries(attempt)
+        return _Fetched(staged, chosen["row"], chosen["headers"], self.reservation)
+
+    def _with_retries(self, call: Callable[[], Any]) -> Any:
+        """Run `call`, repeating it after a reset or a short throttle, at most `MAX_RETRIES` times; any other failure ends it."""
+        for attempt in range(policy.MAX_RETRIES + 1):
+            try:
+                return call()
+            except artifacts.SafeFetchError as error:
+                wait = policy.retryable(error)
+                if wait is None or attempt == policy.MAX_RETRIES or self.acquirer.stopped:
+                    raise
+                self.acquirer._stop.wait(wait)
+        raise AssertionError("unreachable")
+
+    def _site_policy(self, scratch: Path) -> None:
+        """Read the origin's robots.txt and tdmrep.json before the item: one request each, nothing more."""
+        origin = f"https://{urlsplit(self.address.fetch).netloc}"
+        robots_status, robots_body = self._policy_file(origin + "/robots.txt", scratch)
+        verdict = policy.robots_allows(robots_status, robots_body, self.address.fetch)
+        if verdict == "disallowed":
+            raise _Stop(REFUSED, policy.REASON_ROBOTS, f"{_SAVE_TEXT}, or give a different address")
+        if verdict == "unavailable":
+            raise artifacts.SafeFetchError("SAFE_FETCH_FAILED", "robots.txt could not be read", cause="robots_unavailable")
+        _status, tdm_body = self._policy_file(origin + "/.well-known/tdmrep.json", scratch)
+        reservation = policy.tdm_rule(tdm_body, urlsplit(self.address.fetch).path or "/")
+        if reservation is not None:
+            self._reserved(reservation)
+
+    def _policy_file(self, url: str, scratch: Path) -> tuple[int | None, bytes | None]:
+        """A site-policy file's status and bytes. A 4xx or 5xx answer is a status; a failure to connect ends the job."""
+        budget = artifacts.FetchBudget(max_file_bytes=policy.POLICY_FILE_BYTES, max_total_bytes=policy.POLICY_FILE_BYTES)
+        try:
+            staged = self._with_retries(lambda: artifacts.stage_direct_artifact(
+                {"file_id": "policy", "download_url": url}, budget, directory=scratch, user_agent=policy.USER_AGENT,
+                cancelled=self.acquirer._stop))
+        except artifacts.SafeFetchError as error:
+            if error.cause == "status":
+                return error.status, None
+            if error.cause == "too_large":
+                return None, None
+            raise
+        try:
+            return 200, staged.path.read_bytes()
+        finally:
+            staged.path.unlink(missing_ok=True)
+
+    def _reserved(self, reservation: policy.Reservation) -> None:
+        """A hosted or business deployment keeps only the link when the site reserves its pages; a personal one records it."""
+        if self.setting.column != "personal":
+            raise _Stop(SAVED_LINK_ONLY, policy.REASON_TDM, "")
+        self.reservation = self.reservation or reservation
+
+    def _gate(self, response: artifacts.FetchResponse, state: dict[str, Any]) -> int | None:
+        """Choose the row from the final response, apply the policy to it, and return the byte cap, before a body byte is read."""
+        content_type = response.headers.get("content-type")
+        row = policy.host_row(self.address.host) or policy.content_row(_media_type(content_type)) or policy.fallback_row()
+        verdict = policy.verdict(row, self.address.host, self.setting)
+        if verdict.state == "link-only":
+            raise _Stop(SAVED_LINK_ONLY, verdict.reason or row.reason or "this service keeps only the link for this kind of address", "")
+        if verdict.state == "off":
+            raise _Stop(REFUSED, verdict.reason or "this kind of link is turned off",
+                        f"{_SAVE_TEXT}, or ask the operator of this service to turn it on")
+        header = policy.tdm_header(response.headers)
+        if header is not None:
+            self._reserved(header)
+        declared = response.headers.get("content-length", "")
+        size = int(declared) if declared.isascii() and declared.isdigit() else None
+        needs_large = (size or row.max_bytes) > SMALL_LANE_BYTES
+        if needs_large and self.lane != "large":
+            raise _NeedsLargeLane
+        state.update(row=row, headers=dict(response.headers))
+        self.cap = row.max_bytes
+        return row.max_bytes
+
+    # ----- what each route keeps
+
+    def _route(self, principal: Any, fetched: _Fetched, scratch: Path) -> dict[str, Any]:
+        row, staged = fetched.row, fetched.staged
+        if row.route == "feed-list":
+            episodes = policy.feed_episodes(staged.path.read_bytes())
+            if episodes is None:
+                return _failure_result(policy.classify(artifacts.SafeFetchError("SAFE_FETCH_FAILED", "not a feed", cause="not_expected")))
+            return {"outcome": REFUSED, "reason": "this address is a feed, not an item; Evermatter files nothing from a feed",
+                    "fix": "call save_source again with the enclosure_url of the episode you want", "episodes": episodes}
+        if row.route == "direct-http":
+            if not _magic_agrees(staged.path, row):
+                return _failure_result(policy.classify(artifacts.SafeFetchError(
+                    "SAFE_FETCH_FAILED", "content does not match", cause="not_expected")))
+            return self._file_original(principal, fetched, supplied=None, text_state=self._text_state(staged))
+        return self._page(principal, fetched)
+
+    def _page(self, principal: Any, fetched: _Fetched) -> dict[str, Any]:
+        html = fetched.staged.path.read_bytes()
+        markup = policy.read_markup(html)
+        if markup.tdm is not None:
+            self._reserved(markup.tdm)
+        if policy.marked_paid(markup):
+            return self._file_link_only(principal, policy.REASON_PAYWALL)
+        text = policy.main_text(html)
+        if text is None:
+            return self._file_link_only(principal, policy.REASON_NO_TEXT)
+        if len(text) > policy.MAX_SUPPLIED_TEXT_CHARS:
+            return self._file_original(principal, fetched, supplied=None, text_state=self._text_state(fetched.staged))
+        return self._file_original(principal, fetched, supplied=text, text_state=TEXT_READY)
+
+    @staticmethod
+    def _text_state(staged: artifacts.StagedArtifact) -> str:
+        """`pending` when an engine of this deployment extracts the stored file's text later, else `none`."""
+        from . import media_engines, media_types
+
+        engine = media_engines.engine_for(media_types.media_type_for(staged.filename))
+        return TEXT_PENDING if engine is not None and engine in media_engines.enabled_engines() else TEXT_NONE
+
+    # ----- filing
+
+    def _file_original(
+        self, principal: Any, fetched: _Fetched, *, supplied: str | None, text_state: str,
+    ) -> dict[str, Any]:
+        from . import held_uploads
+        from .governance import principal as principal_module
+
+        staged = fetched.staged
+        with principal_module.request_scope(principal), staged.path.open("rb") as stream:
+            handle = held_uploads.hold(
+                self.vault_root, stream, lane="source", filename=staged.filename, content_type=staged.content_type,
+                max_bytes=fetched.row.max_bytes, expected_sha256=staged.sha256)
+        filing = {"supplied": supplied, "text": text_state, "row": fetched.row.key, "kind": fetched.row.source_kind,
+                  "reservation": _reservation_record(fetched.reservation)}
+        self._note(phase="filing", handle=handle, filing=filing)
+        return self._file_held(principal, handle, filing)
+
+    def _file_held(self, principal: Any, handle: Mapping[str, Any], filing: Mapping[str, Any]) -> dict[str, Any]:
+        file = handle["file"]
+        record = link_record_for(self.address, filing["row"])
+        arguments: dict[str, Any] = {
+            "title": self.request["title"], "source_kind": self.request["source_kind"] or filing["kind"],
+            "files": [file], "link": record, **_carried(self.request, filing.get("reservation")),
+        }
+        if filing.get("supplied"):
+            arguments["transcriptions"] = [{"file_id": file["file_id"], "text": filing["supplied"]}]
+        outcome = self._capture(principal, arguments)
+        if outcome.get("queued_write") is not None:
+            return {"outcome": STILL_WORKING, "queued_write": outcome["queued_write"],
+                    "fix": "read the save again with its queued_write ref"}
+        return {"outcome": SAVED, "text": filing["text"], "source": outcome["source"]}
+
+    def _file_link_only(self, principal: Any, reason: str) -> dict[str, Any]:
+        existing = self.request.get("existing_link_only")
+        if existing is not None:
+            # A repeat that still gives a link-only result returns the Source that is already here.
+            return {"outcome": SAVED_LINK_ONLY, "reason": reason, "source": existing}
+        row = policy.host_row(self.address.host) or policy.fallback_row()
+        note = (self.request.get("why") or "").strip()
+        arguments: dict[str, Any] = {
+            "title": self.request["title"], "source_kind": self.request["source_kind"] or row.source_kind,
+            "content": f"{self.address.canonical}\n\n{note}".strip(), "url": self.address.canonical,
+            "document_form": CITATION_RECORD, **_carried(self.request, None),
+        }
+        outcome = self._capture(principal, arguments)
+        if outcome.get("queued_write") is not None:
+            return {"outcome": STILL_WORKING, "queued_write": outcome["queued_write"],
+                    "fix": "read the save again with its queued_write ref"}
+        return {"outcome": SAVED_LINK_ONLY, "reason": reason, "source": outcome["source"]}
+
+    def _capture(self, principal: Any, arguments: dict[str, Any]) -> dict[str, Any]:
+        """File through the normal write path, as the owner who asked. The job's id is the identity, so a crash repeats it once."""
+        from . import schema as schema_module
+        from . import write_intake, writer_lease
+
+        command = write_intake.command_named("capture_source")
+        injected: tuple[Any, ...] = (
+            (self.vault_root, schema_module.load_source_schema(self.vault_root)) if command.needs_schema
+            else (self.vault_root,))
+        descriptor = write_intake.restore_surface(self.record.get("surface"), command.name)
+        with writer_lease.as_background_work():
+            reply = write_intake.invoke_in_background(
+                principal, descriptor, command, *injected, idempotency_key=f"link-acquire:{self.record['id']}",
+                idempotency_principal_scope=principal.audience_id, mutation_request_id=str(uuid.uuid4()), **arguments)
+        return _filed(self.vault_root, reply)
+
+
+CITATION_RECORD = "citation-record"
+
+
+def _staging(vault_root: Path) -> Path:
+    return private_state.store(vault_root, STAGING)
+
+
+def _media_type(content_type: str | None) -> str | None:
+    return (content_type or "").split(";", 1)[0].strip().lower() or None
+
+
+def _redirect_limit(content_type: str | None) -> int:
+    """Redirects the final response may have taken: a podcast enclosure passes more measurement hops than a page does."""
+    # `audio/` is the media-type registry's own top-level type, a closed set that the specification fixes.
+    if (_media_type(content_type) or "").startswith("audio/"):
+        return policy.AUDIO_REDIRECTS
+    return artifacts.MAX_REDIRECTS
+
+
+def _magic_agrees(path: Path, row: link_providers.ProviderRow) -> bool:
+    """Whether the file's first bytes carry one of the row's signatures. A row with none accepts the declared type."""
+    if not row.magic:
+        return True
+    with path.open("rb") as stream:
+        head = stream.read(max(m.offset + len(m.prefix) for m in row.magic))
+    return any(head[m.offset:m.offset + len(m.prefix)] == m.prefix for m in row.magic)
+
+
+def _still_held(handle: Mapping[str, Any]) -> bool:
+    try:
+        expires = dt.datetime.fromisoformat(str(handle["expires_at"]).replace("Z", "+00:00")).timestamp()
+    except (KeyError, ValueError):
+        return False
+    return time.time() < expires - _HOLD_MARGIN_SECONDS
+
+
+def _failure_result(failure: policy.Failure) -> dict[str, Any]:
+    result: dict[str, Any] = {"outcome": failure.outcome, "reason": failure.reason, "fix": failure.fix}
+    if failure.retry_after_ms is not None:
+        result["retry_after_ms"] = failure.retry_after_ms
+    if failure.diagnostics:
+        result["diagnostics"] = dict(failure.diagnostics)
+    return result
+
+
+def link_record_for(address: Address, row_key: str) -> dict[str, str]:
+    """The link record of a fetched page or file: the row that served it, a short id of the address, and the canonical address."""
+    from . import link_record
+
+    return link_record.validate({
+        "provider": row_key, "provider_id": hashlib.sha256(address.canonical.encode("utf-8")).hexdigest()[:32],
+        "url": address.canonical})
+
+
+def _reservation_record(reservation: policy.Reservation | None) -> dict[str, str | None] | None:
+    return None if reservation is None else {
+        "found_in": reservation.found_in, "location": reservation.location, "policy": reservation.policy}
+
+
+def _carried(request: Mapping[str, Any], reservation: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The caller's own fields for the capture, and the reservation a personal fetch records as provenance."""
+    why = (request.get("why") or "").strip()
+    if reservation is not None:
+        where = reservation["found_in"] + (f" ({reservation['location']})" if reservation.get("location") else "")
+        why = (why + "\n\n" if why else "") + f"This site reserves text and data mining, found in its {where}."
+    values = {"why_captured": why or None, "domain": request.get("domain"), "projects": request.get("projects"),
+              "tags": request.get("tags"), "sensitivity": request.get("sensitivity")}
+    return {key: value for key, value in values.items() if value is not None}
+
+
+def _filed(vault_root: Path, reply: Any) -> dict[str, Any]:
+    """What a capture reply says: the queued-write ref of a save that waits, or the Source page it filed."""
+    from . import memory_refs, write_intake
+
+    if not isinstance(reply, Mapping):
+        raise RuntimeError("the capture reply was not an object")
+    queued = reply.get("queued_write")
+    if isinstance(queued, Mapping) and queued.get("status") != write_intake.COMMITTED:
+        return {"queued_write": {"ref": queued.get("ref"), "status": queued.get("status")}}
+    files = reply.get("files")
+    first = files[0] if isinstance(files, list) and files and isinstance(files[0], Mapping) else {}
+    # A saved file's Source page is its `page`; the reply's own `path` names the stored original beside it.
+    path = first.get("page") or reply.get("path")
+    if not isinstance(path, str):
+        raise RuntimeError("the capture reply named no Source")
+    ref = first.get("ref") or reply.get("ref")
+    if not isinstance(ref, str):
+        with contextlib.suppress(OSError):
+            ref = memory_refs.ref_from_markdown((vault_root / path).read_text(encoding="utf-8"))
+    return {"source": {"path": path, **({"ref": ref} if isinstance(ref, str) else {})}}

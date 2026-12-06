@@ -1,0 +1,448 @@
+"""What a link fetch is allowed to do, and what each failure means: the policy half of `link-acquisition`.
+
+Pure functions over the `link-providers` pack, the deployment setting and the protocol signals of a fetch.
+The runtime that fetches and files (`link_acquisition`) and the Cloud broker (`artifact_broker`) both read it, so a
+personal server and a Cloud cell tell the same signals the same way. Nothing here reads page or error words to decide:
+every branch is on a status code, a documented header, a parsed document or a closed cause.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import email.utils
+import json
+import os
+import urllib.robotparser
+from collections.abc import Mapping
+from dataclasses import dataclass
+from html.parser import HTMLParser
+from typing import Any
+
+from . import client_artifacts as artifacts
+from . import link_providers
+
+SETTING_ENV = "EXOMEM_LINK_ACQUISITION"
+#: The agent token that `robots.txt` names this fetcher by, and the `User-Agent` that says what fetches and for whom.
+AGENT_TOKEN = "Evermatter"
+USER_AGENT = "Evermatter/1.0 (fetches one page for one person, on their request; +https://evermatter.ai)"
+#: A page whose main text is longer than this is filed without supplied text (`link-acquisition`).
+MAX_SUPPLIED_TEXT_CHARS = 100_000
+#: Episodes a feed answer lists.
+MAX_FEED_EPISODES = 5
+#: The longest `Retry-After` that a narrow retry waits for, and the most retries one fetch makes.
+MAX_RETRY_AFTER_SECONDS = 30
+MAX_RETRIES = 3
+#: A fetch of robots.txt or tdmrep.json reads at most this much; a longer file is cut, as crawlers do.
+POLICY_FILE_BYTES = 512 * 1024
+#: The audio route may follow this many redirects; every other route keeps `client_artifacts.MAX_REDIRECTS`.
+AUDIO_REDIRECTS = 6
+# nosemgrep: ep-word-set -- the closed states a deployment setting may override a row to; the service implements exactly these.
+_OVERRIDE_STATES = ("off", "link-only")
+#: The reasons the service gives a caller in each closed case. One place, so a test and a reply read the same text.
+REASON_PAYWALL = "behind a paywall"
+REASON_ROBOTS = "the site asks not to be fetched"
+REASON_TDM = "this site reserves its pages"
+REASON_NO_TEXT = "the page has no main text to keep"
+
+
+class SettingError(ValueError):
+    """The deployment setting is malformed; the message names the field to change."""
+
+
+@dataclass(frozen=True, slots=True)
+class Setting:
+    """The deployment's column and its overrides of a route or a host suffix."""
+
+    column: str
+    routes: Mapping[str, str]
+    hosts: Mapping[str, str]
+
+
+def default_column() -> str:
+    from .cloud_cell import cloud_mode_enabled
+
+    return "hosted" if cloud_mode_enabled() else "personal"
+
+
+def load_setting(environ: Mapping[str, str] | None = None) -> Setting:
+    """The setting from `EXOMEM_LINK_ACQUISITION`, a JSON object; unset gives this deployment's own column.
+
+    Read at each fetch, so an operator's change takes effect without a release (cellctl renders the same value per cell).
+    """
+    raw = (environ if environ is not None else os.environ).get(SETTING_ENV, "").strip()
+    if not raw:
+        return Setting(default_column(), {}, {})
+    try:
+        document = json.loads(raw)
+    except ValueError as error:
+        raise SettingError(f"{SETTING_ENV} is not JSON: set it to an object such as {{\"column\": \"hosted\"}}") from error
+    if not isinstance(document, dict) or set(document) - {"column", "routes", "hosts"}:
+        raise SettingError(f"{SETTING_ENV} takes only the keys column, routes and hosts")
+    column = document.get("column", default_column())
+    if column not in link_providers.COLUMNS:
+        raise SettingError(f"{SETTING_ENV} column must be one of {', '.join(link_providers.COLUMNS)}")
+    return Setting(column, _overrides(document, "routes", lambda name: name in link_providers.ROUTES),
+                   _overrides(document, "hosts", link_providers.is_host_suffix))
+
+
+def _overrides(document: Mapping[str, Any], field: str, known) -> dict[str, str]:
+    value = document.get(field, {})
+    if not isinstance(value, dict) or not all(
+        isinstance(name, str) and known(name) and state in _OVERRIDE_STATES for name, state in value.items()
+    ):
+        raise SettingError(
+            f"{SETTING_ENV} {field} maps a known name to one of {', '.join(_OVERRIDE_STATES)}")
+    return dict(value)
+
+
+# --- Rows ---------------------------------------------------------------------------------------------------
+
+
+def _suffix_matches(host: str, suffix: str) -> bool:
+    return host == suffix or host.endswith("." + suffix)
+
+
+def host_row(host: str) -> link_providers.ProviderRow | None:
+    """The host row whose suffix covers `host`: its domain and every subdomain."""
+    host = host.lower()
+    return next((row for row in link_providers.rows() if any(_suffix_matches(host, h) for h in row.hosts)), None)
+
+
+def content_row(content_type: str | None) -> link_providers.ProviderRow | None:
+    kind = (content_type or "").split(";", 1)[0].strip().lower()
+    return next((row for row in link_providers.rows() if kind and kind in row.mime), None)
+
+
+def fallback_row() -> link_providers.ProviderRow:
+    return next(row for row in link_providers.rows() if row.fallback)
+
+
+@dataclass(frozen=True, slots=True)
+class Verdict:
+    """What a row's state is under this deployment: `on`, `off` or `link-only`, and the sentence that says why."""
+
+    state: str
+    reason: str | None
+
+
+def verdict(row: link_providers.ProviderRow, host: str, setting: Setting) -> Verdict:
+    """The row's state in the setting's column, replaced by the most specific override that names it.
+
+    An override can only turn a row `off` or `link-only`, so it never enables what the pack keeps closed.
+    """
+    host = host.lower()
+    override_host = next((state for suffix, state in setting.hosts.items() if _suffix_matches(host, suffix)), None)
+    override_route = setting.routes.get(row.route or "")
+    state = override_host or override_route
+    if state is not None:
+        return Verdict(state, "the operator of this service turned this kind of link " + ("off" if state == "off" else "to link-only"))
+    state = row.state(setting.column)
+    reason = row.reason if state != "on" else None
+    return Verdict(state, reason or (None if state == "on" else "this service keeps only the link for this kind of address"))
+
+
+def any_route_on(setting: Setting, host: str) -> bool:
+    """Whether some row could fetch a link on `host`: a host row that is on, or a content-type row that is on."""
+    row = host_row(host)
+    if row is not None:
+        return verdict(row, host, setting).state == "on"
+    return any(verdict(r, host, setting).state == "on" for r in link_providers.rows() if r.mime)
+
+
+def largest_cap(setting: Setting, host: str) -> int:
+    """The most bytes any row that could serve `host` allows: the cap the cell sends before it knows the content type."""
+    row = host_row(host)
+    candidates = [row] if row is not None else [r for r in link_providers.rows() if r.mime]
+    return max((r.max_bytes for r in candidates if verdict(r, host, setting).state == "on"), default=0)
+
+
+# --- robots.txt ---------------------------------------------------------------------------------------------
+
+
+def robots_allows(status: int | None, body: bytes | None, url: str) -> str:
+    """`allowed`, `disallowed` or `unavailable` for `url` under the origin's robots.txt (RFC 9309).
+
+    A 2xx file is read for this agent's token. A 4xx status means the site publishes no rules, so everything is allowed.
+    A 5xx status, or no answer at all, means the rules cannot be read now: the fetch waits and is not made.
+    """
+    if status is None or status >= 500:
+        return "unavailable"
+    if not 200 <= status < 300:
+        return "allowed"
+    parser = urllib.robotparser.RobotFileParser()
+    parser.parse((body or b"").decode("utf-8", errors="replace").splitlines())
+    return "allowed" if parser.can_fetch(AGENT_TOKEN, url) else "disallowed"
+
+
+# --- TDMRep -------------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Reservation:
+    """A text and data mining reservation and where it was found: `tdmrep.json`, the response header or the page."""
+
+    found_in: str
+    location: str | None = None
+    policy: str | None = None
+
+
+def _location_matches(pattern: str, path: str) -> bool:
+    """Whether a `tdmrep.json` location pattern covers `path`: a prefix, with `*` for any run and `$` for the end."""
+    anchored = pattern.endswith("$")
+    first, *rest = (pattern[:-1] if anchored else pattern).split("*")
+    if not path.startswith(first):
+        return False
+    position = len(first)
+    if not rest:
+        return not anchored or path == first
+    for part in rest[:-1]:
+        found = path.find(part, position)
+        if found < 0:
+            return False
+        position = found + len(part)
+    last = rest[-1]
+    if anchored:
+        return path.endswith(last) and len(path) - len(last) >= position
+    return path.find(last, position) >= 0
+
+
+def tdm_rule(document: bytes | None, path: str) -> Reservation | None:
+    """The reservation that the first `tdmrep.json` rule matching `path` makes, or None.
+
+    Only a rule whose `location` pattern matches the URL applies; a rule for another path reserves nothing here.
+    """
+    if not document:
+        return None
+    try:
+        rules = json.loads(document.decode("utf-8", errors="replace"))
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(rules, list):
+        return None
+    for rule in rules:
+        if not isinstance(rule, dict) or not isinstance(rule.get("location"), str):
+            continue
+        if not _location_matches(rule["location"], path):
+            continue
+        if _reserved(rule.get("tdm-reservation")):
+            policy = rule.get("tdm-policy")
+            return Reservation("tdmrep.json", rule["location"], policy if isinstance(policy, str) else None)
+        return None
+    return None
+
+
+def _reserved(value: object) -> bool:
+    """The protocol's value for a reservation: the number or the text `1`."""
+    return value == 1 or value == "1"
+
+
+def tdm_header(headers: Mapping[str, str]) -> Reservation | None:
+    if _reserved(headers.get("tdm-reservation", "").strip()):
+        return Reservation("response header", None, headers.get("tdm-policy"))
+    return None
+
+
+class _Markup(HTMLParser):
+    """Reads the two machine-readable parts of a page: its `tdm-reservation` meta tag and its JSON-LD blocks."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tdm: Reservation | None = None
+        self.json_ld: list[str] = []
+        self._capture: list[str] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        values = {name: (value or "") for name, value in attrs}
+        if tag == "meta" and values.get("name", "").lower() == "tdm-reservation" and _reserved(values.get("content", "").strip()):
+            self.tdm = self.tdm or Reservation("page", None, None)
+        elif tag == "script" and values.get("type", "").split(";")[0].strip().lower() == "application/ld+json":
+            self._capture = []
+
+    def handle_data(self, data: str) -> None:
+        if self._capture is not None:
+            self._capture.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script" and self._capture is not None:
+            self.json_ld.append("".join(self._capture))
+            self._capture = None
+
+
+def read_markup(html: bytes) -> _Markup:
+    parser = _Markup()
+    parser.feed(html.decode("utf-8", errors="replace"))
+    parser.close()
+    return parser
+
+
+# --- Paywall ------------------------------------------------------------------------------------------------
+
+
+def _marks_paid(node: object, depth: int = 0) -> bool:
+    """Whether a JSON-LD node, or a `@graph` or `hasPart` entry under it, sets `isAccessibleForFree` to false."""
+    if depth > 8:
+        return False
+    if isinstance(node, list):
+        return any(_marks_paid(item, depth + 1) for item in node)
+    if not isinstance(node, dict):
+        return False
+    free = node.get("isAccessibleForFree")
+    if free is False or (isinstance(free, str) and free.strip().lower() == "false"):
+        return True
+    return _marks_paid(node.get("@graph"), depth + 1) or _marks_paid(node.get("hasPart"), depth + 1)
+
+
+def marked_paid(markup: _Markup) -> bool:
+    """Whether the page's schema.org JSON-LD marks it as not free. A block that is not JSON says nothing."""
+    for block in markup.json_ld:
+        try:
+            document = json.loads(block)
+        except (ValueError, RecursionError):
+            continue
+        if _marks_paid(document):
+            return True
+    return False
+
+
+# --- Feeds --------------------------------------------------------------------------------------------------
+
+
+def feed_episodes(body: bytes) -> list[dict[str, str]] | None:
+    """Up to five `{title, enclosure_url}` of an RSS or Atom feed, or None when the body is no such feed."""
+    from defusedxml import ElementTree
+    from defusedxml.common import DefusedXmlException
+
+    try:
+        root = ElementTree.fromstring(body)
+    except (ElementTree.ParseError, DefusedXmlException, ValueError):
+        return None
+
+    def local(tag: str) -> str:
+        return tag.rsplit("}", 1)[-1]
+
+    kind = local(root.tag)
+    if kind not in ("rss", "feed"):
+        return None
+    episodes: list[dict[str, str]] = []
+    entries = root.iter() if kind == "feed" else root.iter("item")
+    for element in entries:
+        if kind == "feed" and local(element.tag) != "entry":
+            continue
+        title, url = "", None
+        for child in element:
+            name = local(child.tag)
+            if name == "title" and not title:
+                title = (child.text or "").strip()
+            elif kind == "rss" and name == "enclosure":
+                url = child.get("url")
+            elif kind == "feed" and name == "link" and child.get("rel") == "enclosure":
+                url = child.get("href")
+        if url and url.startswith("https://"):
+            episodes.append({"title": title[:200] or url, "enclosure_url": url})
+        if len(episodes) == MAX_FEED_EPISODES:
+            break
+    return episodes
+
+
+# --- Main text ----------------------------------------------------------------------------------------------
+
+
+def main_text(html: bytes) -> str | None:
+    """The page's main text by trafilatura, or None when it finds none."""
+    import trafilatura
+
+    text = trafilatura.extract(
+        html.decode("utf-8", errors="replace"), include_comments=False, include_tables=True, output_format="txt")
+    return text.strip() if isinstance(text, str) and text.strip() else None
+
+
+# --- Failures -----------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Failure:
+    """A fetch failure as the caller reads it: one closed outcome, why, what to do, and when to ask again."""
+
+    outcome: str
+    reason: str
+    fix: str
+    retry_after_ms: int | None = None
+    diagnostics: Mapping[str, object] | None = None
+
+
+_SAVE_TEXT = "save the text with content and keep url"
+_TRY_LATER = "call save_source again later"
+
+
+def retry_after_seconds(headers: Mapping[str, str], *, now: dt.datetime | None = None) -> int | None:
+    """The seconds a `Retry-After` header asks for, in either of its two forms; None when it is absent or unreadable."""
+    value = headers.get("retry-after", "").strip()
+    if not value:
+        return None
+    if value.isascii() and value.isdigit():
+        return int(value)
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=dt.UTC)
+    return max(0, int((when - (now or dt.datetime.now(dt.UTC))).total_seconds()))
+
+
+def retryable(error: artifacts.SafeFetchError) -> float | None:
+    """Seconds to wait before a narrow retry, or None when the error is not one: a reset, or a 429 or 503 within 30 s."""
+    if error.cause == "reset":
+        return 1.0
+    if error.cause == "status" and error.status in (429, 503):
+        wait = retry_after_seconds(error.headers)
+        if wait is not None and wait <= MAX_RETRY_AFTER_SECONDS:
+            return float(wait)
+    return None
+
+
+def classify(error: artifacts.SafeFetchError, *, cap: int | None = None) -> Failure:
+    """The outcome of a failed fetch, from its closed cause, status and signal headers."""
+    cause, status, headers = error.cause, error.status, error.headers
+    if cause == "status":
+        if status == 401 or "www-authenticate" in headers:
+            return Failure("refused", "the page needs a login", f"Evermatter fetches public pages only; {_SAVE_TEXT}")
+        if status == 403 and headers.get("cf-mitigated", "").lower() == "challenge":
+            return Failure("failed", "the site asked for a bot check", f"Evermatter does not solve bot checks; open the page yourself and {_SAVE_TEXT}")
+        if status in (404, 410):
+            return Failure("failed", "the item is gone", "check the address, or give a different one")
+        if status in (429, 503) and "retry-after" in headers:
+            seconds = retry_after_seconds(headers)
+            return Failure("failed", "the site is throttling requests", "call save_source again after the wait",
+                           None if seconds is None else seconds * 1000)
+        if status == 451:
+            return Failure("refused", "the site blocks this address for legal reasons", f"{_SAVE_TEXT}, or give a different address")
+        return Failure("unclassified", "the site answered with an unexpected status", "check the address, or try again later",
+                       diagnostics={"status": status})
+    if cause == "too_large":
+        named = f"the {cap // (1024 * 1024)} MiB limit for this kind of link" if cap else "the size limit for this kind of link"
+        return Failure("refused", f"the file is over {named}", f"give a smaller file, or {_SAVE_TEXT}")
+    if cause == "dns":
+        return Failure("failed", "address not found", "check the address, or give a different one")
+    if cause == "not_public":
+        return Failure("refused", "the address is not a public one", "give the item's public web address")
+    if cause == "redirects":
+        return Failure("failed", "the address redirects too many times", "give the final address of the item")
+    if cause == "timeout":
+        return Failure("failed", "try again later", _TRY_LATER, 60_000)
+    if cause == "tls":
+        return Failure("failed", "the site's secure connection failed", "check the address, or give a different one")
+    if cause == "reset":
+        return Failure("failed", "the site closed the connection", _TRY_LATER, 60_000)
+    if cause == "robots":
+        return Failure("refused", REASON_ROBOTS, f"{_SAVE_TEXT}, or give a different address")
+    if cause == "robots_unavailable":
+        return Failure("failed", "the site's fetch rules could not be read; try again later", _TRY_LATER, 60_000)
+    if cause == "not_expected":
+        return Failure("failed", "the address did not serve the expected content", "check that the address names the file itself")
+    if cause == "busy":
+        return Failure("failed", "the service is busy; call again", "call save_source again shortly", 30_000)
+    if cause == "restarted":
+        return Failure("failed", "the service restarted; call again", "call save_source again", 5_000)
+    return Failure("unclassified", "the fetch failed for a reason the service cannot name", "try again later",
+                   diagnostics={"code": error.code, "cause": cause})

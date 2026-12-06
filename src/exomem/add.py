@@ -1801,6 +1801,11 @@ def full_refresh_custody(vault_root: Path, writes: Sequence[PlannedWrite]) -> li
     )
 
 
+def refuse_reserved_kind(kind_key: str) -> None:
+    """Raise the refusal that filing a Source of this kind with no fields would raise, before anything is fetched."""
+    _episode_frontmatter_lines(kind_key, None, ())
+
+
 def _episode_frontmatter_lines(
     kind_key: str,
     fields: Mapping[str, object] | None,
