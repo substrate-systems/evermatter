@@ -10,7 +10,7 @@
 - [ ] 2.2 The serving process rebuilds a vocabulary snapshot in its state root at start and whenever any collection's version changes (row write, manifest edit, rename, delete, hand edit); the builder skips invalid term rows and counts them; the media status shows the count with the vocabulary's title
 - [ ] 2.3 The worker re-reads the snapshot before a claim when its digest changed, and resolves and ranks the terms from the sidecar declaration and the snapshot, evaluating each `match` against the sidecar frontmatter
 - [ ] 2.4 The `process_media` and upload replies say when the configured speech engine applies no hints (budget 0 or unsupported)
-- [ ] 2.5 The snapshot becomes a name catalogue: vocabulary terms, Entity titles and aliases, and the channel prior (Entities linked by notes compiled from earlier Sources of the same family tag or project), each with its disclosure class; `name_mentions: skip` left out
+- [ ] 2.5 The snapshot becomes a name catalogue: vocabulary terms, Entity titles and aliases, and the channel prior (Entities linked by notes compiled from earlier Sources of the same family tag or project), each passing the disclosure rule against the recording (withheld names counted in `asr_hints_withheld`); `name_mentions: skip` left out; incremental rebuild on collection, Entity page or alias, note link and disclosure policy changes, full rebuild at start; whole-file publication with a digest so a worker keeps the previous catalogue until the new one is complete; build and update times measured at 5,000 Entities and 100,000 rows on a GitHub-hosted runner
 
 ## 3. Engines
 
@@ -18,11 +18,11 @@
 - [ ] 3.2 faster-whisper: `hotwords` on the batched options, the out-of-memory sequential options and the tail continuation
 - [ ] 3.3 ONNX: hint tokens before the start token; the upstream tokenizer file in the shared artifact and a new digest; `tokenizers` in the `media-cpu` extra; the hints digest in the resume identity; `unsupported` with the old artifact
 - [ ] 3.4 mlx-whisper: `unsupported`
-- [ ] 3.5 The targeted second decode in the worker: spelled names via `name_mentions`, co-occurring names, disclosure filter, window flags (near match or low `avg_logprob`, policy cap), re-decode in the window's chosen language (ONNX from the same encoder output; faster-whisper re-encoding flagged windows only), acceptance rule, `hinted_name` flags, policy switch per engine
+- [ ] 3.5 (deferred to its own change, design decision 9) the targeted second decode
 
 ## 4. Facts and guidance
 
-- [ ] 4.1 `asr_hints` (each term with its source and page or collection), `asr_hints_dropped`, `asr_hints_state`, `asr_hints_vocabulary`, and the re-decoded and kept window counts as extraction facts, moved to the prior page on reprocess; the compile proposal shows `hinted_name` spans
+- [ ] 4.1 `asr_hints` (each term with its source and page or collection), `asr_hints_dropped`, `asr_hints_withheld`, `asr_hints_state`, `asr_hints_vocabulary` as extraction facts, moved to the prior page on reprocess; the compile proposal shows the applied terms and their sources
 - [ ] 4.2 The media workflow skill: find an existing vocabulary in the collection inventory; add a misheard name to it (creating one on first use, scoped by a family tag where it fits; many terms through the bulk row path) or to the recording's hints; say when hints are off on the engine; find transcripts that hold the misheard form with a lexical search; reprocess them; keep the scaffold generic
 - [ ] 4.3 A user note
 
@@ -32,6 +32,6 @@
 - [ ] 5.2 Worker tests: ranking and scoping, a term added while jobs wait, the persisted declaration, an unreadable snapshot, budget 0
 - [ ] 5.3 Real-model check on the subscription: an agent that hears a user correct a misheard name adds it to a vocabulary and reprocesses the affected recordings, on a few scenarios, pass^k
 - [ ] 5.4 Evaluation harness: a hints dimension in `benchmarks/speech_languages/run.py` for both engines, term cases from Earnings-21 excerpts (and Earnings-22 only if its files carry entity tags) around name tags only (organisation, product, person, place), development and held-out sets split by call, and a `workflow_dispatch` input in `.github/workflows/heavy-media.yml`
-- [ ] 5.4a Automatic-layer cases: synthetic vaults of 100, 1,000 and 5,000 Entity pages from Earnings-21 name tags; channel prior from notes on a call's earlier excerpts; arms none, prior only, prior plus second decode, oracle; insertions over the whole catalogue; extra decode seconds per hour of audio, share of recordings and windows decoded again, acceptance rate, per engine
+- [ ] 5.4a Automatic-layer cases: synthetic vaults of 100, 1,000 and 5,000 Entity pages from Earnings-21 name tags; channel prior from notes that link only the names a no-hints decode of a call's earlier excerpts spelled right; bilingual cases with a prior in one language; arms none, catalogue prior, oracle; insertions over the whole catalogue; true names the prior missed, per engine
 - [ ] 5.5 Write the held-out protocol and its gates from development results, before any held-out case is built
 - [ ] 5.6 Run the held-out decision run per engine and record it in the eval-runs collection

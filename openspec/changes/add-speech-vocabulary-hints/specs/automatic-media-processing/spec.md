@@ -85,35 +85,26 @@ With no request and no list, the speech stage SHALL take candidate terms from a 
 - **WHEN** a note compiled from a recording of one channel links a new Entity
 - **THEN** the next recording of that channel decodes with that Entity's title as a candidate term
 
-### Requirement: A Targeted Second Decode
+### Requirement: Names Other People Read Stay Out Of The Prompt
 
-After the first decode, the worker SHALL decode again only the windows where a catalogue name that fits the recording is likely missing, in the language the first decode chose for each window, inside the same job, and SHALL publish once. It SHALL skip the second decode when no candidate survives or no window is flagged.
+The speech stage SHALL withhold from every prompt a catalogue name whose page, vocabulary row or linking note has other readers than the recording, and SHALL count the withheld names in `asr_hints_withheld`. The serving process SHALL rebuild the affected catalogue entries when a collection, an Entity page or alias, a note's links or the disclosure policy changes.
 
-#### Scenario: A misheard name in one window
+#### Scenario: A page moves into a restricted scope
 
-- **WHEN** the first decode writes a misheard form of a catalogue name in one window of a long recording
-- **THEN** only that window is decoded again with the name as a hint
-- **AND** the published transcript holds the name in a span flagged `hinted_name`
-
-#### Scenario: Nothing to fix
-
-- **WHEN** the first decode already spells every candidate name, or no window is flagged
-- **THEN** no window is decoded a second time
-
-### Requirement: A Second Decode Is Kept Only When It Adds A Name
-
-The worker SHALL keep a second decode only when it adds a candidate name and changes little else, and SHALL flag the spans it kept as `hinted_name`. A candidate whose page has other readers than the recording SHALL NOT be used.
-
-#### Scenario: A second decode that changes too much
-
-- **WHEN** a second decode adds a candidate name but rewrites most of the window
-- **THEN** the worker keeps the first decode of that window
+- **WHEN** an Entity page used by the catalogue moves into a scope that the recording's readers cannot read
+- **THEN** the next recording decoded after the move does not receive that Entity's name
 
 ### Requirement: Applied Terms Record Their Source
 
-`asr_hints` SHALL record each applied term with its source (`recording`, `vocabulary`, `channel` or `retrieved`) and the page or collection it came from, and the counts of windows decoded again and kept. The compile proposal for a speech Source SHALL show the `hinted_name` spans.
+`asr_hints` SHALL record each applied term with its source (`recording`, `vocabulary`, `entity` or `channel`) and the page or collection it came from. The compile proposal for a speech Source SHALL show the applied terms and their sources.
 
-#### Scenario: The compiling agent sees a hinted name
+#### Scenario: The compiling agent sees the expected names
 
-- **WHEN** an agent asks for the compile proposal of a recording whose transcript holds a `hinted_name` span
-- **THEN** the proposal shows that span and the term's source
+- **WHEN** an agent asks for the compile proposal of a recording decoded with catalogue names
+- **THEN** the proposal lists the applied names and where each came from
+
+#### Scenario: A name withheld for its readers
+
+- **WHEN** a catalogue name's Entity page has other readers than the recording
+- **THEN** the name enters no prompt for that recording
+- **AND** the sidecar counts it in `asr_hints_withheld`
