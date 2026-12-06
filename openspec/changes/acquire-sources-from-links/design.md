@@ -184,11 +184,11 @@ The `acquire` grant has these claims:
 | Claim | Value |
 |---|---|
 | `op` | `acquire` |
-| `cell` | the cell |
+| `sub` | the cell, as in today's grants |
 | `url` | the exact URL string |
 | `max_bytes` | 200 MiB |
-| `iat` | the issue time |
-| `exp` | 15 minutes after `iat` |
+| `issued_ms` | the issue time, as in today's grants |
+| `exp` | 15 minutes after `issued_ms` |
 
 The broker checks `exp` only when it starts the fetch, so a job may wait in the cell's lane inside that window. The grant carries no other URL. The broker derives and fetches `robots.txt` and `/.well-known/tdmrep.json` itself, for the URL's origin and for the final origin after redirects. The cell sends its row's `max_bytes`, which is smaller. The broker enforces the smaller of the two values while it streams and aborts the fetch over it.
 

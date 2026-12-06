@@ -249,7 +249,7 @@ Each vault SHALL have a small lane for pages and documents up to 25 MiB and a la
 
 ### Requirement: The gateway signs an acquire grant for each Cloud fetch
 
-On Cloud, the gateway SHALL sign an `acquire` grant under the same trigger as the fetch call. The grant SHALL carry the claims `op` (`acquire`), `cell`, `url` (the exact string), `max_bytes` (200 MiB), `iat` and `exp`, with `exp` 15 minutes after `iat`. The broker SHALL check `exp` only when it starts the fetch. It SHALL refuse a fetch of any other URL with that grant.
+On Cloud, the gateway SHALL sign an `acquire` grant under the same trigger as the fetch call. The grant SHALL carry the claims `op` (`acquire`), `sub` (the cell), `url` (the exact string), `max_bytes` (200 MiB), `issued_ms` and `exp`, with `exp` 15 minutes after `issued_ms`, using the claim names of today's grants. The broker SHALL check `exp` only when it starts the fetch. It SHALL refuse a fetch of any other URL with that grant.
 
 #### Scenario: A grant for another address
 - **WHEN** the cell presents an `acquire` grant for a URL other than the one it fetches
