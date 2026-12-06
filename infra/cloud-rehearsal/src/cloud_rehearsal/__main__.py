@@ -336,14 +336,15 @@ async def _run(args: argparse.Namespace) -> int:
             catalogue_tags = (build.build_catalogue_target_images(run_id, workdir, v1, len(catalogue_prewarm.RELEASES))
                               if args.catalogue_prewarm else [])
         with stage(report, "infrastructure"):
-            stack = infra.create_stack(run_id, workdir, node_storage=node_storage,
-                                       tls_storage=native_cli or args.operator_restore_abort or args.owner_export)
+            # The restore renderers accept only an HTTPS object store, as production has; the offer Job is one.
+            tls_storage = native_cli or args.operator_restore_abort or args.owner_export or args.original_fixity
+            stack = infra.create_stack(run_id, workdir, node_storage=node_storage, tls_storage=tls_storage)
             report.adaptations.extend(stack.adaptations)
             if node is not None:
                 node.container = stack.k3s.container
         pki = stack.pki or tls.make_pki(workdir)
         tls_stage = "import_tls" if native_cli else "owner_export_tls" if args.owner_export else "restore_tls"
-        if native_cli or args.operator_restore_abort or args.owner_export:
+        if tls_storage:
             with stage(report, tls_stage):
                 source_v1 = v1
                 v1, v2, broken = (build.trust_rehearsal_ca(tag, pki.ca_path, workdir, run_id=run_id) for tag in (v1, v2, broken))

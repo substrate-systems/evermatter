@@ -78,6 +78,8 @@ class Collector:
     projection: list[int] = field(default_factory=list)
     #: Set when the worker stops waiting for a leaf that may still run (``close``).
     closed: bool = False
+    #: Set when a commit's advice met the closed collector, so it left no entry for the worker.
+    refused: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
     def defer(self, advice: Advice) -> str:
@@ -86,6 +88,7 @@ class Collector:
             if not self.closed:
                 self.entries[slot] = advice
                 return slot
+            self.refused = True
         # No worker runs it: the leaf writes the review state itself, as the off arm does.
         _guarded("advice before", advice.before)
         return slot
@@ -101,6 +104,14 @@ class Collector:
 
     def deferred(self) -> bool:
         return bool(self.entries or self.steps or self.vocabulary or self.projection)
+
+    def stranded(self) -> bool:
+        """Whether a commit left advice that no worker will attach, because the worker closed first.
+
+        An entry that a commit registered before the close, or a slot that it took after it.
+        """
+        with self._lock:
+            return self.closed and (self.refused or bool(self.entries))
 
 
 _COLLECTOR: ContextVar[Collector | None] = ContextVar("exomem_write_advice", default=None)
@@ -143,6 +154,19 @@ def current(vault_root: Path, *, in_batch: bool = False) -> Collector | None:
     if (not in_batch and due_state.batch_active(vault_root)) or source_result_attribution.active():
         return None
     return collector
+
+
+def stranded(vault_root: Path) -> bool:
+    """Whether the leaf that runs now left advice with a collector that its worker had closed.
+
+    Such a leaf's result carries a slot that nothing fills, and its stored outcome must say so.
+    """
+    collector = _COLLECTOR.get()
+    return (
+        collector is not None
+        and collector.vault_root == Path(vault_root).resolve()
+        and collector.stranded()
+    )
 
 
 _UNSERVED: ContextVar[list[str] | None] = ContextVar("exomem_write_advice_unserved", default=None)

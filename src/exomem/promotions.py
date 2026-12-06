@@ -189,8 +189,9 @@ def record(
 class _Resolver:
     """Resolve wikilink targets to vault paths through the process-shared writer index."""
 
-    def __init__(self, vault_root: Path) -> None:
+    def __init__(self, vault_root: Path, *, bound_wait: bool = False) -> None:
         self._root = Path(vault_root)
+        self._bound_wait = bound_wait
         self._resolver: Any = None
 
     def _factory(self) -> Any:
@@ -200,7 +201,7 @@ class _Resolver:
             # The writer's process-shared, freshness-checked resolver: the same vault-wide policy the edge was
             # authored under. A fresh `WikilinkResolver` read every page, about 6 s of CPU on every search while
             # an edge notice was open.
-            self._resolver = find.shared_resolver(self._root)
+            self._resolver = find.shared_resolver(self._root, bound_wait=self._bound_wait)
         return self._resolver
 
     def __call__(self, raw: str) -> str | None:
@@ -572,6 +573,8 @@ def served_rows(
     created or already settled, drop a promotion this audience may not see, and
     only then count. A promotion that no longer holds settles for everyone.
     """
+    from . import request_budget
+
     payload = _view(vault_root)
     if payload is None or FAMILY in review_state_module.disposition_map(payload):
         return []
@@ -602,7 +605,7 @@ def served_rows(
     except Exception:  # noqa: BLE001 - a release plane that cannot decide serves nothing
         log.debug("release filter unavailable; serving no promotions", exc_info=True)
         return []
-    resolve = _Resolver(vault_root)
+    resolve = _Resolver(vault_root, bound_wait=request_budget.current_checkpoint() is not None)
     rows: list[dict[str, Any]] = []
     complete_registry_access: dict[str, bool] = {}
     for promotion_id, entry in open_entries:

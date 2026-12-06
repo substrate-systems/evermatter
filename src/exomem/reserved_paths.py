@@ -700,6 +700,10 @@ CATALOGUE_BACKUP_EXCLUDE_NAMES = (
     *_sqlite_family(f"{_LEXICAL_REBUILD_PREFIX}*{_LEXICAL_REBUILD_SUFFIX}"),
 )
 FACE_INDEX_NAMES = _sqlite_family(FACE_INDEX_PATH)
+# A pending kept copy of fixity (an operator's offer or a failed repair) holds an original's full bytes, which the backup
+# already holds in their place. The folder and suffix are `original_fixity.STORE_DIRNAME` and its kept-copy suffix;
+# tests/test_cell_original_offer.py pins both. cellctl keeps a mirror, as it does for the face index.
+ORIGINAL_KEPT_COPY_NAMES = ("original-fixity/*.kept",)
 
 
 _REGISTRY = (

@@ -507,7 +507,7 @@ case "$PROFILE" in
     lean)     EXTRAS="" ;;
     hybrid)   EXTRAS="embeddings" ;;
     standard) EXTRAS="embeddings,media" ;;
-    media)    EXTRAS="embeddings,media,vision,diarization" ;;
+    media)    EXTRAS="embeddings,media,vision,diarization,ocr-second-reader" ;;
 esac
 if [[ "$OS" == "Darwin" && "$ARCH" == "arm64" && -n "$EXTRAS" && "$PROFILE" != "hybrid" ]]; then
     EXTRAS="$EXTRAS,media-mlx"

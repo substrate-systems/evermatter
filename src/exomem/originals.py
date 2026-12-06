@@ -496,6 +496,44 @@ def may_share_bytes(relative: str) -> bool:
     return PurePosixPath(relative).suffix not in ("", ".")
 
 
+#: What `pool_reading` answers: the closed values that its callers branch on.
+POOL_OBJECT = "pool_object"  # the filing reads the shared pool object
+POOL_RETIRED = "retired"  # the filing would read it, but its companion was retired to Trash
+NO_POOL = "no_pool"  # the pool plays no part in the filing's read
+
+
+def pool_reading(
+    vault: Path, relative: str, binary: BinaryBinding, companion: str, fields: dict[str, object], data: bytes,
+    *, archive: ArchiveReads | None = None, once_published: bool = False,
+) -> Literal["pool_object", "retired", "no_pool"]:
+    """How a filing with no file at `relative` is read: from the shared pool object, or not by the pool at all.
+
+    The one rule for it: the store does not serve the path, the path may pool (`may_pool`), the archive pools,
+    the object is present, and the companion is not retired. A companion retired to Trash stays at its path, but it
+    files nothing: equal bytes that another filing pools are not its own. `original_state` takes its `local_path`
+    from this. With `once_published`, the object need not be present yet: the answer is how the filing would read
+    it once it exists, which a restore of a missing original asks to choose where it puts the bytes.
+    `companion`, `fields` and `data` are the filing's bound companion, as `bound_companion` returns them.
+    """
+    from . import original_pool
+    from .trash_metadata import retired_companion
+    from .vault_store import read as store_read
+
+    if store_read.serves(vault, relative) or not may_pool(relative):
+        return NO_POOL
+    pooled = archive.pooled() if archive is not None else original_pool.enabled(vault)
+    if not pooled:
+        return NO_POOL
+    if not once_published:
+        try:
+            present = original_pool.locally_present(vault, binary.sha256, binary.size)
+        except original_pool.ObjectMismatch:
+            present = True  # A damaged object still holds the filing's place; each read of it refuses.
+        if not present:
+            return NO_POOL
+    return POOL_RETIRED if retired_companion(vault, companion, fields, hashlib.sha256(data).hexdigest()) else POOL_OBJECT
+
+
 def pooled(vault: Path, path: str | Path) -> OriginalSnapshot | None:
     """The filing of an original whose bytes are a shared pool object, which has no file at its logical path.
 
@@ -688,24 +726,12 @@ def original_state(
     if binary_binding_value is None:
         return OriginalSnapshot("local" if physical else "missing", binary, sidecar)
     local_path = None
-    if not physical and not store_read.serves(vault, relative) and may_pool(relative):
+    if not physical and pool_reading(vault, relative, binary_binding_value, companion, fields, data,
+                                     archive=archive) == POOL_OBJECT:
         from . import original_pool
 
-        try:
-            pooled = archive.pooled() if archive is not None else original_pool.enabled(vault)
-            present = pooled and original_pool.locally_present(
-                vault, binary_binding_value.sha256, binary_binding_value.size)
-        except original_pool.ObjectMismatch:
-            present = True  # A damaged object still holds the filing's place; each read of it refuses.
-        if present:
-            from .trash_metadata import retired_companion
-
-            # A companion retired to Trash stays at its path, but it files nothing: equal bytes that another
-            # filing pools are not its own.
-            present = not retired_companion(vault, companion, fields, hashlib.sha256(data).hexdigest())
-        if present:
-            physical = True
-            local_path = original_pool.object_path(vault, binary_binding_value.sha256)
+        physical = True
+        local_path = original_pool.object_path(vault, binary_binding_value.sha256)
     reference = stored_reference(fields.get("stored_object"))
     selected = binding if binding is not None else archive.binding() if archive is not None else binding_for(vault)
     if selected is None or (reference is not None and reference.store != selected.store):
