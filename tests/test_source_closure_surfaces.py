@@ -151,7 +151,7 @@ def test_cli_human_output_names_where_a_refused_save_is_kept(
     ])
 
     assert code == 1
-    assert "Your input is kept as exomem://queued-write/" in capsys.readouterr().err
+    assert f"Your input is kept as {write_intake.REF_PREFIX}" in capsys.readouterr().err
 
 
 def test_openapi_documents_bounded_source_closure_fields(

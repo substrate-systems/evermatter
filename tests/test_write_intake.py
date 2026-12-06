@@ -5088,7 +5088,7 @@ def test_another_login_counts_a_kept_save_past_its_grace_with_the_failed_ones(
                "status": "draft", "sources": ["Knowledge Base/Sources/Articles/uncaptured-original"]}
     with pytest.raises((ValueError, OpError)) as refused:
         _send(remember, vault, uncited, principal=sender)
-    assert refused.value.kept["ref"].startswith("exomem://queued-write/")
+    assert refused.value.kept["ref"].startswith(write_intake.REF_PREFIX)
     monkeypatch.setattr(write_intake_kept, "GRACE_SECONDS", -1)  # The sender's grace has passed.
 
     other = _send(remember, vault, _remember_kwargs(vault, 48), principal=fresh_login)
