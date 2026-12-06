@@ -120,14 +120,17 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The weak-relation preview wording also counts toward the wire budget.
 # `query_records.options` names `detail`, and `more` tells callers to resend the same query.
 # Each fragment reply explains how to reassemble the row.
-TOTAL_BUDGET = 36_240
+# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
+# measures 36,307 B and the total rounds it up to 10.
+TOTAL_BUDGET = 36_310
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
     "add_observation": 1940,
     "add_plan_item": 500,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
-    "add_record": 1500,
+    # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).
+    "add_record": 1580,
     "cancel_uploads": 600,
     "create_note": 2060,
     "decide_review_item": 1030,

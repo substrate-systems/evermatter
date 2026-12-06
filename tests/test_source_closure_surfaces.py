@@ -178,4 +178,4 @@ def test_human_cli_renders_source_closure_code_message_and_remediation(
     assert code == 1
     assert "UNRESOLVED_SOURCE_CITATION" in rendered
     assert "do not resolve to captured material" in rendered
-    assert "Capture the original material" in rendered
+    assert "cite_as" in rendered

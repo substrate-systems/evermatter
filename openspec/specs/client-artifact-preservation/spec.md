@@ -377,7 +377,7 @@ The compact projection of a per-file outcome whose bytes were committed (`stored
 
 ### Requirement: A personal Source handoff can carry a large original
 
-When a Source request to `upload_files` specifies `size_bytes` above the one-shot limit on a verified personal HTTP listener, the tool SHALL offer a tus resumable handoff up to the configured session maximum. The descriptor SHALL name the endpoint, required metadata, limits and next action. The prepared response SHALL report `committed=false`.
+When a Source request to `upload_files` specifies `size_bytes` above the one-shot limit on a verified personal HTTP listener, the tool SHALL offer a tus resumable handoff up to the configured session maximum. With `hold=true`, the resumable upload SHALL end as a held file handle and SHALL NOT publish a Source. The descriptor SHALL name the endpoint, required metadata, limits and next action. The prepared response SHALL report `committed=false`.
 
 #### Scenario: The client requests a Source larger than the one-shot limit
 
@@ -392,7 +392,12 @@ When a Source request to `upload_files` specifies `size_bytes` above the one-sho
 
 #### Scenario: The caller requires a hold
 
-- **WHEN** a Source request specifies `hold=true` or an import identity and exceeds the one-shot limit
+- **WHEN** a Source request specifies `hold=true` and exceeds the one-shot limit
+- **THEN** the tool offers a resumable handoff whose completed upload returns a held handle and stores no Source
+
+#### Scenario: An import identity exceeds the one-shot limit
+
+- **WHEN** a Source request specifies an import identity and exceeds the one-shot limit
 - **THEN** the tool reports that limit without issuing an upload that would publish directly
 
 #### Scenario: The listener does not serve resumable Source handoffs
@@ -425,7 +430,7 @@ The service SHALL recheck the current owner binding and issuing login before ses
 
 ### Requirement: A verified resumable Source enters custody once
 
-The listener SHALL verify the complete SHA-256 and publish the original through the governed Source commit. Sending every byte SHALL not by itself report that a Source is stored. The terminal receipt SHALL identify the Source, artifact and verified digest.
+The listener SHALL verify the complete SHA-256. For a held ticket it SHALL return a held file handle, and `save_source` SHALL publish the original through the governed Source commit. For any other ticket it SHALL publish the original through that commit itself. Sending every byte SHALL not by itself report that a Source is stored. The terminal receipt SHALL identify the Source, artifact and verified digest.
 
 #### Scenario: Canonical publication completed before the acknowledgement was interrupted
 
@@ -437,6 +442,10 @@ The listener SHALL verify the complete SHA-256 and publish the original through 
 
 - **WHEN** a stop leaves canonical files without complete evidence of their commit
 - **THEN** the listener retains the uploaded bytes and reports an unknown Source outcome
+
+#### Scenario: A held resumable upload is redeemed once
+- **WHEN** a held resumable upload completes and `save_source` redeems its handle with a title, url and link record
+- **THEN** one Source is stored with those fields and the handle cannot be redeemed again
 
 ### Requirement: File evidence carries a caption and a citation
 
