@@ -287,6 +287,12 @@ def test_the_service_imports_each_arrived_file_collection_and_reports_its_state(
     assert served_import.pending_intent(arrived) is None
     assert stored_pages(arrived) == pages
 
+    # Outside the service the preview withholds the store rows. It names the service's operation for every row,
+    # never the host command that a store-mode vault refuses.
+    withheld = owner(arrived, "maintain_memory", mode=MODE, dry_run=True)["outcome"]
+    assert f"operation `{served_import.OPERATION}` on the running service" in withheld, withheld
+    assert "collections migrate" not in withheld, withheld
+
 
 # ----------------------------------------------------------------------------- T2, the CLI
 
@@ -725,6 +731,30 @@ def test_a_held_file_written_before_a_pending_finish_is_recorded_once_and_stays_
     assert gap_keys(arrived) == [f"{served_import.GAP_ACK}:{CID}:1", f"{served_import.GAP}:{CID}:1"]
     assert attention.attention(arrived, categories=["collection_import_gaps"]).items == []
     assert served_import.status(arrived)["gaps"] == []
+
+
+def test_a_held_file_written_while_hold_a_checks_its_sources_is_imported_or_recorded(arrived, monkeypatch):
+    """Defect: a held file written after hold A rechecks its sources is neither imported nor reported, because
+    hold A notes the held folder after the recheck and the finish then finds the file unchanged."""
+    recheck = served_import._recheck_live
+    written = []
+
+    def recheck_then_write(root, captured, conn, check):
+        recheck(root, captured, conn, check)
+        if captured.manifest.path == WORK and not written:
+            written.append(_held(root / WORK, 2, {"action": "append", "item": {"title": "Held during hold A"}})[0])
+
+    monkeypatch.setattr(served_import, "_recheck_live", recheck_then_write)
+    with serving(arrived):
+        assert ended(arrived, started(arrived))["state"] == maintenance_jobs.COMPLETED
+        finished(arrived)
+
+    (held_id,) = written
+    added = f"{Path(WORK).parent.as_posix()}/Held/{held_id}.md"
+    assert (arrived / added).is_file()
+    imported = [path for (path,) in rows(arrived, "SELECT view_path FROM held_candidates WHERE collection_id=?", CID)]
+    reported = [path for gap in served_import.status(arrived)["gaps"] for path in gap["paths"]]
+    assert added in imported or reported == [added], (imported, reported)
 
 
 # ----------------------------------------------------------------------------- T7, the switch with collections waiting

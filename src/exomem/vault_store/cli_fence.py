@@ -27,6 +27,9 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+# The operation's own module, not `served_import`: the fence runs before every CLI command and must not load the store.
+from ..collection_store.import_operation import OPERATION as IMPORT_OPERATION
+
 #: The refusal code of a ``PAGES`` or ``RETIRED`` command on a store-mode vault.
 REFUSED = "VAULT_STORE_CLI_REFUSED"
 
@@ -172,7 +175,7 @@ ACCESS: dict[str, Declaration] = {
     "collections rollback": _pages(),
     # The service imports a file collection into a store-mode vault's collection store itself.
     "collections migrate": _retired(
-        "Call `inspect_memory` with operation `maintenance.collections` to preview the import. "
+        f"Call `inspect_memory` with operation `{IMPORT_OPERATION}` to preview the import. "
         "Call `manage_memory` with the same operation, the preview's plan_id and a why to apply it.",
     ),
     # It reads the collections' pages to export them.

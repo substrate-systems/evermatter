@@ -55,6 +55,7 @@ from . import (
 )
 from . import summary as summary_module
 from .connection import CollectionStoreError
+from .import_operation import OPERATION as IMPORT_OPERATION
 
 MODE = "collections-cutover"
 # The steps, phases, measures and codes below are this operation's closed protocol, not vocabulary.
@@ -77,7 +78,7 @@ MIGRATION_INCOMPLETE = "COLLECTIONS_CUTOVER_MIGRATION_INCOMPLETE"
 STORE_MODE_MIGRATE = "COLLECTIONS_CUTOVER_STORE_MODE_MIGRATE"
 #: How a store-mode vault brings a collection that is still in files into the store.
 FILE_COLLECTION_REMEDY = ("start the service, preview the import with `inspect_memory` operation "
-                          "`maintenance.collections`, and apply it with `manage_memory` and the preview's plan_id")
+                          f"`{IMPORT_OPERATION}`, and apply it with `manage_memory` and the preview's plan_id")
 #: Why the backup records the derived rows' file and does not copy it.
 DERIVED_NOT_COPIED = ("its rows rebuild from the store's import log and the sources the vault preserves, so the "
                       "backup names the file by size and sha256 and copies nothing")

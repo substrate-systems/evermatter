@@ -27,6 +27,7 @@ import logging
 import os
 import tempfile
 import uuid
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 
@@ -44,11 +45,11 @@ from . import (
     takeover,
 )
 from .connection import CollectionStoreError
+from .import_operation import OPERATION
 
 logger = logging.getLogger(__name__)
 
 MODE = "collections-store"
-OPERATION = "maintenance.collections"
 #: store_meta key prefixes; a full key adds ``:<collection_id>:<n>``.
 GAP = "collection-import-gap"
 GAP_ACK = "collection-import-gap-ack"
@@ -168,8 +169,7 @@ def stuck(root):
     except (OSError, ValueError):
         recorded = None
     if isinstance(recorded, dict) and recorded.get("request_id") == intent["request_id"]:
-        # nosemgrep: ep-word-set -- the field names that `_record_stuck` writes, not vocabulary.
-        found.update({name: recorded[name] for name in ("code", "reason", "at") if name in recorded})
+        found.update(recorded)  # this intent's stuck record: why it waits, and since when
     return found
 
 
@@ -178,7 +178,7 @@ def status(root, *, named=True):
 
     ``named=False`` is a connector surface's form, whose gap sentences leave the paths to the ``paths`` list.
     """
-    # nosemgrep: ep-word-set -- the gap record's own field names, which `_record_gaps` writes.
+    # Each gap's public fields: its store key, kind, request_id and acknowledgement stay inside the store.
     return {"pending": stuck(root),
             "gaps": [{**{name: gap[name] for name in ("collection_id", "n", "paths", "at")},
                       "message": message(gap, named=named)} for gap in unacknowledged(root)]}
@@ -389,6 +389,10 @@ def _hold_a(root, server, captured, audit, material, digest, request_id, _bounda
                             if result.material_digest != digest:
                                 raise CollectionStoreError(
                                     legacy.SOURCE_CHANGED, "the assembled material differs from its proof")
+                            # The held folder as the finish compares it, noted before the recheck: a file written
+                            # after the note fails the recheck, or the finish finds it and records it as a gap.
+                            directory = records._held_directory(manifest)
+                            held_files = _held_census(root, directory)
                             _recheck_live(root, captured, conn, check)
                             with closing(audit.iter_reachable(captured.audit_proof)) as iterator:
                                 next(iterator, None)
@@ -400,7 +404,6 @@ def _hold_a(root, server, captured, audit, material, digest, request_id, _bounda
                             target = admission.target_marker(root, old, sid, [entry], fence=None)
                             # The target routes this collection, so only the other file collections are checked.
                             authority.require_new_file_ownership(root, target, entry)
-                            directory = records._held_directory(manifest)
                             intent = {
                                 "version": 2, "kind": authority.MIGRATE, "request_id": request_id,
                                 "collections": [{"collection_id": manifest.collection_id,
@@ -412,14 +415,15 @@ def _hold_a(root, server, captured, audit, material, digest, request_id, _bounda
                                 "target_marker": _json(target),
                                 "base_head": {"commit_seq": base[0], "head_hash": base[1]},
                                 "served": {"held": {manifest.collection_id: {
-                                    "directory": directory, "files": _held_census(root, directory)}}},
+                                    "directory": directory, "files": held_files}}},
                             }
                             authority.parse_pending_create(_json(intent))
                             conn.execute("INSERT INTO store_meta(key,value) VALUES (?,?)",
                                          (authority.PENDING_CREATE, _json(intent)))
                     finally:
-                        if authority.pending_create(writer.connection) is not None:
-                            # From the intent's commit, admission belongs to its finish (`finish`).
+                        pending = authority.pending_create(writer.connection)
+                        if pending is not None and pending["request_id"] == request_id:
+                            # From this import's intent's commit, admission belongs to its finish (`finish`).
                             runtime._admitted_token = None
                             runtime._served_finish = request_id
                             server.pending_create = [{"collection_id": manifest.collection_id,
@@ -572,8 +576,7 @@ def apply(root, *, plan_id, why):
             rows.append(found)
     finally:
         server.served_import_owner = None
-    # nosemgrep: ep-word-set -- the closed row statuses that this module and the preflight write.
-    counts = {state: sum(row["status"] == state for row in rows) for state in ("admitted", "pending", "blocked")}
+    counts = Counter(row["status"] for row in rows)
     outcome = (f"Imported {counts['admitted']} file collection(s) into the store; {counts['pending']} pending "
                f"finish, {counts['blocked']} blocked.")
     result = {"outcome": outcome, "mode": MODE, "plan_id": plan_id, "collections": rows,
@@ -581,7 +584,7 @@ def apply(root, *, plan_id, why):
     if moved:
         # Not content: the held file kept its bytes, so the import missed nothing.
         result["inode_only_changes"] = [f"held files whose inode alone changed, with the same bytes: {', '.join(moved)}"]
-    maintenance_jobs.note(collections_import=counts)
+    maintenance_jobs.note(collections_import=dict(counts))
     return result
 
 

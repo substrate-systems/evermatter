@@ -45,6 +45,7 @@ from . import (
     takeover,
 )
 from .connection import CollectionStoreError
+from .import_operation import OPERATION as IMPORT_OPERATION
 
 logger = logging.getLogger(__name__)
 
@@ -1196,7 +1197,7 @@ MIGRATED, PENDING, UNFINISHED, UNSAFE = (handoff_state.MIGRATED, handoff_state.P
 #: handoff touches no collection.
 STORE_MODE = "store_mode"
 _STORE_MODE_REASON = ("this vault keeps its pages in the collection store, so its service imports file "
-                      "collections with maintenance.collections; the offline migration does nothing here")
+                      f"collections with {IMPORT_OPERATION}; the offline migration does nothing here")
 
 
 def _store_mode(root) -> bool:

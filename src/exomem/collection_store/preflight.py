@@ -127,21 +127,25 @@ def tool_report(vault_root, cursor=None) -> dict:
 
     Only a process that serves the store can release a store collection's path, so elsewhere, as in
     the CLI, the answer keeps ``inventory.total`` but lists no store row. Its ``outcome`` says so and
-    names where every row reads. The host command ``exomem collections migrate --dry-run`` prints
-    ``preflight`` itself.
+    names where every row reads. On a file-mode vault, the host command ``evermatter collections migrate
+    --dry-run`` prints ``preflight`` itself; a store-mode vault's CLI refuses that command.
     """
-    from . import runtime
+    from ..vault_store import mode
+    from . import runtime, served_import
     from .preview import bound_writer
 
     found = preflight(vault_root, cursor)
     root = Path(vault_root).resolve()
     stored = sum(row["authority"] == inventory.STORE for row in found["inventory"]["collections"])
     if stored and bound_writer(root) is None and not runtime.served(root):
+        # A store-mode vault's CLI refuses `collections migrate` (`vault_store.cli_fence`), so only its service answers.
+        route = (f"call `inspect_memory` with operation `{served_import.OPERATION}` on the running service"
+                 if mode.store_mode_active(root)
+                 else "ask the running service, or run `evermatter collections migrate --dry-run` on the host")
         found["outcome"] = (
             f"This process does not serve the collection store, so this answer withholds the {stored} store "
             "collection row(s) of this page: inventory.total counts them, and inventory.collections lists only "
-            "file collections. Ask the running service, or run `evermatter collections migrate --dry-run` on the "
-            "host, for every row.")
+            f"file collections. To see every row, {route}.")
     return found
 
 

@@ -829,6 +829,10 @@ print(json.dumps(rows))
 #: every row derived from its bytes. Such a difference counts as explained only when the page's stored
 #: body equals its file with the block stripped; a stored-relationship edge only when the store holds
 #: it alone. Every other difference fails the check.
+#: Limit: the excuse covers every derived row of a page with a block, so a derivation defect on such a
+#: page passes this check, and the run reports only how many rows it excused (`explained`). The sound
+#: check derives from the stripped bytes, which needs a second vault: a copy doubles the vault on disk,
+#: and a hard link changes the original file's ctime, which the service's file signature reads.
 _VERIFY_CHILD = """
 import json, os, sqlite3, sys, tempfile
 from pathlib import Path
