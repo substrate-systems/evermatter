@@ -707,13 +707,14 @@ def assemble(conn, material, check):
                      "published_sha256,state) VALUES(?,?,?,?,?,?,'current')",
                      (path, cid, row_ids.get(key), kind, version, digest))
     envelope = json.loads(material.envelopes[-1][0])
+    # Hashed once: the checkpoint lists every original item, so a hash per original grows with the square of them.
+    checkpoint_hash = _event_hash(envelope)
     for kind, identity, path, raw in material.originals:
         check()
-        legacy_originals.put(conn, cid, kind, identity, path, raw,
-                             (envelope["transition_id"], _event_hash(envelope)))
+        legacy_originals.put(conn, cid, kind, identity, path, raw, (envelope["transition_id"], checkpoint_hash))
     reference_index.seed_missing(conn)
     return LegacyImportResult(cid, len(material.items), len(material.envelopes) - 1, checkpoint,
-                              envelope["transition_id"], _event_hash(envelope), material.digest(check))
+                              envelope["transition_id"], checkpoint_hash, material.digest(check))
 
 
 NOT_RETAINABLE = "COLLECTION_IMPORT_NOT_RETAINABLE"
