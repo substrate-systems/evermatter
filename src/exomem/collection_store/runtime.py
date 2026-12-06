@@ -2420,6 +2420,9 @@ class StoreServer:
                         request_budget.RequestBudget(seconds=until - time.monotonic()), bound_disclosure=True,
                         bound_store_reads=True,
                     )
+                    # A lookup waits out a brief store lock as the store opens, as a Records query does; the wait
+                    # is bounded by the allowance and holds no slot, so it never queues a write behind a read.
+                    check.waits_for_store_locks = True
                     bounds.enter_context(request_budget.checking(check))
                 refreshed = []
                 kept_changing = "the collection kept changing until this read's deadline"
