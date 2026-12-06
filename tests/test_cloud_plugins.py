@@ -483,15 +483,6 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
 def test_directory_edition_workflow_skills_link_the_core_references(tmp_path: Path) -> None:
     cloud_plugins.build_packages(ROOT, tmp_path)
     package = tmp_path / "claude"
-    limit = json.loads((ROOT / "plugins/cloud/definition.json").read_text())[
-        "edition_identities"
-    ]["claude"]["max_text_bytes"]
-    image_suffixes = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
-    assert sum(
-        path.stat().st_size
-        for path in package.rglob("*")
-        if path.is_file() and path.suffix.lower() not in image_suffixes
-    ) <= limit
     for item in workflow_skills.list_skills():
         skill = package / "skills" / str(item["name"])
         assert not (skill / "references").exists()
@@ -505,9 +496,10 @@ def test_directory_edition_workflow_skills_link_the_core_references(tmp_path: Pa
 
 
 def test_directory_edition_refuses_text_over_its_limit(tmp_path: Path) -> None:
-    cloud_plugins.build_packages(ROOT, tmp_path)
-    with pytest.raises(ValueError, match="non-image"):
-        cloud_plugins._validate_claude_directory(tmp_path / "claude", max_text_bytes=1000)
+    (tmp_path / "README.md").write_text("x" * 1001)
+    (tmp_path / "icon.png").write_bytes(b"\x89PNG" + b"\0" * 5000)
+    with pytest.raises(ValueError, match="1001 bytes of non-image"):
+        cloud_plugins._validate_claude_directory(tmp_path, max_text_bytes=1000)
 
 
 def test_cloud_packages_are_deterministic_and_drift_is_rejected(tmp_path: Path) -> None:

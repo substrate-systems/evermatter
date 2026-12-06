@@ -44,10 +44,10 @@ PACKAGED_EDITION_DIR = Path(__file__).parent / "_plugins"
 # Claude's directory policy fixes this closed set of admitted file types; a licence,
 # readme and .gitignore are admitted by name. ICO is omitted: the published checklist
 # holds it for a reviewer although the portal admits it.
-_CLAUDE_DIRECTORY_SUFFIXES = frozenset(
-    (".md", ".txt", ".json", ".yaml", ".yml", ".png", ".jpg", ".jpeg", ".gif", ".webp")
-)
 _CLAUDE_IMAGE_SUFFIXES = frozenset((".png", ".jpg", ".jpeg", ".gif", ".webp"))
+_CLAUDE_DIRECTORY_SUFFIXES = (
+    frozenset((".md", ".txt", ".json", ".yaml", ".yml")) | _CLAUDE_IMAGE_SUFFIXES
+)
 _CLAUDE_DIRECTORY_NAMES = frozenset(("LICENSE", ".gitignore"))
 # claude.ai rejects an uploaded plugin whose description exceeds 500 characters
 # ("Plugin description must be at most 500 characters", observed on 2026-11-25; the
