@@ -22,8 +22,10 @@ from test_maintenance_jobs import (
 )
 from test_maintenance_jobs import server as maintenance_server  # noqa: F401 - the real door
 
-from exomem import commands, memory_refs, preserve
+from exomem import commands, identity_rewrite, memory_refs, preserve
 from exomem import vault as vault_module
+from exomem.cli_ops import OpError
+from exomem.page_journal import PageJournal
 
 NOTES = "Knowledge Base/Notes"
 LEGACY, CURRENT = "exomem_id", "evermatter_id"
@@ -74,6 +76,9 @@ class _Vault:
         query = f'# Query\n\n```dataview\nTABLE {LEGACY} FROM "Notes"\n```\n'
         self.queried = _write_note(vault, "queried", f"{CURRENT}: {ids['queried']}", body=query)
         self.late = _write_note(vault, "late", f"{LEGACY}: {ids['late']}")
+        # A dashboard outside the managed root names the key too; the job lists it and leaves it.
+        self.home = "Home.md"
+        (vault / self.home).write_text(query, encoding="utf-8")
         # A sidecar of preserved evidence carries an identity like a note, in the key an earlier
         # release wrote.
         saved = preserve.preserve(
@@ -148,10 +153,16 @@ def test_the_owner_rewrites_a_vault_and_rolls_it_back(door, vault) -> None:
     ids = notes.ids
     renamed = {notes.old, notes.both, notes.late, notes.sidecar}
 
-    _, listed = _session(door, lambda client: _preview(client, REWRITE))
+    async def preview(client):
+        handle, final = await _preview_job(client, {"kind": REWRITE})
+        return final, await _listed(client, handle["run_id"])
 
+    final, listed = _session(door, preview)
+
+    # Every machine that shares the vault must read the new key first: the preview says so.
+    assert final["receipt"]["notes"]["release_precondition"]
     assert set(listed["planned"]) == renamed
-    assert set(listed["body_names_key"]) == {notes.queried}
+    assert set(listed["body_names_key"]) == {notes.queried, notes.home}
     assert listed["skipped"] == {notes.conflict: "conflicting identity keys"}
     assert notes.snapshot() == original, "a preview writes nothing"
 
@@ -233,7 +244,7 @@ def test_the_rollback_skips_and_lists_a_note_edited_since_the_rewrite(door, vaul
     assert set(preview["planned"]) == {notes.both, notes.sidecar}
     assert preview["skipped"] == {
         notes.old: "edited since the rewrite",
-        notes.late: "no longer in the vault since the rewrite",
+        notes.late: identity_rewrite.GONE_SINCE_REWRITE,
     }
     assert set(receipt["committed"]) == {notes.both, notes.sidecar}
     # The edited note keeps its edit and its new key; nothing was copied or lost.
@@ -248,6 +259,10 @@ def test_a_local_run_rewrites_in_one_call_and_its_rollback_restores_the_notes(va
 
     previewed = commands.op_maintain_memory(vault, mode=REWRITE)
     assert previewed["dry_run"] is True and notes.snapshot() == original
+    # A plan_id applies a reviewed plan with dry_run=false inside a job, as every job mode does.
+    with pytest.raises(ValueError, match="INVALID_ARGUMENTS"):
+        commands.op_maintain_memory(vault, mode=REWRITE, plan_id="a-plan", why="move the key")
+    assert notes.snapshot() == original
 
     commands.op_maintain_memory(vault, mode=REWRITE, dry_run=False)
     assert _keys(vault, notes.old) == {CURRENT: notes.ids["old"]}
@@ -261,3 +276,92 @@ def test_a_local_run_rewrites_in_one_call_and_its_rollback_restores_the_notes(va
         notes.both: original[notes.both].replace(both_current_line, b""),
     }
     notes.assert_every_note_resolves_by_its_original_reference()
+
+
+def test_a_rollback_without_its_record_lists_the_pages_that_hold_only_the_new_key(
+    door, vault
+) -> None:
+    notes = _Vault(vault)
+    _session(door, lambda client: _preview_then_apply(client, REWRITE))
+    rewritten = notes.snapshot()
+    # The record lives in this machine's state folder: another machine, a moved vault folder or a
+    # reset state root has none.
+    PageJournal(vault.resolve(), identity_rewrite.RECORD_FILE).path.unlink()
+
+    async def preview(client):
+        handle, final = await _preview_job(client, {"kind": ROLLBACK})
+        return final, await _listed(client, handle["run_id"])
+
+    final, listed = _session(door, preview)
+
+    result = final["receipt"]["result"]
+    new_key_only = {notes.old, notes.both, notes.late, notes.sidecar, notes.new, notes.queried}
+    assert result["would_update"] == []
+    assert result["not_recorded"] == len(new_key_only)
+    assert result["not_recorded_reason"]
+    assert set(listed["not_recorded"]) == new_key_only
+
+    _, final, _ = _session(door, lambda client: _preview_then_apply(client, ROLLBACK))
+
+    assert final["committed"] == 0
+    assert notes.snapshot() == rewritten, "a rollback never renames a page it has no record of"
+
+
+def test_a_page_that_the_job_cannot_rename_in_place_is_listed_and_the_job_continues(vault) -> None:
+    plain_id, merged_id, half_id = (memory_refs.new_id() for _ in range(3))
+    plain = _write_note(vault, "plain", f"{LEGACY}: {plain_id}")
+    # The YAML parser reads exomem_id through the merge key, but no entry of the page spells it.
+    merged = _write_note(vault, "merged", "base: &b", f"  {LEGACY}: {merged_id}", "<<: *b")
+    # Only the new key is empty here, and the listing says which key it is.
+    half = _write_note(vault, "half", f"{LEGACY}: {half_id}", f"{CURRENT}:")
+    merged_bytes = (vault / merged).read_bytes()
+
+    previewed = commands.op_maintain_memory(vault, mode=REWRITE)
+
+    assert previewed["would_update"] == [plain]
+    assert {item["path"]: item["reason"] for item in previewed["skipped"]} == {
+        merged: identity_rewrite.NOT_CHANGEABLE_IN_PLACE,
+        half: f"empty {CURRENT}",
+    }
+
+    commands.op_maintain_memory(vault, mode=REWRITE, dry_run=False)
+
+    assert _keys(vault, plain) == {CURRENT: plain_id}
+    assert (vault / merged).read_bytes() == merged_bytes
+
+
+def test_a_note_moved_after_the_rewrite_is_rolled_back_at_its_new_path(vault) -> None:
+    identity = memory_refs.new_id()
+    rel = _write_note(vault, "before-the-move", f"{LEGACY}: {identity}")
+    commands.op_maintain_memory(vault, mode=REWRITE, dry_run=False)
+    moved = vault / NOTES / "Archive" / "after-the-move.md"
+    moved.parent.mkdir()
+    (vault / rel).rename(moved)
+    moved_rel = moved.relative_to(vault).as_posix()
+
+    previewed = commands.op_maintain_memory(vault, mode=ROLLBACK)
+
+    assert previewed["would_update"] == [moved_rel]
+    assert previewed["skipped"] == [] and previewed["not_recorded"] == 0
+
+    commands.op_maintain_memory(vault, mode=ROLLBACK, dry_run=False)
+
+    assert _keys(vault, moved_rel) == {LEGACY: identity}
+
+
+@pytest.mark.parametrize("flag", ["EXOMEM_HOSTED_CELL", "EXOMEM_CLOUD_CELL"])
+def test_a_cloud_vault_previews_and_rolls_back_but_does_not_start_the_rewrite(
+    vault, monkeypatch, flag
+) -> None:
+    identity = memory_refs.new_id()
+    rel = _write_note(vault, "cloud-note", f"{LEGACY}: {identity}")
+    original = (vault / rel).read_bytes()
+    monkeypatch.setenv(flag, "1")
+
+    assert commands.op_maintain_memory(vault, mode=REWRITE)["would_update"] == [rel]
+    with pytest.raises(OpError) as refused:
+        commands.op_maintain_memory(vault, mode=REWRITE, dry_run=False)
+    assert refused.value.code == "IDENTITY_REWRITE_OPERATOR_ONLY"
+    assert "operator" in refused.value.remediation
+    assert (vault / rel).read_bytes() == original
+    assert commands.op_maintain_memory(vault, mode=ROLLBACK, dry_run=False)["updated"] == []

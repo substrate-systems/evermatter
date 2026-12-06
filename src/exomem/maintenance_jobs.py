@@ -506,6 +506,7 @@ _PLANNED = "planned"
 IDENTITY_ISSUE = "identity_issue"  # a page with a duplicate or malformed exomem_id
 SKIPPED_PAGE = "skipped"  # a page the plan passes over; its value is the reason
 BODY_NAMES_KEY = "body_names_key"  # a page whose body names the key that the plan changes
+NOT_RECORDED_PAGE = "not_recorded"  # a page that a rollback cannot tell was rewritten here
 
 
 def _totals(conn: sqlite3.Connection, run_id: str | None = None) -> dict[str, dict[str, int]]:

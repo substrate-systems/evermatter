@@ -59,8 +59,15 @@ searchable text, and its preview lists the pages it would repair.
 `maintenance.rewrite_identity` renames the stored `exomem_id` key of each older page to `evermatter_id`, and
 `maintenance.rollback_identity` renames it back in the pages that rewrite wrote and nobody has edited since.
 A page that holds both keys with one value loses the old one, and a page whose two keys differ stays as it is
-and is listed. Each preview also lists the pages whose body names the key, such as a saved query, which the
-job never edits.
+and is listed. Each preview also lists the pages whose body names the key, such as a saved query or a dashboard
+anywhere in the vault, which the job never edits.
+Before a rewrite starts, every computer that shares the vault must run the Evermatter release that writes
+`evermatter_id`, or a later one: an older computer does not read the new key. On a Cloud vault the operator
+runs the rewrite, and the vault's own tools refuse to start it.
+A rollback undoes only what the rewrite recorded on this computer for this vault folder. Every page that holds
+only `evermatter_id` and has no record line comes back as `not_recorded`, with its count and reason: another
+computer rewrote it, the vault folder moved, the state folder was reset, or a writer created it with the new
+key. The rollback leaves those pages on the new key, so tell the user which pages stay.
 Each of these previews first: pass `dry_run=true` through `inspect_memory`, and write through `manage_memory`.
 `maintenance.reconcile` heals index-count and sidecar drift from out-of-band edits. It is idempotent and
 non-destructive, and it writes unless `dry_run=true` asks for a preview. The local CLI runs these writes in one

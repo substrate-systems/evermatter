@@ -2,7 +2,9 @@
 
 `rewrite-identity` renames `exomem_id` to `evermatter_id` in each note and evidence sidecar; a note
 that holds both keys with one value loses the old key. `rollback-identity` renames the key back,
-only in the pages that a rewrite wrote and only while they are still as that rewrite left them.
+only in the notes that a rewrite wrote on this machine for this vault folder, and only while they
+are still as that rewrite left them. A page that holds only `evermatter_id` and has no record line
+is listed as not recorded, never counted as nothing to undo.
 Both follow `backfill-ids`: a preview lists the pages and gives a `plan_id`, and a start with that
 `plan_id` commits them through `maintenance_jobs.commit_pages`, which reads each page again under
 the boundary and skips one that changed. Only the key's name changes; the value, and so every
@@ -11,12 +13,22 @@ reference to the note, keeps the bytes it had.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import maintenance_jobs, memory_refs, originals, preserve, record_formats
+from . import (
+    cloud_cell,
+    foreground_priority,
+    maintenance_jobs,
+    memory_refs,
+    originals,
+    preserve,
+    record_formats,
+)
 from . import vault as vault_module
+from .cli_ops import OpError
 from .page_journal import PageJournal
 
 REWRITE_MODE = "rewrite-identity"
@@ -26,8 +38,23 @@ RECORD_FILE = "identity-rewrite.jsonl"
 #: What the job does to one page: rename its key, or drop the old key beside an equal new one.
 RENAME, DROP = "rename", "drop"
 EDITED_SINCE_REWRITE = "edited since the rewrite"
-GONE_SINCE_REWRITE = "no longer in the vault since the rewrite"
+GONE_SINCE_REWRITE = (
+    "no page holds its identity now: it was deleted, or its identity key was changed since the rewrite"
+)
 NOT_CHANGEABLE_IN_PLACE = "the identity key cannot be changed in place"
+HOLDS_OLD_KEY = (
+    "holds exomem_id only: the rewrite never renamed it, or an earlier rollback already restored it"
+)
+NOT_RECORDED = (
+    "the rewrite on this machine has no record of this page: another computer may have rewritten it, "
+    "the vault folder may have moved, the state folder may have been reset, "
+    "or a writer may have created it with the new key; the rollback leaves it as it is"
+)
+RELEASE_PRECONDITION = (
+    "Run the rewrite only after every computer that shares this vault runs the Evermatter release that "
+    "writes evermatter_id, or a later one. An older computer does not read evermatter_id: it sees every "
+    "renamed note as having no identity, and its backfill-ids would stamp a second, different exomem_id on it."
+)
 
 
 @dataclass(frozen=True)
@@ -56,31 +83,38 @@ _ROLLBACK = _Direction(
 
 @dataclass(frozen=True)
 class _Held:
-    """What the record holds about a page a rewrite wrote: the text hash it read and wrote."""
+    """What the record holds about a note a rewrite wrote: where it wrote it, and the text hashes."""
 
+    #: The path at the rewrite. The note may have moved since, so the identity finds it, not this.
+    path: str
     before: str
     after: str
 
 
 class _Record(PageJournal):
-    """The append-only record of the pages a rewrite wrote, in the vault's state folder.
+    """The append-only record of the notes a rewrite wrote, in the vault's state folder.
 
     A rollback keeps no copy of any page, so this record is how it tells a page still as the
     rewrite left it from one edited since. It does not depend on a job, so a rewrite that the
-    local command ran has one too.
+    local command ran has one too. Each line names the note by its identity value, which a move
+    does not change, and the state folder is keyed by the vault folder's path on one machine:
+    a rollback elsewhere has no record.
     """
 
     def __init__(self, root: Path) -> None:
         super().__init__(root, RECORD_FILE)
 
     def held(self) -> dict[str, _Held]:
-        """Each page's latest rewrite that no rollback settled."""
+        """Each note's latest rewrite that no rollback settled, by the note's identity."""
         held: dict[str, _Held] = {}
         for line in self.lines():
+            identity = line.get("id")
+            if not isinstance(identity, str):
+                continue  # not a line this reader wrote
             if line.get("kind") == "rewrite":
-                held[line["path"]] = _Held(str(line.get("before")), str(line.get("after")))
+                held[identity] = _Held(line["path"], str(line.get("before")), str(line.get("after")))
             elif line.get("kind") == "rollback":
-                held.pop(line["path"], None)
+                held.pop(identity, None)
         return held
 
 
@@ -97,6 +131,8 @@ class _Plan:
     skipped: list[dict[str, str]] = field(default_factory=list)
     #: Recorded pages that still have the text they had before the rewrite reached them.
     not_rewritten: int = 0
+    #: A rollback's pages that hold only `evermatter_id` while no record line names their note.
+    not_recorded: list[str] = field(default_factory=list)
 
     def entries(self) -> list[tuple[str, str, str]]:
         """What the `plan_id` binds: each page to change, its current text hash and its action."""
@@ -114,9 +150,9 @@ def _action(frontmatter: dict[str, Any], direction: _Direction) -> tuple[str | N
         return None, "conflicting identity keys"
     if held.status == "malformed":
         return None, "malformed identity"
-    destination_empty = destination in frontmatter and frontmatter[destination] is None
-    if frontmatter[source] is None or destination_empty:
-        return None, f"empty {source}"
+    empty = [key for key in (source, destination) if key in frontmatter and frontmatter[key] is None]
+    if empty:
+        return None, "empty " + " and ".join(empty)
     return (DROP if destination in frontmatter else RENAME), None
 
 
@@ -152,11 +188,69 @@ def _renamed(raw: str, source: str, destination: str) -> str | None:
     if match is None:
         return None
     block = match.group(1)
-    start = record_formats.frontmatter_entry_spans(block)[source][0]
-    if not block.startswith(source, start):
+    span = record_formats.frontmatter_entry_spans(block).get(source)
+    if span is None:
+        return None  # the parser reads the key, but no entry spells it: a YAML merge key supplies it
+    if not block.startswith(source, span[0]):
         return None  # a quoted key: its bytes are not the name
-    at = match.start(1) + start
+    at = match.start(1) + span[0]
     return raw[:at] + destination + raw[at + len(source) :]
+
+
+def _outside_notes_naming(root: Path, key: str, skipped: list[dict[str, str]]) -> Iterator[str]:
+    """The notes outside the managed root whose body names `key`, such as a Dataview dashboard.
+
+    The job leaves them alone, but a query in one stops matching once the key is renamed. This is
+    the walk of the whole vault that the link scans use, and it yields to a foreground read.
+    """
+
+    def in_managed_root(child: Path) -> bool:
+        return memory_refs.managed_split(vault_module.relative_posix(child, root)) is not None
+
+    for path in foreground_priority.yielding_in_bulk(
+        vault_module.walk_vault_md(root, skip=in_managed_root)
+    ):
+        rel = vault_module.relative_posix(path, root)
+        try:
+            raw, _guard = vault_module.read_guarded_text(root, path)
+        except (OSError, UnicodeDecodeError, vault_module.PathGuardError) as exc:
+            skipped.append({"path": rel, "reason": str(exc)})
+            continue
+        # A literal search for the closed key name this job changes, not a reading of meaning.
+        if key in vault_module.parse_frontmatter(raw)[1]:
+            yield rel
+
+
+def _settled_by_record(
+    plan: _Plan,
+    page: memory_refs.GovernedPage,
+    digest: str,
+    held: dict[str, _Held],
+    seen: set[str],
+    direction: _Direction,
+) -> bool:
+    """For a rollback: whether the record names this page's note and the page is as the rewrite left it.
+
+    A page that fails the test is counted or listed here with the reason, and is not changed.
+    """
+    frontmatter = page.frontmatter or {}
+    source, destination = direction.source, direction.destination
+    identity = memory_refs.read_identity(frontmatter).id
+    entry = held.get(identity) if identity else None
+    if entry is None:
+        if identity and source in frontmatter and destination not in frontmatter:
+            plan.not_recorded.append(page.rel)
+        return False
+    seen.add(identity)
+    if digest == entry.before:
+        plan.not_rewritten += 1
+    elif source not in frontmatter:
+        plan.skipped.append({"path": page.rel, "reason": HOLDS_OLD_KEY})
+    elif digest != entry.after:
+        plan.skipped.append({"path": page.rel, "reason": EDITED_SINCE_REWRITE})
+    else:
+        return True
+    return False
 
 
 def _plan(root: Path, direction: _Direction, held: dict[str, _Held]) -> _Plan:
@@ -170,17 +264,8 @@ def _plan(root: Path, direction: _Direction, held: dict[str, _Held]) -> _Plan:
         if frontmatter is None:
             continue
         digest = vault_module.content_hash(page.raw)
-        if direction.recorded:
-            entry = held.get(rel)
-            if entry is None:
-                continue
-            seen.add(rel)
-            if digest == entry.before:
-                plan.not_rewritten += 1
-                continue
-            if digest != entry.after:
-                plan.skipped.append({"path": rel, "reason": EDITED_SINCE_REWRITE})
-                continue
+        if direction.recorded and not _settled_by_record(plan, page, digest, held, seen, direction):
+            continue
         action, reason = _action(frontmatter, direction)
         if action is not None:
             reason = memory_refs.write_refusal(root, rel)
@@ -194,10 +279,12 @@ def _plan(root: Path, direction: _Direction, held: dict[str, _Held]) -> _Plan:
         plan.actions[rel] = action
         if originals.bound_path(frontmatter) is not None:
             plan.sidecars.add(rel)
+    plan.naming.extend(_outside_notes_naming(root, direction.source, plan.skipped))
     if direction.recorded:
         listed = {item["path"] for item in plan.skipped}
+        gone = sorted(entry.path for identity, entry in held.items() if identity not in seen)
         plan.skipped.extend(
-            {"path": rel, "reason": GONE_SINCE_REWRITE} for rel in sorted(set(held) - seen - listed)
+            {"path": rel, "reason": GONE_SINCE_REWRITE} for rel in gone if rel not in listed
         )
     return plan
 
@@ -224,6 +311,8 @@ class _Apply:
         if not changing:
             return None
         rels = {write.path: write.path.relative_to(self.root).as_posix() for write in changing}
+        # Both spellings hold one value, so the rewritten text names the note as the old text did.
+        ids = {write.path: memory_refs.identity_from_markdown(write.content) for write in changing}
         if not self.direction.recorded:
             # The line exists before the page changes: a crash leaves a line for a page that kept
             # its old text, which a rollback reads as not reached, never as edited.
@@ -232,6 +321,7 @@ class _Apply:
                     {
                         "kind": "rewrite",
                         "run_id": self.run_id,
+                        "id": ids[write.path],
                         "path": rels[write.path],
                         "before": write.expected_hash,
                         "after": vault_module.content_hash(write.content),
@@ -250,11 +340,29 @@ class _Apply:
         if self.direction.recorded:
             self.record.append(
                 [
-                    {"kind": "rollback", "run_id": self.run_id, "path": rels[write.path]}
+                    {
+                        "kind": "rollback",
+                        "run_id": self.run_id,
+                        "id": ids[write.path],
+                        "path": rels[write.path],
+                    }
                     for write in changing
                 ]
             )
         return written
+
+
+def _require_operator_start() -> None:
+    # Design D3 and task 3.4: on Cloud the operator runs the rewrite, one cell at a time after a
+    # notice to its users, so the vault's own tools never start it there.
+    if cloud_cell.cloud_mode_enabled() or cloud_cell.hosted_mode_enabled():
+        raise OpError(
+            "IDENTITY_REWRITE_OPERATOR_ONLY",
+            "rewrite-identity does not start from a Cloud vault's own tools",
+            "Ask the Evermatter operator to run rewrite-identity on this Cloud vault. "
+            "A preview, and rollback-identity, stay available here.",
+            details={"status": "terminal", "committed": False},
+        )
 
 
 def run(vault_root: Path, mode: str, *, dry_run: bool = True, plan_id: str | None = None) -> dict:
@@ -263,6 +371,8 @@ def run(vault_root: Path, mode: str, *, dry_run: bool = True, plan_id: str | Non
     A write that names a `plan_id` refuses a plan that changed since its preview.
     """
     direction = _ROLLBACK if mode == ROLLBACK_MODE else _REWRITE
+    if direction is _REWRITE and not dry_run:
+        _require_operator_start()
     root = Path(vault_root).resolve()
     maintenance_jobs.checkpoint("planning")
     record = _Record(root)
@@ -278,6 +388,15 @@ def run(vault_root: Path, mode: str, *, dry_run: bool = True, plan_id: str | Non
     }
     if direction.recorded:
         report["not_rewritten"] = plan.not_rewritten
+        # Flat keys, so a receipt that omits the long path list still keeps the count and the reason.
+        report["not_recorded"] = len(plan.not_recorded)
+        report["not_recorded_reason"] = NOT_RECORDED
+        report["not_recorded_paths"] = plan.not_recorded
+    else:
+        report["diagnostics"] = {"release_precondition": RELEASE_PRECONDITION}
+        if dry_run:
+            # A compact job reply drops the diagnostics part, so the job's status says it as a note too.
+            maintenance_jobs.note(release_precondition=RELEASE_PRECONDITION)
     if dry_run:
         maintenance_jobs.record_planned(
             (rel, plan.actions[rel]) for rel, _path, _digest in plan.pages
@@ -288,6 +407,10 @@ def run(vault_root: Path, mode: str, *, dry_run: bool = True, plan_id: str | Non
         maintenance_jobs.record_planned(
             ((item["path"], item["reason"]) for item in plan.skipped),
             kind=maintenance_jobs.SKIPPED_PAGE,
+        )
+        maintenance_jobs.record_planned(
+            ((rel, NOT_RECORDED) for rel in plan.not_recorded),
+            kind=maintenance_jobs.NOT_RECORDED_PAGE,
         )
         return report
     if plan_id is not None:

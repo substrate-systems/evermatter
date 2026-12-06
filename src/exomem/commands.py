@@ -14224,7 +14224,7 @@ def op_maintain_memory(
         )
     from . import due_state as due_state_module
 
-    if mode in ("fix", "backfill-ids"):
+    if mode in ("fix", "backfill-ids", "rewrite-identity", "rollback-identity"):
         from .vault_store.mode import store_mode_for_reads
 
         _require_job_plan_arguments(mode, dry_run, plan_id, why)
