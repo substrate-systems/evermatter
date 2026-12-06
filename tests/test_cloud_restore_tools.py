@@ -556,11 +556,11 @@ def test_the_offer_job_reaches_the_store_its_cell_backs_up_to(stored_key_id, rep
 
 def test_the_offer_protocol_names_match_the_command_that_reads_them() -> None:
     # cellctl cannot import the cell, so a renamed Secret key or mount directory would fail only in a cluster run.
+    # Loading the script puts cellctl on the path; the import must come after it.
+    manifests = _manifests()
     from cellctl import manifests as cell_manifests
 
     from exomem import cell_original_offer
-
-    manifests = _manifests()
 
     assert cell_manifests.ORIGINAL_OFFER_REQUEST_FIELDS == cell_original_offer.REQUEST_FIELDS
     assert Path(cell_manifests.ORIGINAL_OFFER_REQUEST_DIR) == cell_original_offer.REQUEST_DIR

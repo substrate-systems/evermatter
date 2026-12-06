@@ -631,6 +631,11 @@ _DECLARED_UNBOUNDED_JOINS = {
     ): "S1 startup, standby and link-index warms join the store corpus build's lifetime; only "
     "warm_corpus_context passes wait=True, and no request thread calls it",
     (
+        "cell_original_offer.py",
+        "_dumped",
+        "process.wait",
+    ): "offer Job reaping the restic dump it has just killed, outside request serving",
+    (
         "cloud_export_client.py",
         "_run_age",
         "process.wait",
