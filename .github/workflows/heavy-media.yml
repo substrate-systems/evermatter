@@ -169,7 +169,8 @@ jobs:
       contents: read
       actions: read # `gh run download` of the members stage's artifacts
     concurrency:
-      group: speech-hints
+      # One group per engine: the two engines' shards run side by side, each engine's one at a time.
+      group: speech-hints-${{ inputs.engine }}
       cancel-in-progress: false
     timeout-minutes: 355 # under GitHub's 360; `only` keeps a dispatch beneath it
     steps:
