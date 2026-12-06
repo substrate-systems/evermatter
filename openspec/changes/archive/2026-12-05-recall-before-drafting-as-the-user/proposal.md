@@ -9,7 +9,7 @@ Replays in the repo's claude.ai stand-in showed the outcome: with the new senten
 ## What Changes
 
 - The shipped skill's description asks the agent to recall before it drafts anything the user will send as themselves, even one line, because their voice and the people involved live in memory.
-- The description drops "formerly Exomem" and one example phrase, and shortens other sentences, to stay within 1024 characters. Every recall rule it carried stays in it: the engagement level, the general-question exemption and the matter under way.
+- The description keeps "formerly Exomem". It drops one example phrase and shortens other sentences to stay within 1024 characters. Every recall rule it carried stays in it: the engagement level, the general-question exemption and the matter under way.
 - The agent decides what counts as text in the user's name. No word list or detector decides it.
 
 ## Capabilities

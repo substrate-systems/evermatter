@@ -223,6 +223,22 @@ def test_claude_manifest_validation_rejects_what_claude_ai_refuses(
         cloud_plugins._validate_claude_manifest(manifest)
 
 
+@pytest.mark.parametrize(("length", "refused"), [(1024, False), (1025, True)])
+def test_skill_description_validation_rejects_what_claude_ai_refuses(
+    tmp_path: Path, length: int, refused: bool
+) -> None:
+    # The Agent Skills format caps a skill's description at 1024 characters and claude.ai
+    # refuses an upload past it; the build must fail before such a package ships.
+    skill = tmp_path / "evermatter-sample" / "SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text(f"---\nname: evermatter-sample\ndescription: '{'x' * length}'\n---\n\nBody.\n")
+    if refused:
+        with pytest.raises(ValueError, match="evermatter-sample.*1025.*1024"):
+            cloud_plugins._validate_skill_descriptions(tmp_path)
+    else:
+        cloud_plugins._validate_skill_descriptions(tmp_path)
+
+
 def test_registered_cloud_hooks_do_not_read_or_forward_local_credentials(tmp_path: Path) -> None:
     # Catch a public archive carrying local credential access, or losing its
     # native activation/capture behaviour when that local-only dependency is absent.
