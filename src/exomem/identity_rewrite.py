@@ -11,14 +11,13 @@ reference to the note, keeps the bytes it had.
 
 from __future__ import annotations
 
-import json
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import maintenance_jobs, memory_refs, originals, preserve, record_formats, state_paths
+from . import maintenance_jobs, memory_refs, originals, preserve, record_formats
 from . import vault as vault_module
+from .page_journal import PageJournal
 
 REWRITE_MODE = "rewrite-identity"
 ROLLBACK_MODE = "rollback-identity"
@@ -63,7 +62,7 @@ class _Held:
     after: str
 
 
-class _Record:
+class _Record(PageJournal):
     """The append-only record of the pages a rewrite wrote, in the vault's state folder.
 
     A rollback keeps no copy of any page, so this record is how it tells a page still as the
@@ -72,47 +71,17 @@ class _Record:
     """
 
     def __init__(self, root: Path) -> None:
-        self.root = root
-        self.path = state_paths.vault_state_dir(root) / RECORD_FILE
+        super().__init__(root, RECORD_FILE)
 
     def held(self) -> dict[str, _Held]:
-        """Each page's latest rewrite that no rollback settled; a cut-short line is no line."""
+        """Each page's latest rewrite that no rollback settled."""
         held: dict[str, _Held] = {}
-        try:
-            lines = self.path.read_text(encoding="utf-8").splitlines()
-        except FileNotFoundError:
-            return held
-        for text in lines:
-            try:
-                line = json.loads(text)
-            except ValueError:
-                continue
-            if not isinstance(line, dict) or not isinstance(line.get("path"), str):
-                continue
+        for line in self.lines():
             if line.get("kind") == "rewrite":
                 held[line["path"]] = _Held(str(line.get("before")), str(line.get("after")))
             elif line.get("kind") == "rollback":
                 held.pop(line["path"], None)
         return held
-
-    def append(self, lines: list[dict[str, Any]]) -> None:
-        """Append the lines and reach the disk first, so a line precedes its page change."""
-        state_paths.ensure_vault_state_dir(self.root)
-        payload = "".join(
-            json.dumps(line, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
-            for line in lines
-        )
-        descriptor = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            if os.fstat(descriptor).st_size:
-                os.lseek(descriptor, -1, os.SEEK_END)
-                if os.read(descriptor, 1) != b"\n":
-                    # A line that a crash cut short must not swallow the first new one.
-                    payload = "\n" + payload
-            os.write(descriptor, payload.encode("utf-8"))
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
 
 
 @dataclass
