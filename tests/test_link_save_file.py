@@ -210,35 +210,18 @@ def test_two_links_to_one_item_file_under_one_address_and_store_no_share_token(s
     assert len(_sources(vault)) == already + 1
 
 
-def test_a_short_share_link_ties_to_metadata_that_names_it_as_the_address_the_downloader_was_given(
+def test_a_short_share_link_whose_id_is_a_token_is_refused_and_the_message_names_the_full_address(
     service, capsys, tmp_path
 ):
-    # Failure caught: a share link refused because its own id is the token, not the item's id.
-    vault = service[0]
-    index(vault)
-    share = "https://short.example/Zk9xQ"
-
-    code, out, err = _save(
-        service, capsys, share, *_device(tmp_path, info=_info(original_url=share)), "--kind", "video"
-    )
-
-    assert code == 0, err
-    front = _front(vault, out)
-    assert (front["link_provider"], front["provider_id"], front["url"]) == ("VideoHost", "abc123", LINK)
-    assert "Zk9xQ" not in (vault / _source_path(out)).read_text(encoding="utf-8")
-
-
-def test_a_short_share_link_with_metadata_for_no_such_link_is_still_refused(service, capsys, tmp_path):
-    # Failure caught: a share link accepted because metadata names the same item, whatever address it was given.
+    # Failure caught: a share link filed under a token that names no item, or a refusal that names no fix.
     calls = _Calls(service[1])
-    other = _info(original_url="https://short.example/Other1")
 
     code, out, err = _save(
-        service, capsys, "https://short.example/Zk9xQ", *_device(tmp_path, info=other), "--kind", "video", client=calls
+        service, capsys, "https://short.example/Zk9xQ", *_device(tmp_path, info=_info()), "--kind", "video", client=calls
     )
 
     assert code == 1 and "code: LINK_FILE_MISMATCH" in err and out == ""
-    assert "pass the metadata file that your downloader wrote for this link" in err and calls.calls == []
+    assert "give the post's full address as the link" in err and calls.calls == []
 
 
 @pytest.mark.parametrize(

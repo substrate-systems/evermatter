@@ -84,6 +84,11 @@ The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `id`, `extr
 - **THEN** the command stops with `LINK_FILE_MISMATCH` and sends nothing to the service
 - **AND** the message names the metadata file written for this link, or the post's full address, as the fix
 
+#### Scenario: A short share link
+- **WHEN** the link is `https://short.example/Zk9xQ`, whose own id is a token, and the metadata describes item `abc123`
+- **THEN** the command stops with `LINK_FILE_MISMATCH` and sends nothing to the service
+- **AND** the message names the post's full address as the fix, and the person runs the command again with it
+
 #### Scenario: The page URL names another item
 - **WHEN** the metadata's `webpage_url` names an item other than the link's
 - **THEN** the command stops with `LINK_FILE_MISMATCH`
@@ -95,19 +100,6 @@ The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `id`, `extr
 #### Scenario: The metadata file is not JSON
 - **WHEN** the file at `--info` is not a JSON object
 - **THEN** the command stops with `INFO_UNREADABLE` before any request to the service
-
-### Requirement: A link that the downloader was given ties its metadata
-
-When the metadata's `original_url` equals the link after canonical form, the command SHALL tie the file to the link by the metadata's own `webpage_url`. That page address SHALL match an extractor whose URL match yields an id, and the extractor's key and that id SHALL equal the metadata's `extractor_key` and `id` where it states them. The provider, the id and the address SHALL then come from that page address, not from the link. Otherwise the requirement above applies.
-
-#### Scenario: A short share link
-- **WHEN** the link is `https://short.example/Zk9xQ`, whose own id is a token, and the metadata states that `original_url` and the `webpage_url` of item `abc123`
-- **THEN** the Source is filed with provider id `abc123` and the address of that page
-- **AND** the token appears nowhere in the Source
-
-#### Scenario: Nothing ties the metadata to the link
-- **WHEN** the link is `https://short.example/Zk9xQ` and the metadata states another `original_url` and the id `abc123`
-- **THEN** the command stops with `LINK_FILE_MISMATCH` and sends nothing to the service
 
 ### Requirement: An extractor with no id needs an equal page address
 

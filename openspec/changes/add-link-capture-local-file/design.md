@@ -57,7 +57,7 @@ One residual case stays. Another save of the same public bytes can land between 
 
 ### 3. The link record reuses the existing mapping
 
-`--info` calls the function that the download path calls, `link_save._link_record`. There is no second mapping. The download path feeds it the resolver's unprocessed result. The person's file is the processed shape: it adds keys such as `webpage_url`, `original_url`, `epoch`, `availability` and `comment_count`. The mapping reads only keys that both shapes carry, and the test feeds an invented processed file.
+`--info` calls the function that the download path calls, `link_save._link_record`. There is no second mapping. The download path feeds it the resolver's unprocessed result. The person's file is the processed shape: it adds keys such as `webpage_url`, `epoch`, `availability` and `comment_count`. The mapping reads only keys that both shapes carry, and the test feeds an invented processed file.
 
 - **Provider:** the matched extractor's key.
 - **Provider id:** the id in the resolver's URL match (`get_temp_id`). When the extractor has no id group, `get_temp_id` returns None. The id is then the metadata's `id`, but only if the canonical `webpage_url` equals the canonical link. No id check can tie the file to the link there, so the page address does. When they differ, the command ignores the whole metadata file (decision 4), files under the link as given with no record, stops for neither case, and says so in the first line. The download path takes the metadata's `id` at `link_save.py:609` without this test, because it resolved the link itself.
@@ -67,7 +67,7 @@ One address for every spelling of one item holds in exactly two cases: the match
 
 Without `--info`, the same URL match gives the provider and, when the extractor has an id group, the id. The record needs both. With no id, the command files the media file under the link as its address and no record.
 
-A link with no URL match has no provider and no id. The command files the media file with the link as its address and no record. The metadata file cannot be checked against nothing, so `--info` is refused for such a link, unless the metadata's `original_url` is that link (decision 4).
+A link with no URL match has no provider and no id. The command files the media file with the link as its address and no record. The metadata file cannot be checked against nothing, so `--info` is refused for such a link.
 
 ### 4. The metadata must belong to the link
 
@@ -77,7 +77,7 @@ The command refuses with `LINK_FILE_MISMATCH` when any of these differs from the
 - its `extractor_key`, when it states one;
 - its `webpage_url`, when it states one and the extractor has an id group: the matched extractor must accept it (`suitable`) and yield the same id. Without an id group, decision 3 applies.
 
-The link's own URL match cannot tell a short share link from another item: its id may be a token that names no item. So one tie runs first. The downloader writes `original_url`, the address it was given. When that equals the link after canonical form, the metadata's own `webpage_url` names the item. Its extractor must yield an id, and that key and id must equal the metadata's `extractor_key` and `id` where it states them. The provider, the id and the address then come from the page address, and the three checks above do not run. The tie trusts a file that the person's own downloader wrote about the link it was given. It guards against a wrong file, not against a forged one.
+A short share link has an id that may be a token naming no item, so the check refuses it. The fix is two steps: run the command again with the post's full address as the link, and keep the same metadata file. The metadata's `original_url` cannot tie a share link instead: yt-dlp's default `clean_infojson` removes that key from the file it writes, so real files rarely carry it.
 
 When nothing ties the file and no id group exists, the command ignores the whole file: no record, no comments, no title, and raw protection stays on (decision 6). A metadata file that states `public` for another item must not release protection for this one.
 

@@ -120,7 +120,8 @@ downloads only what the provider rows allow, and you download nothing here.
    unchanged and makes no request to the post's site. `--note`, `--discussion-scope` and
    `--discussion-category` are optional; `--browser` is not used with `--file`.
 5. Repeat the command's first line to the person as is. The metadata file is checked against the link
-   and must belong to it; pass the file written for this link, or the post's full address as the link.
+   and must belong to it; pass the file written for this link. A short share link fails the check, so run
+   the command again with the post's full address as the link.
    The record holds only the post's title, uploader, date and description. The comments keep their text,
    display name and time, and no ids or addresses.
 6. The comments are a separate Evidence page that the Source points to with its `discussion` field.

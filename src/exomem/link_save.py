@@ -90,7 +90,7 @@ _FIXES = {
     "SIGN_IN_FAILED": "sign-in to the service did not finish; run the command again and approve it in the browser",
     "FILE_UNREADABLE": "--file names no regular file that you can read; check the path",
     "INFO_UNREADABLE": "--info is not a JSON object that this command can read; give the metadata file that your downloader wrote",
-    "LINK_FILE_MISMATCH": "the metadata file does not belong to this link; pass the metadata file that your downloader wrote for this link, or give the post's full address as the link",
+    "LINK_FILE_MISMATCH": "the metadata file does not belong to this link; pass the metadata file that your downloader wrote for this link, or give the post's full address as the link (a short share link names no item id)",
     "KIND_REQUIRED": "this link names no source kind; pass --kind with the kind that fits the file, such as a slug from your vault's source kinds",
     "OPTION_INVALID": "check the options of the command",
 }
@@ -862,30 +862,6 @@ def _read_info(text: str) -> dict[str, Any]:
     return parsed
 
 
-def _tie_by_given_link(link: str, info: dict[str, Any]) -> _FileTie | None:
-    """A tie for a link that the downloader itself was given, such as a short share link that names no item id.
-
-    The metadata's `original_url` is the address the downloader was given, so equal to the link it is the strongest
-    tie there is. Its own page address then names the item, and must agree with the metadata's extractor and id.
-    """
-    original, stated_page = info.get("original_url"), info.get("webpage_url")
-    if not isinstance(original, str) or not isinstance(stated_page, str):
-        return None
-    link_form = duplicates.canonical_url(link)
-    page = duplicates.canonical_url(stated_page)
-    if link_form is None or page is None or duplicates.canonical_url(original) != link_form:
-        return None
-    extractor = find_extractor(page)
-    page_id = extractor.get_temp_id(page) if extractor else None
-    stated_id = info.get("id")
-    if extractor is None or page_id is None or info.get("extractor_key") not in (None, extractor.ie_key()):
-        return None
-    if stated_id is not None and str(stated_id) != page_id:
-        return None
-    key = extractor.ie_key()
-    return _FileTie(key, page_id, link_providers.canonical_url(key, page_id) or page)
-
-
 def _tie_to_link(link: str, info: dict[str, Any] | None) -> _FileTie:
     """Check that the metadata describes the link's item, and settle the provider, the id and the address. Reads no network."""
     extractor = find_extractor(link)
@@ -893,9 +869,6 @@ def _tie_to_link(link: str, info: dict[str, Any] | None) -> _FileTie:
     link_id = extractor.get_temp_id(link) if extractor else None
     if info is None:
         return _FileTie(key, link_id, link_providers.canonical_url(key, link_id) or link)
-    given = _tie_by_given_link(link, info)
-    if given is not None:
-        return given
     if extractor is None:
         raise LinkSaveError(
             "LINK_FILE_MISMATCH",
