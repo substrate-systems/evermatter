@@ -679,6 +679,10 @@ The names function and folder steering SHALL read the keys of every spelling of 
 - **WHEN** a governed write names a file `chart.png` in `notes/`, and the store holds the binary `Notes/Chart.png`
 - **THEN** the name is `chart-2.png`
 
+#### Scenario: A binary that nothing has recorded yet keeps its name
+- **WHEN** a person drops `chart.png` into `Notes/`, the importer has not recorded it yet, and a governed write names a file `chart.png` there
+- **THEN** the name is `chart-2.png`, because a binary's bytes land on disk before the store records them
+
 #### Scenario: An upload whose name differs only by case from a stored file is refused
 - **WHEN** a person uploads `Survey/tide.txt` while the store holds `Survey/Tide.txt`
 - **THEN** the upload is refused with `ARTIFACT_EXISTS`, naming the stored path and telling the person to choose another name
@@ -705,7 +709,7 @@ The store SHALL keep the keys in a side table with one row for each stored page 
 - **THEN** the store starts, keys the new page and drops the key of the deleted page before it serves a write
 
 ### Requirement: A store that already holds case twins stays usable
-A store that holds case twins SHALL start. A write into either existing spelling SHALL proceed, and so SHALL a path-variants move into the canonical spelling. A governed commit that adds a third spelling or a new full-path twin SHALL be refused. `store-mode status` and the doctor SHALL count the twins from the case keys as of their last refresh and name the pairs and the fix. A store without keys SHALL read as not counted yet, never as a failure.
+A store that holds case twins SHALL start. A write into either existing spelling SHALL proceed, as SHALL a path-variants move into the canonical spelling and a commit that moves both spellings of a pair. A governed commit that adds a third spelling or a new full-path twin SHALL be refused. `store-mode status` and the doctor SHALL count the twins from the case keys as of their last refresh, naming the pairs and the fix. A store without keys SHALL read as not counted yet, not as a failure.
 
 #### Scenario: A store that already holds case twins starts and stays usable
 - **WHEN** a store that an older build wrote holds `x.md` beside `X.md` and `Garden/a.md` beside `garden/b.md`, all with no keys
@@ -718,6 +722,18 @@ A store that holds case twins SHALL start. A write into either existing spelling
 - **WHEN** a path-variants apply moves `garden/b.md` to `Garden/b.md` in a store that holds both folders
 - **THEN** the move succeeds
 - **AND** the next `store-mode status` no longer counts the pair that the move resolved
+
+#### Scenario: A folder that holds twins goes to the trash and comes back
+- **WHEN** a store holds `Twins/X.md` beside `Twins/x.md` and `Twins/Garden/a.md` beside `Twins/garden/b.md`, and a person trashes the folder `Twins` and then recovers it
+- **THEN** both succeed, and both pairs keep their spellings in the trash and after the recovery
+
+#### Scenario: A commit that moves part of each spelling of a split folder into a new folder is refused
+- **WHEN** a store holds `Garden/a.md` and `Garden/c.md` beside `garden/b.md` and `garden/d.md`, and a governed commit moves only `Garden/a.md` and `garden/b.md` into the new folder `Moved/`
+- **THEN** the commit is refused with `CASE_COLLISION`, because the old pair stays and the moves add another (commit level)
+
+#### Scenario: Two spellings trashed within one second take trash names that differ by more than case
+- **WHEN** a person trashes `Twins/X.md` and then `Twins/x.md` within one second
+- **THEN** both deletes succeed, and the second trash name takes a numbered suffix
 
 #### Scenario: The count follows the store
 - **WHEN** a store holds one pair, and a write deletes one page of that pair
