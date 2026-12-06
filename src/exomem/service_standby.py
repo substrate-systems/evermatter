@@ -278,9 +278,9 @@ def cutover_components() -> dict[str, str]:
 def cutover_applies() -> bool:
     """Whether this process has a cutover to report: it warms as a standby or was promoted from one.
 
-    A process that never took over from another worker, such as a Cloud cell or a cold-started
-    worker, has nothing to report here. Its retrieval warm-up shows in readiness ``reasons`` and
-    ``retrieval``; write admission is not reported here.
+    A process that neither warms as a standby nor was promoted from one, such as a Cloud cell or a
+    cold-started worker, has no cutover to report. Its retrieval warm-up shows in readiness
+    ``reasons`` and ``retrieval``; the ``cutover`` block does not report write admission.
     """
     with _lock:
         return _standby or _promoted

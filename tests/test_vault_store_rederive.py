@@ -937,17 +937,22 @@ def test_a_failure_in_a_batch_rolls_back_its_rows_and_its_cursor(
     calls = []
 
     def failing(tx, root, paths, **keywords):
-        real(tx, root, paths, **keywords)
+        delta = real(tx, root, paths, **keywords)
         calls.append(paths)
         if len(calls) == 2:
             raise RuntimeError("the batch failed after its rows were written")
+        return delta
 
     monkeypatch.setattr(derive, "rederive_pages", failing)
     assert rederive.settle(stored, writer) == rederive.ADVANCED
     cursor = rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS)
+    resident = resident_rows(stored)
+    assert resident is not None, "the first batch left no resolver, so this proved nothing"
     with pytest.raises(RuntimeError, match="the batch failed"):
         rederive.settle(stored, writer)
     assert rows(stored, "SELECT value FROM store_meta WHERE key = ?", rederive.PASS) == cursor
+    # The failed batch derived on forks, so the resolver that the next batch reuses is untouched.
+    assert resident_rows(stored) == resident
     assert mode.status(stored)["registry"] == rederive.REBUILDING
 
 

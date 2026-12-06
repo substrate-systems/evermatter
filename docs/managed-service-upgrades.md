@@ -773,10 +773,10 @@ waited out.
 
 `applicable` is true on a standby and on a worker promoted from one. A process that
 is neither, such as a Cloud cell, a one-worker service or a cold-started worker,
-never took over from another worker. It reports `"applicable": false`, an empty
-`components` object and `cutover_ready` false. That says only that the process has
-no cutover to report. Its retrieval warm-up shows in the readiness `reasons` and
-`retrieval` fields. Write admission is not reported here.
+reports `"applicable": false`, an empty `components` object and `cutover_ready`
+false. That says only that the process has no cutover to report. Its retrieval
+warm-up shows in the readiness `reasons` and `retrieval` fields. The `cutover` block
+does not report write admission.
 
 Adoption is what makes the promoted worker's first governed write incremental:
 it proves the inherited sidecar against disk and makes that checkpoint this
@@ -1426,6 +1426,9 @@ Any other layout needs the explicit install below.
 
 A failure in this step never fails or rolls back the upgrade.
 The script prints one warning with the command to retry, and the installed observer keeps its previous interpreter.
+The command's result names the refusal under `refusal`: the adapter's own fixed text, the failed program with its exit status, or the error's operating-system reason or class.
+It never carries a path, an argument or program output.
+Doctor's `recall.canary` check shows the same `refusal` when the observer reads as `unconfigured`.
 The command removes the environment it built for the failed move, also a partial one from a failed install, unless the unit runs from it.
 It keeps a directory with that release name that existed before the command ran.
 

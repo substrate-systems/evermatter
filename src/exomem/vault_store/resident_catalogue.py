@@ -1,7 +1,7 @@
 """The resolver over the catalogue's vault pages that the last store commit left, kept for the next one.
 
-It is keyed by vault and stands at one vault triple. The next commit derives from it instead of building
-the resolver over every catalogue row again. A commit that starts at another triple (a write that bypassed
+It is keyed by vault and stands at one vault triple. The next commit, or the next batch of a rederive
+pass, derives from it instead of building the resolver over every catalogue row again. A commit that starts at another triple (a write that bypassed
 the commit, a lexical sync, another process) finds none and builds from the rows. Rebuildable memory, so
 every owner of a lifetime that ends it (the store closing, a rollback, the mode leaving store, an idle
 process) releases it here.
