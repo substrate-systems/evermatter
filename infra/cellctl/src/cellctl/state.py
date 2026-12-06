@@ -424,6 +424,9 @@ class ClusterObservation:
     backup_job_failed: bool = False
     # The restore point from a successful backup or from a backup that completed before its prune failed.
     backup_job_snapshot_id: str | None = None
+    # The `--retention` token of this hold's backup Job command, or None while no such Job exists. A running Job's
+    # template is immutable, so a later pass must render the same retention.
+    backup_job_retention: str | None = None
     # D10: the backed-up filesystem's used and total bytes, as the finished
     # backup Job reported them. None when it reported none.
     backup_job_used_bytes: int | None = None
