@@ -204,7 +204,7 @@ The notice SHALL read the registration's counts as one range aggregate for each 
 
 ### Requirement: An answer about an accepted save names that save's receipt
 
-When a save has been accepted, a refusal that the service raises about that save in the same request (`MUTATION_ACKNOWLEDGEMENT_PENDING` past its ceiling, or `QUEUED_WRITE_STATUS_UNAVAILABLE` at the final login check) SHALL carry the save's own receipt reference, which the sender reads until the outcome is final. A file create or append gets the receipt but is never queued when busy. A refusal before acceptance has no receipt and is final.
+When a save has been accepted, a refusal that the service raises about that save in the same request (`MUTATION_ACKNOWLEDGEMENT_PENDING` past its ceiling, or `QUEUED_WRITE_STATUS_UNAVAILABLE` at the final login check) SHALL carry the save's own receipt reference, which the sender reads until the outcome is final. A file create or append gets a receipt but is never queued when busy. A refusal before acceptance has none and is final. A save that only queued SHALL be told queued, not unknown.
 
 #### Scenario: A request past its ceiling is receipted while the issuer cannot confirm its login
 
@@ -223,15 +223,27 @@ When a save has been accepted, a refusal that the service raises about that save
 - **WHEN** the issuer cannot confirm the login at the final check of a save that was accepted
 - **THEN** the refusal is `QUEUED_WRITE_STATUS_UNAVAILABLE` and names that save's receipt reference
 
+#### Scenario: An edit that only queued is told queued
+
+- **WHEN** the issuer cannot confirm the login at the final check of an edit that queued behind a busy boundary
+- **THEN** the refusal says the save is queued as its reference and will apply, with the queued state
+- **AND** it names no path and does not tell the agent to check whether the note is there
+
 ### Requirement: A named failure is withheld when the final login check cannot confirm the login
 
-A reply that would name a failed save SHALL carry the count line alone when the final login check of a signed login cannot confirm the login, as it does for the `unsettled_writes` block, and SHALL log that the names were withheld. That check SHALL draw on slots that no exact receipt lookup holds.
+A reply that would name a failed save SHALL carry the count line alone when the final login check of a signed login cannot confirm the login, as it does for the `unsettled_writes` block, and SHALL log that the names were withheld. A status reply whose counts that check withholds SHALL carry no named failure either, on every transport. That check SHALL draw on slots that no exact receipt lookup holds.
 
 #### Scenario: An unverifiable login is told the count alone
 
 - **WHEN** the final login check of a reply that holds a named failure cannot confirm the login
 - **THEN** the reply carries no title, code or reference of that save and its notice holds the count line
 - **AND** the log holds a warning that the names were withheld
+
+#### Scenario: A status reply whose counts are withheld names nothing
+
+- **WHEN** a login reads `write_intake.status` and the final login check cannot confirm the login while another login's failure is named
+- **THEN** the reply reports the counts as unknown
+- **AND** it carries no title, reason or `exomem://queued-write/` reference of that save
 
 #### Scenario: A running exact lookup does not starve the check
 
