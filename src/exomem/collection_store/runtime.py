@@ -1434,9 +1434,10 @@ def read_served(vault_root, work, *, queue=False):
     queues on the store thread: where no admitted writer is open, as while the store opens or after
     it released its lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). Work that this
     process owes to its own commits, such as a round of the due-state projection queue, passes
-    ``queue`` True: there it runs on the store thread, whose checkout opens a writer. A call that a
-    request already binds, a vault whose store owns nothing, a process that serves no store for it
-    and a rolled-back store run ``work`` as it is.
+    ``queue`` True: there a read with no admitted writer sends one empty admission unit to the store
+    thread, whose checkout opens a writer, and ``work`` then reads beside that writer on the caller's
+    thread. A call that a request already binds, a vault whose store owns nothing, a process that
+    serves no store for it and a rolled-back store run ``work`` as it is.
     """
     from . import capability
 
@@ -2420,6 +2421,9 @@ class StoreServer:
                         request_budget.RequestBudget(seconds=until - time.monotonic()), bound_disclosure=True,
                         bound_store_reads=True,
                     )
+                    # A lookup waits out a brief store lock as the store opens, as a Records query does; the wait
+                    # is bounded by the allowance and holds no slot, so it never queues a write behind a read.
+                    check.waits_for_store_locks = True
                     bounds.enter_context(request_budget.checking(check))
                 refreshed = []
                 kept_changing = "the collection kept changing until this read's deadline"

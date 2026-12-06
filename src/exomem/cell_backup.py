@@ -18,7 +18,11 @@ import httpx
 from . import cloud_cell, cloud_grant
 from .media_edge_store import URL_ENV as MEDIA_EDGE_URL_ENV
 from .originals import is_sha256
-from .reserved_paths import CATALOGUE_BACKUP_EXCLUDE_NAMES, FACE_INDEX_NAMES
+from .reserved_paths import (
+    CATALOGUE_BACKUP_EXCLUDE_NAMES,
+    FACE_INDEX_NAMES,
+    ORIGINAL_KEPT_COPY_NAMES,
+)
 
 DATA = Path("/data")
 CLONE = Path("/snapshot")
@@ -26,7 +30,7 @@ TERMINATION_LOG = Path("/dev/termination-log")
 MEDIA_MANIFEST = Path("/tmp/media-manifest.json")
 # nosemgrep: ep-word-set -- The backup/restore contract fixes these volume roots.
 BACKUP_ROOTS = ("vault", "host")
-STATE_EXCLUDES = (*CATALOGUE_BACKUP_EXCLUDE_NAMES, *FACE_INDEX_NAMES)
+STATE_EXCLUDES = (*CATALOGUE_BACKUP_EXCLUDE_NAMES, *FACE_INDEX_NAMES, *ORIGINAL_KEPT_COPY_NAMES)
 # The closed retention names and restic flags in the Job contract.
 DAILY_RETENTION = ("--keep-daily", "7", "--keep-weekly", "4")
 RETENTION = {  # nosemgrep: ep-word-set -- the backup Job's fixed retention protocol.
