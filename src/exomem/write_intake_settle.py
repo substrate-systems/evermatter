@@ -79,23 +79,18 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     The row is a kept save, or a failed queued save for a `dismiss`. It is the caller's own, or one that the save
     notice names to the caller: a row of the caller's own client registration, for a caller that may read stored details.
     """
-    from . import write_intake, write_intake_access, write_intake_redeem
+    from . import write_intake, write_intake_redeem
     from .governance.principal import current_principal
 
     intake_id = _intake_id(ref)
     _check_arguments(decision, outcome, why)
     require_confirmation_available(write_intake.ref_for(intake_id))
     principal = current_principal()
-    caller = write_intake_redeem.access(principal)
-    # Read before the transaction opens: the stored-details check can reach the issuer and the policy.
-    reach = write_intake._registration_reach(principal, write_intake._stored_details_admitted(  # noqa: SLF001
-        Path(vault_root), principal))
+    caller = write_intake_redeem.access(Path(vault_root), principal)
     base = _service_base()
     try:
         with write_intake._write(Path(vault_root)) as conn:  # noqa: SLF001
-            named = write_intake_redeem.owns(conn, intake_id, caller) or (
-                reach is not None and write_intake_access.in_range(
-                    conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone(), reach))
+            named = write_intake_redeem.reaches(conn, intake_id, caller)
             row = _row(conn, intake_id, queued=decision == DISMISS) if named else None
             if row is None:
                 raise write_intake.reference_unavailable(caller.started_at, lookup=False)

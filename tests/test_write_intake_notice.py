@@ -27,6 +27,7 @@ from exomem import (
     write_intake,
     write_intake_access,
     write_intake_notice,
+    write_intake_redeem,
     write_intake_settle,
 )
 from exomem import write_intake_kept as kept
@@ -823,6 +824,39 @@ def test_a_later_sign_in_of_the_same_client_reads_and_prepares_the_dismissal_of_
     write_intake_settle.confirm(vault, _confirm_link(prepared))
 
     assert read_refused.value.code == prepare_refused.value.code == "QUEUED_WRITE_NOT_FOUND"
+    assert _notice_for(vault, later) is None
+
+
+_CORRECTED_NOTE = {
+    "content": "# Field notes\n\n## Observations\n\n- [operating constraint] Keep retries bounded #reliability\n",
+    "relation_disposition": "reviewed_none", "relation_review_reason": "a standalone note",
+}
+
+
+def test_a_later_sign_in_redeems_the_kept_save_it_is_told_of_under_its_own_login(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the notice offered `review.redeem_save` for a save of the client's earlier sign-in, and the redeem
+    answered that no such save existed, because it took only the caller's own login. Another client and a
+    registration with a connector restriction keep that answer."""
+    sender, later = _login("login-a"), _login("login-b")
+    ref = _refused_with_target(vault, sender, "Field notes")
+    _end_every_grace(vault)
+    other_client = _login("login-c", client="client-two")
+    with request_scope(other_client), pytest.raises(OpError) as other_refused:
+        write_intake_redeem.redeem(vault, ref, {})
+    assert '"Field notes"' in _notice_for(vault, later)
+    with monkeypatch.context() as restricted, request_scope(later), pytest.raises(OpError) as restricted_refused:
+        restricted.setattr(connector_boundary, "snapshot", lambda *_args, **_kwargs: connector_boundary.Snapshot(
+            revision="fixture", default_denied_scope_ids=frozenset({"private-scope"}), clients=(), capture_paths=(),
+        ))
+        write_intake_redeem.redeem(vault, ref, {})
+
+    with request_scope(later):
+        write_intake_redeem.redeem(vault, ref, _CORRECTED_NOTE)
+
+    assert other_refused.value.code == restricted_refused.value.code == "QUEUED_WRITE_NOT_FOUND"
+    assert list(vault.rglob("Field notes.md"))
     assert _notice_for(vault, later) is None
 
 

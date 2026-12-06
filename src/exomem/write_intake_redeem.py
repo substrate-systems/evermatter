@@ -318,14 +318,18 @@ class _Taken:
 
 @dataclass(frozen=True, slots=True)
 class Access:
-    """The caller's reach over kept rows, checked once before the store is read."""
+    """The caller's reach over kept rows, checked once before the store is read.
+
+    `reach` is the key range of the client registration whose saves the notice names to the caller, or None.
+    """
 
     started_at: float
     scopes: Any
     current: Any
+    reach: tuple[str, str] | None
 
 
-def access(principal: Any) -> Access:
+def access(vault_root: Path, principal: Any) -> Access:
     """The receipt read's own login checks, for a call that acts on one kept row."""
     from . import write_intake, write_intake_access
 
@@ -336,19 +340,28 @@ def access(principal: Any) -> Access:
         write_intake._require_login(  # noqa: SLF001
             write_intake_access.release_state(principal, exact=True), write=True,
         )
+    # Before the store opens: the stored-details check can reach the issuer and the policy.
+    reach = write_intake._registration_reach(  # noqa: SLF001
+        principal, write_intake._stored_details_admitted(Path(vault_root), principal),  # noqa: SLF001
+    )
     return Access(
         started_at,
         write_intake._read_scope(principal),  # noqa: SLF001
         write_intake.principal_record(principal) if principal is not None else None,
+        reach,
     )
 
 
-def owns(conn: Any, intake_id: str, caller: Access) -> bool:
-    """Whether the row `intake_id` is the caller's, read inside the caller's transaction."""
+def reaches(conn: Any, intake_id: str, caller: Access) -> bool:
+    """Whether the row `intake_id` is the caller's own or one that the notice names to the caller, read in its transaction.
+
+    A caller redeems or prepares the same set it reads, so the notice never offers an act that the product refuses.
+    """
     from . import write_intake_access
 
     binding = conn.execute("SELECT principal FROM intake WHERE id = ?", (intake_id,)).fetchone()
-    return write_intake_access.exact_lookup_matches(conn, binding, caller.current, caller.scopes)
+    return (write_intake_access.exact_lookup_matches(conn, binding, caller.current, caller.scopes)
+            or write_intake_access.in_range(binding, caller.reach))
 
 
 def _take(
@@ -357,7 +370,7 @@ def _take(
     """Move the row to `redeeming` under one conditional update, or answer without a dispatch."""
     from . import write_intake, write_intake_access, write_intake_kept, writer_lease
 
-    caller = access(principal)
+    caller = access(vault_root, principal)
     started_at = caller.started_at
     owner = writer_lease.get_manager().idempotency.owner_id
     if owner is None:
@@ -366,7 +379,7 @@ def _take(
     try:
         with write_intake._write(vault_root) as conn:  # noqa: SLF001
             row = None
-            if owns(conn, intake_id, caller):
+            if reaches(conn, intake_id, caller):
                 unresolved = write_intake_access.unresolved_effect_sql()
                 titled = write_intake._has_table(conn, "intake_titles")  # noqa: SLF001
                 title = ("(SELECT title FROM intake_titles WHERE intake_titles.seq = intake.seq)"
