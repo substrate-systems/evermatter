@@ -29,7 +29,7 @@ The derivation SHALL compute the scope set with the unchanged membership evaluat
 - **WHEN** a page is derived while the policy is blocked
 - **THEN** the store holds no scope-set row for the page
 - **AND** no reader reads the missing row as an empty scope set
-- **AND** recovery from the blocked policy moves the epoch, because the blocked fingerprint differs from the recovered one, so the pass derives the page
+- **AND** the store queues the page for the scope-set pass, so the pass derives the page once the policy recovers, also when recovery returns an epoch that the pass already finished
 
 #### Scenario: A fail-closed access file changes no row
 

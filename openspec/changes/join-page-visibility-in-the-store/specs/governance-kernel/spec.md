@@ -108,7 +108,7 @@ membership authority. New companions SHALL carry the descriptor at creation, exc
 - **WHEN** the policy is blocked while a page is derived
 - **THEN** the derivation records no scope set for the page
 - **AND** the evaluation of a blocked policy never reads as an empty scope set
-- **AND** recovery from the blocked policy moves the epoch, because the blocked fingerprint differs from the recovered one, so the pass records the page
+- **AND** the store queues the page for the scope-set pass, so the pass records the page once the policy recovers, also when recovery returns an epoch that the pass already finished
 
 #### Scenario: A fail-closed access file changes no scope set
 
