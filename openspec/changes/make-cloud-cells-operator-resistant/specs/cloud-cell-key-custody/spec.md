@@ -223,12 +223,17 @@ The unlock SHALL use the same passkey credential as sign-in, under the sign-in r
 
 ### Requirement: A revoked passkey's wrap stays inert
 
-An unlock SHALL refuse a passkey wrap whose credential the sign-in capability has revoked. The wrap SHALL stay inert until an unwrap ceremony removes it.
+An unlock and an unwrap ceremony SHALL each refuse a passkey wrap whose credential the sign-in capability has revoked. The wrap SHALL stay inert until an unwrap ceremony removes it.
 
 #### Scenario: Unlock with a revoked passkey
 
 - **WHEN** a passkey whose credential sign-in has revoked tries to unlock the cell
 - **THEN** the platform does not serve its wrap, and the wrap stays stored until a ceremony removes it
+
+#### Scenario: Unwrap ceremony with a revoked passkey
+
+- **WHEN** a passkey whose credential sign-in has revoked starts an unwrap ceremony
+- **THEN** the platform does not serve its wrap, and the ceremony cannot complete with it
 
 ### Requirement: The key-check value is defined once
 
@@ -270,12 +275,16 @@ The client SHALL derive a password check key from the Argon2id output, and the p
 
 ### Requirement: A locked cell's backups die with it
 
-The escrow identity of a tenant-locked cell SHALL derive from the cell root key under its own HKDF label. Deleting a locked cell SHALL destroy its wraps, so its backups become unreadable to everyone. The platform SHALL NOT receive the root of a locked cell, also when the tenant leaves the lock. Before a re-key or a leave, the product SHALL say that the old cell's backup history is lost. A restore SHALL receive the backup password only on the tenant-lock key channel.
+The escrow identity of a tenant-locked cell SHALL derive from the cell root key under its own HKDF label. Deleting a locked cell SHALL destroy its live wraps; until the control-database copies of those wraps expire, only the tenant's secrets SHALL open its backups. The platform SHALL NOT receive a locked cell's root, also when the tenant leaves the lock. Before a re-key or a leave, the product SHALL say that the old backup history is lost.
 
 #### Scenario: The platform after the tenant leaves the lock
 
 - **WHEN** the tenant leaves the lock and the vault moves to a new standard-mode cell
 - **THEN** nothing that the platform holds opens the old cell's volume, escrow copy or snapshots
+
+### Requirement: A locked cell's restore gets its password from the tenant
+
+A restore of a tenant-locked cell SHALL receive the backup password only on the tenant-lock key channel. No cluster Secret SHALL hold a locked-period backup password.
 
 #### Scenario: A restore while locked
 
@@ -316,12 +325,17 @@ A provider SHALL join the tested list only after qualification with a named brow
 
 ### Requirement: A deny list refuses known-bad passkey cases
 
-Enrolment SHALL refuse an authenticator that the deny list matches. The deny list SHALL be deployment configuration whose entries match an AAGUID, a transport, a browser or a combination. Until hybrid PRF qualifies, it SHALL refuse a registration whose transports include `hybrid`, and it SHALL refuse the all-zero AAGUID. An untested security key over `usb`, `nfc` or `ble` SHALL be accepted with the untested warning. An unlock that fails to open a wrap SHALL change no wrap.
+Enrolment SHALL refuse an authenticator that the deny list matches. The deny list SHALL be deployment configuration whose entries match an AAGUID, attachment, transport set, browser or combination. Until hybrid PRF qualifies, it SHALL refuse a `cross-platform` registration whose transports include `hybrid` or none of `usb`, `nfc` and `ble`. An untested security key over `usb`, `nfc` or `ble` SHALL get the untested warning. An unlock that fails to open a wrap SHALL change no wrap.
 
 #### Scenario: A phone passkey reached through a QR code
 
-- **WHEN** a tenant enrols from a computer with a phone passkey, and the registration's transports include `hybrid`
+- **WHEN** a tenant enrols from a computer with a phone passkey, and the registration reports a `cross-platform` attachment with `hybrid` among its transports
 - **THEN** enrolment refuses it and tells the tenant to enrol on the phone itself or with a security key
+
+#### Scenario: A synced passkey enrolled on the device itself
+
+- **WHEN** a tenant enrols on a phone a passkey that the phone holds, and the registration reports a `platform` attachment with `hybrid` among its transports
+- **THEN** enrolment accepts it after the double unlock and the key-check value pass
 
 #### Scenario: An untested security key
 
@@ -525,7 +539,7 @@ From the start of a re-key or a leave, the old cell SHALL be `read_only` with a 
 
 ### Requirement: A move archive opens only in the new cell
 
-In a re-key and in a leave, the old cell SHALL encrypt the export to the new cell's verified import recipient. Staging SHALL hold only ciphertext, and the browser SHALL carry no content.
+In a re-key and in a leave, the old cell SHALL encrypt the export to the new cell's verified import recipient, looked up by the new cell's ID, not through the account-to-cell mapping. Staging SHALL hold only ciphertext, and the browser SHALL carry no content.
 
 #### Scenario: The stored archive
 
@@ -543,12 +557,17 @@ Substrate SHALL sign a cell's first tenant-locked mode statement only after the 
 
 ### Requirement: A re-key keeps only the ceremony's method
 
-A re-key SHALL wrap the new root only with the passkey or method that performed its unwrap ceremony. It SHALL revoke every other passkey through the sign-in capability's revoke operation and wrap none of them for the new cell. A re-key without a secret SHALL revoke every passkey. The owner SHALL enrol again the devices that they still hold.
+A re-key SHALL wrap the new root only with the passkey or method that performed its unwrap ceremony. After a ceremony with a code, it SHALL wrap the new root only with the unlock method enrolled during the re-key, plus the new codes. It SHALL revoke every other passkey through the sign-in capability's revoke operation and wrap none of them for the new cell. A re-key without a secret SHALL revoke every passkey. The owner SHALL enrol again the devices that they still hold.
 
 #### Scenario: Re-key after a stolen passkey
 
 - **WHEN** an owner whose second passkey was stolen re-keys with the unwrap ceremony of their first passkey
 - **THEN** the stolen passkey is revoked at sign-in and has no wrap on the new cell, and only the first passkey unlocks the new cell
+
+#### Scenario: Re-key with the recovery code
+
+- **WHEN** an owner re-keys with the recovery code and enrols a new passkey during the re-key
+- **THEN** the new root has wraps only for that passkey and the new codes, and no old passkey or password opens it
 
 #### Scenario: Passkeys after a re-key without a secret
 
