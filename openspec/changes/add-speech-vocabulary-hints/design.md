@@ -14,7 +14,8 @@ Every media sidecar carries family tags from its preserve scope and category (`t
 
 **Goals:**
 
-- A person or agent can name the terms to expect for one recording, for a channel of recordings or for every recording, each in one call, including at upload.
+- Hints are automatic: with no list and no request, a recording decodes with the names the vault already knows that are likely in it. Nobody has to think about hints.
+- A person or agent can still name the terms to expect for one recording, for a channel of recordings or for every recording, each in one call, including at upload.
 - A vocabulary of any size stays usable when it is scoped to a channel. An unscoped vocabulary contributes only what the token budget holds, and the sidecar says how many terms did not fit.
 - The sidecar says which terms were applied and why none were.
 - Hints never move a main window's language and never translate.
@@ -24,7 +25,8 @@ Every media sidecar carries family tags from its preserve scope and category (`t
 
 - Rewriting transcripts after decoding (find-and-replace lists or a language model pass).
 - Biasing the decoder's logits or a trie of terms. CTranslate2, which runs faster-whisper, has no logits hook.
-- A second decoding pass that matches the decoded text against vocabularies and the vault's entity names and re-decodes windows with near matches. It is the route past the token bound. It waits until sidecars on real recordings show scoped vocabularies still dropping terms (`asr_hints_dropped`).
+- A search of the vault with the decoded text as the query. The query is the misheard text itself, so it finds the right name only through context, and a whole re-decode with every retrieved name behaves like the distractor arm of decision 7.
+- Near-miss string matching as the decider. A misheard name and its true spelling can score lower than a common decoy (for example `gunyear` against `gungnir` and `gunner`), so a match only flags a window; the decoder decides.
 - Hints on mlx-whisper.
 
 ## Decisions
@@ -98,9 +100,37 @@ A `workflow_dispatch` input of `.github/workflows/heavy-media.yml` runs the eval
 - **Measures:** error rate on hinted-term occurrences, error rate on other words, insertions of unspoken terms, windows that reach the generation limit per language, per-region CER on regions whose language differs from the terms, wrong-language share, main-window languages (must not change) and continuation-window language changes (reported).
 - **Engines:** faster-whisper at the product's CPU configuration and the ONNX engine, each gated on its own. An engine that fails ships with a budget of 0. The product's GPU configuration gets one confirmation run on a local GPU, admitted and at idle priority.
 - **Draws:** one per arm. The batched path decodes at the first temperature only, and the ONNX engine seeds its sampler from the window position, so both are deterministic.
+- **The automatic layer:** synthetic vaults of 100, 1,000 and 5,000 Entity pages built from the Earnings-21 name tags of all calls. Notes built from the reference transcripts of a call's earlier excerpts link that call's names and give the channel prior; the call's later excerpts are the test cases. Arms: no hints, channel prior only, prior plus second decode, and the oracle. Insertions are counted over the whole catalogue. The run reports, per engine, the extra decode seconds per hour of audio, the share of recordings and windows decoded a second time, and the acceptance rate. The second decode is on by default on an engine only when its cost and insertion gates pass.
 - **Sets:** development and held-out sets of about one hour of audio each. A protocol fixes the gates from development results before any held-out case is built.
 
-### 8. Revert safety
+### 8. The vault's names are hints by default
+
+The serving process extends the vocabulary snapshot of decision 2 into a name catalogue:
+
+- vocabulary terms;
+- Entity titles and aliases;
+- a channel prior: the Entities that notes compiled from earlier Sources of the same family tag or project link, ranked by how many distinct notes link them, newest first.
+
+Each name carries its page's disclosure class, and an Entity marked `name_mentions: skip` is left out. Candidate order for the first decode becomes: the recording's own terms, matching vocabularies, the channel prior, vocabularies without `match`. A recurring name therefore reaches the first decode at no extra cost, and an Entity created while compiling one recording reaches the next recording of that channel once a note links it.
+
+### 9. A targeted second decode, inside the same job
+
+After the first decode, the worker finds which catalogue names the text already spells (`name_mentions`), adds the names that co-occur with them or share the recording's project or tags, and drops the names already spelled and the names whose readers differ from the recording's (the `transcript_links` disclosure rule). It flags a window when its text holds a near match of a surviving name or its `avg_logprob` lies below a policy threshold, up to a policy share of the recording's windows. Each flagged window is decoded again with the surviving names as hints, in the language the first decode chose for it, so the window's language facts stay as they are.
+
+- ONNX re-decodes right after the window's first decode, from the same encoder output, before the loop moves on.
+- faster-whisper re-encodes only the flagged windows through the pipeline's own forward call, as the tail continuation does; the re-decoded segments replace the window's segments at the same chunk offset.
+- A re-decode is accepted only when it adds a candidate name and changes little else; accepted spans carry a `hinted_name` flag.
+- The second decode is skipped when no name survives, every name is already spelled, or no window is flagged.
+
+The job claims once and publishes once, so the compiled notes never see the first decode. Every name stays inside the local or in-cell decoder.
+
+Rejected: a round trip through the serving process between the two decodes (a new result kind, a second claim and a re-encode of every window).
+
+### 10. Provenance per term
+
+`asr_hints` records each applied term with its source (`recording`, `vocabulary`, `channel` or `retrieved`) and the page or collection it came from, plus the counts of re-decoded and accepted windows. The compile proposal shows the `hinted_name` spans, so the compiling agent can check a name that the second decode wrote. When a name is still wrong, the agent fixes the Entity title or alias and links it from the note; explicit lists remain for names that have no page.
+
+### 11. Revert safety
 
 `speech.hints.max_tokens: 0` turns hints off on an engine with a policy-data release and no code change; the sidecar then records `disabled`. Removing a vocabulary row takes effect at the next claim; a reprocess applies it to an existing transcript.
 

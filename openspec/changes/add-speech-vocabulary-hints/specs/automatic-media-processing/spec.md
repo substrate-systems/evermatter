@@ -75,3 +75,45 @@ The sidecar's `speech_hints` declaration SHALL survive a reprocess and new bytes
 - **WHEN** a recording was processed with `hints: ["Vantor"]`
 - **AND** a later reprocess omits `hints`
 - **THEN** the reprocess decodes with "Vantor"
+
+### Requirement: The Vault's Names Are Hints By Default
+
+With no request and no list, the speech stage SHALL take candidate terms from a name catalogue that the serving process keeps: vocabulary terms, Entity titles and aliases, and a channel prior of the Entities that notes compiled from earlier Sources of the same family tag or project link. The catalogue SHALL leave out an Entity marked `name_mentions: skip`. The channel prior SHALL come after matching vocabularies and before vocabularies without `match`.
+
+#### Scenario: A name learned while compiling one recording
+
+- **WHEN** a note compiled from a recording of one channel links a new Entity
+- **THEN** the next recording of that channel decodes with that Entity's title as a candidate term
+
+### Requirement: A Targeted Second Decode
+
+After the first decode, the worker SHALL decode again only the windows where a catalogue name that fits the recording is likely missing, in the language the first decode chose for each window, inside the same job, and SHALL publish once. It SHALL skip the second decode when no candidate survives or no window is flagged.
+
+#### Scenario: A misheard name in one window
+
+- **WHEN** the first decode writes a misheard form of a catalogue name in one window of a long recording
+- **THEN** only that window is decoded again with the name as a hint
+- **AND** the published transcript holds the name in a span flagged `hinted_name`
+
+#### Scenario: Nothing to fix
+
+- **WHEN** the first decode already spells every candidate name, or no window is flagged
+- **THEN** no window is decoded a second time
+
+### Requirement: A Second Decode Is Kept Only When It Adds A Name
+
+The worker SHALL keep a second decode only when it adds a candidate name and changes little else, and SHALL flag the spans it kept as `hinted_name`. A candidate whose page has other readers than the recording SHALL NOT be used.
+
+#### Scenario: A second decode that changes too much
+
+- **WHEN** a second decode adds a candidate name but rewrites most of the window
+- **THEN** the worker keeps the first decode of that window
+
+### Requirement: Applied Terms Record Their Source
+
+`asr_hints` SHALL record each applied term with its source (`recording`, `vocabulary`, `channel` or `retrieved`) and the page or collection it came from, and the counts of windows decoded again and kept. The compile proposal for a speech Source SHALL show the `hinted_name` spans.
+
+#### Scenario: The compiling agent sees a hinted name
+
+- **WHEN** an agent asks for the compile proposal of a recording whose transcript holds a `hinted_name` span
+- **THEN** the proposal shows that span and the term's source
