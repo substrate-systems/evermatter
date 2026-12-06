@@ -35,7 +35,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from . import cloud_cell
-from .cloud_restore_evidence import PodExpectation, read_live_pod, read_mounted_pod
+from .cloud_restore_evidence import PodExpectation, PodRefused, read_live_pod, read_mounted_pod
 from .cloud_restore_executor import PermissionRefused, PermissionUnavailable
 from .cloud_storage_binding import StoredBinding, volume_of
 from .cloud_worker_identity import (
@@ -71,6 +71,7 @@ class RegistrationOutcome(StrEnum):
     INSTALLED = "installed"
     RENEWED = "renewed"
     REFUSED = "refused"
+    POD_REFUSED = "pod_refused"
     STORAGE_REFUSED = "storage_refused"
     CONFLICT = "conflict"
     PENDING = "pending"
@@ -81,6 +82,7 @@ class RegistrationOutcome(StrEnum):
 # The serving client retries every status but 200, so a refusal only needs to say what must change.
 _ANSWERS = {
     RegistrationOutcome.REFUSED: (401, "IMPORT_REGISTRATION_REFUSED"),
+    RegistrationOutcome.POD_REFUSED: (403, "IMPORT_REGISTRATION_POD_REFUSED"),
     RegistrationOutcome.STORAGE_REFUSED: (403, "IMPORT_REGISTRATION_STORAGE_REFUSED"),
     RegistrationOutcome.CONFLICT: (409, "IMPORT_REGISTRATION_KEY_CONFLICT"),
     RegistrationOutcome.BUSY: (429, "IMPORT_REGISTRATION_BUSY"),
@@ -280,10 +282,13 @@ def protected_import_registration_route(
             receipt = await store.install(target, pod_uid=pod_uid, pod_ip=pod_ip, key=key, expires_at=expires_at)
         if receipt is None:
             # The row moved after it was read. The same Pod and key can have installed it first, in which case
-            # this attempt renews that generation; anything else leaves the registration pending.
+            # this attempt renews that generation; the same Pod with another key is a conflict; anything else
+            # leaves the registration pending.
             target = await store.target(cell_id)
-            if target is None or target.pod_uid != pod_uid or target.registration_id is None or target.reply_key != key:
+            if target is None or target.pod_uid != pod_uid or target.registration_id is None:
                 return RegistrationOutcome.PENDING, None
+            if target.reply_key != key:
+                return RegistrationOutcome.CONFLICT, None
             outcome = RegistrationOutcome.RENEWED
             receipt = await store.renew(target, key=key, expires_at=expires_at)
         return (outcome, receipt) if receipt is not None else (RegistrationOutcome.PENDING, None)
@@ -311,6 +316,8 @@ def protected_import_registration_route(
             return RegistrationOutcome.BUSY, None
         except WorkerNotAuthenticated:
             return RegistrationOutcome.REFUSED, None
+        except PodRefused:
+            return RegistrationOutcome.POD_REFUSED, None
         except PermissionRefused:
             return RegistrationOutcome.STORAGE_REFUSED, None
         except (TimeoutError, WorkerReviewUnavailable, PermissionUnavailable, RegistrationUnavailable):

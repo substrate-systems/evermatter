@@ -73,14 +73,21 @@ class MountedPod(NamedTuple):
     pod_ip: str | None
 
 
+class PodRefused(PermissionRefused):
+    """Kubernetes holds no live Pod of the admitted identity. A registration names this apart from a storage refusal."""
+
+
 async def read_live_pod(api: httpx.AsyncClient, namespace: str, pod_name: str, pod_uid: UUID) -> dict:
     """The Pod that Kubernetes holds under `pod_name`, which must be `pod_uid` and must not be terminating."""
-    pod = await kubernetes_object(
-        api, f"/api/v1/namespaces/{quote(namespace, safe='')}/pods/{quote(pod_name, safe='')}",
-        absent="Kubernetes no longer holds the worker's Pod",
-    )
+    try:
+        pod = await kubernetes_object(
+            api, f"/api/v1/namespaces/{quote(namespace, safe='')}/pods/{quote(pod_name, safe='')}",
+            absent="Kubernetes no longer holds the worker's Pod",
+        )
+    except PermissionRefused as error:  # only the 404 refuses; every other failure is "unavailable"
+        raise PodRefused(str(error)) from None
     if field(pod, "metadata", "uid") != str(pod_uid) or field(pod, "metadata", "deletionTimestamp"):
-        raise PermissionRefused("the Pod that Kubernetes holds under the worker's name is not the admitted worker")
+        raise PodRefused("the Pod that Kubernetes holds under the worker's name is not the admitted worker")
     return pod
 
 

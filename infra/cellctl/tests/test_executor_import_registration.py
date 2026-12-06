@@ -109,6 +109,7 @@ class World:
     """One cell with a protected binding, the route over the executor's role, and a way to read the row as its owner."""
 
     cell: str
+    binding_id: UUID
     kube: Kubernetes
     pool: asyncpg.Pool
     owner_dsn: str
@@ -173,7 +174,7 @@ async def _world(cell_db: CellDatabase, *, enrolled: bool = True, store: type[Se
             api=api, audience=AUDIENCE, cell_namespace=lambda _cell: kube.namespace, store=store(pool),
             concurrency=concurrency, observe=lambda _outcome, _seconds: None,
         )
-        yield World(cell, kube, pool, owner_dsn, Starlette(routes=[route]))
+        yield World(cell, binding.storage_binding_id, kube, pool, owner_dsn, Starlette(routes=[route]))
 
 
 async def test_a_new_serving_pod_on_its_bound_storage_registers_and_renews_one_generation(cell_db) -> None:
@@ -190,7 +191,7 @@ async def test_a_new_serving_pod_on_its_bound_storage_registers_and_renews_one_g
             pod, "10.42.0.7", _public_key(key),
         )
         assert installed.json() == {
-            "pod_uid": str(pod), "storage_binding_id": installed.json()["storage_binding_id"],
+            "pod_uid": str(pod), "storage_binding_id": str(world.binding_id),
             "registration_id": str(row["import_serving_registration_id"]),
             "expires_at": int(row["import_serving_reply_until"].timestamp()),
         }
@@ -236,7 +237,8 @@ async def test_a_replacement_pod_withdraws_the_old_registration_and_the_old_pod_
         first = await world.row()
         # A Pod that Kubernetes is already deleting cannot extend its registration, even with a token that still verifies.
         world.kube.documents[world.kube.pod_path]["metadata"]["deletionTimestamp"] = "2026-12-04T08:00:00Z"
-        assert (await world.register(old, keys[old])).status_code == 403
+        terminating = await world.register(old, keys[old])
+        assert terminating.status_code == 403 and terminating.json() == {"code": "IMPORT_REGISTRATION_POD_REFUSED"}
         assert await world.row() == first
         owner = await asyncpg.connect(world.owner_dsn)
         try:
@@ -267,7 +269,13 @@ async def test_a_replacement_pod_withdraws_the_old_registration_and_the_old_pod_
             assert late.status_code == 503
             assert await world.row() == current
             # Once Kubernetes no longer holds the middle Pod under that name, a fresh request cannot register either.
-            assert (await world.register(middle, keys[middle])).status_code == 403
+            replaced = await world.register(middle, keys[middle])
+            assert replaced.status_code == 403 and replaced.json() == {"code": "IMPORT_REGISTRATION_POD_REFUSED"}
+            assert await world.row() == current
+            # Nor can the current Pod renew once Kubernetes holds no Pod under that name.
+            del world.kube.documents[world.kube.pod_path]
+            gone = await world.register(new, keys[new])
+            assert gone.status_code == 403 and gone.json() == {"code": "IMPORT_REGISTRATION_POD_REFUSED"}
             assert await world.row() == current
             # The recipient that the old registration produced stays on its import row.
             assert dict(await owner.fetchrow(
@@ -331,9 +339,7 @@ async def test_a_pod_on_other_storage_or_an_unenrolled_cell_never_registers(cell
         assert (await unenrolled.row())["import_serving_pod_uid"] is None
 
 
-async def test_two_concurrent_installs_from_one_pod_return_one_generation(cell_db) -> None:
-    pod, key = uuid4(), Ed25519PrivateKey.generate()
-
+async def test_concurrent_installs_from_one_pod_leave_one_generation_and_one_key(cell_db) -> None:
     class InstallsMeetBeforeWriting(ServingRegistrations):
         """Both requests have read the empty registration before either writes: the container's retry overlaps."""
 
@@ -343,6 +349,7 @@ async def test_two_concurrent_installs_from_one_pod_return_one_generation(cell_d
             await self.meeting.wait()
             return await super().install(target, **arguments)
 
+    pod, key = uuid4(), Ed25519PrivateKey.generate()
     async with _world(cell_db, store=InstallsMeetBeforeWriting) as world:
         world.kube.run_pod(pod, ip="10.42.0.7")
 
@@ -353,3 +360,15 @@ async def test_two_concurrent_installs_from_one_pod_return_one_generation(cell_d
 
         assert (first.status_code, second.status_code) == (200, 200)
         assert first.json()["registration_id"] == second.json()["registration_id"] == str(row["import_serving_registration_id"])
+
+    # Two keys from one Pod: one wins, and the loser is told of the conflict instead of being asked to retry.
+    pod, keys = uuid4(), (Ed25519PrivateKey.generate(), Ed25519PrivateKey.generate())
+    async with _world(cell_db, store=InstallsMeetBeforeWriting) as world:
+        world.kube.run_pod(pod, ip="10.42.0.7")
+
+        answers = await asyncio.gather(*(world.register(pod, other) for other in keys))
+        row = await world.row()
+
+        assert sorted(answer.status_code for answer in answers) == [200, 409]
+        winner = next(other for other, answer in zip(keys, answers, strict=True) if answer.status_code == 200)
+        assert row["import_serving_reply_key"] == _public_key(winner)

@@ -120,8 +120,8 @@ def test_the_chart_accepts_import_registration_exactly_because_the_executor_serv
     })
     registry = prometheus_client.CollectorRegistry()
     app = cloud_executor_service.executor_app(
-        None, registry, cloud_executor_service.build_registration_route(
-            config, pool=None, kubernetes_api=None, registry=registry),
+        cloud_executor_service.restore_route(None, registry),
+        cloud_executor_service.build_registration_route(config, pool=None, kubernetes_api=None, registry=registry),
     )
     assert cloud_import_registration.REGISTRATION_PATH in {route.path for route in app.routes}
 

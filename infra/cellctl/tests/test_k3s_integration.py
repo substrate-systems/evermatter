@@ -5875,14 +5875,18 @@ def test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_regis
         render_statefulset,
     )
 
+    from .test_platform_chart_headers import _public_key_pem
+
     env = protected_executor
     k3s = env.k3s
     before = _registration_outcomes(k3s.name)
     spec = CellManifestSpec(
         cell_id=_cell_id(), image=env.storage["image"], replicas=1, read_only=False,
-        bearer_current="k3s-test-serving-bearer-of-32-characters", backup_password="k3s-test-password", volume_passphrase="k3s-test-passphrase",
+        bearer_current="k3s-test-serving-bearer-padded-past-the-minimum", backup_password="k3s-test-password", volume_passphrase="k3s-test-passphrase",
         enforce_pod_templates=True, import_registration_url=env.executor_url + REGISTRATION_PATH,
         protected_executor_namespace=EXECUTOR_NAMESPACE, model_env={"EXOMEM_DISABLE_CLIP": "1"},
+        # A cell that holds no gateway proof key never starts its registration client; production cells all hold one.
+        proof_public_key=_public_key_pem(),
     )
     volume = f"protected-serving-{uuid.uuid4().hex[:8]}"
     env.created_namespaces.append(spec.namespace)
@@ -5944,8 +5948,9 @@ def test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_regis
     # The client waits up to 20 s before its first call and backs off 10 to 30 s after each answer but 200.
     _wait_for(refused_storage, timeout=180, interval=5, description="the executor to refuse the serving Pod's storage")
     after = _registration_outcomes(k3s.name)
-    # Only a refusal of the storage is expected: the Pod was authenticated, and nothing was installed or renewed.
-    for outcome in ("refused", "installed", "renewed", "conflict"):
+    # Only a refusal of the storage is expected: the Pod was authenticated and live, and nothing was installed or
+    # renewed. `storage_refused` rose, so the Pod checks passed and the executor reached the Pod's claim and volume.
+    for outcome in ("refused", "pod_refused", "installed", "renewed", "conflict"):
         assert after.get(outcome, 0) == before.get(outcome, 0), (outcome, before, after)
 
     async def serving_pod():

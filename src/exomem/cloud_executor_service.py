@@ -226,8 +226,10 @@ class _RegistrationMetrics:
     def observe(self, outcome: RegistrationOutcome, seconds: float) -> None:
         self.latency.observe(seconds)
         self.outcomes.labels(outcome=outcome.value).inc()
-        # Content-free: the outcome names no cell, Pod or key.
-        logger.info("import registration %s", outcome.value)
+        # The counter already holds every routine renewal; the log keeps the answers that someone must act on.
+        # It is content-free: the outcome names no cell, Pod or key.
+        if outcome not in (RegistrationOutcome.INSTALLED, RegistrationOutcome.RENEWED):
+            logger.info("import registration %s", outcome.value)
 
 
 async def _body(request: Request) -> bytes | None:
@@ -239,7 +241,7 @@ async def _body(request: Request) -> bytes | None:
     return bytes(body)
 
 
-def _restore_route(issuer: RestorePermissionIssuer, registry: prometheus_client.CollectorRegistry) -> Route:
+def restore_route(issuer: RestorePermissionIssuer, registry: prometheus_client.CollectorRegistry) -> Route:
     metrics = _Metrics(registry)
     in_flight = 0
 
@@ -290,20 +292,14 @@ def _restore_route(issuer: RestorePermissionIssuer, registry: prometheus_client.
     return Route(RESTORE_PERMISSION_PATH, restore_permission, methods=["POST"])
 
 
-def executor_app(
-    issuer: RestorePermissionIssuer, registry: prometheus_client.CollectorRegistry, registration: Route | None = None,
-) -> Starlette:
-    """The restore route, the serving registration route and `/healthz`. A test of restore alone passes no registration."""
+def executor_app(*routes: Route) -> Starlette:
+    """The listener's routes, which the caller builds, and `/healthz`."""
 
     async def healthz(_request: Request) -> Response:
         # No dependency: this answers whether the process serves, not whether Postgres or Kubernetes do.
         return JSONResponse({"status": "ok"}, headers=_NO_STORE)
 
-    return Starlette(routes=[
-        _restore_route(issuer, registry),
-        *([registration] if registration is not None else []),
-        Route("/healthz", healthz, methods=["GET"]),
-    ])
+    return Starlette(routes=[*routes, Route("/healthz", healthz, methods=["GET"])])
 
 
 def build_registration_route(
@@ -356,7 +352,7 @@ async def serve(config: ExecutorConfig) -> None:
         registration = build_registration_route(
             config, pool=pool, kubernetes_api=kubernetes_api, registry=prometheus_client.REGISTRY,
         )
-        app = executor_app(issuer, prometheus_client.REGISTRY, registration)
+        app = executor_app(restore_route(issuer, prometheus_client.REGISTRY), registration)
         prometheus_client.start_http_server(METRICS_PORT, registry=prometheus_client.REGISTRY)
         # The listener loads its certificate again when cert-manager rewrites the files.
         background = [asyncio.create_task(reload_when_rewritten(own, lambda: listener_context.load_cert_chain(*own)))]
