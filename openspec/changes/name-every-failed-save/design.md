@@ -22,7 +22,7 @@ Each of the two fixes alone turns the red test green. Both stay: the type fixes 
 
 ### Repeat the lookup, not the allowance
 
-One round holds three issuer checks, each given the 2 s that a save's own login check gets, and a short allowance for the rest of the lookup. A round that ends unverified starts the whole lookup again, with the same cutoff for every kind of reference, until `min(20 s, request budget - delivery reserve)` from entry. With the default 50 s request budget and 5 s reserve, the total is 20 s.
+One round holds three issuer checks, each given `_ISSUER_ADMISSION_SECONDS` (longer than the `_ISSUER_RELEASE_SECONDS` of a list read or a notice), and a short allowance for the rest of the lookup. A round that ends unverified starts the whole lookup again, with the same cutoff for every kind of reference, until `min(20 s, request budget - delivery reserve)` from entry. With the default 50 s request budget and 5 s reserve, the total is 20 s.
 
 A late allowance for a lookup that had read its row let the foreign and the missing reference differ in the work after the cutoff. Equal rounds remove that difference, so the answer and the timing stay alike. The cost is that a lookup which always takes longer than one round never verifies. It answers `QUEUED_WRITE_STATUS_UNAVAILABLE` at the total, which is retryable and true.
 

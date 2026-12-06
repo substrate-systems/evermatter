@@ -4087,7 +4087,7 @@ def test_a_senders_lookup_whose_issuer_check_times_out_retries(vault, monkeypatc
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", login_state)
     monkeypatch.setattr(write_intake_access, "_ISSUER_SLOT_WAIT_SECONDS", 0)
     monkeypatch.setattr(write_intake_access, "_ISSUER_RELEASE_SECONDS", 0.05)
-    # An exact read has the allowance of a save's login check; shrink it so 0.3 s is an overrun.
+    # An exact read has `_ISSUER_ADMISSION_SECONDS` per check; shrink it so 0.3 s is an overrun.
     monkeypatch.setattr(write_intake_access, "_ISSUER_ADMISSION_SECONDS", 0.05)
     key = "a" * 32
     with write_intake._write(vault, create=True) as database:
@@ -4112,8 +4112,8 @@ def test_a_senders_lookup_whose_issuer_check_times_out_retries(vault, monkeypatc
 def test_a_senders_exact_read_of_its_receipt_survives_a_login_check_slower_than_the_short_read_allowance(
     vault, monkeypatch,
 ):
-    """Defect: on a loaded host a login check over 0.25 s let a save queue, then refused its sender's exact read of
-    the receipt as unavailable every time. The read gets the allowance of the save's own login check."""
+    """Defect: on a loaded host a login check over `_ISSUER_RELEASE_SECONDS` refused its sender's exact read of the
+    receipt as unavailable every time. The read gets `_ISSUER_ADMISSION_SECONDS` for each check."""
     sender = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
                      origin_session=OriginSessionBinding("login-a", "1", "mcp"))

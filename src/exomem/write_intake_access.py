@@ -49,8 +49,8 @@ _UNRESOLVED_ORIGIN_PREDICATE = "origin IS NOT NULL AND expires_at = 1e999"
 _ISSUER_RELEASE_SECONDS = 0.25
 # A check can first wait this long for an earlier check from the same login or client.
 _ISSUER_SLOT_WAIT_SECONDS = 0.25
-# One issuer check of an exact receipt read gets this long: a busy host must not let a save queue that its sender
-# then cannot read. A save's own login check has the same allowance; a list read keeps the short one.
+# One issuer check of an exact receipt read gets this long: a busy host must not leave a sender unable to read the
+# receipt of a save that it made. A list read and every other check keep `_ISSUER_RELEASE_SECONDS`.
 _ISSUER_ADMISSION_SECONDS = 2.0
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
@@ -69,8 +69,8 @@ _REFERENCE_TASKS: set[asyncio.Task[Any]] = set()
 _EXACT_LOOKUP_ISSUER_CHECKS = 3
 # The rest of one exact lookup: two snapshots, the reply and the host check.
 _EXACT_LOOKUP_WORK_SECONDS = 0.2
-# Every round of an exact lookup lasts this long for every reference: each issuer check at the allowance of a save's
-# own login check, plus the lookup's work. A slower round ends unverified, and the next round starts the lookup again.
+# Every round of an exact lookup lasts this long for every reference: each issuer check at `_ISSUER_ADMISSION_SECONDS`,
+# plus the lookup's work. A slower round ends unverified, and the next round starts the lookup again.
 _REFERENCE_RESPONSE_SECONDS = _EXACT_LOOKUP_ISSUER_CHECKS * _ISSUER_ADMISSION_SECONDS + _EXACT_LOOKUP_WORK_SECONDS
 # A lookup repeats its rounds for this long at most, and never past the request budget less its delivery reserve.
 _REFERENCE_REPEAT_SECONDS = 20.0
@@ -237,7 +237,7 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
         return auth_sessions.OriginLogin.NOT_VALID
     slot = (reservation if reservation is not None
             else _IssuerReleaseSlot(login, admission=admission, exact=exact, notice=notice))
-    # An exact read names a save its sender made, so it gets the allowance that save's own login check had.
+    # An exact read names a save its sender made, so each of its checks gets `_ISSUER_ADMISSION_SECONDS`.
     exact_read = exact or reservation is not None and reservation.slot.exact
     check = _ISSUER_ADMISSION_SECONDS if exact_read else _ISSUER_RELEASE_SECONDS
     # A reservation already belongs to this request, so only a check without one waits for a slot.
