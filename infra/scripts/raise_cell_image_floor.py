@@ -527,16 +527,17 @@ def unrecorded_notes(census: Census) -> list[str]:
     return lines
 
 
-def removed_images(judge: Judge, census: Census, read: DatabaseRead | str | None) -> list[str]:
-    """The removed images that a run knows, best probe first.
+def probe_candidates(judge: Judge, census: Census, read: DatabaseRead | str | None) -> list[str]:
+    """The removed images that can prove the raised record in force.
 
-    An image that `--probe` names or that has a known release was qualified once, so an older record held it and the
-    new record refuses it. An image of unknown release may never have been in a record, so it proves least.
+    An image that `--probe` names, or that has a known release, was qualified once, so an older record held it and the
+    new record refuses it. An image of unknown release may never have been in any record, so every record refuses it
+    and its refusal proves nothing: it still blocks as a removed image, but it is never a probe.
     """
     found = {reference.image for reference in census.blockers}
     if isinstance(read, DatabaseRead):
         found |= {image for image in read.images() if judge.is_removed(image)}
-    return sorted(judge.removed) + sorted(found - judge.removed, key=lambda image: (judge.version(image) is None, image))
+    return sorted(judge.removed) + sorted(image for image in found - judge.removed if judge.version(image))
 
 
 def confirm_and_report(runner: Runner, floor: str, census: Census, judge: Judge, headline: str, diagnostics: list[str],
@@ -544,10 +545,11 @@ def confirm_and_report(runner: Runner, floor: str, census: Census, judge: Judge,
                        first_read: DatabaseRead | str | None = None) -> tuple[int, list[str]]:
     """Steps 4 and 5. The record has changed or was raised earlier, so no failure here claims that nothing changed.
 
-    Admission is probed with a removed image: one of the raise, or at the held floor one that the census, the first
-    database read or `--probe` supplies. Without one, nothing proves the record in force, so the run exits 2.
+    Admission is probed with a removed image: one of the raise, or at the held floor one of known release that the
+    census, the first database read or `--probe` supplies. Without one, nothing proves the record in force, so the run
+    exits 2.
     """
-    known = removed_images(judge, census, first_read)
+    known = probe_candidates(judge, census, first_read)
     probe_image = known[0] if known else None
     unconfirmed: list[str] = []
     if probe_image:
@@ -574,7 +576,7 @@ def confirm_and_report(runner: Runner, floor: str, census: Census, judge: Judge,
                    "and admission will refuse them.", *listing(report.blockers, judge), *diagnostics]
     if judge.held and not probe_image:
         return 2, ["Record raised, enforcement of the removed set unconfirmed: no workload, recovery or database row names a "
-                   "removed image, so admission was not probed.",
+                   "removed image of known release, so admission was not probed.",
                    f"Probe with: {command} --probe IMAGE, where IMAGE is an image below the floor that the record no longer holds.",
                    *diagnostics]
     enforced = "Admission refuses the removed images and admits the kept ones." if probe_image else "The record held no image below it."

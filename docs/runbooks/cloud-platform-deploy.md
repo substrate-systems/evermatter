@@ -351,7 +351,7 @@ The output also names one image that the raise removes.
 
 1. Run the command again with the same floor. It reads the record first.
 2. Read the first line. `The floor is already X.Y.Z` means the earlier patch took effect.
-3. If the first line starts with `Record raised, enforcement of the removed set unconfirmed`, nothing names a removed image, so nothing was probed. Run the command again with `--probe IMAGE`, using the image that the first run named.
+3. If the first line starts with `Record raised, enforcement of the removed set unconfirmed`, nothing names a removed image of known release, so nothing was probed. An image of unknown release is never a probe, because every record refuses it. Run the command again with `--probe IMAGE`, using the image that the first run named.
 4. If no earlier output names one, list the image history and pick an image whose release is below the floor and that `kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'` no longer lists.
 
    ```bash

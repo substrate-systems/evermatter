@@ -203,7 +203,7 @@ First, as soon as the API answers, re-issue the routine reader, as in [cloud-ope
    snapshot held the floor, the record holds no removed image to name. A `Refused` line, or a line that starts with
    `Record raised, but workloads or recoveries still name`, lists the restored workloads that still name a removed image.
    Clear them as that section says. A line that starts with `Record raised, enforcement of the removed set unconfirmed`
-   means nothing names one, so nothing was probed. Run the command again with `--probe IMAGE`, as that section says. A
+   means nothing names one of known release, so nothing was probed. Run the command again with `--probe IMAGE`, as that section says. A
    `warning:` line that says the targets are unknown means the Pod could not read the database. Run the manual check in
    that section before step 7.
 

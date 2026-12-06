@@ -402,6 +402,18 @@ def test_a_rerun_counts_an_image_of_unknown_release_as_removed_and_says_so(clust
         assert any("counts as removed" in line and "unknown" in line for line in lines)
 
 
+def test_a_rerun_never_probes_with_an_image_of_unknown_release(cluster: Cluster) -> None:
+    # The database names an image that no record holds and the history cannot date. Every record refuses it, so its
+    # refusal would prove nothing about the raised record: the run reports the image and asks for --probe instead.
+    assert raise_to(cluster)[0] == 0
+    cluster.targets.update(last_good_image=FOREIGN)
+    created = len(cluster.created_in)
+    code, lines = raise_to(cluster)
+    assert code == 2 and lines[0].startswith("Record raised, enforcement of the removed set unconfirmed")
+    assert any(line.startswith("warning:") and FOREIGN in line and "no known release" in line for line in lines)
+    assert len(cluster.created_in) == created, "no dry-run create may run for an unprobeable image"
+
+
 def test_a_raise_that_removes_every_image_refuses_and_names_the_wait(cluster: Cluster) -> None:
     with pytest.raises(rcf.Stop, match="wait for the release verifier"):
         raise_to(cluster, "1.5.0")
