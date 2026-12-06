@@ -462,6 +462,10 @@ def compare_before_transcription(
     A match that cannot supply text adds nothing here: the comparison after publication links it.
     Busy-engine and memory signals propagate, as they do while transcribing (D7).
     """
+    from . import lexstore
+
+    if not lexstore.phrase_search_enabled():
+        return None  # no search can find a transcript, so a sample would only delay the transcription
     started = time.monotonic()
     free = free_transcripts(vault_root)
     if not free:

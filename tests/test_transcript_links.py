@@ -756,7 +756,27 @@ def test_a_build_without_phrase_search_queues_no_comparison_and_ends_one_already
     assert transcript_links.worth_comparing(vault, media_types.SUBTITLES, talk) is True
     monkeypatch.setenv("EXOMEM_LEXICAL_BACKEND", "python")
     assert transcript_links.worth_comparing(vault, media_types.SUBTITLES, talk) is False
-    assert transcript_links.compare_published(vault, "Notes/talk.srt.md") == []  # ended with no link, not retried
+
+
+@needs_decoder
+def test_a_build_without_fts5_samples_no_recording_and_retries_no_stage(vault, speech, monkeypatch):
+    """A SQLite build without FTS5 keeps the page catalogue, so step 1 still sees the free subtitles, but neither
+    step can find a transcript. Sampling a recording would spend speech recognition on a comparison that cannot
+    match, and a stage that asks to be retried would never end."""
+    from exomem import lexstore
+
+    subtitles = file(vault, "talk.srt", srt(speech["talk"]).encode())
+    run_worker(vault)
+    monkeypatch.setattr(lexstore, "fts5_available", lambda: False)
+    assert transcript_links.free_transcripts(vault)  # the catalogue still answers
+    recording = file(vault, "talk.wav", wav())
+    run_worker(vault)
+
+    fields, _body = page(vault, recording)
+    assert speech["sampled"] == [] and speech["transcribed"] == ["talk.wav"]
+    assert "transcripts" not in fields
+    assert transcript_links.compare_published(vault, Path(subtitles.sidecar_path).as_posix()) == []
+    assert media_jobs.MediaJobStore(vault).pending_jobs() == []
 
 
 @needs_decoder
