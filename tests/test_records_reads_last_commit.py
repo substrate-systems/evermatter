@@ -2478,7 +2478,7 @@ def test_a_restricted_records_read_whose_rerun_queues_to_prove_the_release_polic
 
     def unproven_on_the_rerun(*args, **kwargs):
         # The first try proves the rule; its rerun cannot prove the stamp, as past the signature's entry cap, so it
-        # queues. The store thread proves the stamp as usual.
+        # queues. Only the caller's rerun is refused; any other thread reads the stamp as usual.
         return None if inside.is_set() and threading.get_ident() == caller else stamp(*args, **kwargs)
 
     monkeypatch.setattr(connection, "note_read_inside", rerun_noted)
