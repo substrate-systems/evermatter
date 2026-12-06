@@ -35,9 +35,14 @@ META_COLUMNS = "path, revision, sha256, size, mtime_ns, frontmatter_json"
 META_INDEX = "store_pages_meta"
 #: The public views: each one's columns and its cut by level (`{named}`, `{released}`, `{full}` are the level floors).
 #: A public view reads only the connection's inner view, never a table: the store guard relies on that.
+#: The floors a page cut is read at (D9), each with the level its view starts at: `find` admission and its ranking
+#: lanes take the named pages, and a reader that serves text or ranks passages takes the released ones. A floor's view
+#: keeps the pages at or above its level, and `page_cut` keeps the same pages in one read.
+_CUT_FLOORS = {"named_pages": "named", "released_pages": "released"}
+CUT_FLOORS = frozenset(_CUT_FLOORS)
 _PUBLIC = {
-    "named_pages": ("path, level", "level >= {named}"),
-    "released_pages": (META_COLUMNS, "level >= {released}"),
+    "named_pages": ("path, level", f"level >= {{{_CUT_FLOORS['named_pages']}}}"),
+    "released_pages": (META_COLUMNS, f"level >= {{{_CUT_FLOORS['released_pages']}}}"),
     "full_pages": (META_COLUMNS, "level = {full}"),
     "notice_pages": ("path, level", "level >= {named} AND level < {released}"),
 }
@@ -83,10 +88,6 @@ _DERIVED = {
     ),
 }
 PUBLIC_VIEWS = frozenset((*_PUBLIC, *_DERIVED))
-#: The floors a page cut is read at (D9), each with the level name of `_PUBLIC`'s cut: `find` admission and its ranking
-#: lanes take the named pages, and a reader that serves text or ranks passages takes the released ones.
-_CUT_FLOORS = {"named_pages": "named", "released_pages": "released"}
-CUT_FLOORS = frozenset(_CUT_FLOORS)
 #: The trusted views, by the name a reader asks for: what each reads whole, for governance kernel reads, background
 #: builders and the byte chokepoint, which no request's visibility cuts. A view joins when a reader that no governed
 #: view can serve needs it; each costs a statement at every connection open. `store_pages_meta` keeps the covering
