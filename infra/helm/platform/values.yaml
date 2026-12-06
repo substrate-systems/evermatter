@@ -642,8 +642,9 @@ cloudGateway:
   siteOrigin: ""
   # OpenAI's domain proof for the MCP host (OPENAI_APPS_CHALLENGE): OpenAI issues the value
   # and fetches it from /.well-known/openai-apps-challenge, which the gateway serves as plain
-  # text. The value is public, so it is a plain value, not a Secret. Empty renders no setting,
-  # and the gateway then answers 404 there.
+  # text. The value is public, so it is a plain value, not a Secret. Empty renders neither the
+  # setting nor the ingress route. The schema mirrors the gateway's own check in substrate's
+  # src/lib/openai/apps-challenge.ts: printable ASCII, at most 512 characters.
   openaiAppsChallenge: ""
   mcpPath: /mcp
   cellProtocolVersion: "1"
