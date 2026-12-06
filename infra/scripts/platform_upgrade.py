@@ -303,7 +303,7 @@ def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str
     print(f"review: independent cell image qualification is installed at floor {record['spec']['floor']}")
 
 
-def review_cellctl_seccomp_node(runner: Runner, manifest: str, checkout: Path) -> None:
+def review_cellctl_seccomp_node(runner: Runner, manifest: str) -> None:
     """With cellctl on the Localhost profile, a Ready, schedulable node must match the Pod's whole nodeSelector.
 
     The chart adds the profile's digest label and amd64 to that selector, and the k3s role labels a node once it
@@ -531,7 +531,7 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
         review_cell_image_qualification(runner, checkout, minimum)
     elif live_exists and configured_cell_image_floor(manifest.stdout):
         raise Stop("cell-image-qualification", "Keep independent cell image qualification in the rendered release.")
-    review_cellctl_seccomp_node(runner, new_manifest, checkout)
+    review_cellctl_seccomp_node(runner, new_manifest)
     print("review: server-side dry run")
     dry_run = run(runner, "dry-run",
                   ["helm", "upgrade", "--install", *helm_args(settings, checkout),
