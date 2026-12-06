@@ -220,6 +220,6 @@ The check is model-free except for the method-fit placement under test. It runs 
 
 Each arm seeds its own vault with its own scaffold, starts its own stdio server, and waits until the index stops warming before it asks a case. An arm without a placement shows what the product serves today.
 
-`scenarios/skill-fit/` holds 74 further cases in the same format, with its own scoring rules in its README. `python -m import_guidance.skill_fit_score` scores session-close runs of those cases and of these against the call log. It applies a pass rule fixed before the run, and it starts no model.
+`scenarios/skill-fit/` holds 44 further cases in the same format, with its own scoring rules in its README. `python -m import_guidance.skill_fit_score` scores session-close runs of those cases and of these against the call log. It applies a pass rule fixed before the run, and it starts no model.
 
 The capture cases for the same brief stay in their own suite, `benchmarks/membench/outcome/incidents/cases/` (suites `structured-capture`, `capture-routing` and `reported-failed-advice`). They seed collections through the product, inject transport faults and check vault state, so they are referenced by suite and case id, never copied here.
