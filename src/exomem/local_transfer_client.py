@@ -40,7 +40,7 @@ def cancel_uploads(
 ) -> dict[str, Any]:
     import httpx
 
-    from .governance.authorization_transport import AUTHORIZATION_SESSION_HEADER_NAME
+    from .governance.authorization_transport import LEGACY_AUTHORIZATION_SESSION_HEADER_NAME
 
     try:
         token, listener_port = local_listener(token_file, port)
@@ -52,7 +52,9 @@ def cancel_uploads(
         credential = authorization_carrier.consume()
         if not isinstance(credential, str):
             raise OpError("AUTHORIZATION_SESSION_UNAVAILABLE", "authorization session is unavailable")
-        headers[AUTHORIZATION_SESSION_HEADER_NAME] = credential
+        # The old wire name is what every local service accepts; switch to the new name once every
+        # supported service accepts it.
+        headers[LEGACY_AUTHORIZATION_SESSION_HEADER_NAME] = credential
     else:
         authorization_carrier.discard()
     try:

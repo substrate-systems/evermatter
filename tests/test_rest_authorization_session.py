@@ -77,11 +77,6 @@ def test_new_and_legacy_header_names_are_both_read_and_never_both_accepted(
     for headers in (
         {"X-Evermatter-Authorization-Session": "not-a-bearer"},
         {"X-Exomem-Authorization-Session": "not-a-bearer"},
-        # One credential under two names is two carriers: refused, not picked between.
-        {
-            "X-Evermatter-Authorization-Session": "not-a-bearer",
-            "X-Exomem-Authorization-Session": "not-a-bearer",
-        },
     ):
         response = client.post(
             "/api/ask_memory", json={"limit": 1}, headers={**_headers(), **headers}
@@ -90,6 +85,21 @@ def test_new_and_legacy_header_names_are_both_read_and_never_both_accepted(
         assert response.status_code == 400
         assert response.json()["error"]["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
         assert "not-a-bearer" not in response.text
+
+    # One credential under two names is two carriers: refused, not picked between —
+    # even when the credential itself is valid.
+    response = client.post(
+        "/api/ask_memory",
+        json={"limit": 1},
+        headers={
+            **_headers(),
+            "X-Evermatter-Authorization-Session": BEARER,
+            "X-Exomem-Authorization-Session": BEARER,
+        },
+    )
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "AUTHORIZATION_SESSION_UNAVAILABLE"
+    assert BEARER not in response.text
 
 
 def test_invalid_header_wins_before_rest_json_parsing(

@@ -237,8 +237,8 @@ def test_a_held_image_is_preserved_byte_for_byte_with_its_transcription(
         held = _hold(vault, original, name=filename, content_type=content_type)
         handle = held["file"]
         assert set(handle) == {"download_url", "file_id", "mime_type", "file_name"}
-        assert handle["download_url"].startswith("exomem-held:")
-        secret = handle["download_url"].removeprefix("exomem-held:")
+        assert handle["download_url"].startswith("evermatter-held:")
+        secret = handle["download_url"].removeprefix("evermatter-held:")
         assert secret not in handle["file_id"]
         assert held["hash"] == hashlib.sha256(original).hexdigest()
         assert held["size"] == len(original)
@@ -321,13 +321,13 @@ def test_a_spent_expired_or_unknown_hold_gets_one_answer(
         unknown = _preserve(
             lease,
             vault,
-            [{"download_url": "exomem-held:" + "A" * 43, "file_id": "held-unknown"}],
+            [{"download_url": "evermatter-held:" + "A" * 43, "file_id": "held-unknown"}],
             "unknown",
         )["files"][0]
         malformed = _preserve(
             lease,
             vault,
-            [{"download_url": "exomem-held:../../etc", "file_id": "held-malformed"}],
+            [{"download_url": "evermatter-held:../../etc", "file_id": "held-malformed"}],
             "malformed",
         )["files"][0]
 
@@ -335,6 +335,23 @@ def test_a_spent_expired_or_unknown_hold_gets_one_answer(
     assert {row["code"] for row in rows} == {"HELD_UPLOAD_UNAVAILABLE"}
     assert len({row["reason"] for row in rows}) == 1
     assert not (_evidence(vault) / "stale.png").exists()
+
+
+def test_a_hold_made_before_the_rename_still_redeems_under_the_old_scheme(
+    vault: Path, lease
+) -> None:
+    """A one-hour hold from before the rename may outlive the deploy; `exomem-held:` redeems it."""
+    from exomem import held_uploads
+
+    with _local_session("session-home"):
+        handle = dict(_hold(vault, _png(), name="old.png")["file"])
+        handle["download_url"] = held_uploads.PREVIOUS_HELD_SCHEME + handle[
+            "download_url"
+        ].removeprefix(held_uploads.HELD_SCHEME)
+        assert handle["download_url"].startswith("exomem-held:")
+        row = _preserve(lease, vault, [handle], "held-old-scheme")["files"][0]
+
+    assert row["state"] == "stored"
 
 
 def test_the_wrong_lane_is_named_and_leaves_the_hold_redeemable(vault: Path, lease) -> None:
@@ -447,7 +464,7 @@ def test_a_transcription_is_written_nowhere_when_its_original_fails(vault: Path,
         result = _preserve(
             lease,
             vault,
-            [{"download_url": "exomem-held:" + "B" * 43, "file_id": "held-missing"}],
+            [{"download_url": "evermatter-held:" + "B" * 43, "file_id": "held-missing"}],
             "failed-original",
             transcriptions=[{"file_id": "held-missing", "text": TRANSCRIPTION}],
         )
@@ -710,7 +727,7 @@ def test_redemption_also_sweeps_expired_holds(
         now = held_uploads._now()
         monkeypatch.setattr(held_uploads, "_now", lambda: now + held_uploads.HOLD_TTL_SECONDS + 1)
         with pytest.raises(held_uploads.HeldUploadError):
-            held_uploads.redeem(vault, "exomem-held:" + "A" * 43, lane="evidence")
+            held_uploads.redeem(vault, "evermatter-held:" + "A" * 43, lane="evidence")
 
     assert list(_store_dir(vault).iterdir()) == []
 
@@ -1000,7 +1017,7 @@ def test_attach_without_a_destination_holds_and_prints_the_handle(
     source.write_bytes(_png())
     seen: list[httpx.Request] = []
     handle = {
-        "download_url": "exomem-held:" + "C" * 43,
+        "download_url": "evermatter-held:" + "C" * 43,
         "file_id": "held-0123456789abcdef",
         "mime_type": "image/png",
         "file_name": "card.png",
