@@ -1101,7 +1101,7 @@ class NewCollection(Wire):
     natural_key: list[str] = Field(min_length=1, description="The fields that tell two rows apart, such as item and date.")
     speech_hints: dict[str, Any] | None = Field(
         default=None,
-        description="Declare a speech vocabulary: {\"term\": <term field>, \"match\"?: <claims.match predicate>}.",
+        description="Declare a speech vocabulary: {\"term\": <term field>, \"match\"?: {\"tags\": [...]}}.",
     )
 
 

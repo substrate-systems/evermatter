@@ -638,8 +638,32 @@ _FILE_GUIDE = (
     "4. Call save_source or save_evidence with that handle in `files`. A held upload lasts an hour and only the same session can redeem it. "
     "The save's receipt proves the file is kept: check each row's `hash` against the digest of step 1 before you tell the person it is saved. "
 )
+_ATTACH_SPEECH_GUIDE = (
+    "This stores a transcript that was made elsewhere, from the recording's own audio: a result that this server's "
+    "speech engine did not produce. It does not correct a transcript. "
+    "Never use it to fix a misheard name or word, and never write the corrected words into the text by hand "
+    "(here, in a page edit or in a save): a hand-fixed copy is not what the engine decodes, and the next reprocess "
+    "brings the wrong name back. A misheard name is fixed through a vocabulary and `media.reprocess`: "
+    "read_instructions(topic='media.reprocess')."
+)
+_REPROCESS_GUIDE = (
+    "This extracts the recording again and keeps the old text on a prior page. It is also how a misheard name or word "
+    "gets fixed: the engine decodes the right spelling when it is given the term, so the transcript text is never edited by hand. "
+    "Keep the name in a vocabulary, a Records collection whose `speech_hints` declares its term field and its `match`, "
+    "so that every recording of its kind decodes it: add the name as a row of a fitting vocabulary "
+    "(`inspect_memory` operation `records.inspect` lists them), or create one with `add_record` and `new_collection` "
+    "carrying `speech_hints`. Only when the person says the name matters for this recording alone, give it in `hints` "
+    "of this call instead. "
+    "Then call this operation on the recording. The reply says when no engine is installed; the vocabulary row or the `hints` "
+    "stay kept either way. The steps are in the evermatter-media skill, section Misheard names."
+)
 #: Teaching that read_instructions adds to a topic whose use takes more than its arguments show.
-_GUIDES = {"upload_files": f"{_FILE_GUIDE}{_IMPORT_GUIDE}", "imports.file": _IMPORT_GUIDE}
+_GUIDES = {
+    "upload_files": f"{_FILE_GUIDE}{_IMPORT_GUIDE}",
+    "imports.file": _IMPORT_GUIDE,
+    "media.attach_speech": _ATTACH_SPEECH_GUIDE,
+    "media.reprocess": _REPROCESS_GUIDE,
+}
 
 
 def _curation_examples() -> list[dict[str, Any]]:
