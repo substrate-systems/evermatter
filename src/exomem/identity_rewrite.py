@@ -42,7 +42,7 @@ GONE_SINCE_REWRITE = (
     "no page holds its identity now: it was deleted, or its identity key changed since the rewrite"
 )
 NOT_CHANGEABLE_IN_PLACE = "the identity key cannot be changed in place"
-DUPLICATE_ID = "two notes hold the same id; fix the duplicate first"
+DUPLICATE_ID = "another note holds the same id; fix the duplicate first"
 HOLDS_OLD_KEY = (
     "holds exomem_id only: the rewrite never renamed it, or an earlier rollback restored it"
 )
@@ -429,6 +429,8 @@ def run(vault_root: Path, mode: str, *, dry_run: bool = True, plan_id: str | Non
         "updated": [],
         "body_names_key": plan.naming,
         "body_scan_unreadable": len(plan.body_scan_unreadable),
+        # The paths, so the owner can find the files the query scan could not read.
+        "body_scan_unreadable_paths": plan.body_scan_unreadable,
         "skipped": plan.skipped,
     }
     if direction.recorded:
