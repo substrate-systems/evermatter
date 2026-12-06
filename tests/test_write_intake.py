@@ -4244,7 +4244,13 @@ def test_two_busy_saves_from_one_login_can_both_be_admitted(vault, managers, dra
         assert all(write_intake.read(vault, ref=ref)["queued_write"]["state"] in ("queued", "applying") for ref in refs)
 
 
-def test_admission_reports_temporary_issuer_failure_before_and_after_custody(vault, managers, drainer, monkeypatch):
+def test_a_save_whose_login_check_cannot_finish_is_queued_and_applied_once_its_login_verifies(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect (2026-12-06): an issuer check that overran at admission refused the save before custody.
+
+    The connector never resends a refusal, so a save that its agent did not send again was lost.
+    """
     _, holder = managers
     sender = replace(local_owner_principal(surface="mcp"),
                      client_binding=ClientBinding("https://issuer.invalid", "client-one"),
@@ -4253,19 +4259,82 @@ def test_admission_reports_temporary_issuer_failure_before_and_after_custody(vau
     monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_options: authority)
     remember = _command("remember")
     arguments = _remember_kwargs(vault, 963)
-    with _Hold(holder, vault):
-        with pytest.raises(OpError) as before:
+
+    def send_while_the_issuer_cannot_answer():
+        with write_intake.receipt_delivery() as delivery:
+            receipt = _send(remember, vault, arguments, principal=sender)
+        ref = receipt["queued_write"]["ref"]
+        assert write_intake.read(vault, ref=ref)["queued_write"]["state"] == "queued"
+        # The reply names this save alone: no queue position, nothing for the issuer release check.
+        assert receipt["queued_write"]["position"] is None and not delivery.receipt
+        with pytest.raises(OpError) as resent:
             _send(remember, vault, arguments, principal=sender)
-        assert before.value.details == {"status": "retryable", "committed": False}
+        assert resent.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert resent.value.details == {"status": "retryable", "committed": None}
+        return receipt
+
+    def login_verifies():
+        nonlocal authority
+        authority = auth_sessions.OriginLogin.VALID
+
+    (receipt,) = _hold_and_queue(holder, vault, send_while_the_issuer_cannot_answer,
+                                 monkeypatch=monkeypatch, then=login_verifies)
+    _wait_for_state(vault, receipt["queued_write"]["ref"], "applied")
+    assert len(_pages_titled(vault, "Queued save 963")) == 1
+
+
+def test_a_save_admitted_unverified_is_never_applied_when_its_login_has_ended(vault, managers, drainer, monkeypatch):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    authority = auth_sessions.OriginLogin.UNREADABLE
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_options: authority)
+    remember = _command("remember")
+
+    def login_ends():
+        nonlocal authority
+        authority = auth_sessions.OriginLogin.NOT_VALID
+
+    (receipt,) = _hold_and_queue(
+        holder, vault, lambda: _send(remember, vault, _remember_kwargs(vault, 964), principal=sender),
+        monkeypatch=monkeypatch, then=login_ends,
+    )
+    ref = receipt["queued_write"]["ref"]
+    failed = _wait_for_state(vault, ref, "failed")
+    assert failed["error"]["code"] == write_intake.LOGIN_REVOKED
+    assert failed["arguments"]["slug"] == "queued-save-964"
+    assert _pages_titled(vault, "Queued save 964") == []
+    # The owner's list and the owner's next reply name the failed save.
+    assert [(item["ref"], item["state"]) for item in write_intake.read(vault)["items"]] == [(ref, "failed")]
+    owner_reply = _send(remember, vault, _remember_kwargs(vault, 965))
+    assert owner_reply["unsettled_writes"]["other_logins_failed"] == 1
+    assert owner_reply["unsettled_writes"]["next_step"] == "evermatter intake list"
+
+
+def test_admission_refuses_an_ended_login_and_rechecks_a_verified_receipt_at_release(
+    vault, managers, drainer, monkeypatch,
+):
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    authority = auth_sessions.OriginLogin.NOT_VALID
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_options: authority)
+    remember = _command("remember")
+    with _Hold(holder, vault):
+        with pytest.raises(OpError) as ended:
+            _send(remember, vault, _remember_kwargs(vault, 966), principal=sender)
+        assert ended.value.code == "QUEUED_WRITE_NOT_FOUND"
         assert write_intake.read(vault)["items"] == []
 
         authority = auth_sessions.OriginLogin.VALID
         with write_intake.receipt_delivery() as delivery:
-            receipt = _send(remember, vault, arguments, principal=sender)
+            receipt = _send(remember, vault, _remember_kwargs(vault, 967), principal=sender)
         authority = auth_sessions.OriginLogin.UNREADABLE
         with pytest.raises(OpError) as after:
             delivery.check_release(sender, has_unsettled=False)
-        assert after.value.code == before.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+        assert after.value.code == "QUEUED_WRITE_STATUS_UNAVAILABLE"
         assert after.value.details == {"status": "retryable", "committed": None}
         assert [row["ref"] for row in write_intake.read(vault)["items"]] == [receipt["queued_write"]["ref"]]
 

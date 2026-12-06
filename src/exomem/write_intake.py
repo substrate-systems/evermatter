@@ -2903,11 +2903,13 @@ class Admission:
         from .governance.principal import effective_principal
 
         principal = effective_principal()
-        _check_admission_authority(principal, accepted=False)
+        verified = _admit_login(principal)
         receipt = _with_store_retry(lambda: self._accept_once(reason=reason, started=started,
                                                                      settles_through=settles_through,
-                                                                     hold_head=hold_head))
-        _release_admission(principal)
+                                                                     hold_head=hold_head, verified=verified))
+        if verified:
+            _release_admission(principal)
+        # Otherwise the reply names only the save that this call sent, so it needs no receipt release check.
         return receipt
 
     def _accept_source(self, call: Callable[[], Any]) -> dict[str, Any]:
@@ -2929,7 +2931,8 @@ class Admission:
         if self.source_mode == "recover" and not has_receipts:
             self.drainer.note_no_source_receipts()
             return call()
-        _check_admission_authority(effective_principal(), accepted=False)
+        # Refuse an ended login before fetching; `_publish_source` checks again for the receipt it writes.
+        verified = _admit_login(effective_principal())
         validate_fetched_source_admission(self.arguments)
         max_bytes = fetch_budget().max_total_bytes
         if self.source_mode == "recover" or retained_bytes > 0:
@@ -2938,7 +2941,8 @@ class Admission:
                 if borrowed.files:
                     manifest = inputs.Preparation("", borrowed.files).manifest(borrowed.refusals)
                     replay = inputs.source_replay(self.arguments, manifest)
-                    if (winner := self._link_source_alias(self._source_content_key(replay.content_identity))) is not None:
+                    content = self._source_content_key(replay.content_identity)
+                    if (winner := self._link_source_alias(content, verified=verified)) is not None:
                         return self._source_receipt(winner)
                 if self.source_mode == "recover" or not borrowed.files:
                     with inputs.source_attempt(vault_root, borrowed):
@@ -2973,12 +2977,13 @@ class Admission:
             raise _scoped_retry_unavailable()
         return content.intake_key
 
-    def _link_source_alias(self, content: str) -> str | None:
+    def _link_source_alias(self, content: str, *, verified: bool) -> str | None:
         from . import write_intake_inputs as inputs
 
         with _bounded_attachment_receipt_write(self.drainer.vault_root) as conn:
             winner = inputs.bind_source_receipt(conn, self.origin, content, None)
             if winner is not None:
+                _refuse_unverified_resend(verified)
                 self._require_source_binding(conn, winner)
             return winner
 
@@ -2987,7 +2992,7 @@ class Admission:
         if not write_intake_access.exact_lookup_matches(conn, binding, self.principal, self.receipt_scopes):
             raise _receipt_unavailable()
 
-    def _source_receipt(self, intake_id: str, *, accepted: bool = False) -> dict[str, Any]:
+    def _source_receipt(self, intake_id: str, *, accepted: bool = False, verified: bool = True) -> dict[str, Any]:
         from .governance.principal import effective_principal
 
         if not accepted:
@@ -2996,10 +3001,10 @@ class Admission:
             self._require_source_binding(conn, intake_id)
             row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake WHERE id = ?",
                                (intake_id,)).fetchone()
-        if accepted:
-            _release_admission(effective_principal())
-        else:
+        if not accepted:
             self._check_receipt_access()
+        elif verified:
+            _release_admission(effective_principal())
         if row["state"] in _OPEN_STATES:
             return _receipt(row, position=None)
         if row["state"] == APPLIED:
@@ -3014,7 +3019,7 @@ class Admission:
         from . import write_intake_inputs as inputs
         from .governance.principal import effective_principal
 
-        _check_admission_authority(effective_principal(), accepted=False)
+        verified = _admit_login(effective_principal())
         intake_id = uuid.uuid4().hex
         now, inserted = time.time(), False
         self.drainer.begin_insert()
@@ -3024,6 +3029,7 @@ class Admission:
                 if winner != intake_id:
                     # Do not create an alias to another login's receipt.
                     assert winner is not None
+                    _refuse_unverified_resend(verified)
                     self._require_source_binding(conn, winner)
                 else:
                     if self._insert_row(conn, intake_id, now, "before_dispatch", encoded=_json(arguments),
@@ -3041,21 +3047,21 @@ class Admission:
             self.drainer.end_insert()
         if inserted:
             _journal_queued(self, intake_id, "before_dispatch", started)
-        return self._source_receipt(winner, accepted=inserted)
+        return self._source_receipt(winner, accepted=inserted, verified=verified)
 
     def _accept_once(self, *, reason: str, started: float, settles_through: ReplayOrigin | None = None,
-                     hold_head: bool = False) -> dict[str, Any]:
+                     hold_head: bool = False, verified: bool) -> dict[str, Any]:
         # `run` holds this send in flight, so no resend runs between the insert and the index entry;
         # the insert count keeps a later save behind it in the same gap.
         self.drainer.begin_insert()
         try:
             try:
                 receipt, inserted = self._insert(reason, create=False, settles_through=settles_through,
-                                                 hold_head=hold_head)
+                                                 hold_head=hold_head, verified=verified)
             except FileNotFoundError:
                 # The first acceptance on this vault creates the store.
                 receipt, inserted = self._insert(reason, create=True, settles_through=settles_through,
-                                                 hold_head=hold_head)
+                                                 hold_head=hold_head, verified=verified)
             if inserted is not None:
                 self.drainer.note_accepted(
                     self.origin, inserted, legacy_alias=write_intake_access.may_need_alias(self.principal),
@@ -3063,6 +3069,7 @@ class Admission:
         finally:
             self.drainer.end_insert()
         if isinstance(receipt, _RetainedClaim):
+            _refuse_unverified_resend(verified)
             try:
                 retained = self._known_answer(
                     receipt.id, receipt.state, checked_at=receipt.checked_at, during_admission=True,
@@ -3080,10 +3087,11 @@ class Admission:
 
     def _insert(
         self, reason: str, *, create: bool, settles_through: ReplayOrigin | None = None, hold_head: bool = False,
+        verified: bool,
     ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         intake_id = uuid.uuid4().hex
         try:
-            return self._insert_held(intake_id, reason, create, settles_through, hold_head)
+            return self._insert_held(intake_id, reason, create, settles_through, hold_head, verified)
         except BaseException:
             with _RUNNING_RECEIPTS_LOCK:
                 _RUNNING_RECEIPTS.discard(intake_id)
@@ -3091,6 +3099,7 @@ class Admission:
 
     def _insert_held(
         self, intake_id: str, reason: str, create: bool, settles_through: ReplayOrigin | None, hold_head: bool,
+        verified: bool,
     ) -> tuple[dict[str, Any] | _RetainedClaim, str | None]:
         now = time.time()
         with ExitStack() as transaction:
@@ -3100,6 +3109,7 @@ class Admission:
                 (self.origin, *_OPEN_STATES),
             ).fetchone()
             if row is not None:
+                _refuse_unverified_resend(verified)
                 if not write_intake_access.row_matches(row, self.receipt_scopes):
                     raise _receipt_unavailable()
                 return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes)), None
@@ -3128,7 +3138,9 @@ class Admission:
                 with _RUNNING_RECEIPTS_LOCK:
                     _RUNNING_RECEIPTS.add(intake_id)
             row = conn.execute("SELECT * FROM intake WHERE id = ?", (intake_id,)).fetchone()
-            position = _position(conn, row["seq"], self.receipt_scopes) if self.early_origin is None else None
+            # A position counts this login's other open saves, which a login the issuer could not verify may not learn.
+            counted = verified and self.early_origin is None
+            position = _position(conn, row["seq"], self.receipt_scopes) if counted else None
             return _receipt(row, position=position), intake_id
 
     def _stored_arguments(self, settles_through: ReplayOrigin | None) -> str:
@@ -4308,13 +4320,36 @@ def _require_login(state: auth_sessions.OriginLogin, *, write: bool, accepted: b
     raise status_unavailable(write=write, accepted=accepted)
 
 
-def _check_admission_authority(principal: RequestPrincipal, *, accepted: bool) -> None:
+def _admission_state(principal: RequestPrincipal) -> auth_sessions.OriginLogin:
     try:
-        state = write_intake_access.admission_authority(principal)
+        return write_intake_access.admission_authority(principal)
     except (OSError, RuntimeError):
         log.warning("write intake could not run admission issuer proof", exc_info=True)
-        state = auth_sessions.OriginLogin.UNREADABLE
-    _require_login(state, write=True, accepted=accepted)
+        return auth_sessions.OriginLogin.UNREADABLE
+
+
+def _check_admission_authority(principal: RequestPrincipal, *, accepted: bool) -> None:
+    """The check of a resend or a release: a login whose check could not finish is refused retryably."""
+    _require_login(_admission_state(principal), write=True, accepted=accepted)
+
+
+def _admit_login(principal: RequestPrincipal) -> bool:
+    """Admit a new save from this login: True when the issuer verified it, False when its check could not finish.
+
+    A login found not valid is refused. One whose check could not finish is admitted all the same, because the
+    drainer verifies it before the replay (`login_state`) and a refusal here drops the save.
+    """
+    state = _admission_state(principal)
+    if state is auth_sessions.OriginLogin.UNREADABLE:
+        return False
+    _require_login(state, write=True)
+    return True
+
+
+def _refuse_unverified_resend(verified: bool) -> None:
+    """Answer an existing receipt only to a verified login; any other gets the retryable refusal of a resend."""
+    if not verified:
+        raise status_unavailable(write=True)
 
 
 def _check_login(

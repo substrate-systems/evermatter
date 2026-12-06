@@ -32,7 +32,7 @@ Use the fresh host snapshot after rendering as the release decision. Check curre
 
 Select a notice through one bounded transaction after verifying authority. Count only the failures that transaction names. A failed claim leaves the notice for a later eligible reply. The transport can lose a reply after the transaction names it. The caller can still look up the failure by its receipt.
 
-Reserve separate bounded issuer capacity for accepting new saves and delivering their receipts. A lookup from the same login cannot take that capacity. A competing save can wait within its issuer allowance. A temporary refusal before custody reports no new commit. After custody, use the admission's bounded issuer proof before returning the receipt. If the issuer cannot answer within that allowance, preserve the claim and report an unknown effect.
+Reserve separate bounded issuer capacity for accepting new saves and delivering their receipts. A lookup from the same login cannot take that capacity. A competing save can wait within its issuer allowance. If the issuer cannot answer before custody, accept the save anyway: its reply names only its own reference, and the drainer verifies the login before the replay. After a verified custody, use the admission's bounded issuer proof before returning the receipt. If the issuer cannot answer within that allowance, preserve the claim and report an unknown effect.
 
 Admit a signed list or count before opening the intake store. Hold one read slot through the bounded SQLite snapshot, rendering and final wire issuer check. Apply the final check when there is no intake store. Counts report unknown if capacity or evidence is unavailable, and the rest of the status survives.
 
