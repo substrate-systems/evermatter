@@ -22,4 +22,4 @@ None.
 
 ## Impact
 
-`semantic_writes.preflight_existing` and the wording of `relation_review.missing_review_fields_error`. The `relation_review_hash` field stays accepted and is still returned by validation.
+`semantic_writes.preflight_existing`, the wording of `relation_review.missing_review_fields_error`, the typed tools' spelling of `transition_token` as `review` (`add_observation`, `edit_note`), and the preview's `next_action`, which now asks for `unlinked_reason` when the page needs that decision. The `relation_review_hash` field stays accepted and is still returned by validation.

@@ -29,7 +29,7 @@ Existing-page validation SHALL return the exact transition fingerprint under `re
 
 ### Requirement: Review Intent Is Non-Circular During Validation
 
-A validation-only existing edit with `relation_disposition="reviewed_none"` and a non-empty `relation_review_reason` SHALL validate every other constraint without requiring or comparing `relation_review_hash`. Where a link review applies, a commit that carries the `transition_token` of its validation SHALL NOT require that hash, because the server derives it from the token. A hash that the commit does send MUST equal it; only a wrong one yields `LIFECYCLE_TRANSITION_REVIEW_MISMATCH`.
+A validation-only edit with `relation_disposition="reviewed_none"` and a non-empty `relation_review_reason` SHALL validate every other constraint without `relation_review_hash`. Where a link review applies, a commit with its validation's `transition_token` SHALL NOT need that hash: the server derives it. A sent hash MUST equal it, else `LIFECYCLE_TRANSITION_REVIEW_MISMATCH`. Where no link review applies, such as an entity page, the review fields SHALL be ignored.
 
 #### Scenario: Validation omits the unknown review hash
 - **WHEN** a client validates an otherwise valid edit with reviewed-none intent and no `relation_review_hash`
