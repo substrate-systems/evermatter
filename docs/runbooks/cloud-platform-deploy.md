@@ -285,6 +285,53 @@ The platform upgrade command omits `--atomic` when the independent floor is sele
 The verifier adds an image only after its published proof qualifies. A desired image awaiting qualification leaves the current cell serving.
 To raise the floor, hold new upgrades and restores until existing attempts finish. Check their recovery images before changing the record.
 
+### Turn on the hourly retention floor
+
+The floor makes admission refuse every `daily` backup in a cell namespace, and every other command that holds a
+backup repository's credential, except the fixed restore and verification commands. Cells keep their daily and
+weekly restore points. The step cannot be undone: the record policy refuses a change that removes the field.
+
+1. Confirm that you measured the fleet cost of hourly retention and accepted it.
+2. Confirm that `operatorDeploy.minimumRelease` is set and `cellOperations.enforcePodTemplates` is `true`.
+3. Confirm that every pruning Pod runs with the source and writer fence that the `contain-cloud-controller-compromise` design requires.
+4. Apply the record schema and its policy first, from the repository root.
+
+   ```bash
+   kubectl apply -f infra/image-admission/qualification-record.yaml
+   kubectl wait --for=condition=Established crd/cellimagequalifications.release.exomem.io --timeout=60s
+   ```
+
+5. After the schema is established, apply the workload policy and its bindings.
+
+   ```bash
+   kubectl apply -f infra/image-admission/workload-qualification.yaml -f infra/image-admission/workload-qualification-bindings.yaml
+   kubectl get validatingadmissionpolicy exomem-qualified-cell-image -o jsonpath='{.status.typeChecking.expressionWarnings}'
+   ```
+
+6. Set the floor.
+
+   ```bash
+   kubectl -n exomem-release-policy patch cellimagequalification/current --type=merge -p '{"spec":{"backupRetentionFloor":"hourly"}}'
+   kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.backupRetentionFloor}'
+   ```
+
+7. Wait 16 minutes. A backup Job that began before step 6 ends within its 900 s deadline.
+8. Read the cellctl log for a failed read of the floor.
+
+   ```bash
+   kubectl -n exomem-cloud logs deployment/cellctl --since=30m | grep 'backup retention floor' || echo 'no floor read error'
+   ```
+
+Expected result: the second command of step 5 prints nothing, the second command of step 6 prints `hourly`, and step 8 prints
+`no floor read error`. Count the floor in force only after step 7. From then on cellctl renders `hourly` backups and admission refuses `daily`.
+
+Steps 4 and 5 apply on their own whenever a release changes `infra/image-admission`. Run them before the next platform upgrade: the
+upgrade command compares the live policies with this checkout and stops when they differ. They change no decision while the record has no floor.
+
+Never delete or recreate the record. A new record has no floor, and a deleted record denies every cell start until you restore it.
+Stored-key cells stay outside the floor: cellctl holds their backup password and key, so it can prune their repositories directly.
+The floor protects the cells whose key the custodian holds.
+
 ### Enable the protected executor
 
 `protectedExecutor.enabled` is `false` by default and a release changes nothing until you set it. When it is
