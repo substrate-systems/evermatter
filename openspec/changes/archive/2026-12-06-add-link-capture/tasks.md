@@ -29,5 +29,6 @@
 
 ## 6. Acceptance and closure
 
-- [ ] 6.1 Run the acceptance on a real video post behind a browser login. Verify: the Source holds the original, the provider link, the publish date and a transcript. A rerun says "already saved". An interrupted upload resumes.
-- [ ] 6.2 Archive this change with `openspec archive` when it ships. Verify: the strict gate passes before and after.
+The acceptance on a real post behind a browser login is deferred by the owner. It is tracked outside this change, so the shipped code can archive.
+
+- [x] 6.2 Archive this change with `openspec archive` when it ships. Verify: the strict gate passes before and after.
