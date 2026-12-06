@@ -153,7 +153,9 @@ TOOL_CEILINGS: dict[str, int] = {
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,
-    "save_episode": 1600,
+    # The writers release names a page as `evermatter://`, 4 B longer than `exomem://`, in one save_episode
+    # description (rename-stored-identifiers-to-evermatter): 1,601 B.
+    "save_episode": 1610,
     "save_evidence": 1650,
     "save_source": 1850,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
