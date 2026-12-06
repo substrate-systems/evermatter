@@ -1001,6 +1001,7 @@ def test_built_in_vocabulary_is_pinned_so_additions_stay_reviewable() -> None:
     assert set(st.builtin_kinds()) == {
         "app-note",
         "article",
+        "audio",
         "book",
         "contract-legal-document",
         "correspondence",

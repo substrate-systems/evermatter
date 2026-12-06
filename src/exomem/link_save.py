@@ -548,6 +548,7 @@ async def run(
                     "source_kind": link_providers.source_kind(key),
                     "content": text,
                     "url": link,
+                    "document_form": "citation-record",
                     "detail": "full",
                 },
             )

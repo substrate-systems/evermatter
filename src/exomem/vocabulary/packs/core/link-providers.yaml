@@ -7,6 +7,18 @@ registry: link-providers
 # row sets `fallback: true` and covers every other link. `source_kind` names the shipped source kind
 # (`source-kinds.yaml`) that the saved Source is filed under.
 # The command reads this pack as shipped; a vault overlay changes nothing.
+#
+# A row with `hosts` or `mime` instead of `extractor` is a `link-acquisition` row: the service's own fetch of a
+# link that `save_source(title, url)` carries, which `evermatter save` never reads. `hosts` match a domain and
+# every subdomain; `mime` matches the response's content type. The service picks a host row first, then a
+# content-type row, then the fallback row. `route` is `page-capture` (raw HTML original, main text supplied),
+# `direct-http` (the file, when its MIME type and its `magic` signatures agree), `feed-list` (an RSS or Atom
+# feed, answered with its episodes and never filed) or `link-only` (the link and the note, nothing fetched). A
+# host row names the route for every response from that host. `max_bytes` caps one transfer. `deployments`
+# gives the row's state in each column the deployment setting selects: `personal` is a personal server,
+# `hosted` a consumer Cloud cell and `business` a business tier. Each state is quoted ("on", "off" or
+# "link-only"), because YAML reads a bare on or off as a boolean. `reason` is the sentence a link-only save
+# repeats to the caller. The fallback row covers every other content type and keeps only the link.
 entries:
   membership-platform:
     label: Membership platform
@@ -18,4 +30,97 @@ entries:
   other-links:
     label: Any other link
     description: Keeps the link and the person's note, and downloads nothing.
-    attributes: {keeps: link, source_kind: article, fallback: true}
+    attributes:
+      keeps: link
+      source_kind: article
+      fallback: true
+      reason: this address is not a web page, document or audio file that Evermatter fetches
+  web-page:
+    label: Web page
+    description: An HTML page. The service keeps the raw HTML and files the page's main text beside it.
+    attributes:
+      mime: [text/html, application/xhtml+xml]
+      route: page-capture
+      max_bytes: 26214400
+      source_kind: webpage-snapshot
+      deployments: {personal: "on", hosted: "on", business: link-only}
+  pdf-document:
+    label: PDF document
+    description: A PDF file, kept as the original.
+    attributes:
+      mime: [application/pdf]
+      route: direct-http
+      max_bytes: 104857600
+      source_kind: article
+      deployments: {personal: "on", hosted: "on", business: link-only}
+      magic: [{at: 0, hex: "255044462d"}]
+  office-document:
+    label: Office or e-book document
+    description: A Word, Excel, PowerPoint, OpenDocument or EPUB file. All are ZIP containers, so one signature covers them.
+    attributes:
+      mime:
+        - application/vnd.openxmlformats-officedocument.wordprocessingml.document
+        - application/vnd.openxmlformats-officedocument.spreadsheetml.sheet
+        - application/vnd.openxmlformats-officedocument.presentationml.presentation
+        - application/vnd.oasis.opendocument.text
+        - application/vnd.oasis.opendocument.spreadsheet
+        - application/vnd.oasis.opendocument.presentation
+        - application/epub+zip
+      route: direct-http
+      max_bytes: 104857600
+      source_kind: article
+      deployments: {personal: "on", hosted: "on", business: link-only}
+      magic: [{at: 0, hex: "504b0304"}]
+  audio-file:
+    label: Audio file
+    description: A podcast episode or other recording. The speech engine transcribes it after the original is stored.
+    attributes:
+      mime:
+        - audio/mpeg
+        - audio/mp3
+        - audio/mp4
+        - audio/x-m4a
+        - audio/aac
+        - audio/ogg
+        - audio/opus
+        - audio/flac
+        - audio/x-flac
+        - audio/wav
+        - audio/x-wav
+        - audio/webm
+      route: direct-http
+      max_bytes: 209715200
+      source_kind: audio
+      deployments: {personal: "on", hosted: "on", business: link-only}
+      # ID3 tag, MPEG audio frame sync, ISO base media `ftyp`, Ogg, FLAC, RIFF/WAVE and Matroska/WebM.
+      magic:
+        - {at: 0, hex: "494433"}
+        - {at: 0, hex: "fffb"}
+        - {at: 0, hex: "fff3"}
+        - {at: 0, hex: "fff2"}
+        - {at: 0, hex: "fff1"}
+        - {at: 0, hex: "fff9"}
+        - {at: 4, hex: "66747970"}
+        - {at: 0, hex: "4f676753"}
+        - {at: 0, hex: "664c6143"}
+        - {at: 8, hex: "57415645"}
+        - {at: 0, hex: "1a45dfa3"}
+  podcast-feed:
+    label: RSS or Atom feed
+    description: A feed. The service files nothing from it and answers with up to five episodes to save one by one.
+    attributes:
+      mime: [application/rss+xml, application/atom+xml, application/xml, text/xml]
+      route: feed-list
+      max_bytes: 5242880
+      source_kind: article
+      deployments: {personal: "on", hosted: "on", business: link-only}
+  terms-forbid-storing:
+    label: Platform whose terms forbid storing its content
+    description: Hosts whose terms do not allow a service to keep their pages. A personal server fetches them for one person; a hosted cell keeps only the link.
+    attributes:
+      hosts: [substack.com]
+      route: page-capture
+      max_bytes: 26214400
+      source_kind: webpage-snapshot
+      deployments: {personal: "on", hosted: link-only, business: link-only}
+      reason: this site's terms do not allow a hosted service to store its pages

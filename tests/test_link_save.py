@@ -384,6 +384,7 @@ def test_a_link_with_no_media_row_saves_its_text_under_the_rows_kind_and_names_t
     where = _source_path(out)
     front, body, *_ = parse_frontmatter((vault / where).read_text(encoding="utf-8"))
     assert front["source_type"] == "article" and "read later" in body
+    assert front["document_form"] == "citation-record"
     assert site.media_requests == 0
 
 
