@@ -14224,7 +14224,7 @@ def op_maintain_memory(
         )
     from . import due_state as due_state_module
 
-    if mode in ("fix", "backfill-ids", "rewrite-identity", "rollback-identity"):
+    if mode in ("fix", "backfill-ids", "rewrite-identity", "rollback-identity"):  # nosemgrep: ep-word-membership -- closed maintain_memory mode literals that the tool schema fixes.
         from .vault_store.mode import store_mode_for_reads
 
         _require_job_plan_arguments(mode, dry_run, plan_id, why)
@@ -14273,7 +14273,7 @@ def op_maintain_memory(
                 plan_id=plan_id,
             )
         return _carrying_batch_advisories(vault_root, report)
-    if mode in ("backfill-ids", "rewrite-identity", "rollback-identity"):
+    if mode in ("backfill-ids", "rewrite-identity", "rollback-identity"):  # nosemgrep: ep-word-membership -- closed maintain_memory mode literals that the tool schema fixes.
         from . import identity_rewrite
         from . import maintenance_jobs as maintenance_jobs_module
 

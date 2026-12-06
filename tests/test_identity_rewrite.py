@@ -358,10 +358,51 @@ def test_a_cloud_vault_previews_and_rolls_back_but_does_not_start_the_rewrite(
     original = (vault / rel).read_bytes()
     monkeypatch.setenv(flag, "1")
 
-    assert commands.op_maintain_memory(vault, mode=REWRITE)["would_update"] == [rel]
+    previewed = commands.op_maintain_memory(vault, mode=REWRITE)
+    assert previewed["would_update"] == [rel]
+    assert previewed["diagnostics"]["start_refused"] == identity_rewrite.CLOUD_START_REFUSED
     with pytest.raises(OpError) as refused:
         commands.op_maintain_memory(vault, mode=REWRITE, dry_run=False)
     assert refused.value.code == "IDENTITY_REWRITE_OPERATOR_ONLY"
-    assert "operator" in refused.value.remediation
+    assert "Do not retry" in refused.value.remediation
     assert (vault / rel).read_bytes() == original
     assert commands.op_maintain_memory(vault, mode=ROLLBACK, dry_run=False)["updated"] == []
+
+
+def test_notes_that_share_an_id_are_listed_and_neither_job_changes_them(vault) -> None:
+    shared_id, copied_id, solo_id = (memory_refs.new_id() for _ in range(3))
+    first = _write_note(vault, "twin-a", f"{LEGACY}: {shared_id}", body="# One\n")
+    second = _write_note(vault, "twin-b", f"{LEGACY}: {shared_id}", body="# Two\n")
+    copied = _write_note(vault, "copied", f"{LEGACY}: {copied_id}")
+    solo = _write_note(vault, "solo", f"{LEGACY}: {solo_id}")
+    twins = {first: (vault / first).read_bytes(), second: (vault / second).read_bytes()}
+    duplicate = {first: identity_rewrite.DUPLICATE_ID, second: identity_rewrite.DUPLICATE_ID}
+
+    previewed = commands.op_maintain_memory(vault, mode=REWRITE)
+
+    assert sorted(previewed["would_update"]) == sorted([copied, solo])
+    assert {item["path"]: item["reason"] for item in previewed["skipped"]} == duplicate
+
+    commands.op_maintain_memory(vault, mode=REWRITE, dry_run=False)
+
+    assert {rel: (vault / rel).read_bytes() for rel in twins} == twins
+    assert _keys(vault, solo) == {CURRENT: solo_id}
+
+    # A note copied in the editor after the rewrite shares its id with the note the rewrite wrote.
+    copy = _write_note(vault, "copied-copy", f"{CURRENT}: {copied_id}")
+    both = {copied: (vault / copied).read_bytes(), copy: (vault / copy).read_bytes()}
+
+    previewed = commands.op_maintain_memory(vault, mode=ROLLBACK)
+
+    assert previewed["would_update"] == [solo]
+    assert {item["path"]: item["reason"] for item in previewed["skipped"]} == {
+        **duplicate,
+        copied: identity_rewrite.DUPLICATE_ID,
+        copy: identity_rewrite.DUPLICATE_ID,
+    }
+    assert previewed["not_recorded"] == 0
+
+    commands.op_maintain_memory(vault, mode=ROLLBACK, dry_run=False)
+
+    assert {rel: (vault / rel).read_bytes() for rel in both} == both
+    assert _keys(vault, solo) == {LEGACY: solo_id}
