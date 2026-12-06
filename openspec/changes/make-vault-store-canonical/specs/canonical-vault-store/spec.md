@@ -255,7 +255,7 @@ In store mode, a file the store owns whose hash differs from the projection mani
 - **AND** a missing stored original reads as evicted and keeps its record, as in file mode, while a person's rename of it pairs by hash and moves the record
 
 ### Requirement: A held item is resolved by an explicit choice
-In store mode, an agent SHALL be able to list every held item and to resolve each one on request with the choice keep-mine or keep-store. Listing SHALL show the person's file as it is now and the store's current revision. A resolve SHALL refuse, and change nothing, when the held record, the file or the store page differs from what the listing showed. Keep-mine SHALL make the person's current file the stored page without overwriting a store change newer than the hold, and SHALL NOT queue a projection. Keep-store SHALL save the person's file bytes durably outside the vault before it queues the store's version, and SHALL NOT delete or overwrite an earlier saved copy. A resolve SHALL need the same write authority as a governed write of the bytes it commits, and SHALL refuse with `WRITE_REFUSED`, before it saves or commits anything, when the caller lacks it. A resolve SHALL NOT depend on the body kept in the held record. The listing SHALL leave out, without a count, a held item whose page the caller may not read, and SHALL decide that in one order. The owner with unrestricted access sees every held item. Any other caller is judged on the stored page's bytes, not on the person's file or the path alone. When the store holds no page, the person's file is judged the same way. When neither exists, and for a binary, the path alone decides. The listing SHALL mark a held binary, and a held file above 64 MiB, as not yet resolvable with no choices and with a sentence that names why. A resolve SHALL refuse a binary and SHALL name that it stays held until a later release resolves binaries, and SHALL refuse a file above 64 MiB with `VAULT_STORE_HELD_TOO_LARGE`.
+In store mode, an agent SHALL be able to list every held item and to resolve each one on request with the choice keep-mine or keep-store. Listing SHALL show the person's file as it is now and the store's current revision. A resolve SHALL refuse, and change nothing, when the held record, the file or the store page differs from what the listing showed. Keep-mine SHALL make the person's current file the stored page without overwriting a store change newer than the hold, and SHALL NOT queue a projection. Keep-store SHALL save the person's file bytes durably outside the vault before it queues the store's version, and SHALL NOT delete or overwrite an earlier saved copy. A resolve SHALL need the same write authority as a governed write of the bytes it commits, and SHALL refuse with `WRITE_REFUSED`, before it saves or commits anything, when the caller lacks it. A resolve SHALL NOT depend on the body kept in the held record. The listing SHALL leave out, without a count, a held item whose page the caller may not read, and SHALL decide that in one order. The owner with unrestricted access sees every held item. Any other caller is judged on the stored page's bytes, not on the person's file or the path alone. When the store holds no page, the person's file is judged the same way. When neither exists, and for a binary, the path alone decides. The listing SHALL mark a held binary, and a held file above 64 MiB, as not yet resolvable with no choices and with a sentence that names why. A resolve SHALL refuse a binary and SHALL name that it stays held until a later release resolves binaries, and SHALL refuse a file above 64 MiB with `VAULT_STORE_HELD_TOO_LARGE`. The listing SHALL mark a held page whose file is also the file of its stored case twin as not yet resolvable with no choices, and a resolve SHALL refuse it with `CASE_COLLISION`. A governed move of that page to a name of its own SHALL end that hold, SHALL keep both pages' bytes, and SHALL leave the twin's file in place.
 
 #### Scenario: Keep mine adopts the person's file
 - **WHEN** an agent resolves a held edit with keep-mine and the store page is still at the revision the hold saw
@@ -669,7 +669,7 @@ The case check SHALL read rows by key. For each new path it SHALL read the rows 
 - **AND** each query of the check searches the key index
 
 ### Requirement: Validation reads the same keys before any bytes land
-The names function and folder steering SHALL read the keys of every spelling of a folder before any bytes land. A new folder whose key an existing folder holds SHALL be steered to the existing spelling, and a new file whose key an existing file holds SHALL take a numbered suffix. A door that takes its path from its caller, such as a create, a move or an upload, SHALL refuse what the commit would refuse, with the commit's advice, before any write.
+The names function and folder steering SHALL read the keys of every spelling of a folder before any bytes land. A new folder whose key an existing folder holds SHALL be steered to the existing spelling, and a new file whose key an existing file holds SHALL take a numbered suffix. A door that takes a path from its caller SHALL refuse what the commit would refuse, with the commit's message, before any write. Of two concurrent writes that both pass, the commit SHALL refuse the second.
 
 #### Scenario: A governed create in a third spelling is steered to an existing spelling
 - **WHEN** a governed write creates `GARDEN/d.md` in a store that holds `Garden/a.md` and `garden/b.md`
@@ -733,8 +733,13 @@ A store that holds case twins SHALL start. A write into either existing spelling
 - **THEN** the held item lists no resolution and names `x.md`
 - **AND** a keep-mine or keep-store resolution of it is refused with `CASE_COLLISION`, and neither page nor the file changes
 
+#### Scenario: A governed move of the held twin to a name of its own ends the hold
+- **WHEN** the projector holds `X.md` as above, and a governed move sends `X.md` to `X twin.md`
+- **THEN** the hold ends, and `X twin.md` holds the moved page's text as the store holds it
+- **AND** `x.md` keeps its stored bytes and its file, and the projector deletes no file
+
 ### Requirement: The migration preflight refuses case twins
-The migration preflight SHALL refuse a vault that holds case twins, a folder split included, with `CASE_COLLISION`. The refusal SHALL name each pair and the rename that resolves it: the path-variants merge, or a hand rename where path-variants declines. The dry run, the managed upgrade and the first-start migration SHALL each run it, and the vault SHALL stay in file mode.
+The migration preflight SHALL refuse a vault that holds case twins, a folder split included, with `CASE_COLLISION`. The refusal SHALL name up to five pairs, count the rest, and name the rename that resolves them: the path-variants merge, or a hand rename where path-variants declines. The dry run, the managed upgrade and the first-start migration SHALL each run it, and the vault SHALL stay in file mode.
 
 #### Scenario: A vault with a folder split keeps file mode at migration
 - **WHEN** `store-mode migrate` runs a dry run on a vault that holds `Notes/Research Food/` and `Notes/Research food/`
@@ -746,7 +751,7 @@ The migration preflight SHALL refuse a vault that holds case twins, a folder spl
 - **THEN** it refuses with `CASE_COLLISION`, naming the pair and a hand rename
 
 ### Requirement: An outside edit imports at the person's path, case twin or not
-An outside edit, a binary included, SHALL import at the person's path although it makes a case twin, and the case check SHALL NOT refuse it. The twin SHALL show in the count and in the audit's path-variants finding. Where the filesystem folds case, a person's rename of a stored page that differs only by case SHALL import as a move of that page, and a projected case-only move SHALL leave one file and no hold.
+An outside edit, a binary included, SHALL import at the person's path although it makes a case twin, and the case check SHALL NOT refuse it. The twin SHALL show in the count and in the audit's path-variants finding. Where the filesystem folds case, a person's case-only rename of a stored page SHALL import as a move when both spellings open one file that holds the stored bytes, and otherwise SHALL lose no byte. A projected case-only move SHALL leave one file and no hold.
 
 #### Scenario: An outside file beside a stored page that differs only by case imports
 - **WHEN** an import sweep finds an outside `Notes/foo.md` beside the stored `Notes/Foo.md`, and another changed file
@@ -758,9 +763,14 @@ An outside edit, a binary included, SHALL import at the person's path although i
 - **THEN** every page lands under `garden/` and none becomes a held delete
 
 #### Scenario: A person's case-only rename imports as a move on a filesystem that folds case
-- **WHEN** a person renames `foo.md` to `Foo.md` where the filesystem folds case
+- **WHEN** a person renames `foo.md` to `Foo.md` where the filesystem folds case, and the file keeps its bytes until the import
 - **THEN** the store records a move of the stored page
 - **AND** the vault holds one page, not two
+
+#### Scenario: A case-only rename followed by an edit imports as an edit and a new page
+- **WHEN** a person renames `foo.md` to `Foo.md` where the filesystem folds case, then edits the file before the import
+- **THEN** the stored `foo.md` takes the edit, and `Foo.md` imports as a new page with the same bytes
+- **AND** no hold is made, and the count shows the pair
 
 ### Requirement: Store mode becomes the default behind named gates
 Once the owner's vault has switched, the restricted-caller read budgets pass, store paths fold case, the outcome evaluation shows no loss and every command that a self-hosted store-mode vault can meet and that refuses on one is served or retired, and the governance catalog gate is met, a release SHALL make store mode the default. From that release, `exomem init` SHALL create a new vault in store mode on each platform where `store-mode migrate` admits store mode.
