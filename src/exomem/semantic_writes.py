@@ -2476,9 +2476,8 @@ def _preflight_existing(
     requested_decision: relation_review.LifecycleDecision | None = None
     # A reviewed-none request records a decision only when the page needs one, judged at the
     # contract evaluation below: a page already in force (carried, or reviewed earlier) records
-    # none, so repeating the request writes no new file. A call that names no validated
-    # transition has no validate result to copy a hash from; the server's own `transition_hash`
-    # stands in for it.
+    # none, so repeating the request writes no new file. The decision binds the server's own
+    # `transition_hash`; a caller that sends a hash only repeats it.
     review_requested: semantic_contract.RelationReviewState | None = None
     ignored_review_fields: tuple[str, ...] = ()
     if applicability != "full":
@@ -2494,15 +2493,9 @@ def _preflight_existing(
         ).ignored
         relation_disposition = None
     if relation_disposition == "reviewed_none":
-        if not validate_only and relation_review_hash is None:
-            if transition_token is not None:
-                absent = relation_review.missing_review_fields_error(
-                    ("relation_review_hash",),
-                    validated="transition_token",
-                    hash_source="semantic.relation_review_hash in the validate_only result",
-                )
-                raise SemanticWriteError(absent.code, absent.reason, missing=absent.missing)
-        elif not validate_only and relation_review_hash != transition_hash:
+        # The hash is derived from the transition token, so a caller that sent the token proves
+        # nothing more by sending the hash too; a hash that is sent must still be that one.
+        if not validate_only and relation_review_hash not in (None, transition_hash):
             raise SemanticWriteError(
                 "LIFECYCLE_TRANSITION_REVIEW_MISMATCH",
                 "review hash does not match the validated transition",
