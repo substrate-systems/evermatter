@@ -393,6 +393,8 @@ def _entry_arguments(name, vault, scratch):
         "collections migrate": ["collections", "migrate", "--dry-run", "--vault", where],
         "collections cutover": ["collections", "cutover", "--dry-run", "--vault", where],
         "import": ["import", str(folder), "--vault", where],
+        "project bind": ["project", "bind", "atlas", "--vault", where],
+        "project unbind": ["project", "unbind", "--vault", where],
         "cell-import": ["cell-import", "prepare", "--import-id", "check", "--vault", where,
                         "--termination-log", termination_log],
         "cell-export": ["cell-export", "--export-id", str(uuid.uuid4()), "--max-bytes", "1", "--vault", where,

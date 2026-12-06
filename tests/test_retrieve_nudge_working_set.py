@@ -24,6 +24,7 @@ import io
 import json
 import os
 import stat
+import threading
 import time
 from pathlib import Path
 
@@ -32,6 +33,7 @@ from benchmark_capabilities import has_no_follow_open, has_posix_file_modes
 from hook_requests import answer_requests
 
 import exomem
+from exomem import repository_identity
 from exomem._hooks import exomem_continuation_checkpoint as checkpoint
 
 RETRIEVE_SCRIPT = Path(exomem.__file__).parent / "_hooks" / "exomem_retrieve_nudge.py"
@@ -789,6 +791,8 @@ def test_the_packet_replaces_the_reminder(
     working_set_mode: None,
 ) -> None:
     seen = _serve(monkeypatch, _packet())
+    # A directory outside any repository: a checkout's own `origin` would add a `repository` key.
+    monkeypatch.chdir(tmp_path)
 
     context = _context(_run(monkeypatch, capsys, _event(), tmp_path / "home"))
 
@@ -2359,12 +2363,98 @@ def test_attribution_carries_the_workspace_of_the_sessions_directory(tmp_path: P
     assert SESSION not in json.dumps(sent) and str(tmp_path) not in json.dumps(sent)
 
 
-def test_a_service_that_predates_the_workspace_key_still_gets_the_session(
-    monkeypatch: pytest.MonkeyPatch,
+def test_two_spellings_of_one_remote_send_one_repository_key_that_the_package_derives_too(tmp_path: Path) -> None:
+    """The key is the contract between the hook and the service that matches it with a project's listing: a
+    clone over ssh, a clone over https and a linked worktree of the first all send the same one, and the
+    package's own function, which the service side uses, derives the same value from the hook's directory."""
+    ssh = _clone(tmp_path / "ssh-clone", "git@github.com:Acme/Atlas.git")
+    https = _clone(tmp_path / "https-clone", "https://user:token@GitHub.com:8443/acme/atlas")
+    worktree = tmp_path / "linked-worktree"
+    (ssh / ".git" / "worktrees" / "linked").mkdir(parents=True)
+    (ssh / ".git" / "worktrees" / "linked" / "commondir").write_text("../..\n", encoding="utf-8")
+    worktree.mkdir()
+    (worktree / ".git").write_text(f"gitdir: {ssh / '.git' / 'worktrees' / 'linked'}\n", encoding="utf-8")
+
+    keys = {hook.attribution(SESSION, str(where / "src"))["repository"] for where in (ssh, https, worktree)}
+
+    assert len(keys) == 1
+    assert keys == {repository_identity.repository_key_for(str(ssh))}
+
+
+def test_the_repository_key_leaves_the_remote_out_of_the_attribution(tmp_path: Path) -> None:
+    sent = hook.attribution(SESSION, str(_clone(tmp_path / "atlas", "git@github.com:Acme/Atlas.git")))
+
+    assert "atlas" not in json.dumps(sent).lower() and "github" not in json.dumps(sent).lower()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        pytest.param(None, id="outside a repository"),
+        pytest.param("[core]\n\tbare = false\n", id="a repository without an origin"),
+        pytest.param('[remote "origin"]\n\turl = /srv/mirrors/atlas.git\n', id="an origin that is a local path"),
+        pytest.param("\x00\x01 not a git config", id="a config that cannot be read"),
+    ],
+)
+def test_no_origin_that_names_a_network_repository_sends_no_repository_key(
+    tmp_path: Path, config: str | None
 ) -> None:
-    """A plugin can update before the service it talks to: the service that
-    knows `client` and `session` but not `workspace` refuses the new field,
-    and the next request keeps the rest of the attribution."""
+    where = tmp_path / "work"
+    where.mkdir()
+    if config is not None:
+        (where / ".git").mkdir()
+        (where / ".git" / "config").write_text(config, encoding="utf-8")
+
+    sent = hook.attribution(SESSION, str(where))
+
+    assert "repository" not in sent
+    assert sent["client"] == "claude-code" and "session" in sent
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="a FIFO needs a POSIX host")
+@pytest.mark.parametrize("fifo", ["config", "pointer", "commondir"])
+def test_a_fifo_where_the_hook_reads_a_git_file_does_not_stall_the_prompt(tmp_path: Path, fifo: str) -> None:
+    """Defect: the attribution opened `.git`, `commondir` and `config` on the prompt thread with a plain open, so a
+    FIFO in one of those places, with no writer, blocked the prompt for good."""
+    where = tmp_path / "work"
+    git = where / ".git"
+    if fifo == "pointer":
+        where.mkdir()
+        os.mkfifo(git)
+    elif fifo == "commondir":
+        (git / "worktrees" / "linked").mkdir(parents=True)
+        os.mkfifo(git / "worktrees" / "linked" / "commondir")
+        linked = tmp_path / "linked-worktree"
+        linked.mkdir()
+        (linked / ".git").write_text(f"gitdir: {git / 'worktrees' / 'linked'}\n", encoding="utf-8")
+        where = linked
+    else:
+        git.mkdir(parents=True)
+        os.mkfifo(git / "config")
+    sent: list[dict] = []
+    reader = threading.Thread(target=lambda: sent.append(hook.attribution(SESSION, str(where))), daemon=True)
+
+    reader.start()
+    reader.join(timeout=10)
+    stalled = reader.is_alive()
+    if stalled:  # let the blocked reader finish, so the test leaves no thread behind
+        blocked = {"config": git / "config", "pointer": git}.get(fifo, git / "worktrees" / "linked" / "commondir")
+        os.close(os.open(blocked, os.O_WRONLY))
+        reader.join(timeout=10)
+
+    assert not stalled
+    assert "repository" not in sent[0] and sent[0]["client"] == "claude-code"
+
+
+def _clone(path: Path, url: str) -> Path:
+    """A repository directory whose git config names `url` as its `origin`."""
+    (path / ".git").mkdir(parents=True)
+    (path / ".git" / "config").write_text(f'[remote "origin"]\n\turl = {url}\n', encoding="utf-8")
+    return path
+
+
+def _rest_service_refusing(monkeypatch: pytest.MonkeyPatch, *unknown_fields: str) -> list[dict]:
+    """A service that answers 400 to a request body naming any of `unknown_fields`; returns the bodies it saw."""
     import urllib.error
 
     bodies: list[dict] = []
@@ -2385,23 +2475,52 @@ def test_a_service_that_predates_the_workspace_key_still_gets_the_session(
     def fake_urlopen(request, timeout):
         body = json.loads(request.data.decode("utf-8"))
         bodies.append(body)
-        if "workspace" in body:
+        if any(field in body for field in unknown_fields):
             raise urllib.error.HTTPError(request.full_url, 400, "UNKNOWN_PARAM", {}, None)
         return _Response()
 
     monkeypatch.setattr(hook, "_rest_port", lambda: 1234)
     answer_requests(monkeypatch, fake_urlopen)
-    packet = hook._fetch_packet_via_rest("continue", _lane(), "", 1.0, hook.attribution(SESSION))
+    return bodies
+
+
+def test_a_service_that_predates_the_workspace_key_still_gets_the_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A plugin can update before the service it talks to: the service that
+    knows `client` and `session` but not `workspace` refuses the new field,
+    and the next request keeps the rest of the attribution."""
+    bodies = _rest_service_refusing(monkeypatch, "workspace")
+    sent = hook.attribution(SESSION, str(_clone(tmp_path / "atlas", "git@github.com:acme/atlas.git")))
+
+    packet = hook._fetch_packet_via_rest("continue", _lane(), "", 1.0, sent)
 
     assert packet == {"abstained": True}
     assert [sorted(body) for body in bodies] == [
+        ["client", "max_chars", "repository", "session", "turn", "workspace"],
         ["client", "max_chars", "session", "turn", "workspace"],
         ["client", "max_chars", "session", "turn"],
     ]
 
 
+def test_a_service_that_predates_the_repository_key_still_gets_the_workspace(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The newest field is dropped first: a service one release behind keeps the workspace and the session."""
+    bodies = _rest_service_refusing(monkeypatch, "repository")
+    sent = hook.attribution(SESSION, str(_clone(tmp_path / "atlas", "git@github.com:acme/atlas.git")))
+
+    packet = hook._fetch_packet_via_rest("continue", _lane(), "", 1.0, sent)
+
+    assert packet == {"abstained": True}
+    assert [sorted(body) for body in bodies] == [
+        ["client", "max_chars", "repository", "session", "turn", "workspace"],
+        ["client", "max_chars", "session", "turn", "workspace"],
+    ]
+
+
 def test_the_cli_rung_passes_the_workspace_and_steps_down_for_an_older_cli(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     argvs: list[list[str]] = []
 
@@ -2416,15 +2535,16 @@ def test_the_cli_rung_passes_the_workspace_and_steps_down_for_an_older_cli(
 
     monkeypatch.setattr(hook.shutil, "which", lambda name: "/usr/bin/exomem")
     monkeypatch.setattr(hook.subprocess, "run", fake_run)
-    attribution = hook.attribution(SESSION)
+    attribution = hook.attribution(SESSION, str(_clone(tmp_path / "atlas", "git@github.com:acme/atlas.git")))
     packet = hook._fetch_packet_via_cli("continue", "", 1.0, attribution)
 
     assert packet == {"abstained": True}
-    first, second = argvs
+    first, second, third = argvs
     assert first[first.index("--workspace") + 1] == attribution["workspace"]
+    assert first[first.index("--repository") + 1] == attribution["repository"]
     assert first.index("--workspace") < first.index("--")
-    assert "--workspace" not in second and "--session" in second
-
+    assert "--repository" not in second and "--workspace" in second
+    assert "--workspace" not in third and "--session" in third
 
 
 # --------------------------------------------------------------------------- #

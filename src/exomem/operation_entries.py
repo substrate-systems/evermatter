@@ -1165,6 +1165,10 @@ def _schema_rows():
         _row("save-relations", "change_schema", ("subject", "proposal", "expected_hash", "why", "vocabulary_ref", "vocabulary_fingerprint"), ("proposal", "why"), constraints=(_literal("subject", "relations"),), destructive=True, verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("save-entity-types", "change_schema", ("subject", "proposal", "expected_hash", "why", "vocabulary_ref", "vocabulary_fingerprint"), ("proposal", "why"), destructive=True, verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         _row("census", "read_schema", ("subject", "detail", "date_from", "date_to"), constraints=(_literal("subject", "relations"),)),
+        # Binding a repository or a working folder to a project edits one list of an existing registry entry.
+        _row("bind-project", "change_schema", ("project", "target"), ("project", "target"), idempotent=True, verb="saved"),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
+        _row("unbind-project", "change_schema", ("target",), ("target",), destructive=True, idempotent=True, verb="discarded"),
+        _row("preview-binding", "read_schema", ("project", "target"), ("target",)),
     ))
     return "operation", tuple(rows)
 

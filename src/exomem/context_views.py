@@ -1468,6 +1468,7 @@ def activation_packet(
     known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
+    repository: str | None = None, workspace: str | None = None,
 ) -> dict[str, Any]:
     """Serve the turn-independent map from the published catalogue for this caller.
 
@@ -1496,6 +1497,10 @@ def activation_packet(
     that takes nothing from `max_chars`. `snapshot` is the request's freshness snapshot: the keyword query reads the
     lexical catalogue at its pinned checkpoint, as the turn slice does, and walks no vault. Without one it does not run.
 
+    `repository` is the request's repository key and `workspace` its project name. The domain profiles block touches
+    the domains of the project that lists the repository and of the project the workspace names, beside those the turn
+    selects. Both are read to find that project and appear in no block.
+
     `positions` compiles the recorded-positions block once the task context is served, from the caller view. It
     reads no page that supplies the stance or a domain profile. The block has its own bound and takes nothing from
     `max_chars`.
@@ -1508,14 +1513,14 @@ def activation_packet(
                     packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
                     native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
                     known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
-                    reached=reached,
+                    reached=reached, repository=repository, workspace=workspace,
                 )
         return _activation_packet(
             vault_root, max_chars, purpose, generation, timings, turn_leads, known_generation,
             packet_limit=packet_limit, task_context=task_context, spent_after=spent_after,
             native_skills=native_skills, known_skills=known_skills, known_stance=known_stance,
             known_profiles=known_profiles, turn=turn, snapshot=snapshot, positions=positions,
-            reached=reached,
+            reached=reached, repository=repository, workspace=workspace,
         )
 
 
@@ -1530,6 +1535,7 @@ def _activation_packet(
     known_profiles: Mapping[str, str] | None = None, turn: str = "", snapshot: Any = None,
     positions: Callable[[CallerView], dict[str, Any]] | None = None,
     reached: Callable[[], Collection[str]] | None = None,
+    repository: str | None = None, workspace: str | None = None,
 ) -> dict[str, Any]:
     freshness_key = str(generation.get("freshness_key") or "")
     with find_types.timing_span(timings, "working_set.catalogue"):
@@ -1683,11 +1689,16 @@ def _activation_packet(
                     packet["domain_profiles"] = domain_profiles._empty("unavailable")  # noqa: SLF001
                 else:
                     try:
+                        from . import vocabulary_topics
+
                         with _profile_keyword_basis(root, caller, purpose, snapshot) as lexical:
                             # One reading serves the profiles and, below, the skills catalogue's overflow order.
                             reading = domain_profiles.read(
                                 root, caller, turn=turn, turn_vector=working_set_runtime.remembered_turn_vector(turn),
                                 catalogue=catalogue, lexical=lexical,
+                                subject_domains=vocabulary_topics.working_subject_topics(
+                                    root, repository=repository, workspace=workspace,
+                                ),
                             )
                             packet["domain_profiles"] = domain_profiles.compile_block(
                                 root, caller, turn=turn, catalogue=catalogue, known_generations=known_profiles, reading=reading,
