@@ -14859,6 +14859,18 @@ class LexicalStore:
                 out.append((str(path), [item for item in decoded if isinstance(item, str)]))
         return out
 
+    def _probe_checkpoint(self, scope: str):
+        """The recall checkpoint that a counting probe reads at, or None when none is current.
+
+        A store-mode vault's is its snapshot revision: the file registry never names a store
+        revision, and a store-mode watcher seeds no registry, so asking it declines every count (D9).
+        """
+        if self._reads_store():
+            return self.published_recall_checkpoint(scope)
+        from . import freshness as freshness_module
+
+        return freshness_module.live_recall_checkpoint(self.vault_root, scope)
+
     def page_axis_counts(self, column: str) -> dict[str, int] | None:
         """Managed pages per stored value of one scalar page axis.
 
@@ -14869,9 +14881,7 @@ class LexicalStore:
         """
         if column not in {"source_kind", "domain"}:
             raise ValueError(f"page_axis_counts: unsupported column {column!r}")
-        from . import freshness as freshness_module
-
-        checkpoint = freshness_module.live_recall_checkpoint(self.vault_root, "kb")
+        checkpoint = self._probe_checkpoint("kb")
         if checkpoint is None:
             return None
 
@@ -14901,9 +14911,7 @@ class LexicalStore:
         wanted = sorted({str(form) for form in forms if str(form)})
         if not wanted:
             return {}
-        from . import freshness as freshness_module
-
-        checkpoint = freshness_module.live_recall_checkpoint(self.vault_root, "vault")
+        checkpoint = self._probe_checkpoint("vault")
         if checkpoint is None:
             return None
         encoded = json.dumps(wanted, ensure_ascii=False)

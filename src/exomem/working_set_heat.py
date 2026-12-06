@@ -2311,13 +2311,14 @@ def fold_external(vault_root: Path, *, persisted: HeatProfile | None = None) -> 
     """
     import time
 
-    from . import freshness
+    from . import find_corpus, freshness
 
     if disabled():
         return "empty"
     fold = _fold_for(vault_root)
     try:
-        if not freshness.is_live(vault_root, "kb"):
+        # A store-mode vault keeps no live registry: its file signatures are a projection's (D3).
+        if find_corpus.store_serves(vault_root) or not freshness.is_live(vault_root, "kb"):
             return "partial"
         persisted = persisted or load(vault_root)
         if "seeded_at_ns" not in persisted.meta:

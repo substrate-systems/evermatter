@@ -169,7 +169,7 @@ def view(
     """
     if not _unrestricted(vault_root):
         return None
-    generation = freshness.generation(vault_root, _SCOPE)
+    generation = _generation(vault_root)
     if generation is None:
         return None
     key = (_canonical(vault_root), part)
@@ -190,6 +190,19 @@ def view(
             return None
     wanted = None if categories is None else frozenset(categories)
     return _view(vault_root, key, held, wanted, generation)
+
+
+def _generation(vault_root: Path) -> int | None:
+    """The vault's change generation, or None, so nothing is held, for a store-mode vault.
+
+    A held pass keys on the file registry, which names no store revision: a store commit would
+    leave it current (D9).
+    """
+    from .find_corpus import store_serves
+
+    if store_serves(vault_root):
+        return None
+    return freshness.generation(vault_root, _SCOPE)
 
 
 def _unrestricted(vault_root: Path) -> bool:
@@ -405,7 +418,7 @@ def _due(worker: _Worker, key: tuple) -> bool:
     Nothing else starts a pass. The last pass ended at least the gap ago, and the gap doubles
     with each failure in a row.
     """
-    generation = freshness.generation(worker.vault_root, _SCOPE)
+    generation = _generation(worker.vault_root)
     if generation is None:
         return False
     with _LOCK:
@@ -447,7 +460,7 @@ def _refresh(worker: _Worker, key: tuple) -> None:
             # A pass that starts beside a request waits for it first. The audit and the scan wait for
             # requests at their own units; this wait keeps the pass from reading anything before then.
             foreground_priority.yield_in_bulk()
-            generation = freshness.generation(worker.vault_root, _SCOPE)
+            generation = _generation(worker.vault_root)
             # The worker's own caller must be the caller that a pass is held for.
             if generation is not None and _unrestricted(worker.vault_root):
                 timer.start()
