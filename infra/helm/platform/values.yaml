@@ -427,10 +427,9 @@ cellOperations:
   proofPublicKeys: []
   # Activate after the workload rollout proves the new command vectors and supported recovery images.
   enforcePodTemplates: false
-  # Admit the serving registration projection only after the protected executor is qualified. The schema refuses
-  # true until the executor serves the import registration route: today it serves only restore permissions, so
-  # serving Pods would register against a route that answers nothing. The admission tests render true with
-  # --skip-schema-validation to keep the projection's rules proved for that release.
+  # Admit the serving registration projection only after the protected executor is qualified. The executor serves
+  # the registration route, and a cell registers only after enrolment labels its namespace, so lifting this
+  # changes nothing until enrolment runs.
   allowProtectedImportRegistration: false
 
 # D9: capacity is observed from the cluster (CSINode allocatable + live

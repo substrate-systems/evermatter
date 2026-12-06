@@ -84,7 +84,7 @@ def _raising(error: Exception) -> Callable[[], str]:
 
 
 async def _post(issuer: Issuer, *, headers: dict[str, str] | None = None, content: str | None = None) -> httpx.Response:
-    app = service.restore_app(issuer, CollectorRegistry())
+    app = service.executor_app(issuer, CollectorRegistry())
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://executor") as client:
         return await client.post(
             RESTORE_PERMISSION_PATH, headers={"authorization": "Bearer worker.token"} | (headers or {}),
@@ -133,7 +133,7 @@ async def test_a_request_that_is_not_a_permission_request_is_never_retried(heade
 
 async def test_a_request_beyond_the_routes_capacity_is_told_to_come_back() -> None:
     hold = asyncio.Event()
-    app = service.restore_app(Issuer(hold=hold), CollectorRegistry())
+    app = service.executor_app(Issuer(hold=hold), CollectorRegistry())
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://executor") as client:
         calls = [
             asyncio.create_task(client.post(RESTORE_PERMISSION_PATH, json=BODY, headers={"authorization": "Bearer t"}))

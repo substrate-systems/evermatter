@@ -40,8 +40,6 @@ CLOSED_TEMPLATES = (
     "--set", "cloudGateway.artifactTransportEnabled=true",
     "--set", "cellOperations.enforcePodTemplates=true",
     "--set", "cellOperations.allowProtectedImportRegistration=true",
-    # The schema refuses registration until the executor serves its route; these renders prove the wiring for then.
-    "--skip-schema-validation",
     "--set", "operatorDeploy.enabled=true",
     "--set-string", "operatorDeploy.sourceRepository=example/evermatter",
     "--set-string", "operatorDeploy.registryReadSecretName=registry-read",
@@ -110,16 +108,27 @@ def test_the_executor_is_restricted_and_reads_the_pod_to_disk_chain_with_get_onl
     assert config.grant_public_key == GRANT_KEY.strip()
 
 
-def test_import_registration_is_refused_while_the_executor_does_not_serve_its_route() -> None:
-    """Defect: an operator enables registration, and every serving Pod registers against an executor route that
-    answers nothing, so protected imports wait forever with no error that names the cause."""
-    schema_checked = [arg for arg in (*EXECUTOR, *CLOSED_TEMPLATES) if arg != "--skip-schema-validation"]
-    result = _helm_template_result(*schema_checked)
-    assert result.returncode != 0
-    assert "/cellOperations/allowProtectedImportRegistration': value must be false" in result.stderr
-    # Lift the schema refusal in the release whose executor serves the route; this fails when the two disagree.
-    served = {route.path for route in cloud_executor_service.restore_app(None, prometheus_client.CollectorRegistry()).routes}
-    assert cloud_import_registration.REGISTRATION_PATH not in served
+def test_the_chart_accepts_import_registration_exactly_because_the_executor_serves_its_route() -> None:
+    """Defect: the schema accepts `true` while the executor's app does not serve REGISTRATION_PATH, so serving Pods
+    register against a route that answers nothing; or the serving account that cellctl's admission pins is not
+    the account the route accepts, so every registration is refused."""
+    # The render keeps the schema on: a schema that refuses `true` fails it.
+    documents = _helm_template(*EXECUTOR, *CLOSED_TEMPLATES)
+    config = cloud_executor_service.ExecutorConfig.from_env({
+        **_resolved_env(_find(documents, "Deployment", "exomem-protected-executor")["spec"]["template"]["spec"]["containers"][0]),
+        "KUBERNETES_SERVICE_HOST": "10.43.0.1", "KUBERNETES_SERVICE_PORT": "443",
+    })
+    registry = prometheus_client.CollectorRegistry()
+    app = cloud_executor_service.executor_app(
+        None, registry, cloud_executor_service.build_registration_route(
+            config, pool=None, kubernetes_api=None, registry=registry),
+    )
+    assert cloud_import_registration.REGISTRATION_PATH in {route.path for route in app.routes}
+
+    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
+    expressions = " ".join(" ".join(v["expression"].split()) for v in policy["spec"]["validations"])
+    assert (f"variables.podSpec.?serviceAccountName.orValue('') == '{cloud_import_registration.SERVING_SERVICE_ACCOUNT}'"
+            in expressions)
 
 
 def test_import_registration_needs_the_executor_and_names_its_address_and_namespace() -> None:

@@ -1,10 +1,14 @@
-"""The protected executor service: it serves the restore permission and nothing else
-(contain-cloud-controller-compromise D4, "Restore execution").
+"""The protected executor service: it serves the restore permission and the serving Pod's import registration
+(contain-cloud-controller-compromise D4, "Restore execution" and "Protected import recipients").
 
 A restore worker sends its Kubernetes credential and the name of its operation. The route authenticates that
 worker against the writer-fence journal, reads the storage under its data mount from the Kubernetes API, has Substrate
 sign the permission, consumes it once in the journal and returns the receipt. The exchange itself is
 `cloud_restore_executor`; this module configures it, serves it and keeps its credentials current.
+
+A serving Pod sends its projected token, its reply key and a proof of the key. The registration route, in
+`cloud_import_registration`, authenticates the Pod, reads its storage and records the key. Both routes share one
+listener and each keeps its own capacity, so a fleet's renewals cannot take a restore worker's slots.
 
 A malformed setting stops the process at start: a wrong trust anchor is a wrong state, not a transient one.
 """
@@ -36,6 +40,11 @@ from starlette.routing import Route
 from . import cloud_cell, cloud_grant, cloud_origin
 from .cloud_binding_store import StorageBindingJournal
 from .cloud_executor_db import executor_pool
+from .cloud_import_registration import (
+    REGISTRATION_PATH,
+    RegistrationOutcome,
+    protected_import_registration_route,
+)
 from .cloud_restore_evidence import MountEvidenceReader
 from .cloud_restore_executor import (
     SUBSTRATE_PERMISSION_PATH,
@@ -54,6 +63,7 @@ from .cloud_restore_worker import (
 )
 from .cloud_service_config import ServiceConfigError, setting
 from .cloud_service_tls import reload_when_rewritten, server, server_context
+from .cloud_serving_registration import ServingRegistrations
 from .cloud_worker_identity import TOKEN_MAX_BYTES
 from .cloud_writer_fence import WriterFenceJournal
 
@@ -71,8 +81,9 @@ SERVICE_ACCOUNT_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 # The files that cert-manager writes into a certificate's Secret; the CA name is the file next to the cluster credential.
 CERTIFICATE, KEY, CA = "tls.crt", "tls.key", "ca.crt"
 
-# The route's capacity and the listener's, which is larger so that the route can answer "busy" itself.
+# Each route's capacity and the listener's, which is larger than both together so that a route can answer "busy" itself.
 _ROUTE_CAPACITY = 16
+_REGISTRATION_CAPACITY = 16
 _LISTENER_CONCURRENCY = 64
 _REQUEST_BYTES = 1024
 _TOKEN_REREAD_SECONDS = 60.0
@@ -200,6 +211,25 @@ class _Metrics:
         )
 
 
+class _RegistrationMetrics:
+    def __init__(self, registry: prometheus_client.CollectorRegistry) -> None:
+        # The buckets end at the route's own 3 s deadline.
+        self.latency = prometheus_client.Histogram(
+            "exomem_executor_import_registration_seconds", "Time to answer a serving registration request.",
+            buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0), registry=registry,
+        )
+        self.outcomes = prometheus_client.Counter(
+            "exomem_executor_import_registration_total", "Serving registration requests by outcome.", ["outcome"],
+            registry=registry,
+        )
+
+    def observe(self, outcome: RegistrationOutcome, seconds: float) -> None:
+        self.latency.observe(seconds)
+        self.outcomes.labels(outcome=outcome.value).inc()
+        # Content-free: the outcome names no cell, Pod or key.
+        logger.info("import registration %s", outcome.value)
+
+
 async def _body(request: Request) -> bytes | None:
     body = bytearray()
     async for chunk in request.stream():
@@ -209,7 +239,7 @@ async def _body(request: Request) -> bytes | None:
     return bytes(body)
 
 
-def restore_app(issuer: RestorePermissionIssuer, registry: prometheus_client.CollectorRegistry) -> Starlette:
+def _restore_route(issuer: RestorePermissionIssuer, registry: prometheus_client.CollectorRegistry) -> Route:
     metrics = _Metrics(registry)
     in_flight = 0
 
@@ -257,14 +287,34 @@ def restore_app(issuer: RestorePermissionIssuer, registry: prometheus_client.Col
         retry = {"Retry-After": "1"} if status in (429, 503) else {}
         return JSONResponse({"code": code}, status_code=status, headers={**_NO_STORE, **retry})
 
+    return Route(RESTORE_PERMISSION_PATH, restore_permission, methods=["POST"])
+
+
+def executor_app(
+    issuer: RestorePermissionIssuer, registry: prometheus_client.CollectorRegistry, registration: Route | None = None,
+) -> Starlette:
+    """The restore route, the serving registration route and `/healthz`. A test of restore alone passes no registration."""
+
     async def healthz(_request: Request) -> Response:
         # No dependency: this answers whether the process serves, not whether Postgres or Kubernetes do.
         return JSONResponse({"status": "ok"}, headers=_NO_STORE)
 
     return Starlette(routes=[
-        Route(RESTORE_PERMISSION_PATH, restore_permission, methods=["POST"]),
+        _restore_route(issuer, registry),
+        *([registration] if registration is not None else []),
         Route("/healthz", healthz, methods=["GET"]),
     ])
+
+
+def build_registration_route(
+    config: ExecutorConfig, *, pool: asyncpg.Pool, kubernetes_api: httpx.AsyncClient,
+    registry: prometheus_client.CollectorRegistry,
+) -> Route:
+    return protected_import_registration_route(
+        api=kubernetes_api, audience=config.url + REGISTRATION_PATH, cell_namespace=config.cell_namespace,
+        store=ServingRegistrations(pool), concurrency=_REGISTRATION_CAPACITY,
+        observe=_RegistrationMetrics(registry).observe,
+    )
 
 
 def build_issuer(
@@ -303,7 +353,10 @@ async def serve(config: ExecutorConfig) -> None:
     background: list[asyncio.Task] = []
     try:
         issuer = build_issuer(config, pool=pool, kubernetes_api=kubernetes_api, substrate=substrate)
-        app = restore_app(issuer, prometheus_client.REGISTRY)
+        registration = build_registration_route(
+            config, pool=pool, kubernetes_api=kubernetes_api, registry=prometheus_client.REGISTRY,
+        )
+        app = executor_app(issuer, prometheus_client.REGISTRY, registration)
         prometheus_client.start_http_server(METRICS_PORT, registry=prometheus_client.REGISTRY)
         # The listener loads its certificate again when cert-manager rewrites the files.
         background = [asyncio.create_task(reload_when_rewritten(own, lambda: listener_context.load_cert_chain(*own)))]
