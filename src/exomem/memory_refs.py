@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, overload
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, TypeVar, overload
 from urllib.parse import unquote
 
 from . import (
@@ -41,6 +41,9 @@ IDENTITY_KEYS = ("exomem_id", "evermatter_id")
 # The key the one writer emits. A note written before it took over keeps `exomem_id`, which every
 # reader still reads.
 ID_FIELD = IDENTITY_KEYS[1]
+# The key the writer emitted before `ID_FIELD`: the governed rewrite renames it away, its
+# rollback restores it.
+LEGACY_ID_FIELD = IDENTITY_KEYS[0]
 # The namespace that names a page in a reference: `<scheme>://memory/<id>`.
 NAMESPACE = "memory/"
 # The prefix every emitted memory reference carries. It follows `context_refs.SCHEME`.
@@ -1573,18 +1576,30 @@ def add_id_to_markdown(markdown: str, exomem_id: str | None = None) -> tuple[str
     return rendered, identity
 
 
-def _pages_without_id(
-    vault_root: Path, skipped: list[dict[str, str]]
-) -> Iterator[tuple[str, Path, str, Any]]:
-    """Yield `(rel, path, text, guard)` for each governed page that has frontmatter but no ID.
+class GovernedPage(NamedTuple):
+    """One governed Markdown page as a maintenance walk reads it: text, guard and frontmatter.
 
-    Unreadable, malformed, protected and store-owned candidates go to `skipped`.
+    ``frontmatter`` is None when the page has none; ``body`` is the text after the block.
     """
-    from . import access, recall_policy
+
+    rel: str
+    path: Path
+    raw: str
+    guard: Any
+    frontmatter: dict[str, Any] | None
+    body: str
+
+
+def governed_pages(
+    vault_root: Path, skipped: list[dict[str, str]]
+) -> Iterator[GovernedPage]:
+    """Yield each governed Markdown page in path order; an unreadable page goes to `skipped`.
+
+    A maintenance job plans over every page before it holds the boundary, so the walk yields
+    to a foreground read.
+    """
     from .collection_store import ownership
 
-    # A backfill job plans over every page before it holds the boundary, so the walk yields
-    # to a foreground read.
     with ownership.read_scope(vault_root, finalize=True):
         for rel, path in foreground_priority.yielding_in_bulk(_backfill_candidates(vault_root)):
             try:
@@ -1592,33 +1607,57 @@ def _pages_without_id(
             except (OSError, UnicodeDecodeError, vault_module.PathGuardError) as exc:
                 skipped.append({"path": rel, "reason": str(exc)})
                 continue
-            fm, _, fm_text = vault_module.parse_frontmatter(raw)
-            if fm_text is None:
-                skipped.append({"path": rel, "reason": "missing frontmatter"})
-                continue
-            held = read_identity(fm)
-            if held.present:
-                if held.status == "conflict":
-                    skipped.append({"path": rel, "reason": "conflicting identity keys"})
-                elif held.status == "malformed":
-                    skipped.append({"path": rel, "reason": "malformed identity"})
-                elif held.id is None:
-                    # A key with no value: add_id_to_markdown refuses the page, so the plan
-                    # skips it.
-                    empty = " and ".join(key for key in IDENTITY_KEYS if key in fm)
-                    skipped.append({"path": rel, "reason": f"empty {empty}"})
-                continue
-            reason = access.writable_reason(vault_root, rel)
-            if reason is None and ownership.owned(vault_root, rel) is not None:
-                reason = "canonical collection view has store authority"
-            # The records writer owns Records-layer bytes under its audit chain; a stamp there
-            # would change audited items behind that writer.
-            if reason is None and recall_policy.is_structured_only_path(vault_root, rel):
-                reason = "records writer owns this file under its audit chain"
-            if reason is not None:
-                skipped.append({"path": rel, "reason": reason})
-                continue
-            yield rel, path, raw, guard
+            fm, body, fm_text = vault_module.parse_frontmatter(raw)
+            yield GovernedPage(rel, path, raw, guard, fm if fm_text is not None else None, body)
+
+
+def write_refusal(vault_root: Path, rel: str) -> str | None:
+    """Why a maintenance job may not rewrite the page at `rel`, or None when it may.
+
+    Call it while `governed_pages` is suspended: the ownership read scope it opened is still active.
+    """
+    from . import access, recall_policy
+    from .collection_store import ownership
+
+    reason = access.writable_reason(vault_root, rel)
+    if reason is None and ownership.owned(vault_root, rel) is not None:
+        reason = "canonical collection view has store authority"
+    # The records writer owns Records-layer bytes under its audit chain; a stamp there
+    # would change audited items behind that writer.
+    if reason is None and recall_policy.is_structured_only_path(vault_root, rel):
+        reason = "records writer owns this file under its audit chain"
+    return reason
+
+
+def _pages_without_id(
+    vault_root: Path, skipped: list[dict[str, str]]
+) -> Iterator[tuple[str, Path, str, Any]]:
+    """Yield `(rel, path, text, guard)` for each governed page that has frontmatter but no ID.
+
+    Unreadable, malformed, protected and store-owned candidates go to `skipped`.
+    """
+    for page in governed_pages(vault_root, skipped):
+        rel, fm = page.rel, page.frontmatter
+        if fm is None:
+            skipped.append({"path": rel, "reason": "missing frontmatter"})
+            continue
+        held = read_identity(fm)
+        if held.present:
+            if held.status == "conflict":
+                skipped.append({"path": rel, "reason": "conflicting identity keys"})
+            elif held.status == "malformed":
+                skipped.append({"path": rel, "reason": "malformed identity"})
+            elif held.id is None:
+                # A key with no value: add_id_to_markdown refuses the page, so the plan
+                # skips it.
+                empty = " and ".join(key for key in IDENTITY_KEYS if key in fm)
+                skipped.append({"path": rel, "reason": f"empty {empty}"})
+            continue
+        reason = write_refusal(vault_root, rel)
+        if reason is not None:
+            skipped.append({"path": rel, "reason": reason})
+            continue
+        yield page.rel, page.path, page.raw, page.guard
 
 
 def _backfill_candidates(vault_root: Path) -> Iterator[tuple[str, Path]]:

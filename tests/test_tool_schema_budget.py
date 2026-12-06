@@ -120,9 +120,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The weak-relation preview wording also counts toward the wire budget.
 # `query_records.options` names `detail`, and `more` tells callers to resend the same query.
 # Each fragment reply explains how to reassemble the row.
-# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
-# measures 36,307 B and the total rounds it up to 10.
-TOTAL_BUDGET = 36_310
+# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers).
+# The door operations `maintenance.rewrite_identity` and `maintenance.rollback_identity`, the
+# owner's rename of the stored note identity key and its reverse, added 63 B to each of the two
+# door enums, 126 B in all (rename-stored-identifiers-to-evermatter); the wire measures 36,432 B,
+# and the total, `inspect_memory` and `manage_memory` round up to the next 10.
+TOTAL_BUDGET = 36_440
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -143,11 +146,11 @@ TOOL_CEILINGS: dict[str, int] = {
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27
     # (add-face-search) took it to 2,265 B. `files.classify` joined the read door's preview enum on 2026-11-25
     # (classify-sensitive-material-at-capture).
-    "inspect_memory": 2350,
+    "inspect_memory": 2410,
     "list_review_items": 750,
     # faces.set, faces.name and faces.delete joined the write door on 2026-11-27 (add-face-search): 2,679 B.
     # `files.classify` joined the write door on 2026-11-25 (classify-sensitive-material-at-capture).
-    "manage_memory": 2760,
+    "manage_memory": 2790,
     "memory_settings": 1030,
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on

@@ -426,6 +426,8 @@ def _session(server, scenario):
 #: The door operation that carries each maintenance kind, on the read door and on the write door.
 _DOOR_OPERATIONS = {
     "backfill-ids": "maintenance.backfill_ids",
+    "rewrite-identity": "maintenance.rewrite_identity",
+    "rollback-identity": "maintenance.rollback_identity",
     "capture-metadata": "maintenance.capture_metadata",
     "convert-originals": "maintenance.convert_originals",
     "markdown-originals": "maintenance.markdown_originals",
