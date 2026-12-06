@@ -201,7 +201,7 @@ The command SHALL keep at most the number of comments that the service reports a
 
 ### Requirement: The discussion is filed once, before the Source
 
-The command SHALL file the discussion file as Evidence after the media upload and before `save_source`. The page's description SHALL name the post by its canonical page URL. It SHALL then call `save_source` with the discussion page in `options.discussion`. It SHALL file a discussion only with the first save of a link. A rerun after an interruption SHALL reuse the page that the link's cache folder names and file no second one.
+The command SHALL file the discussion file as Evidence before the media upload and before `save_source`. The page's description SHALL name the post by its canonical page URL. It SHALL then call `save_source` with the discussion page in `options.discussion`. It SHALL file a discussion only with the first save of a link. A rerun after an interruption SHALL reuse the page that the link's cache folder names and file no second one.
 
 #### Scenario: A first save with comments
 - **WHEN** the person saves a link whose metadata holds comments
@@ -273,7 +273,7 @@ The first output line SHALL state in plain words that the command filed the give
 #### Scenario: A save with a discussion
 - **WHEN** the command ends with a Source and a discussion page
 - **THEN** its first line says that the given file is kept with its link and N comments, and that nothing was downloaded
-- **AND** the diagnostics say that the comments are read through the dataset card and `query_dataset`, and that recall does not search them
+- **AND** the diagnostics say that the comments are read through the dataset card and `dataset.query`, and that recall does not search them
 
 #### Scenario: A refusal
 - **WHEN** the command stops with a closed code

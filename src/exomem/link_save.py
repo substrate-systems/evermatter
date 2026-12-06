@@ -16,13 +16,14 @@ import copy
 import datetime as dt
 import hashlib
 import io
+import json
 import os
 import shutil
 import threading
 import time
 import types
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -39,9 +40,13 @@ from . import (
     cli_sign_in,
     client_artifacts,
     client_config,
+    duplicates,
     guards,
+    held_uploads,
+    link_discussion,
     link_providers,
     link_record,
+    preserve,
     private_json,
     semantic_segments,
     upload_sessions,
@@ -83,6 +88,11 @@ _FIXES = {
     "UPLOAD_FAILED": "the file did not reach the service; run the command again to resume the upload",
     "SERVICE_UNREACHABLE": "the service could not be reached; check --service and run the command again",
     "SIGN_IN_FAILED": "sign-in to the service did not finish; run the command again and approve it in the browser",
+    "FILE_UNREADABLE": "--file names no regular file that you can read; check the path",
+    "INFO_UNREADABLE": "--info is not a JSON object that this command can read; give the metadata file that your downloader wrote",
+    "LINK_FILE_MISMATCH": "the metadata file describes another item than the link; give the metadata of the same post",
+    "KIND_REQUIRED": "this link names no source kind; pass --kind with the kind that fits the file, such as a slug from your vault's source kinds",
+    "OPTION_INVALID": "check the options of the command",
 }
 
 
@@ -630,12 +640,35 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-async def _upload(
-    client, directory: Path, path: Path, meta: dict[str, Any], upload_transport
-) -> dict[str, Any]:
-    """Send the file through a held ticket and return the held handle. A saved ticket is tried first so an interrupted upload resumes."""
+async def _attach(
+    descriptor: dict[str, Any], directory: Path, path: Path, root: Path, name: str, upload_transport, *, quiet: bool = False
+) -> dict[str, Any] | None:
+    """Spend one upload ticket on `path`, read under `root`. Returns the held handle, or None when the transfer did not finish."""
     from . import __main__ as cli
 
+    descriptor_file = directory / "handoff.json"
+    private_json.write_object(descriptor_file, descriptor)
+    arguments = types.SimpleNamespace(
+        handoff_file=str(descriptor_file), file=path.name, root=str(root), filename=name, lane=None
+    )
+    received: list[dict[str, Any]] = []
+    with contextlib.ExitStack() as hush:
+        if quiet:
+            hush.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        code = await asyncio.to_thread(
+            cli._attach_handoff, arguments, transport=upload_transport, on_receipt=received.append
+        )
+    descriptor_file.unlink(missing_ok=True)
+    return received[0] if code == 0 and received else None
+
+
+async def _upload(
+    client, directory: Path, path: Path, meta: dict[str, Any], upload_transport, root: Path | None = None
+) -> dict[str, Any]:
+    """Send the file through a held ticket and return the held handle. A saved ticket is tried first so an interrupted upload resumes.
+
+    `root` is the folder the file is read from; it defaults to the cache folder, where a download lives.
+    """
     ticket_path = directory / "ticket.json"
     saved = private_json.read_object(ticket_path)
     fresh_enough = (
@@ -653,6 +686,8 @@ async def _upload(
                     "hold": True,
                     "expected_sha256": meta["sha256"],
                     "size_bytes": meta["size"],
+                    # A file under the one-shot limit takes no resumable session, and its ticket needs the name.
+                    "filename": meta["name"],
                 },
             )
             private_json.write_object(
@@ -661,29 +696,12 @@ async def _upload(
             )
         else:
             descriptor = attempt
-        descriptor_file = directory / "handoff.json"
-        private_json.write_object(descriptor_file, descriptor)
-        arguments = types.SimpleNamespace(
-            handoff_file=str(descriptor_file),
-            file=path.name,
-            root=str(directory),
-            filename=meta["name"],
-            lane=None,
+        # A saved ticket may be spent; its refusal is not shown, the fresh ticket's is.
+        held = await _attach(
+            descriptor, directory, path, root or directory, meta["name"], upload_transport,
+            quiet=attempt is not None,
         )
-        received: list[dict[str, Any]] = []
-        with contextlib.ExitStack() as quiet:
-            if attempt is not None:
-                # A saved ticket may be spent; its refusal is not shown, the fresh ticket's is.
-                quiet.enter_context(contextlib.redirect_stderr(io.StringIO()))
-            code = await asyncio.to_thread(
-                cli._attach_handoff,
-                arguments,
-                transport=upload_transport,
-                on_receipt=received.append,
-            )
-        descriptor_file.unlink(missing_ok=True)
-        if code == 0 and received:
-            held = received[0]
+        if held is not None:
             if attempt is not None and not _still_held(held):
                 # The saved ticket replayed the receipt of a hold that has since expired: send on a fresh ticket.
                 # A fresh receipt is trusted as issued, so a skewed device clock cannot refuse it.
@@ -704,6 +722,25 @@ def _still_held(handle: dict[str, Any]) -> bool:
     except (KeyError, ValueError):
         return False
     return time.time() < expires - _HOLD_MARGIN_SECONDS
+
+
+async def _save_confirmed(
+    client, directory: Path, arguments: dict[str, Any], sha256: str
+) -> dict[str, Any]:
+    """Call `save_source` and return the receipt of its one file, once the service confirms the bytes it stored."""
+    try:
+        saved = await _call(client, "save_source", arguments)
+    except LinkSaveError:
+        # The next run asks the saved ticket again: a live hold is replayed, an expired one is sent afresh.
+        (directory / "handle.json").unlink(missing_ok=True)
+        raise
+    stored = (saved.get("files") or [{}])[0]
+    if stored.get("outcome") not in ("stored", "replayed") or stored.get("hash") != sha256:
+        (directory / "handle.json").unlink(missing_ok=True)
+        raise LinkSaveError(
+            "SAVE_REFUSED", "the service did not confirm the stored file; run the command again"
+        )
+    return stored
 
 
 async def _save_held(
@@ -737,18 +774,7 @@ async def _save_held(
     if note.strip():
         # The person's own words get their own section, apart from the post's description.
         arguments["why"] = note.strip()
-    try:
-        saved = await _call(client, "save_source", arguments)
-    except LinkSaveError:
-        # The next run asks the saved ticket again: a live hold is replayed, an expired one is sent afresh.
-        (directory / "handle.json").unlink(missing_ok=True)
-        raise
-    stored = (saved.get("files") or [{}])[0]
-    if stored.get("outcome") not in ("stored", "replayed") or stored.get("hash") != meta["sha256"]:
-        (directory / "handle.json").unlink(missing_ok=True)
-        raise LinkSaveError(
-            "SAVE_REFUSED", "the service did not confirm the stored file; run the command again"
-        )
+    stored = await _save_confirmed(client, directory, arguments, meta["sha256"])
     _discard_cache(canonical)
     if stored.get("state") == "already_stored":
         # The service kept the earlier copy and wrote nothing new: this address, note and record went nowhere.
@@ -773,3 +799,313 @@ async def _save_held(
         f"Saved: {record.get('title') or record['provider_id']} is kept with its original, its link and {transcript}.",
         [*diagnostics, *notes],
     )
+
+
+# --- A file the person holds ------------------------------------------------------------------------------
+
+#: The metadata file is read whole, so it has a bound; a post with many comments is far below it.
+_MAX_INFO_BYTES = 256 * 1024**2
+#: yt-dlp documents `availability` as one of private, premium_only, subscriber_only, needs_auth, unlisted or public.
+#: Only this one value releases raw protection: the person's downloader may have used a login that the file does not report.
+_PUBLIC = "public"
+
+
+@dataclass(frozen=True, slots=True)
+class _FileTie:
+    """What the metadata and the link agree on: the provider, the id the record needs, and the Source's address."""
+
+    key: str | None
+    #: None when no id ties the file to the link; the Source then keeps no link record.
+    provider_id: str | None
+    address: str
+    #: The extractor has no id group and the metadata's page address is not the link's, so nothing ties them.
+    untied: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class _FiledDiscussion:
+    page: str
+    kept: int
+    held: int
+    stated: int | None
+
+
+def _local_media(text: str) -> Path:
+    """The person's media file at its real path, or FILE_UNREADABLE. The service never reads this path: its bytes go up."""
+    path = Path(os.path.realpath(os.path.expanduser(text)))
+    try:
+        if not path.is_file():
+            raise OSError
+        with path.open("rb"):
+            pass
+    except OSError:
+        raise LinkSaveError("FILE_UNREADABLE") from None
+    name = path.name
+    # The upload ticket names the file, and refuses a name that is not one plain line.
+    if held_uploads.upload_filename(name) != name or name.splitlines() != [name] or "\0" in name:
+        raise LinkSaveError("FILE_UNREADABLE", "the file name is not one plain line; rename the file and run the command again")
+    return path
+
+
+def _read_info(text: str) -> dict[str, Any]:
+    """The metadata file as a JSON object, or INFO_UNREADABLE."""
+    try:
+        with open(os.path.expanduser(text), "rb") as stream:
+            data = stream.read(_MAX_INFO_BYTES + 1)
+        if len(data) > _MAX_INFO_BYTES:
+            raise ValueError
+        parsed = json.loads(data)
+    except (OSError, ValueError, RecursionError):
+        raise LinkSaveError("INFO_UNREADABLE") from None
+    if not isinstance(parsed, dict):
+        raise LinkSaveError("INFO_UNREADABLE")
+    return parsed
+
+
+def _tie_to_link(link: str, info: dict[str, Any] | None) -> _FileTie:
+    """Check that the metadata describes the link's item, and settle the provider, the id and the address. Reads no network."""
+    extractor = find_extractor(link)
+    key = extractor.ie_key() if extractor else None
+    link_id = extractor.get_temp_id(link) if extractor else None
+    if info is None:
+        return _FileTie(key, link_id, link_providers.canonical_url(key, link_id) or link)
+    if extractor is None:
+        raise LinkSaveError(
+            "LINK_FILE_MISMATCH",
+            "no provider matches the link, so the metadata file cannot be checked against it; "
+            "give the post's own link, or leave out --info",
+        )
+    stated_page = info.get("webpage_url")
+    page = duplicates.canonical_url(stated_page) if isinstance(stated_page, str) else None
+    stated_id = info.get("id")
+    other_item = info.get("extractor_key") not in (None, key) or (
+        link_id is not None
+        and (
+            (stated_id is not None and str(stated_id) != link_id)
+            or (page is not None and not (extractor.suitable(page) and extractor.get_temp_id(page) == link_id))
+        )
+    )
+    if other_item:
+        raise LinkSaveError("LINK_FILE_MISMATCH")
+    if link_id is not None:
+        return _FileTie(key, link_id, link_providers.canonical_url(key, link_id) or page or link)
+    # No id in the link's match: only the page address can tie the file to the link.
+    if page is None or page != duplicates.canonical_url(link):
+        return _FileTie(key, None, link, untied=True)
+    usable = isinstance(stated_id, str | int) and not isinstance(stated_id, bool) and str(stated_id).strip()
+    return _FileTie(key, str(stated_id) if usable else None, page)
+
+
+def _file_name(path: Path) -> str:
+    """The upload name: the person's own name, except that a transport stream keeps its true suffix."""
+    return f"{path.stem}.ts" if _is_transport_stream(path) else path.name
+
+
+def _discussion_name(tie: _FileTie) -> str:
+    stem = "-".join(
+        "".join(c if c.isalnum() or c in "-_" else "-" for c in part)[:80] for part in (tie.key, tie.provider_id) if part
+    )
+    return f"{stem or 'post'}-discussion.json"
+
+
+async def _file_discussion(
+    client, directory: Path, info: dict[str, Any], tie: _FileTie, settings: dict[str, Any],
+    scope: str, category: str, protect: bool, upload_transport,
+) -> _FiledDiscussion | None:
+    """File the reduced comments as an Evidence page, once. A rerun after an interruption reuses the page its cache names."""
+    cached = private_json.read_object(directory / "discussion-page.json")
+    if cached is not None:
+        return _FiledDiscussion(**cached)
+    reduced = link_discussion.reduce(
+        info, provider=tie.key, provider_id=tie.provider_id, page_url=tie.address,
+        max_comments=settings["max_comments"], now=dt.datetime.now(dt.UTC),
+    )
+    if not reduced.held:
+        return None
+    path = directory / "discussion.json"
+    if not path.is_file():  # a rerun sends the bytes of the first reduction
+        path.write_bytes(reduced.to_bytes())
+    name = _discussion_name(tie)
+    digest = await asyncio.to_thread(_digest, path)
+    # The reduced comments are small, so their ticket is one-shot; the file is read under the cache folder.
+    descriptor = await _call(
+        client, "upload_files",
+        {"lane": "evidence", "hold": True, "expected_sha256": digest, "size_bytes": path.stat().st_size, "filename": name},
+    )
+    held = await _attach(descriptor, directory, path, directory, name, upload_transport)
+    if held is None:
+        raise LinkSaveError("UPLOAD_FAILED")
+    saved = await _call(
+        client, "save_evidence",
+        {
+            "scope": scope, "category": category, "files": [held["file"]], "detail": "full",
+            "description": f"The reduced comments of {tie.address}",
+            **({"options": {"raw_protection": True}} if protect else {}),
+        },
+    )
+    stored = (saved.get("files") or [{}])[0]
+    page = stored.get("page") or (stored.get("caption") or {}).get("page")
+    if stored.get("state") not in ("stored", "already_stored") or not page:
+        raise LinkSaveError("SAVE_REFUSED", "the service did not confirm the discussion page; run the command again")
+    filed = _FiledDiscussion(page, reduced.kept, reduced.held, reduced.stated)
+    private_json.write_object(directory / "discussion-page.json", asdict(filed))
+    return filed
+
+
+async def run_file(
+    link: str,
+    *,
+    media: str,
+    info: str | None = None,
+    kind: str | None = None,
+    discussion_scope: str | None = None,
+    discussion_category: str | None = None,
+    note: str = "",
+    service: str | None = None,
+    client_factory: Callable[[str], Client] | None = None,
+    upload_transport=None,
+) -> Outcome:
+    """File a media file the person holds as the Source of `link`. No request reaches the link's site and nothing is downloaded."""
+    link = _valid_link(link)
+    for flag, value in (("--discussion-scope", discussion_scope), ("--discussion-category", discussion_category)):
+        refusal = None if value is None else preserve.destination_segment_refusal(value, field=flag)
+        if refusal:
+            raise LinkSaveError("OPTION_INVALID", refusal)
+    path = _local_media(media)
+    metadata = _read_info(info) if info else None
+    tie = _tie_to_link(link, metadata)
+    if tie.untied:
+        # Nothing ties this file to the link, so none of it is used: not its title, comments or availability.
+        metadata = None
+    kind = (kind or "").strip() or link_providers.matched_source_kind(tie.key)
+    if not kind:
+        raise LinkSaveError("KIND_REQUIRED")
+    # Raw protection is released only for a public item: a wrong protect costs an owner-only copy, a wrong release shows paid content.
+    protect = (metadata or {}).get("availability") != _PUBLIC
+    digest = await asyncio.to_thread(_digest, path)
+    size = path.stat().st_size
+    name = _file_name(path)
+    try:
+        mcp_url = client_config.normalize_mcp_url(service or cli_sign_in.registered_service_url())
+    except ValueError as error:
+        raise LinkSaveError("SERVICE_UNREACHABLE", f"--service is not a usable address: {error}") from None
+    factory = client_factory or (lambda url: Client(url, auth=cli_sign_in.oauth(url), timeout=120))
+    # One cache folder per address and file, apart from the folders of the download path.
+    fingerprint = f"{tie.address}\0{digest}"
+    async with factory(mcp_url) as client:
+        found = await _call(
+            client, "inspect_memory",
+            {
+                "operation": "sources.by_url",
+                # The bytes are matched only for a capture that is not protected; the service never answers for a protected one.
+                "arguments": {"url": tie.address, **({} if protect else {"sha256": digest})},
+            },
+        )
+        notes: list[str] = []
+        if found.get("state") == "unknown":
+            notes.append("the service could not say whether this link is saved; the save continues")
+        sources = (found.get("sources") or []) if found.get("state") == "found" else []
+        # An older service does not say; then any match stops the save, as it stopped the download.
+        kept = next((s for s in sources if s.get("keeps_original", True)), None)
+        if kept is not None:
+            _discard_cache(fingerprint)
+            return Outcome(
+                f"Already saved: {kept.get('title') or tie.address} is a Source here; nothing was uploaded and no discussion was filed.",
+                [f"source: {kept.get('path')}", f"address: {found.get('url')}"],
+            )
+        same = found.get("same_bytes") or {}
+        if same.get("state") == "found":
+            _discard_cache(fingerprint)
+            return Outcome(
+                f"Already saved: the same media is kept as {same.get('path')}; nothing was uploaded and no discussion was filed.",
+                [f"source: {same.get('path')}", f"address: {found.get('url')}"],
+            )
+        if same.get("state") == "unknown":
+            notes.append("the service could not say whether these bytes are kept; the save continues")
+        cap = int(found.get("max_upload_bytes") or upload_sessions.max_bytes_from_env())
+        if size > cap:
+            raise LinkSaveError("TOO_LARGE")
+        settings = found.get("discussion")
+        # A reply without the settings is an older service, which keeps no discussion.
+        known = isinstance(settings, dict) and all(
+            isinstance(settings.get(field), expected)
+            for field, expected in (("max_comments", int), ("scope", str), ("category", str))
+        )
+        return await _save_local_file(
+            client, path, name, digest, size, metadata, tie, kind, protect, note, fingerprint,
+            settings if known else None, discussion_scope, discussion_category, bool(sources), notes, upload_transport,
+        )
+
+
+async def _save_local_file(
+    client, path: Path, name: str, digest: str, size: int, metadata: dict[str, Any] | None, tie: _FileTie,
+    kind: str, protect: bool, note: str, fingerprint: str, settings: dict[str, Any] | None,
+    scope: str | None, category: str | None, earlier_note: bool, notes: list[str], upload_transport,
+) -> Outcome:
+    directory = _cache_directory(fingerprint)
+    previous_umask = os.umask(0o077)  # every file this run writes is 0600
+    try:
+        filed = None
+        # The discussion goes first: a session may hold no more bytes than its largest single hold, so the small
+        # file of comments cannot be held beside a large media file.
+        if metadata is not None and settings is not None:
+            filed = await _file_discussion(
+                client, directory, metadata, tie, settings,
+                scope or settings["scope"], category or settings["category"], protect, upload_transport,
+            )
+        elif metadata is not None and metadata.get("comments"):
+            notes.append("the service does not keep a discussion, so the comments were not filed")
+        handle = private_json.read_object(directory / "handle.json")
+        if handle is None or not _still_held(handle):
+            handle = await _upload(
+                client, directory, path, {"sha256": digest, "size": size, "name": name}, upload_transport, root=path.parent
+            )
+        record = None
+        if tie.provider_id is not None and tie.key is not None:
+            record = _link_record(metadata or {}, tie.key, tie.provider_id, tie.address, notes)
+        options: dict[str, Any] = {}
+        if record is not None:
+            options["link"] = record
+        if filed is not None:
+            options["discussion"] = filed.page
+        if protect:
+            options["raw_protection"] = True
+        arguments: dict[str, Any] = {
+            "title": _line((metadata or {}).get("title")) or _line(path.stem) or _title_for(tie.address),
+            "source_kind": kind,
+            "files": [handle["file"]],
+            "detail": "full",
+            **({"options": options} if options else {}),
+            # A record carries the address; with none, the Source is filed under the link as given.
+            **({} if record is not None else {"url": tie.address}),
+        }
+        if note.strip():
+            arguments["why"] = note.strip()
+        stored = await _save_confirmed(client, directory, arguments, digest)
+        _discard_cache(fingerprint)
+        source = stored.get("page")
+        lead = f"{name} is kept"
+        if stored.get("state") == "already_stored":
+            where = f"the same media is kept as {source}; this address, your note and its link record were not added"
+            if filed is not None:
+                where += f", and the discussion page {filed.page} has no Source that points to it"
+            return Outcome(f"Already saved: {where}.", [f"source: {source}", *notes])
+        parts = [f"{lead} with its link"]
+        if filed is not None:
+            parts[0] += f" and {filed.kept} of {filed.held} comments" if filed.kept < filed.held else f" and {filed.kept} comments"
+        first = f"Saved: {parts[0]}; nothing was downloaded."
+        if earlier_note:
+            first += " The earlier note on this link stays."
+        if tie.untied:
+            first += " The metadata was not tied to the link, so no link record was kept."
+        diagnostics = [f"source: {source}", f"size: {size:,} bytes", f"raw protected: {'yes' if protect else 'no'}"]
+        if filed is not None:
+            diagnostics += [
+                f"discussion: {filed.page}",
+                f"comments: {filed.kept} kept of {filed.held} in the metadata; the site states "
+                + (str(filed.stated) if filed.stated is not None else "no count"),
+                "the comments are read from the discussion page's dataset card with inspect_memory(operation='dataset.query'); recall does not search them",
+            ]
+        return Outcome(first, [*diagnostics, *notes])
+    finally:
+        os.umask(previous_umask)

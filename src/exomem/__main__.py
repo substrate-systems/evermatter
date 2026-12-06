@@ -651,19 +651,37 @@ def _sign_out_main(service: str | None) -> int:
 
 
 def _save_main(argv: list[str], *, client_factory=None, upload_transport=None) -> int:
-    """`evermatter save <link>`: fetch the media behind a link on this device and keep it as a Source."""
+    """`evermatter save <link>`: fetch the media behind a link on this device and keep it as a Source.
+
+    With `--file`, it keeps a media file that the person already holds instead, and makes no request to the link's site.
+    """
     parser = argparse.ArgumentParser(
         prog="evermatter save",
         description=(
             "Download the media behind a link on this device, with your browser login when asked, "
-            "and keep it as a Source in your personal service."
+            "and keep it as a Source in your personal service. With --file, keep the file you already hold "
+            "for the link instead; nothing is downloaded."
         ),
     )
     parser.add_argument("link", help="the post's address")
     parser.add_argument("--note", default="", help="your note, kept with the Source")
     parser.add_argument("--browser", default=None, help="read your login from this browser, as NAME or NAME:PROFILE")
     parser.add_argument("--service", default=None, help="the service's MCP URL (default: your agent client's registration)")
+    parser.add_argument("--file", default=None, help="a media file you already hold for this link; nothing is downloaded")
+    parser.add_argument("--info", default=None, help="with --file: the metadata JSON that your downloader wrote, with comments if you want them kept")
+    parser.add_argument("--kind", default=None, help="with --file: the source kind, as a slug, when the link's provider names none")
+    parser.add_argument("--discussion-scope", default=None, help="with --file: the Evidence scope for the comments, instead of the service's")
+    parser.add_argument("--discussion-category", default=None, help="with --file: the Evidence category for the comments, instead of the service's")
     args = parser.parse_args(argv)
+    needs_file = [flag for flag, value in (
+        ("--info", args.info), ("--kind", args.kind), ("--discussion-scope", args.discussion_scope),
+        ("--discussion-category", args.discussion_category)) if value]
+    if args.file and args.browser:
+        conflict = "--browser cannot be used with --file, which makes no request to the link's site; leave out --browser"
+    elif needs_file and not args.file:
+        conflict = f"{needs_file[0]} is for a file you hold; add --file PATH, or leave out {needs_file[0]}"
+    else:
+        conflict = None
 
     try:
         from . import link_save
@@ -679,10 +697,20 @@ def _save_main(argv: list[str], *, client_factory=None, upload_transport=None) -
     from . import cli_sign_in
 
     try:
-        outcome = asyncio.run(link_save.run(
-            args.link, note=args.note, browser=args.browser, service=args.service,
-            client_factory=client_factory, upload_transport=upload_transport,
-        ))
+        if conflict:
+            raise link_save.LinkSaveError("OPTION_INVALID", conflict)
+        if args.file:
+            outcome = asyncio.run(link_save.run_file(
+                args.link, media=args.file, info=args.info, kind=args.kind,
+                discussion_scope=args.discussion_scope, discussion_category=args.discussion_category,
+                note=args.note, service=args.service,
+                client_factory=client_factory, upload_transport=upload_transport,
+            ))
+        else:
+            outcome = asyncio.run(link_save.run(
+                args.link, note=args.note, browser=args.browser, service=args.service,
+                client_factory=client_factory, upload_transport=upload_transport,
+            ))
     except link_save.LinkSaveError as error:
         print(f"Not saved: {error.message}\nDiagnostics:\n  code: {error.code}", file=sys.stderr)
         return 1

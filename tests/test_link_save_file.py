@@ -1,0 +1,521 @@
+"""`evermatter save <link> --file`: a media file the person holds, filed for a link, against a real service surface.
+
+No site is served here: the command must not need one. Three invented extractors stand in for providers, and
+invented rows give them a kind or none. Everything else is the shipped code, and the held uploads, the Evidence
+filing and `save_source` run in process, as in `test_link_save`.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+
+import pytest
+from duplicate_fixtures import index, source_filing
+from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture is used by name
+from test_link_save import _FailsFirstSave, _transport_stream, service  # noqa: F401 - the fixture is used by name
+
+from exomem import link_providers, state_paths
+from exomem.__main__ import _save_main
+from exomem.governance import raw_protection
+from exomem.vault import parse_frontmatter
+
+pytest.importorskip("av")
+yt_dlp = pytest.importorskip("yt_dlp")
+from yt_dlp.extractor.common import InfoExtractor  # noqa: E402
+from yt_dlp.globals import extractors  # noqa: E402
+
+# 630 bytes: under the one-shot limit that the `service` fixture sets, so the file goes up as one held upload.
+MEDIA = b"invented media bytes " * 30
+LINK = "https://video.example/watch?v=abc123"
+NO_ID_LINK = "https://pages.example/read/a-page"
+
+
+@pytest.fixture(autouse=True)
+def providers(monkeypatch):
+    """Three invented providers: an id and no address in its row, an id and a row address, and no id at all."""
+
+    class VideoHostIE(InfoExtractor):
+        _VALID_URL = r"https://video\.example/(?:s/|watch\?v=)(?P<id>[a-z0-9]+)"
+
+    class PostHostIE(InfoExtractor):
+        _VALID_URL = r"https://posts\.example/p/(?:[\w-]+-)?(?P<id>\d+)"
+
+    class PageHostIE(InfoExtractor):
+        _VALID_URL = r"https://pages\.example/(?:read|view)/[\w-]+"
+
+    classes = {"VideoHostIE": VideoHostIE, "PostHostIE": PostHostIE, "PageHostIE": PageHostIE}
+    monkeypatch.setattr(extractors, "value", {**classes, **extractors.value})
+    monkeypatch.setattr(
+        link_providers,
+        "rows",
+        lambda: (
+            link_providers.ProviderRow("VideoHost", "link", False, None, "video"),
+            link_providers.ProviderRow("PostHost", "link", False, "https://posts.example/p/{id}", "article"),
+            link_providers.ProviderRow(None, "link", True, None, "article"),
+        ),
+    )
+
+
+def _comment(number: int, **extra) -> dict:
+    return {
+        "id": f"c{number}",
+        "parent": "root",
+        "author": f"Reader {number}",
+        "text": f"Comment {number}",
+        "like_count": number,
+        "_time_text": "3 months ago",
+        **extra,
+    }
+
+
+def _info(**overrides) -> dict:
+    """The processed metadata of the invented clip, as a person's downloader would write it."""
+    return {
+        "id": "abc123",
+        "extractor_key": "VideoHost",
+        "webpage_url": LINK,
+        "title": "A short clip",
+        "uploader": "A Creator",
+        "upload_date": "20261104",
+        "description": "The clip's own description.",
+        "availability": "public",
+        "epoch": 1793000000,
+        "comment_count": 12,
+        **overrides,
+    }
+
+
+class _Calls:
+    """The service's client, recording each tool call. `entered` says whether the command opened a connection at all."""
+
+    def __init__(self, client) -> None:
+        self.client, self.calls, self.entered = client, [], False
+
+    async def __aenter__(self):
+        self.entered = True
+        await self.client.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc):
+        return await self.client.__aexit__(*exc)
+
+    async def call_tool(self, name, arguments, **options):
+        self.calls.append((name, arguments))
+        return await self.client.call_tool(name, arguments, **options)
+
+    @property
+    def names(self) -> list[str]:
+        return [name for name, _arguments in self.calls]
+
+
+def _device(tmp_path, *, media: bytes = MEDIA, info: dict | None = None, name: str = "clip.mp4"):
+    """The person's files, as paths for the command's `--file` and `--info`."""
+    folder = tmp_path / "device"
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_bytes(media)
+    arguments = ["--file", str(folder / name)]
+    if info is not None:
+        (folder / "clip.info.json").write_text(json.dumps(info), encoding="utf-8")
+        arguments += ["--info", str(folder / "clip.info.json")]
+    return arguments
+
+
+def _save(service, capsys, link, *args, client=None):
+    vault, service_client, transport = service
+    code = _save_main(
+        [link, "--service", "https://capture.example/mcp", *args],
+        client_factory=lambda _url: client or service_client,
+        upload_transport=transport,
+    )
+    captured = capsys.readouterr()
+    return code, captured.out, captured.err
+
+
+def _source_path(out: str) -> str:
+    return next(line.split("source: ", 1)[1] for line in out.splitlines() if "source: " in line)
+
+
+def _front(vault, out: str) -> dict:
+    return parse_frontmatter((vault / _source_path(out)).read_text(encoding="utf-8"))[0]
+
+
+def _sources(vault) -> list:
+    pages = sorted((vault / "Knowledge Base/Sources").rglob("*.md"))
+    return [p for p in pages if parse_frontmatter(p.read_text(encoding="utf-8"))[0].get("type") == "source"]
+
+
+def _evidence_pages(vault) -> list:
+    return sorted((vault / "Knowledge Base/Evidence").rglob("*discussion*.md"))
+
+
+def test_a_file_is_filed_with_no_downloader_and_no_outbound_connection(service, capsys, tmp_path, monkeypatch):
+    # Failure caught: a change that routes `--file` through the downloader, or opens a connection to the site another way.
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("the command reached for the network")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    vault = service[0]
+    index(vault)
+
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path), "--kind", "video")
+
+    assert code == 0, err
+    assert out.splitlines()[0] == "Saved: clip.mp4 is kept with its link; nothing was downloaded."
+    page = vault / _source_path(out)
+    [original] = [p for p in page.parent.iterdir() if p.suffix == ".mp4"]
+    assert original.read_bytes() == MEDIA
+
+
+def test_the_downloaders_processed_metadata_gives_the_seven_key_link_record(service, capsys, tmp_path):
+    # Failure caught: a mapping that is tested only on the unprocessed dict the download path reads, never on the file the person has.
+    vault = service[0]
+    index(vault)
+
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=_info()))
+
+    assert code == 0, err
+    page = vault / _source_path(out)
+    front, body, *_ = parse_frontmatter(page.read_text(encoding="utf-8"))
+    assert (front["link_provider"], front["provider_id"], front["url"]) == ("VideoHost", "abc123", LINK)
+    assert (str(front["published"]), front["uploader"], front["title"]) == ("2026-11-04", "A Creator", "A short clip")
+    assert "The clip's own description." in body
+    assert front["source_type"] == "video"  # the matched row's kind, as no --kind was given
+
+
+def test_two_links_to_one_item_file_under_one_address_and_store_no_share_token(service, capsys, tmp_path):
+    # Failure caught: two Sources for one item, or a share token kept in the Source.
+    vault = service[0]
+    index(vault)
+    already = len(_sources(vault))  # the fixture vault holds Sources of its own
+    info = _info()
+    shared = "https://video.example/s/abc123?share=tok1"
+    code, out, err = _save(service, capsys, shared, *_device(tmp_path, info=info))
+    assert code == 0, err
+    page = _source_path(out)
+    assert _front(vault, out)["url"] == LINK
+    assert "tok1" not in (vault / page).read_text(encoding="utf-8")
+    index(vault, page)
+
+    # Other bytes, so that only the address can say that the item is already kept.
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=info, media=MEDIA + b"!"))
+
+    assert code == 0 and out.startswith("Already saved:") and page in out
+    assert len(_sources(vault)) == already + 1
+
+
+@pytest.mark.parametrize(
+    ("link", "info"),
+    [
+        (LINK, _info(id="zzz999", webpage_url=LINK)),
+        (LINK, _info(webpage_url="https://video.example/watch?v=zzz999")),
+        (LINK, _info(extractor_key="OtherHost")),
+        ("https://unknown.example/clip", _info(extractor_key=None)),  # nothing but the link says whose item this is
+    ],
+    ids=["another-id", "another-page-address", "another-provider", "link-with-no-provider"],
+)
+def test_metadata_for_another_item_stops_before_any_request_to_the_service(service, capsys, tmp_path, link, info):
+    # Failure caught: a copy filed under the wrong link, or a sign-in made for a pair that cannot match.
+    calls = _Calls(service[1])
+
+    code, out, err = _save(service, capsys, link, *_device(tmp_path, info=info), "--kind", "video", client=calls)
+
+    assert code == 1 and "code: LINK_FILE_MISMATCH" in err and out == ""
+    assert not calls.entered and calls.calls == []
+
+
+def test_an_extractor_with_no_id_takes_the_metadata_id_only_when_its_page_address_is_the_link(service, capsys, tmp_path):
+    # Failure caught: a record that carries the id of another item.
+    vault = service[0]
+    index(vault)
+
+    info = _info(extractor_key="PageHost", webpage_url=NO_ID_LINK)
+
+    code, out, err = _save(service, capsys, NO_ID_LINK, *_device(tmp_path, info=info), "--kind", "video")
+
+    assert code == 0, err
+    front = _front(vault, out)
+    assert (front["link_provider"], front["provider_id"], front["url"]) == ("PageHost", "abc123", NO_ID_LINK)
+
+
+def test_an_extractor_with_no_id_files_untied_metadata_under_the_link_with_no_record_and_says_so(service, capsys, tmp_path):
+    # Failure caught: a record, a title or a release of protection taken from metadata that nothing ties to the link.
+    vault = service[0]
+    index(vault)
+    info = _info(
+        extractor_key="PageHost", webpage_url="https://pages.example/read/another-page", title="Another item's title"
+    )
+
+    code, out, err = _save(service, capsys, NO_ID_LINK, *_device(tmp_path, info=info), "--kind", "video")
+
+    assert code == 0, err
+    assert "not tied to the link" in out.splitlines()[0]
+    front = _front(vault, out)
+    assert front["url"] == NO_ID_LINK and "link_provider" not in front and front["title"] == "clip"
+    assert out.count("raw protected: yes") == 1  # `availability: public` is not trusted from untied metadata
+
+
+@pytest.mark.parametrize(
+    ("link", "args", "kind"),
+    [
+        ("https://posts.example/p/743933", [], "article"),
+        ("https://posts.example/p/743933", ["--kind", "video"], "video"),
+        (NO_ID_LINK, ["--kind", "book"], "book"),
+    ],
+    ids=["the-matched-row", "the-agents-kind-wins", "the-agents-kind-with-no-row"],
+)
+def test_the_kind_comes_from_the_agent_else_from_the_matched_row(service, capsys, tmp_path, link, args, kind):
+    # Failure caught: a kind that the code invents or overrides.
+    vault = service[0]
+    index(vault)
+
+    code, out, err = _save(service, capsys, link, *_device(tmp_path), *args)
+
+    assert code == 0, err
+    assert _front(vault, out)["source_type"] == kind
+
+
+def test_a_link_with_no_row_and_no_kind_stops_and_names_the_option(service, capsys, tmp_path):
+    # Failure caught: a kind that the command makes up for a media file, as the fallback row's note kind.
+    calls = _Calls(service[1])
+
+    code, out, err = _save(service, capsys, NO_ID_LINK, *_device(tmp_path), client=calls)
+
+    assert code == 1 and "code: KIND_REQUIRED" in err and "--kind" in err
+    assert not calls.entered
+
+
+def test_a_transport_stream_named_mp4_keeps_its_bytes_and_gets_its_true_type(service, capsys, tmp_path):
+    # Failure caught: a remux of the person's own file, which changes its hash.
+    vault = service[0]
+    index(vault)
+    stream = _transport_stream()
+
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, media=stream), "--kind", "video")
+
+    assert code == 0, err
+    page = vault / _source_path(out)
+    [original] = [p for p in page.parent.iterdir() if p.suffix in (".ts", ".mp4")]
+    assert original.suffix == ".ts" and original.read_bytes() == stream
+
+
+@pytest.mark.parametrize(
+    ("setup", "code"),
+    [
+        (lambda tmp_path: ["--file", str(tmp_path / "missing.mp4")], "FILE_UNREADABLE"),
+        (lambda tmp_path: [*_device(tmp_path)[:2], "--info", str(_text(tmp_path, "[1, 2]"))], "INFO_UNREADABLE"),
+        (lambda tmp_path: [*_device(tmp_path)[:2], "--discussion-scope", "a/b"], "OPTION_INVALID"),
+        (lambda tmp_path: [*_device(tmp_path)[:2], "--browser", "firefox"], "OPTION_INVALID"),
+        (lambda tmp_path: ["--kind", "video"], "OPTION_INVALID"),
+    ],
+    ids=["no-file", "info-not-an-object", "scope-not-a-segment", "login-with-a-file", "kind-without-a-file"],
+)
+def test_a_bad_local_input_stops_before_any_request_and_names_its_code(service, capsys, tmp_path, setup, code):
+    # Failure caught: a sign-in, or a half-made save, for an input that the device can already tell is wrong.
+    calls = _Calls(service[1])
+
+    exit_code, _out, err = _save(service, capsys, LINK, *setup(tmp_path), client=calls)
+
+    assert exit_code == 1 and f"code: {code}" in err and err.startswith("Not saved:")
+    assert not calls.entered
+
+
+def _text(tmp_path, text: str):
+    path = tmp_path / "info.json"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_a_link_only_note_does_not_stop_the_copy_and_the_first_line_says_the_note_stays(service, capsys, tmp_path):
+    # Failure caught: a copy that is refused because an earlier save kept only the link and a note.
+    vault = service[0]
+    already = len(_sources(vault))  # the fixture vault holds Sources of its own
+    source_filing(vault, "Earlier note", "my note", url=NO_ID_LINK)
+
+    code, out, err = _save(service, capsys, NO_ID_LINK, *_device(tmp_path), "--kind", "video")
+
+    assert code == 0, err
+    assert out.splitlines()[0].startswith("Saved:") and "The earlier note on this link stays." in out.splitlines()[0]
+    assert len(_sources(vault)) == already + 2
+
+
+def _comments(count: int = 3) -> list[dict]:
+    return [_comment(number) for number in range(1, count + 1)]
+
+
+def test_an_original_at_the_address_stops_before_any_ticket_and_files_no_discussion(service, capsys, tmp_path):
+    # Failure caught: bytes sent, or a discussion filed, for a link that is already saved.
+    vault = service[0]
+    index(vault)
+    info = _info(comments=_comments())
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=info))
+    assert code == 0, err
+    index(vault, _source_path(out))
+    pages = _evidence_pages(vault)
+    calls = _Calls(service[1])
+
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=info, media=MEDIA + b"!"), client=calls)
+
+    assert code == 0 and out.startswith("Already saved:")
+    assert calls.names == ["inspect_memory"] and _evidence_pages(vault) == pages
+
+
+def test_the_same_public_bytes_under_another_address_file_nothing_and_protected_bytes_keep_their_own_copy(
+    service, capsys, tmp_path
+):
+    # Failure caught: a discussion that no Source points to; a protected capture that reuses or discloses a public copy.
+    vault = service[0]
+    index(vault)
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=_info(comments=_comments())))
+    assert code == 0, err
+    first = _source_path(out)
+    index(vault, first, *[str(p.relative_to(vault)) for p in _evidence_pages(vault)])
+    other = "https://video.example/watch?v=def456"
+    other_info = _info(id="def456", webpage_url=other, comments=_comments())
+    calls = _Calls(service[1])
+
+    code, out, err = _save(service, capsys, other, *_device(tmp_path, info=other_info), client=calls)
+
+    assert code == 0 and out.startswith("Already saved: the same media is kept as") and first in out
+    assert calls.names == ["inspect_memory"] and len(_evidence_pages(vault)) == 1
+
+    code, out, err = _save(service, capsys, other, *_device(tmp_path, info={**other_info, "availability": "unlisted"}))
+
+    assert code == 0, err
+    assert out.startswith("Saved:") and _source_path(out) != first
+    assert raw_protection.PREFIX in _source_path(out) and len(_evidence_pages(vault)) == 2
+
+
+def test_a_save_that_fails_after_the_discussion_is_filed_reruns_to_one_page_and_one_pointing_source(
+    service, capsys, tmp_path
+):
+    # Failure caught: a duplicate discussion page, or one that no Source points to, after an interruption.
+    vault = service[0]
+    index(vault)
+    already = len(_sources(vault))  # the fixture vault holds Sources of its own
+    flaky = _FailsFirstSave(service[1])
+    info = _info(comments=_comments())
+
+    code, _out, _err = _save(service, capsys, LINK, *_device(tmp_path, info=info), client=flaky)
+    assert code == 1 and len(_evidence_pages(vault)) == 1
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=info), client=flaky)
+
+    assert code == 0, err
+    assert len(_evidence_pages(vault)) == 1 and len(_sources(vault)) == already + 1
+    assert "discussion" in _front(vault, out)
+    assert not list((state_paths.state_store_root() / "link-save").glob("*/*"))
+
+
+class _OlderService:
+    """The service's client, except that its pre-check reply lacks the discussion settings, as an older service's does."""
+
+    def __init__(self, client) -> None:
+        self.client = client
+
+    async def __aenter__(self):
+        await self.client.__aenter__()
+        return self
+
+    async def __aexit__(self, *exc):
+        return await self.client.__aexit__(*exc)
+
+    async def call_tool(self, name, arguments, **options):
+        result = await self.client.call_tool(name, arguments, **options)
+        if name == "inspect_memory":
+            body = result.structured_content
+            (body.get("result") if set(body) == {"result"} else body).pop("discussion")
+        return result
+
+
+def test_a_service_that_reports_no_discussion_settings_gets_the_file_alone_and_the_command_says_so(
+    service, capsys, tmp_path
+):
+    # Failure caught: a command that fails against an older service, or that drops the comments without a word.
+    vault = service[0]
+    index(vault)
+
+    code, out, err = _save(
+        service, capsys, LINK, *_device(tmp_path, info=_info(comments=_comments())), client=_OlderService(service[1])
+    )
+
+    assert code == 0, err
+    assert out.splitlines()[0].startswith("Saved:") and "does not keep a discussion" in out
+    assert not _evidence_pages(vault) and "discussion" not in _front(vault, out)
+
+
+@pytest.mark.parametrize(
+    ("availability", "protected"),
+    [("public", False), ("unlisted", True), ("subscriber_only", True), ("invented_value", True), (None, True)],
+)
+def test_only_a_public_item_is_filed_without_raw_protection(service, capsys, tmp_path, availability, protected):
+    # Failure caught: unlisted or paid content filed without owner-only protection.
+    vault = service[0]
+    index(vault)
+    info = _info(comments=_comments())
+    if availability is None:
+        del info["availability"]
+    else:
+        info["availability"] = availability
+
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=info))
+
+    assert code == 0, err
+    [discussion] = _evidence_pages(vault)
+    assert (raw_protection.PREFIX in _source_path(out), raw_protection.PREFIX in str(discussion)) == (protected, protected)
+
+
+def test_the_discussion_is_filed_where_the_service_says_and_where_the_agent_names(service, capsys, tmp_path):
+    # Failure caught: a discussion that ignores the owner's folder, or the agent's override of it.
+    vault = service[0]
+    index(vault)
+    info = _info(comments=_comments())
+
+    code, _out, err = _save(service, capsys, LINK, *_device(tmp_path, info=info))
+    assert code == 0, err
+    assert [p.relative_to(vault).parts[2:4] for p in _evidence_pages(vault)] == [("links", "discussions")]
+
+    other = "https://video.example/watch?v=def456"
+    code, _out, err = _save(
+        service, capsys, other, *_device(tmp_path, info={**info, "id": "def456", "webpage_url": other}, media=MEDIA + b"!"),
+        "--discussion-scope", "notes", "--discussion-category", "threads",
+    )
+    assert code == 0, err
+    assert ("notes", "threads") in [p.relative_to(vault).parts[2:4] for p in _evidence_pages(vault)]
+
+
+def test_nothing_but_the_record_and_the_reduced_comments_leaves_the_device(service, capsys, tmp_path, caplog):
+    # Failure caught: a leak of data that the person never meant to share: signed addresses, headers, cookies, thumbnails, author ids.
+    vault = service[0]
+    index(vault)
+    secrets = ["SIGNED-ADDRESS-SECRET", "HEADER-COOKIE-SECRET", "THUMBNAIL-SECRET", "AVATAR-SECRET", "AUTHOR-ID-SECRET"]
+    info = _info(
+        formats=[{"url": f"https://cdn.example/seg.ts?Signature={secrets[0]}", "http_headers": {"Cookie": secrets[1]}}],
+        thumbnails=[{"url": f"https://img.example/{secrets[2]}.jpg"}],
+        thumbnail=f"https://img.example/{secrets[2]}.jpg",
+        comments=[
+            _comment(
+                number,
+                author_id=secrets[4],
+                author_thumbnail=f"https://img.example/{secrets[3]}.png",
+                author_url=f"https://video.example/user/{secrets[4]}",
+            )
+            for number in (1, 2, 3)
+        ],
+    )
+    calls = _Calls(service[1])
+
+    with caplog.at_level("DEBUG"):
+        code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=info), client=calls)
+
+    assert code == 0, err
+    first, *rest = out.splitlines()
+    assert first == "Saved: clip.mp4 is kept with its link and 3 comments; nothing was downloaded."
+    assert "Diagnostics:" in rest and "dataset.query" in out
+    everything = [out, err, caplog.text, json.dumps(calls.calls)]
+    for root in (vault, state_paths.state_store_root()):
+        everything += [p.read_bytes().decode("latin-1") for p in root.rglob("*") if p.is_file() and p.suffix != ".mp4"]
+    haystack = "\n".join(everything)
+    assert not [secret for secret in secrets if secret in haystack]
+    assert "Comment 2" in haystack  # the reduced comments did arrive

@@ -26,7 +26,7 @@ Why not a second file in the same `save_source` call:
 
 Why Evidence: a JSON file in the Evidence tree gets a dataset card. A person or an agent can find the card and query the file (`openspec/specs/structured-source-preservation/spec.md`, "Dataset preservation creates a bound discovery card"). A JSON original in the Sources tree has no media type and stays opaque.
 
-How a reader reaches the comments: through the dataset card and `query_dataset`. Recall does not search them. Value search indexes only a dataset of at most 64 KiB (the same spec, the small-dataset requirement), and a discussion of 500 comments is larger. The output and the skill text say so (decision 11).
+How a reader reaches the comments: through the dataset card and `dataset.query`. Recall does not search them. Value search indexes only a dataset of at most 64 KiB (the same spec, the small-dataset requirement), and a discussion of 500 comments is larger. The output and the skill text say so (decision 11).
 
 Why a pointer field: it is machine-readable. The registry already has this shape. `transcripts` is a pointer that `carries: page-link` (`src/exomem/vocabulary/packs/core/page-fields.yaml:80`), so disclosure removes the link for a reader who may not see the target.
 
@@ -41,13 +41,13 @@ The command runs these steps in order:
 1. Check the media file and the metadata file on the device, and hash the media file.
 2. Run the pre-check, `sources.by_url`, with the canonical address. For a capture that is not raw-protected, send the hash too.
 3. Stop when a Source that keeps an original holds the address (decision 5), or when a Source already keeps the same bytes.
-4. Upload the media file as a held handle.
-5. Upload the discussion file and file it as Evidence.
+4. Upload the discussion file and file it as Evidence.
+5. Upload the media file as a held handle.
 6. Call `save_source` with the held handle, the link record and the discussion page.
 
-Step 4 comes before step 5, and step 3 before both. A media file over the limit, or a copy that is already kept, then leaves no discussion page that no Source points to.
+Step 3 comes before both, and the command checks the media file against the service's size limit before step 4. A media file over the limit, or a copy that is already kept, then leaves no discussion page that no Source points to. The discussion goes before the media file because a session may hold no more bytes than its largest single hold (`held_uploads.hold`): the small comments file cannot be held beside a media file. An upload that fails after step 4 leaves the page, and a rerun of the same command reuses it.
 
-When a Source already keeps the same bytes, `save_source` answers `already_stored` and writes nothing new (`src/exomem/client_artifacts.py:1419-1432`). The earlier Source cannot take a `discussion` pointer (decision 1). So the command files no discussion for it. Step 2 asks the question before step 5, so the answer is known before any Evidence is written.
+When a Source already keeps the same bytes, `save_source` answers `already_stored` and writes nothing new (`src/exomem/client_artifacts.py:1419-1432`). The earlier Source cannot take a `discussion` pointer (decision 1). So the command files no discussion for it. Step 2 asks the question before step 4, so the answer is known before any Evidence is written.
 
 The service matches bytes only for a capture that is not raw-protected (`client_artifacts.py:1391-1400`). A raw-protected capture always stores its own copy, so it files its own discussion.
 
@@ -150,7 +150,7 @@ The Source kind is a slug. The agent sets it with `--kind`, from the guidance in
 
 ### 11. Output
 
-The first line states what was filed, from the file the person gave, with the comments kept and the comments left out. When an earlier note for the link stays, it says so. The diagnostics follow it, marked as diagnostics, and hold the Source path, the discussion page path, the raw-protection state and any note. They also say that the comments are read through the dataset card and `query_dataset`, and that recall does not search them.
+The first line states what was filed, from the file the person gave, with the comments kept and the comments left out. When an earlier note for the link stays, it says so. The diagnostics follow it, marked as diagnostics, and hold the Source path, the discussion page path, the raw-protection state and any note. They also say that the comments are read through the dataset card and `dataset.query`, and that recall does not search them.
 
 ### 12. The MCP route and the tool text
 
@@ -174,7 +174,7 @@ The load target is the one that `add-link-capture` states: 10,000 tenants, one c
 
 ## Risks and trade-offs
 
-- **Comments are not recalled.** They sit behind a dataset card and `query_dataset`. A person who asks a general question does not see them. This is stated in the output and the skill text.
+- **Comments are not recalled.** They sit behind a dataset card and `dataset.query`. A person who asks a general question does not see them. This is stated in the output and the skill text.
 - **Comments name third parties.** The file keeps display names and text. A login-bound or unlisted item stays raw-protected, and the pointer is hidden from a reader who may not see the page.
 - **A rerun after cache loss.** The discussion file of one run holds the same bytes when the metadata gives an `epoch`; the service may then match the page by hash. Without an `epoch` a new capture time gives new bytes, and a second page can follow. The cache folder lives until the save is confirmed.
 - **The concurrent same-bytes save** of decision 2 leaves one discussion page without a pointer. It is rare for one person's service, and the first line names the page.
