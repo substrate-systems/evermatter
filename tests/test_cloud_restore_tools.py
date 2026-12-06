@@ -754,7 +754,7 @@ def test_a_file_the_backup_excludes_is_reported_and_never_judged(tmp_path: Path)
     (restored / "custody.db").write_bytes(b"committed custody")
 
     result, out = _judge(
-        tmp_path, restored, reference, root="/data/host", excludes=_manifests().CATALOGUE_BACKUP_EXCLUDES
+        tmp_path, restored, reference, root="/data/host", excludes=_manifests().STATE_BACKUP_EXCLUDES
     )
 
     assert result.returncode == 0, result.stdout + result.stderr
@@ -781,7 +781,7 @@ def test_an_exclude_pattern_shields_only_what_restic_would_skip(tmp_path: Path, 
     restored.mkdir()
     (restored / "kept.md").write_bytes(b"kept")
 
-    result, _ = _judge(tmp_path, restored, reference, root=root, excludes=_manifests().CATALOGUE_BACKUP_EXCLUDES)
+    result, _ = _judge(tmp_path, restored, reference, root=root, excludes=_manifests().STATE_BACKUP_EXCLUDES)
 
     assert result.returncode == 3, result.stdout + result.stderr
     assert "missing=1" in result.stdout and "excluded=0" in result.stdout
@@ -911,11 +911,11 @@ def test_hash_ctime_records_each_entrys_own_change_time(tmp_path: Path) -> None:
 def test_exclude_patterns_print_cellctls_own_list(capsys) -> None:
     # Loading the script puts cellctl on the path; the import must come after it.
     manifests = _manifests()
-    from cellctl.manifests import CATALOGUE_BACKUP_EXCLUDES
+    from cellctl.manifests import STATE_BACKUP_EXCLUDES
 
     assert manifests.main(["exclude-patterns"]) == 0
 
-    assert capsys.readouterr().out.splitlines() == list(CATALOGUE_BACKUP_EXCLUDES)
+    assert capsys.readouterr().out.splitlines() == list(STATE_BACKUP_EXCLUDES)
 
 
 RESTORE_LOG = (

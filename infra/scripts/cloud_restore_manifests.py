@@ -54,7 +54,6 @@ from cellctl.backup_window import (  # noqa: E402
 # pods match what Pod Security and cell admission already admit for its Jobs.
 from cellctl.manifests import (  # noqa: E402
     BACKUP_PATHS,
-    CATALOGUE_BACKUP_EXCLUDES,
     HOLD_ANNOTATION,
     JOB_KIND_LABEL,
     JOB_KIND_ORIGINAL_OFFER,
@@ -65,6 +64,7 @@ from cellctl.manifests import (  # noqa: E402
     ORIGINAL_OFFER_REQUEST_FIELDS,
     RESTIC_VERIFICATION_JOB_NAME_RE,
     SNAPSHOT_ID_RE,
+    STATE_BACKUP_EXCLUDES,
     CellManifestSpec,
     _container_security_context,
     _pod_security_fields,
@@ -719,7 +719,7 @@ def main(argv: list[str]) -> int:
         elif args.command == "restore-job-selector":
             print(f"{JOB_KIND_LABEL}={JOB_KIND_RESTORE}")
         elif args.command == "exclude-patterns":
-            for pattern in CATALOGUE_BACKUP_EXCLUDES:
+            for pattern in STATE_BACKUP_EXCLUDES:
                 print(pattern)
         else:
             print(" ".join(BACKUP_PATHS))
