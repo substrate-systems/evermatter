@@ -979,8 +979,10 @@ def observe_memory(
             if op == "insert" and error.code == semantic_writes.PROFILE_PREVIEW_REQUIRED:
                 raise _insert_preview_refusal(
                     error.code,
-                    "a profile page changes only from a reviewed preview, and an insert carries none.",
+                    "a profile page changes only from a reviewed preview, "
+                    "and an insert carries none.",
                     positioned=position_unit is not None,
+                    profile_known=True,
                 ) from error
             raise ObserveMemoryError(error.code, error.reason) from error
 
@@ -2102,6 +2104,7 @@ def _require_edit_request(
                 "INVALID_OBSERVE_INPUT",
                 "validate_only previews a supersede or assess, not an insert.",
                 positioned=unit is not None or unit_ref is not None,
+                profile_known=False,
             )
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
@@ -2390,17 +2393,25 @@ def _core_kinds_remediation() -> str:
     return f"Pass `kind` with a core rich kind ({', '.join(kinds)}) or one this vault defines."
 
 
-def _insert_preview_refusal(code: str, reason: str, *, positioned: bool) -> OpError | ObserveMemoryError:
+def _insert_preview_refusal(
+    code: str, reason: str, *, positioned: bool, profile_known: bool,
+) -> OpError | ObserveMemoryError:
     """The refusal of an insert that needs a preview, which an insert cannot have.
 
     An insert that names no position is an add, so the add preview is its preview and the retry. A
     positioned insert has none: a preview that names a unit previews an update, not an insert.
+    `profile_known` is False where the page has not been read, so the refusal also names the plain
+    insert that any other page takes without a preview.
     """
     if positioned:
+        other_pages = "" if profile_known else (
+            " On a page that is not a profile, send the insert without validate_only:"
+            " it needs no preview."
+        )
         return ObserveMemoryError(
             code,
             f"{reason} An insert at a position has no preview: leave out `unit` and `unit_ref` "
-            "to add the line to its section, and preview that.",
+            f"to add the line to its section, and preview that.{other_pages}",
         )
     preview = capabilities.active_call_text("observe_memory", {"operation": "validate"})
     return OpError(
