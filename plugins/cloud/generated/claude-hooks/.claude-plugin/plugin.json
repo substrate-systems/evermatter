@@ -11,7 +11,7 @@
   "repository": "https://github.com/substrate-systems/evermatter",
   "privacyPolicyUrl": "https://evermatter.ai/privacy",
   "supportUrl": "https://evermatter.ai/support",
-  "documentationUrl": "https://github.com/substrate-systems/evermatter/blob/main/QUICKSTART.md",
+  "documentationUrl": "https://evermatter.ai/docs",
   "termsOfServiceUrl": "https://evermatter.ai/terms",
   "icon": "./assets/icon.png",
   "license": "Apache-2.0",

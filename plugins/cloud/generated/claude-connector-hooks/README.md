@@ -34,7 +34,7 @@ Adds Evermatter's lifecycle hooks and skills to an Evermatter connection your ac
 
 Publisher: Substrate Systems OÜ.
 
-[Documentation](https://github.com/substrate-systems/evermatter/blob/main/QUICKSTART.md) · [Privacy policy](https://evermatter.ai/privacy) · [Terms of service](https://evermatter.ai/terms) · [Support](https://evermatter.ai/support)
+[Documentation](https://evermatter.ai/docs) · [Privacy policy](https://evermatter.ai/privacy) · [Terms of service](https://evermatter.ai/terms) · [Support](https://evermatter.ai/support)
 
 ## Claude lifecycle hooks
 

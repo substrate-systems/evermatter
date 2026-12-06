@@ -62,7 +62,7 @@
   "privacy": "https://evermatter.ai/privacy",
   "terms": "https://evermatter.ai/terms",
   "support": "https://evermatter.ai/support",
-  "documentation": "https://github.com/substrate-systems/evermatter/blob/main/QUICKSTART.md",
+  "documentation": "https://evermatter.ai/docs",
   "license": "Apache-2.0",
   "keywords": [
     "memory",
