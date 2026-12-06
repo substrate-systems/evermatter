@@ -764,11 +764,19 @@ waited out.
       "semantic_corpus": "waiting"
     },
     "cutover_ready": false,
+    "applicable": true,
     "standby": true,
     "carried_from_standby": []
   }
 }
 ```
+
+`applicable` is true on a standby and on a worker promoted from one. A process that
+is neither, such as a Cloud cell, a one-worker service or a cold-started worker,
+has no cutover: no component of it ever leaves `waiting`. It reports
+`"applicable": false` and every component as `not_applicable`, with
+`cutover_ready` false. Read `not_applicable` as "no warm-up is running", not as a
+stalled one.
 
 Adoption is what makes the promoted worker's first governed write incremental:
 it proves the inherited sidecar against disk and makes that checkpoint this

@@ -376,10 +376,12 @@ def unready_reason(payload: Any) -> str | None:
         cutover = payload.get("cutover")
         components = cutover.get("components") if isinstance(cutover, dict) else None
         if isinstance(components, dict):
+            # `not_applicable` is a one-worker process's answer: it has no cutover, so it waits on nothing.
+            # The literal is the readiness contract's token; this supervisor cannot import the other release's module.
             waiting = [
                 name
                 for name, state in components.items()
-                if isinstance(name, str) and state != "ready"
+                if isinstance(name, str) and state != "ready" and state != "not_applicable"
             ]
             if waiting:
                 value = waiting[0]

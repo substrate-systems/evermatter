@@ -856,6 +856,25 @@ def test_runtime_readiness_publishes_the_live_cutover_block(monkeypatch) -> None
         readiness.reset()
 
 
+def test_a_one_worker_process_publishes_its_cutover_block_as_not_applicable() -> None:
+    """A Cloud cell is no standby, and only a standby moves a component out of `waiting`. Its readiness used to
+    show a never-ending warm-up that nothing was running."""
+    from exomem import readiness, runtime_readiness, service_standby
+
+    service_standby.reset_for_tests()
+    readiness.reset()
+    try:
+        snapshot = runtime_readiness.runtime_readiness(mcp_tool_surface_sha256="a" * 64)
+        cutover = snapshot["cutover"]
+        assert cutover["applicable"] is False
+        assert cutover["standby"] is False
+        assert cutover["cutover_ready"] is False
+        assert set(cutover["components"].values()) == {"not_applicable"}
+    finally:
+        service_standby.reset_for_tests()
+        readiness.reset()
+
+
 @pytest.mark.parametrize("state", ["running", "deferred", "finished", "skipped", "failed", None])
 def test_runtime_readiness_publishes_the_matrix_warm_state_and_nothing_before_activation(state) -> None:
     """The unattended install tells a worker that predates the field (no key) from one that is
