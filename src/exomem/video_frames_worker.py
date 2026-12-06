@@ -358,6 +358,17 @@ def _child(vault: Path) -> int:
     from .vault import VaultPathError, resolve_under_vault
 
     request = _read_message(sys.stdin.buffer, _Request, lambda: None)
+    from . import layout
+
+    # The child is its own process, and no vault resolution runs in it. Unbound, it would read a `root` vault's
+    # managed paths under the `nested` root.
+    try:
+        layout.bind(vault)
+    except Exception as failure:  # noqa: BLE001 - the store's read errors are open-ended; the parent reports the code
+        code = str(getattr(failure, "code", None) or type(failure).__name__)[:64]
+        sys.stdout.buffer.write(_wire(_Error(code=code, reason=f"the layout of this vault could not be read ({code})")))
+        sys.stdout.buffer.flush()
+        return 0
     lock = _VaultLock(worker_lock_path(vault))
     if not lock.acquire():
         sys.stdout.buffer.write(_wire(_Error(code="VIDEO_BUSY", reason="the vault media worker is busy; retry later")))

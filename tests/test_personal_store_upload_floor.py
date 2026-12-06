@@ -151,7 +151,7 @@ def test_indexable_original_needs_room_for_its_search_rows(
     target = "Knowledge Base/Evidence/Tests/Minutes/catalogue.md"
 
     def catalogued():
-        with closing(connection.open_reader(connection.store_path(served), governed=False)) as reader:
+        with closing(connection.open_reader(connection.store_path(served))) as reader:
             return reader.execute("SELECT pages.path FROM tri JOIN pages ON pages.rowid = tri.rowid "
                                   "WHERE tri MATCH ? AND pages.path = ?", ("a123", target)).fetchall()
 
@@ -281,7 +281,7 @@ def test_unindexed_move_reserves_wal_for_retiring_the_source_catalogue(
         free[0] = floor + 128 * floor
         derive_again(served, writer)
         assert wal.stat().st_size - wal_size > headroom
-        with closing(connection.open_reader(database, governed=False)) as current:
+        with closing(connection.open_reader(database)) as current:
             assert current.execute("SELECT path FROM pages WHERE path IN (?, ?)", (source, destination)).fetchall() == []
 
 

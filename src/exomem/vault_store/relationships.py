@@ -395,7 +395,7 @@ def orphaned_units(tx: Connection) -> Iterator[UnitIdentity]:
     bound = tx.execute(
         f"WITH held AS (SELECT DISTINCT parent_path FROM {units}),"
         " present AS (SELECT s.parent_path,s.parent_ref,s.anchor FROM held"
-        f" CROSS JOIN {trusted_views.source(tx, 'semantic_units')} s ON s.parent_path=held.parent_path"
+        " CROSS JOIN semantic_units s ON s.parent_path=held.parent_path"
         f" JOIN {trusted_views.source(tx, 'store_pages_meta')} p ON p.path=s.parent_path AND p.sha256=s.parent_source_hash"
         " WHERE s.anchor IS NOT NULL GROUP BY s.parent_path,s.parent_ref,s.anchor HAVING COUNT(*)=1)"
         f" SELECT u.id,u.parent_path,u.anchor,u.parent_ref FROM {units} u"

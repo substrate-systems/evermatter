@@ -390,7 +390,7 @@ def _delete_file_local(
     stored_checks = (
         None
         if store_writer is None
-        else store_targets.inbound_links(vault_root, list(filing_paths), governed=True)
+        else store_targets.inbound_links(vault_root, list(filing_paths))
     )
     stored_check = None if stored_checks is None else stored_checks[source_rel]
     inbound_all = []

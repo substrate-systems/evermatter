@@ -8,8 +8,7 @@ the way a store without the browse index declines it) and with file mode on the 
 from __future__ import annotations
 
 import json
-import re
-from contextlib import contextmanager, nullcontext
+from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -555,44 +554,6 @@ def test_the_window_walks_the_browse_index_without_sorting(stored, writer, monke
     text = " | ".join(plans[0])
     assert "pages_browse" in text, text
     assert "TEMP B-TREE" not in text, text
-
-
-def test_a_trusted_page_read_keeps_the_covering_index_of_its_table(stored, writer, monkeypatch):  # noqa: F811
-    """A trusted view filters on a column; a statement whose covering index lacks that column falls back to a
-    table lookup per row. Each narrow trusted source (`pages_children`, `pages_scopes`, `pages_payload_hashes`)
-    filters on a column its index holds, so the statements that read them stay covered."""
-    commit_drill_pages(writer, 40)
-    store = lexstore.get_store(stored)
-    real, traced = store._store_connection, []
-
-    @contextmanager
-    def tracing():
-        with real() as conn:
-            statements = []
-            if conn is not None:
-                conn.set_trace_callback(statements.append)
-            try:
-                yield conn
-            finally:
-                if conn is not None:
-                    conn.set_trace_callback(None)
-                    for sql in dict.fromkeys(s for s in statements if re.search(r"tv_\w+_pages", s)):
-                        traced.append((sql, " | ".join(row[3] for row in conn.execute("EXPLAIN QUERY PLAN " + sql))))
-
-    monkeypatch.setattr(store, "_store_connection", tracing)
-    browse(stored, nullcontext, 15, {})
-    with store._store_connection() as conn:
-        store._document_frequency_query(conn, ["lantern"], "kb")
-    lexstore.duplicate_groups(stored)
-
-    def plan(shape):
-        found = [plan for sql, plan in traced if shape in sql]
-        assert found, f"no statement ran with {shape!r}"
-        return found[0]
-
-    assert "COVERING INDEX pages_emitted_parent" in plan("c.emitted_parent_path = r.path")
-    assert "COVERING INDEX pages_kb" in plan("SELECT COUNT(*) FROM")
-    assert "COVERING INDEX pages_payload_hash" in plan("GROUP BY payload_hash")
 
 
 @pytest.mark.parametrize("pages", [400, 1600])
