@@ -451,7 +451,7 @@ class CreateNote(Wire):
     type: str | None = None
     project: str | None = Field(default=None, description="The note's project key; a new one registers itself.")
     projects: list[str] | None = Field(default=None, description="The note's project keys; a new one registers itself.")
-    sources: list[str] | None = Field(default=None, description="Titles of the pages this draws from.")
+    sources: list[str] | None = Field(default=None, description="Page titles, or the path a save_source reply gave.")
     tags: list[str] | None = None
     fields: dict[str, Any] | None = Field(default=None, description="Type-specific metadata, such as severity or hypothesis.")
     unlinked_reason: str | None = _UNLINKED
@@ -822,7 +822,7 @@ def _supersede_note(wire: dict[str, Any], ctx: Context) -> Translated:
 class SaveSource(Wire):
     title: str
     source_kind: str | None = Field(default=None, description="What the material is, as an open slug such as contract.")
-    content: str | None = Field(default=None, description="The original text; attached files go in `files`.")
+    content: str | None = Field(default=None, description="The original text. Send it or files, not both.")
     url: str | None = None
     files: list[FileHandle] | None = Field(default=None, description="Attached files, up to eight.")
     domain: str | None = None
@@ -1088,7 +1088,7 @@ class AddRecord(Wire):
     )
     body: str | None = None
     hold: bool | None = None
-    held: str | None = None
+    held: str | None = Field(default=None, description="Full held id from inspect_memory records.inspect, never a prefix.")
     effective_at: str | None = Field(default=None, description=_EFFECTIVE_AT)
     sensitivity: list[str] | None = Field(
         default=None,

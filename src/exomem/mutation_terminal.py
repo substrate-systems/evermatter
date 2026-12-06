@@ -3068,6 +3068,10 @@ def project_terminal(
     semantic_compilation = _semantic_compilation_projection(leaf)
     if semantic_compilation is not None:
         compact["semantic_compilation"] = semantic_compilation
+    cite_as = leaf.get("cite_as") if isinstance(leaf, Mapping) else None
+    if isinstance(cite_as, list) and cite_as and all(isinstance(page, str) for page in cite_as):
+        # The saved Source pages a note cites by path; `save_source` names them (`op_capture_source`).
+        compact["cite_as"] = list(cite_as)
     if "vocabulary_sync" in result or "vocabulary_advisory" in result:
         from .vocabulary_delivery import public_projection
 
