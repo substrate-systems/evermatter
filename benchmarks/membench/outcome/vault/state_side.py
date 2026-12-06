@@ -50,7 +50,9 @@ def drop_copied_store_mode(vault: Path) -> dict | None:
         has_mode = probe.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'store_mode'"
         ).fetchone()
-        row = probe.execute("SELECT mode, revision FROM store_mode").fetchone() if has_mode else None
+        row = (
+            probe.execute("SELECT mode, revision FROM store_mode").fetchone() if has_mode else None
+        )
     probe.close()
     if row is None or row[0] != "store":
         return None
@@ -61,7 +63,10 @@ def drop_copied_store_mode(vault: Path) -> dict | None:
             objects = tx.execute("SELECT count(*) FROM store_mode_objects").fetchone()[0]
             # A private helper on purpose: it is the one definition of what store mode put in the store.
             rollback._drop_store_mode(
-                tx, vault, revision=row[1] + 1, why="serve the outcome suite's copy from its frozen files"
+                tx,
+                vault,
+                revision=row[1] + 1,
+                why="serve the outcome suite's copy from its frozen files",
             )
     return {"revision": row[1], "objects": objects}
 
