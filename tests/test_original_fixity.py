@@ -327,6 +327,10 @@ def test_a_kept_copy_that_is_a_link_or_hashes_to_other_bytes_writes_nothing_unti
     [finding] = _findings(vault)
     assert [step["refused"] for step in finding.meta["route"] if step["source"] == "kept_copy"] == [code]
     assert not os.path.lexists(kept)  # every row of the digest refused it: the sweep removes it
+    original_fixity.run_pass(vault, budget=0)
+    [finding] = _findings(vault)
+    # The refusal outlives its copy: without it the operator's runbook would say to repeat the same offer.
+    assert [step["refused"] for step in finding.meta["route"] if step["source"] == "kept_copy"] == [code]
 
     _offer(vault)  # a new offer is a new file, which fixity tries again
 

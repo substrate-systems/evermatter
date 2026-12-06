@@ -1751,9 +1751,9 @@ def _fix(state: str) -> str:
                 "Cloud, ask support to restore it from a backup. Evermatter restores a missing original only from a "
                 "kept copy, because the deletion may be deliberate. A kept copy, from support's offer or a failed "
                 "repair, restores it on the next check. A kept_copy entry marked refused names a copy that the check "
-                "will not use again until a new offer. One marked failed names a copy that the check could not read; "
-                "one with a code names a copy that verified but could not be written into place, for example for "
-                "want of space. The next check tries either again.")
+                "will not use again until a new offer. One marked failed names a copy that the check could not read "
+                "into place, for example for want of space; one with a code names a copy that verified but could not "
+                "be written into place, for example while the vault was busy. The next check tries either again.")
     return ("Restore the file from a backup, or copy a candidate from the route after checking its SHA-256. "
             "On Evermatter Cloud, ask support to restore it from a backup. "
             "A replica entry names an encrypted object in a store: decrypt it with the identity of its key version. "
