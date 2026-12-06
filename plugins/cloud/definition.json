@@ -32,6 +32,11 @@
     "openai.zip": ["exomem-cloud-openai.zip"]
   },
   "edition_identities": {
+    "claude": {
+      "shared_references": true,
+      "max_text_bytes": 512000,
+      "max_text_bytes_reason": "The Claude directory refuses a new plugin from an unverified organization with more than 500 KiB of non-image text, so this edition ships one copy of the references, in the core skill."
+    },
     "claude-hooks": {
       "listed": false,
       "display_name": "Evermatter",

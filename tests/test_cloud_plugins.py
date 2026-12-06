@@ -4,6 +4,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -457,8 +458,11 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
     )
     assert release["profile"] == "product-cloud"
     for name in ("evermatter", *(str(item["name"]) for item in workflow_skills.list_skills())):
-        payload = package_skills.skill_payload(name)
         for provider in ("claude", "openai"):
+            # The directory edition links the core skill's references instead of copying them.
+            payload = package_skills.skill_payload(
+                name, shared_references=provider == "claude" and name != "evermatter"
+            )
             for relative, content in payload.items():
                 assert (
                     tmp_path / provider / "skills" / name / relative
@@ -469,12 +473,41 @@ def test_cloud_packages_share_complete_canonical_skill_bytes(tmp_path: Path) -> 
                 not name.startswith("/") and ".." not in Path(name).parts
                 for name in archive.namelist()
             )
+            owner = "evermatter" if provider == "claude" else "evermatter-capture"
             assert (
-                archive.read("skills/evermatter-capture/references/writing.md")
-                == (
-                    tmp_path / provider / "skills/evermatter-capture/references/writing.md"
-                ).read_bytes()
+                archive.read(f"skills/{owner}/references/writing.md")
+                == (tmp_path / provider / f"skills/{owner}/references/writing.md").read_bytes()
             )
+
+
+def test_directory_edition_workflow_skills_link_the_core_references(tmp_path: Path) -> None:
+    cloud_plugins.build_packages(ROOT, tmp_path)
+    package = tmp_path / "claude"
+    limit = json.loads((ROOT / "plugins/cloud/definition.json").read_text())[
+        "edition_identities"
+    ]["claude"]["max_text_bytes"]
+    image_suffixes = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
+    assert sum(
+        path.stat().st_size
+        for path in package.rglob("*")
+        if path.is_file() and path.suffix.lower() not in image_suffixes
+    ) <= limit
+    for item in workflow_skills.list_skills():
+        skill = package / "skills" / str(item["name"])
+        assert not (skill / "references").exists()
+        text = (skill / "SKILL.md").read_text()
+        # A link to the skill's own folder would dangle, as no copy ships there.
+        assert "](references/" not in text
+        for target in re.findall(r"\]\((\.\./evermatter/references/[\w-]+\.md)", text):
+            assert (skill / target).is_file()
+    # The other editions keep a full copy in each workflow skill.
+    assert (tmp_path / "claude-hooks/skills/evermatter-capture/references/writing.md").is_file()
+
+
+def test_directory_edition_refuses_text_over_its_limit(tmp_path: Path) -> None:
+    cloud_plugins.build_packages(ROOT, tmp_path)
+    with pytest.raises(ValueError, match="non-image"):
+        cloud_plugins._validate_claude_directory(tmp_path / "claude", max_text_bytes=1000)
 
 
 def test_cloud_packages_are_deterministic_and_drift_is_rejected(tmp_path: Path) -> None:
