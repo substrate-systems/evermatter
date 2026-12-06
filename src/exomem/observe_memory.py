@@ -1805,6 +1805,7 @@ def _plan_stored_relationships(
 def _relationship_end_missing() -> ObserveMemoryError:
     return ObserveMemoryError(
         "RELATIONSHIP_END_NOT_FOUND", "the relationship target is unavailable",
+        "Name each link's page by the title, path or memory ref of a page that exists and that you can read.",
     )
 
 
