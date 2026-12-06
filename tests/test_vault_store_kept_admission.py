@@ -22,7 +22,7 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import semantic_contract, writer_lease
+from exomem import context_refs, semantic_contract, writer_lease
 from exomem import structured_collections as collections
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, export, preview, runtime
@@ -459,7 +459,9 @@ def test_a_kept_view_decision_is_the_fresh_decision_after_each_change(served, wr
             ("withhold the collection from the restricted audience",
              lambda: scope.write_text(policy_text.replace("tags: [secret]", 'paths: ["Records/Work/**"]')), True, None),
             ("restore the policy", lambda: scope.write_text(policy_text), True, None),
-            ("tombstone a row", lambda: tombstones.add(collections.record_ref(CID, changed)), True, None),
+            # `tombstoned_paths` returns each tombstone in the stored spelling, so the stand-in does too.
+            ("tombstone a row", lambda: tombstones.add(context_refs.stored(collections.record_ref(CID, changed))),
+             True, None),
             ("lift the tombstone", tombstones.clear, True, None),
             # No verdict reads the Planning values today: a manifest parse validates saved views with them.
             ("register a vault Planning value", register_a_planning_value, False, True),

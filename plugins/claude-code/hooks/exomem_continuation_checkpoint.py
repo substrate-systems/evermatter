@@ -64,7 +64,7 @@ MEMORY_CITATION_GUIDANCE = (
     "visible fallback when the title is unusable; keep the canonical "
     "evermatter://memory/<uuid> ref for tool arguments, durable machine state, "
     "and machine-readable automation; show it only when the user explicitly "
-    "asks for it or the identifier itself is being inspected or debugged; "
+    "asks or the identifier itself is being inspected or debugged; "
     "do not embed the canonical ref as a Markdown link target; use a plain "
     "title-first citation"
 )
