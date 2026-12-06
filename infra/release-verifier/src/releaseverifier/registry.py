@@ -51,10 +51,10 @@ class Registry:
         self._client = client
         self._tokens: dict[str, str] = {}
 
-    def _token(self, path: str) -> str:
+    def _token(self, path: str, deadline: float | None = None) -> str:
         if path not in self._tokens:
             query = urlencode({"service": REGISTRY_HOST, "scope": f"repository:{path}:pull"})
-            response = self._read(f"https://{REGISTRY_HOST}/token?{query}", cap=_TOKEN_CAP)
+            response = self._read(f"https://{REGISTRY_HOST}/token?{query}", cap=_TOKEN_CAP, deadline=deadline)
             try:
                 self._tokens[path] = json.loads(response.body)["token"]
             except (ValueError, KeyError, TypeError) as error:
@@ -62,10 +62,11 @@ class Registry:
         return self._tokens[path]
 
     def _read(
-        self, url: str, *, cap: int, method: str = "GET", headers: dict[str, str] | None = None
+        self, url: str, *, cap: int, method: str = "GET", headers: dict[str, str] | None = None,
+        deadline: float | None = None,
     ) -> Fetched:
         try:
-            response = fetch(self._client, url, cap=cap, method=method, headers=headers)
+            response = fetch(self._client, url, cap=cap, method=method, headers=headers, deadline=deadline)
         except FetchError as error:
             raise RegistryError(str(error)) from error
         if response.status not in (200, 404):
@@ -73,15 +74,18 @@ class Registry:
         return response
 
     def _registry_read(
-        self, path: str, suffix: str, *, accept: str, cap: int, method: str = "GET"
+        self, path: str, suffix: str, *, accept: str, cap: int, method: str = "GET",
+        deadline: float | None = None,
     ) -> Fetched:
-        headers = {"Authorization": f"Bearer {self._token(path)}", "Accept": accept}
-        return self._read(f"https://{REGISTRY_HOST}/v2/{path}/{suffix}", cap=cap, method=method, headers=headers)
+        headers = {"Authorization": f"Bearer {self._token(path, deadline)}", "Accept": accept}
+        return self._read(f"https://{REGISTRY_HOST}/v2/{path}/{suffix}", cap=cap, method=method,
+                          headers=headers, deadline=deadline)
 
-    def resolve_digest(self, repository: str, tag: str) -> str | None:
+    def resolve_digest(self, repository: str, tag: str, deadline: float | None = None) -> str | None:
         """Return the digest that the tag names now, or None when the repository has no such tag."""
         path = split_repository(repository)
-        response = self._registry_read(path, f"manifests/{tag}", accept=_INDEX_TYPES, cap=_MANIFEST_CAP, method="HEAD")
+        response = self._registry_read(path, f"manifests/{tag}", accept=_INDEX_TYPES, cap=_MANIFEST_CAP,
+                                       method="HEAD", deadline=deadline)
         if response.status == 404:
             return None
         digest = response.headers.get("Docker-Content-Digest", "")
@@ -89,13 +93,16 @@ class Registry:
             raise RegistryError(f"{repository}:{tag} answered no usable content digest")
         return digest
 
-    def family_bundles(self, repository: str, digest: str, predicate_type: str) -> list[bytes]:
+    def family_bundles(
+        self, repository: str, digest: str, predicate_type: str, deadline: float | None = None
+    ) -> list[bytes]:
         """Return the bundles that beside the image carry the predicate type, or an empty list when none exist yet."""
         path = split_repository(repository)
         if _DIGEST.fullmatch(digest) is None:
             raise RegistryError(f"{digest} is not a sha256 digest")
         fallback_tag = digest.replace(":", "-")
-        index = self._registry_read(path, f"manifests/{fallback_tag}", accept=_INDEX_TYPES, cap=_MANIFEST_CAP)
+        index = self._registry_read(path, f"manifests/{fallback_tag}", accept=_INDEX_TYPES,
+                                    cap=_MANIFEST_CAP, deadline=deadline)
         if index.status == 404:
             return []
         try:
@@ -107,19 +114,21 @@ class Registry:
             ]
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise RegistryError(f"the fallback index of {repository}@{digest} is malformed") from error
-        return [self._bundle(path, manifest_digest) for manifest_digest in matching[:MAX_BUNDLES]]
+        return [self._bundle(path, manifest_digest, deadline) for manifest_digest in matching[:MAX_BUNDLES]]
 
-    def _bundle(self, path: str, manifest_digest: str) -> bytes:
+    def _bundle(self, path: str, manifest_digest: str, deadline: float | None = None) -> bytes:
         if _DIGEST.fullmatch(manifest_digest) is None:
             raise RegistryError(f"{manifest_digest} is not a sha256 digest")
-        manifest = self._registry_read(path, f"manifests/{manifest_digest}", accept=_MANIFEST_TYPE, cap=_MANIFEST_CAP)
+        manifest = self._registry_read(path, f"manifests/{manifest_digest}", accept=_MANIFEST_TYPE,
+                                       cap=_MANIFEST_CAP, deadline=deadline)
         try:
             blob_digest = json.loads(manifest.body)["layers"][0]["digest"]
         except (ValueError, KeyError, IndexError, TypeError) as error:
             raise RegistryError(f"the bundle manifest {manifest_digest} has no layer") from error
         if _DIGEST.fullmatch(blob_digest) is None:
             raise RegistryError(f"{blob_digest} is not a sha256 digest")
-        blob = self._registry_read(path, f"blobs/{blob_digest}", accept="*/*", cap=_BUNDLE_CAP)
+        blob = self._registry_read(path, f"blobs/{blob_digest}", accept="*/*", cap=_BUNDLE_CAP,
+                                   deadline=deadline)
         if blob.status == 404:
             raise RegistryError(f"the bundle blob {blob_digest} is missing")
         return blob.body

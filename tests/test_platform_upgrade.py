@@ -230,6 +230,14 @@ class Recorded:
                     0, "infra/contracts/active-secret-registry-v1.json\n" if self.secret_changed else "")
             case "git":
                 return pu.Completed(0)
+            case "uv" if "-c" in argv:
+                # The cell label render runs for real against the repository's own cellctl sources.
+                result = subprocess.run(
+                    [sys.executable, "-c", argv[argv.index("-c") + 1]],
+                    capture_output=True, text=True, check=False,
+                    env={**os.environ, "PYTHONPATH": os.pathsep.join(
+                        [str(ROOT / "infra/cellctl/src"), str(ROOT / "infra/key-custodian/src")])})
+                return pu.Completed(result.returncode, result.stdout, result.stderr)
             case "uv":
                 return pu.Completed(0)
             case "helm" if argv[1] == "status":
@@ -372,8 +380,9 @@ def test_a_localhost_cellctl_profile_goes_ahead_when_a_ready_node_carries_the_la
     assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
 
 
-def installed_qualification(record_spec: dict) -> tuple[dict, Callable]:
-    """The release's own policies as the API server stores them, and a kubectl that serves them with this record."""
+def installed_qualification(record_spec: dict, repositories: list[str] | None = None) -> tuple[dict, Callable]:
+    """The release's own policies as the API server stores them, and a kubectl that serves them with this record.
+    `repositories` is what `cellimagerepositoryset/current` lists; None makes the get answer not-found."""
     installed = {}
     for path in (ROOT / "infra/image-admission").glob("*.yaml"):
         for document in yaml.safe_load_all(path.read_text()):
@@ -387,7 +396,14 @@ def installed_qualification(record_spec: dict) -> tuple[dict, Callable]:
         assert argv[:2] == ["kubectl", "get"]
         if argv[2] == "cellimagequalification/current":
             return pu.Completed(0, json.dumps({"spec": record_spec}))
-        return pu.Completed(0, json.dumps(installed[tuple(argv[2:4])]))
+        if argv[2] == "cellimagerepositoryset/current":
+            if repositories is None:
+                return pu.Completed(1, "", 'cellimagerepositorysets.release.exomem.io "current" not found')
+            return pu.Completed(0, json.dumps({"spec": {"repositories": repositories}}))
+        document = installed.get(tuple(argv[2:4]))
+        if document is None:
+            return pu.Completed(1, "", "not found")
+        return pu.Completed(0, json.dumps(document))
 
     return installed, kubectl
 
@@ -448,11 +464,76 @@ QUALIFIED_MANIFEST = NEW_MANIFEST.replace("          image: cellctl@sha256:2222"
             - name: CELLCTL_MINIMUM_QUALIFIED_RELEASE
               value: '0.223.0'""")
 
+VERIFIER_MANIFEST = QUALIFIED_MANIFEST + """\
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: release-verifier
+  namespace: exomem-release-policy
+spec:
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: release-verifier
+              image: ghcr.io/fixture/release-verifier@sha256:3333
+              args:
+                - --repository=ghcr.io/fixture/cell=fixture/cell
+                - --repository=ghcr.io/example/old=example/old
+                - --workflow=.github/workflows/release-please.yml
+                - --family=cloud
+                - --predicate-type=https://example.invalid/family/v1
+"""
+# The two repositories the rendered CronJob above is told to check.
+VERIFIER_REPOSITORIES = ["ghcr.io/fixture/cell", "ghcr.io/example/old"]
+VERIFIER_RECORD = {"floor": "0.223.0", "images": {FIXTURE_IMAGE: "0.223.0"}}
 
-def webhook_configuration(name: str, *rules: tuple[list[str], list[str]], kind: str = "ValidatingWebhookConfiguration") -> dict:
-    hook = {"name": "validate.example.svc-fail",
+
+def test_the_verifier_repository_limit_is_proved_before_an_upgrade_trusts_the_floor() -> None:
+    """A rendered verifier checks only repositories its CellImageRepositorySet lists; the upgrade compares
+    its policy and binding against the release files and stops on a set that misses a repository."""
+    _, kubectl = installed_qualification(VERIFIER_RECORD, repositories=VERIFIER_REPOSITORIES)
+
+    pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0", VERIFIER_MANIFEST)
+
+
+def test_a_missing_verifier_policy_stops_the_upgrade() -> None:
+    installed, kubectl = installed_qualification(VERIFIER_RECORD, repositories=VERIFIER_REPOSITORIES)
+    del installed[("ValidatingAdmissionPolicy", "exomem-release-verifier-repositories")]
+
+    with pytest.raises(pu.Stop, match="failed"):
+        pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0", VERIFIER_MANIFEST)
+
+
+def test_a_missing_verifier_policy_binding_stops_the_upgrade() -> None:
+    installed, kubectl = installed_qualification(VERIFIER_RECORD, repositories=VERIFIER_REPOSITORIES)
+    del installed[("ValidatingAdmissionPolicyBinding", "exomem-release-verifier-repositories")]
+
+    with pytest.raises(pu.Stop, match="failed"):
+        pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0", VERIFIER_MANIFEST)
+
+
+def test_a_missing_repository_set_stops_the_upgrade_with_the_runbook_remedy() -> None:
+    _, kubectl = installed_qualification(VERIFIER_RECORD)  # repositories=None: the set is not there
+
+    with pytest.raises(pu.Stop, match="cellimagerepositoryset/current is missing.*Start the release verifier"):
+        pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0", VERIFIER_MANIFEST)
+
+
+def test_a_repository_set_missing_a_configured_repository_stops_the_upgrade() -> None:
+    _, kubectl = installed_qualification(VERIFIER_RECORD, repositories=["ghcr.io/fixture/cell"])
+
+    with pytest.raises(pu.Stop, match="does not list ghcr.io/example/old"):
+        pu.review_cell_image_qualification(kubectl, ROOT, "0.223.0", VERIFIER_MANIFEST)
+
+
+def webhook_configuration(name: str, *rules: tuple[list[str], list[str]], kind: str = "ValidatingWebhookConfiguration",
+                          hook_name: str = "validate.example.svc-fail", **hook_fields) -> dict:
+    hook = {"name": hook_name,
             "rules": [{"apiGroups": groups, "apiVersions": ["v1"], "operations": ["CREATE", "UPDATE"], "resources": resources}
-                      for groups, resources in rules]}
+                      for groups, resources in rules], **hook_fields}
     return {"kind": kind, "metadata": {"name": name}, "webhooks": [hook]}
 
 
@@ -482,7 +563,62 @@ def test_a_qualified_upgrade_stops_while_a_kyverno_rule_still_selects_a_cell_wor
     assert f"{KYVERNO_RESOURCES} webhook validate.example.svc-fail selects" in output
     assert "A Ready Kyverno removes them" in output
     assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
+
+
+def test_kyvernos_generation_protection_webhook_does_not_count_as_a_cell_write_rule(
+    tmp_path: Path, qualified_upgrade
+) -> None:
+    """Kyverno's own protect-generation-labels webhook stays registered while Kyverno is Ready; its
+    objectSelector matches only objects carrying Kyverno's generate label, which no cell write has."""
+    protection = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]),
+        hook_name="protect-generation-labels.kyverno.svc",
+        failurePolicy="Fail",
+        objectSelector={"matchExpressions": [
+            {"key": "generate.kyverno.io/policy-name", "operator": "Exists"}]},
+        matchConditions=[{"name": "skip-bootstrap", "expression": "false"}])
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[protection]])
+
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
+
+
+def test_the_same_rule_with_no_object_selector_still_counts(tmp_path: Path, capsys, qualified_upgrade) -> None:
+    """A webhook that selects cell resources and carries no objectSelector can stop a cell write; its
+    matchConditions are CEL, which the check cannot evaluate, so they make no difference."""
+    selecting = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        matchConditions=[{"name": "skip-bootstrap", "expression": "false"}])
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[selecting]])
+
+    output = capsys.readouterr().out
+    assert result == 1
+    assert "A Ready Kyverno removes them" in output
     assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_a_webhook_with_failure_policy_ignore_cannot_stop_a_cell_write(tmp_path: Path, qualified_upgrade) -> None:
+    """failurePolicy Ignore means the API server admits the write when the webhook is down, so the rule
+    cannot stop a cell write even though it selects one."""
+    ignoring = webhook_configuration(KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Ignore")
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[ignoring]])
+
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
+
+
+def test_a_namespace_selector_that_excludes_cell_namespaces_does_not_count(
+    tmp_path: Path, qualified_upgrade
+) -> None:
+    """A webhook whose namespaceSelector excludes every cell namespace can never see a cell write; the
+    check evaluates real label-selector semantics, so a selector need not literally name a label."""
+    excluding = webhook_configuration(
+        KYVERNO_RESOURCES, (["*"], ["*/*"]), failurePolicy="Fail",
+        namespaceSelector={"matchExpressions": [{"key": "exomem.io/cloud-cell", "operator": "DoesNotExist"}]})
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[excluding]])
+
+    assert result == 0
+    assert any(call[:2] == ["helm", "upgrade"] for call in runner.mutating())
 
 
 def test_a_qualified_upgrade_goes_ahead_when_kyvernos_rules_leave_cell_workloads_alone(

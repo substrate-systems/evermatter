@@ -53,8 +53,10 @@ spec:
       # A failed run is a missed run: the next period retries it, and the runbook names the alert.
       backoffLimit: 0
       # Under the five-minute period, so a hung run never blocks the next one. A run that ends early has
-      # already recorded every release it verified, because each append is its own patch.
-      activeDeadlineSeconds: 240
+      # already recorded every release it verified, because each append is its own patch. The value is
+      # also the run's --deadline-seconds below, so one value is the real bound.
+      {{- $deadlineSeconds := 240 }}
+      activeDeadlineSeconds: {{ $deadlineSeconds }}
       template:
         metadata:
           labels:
@@ -88,6 +90,8 @@ spec:
                 - {{ printf "--workflow=%s" $deploy.workflow | quote }}
                 - {{ printf "--family=%s" $deploy.cellFamily | quote }}
                 - {{ printf "--predicate-type=%s" $profile.familyPredicateType | quote }}
+                # The Job's own deadline: each candidate gets an even share of what remains.
+                - {{ printf "--deadline-seconds=%d" $deadlineSeconds | quote }}
               resources:
                 {{- $verifier.resources | toYaml | nindent 16 }}
               securityContext:

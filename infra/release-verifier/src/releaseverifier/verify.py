@@ -54,11 +54,12 @@ Outcome = Verified | Pending | Refused
 
 
 def verify_digest(
-    registry: Registry, pair: Pair, digest: str, version: str, commit: str, settings: Settings
+    registry: Registry, pair: Pair, digest: str, version: str, commit: str, settings: Settings,
+    deadline: float | None = None,
 ) -> Outcome:
     """Check that the signed proof of pair.repository@digest says the image is release `version`."""
     try:
-        bundles = registry.family_bundles(pair.repository, digest, settings.predicate_type)
+        bundles = registry.family_bundles(pair.repository, digest, settings.predicate_type, deadline)
     except RegistryError as error:
         return Pending(str(error))
     if not bundles:
@@ -76,7 +77,7 @@ def verify_digest(
     reasons = []
     for bundle in bundles:
         try:
-            verify_bundle(settings.gh, claim, bundle)
+            verify_bundle(settings.gh, claim, bundle, deadline)
         except BundleRefused as error:
             reasons.append(str(error))
             continue
@@ -85,14 +86,16 @@ def verify_digest(
 
 
 def check_release(
-    registry: Registry, pair: Pair, version: str, commit: str, settings: Settings
+    registry: Registry, pair: Pair, version: str, commit: str, settings: Settings,
+    deadline: float | None = None,
 ) -> Outcome:
-    """Resolve the release's family image by its tag, then verify it."""
+    """Resolve the release's family image by its tag, then verify it. `deadline` is a `time.monotonic`
+    timestamp: the candidate's own share of the run."""
     tag = f"{version}-{settings.family}"
     try:
-        digest = registry.resolve_digest(pair.repository, tag)
+        digest = registry.resolve_digest(pair.repository, tag, deadline)
     except RegistryError as error:
         return Pending(str(error))
     if digest is None:
         return Pending(f"{pair.repository}:{tag} is not published")
-    return verify_digest(registry, pair, digest, version, commit, settings)
+    return verify_digest(registry, pair, digest, version, commit, settings, deadline)

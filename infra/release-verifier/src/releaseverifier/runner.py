@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import logging
+import time
 from dataclasses import dataclass
 
 import httpx
 
+from .attestation import GH_TIMEOUT_SECONDS
 from .discovery import DiscoveryError, discover_releases
 from .record import Record, RecordError
 from .registry import Registry
@@ -25,7 +27,7 @@ class Summary:
 
     @property
     def exit_code(self) -> int:
-        # A pending candidate retries on its own. A refusal or a failed write needs someone to look.
+        # A pending candidate retries on its own. A refusal or a failed read or write needs someone to look.
         return 1 if self.refused or self.failed else 0
 
     def line(self) -> str:
@@ -38,9 +40,9 @@ def _releases(client: httpx.Client, pair: Pair, summary: Summary) -> dict[str, s
     try:
         return discover_releases(client, pair.builder)
     except DiscoveryError as error:
-        # A failed read says nothing about the releases, so the pair is pending, never refused.
-        log.info("pending: tags of %s could not be read: %s", pair.builder, error)
-        summary.pending += 1
+        # A tag list that cannot be read at all is a named failure, not a pending candidate.
+        log.error("failed: tags of %s could not be read: %s", pair.builder, error)
+        summary.failed += 1
         return None
 
 
@@ -57,21 +59,52 @@ def _judge(outcome: Outcome, pair: Pair, version: str, summary: Summary) -> Veri
     return None
 
 
+def _candidate_deadline(deadline: float | None, candidates_left: int) -> float | None:
+    """The candidate's own slice of the run as a `time.monotonic` timestamp: at most an even share of
+    the remaining run, at least the gh call's own timeout."""
+    if deadline is None:
+        return None
+    share = (deadline - time.monotonic()) / candidates_left
+    return time.monotonic() + max(share, GH_TIMEOUT_SECONDS)
+
+
 def run_once(
-    record: Record, registry: Registry, client: httpx.Client, pairs: list[Pair], settings: Settings
+    record: Record, registry: Registry, client: httpx.Client, pairs: list[Pair], settings: Settings,
+    deadline: float | None = None,
 ) -> Summary:
-    """Append each release at or above the floor whose signed proof holds and that the record lacks."""
+    """Append each release at or above the floor whose signed proof holds and that the record lacks.
+
+    `deadline` is a `time.monotonic` timestamp of the run's end (the Job's own deadline): candidates
+    run newest-first after the floor and each gets its own slice, so one candidate that keeps timing
+    out cannot hold back the newer releases behind it.
+    """
     summary = Summary()
-    floor, images = record.read()
+    try:
+        floor, images = record.read()
+    except RecordError as error:
+        log.error("failed: %s", error)
+        summary.failed += 1
+        return summary
     for pair in pairs:
         releases = _releases(client, pair, summary)
         if releases is None:
             continue
         recorded = {version for key, version in images.items() if key.partition("@")[0] == pair.repository}
-        for version in sorted(releases, key=version_key):
-            if version_key(version) < version_key(floor) or version in recorded:
-                continue
-            verified = _judge(check_release(registry, pair, version, releases[version], settings), pair, version, summary)
+        candidates = sorted(
+            (version for version in releases
+             if version_key(version) >= version_key(floor) and version not in recorded),
+            key=version_key, reverse=True)
+        for index, version in enumerate(candidates):
+            if deadline is not None and time.monotonic() >= deadline:
+                unchecked = len(candidates) - index
+                log.info("pending: %s keeps %d unchecked release%s; the run's deadline is spent",
+                         pair.repository, unchecked, "s" * (unchecked != 1))
+                summary.pending += unchecked
+                break
+            verified = _judge(
+                check_release(registry, pair, version, releases[version], settings,
+                              deadline=_candidate_deadline(deadline, len(candidates) - index)),
+                pair, version, summary)
             if verified is None:
                 continue
             try:

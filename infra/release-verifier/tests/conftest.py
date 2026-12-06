@@ -85,16 +85,20 @@ def statement_json(claim: Claim = CLAIM, **override: object) -> str:
     return json.dumps([{"verificationResult": {"statement": statement}}])
 
 
-def advertisement(refs: dict[str, str]) -> bytes:
-    """A git-upload-pack advertisement (protocol v0) with the given refs, the first carrying capabilities."""
+def ls_refs(refs: dict[str, str]) -> bytes:
+    """A git protocol v2 `ls-refs` answer: `version 2`, then one packet per ref, each followed by a
+    `peeled:` packet when `refs` also holds the ref's `^{}` entry (an annotated tag's commit)."""
 
     def packet(payload: bytes) -> bytes:
         return f"{len(payload) + 4:04x}".encode() + payload
 
-    body = packet(b"# service=git-upload-pack\n") + b"0000"
-    for position, (ref, name) in enumerate(refs.items()):
-        capabilities = b"\0multi_ack thin-pack" if position == 0 else b""
-        body += packet(f"{name} {ref}".encode() + capabilities + b"\n")
+    body = packet(b"version 2\n")
+    for ref, name in refs.items():
+        if ref.endswith("^{}"):
+            continue
+        body += packet(f"{name} {ref}\n".encode())
+        if f"{ref}^{{}}" in refs:
+            body += packet(f"peeled: {refs[f'{ref}^{{}}']}\n".encode())
     return body + b"0000"
 
 
@@ -106,7 +110,7 @@ class FakeWorld:
     """A fake GitHub and ghcr behind one httpx transport. Tests fill it and read what was asked of it."""
 
     def __init__(self) -> None:
-        self.advertisement: bytes | int = advertisement({})
+        self.advertisement: bytes | int = ls_refs({})
         self.tags: dict[tuple[str, str], str] = {}  # (repository path, image tag) -> digest
         self.bundles: dict[str, list[bytes]] = {}  # image digest -> bundles beside it
         self.requests: list[httpx.Request] = []
@@ -123,6 +127,10 @@ class FakeWorld:
         self.requests.append(request)
         url = request.url
         if url.host == "github.com":
+            # GitHub's smart-HTTP endpoint answers the v2 ls-refs POST; a v0 GET advertisement read is a
+            # regression the tests must see, so it answers 405 like a server that never learned v0.
+            if request.method != "POST" or request.headers.get("Git-Protocol") != "version=2":
+                return httpx.Response(405)
             if isinstance(self.advertisement, int):
                 return httpx.Response(self.advertisement)
             return httpx.Response(200, content=self.advertisement)

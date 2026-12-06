@@ -48,16 +48,22 @@ def test_the_verifier_takes_the_repository_pairs_the_workflow_and_the_family_fro
         "--workflow=.github/workflows/ship.yml",
         "--family=runtime",
         "--predicate-type=https://exomem.dev/attestations/image-family/v1",
+        "--deadline-seconds=240",
     ]
 
 
 def test_a_run_ends_before_the_next_starts_and_a_failed_run_is_not_retried_inside_its_period() -> None:
     """Defect: two runs race to append one release, or a hung run holds the next period's slot."""
-    spec = _cron_job()["spec"]
+    job = _cron_job()
+    spec = job["spec"]
 
     assert (spec["schedule"], spec["concurrencyPolicy"]) == ("*/5 * * * *", "Forbid")
     assert spec["jobTemplate"]["spec"]["backoffLimit"] == 0
-    assert spec["jobTemplate"]["spec"]["activeDeadlineSeconds"] < 5 * 60
+    deadline = spec["jobTemplate"]["spec"]["activeDeadlineSeconds"]
+    assert deadline < 5 * 60
+    # The run's own time slicing shares the one bound, so a slow candidate cannot hold the next release.
+    deadline_arg = next(arg for arg in _pod(job)["containers"][0]["args"] if arg.startswith("--deadline-seconds="))
+    assert int(deadline_arg.removeprefix("--deadline-seconds=")) == deadline
 
 
 def test_the_verifier_pod_holds_only_the_record_identity_on_the_credential_node() -> None:

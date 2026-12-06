@@ -8,6 +8,7 @@ and nothing else.
 from __future__ import annotations
 
 import json
+import re
 
 from kubernetes import client as k8s
 from kubernetes.client.exceptions import ApiException
@@ -17,6 +18,7 @@ from .versions import parse_version
 _GROUP, _VERSION, _PLURAL = "release.exomem.io", "v1alpha1", "cellimagequalifications"
 # Connect and read waits, in seconds. The Job's deadline is the backstop.
 _REQUEST_TIMEOUT = (5, 20)
+_POLICY_NAME = re.compile(r"ValidatingAdmissionPolicy '([^']+)'")
 
 
 class RecordError(Exception):
@@ -28,6 +30,17 @@ def _api_message(error: ApiException) -> str:
         return str(json.loads(error.body)["message"])
     except (ValueError, KeyError, TypeError):
         return str(error.reason)
+
+
+def _refusing_policy(error: ApiException) -> str | None:
+    """The admission policy a refusal names, or None. The API server names the refusing policy only
+    inside the Status object's message field; `details` carries no structured name for it."""
+    try:
+        message = str(json.loads(error.body).get("message") or "")
+    except (ValueError, TypeError):
+        return None
+    found = _POLICY_NAME.search(message)
+    return found.group(1) if found else None
 
 
 class Record:
@@ -55,10 +68,15 @@ class Record:
                 _GROUP, _VERSION, self._namespace, _PLURAL, self._name, body, _request_timeout=_REQUEST_TIMEOUT
             )
         except ApiException as error:
-            # A full record and a refused repository both answer 422, so the hint names the first without
-            # reading the message for it.
+            if _refusing_policy(error) == "exomem-release-verifier-repositories":
+                hint = ("the admission policy exomem-release-verifier-repositories refused it: list the "
+                        "repository in CellImageRepositorySet current as the runbook's "
+                        "`Start the release verifier` step (docs/runbooks/cloud-platform-deploy.md)")
+            else:
+                # A full record and a refused repository both answer 422, so the hint names the first
+                # when the answer does not name a policy.
+                hint = ("A full record refuses every entry: raise the floor to drop the old ones "
+                        "(docs/runbooks/cloud-platform-deploy.md).")
             raise RecordError(
-                f"the API server refused the entry {key}: {error.status} {_api_message(error)}. "
-                "A full record refuses every entry: raise the floor to drop the old ones "
-                "(docs/runbooks/cloud-platform-deploy.md)."
+                f"the API server refused the entry {key}: {error.status} {_api_message(error)}. {hint}"
             ) from error

@@ -11,16 +11,27 @@ from __future__ import annotations
 import json
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 # `gh` fetches Sigstore's trusted root over TUF and may reach Rekor, so it gets a generous bound of its own.
 GH_TIMEOUT_SECONDS = 90
 _REASON_TAIL = 400
+# One gh home per process: the Sigstore trust root is fetched once per run, not once per verification,
+# because gh keeps its TUF cache under HOME. The Job's writable /tmp is where tempfile puts it.
+_PROCESS_HOME: Path | None = None
 
 
 class BundleRefused(Exception):
     """The bundle does not prove the claim. The reason names what failed."""
+
+
+def _process_home() -> Path:
+    global _PROCESS_HOME
+    if _PROCESS_HOME is None:
+        _PROCESS_HOME = Path(tempfile.mkdtemp(prefix="release-verifier-"))
+    return _PROCESS_HOME
 
 
 @dataclass(frozen=True)
@@ -52,11 +63,15 @@ def _gh_environment(home: Path) -> dict[str, str]:
     }
 
 
-def verify_bundle(gh: str, claim: Claim, bundle: bytes) -> None:
-    """Return when `bundle` proves `claim`, else raise BundleRefused."""
-    with tempfile.TemporaryDirectory(prefix="release-verifier-") as work:
-        home = Path(work)
-        bundle_file = home / "bundle.json"
+def verify_bundle(gh: str, claim: Claim, bundle: bytes, deadline: float | None = None) -> None:
+    """Return when `bundle` proves `claim`, else raise BundleRefused. `deadline` is a `time.monotonic`
+    timestamp — the candidate's own share of the run — which bounds the gh wait further."""
+    home = _process_home()
+    timeout = GH_TIMEOUT_SECONDS if deadline is None else min(GH_TIMEOUT_SECONDS, deadline - time.monotonic())
+    if timeout <= 0:
+        raise BundleRefused("the candidate's share of the run is spent")
+    with tempfile.TemporaryDirectory(prefix="bundle-", dir=home) as work:
+        bundle_file = Path(work) / "bundle.json"
         bundle_file.write_bytes(bundle)
         command = [
             gh, "attestation", "verify", f"oci://{claim.repository}@{claim.digest}",
@@ -72,10 +87,10 @@ def verify_bundle(gh: str, claim: Claim, bundle: bytes) -> None:
         try:
             result = subprocess.run(  # noqa: S603 - a fixed argument list, no shell
                 command, env=_gh_environment(home), capture_output=True, text=True,
-                timeout=GH_TIMEOUT_SECONDS, check=False, stdin=subprocess.DEVNULL,
+                timeout=timeout, check=False, stdin=subprocess.DEVNULL,
             )  # fmt: skip
         except subprocess.TimeoutExpired as error:
-            raise BundleRefused(f"gh did not finish within {GH_TIMEOUT_SECONDS} s") from error
+            raise BundleRefused(f"gh did not finish within {timeout:.0f} s") from error
         except OSError as error:
             raise BundleRefused(f"gh could not run: {error}") from error
     if result.returncode != 0:

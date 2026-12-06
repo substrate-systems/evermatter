@@ -37,17 +37,29 @@ def fetch(
     cap: int,
     method: str = "GET",
     headers: dict[str, str] | None = None,
+    content: bytes | None = None,
+    follow_redirects: bool | None = None,
+    deadline: float | None = None,
 ) -> Fetched:
+    """Read `url` within its byte cap and deadline. `deadline` is a `time.monotonic` timestamp that
+    bounds the whole read below READ_DEADLINE_SECONDS: the candidate's own share of the run."""
     started = time.monotonic()
+    read_deadline = READ_DEADLINE_SECONDS if deadline is None else min(READ_DEADLINE_SECONDS, deadline - started)
+    if read_deadline <= 0:
+        raise FetchError(f"{method} {url}: the candidate's share of the run is spent")
+    stream = client.stream(
+        method, url, headers=headers, content=content,
+        **({"follow_redirects": follow_redirects} if follow_redirects is not None else {}),
+    )
     try:
-        with client.stream(method, url, headers=headers) as response:
+        with stream as response:
             body = bytearray()
             for chunk in response.iter_bytes():
                 body += chunk
                 if len(body) > cap:
                     raise FetchError(f"{method} {url} sent more than {cap} bytes")
-                if time.monotonic() - started > READ_DEADLINE_SECONDS:
-                    raise FetchError(f"{method} {url} took more than {READ_DEADLINE_SECONDS:.0f} s")
+                if time.monotonic() - started > read_deadline:
+                    raise FetchError(f"{method} {url} took more than {read_deadline:.0f} s")
             return Fetched(response.status_code, response.headers, bytes(body))
     except httpx.HTTPError as error:
         raise FetchError(f"{method} {url}: {error}") from error

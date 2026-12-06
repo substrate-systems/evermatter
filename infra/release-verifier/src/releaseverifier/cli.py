@@ -10,9 +10,11 @@ import argparse
 import json
 import logging
 import sys
+import time
 
 from kubernetes import client as k8s
 from kubernetes import config as k8s_config
+from kubernetes.config.config_exception import ConfigException
 
 from .fetch import new_client
 from .record import Record
@@ -20,6 +22,8 @@ from .registry import Registry
 from .runner import run_once, seed_entries
 from .verify import Pair, Settings
 from .versions import parse_version
+
+log = logging.getLogger("releaseverifier")
 
 
 def _pair(text: str) -> Pair:
@@ -52,6 +56,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="seed mode: verify this release and print its record entries")
     parser.add_argument("--print", action="store_true", dest="print_only",
                         help="required with --release: print the entries and write nothing")
+    parser.add_argument("--deadline-seconds", type=float, default=None, metavar="S",
+                        help="the Job's activeDeadlineSeconds; each candidate gets an even share of "
+                             "the time that remains")
     return parser  # fmt: skip
 
 
@@ -71,6 +78,11 @@ def main(argv: list[str] | None = None) -> int:
             if entries:
                 print(json.dumps(entries, indent=2, sort_keys=True))
             return summary.exit_code or (0 if entries else 1)
-        k8s_config.load_incluster_config()
+        try:
+            k8s_config.load_incluster_config()
+        except (ConfigException, OSError) as error:
+            log.error("failed: the in-cluster Kubernetes configuration could not be loaded: %s", error)
+            return 1
         record = Record(k8s.CustomObjectsApi(), args.namespace, args.record)
-        return run_once(record, registry, http, args.pairs, settings).exit_code
+        deadline = None if args.deadline_seconds is None else time.monotonic() + args.deadline_seconds
+        return run_once(record, registry, http, args.pairs, settings, deadline=deadline).exit_code

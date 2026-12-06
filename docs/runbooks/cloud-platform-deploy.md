@@ -284,7 +284,7 @@ Keep the image qualification record and admission bindings outside the Helm rele
 3. Populate the current qualification record with the floor and the entries that step 2 printed. The verifier cannot create the record.
 4. Install the workload qualification policy and bindings. Prove an unqualified image is refused in managed and scratch namespaces.
 5. Account for live Pods, older revisions and pending Jobs. Drain any unqualified workload before enabling closed workload enforcement.
-6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources. It also waits until no Kyverno webhook rule selects a cell Pod, StatefulSet or Job. If a rule stays, the command stops: wait until `deployment/kyverno-admission-controller` is Ready, then rerun it. Start no cell create or upgrade while a rule stays on a Ready Kyverno.
+6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources. It also waits until no Kyverno webhook rule can stop a cell Pod, StatefulSet or Job while Kyverno is down: a rule counts only when it fails closed and its selectors match the labels the cell objects and namespaces render with. If such a rule stays, the command stops: wait until `deployment/kyverno-admission-controller` is Ready, then rerun it. Start no cell create or upgrade while a rule stays on a Ready Kyverno.
 
 The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. While the backup retention floor is set, the upgrade command also refuses any render that lacks `CELLCTL_ENFORCE_POD_TEMPLATES=true`, because the floor alone does not close the Pod template, and the chart's closed templates (`cellOperations.enforcePodTemplates`, off by default) keep injected code out of the containers that hold a repository credential. A manual `helm rollback` skips that check, so roll back by hand only to a revision with `cellOperations.enforcePodTemplates` on. The CI job "Scoped image admission runtime" checks that cell creation, Pod replacement, an upgrade, a cell rollback, a backup and a scratch restore are admitted while Kyverno is down. It does not check image pulls, serving, a platform rollback or a failed platform upgrade with Kyverno down. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
 
@@ -321,9 +321,10 @@ The release verifier is a CronJob in `exomem-release-policy` that runs every fiv
    ```
 
    Expected result: the last command prints nothing. List here the same `ghcr.io` repositories as `cellctl.cellImageRepositories`. A repository in only one of the two lists is refused or never checked, and neither case widens the verifier's rights.
-2. Set `releaseVerifier.image` to the digest in the release's verifier attestation asset. The asset is named `exomem-image-release-verifier-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Check the digest with `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-release-verifier@sha256:<digest> --owner substrate-systems --source-ref refs/tags/v<version>`.
-3. Set `releaseVerifier.enabled` to `true` and upgrade the release.
-4. After five minutes, list the verifier's Jobs.
+2. Set `releaseVerifier.image` to the digest in the release's verifier attestation asset. The asset is named `exomem-image-release-verifier-<commit>-<digest>-<run>-<attempt>.sigstore.json`. Check the digest with `gh attestation verify oci://ghcr.io/substrate-systems/evermatter-release-verifier@sha256:<digest> --repo substrate-systems/evermatter --signer-workflow substrate-systems/evermatter/.github/workflows/release-please.yml --source-ref refs/tags/v<version>`.
+3. The first release that publishes the verifier image creates a new `evermatter-release-verifier` package. The verifier CronJob has no image pull secret, so set the package's visibility to public in the organisation's GitHub package settings before the first Job runs.
+4. Set `releaseVerifier.enabled` to `true` and upgrade the release.
+5. After five minutes, list the verifier's Jobs.
 
    ```bash
    kubectl -n exomem-release-policy get jobs -l app.kubernetes.io/name=release-verifier
@@ -342,8 +343,8 @@ A failed Job alerts nobody. The one alert is the cloud-deploy canary: a release 
   ```bash
   kubectl -n exomem-release-policy create job --from=cronjob/release-verifier release-verifier-retry
   ```
-- A line that starts `failed` names an entry that the API server refused. A full record (1024 entries) refuses every entry. Raise the floor to drop the old ones, as the next section says. The same line also appears when the repository list or the policy refuses the entry.
-- A line that starts `pending` is normal. A release's tag exists before its image and proof, and the next run tries again.
+- A line that starts `failed` names a lasting failure, and the Job exits non-zero. `the record exomem-release-policy/current could not be read` and `the in-cluster Kubernetes configuration could not be loaded` name what to check; `tags of <repository> could not be read` means the tag read failed. `the API server refused the entry` names the remedy: when the line names the policy `exomem-release-verifier-repositories`, list the repository in CellImageRepositorySet `current` as step 1 does; otherwise a full record (1024 entries) refuses every entry, and you raise the floor as the next section says.
+- A line that starts `pending` is normal. A release's tag exists before its image and proof, and the next run tries again. A run that reaches its deadline also leaves the unchecked releases `pending`, and the next run continues with them.
 
 ### Raise the cell image floor
 

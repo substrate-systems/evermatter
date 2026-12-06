@@ -90,6 +90,49 @@ CELL_WRITE_RESOURCES = (("", "pods"), ("apps", "statefulsets"), ("batch", "jobs"
 # Kyverno rewrites its webhook rules some seconds after the policies change, so the check polls within this bound.
 WEBHOOK_REWRITE_SECONDS = 120.0
 WEBHOOK_POLL_SECONDS = 5.0
+# The label sets a cell write can carry, rendered by the release's own cellctl rather than listed here.
+# The snippet prints {"objects": [...], "namespaces": [...]}: the labels of every manifest a cell Pod
+# template, StatefulSet or Job is built with, and of each cell namespace shape.
+CELL_LABELS_SNIPPET = """\
+import json
+
+from cellctl.manifests import (
+    CellManifestSpec,
+    ResourceSettings,
+    render_backup_job,
+    render_catalogue_build_job,
+    render_cell_manifests,
+    render_cell_namespace,
+    render_prepare_job,
+)
+
+spec = CellManifestSpec(
+    cell_id="0" * 16,
+    image="example.invalid/cell@sha256:" + "0" * 64,
+    replicas=1,
+    read_only=False,
+    hold_kind="backup",
+    hold_started_at="2026-01-01T00:00:00+00:00",
+    catalogue_build_resources=ResourceSettings(),
+)
+documents = render_cell_manifests(spec) + [
+    render_cell_namespace(spec.cell_id, media_edge_access=True),
+    render_backup_job(spec, bucket_name="backups", endpoint="http://10.0.0.1"),
+    render_prepare_job(spec, node="node", image=spec.image),
+    render_catalogue_build_job(spec, deadline_seconds=300, node="node"),
+]
+objects, namespaces = [], []
+for document in documents:
+    metadata = document["metadata"]
+    entry = {"name": metadata["name"], "labels": metadata.get("labels") or {}}
+    (namespaces if document["kind"] == "Namespace" else objects).append(entry)
+    template = (document.get("spec") or {}).get("template", {}).get("metadata") or {}
+    if template.get("labels"):
+        objects.append({"name": metadata["name"], "labels": template["labels"]})
+print(json.dumps({"objects": objects, "namespaces": namespaces}))
+"""
+# The namespace the qualification record and the repository set live in (infra/image-admission).
+RELEASE_POLICY_NAMESPACE = "exomem-release-policy"
 
 
 class Stop(Exception):
@@ -249,8 +292,56 @@ def webhook_rule_selects(rule: dict, group: str, resource: str) -> bool:
             and any(name in (resource, "*", "*/*") for name in rule.get("resources") or ()))
 
 
-def cell_write_webhook_rules(runner: Runner, profile: dict) -> list[str]:
-    """Each rule of Kyverno's own webhooks (the names in the image admission profile) that selects a cell write."""
+def cell_write_label_sets(runner: Runner, checkout: Path) -> dict:
+    """The label sets a cell write can carry, rendered by the release's own cellctl: the object labels of
+    each manifest a cell Pod template, StatefulSet or Job is built with, and each cell namespace's labels
+    plus the `kubernetes.io/metadata.name` label the API server matches on during admission."""
+    result = run(runner, "verify",
+                 ["uv", "run", "--frozen", "python", "-c", CELL_LABELS_SNIPPET],
+                 cwd=checkout / "infra/cellctl")
+    try:
+        rendered = json.loads(result.stdout)
+        objects = [entry["labels"] for entry in rendered["objects"]]
+        namespaces = [{**entry["labels"], "kubernetes.io/metadata.name": entry["name"]}
+                      for entry in rendered["namespaces"]]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop("verify", "the cell label render is incomplete; run the cellctl manifest render again") from error
+    return {"objects": objects, "namespaces": namespaces}
+
+
+def label_selector_matches(selector: dict | None, labels: dict) -> bool:
+    """A `metav1.LabelSelector` as the API server evaluates it on an admission request: `matchLabels` and
+    `matchExpressions` are ANDed, and an absent or empty selector matches every object."""
+    if not selector:
+        return True
+    for key, value in (selector.get("matchLabels") or {}).items():
+        if labels.get(key) != value:
+            return False
+    for expression in selector.get("matchExpressions") or ():
+        key, values = expression.get("key"), expression.get("values") or ()
+        if (expression.get("operator") == "In" and labels.get(key) not in values
+                or expression.get("operator") == "NotIn" and labels.get(key) in values
+                or expression.get("operator") == "Exists" and key not in labels
+                or expression.get("operator") == "DoesNotExist" and key in labels):
+            return False
+    return True
+
+
+def webhook_stops_cell_writes(hook: dict, label_sets: dict) -> bool:
+    """Whether a Kyverno webhook can stop a cell write while Kyverno is down: its failurePolicy is Fail
+    (admissionregistration/v1 reads an absent failurePolicy as Fail, and `Ignore` can never stop a write)
+    and its objectSelector and namespaceSelector each match labels a cell object or namespace carries.
+    matchConditions are CEL and cannot be evaluated here, so a webhook whose selectors match still counts."""
+    if hook.get("failurePolicy") == "Ignore":
+        return False
+    return (any(label_selector_matches(hook.get("objectSelector"), labels)
+                for labels in label_sets["objects"])
+            and any(label_selector_matches(hook.get("namespaceSelector"), labels)
+                    for labels in label_sets["namespaces"]))
+
+
+def cell_write_webhook_rules(runner: Runner, profile: dict, label_sets: dict) -> list[str]:
+    """Each rule of Kyverno's own webhooks (the names in the image admission profile) that can stop a cell write."""
     listed = run(runner, "verify", ["kubectl", "get", "validatingwebhookconfigurations,mutatingwebhookconfigurations",
                                     "-o", "json", "--request-timeout=10s"]).stdout
     own = {(hook["kind"], hook["name"]) for hook in profile["webhooks"]}
@@ -262,19 +353,21 @@ def cell_write_webhook_rules(runner: Runner, profile: dict) -> list[str]:
                              "run `kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations` again") from error
     return [f"{item['metadata']['name']} webhook {hook.get('name', '?')} selects {group or 'core'}/{resource}"
             for item in configurations for hook in item.get("webhooks") or ()
+            if webhook_stops_cell_writes(hook, label_sets)
             for rule in hook.get("rules") or () for group, resource in CELL_WRITE_RESOURCES
             if webhook_rule_selects(rule, group, resource)]
 
 
 def verify_cell_writes_need_no_verifier(runner: Runner, checkout: Path) -> None:
     """With the independent image floor the API server's own policies admit a cell write, so no rule of
-    Kyverno's may select a cell Pod, StatefulSet or Job. A webhook that stays registered fails closed when
-    Kyverno or its registry is down, and then every cell create and upgrade stops."""
+    Kyverno's may be able to stop a cell Pod, StatefulSet or Job. A webhook that stays registered fails
+    closed when Kyverno or its registry is down, and then every cell create and upgrade stops."""
     profile = json.loads((checkout / IMAGE_ADMISSION_PROFILE).read_text(encoding="utf-8"))
+    label_sets = cell_write_label_sets(runner, checkout)
     deadline = time.monotonic() + WEBHOOK_REWRITE_SECONDS
-    while rules := cell_write_webhook_rules(runner, profile):
+    while rules := cell_write_webhook_rules(runner, profile, label_sets):
         if time.monotonic() >= deadline:
-            raise Stop("verify", "Kyverno still has webhook rules for cell workloads: " + "; ".join(rules) + ". "
+            raise Stop("verify", "Kyverno still has webhook rules that can stop cell workloads: " + "; ".join(rules) + ". "
                                  "A Ready Kyverno removes them: wait until deployment/kyverno-admission-controller "
                                  "is Ready in the namespace that kyverno.namespaceOverride names, then rerun the "
                                  "upgrade. A rule that stays while Kyverno is Ready is a defect: do not start a "
@@ -329,10 +422,44 @@ def configured_cell_image_floor(manifest: str) -> str | None:
     return cellctl_env_value(manifest, "CELLCTL_MINIMUM_QUALIFIED_RELEASE")
 
 
+def release_verifier_job(manifest: str) -> dict | None:
+    """The rendered release-verifier CronJob, or None when the release does not render it."""
+    return next((document for (kind, _namespace, name), document in manifest_objects(manifest).items()
+                 if kind == "CronJob" and name == "release-verifier"), None)
+
+
+def review_release_verifier_repositories(runner: Runner, step: str, verifier: dict) -> None:
+    """`cellimagerepositoryset/current` must list every repository the rendered verifier checks. The set is
+    admin-applied like the record: the deploy identity cannot widen it, so the upgrade proves it in place."""
+    pod = pod_template(verifier) or {}
+    args = next((container.get("args") or () for container in pod.get("containers", ())
+                 if container["name"] == "release-verifier"), ())
+    required = [arg.removeprefix("--repository=").partition("=")[0] for arg in args
+                if arg.startswith("--repository=")]
+    remedy = ("apply the repository list as in the runbook's `Start the release verifier` step "
+              "(docs/runbooks/cloud-platform-deploy.md)")
+    listed = runner(["kubectl", "get", "cellimagerepositoryset/current", "-n", RELEASE_POLICY_NAMESPACE,
+                     "-o", "json", "--request-timeout=5s"], None, None)
+    if listed.returncode != 0:
+        raise Stop(step, f"cellimagerepositoryset/current is missing; {remedy}")
+    try:
+        repositories = json.loads(listed.stdout)["spec"]["repositories"]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop(step, "cellimagerepositoryset/current is unreadable; read the object again") from error
+    missing = [repository for repository in required if repository not in repositories]
+    if missing:
+        raise Stop(step, f"cellimagerepositoryset/current does not list {', '.join(missing)}; {remedy}")
+
+
 def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str, rendered: str | None = None) -> None:
     step = "cell-image-qualification"
     directory = checkout / "infra/image-admission"
-    for filename in ("qualification-record.yaml", "workload-qualification.yaml", "workload-qualification-bindings.yaml"):
+    filenames = ["qualification-record.yaml", "workload-qualification.yaml", "workload-qualification-bindings.yaml"]
+    verifier = release_verifier_job(rendered) if rendered is not None else None
+    if verifier is not None:
+        # The verifier's repository policy and binding are admin-applied by hand, like the record.
+        filenames += ["release-verifier-policy.yaml", "release-verifier-policy-binding.yaml"]
+    for filename in filenames:
         for expected in yaml.safe_load_all((directory / filename).read_text(encoding="utf-8")):
             name, kind = expected["metadata"]["name"], expected["kind"]
             if kind not in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding"):
@@ -348,7 +475,7 @@ def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str
                         or checking is None or checking.get("expressionWarnings")):
                     raise Stop(step, f"The API server has not accepted the current {name} policy.")
     record = json.loads(run(runner, step, [
-        "kubectl", "get", "cellimagequalification/current", "-n", "exomem-release-policy",
+        "kubectl", "get", "cellimagequalification/current", "-n", RELEASE_POLICY_NAMESPACE,
         "-o", "json", "--request-timeout=5s",
     ]).stdout)
     floor = parse_release("v" + str(record["spec"].get("floor", "")))
@@ -362,6 +489,8 @@ def review_cell_image_qualification(runner: Runner, checkout: Path, minimum: str
             and cellctl_env_value(rendered, "CELLCTL_ENFORCE_POD_TEMPLATES") != "true"):
         raise Stop(step, "The live record sets the backup retention floor, so the release must render "
                          "cellOperations.enforcePodTemplates on.")
+    if verifier is not None:
+        review_release_verifier_repositories(runner, step, verifier)
     print(f"review: independent cell image qualification is installed at floor {record['spec']['floor']}")
 
 

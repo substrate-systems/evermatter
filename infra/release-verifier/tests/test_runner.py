@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import time
 
 import httpx
 import pytest
 from kubernetes.client.exceptions import ApiException
 
+from releaseverifier import attestation
 from releaseverifier.cli import main
 from releaseverifier.record import Record
 from releaseverifier.registry import Registry
@@ -24,7 +26,7 @@ from .conftest import (
     WORKFLOW,
     FakeGh,
     FakeWorld,
-    advertisement,
+    ls_refs,
     statement_json,
 )  # fmt: skip
 
@@ -57,7 +59,7 @@ def _settings(gh: FakeGh) -> Settings:
 def _world(*tags: str) -> FakeWorld:
     """A release repository at v1.2.3 (plus `tags`), with 1.2.3's image and family bundle published."""
     world = FakeWorld()
-    world.advertisement = advertisement({f"refs/tags/v{tag}": COMMIT for tag in ("1.2.3", *tags)})
+    world.advertisement = ls_refs({f"refs/tags/v{tag}": COMMIT for tag in ("1.2.3", *tags)})
     world.publish("1.2.3-cloud", DIGEST, b'{"bundle":"1.2.3"}')
     return world
 
@@ -92,7 +94,7 @@ def test_a_release_whose_gh_verification_fails_is_named_refused_and_nothing_is_p
 def test_a_release_whose_image_or_bundle_is_not_published_yet_is_pending_and_the_run_succeeds(gh: FakeGh) -> None:
     """Defect: a tag exists before its image and attestation, and the quiet window fails the Job every five minutes."""
     world = FakeWorld()
-    world.advertisement = advertisement({"refs/tags/v1.2.3": COMMIT, "refs/tags/v1.2.4": COMMIT, "refs/tags/v1.2.5": COMMIT})
+    world.advertisement = ls_refs({"refs/tags/v1.2.3": COMMIT, "refs/tags/v1.2.4": COMMIT, "refs/tags/v1.2.5": COMMIT})
     world.publish("1.2.4-cloud", DIGEST)  # image present, family bundle absent; v1.2.3 and v1.2.5 have no image
     api = FakeApi()
 
@@ -116,8 +118,10 @@ def test_releases_below_the_floor_and_already_recorded_ones_are_not_checked_agai
     assert not read_tags & {"0.9.0-cloud", "1.0.0-cloud"}
 
 
-def test_a_failed_tag_read_for_one_pair_is_pending_and_the_other_pair_still_runs(gh: FakeGh) -> None:
-    """Defect: one repository's outage stops verification for every pair, or is reported as a refusal."""
+def test_a_failed_tag_read_for_one_pair_is_a_named_failure_and_the_other_pair_still_runs(
+    gh: FakeGh, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Defect: one repository's outage reads as pending, so a lasting failure stays invisible and green."""
     gh.say(stdout=statement_json())
     world = _world()
     handler = world._handle  # noqa: SLF001 - wrap the fake world to fail only the old repository's tag read
@@ -131,7 +135,8 @@ def test_a_failed_tag_read_for_one_pair_is_pending_and_the_other_pair_still_runs
         summary = run_once(record, Registry(client), client, [PAIRS[1], PAIRS[0]], _settings(gh))
 
     assert api.patches == [{"spec": {"images": {KEY: "1.2.3"}}}]
-    assert (summary.verified, summary.pending, summary.exit_code) == (1, 1, 0)
+    assert (summary.verified, summary.failed, summary.exit_code) == (1, 1, 1)
+    assert f"failed: tags of {OLD_BUILDER} could not be read" in caplog.text
 
 
 def test_the_old_repository_without_an_image_stays_pending_while_the_current_one_records(gh: FakeGh) -> None:
@@ -189,14 +194,16 @@ def test_seed_mode_returns_the_entries_a_release_earns_and_never_calls_the_clust
     assert (summary.verified, summary.pending, summary.exit_code) == (1, 1, 0)
 
 
-def test_seed_mode_with_nothing_verified_exits_nonzero(gh: FakeGh) -> None:
+def test_seed_mode_with_nothing_verified_exits_nonzero(gh: FakeGh, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
     """Defect: the seed prints an empty object and exits 0, and the operator seeds a record with no entries."""
     world = FakeWorld()
-    world.advertisement = advertisement({"refs/tags/v1.2.3": COMMIT})
-    with world.client() as client:
-        entries, summary = seed_entries(Registry(client), client, PAIRS[:1], _settings(gh), "1.2.3")
+    world.advertisement = ls_refs({"refs/tags/v1.2.3": COMMIT})
+    monkeypatch.setattr("releaseverifier.cli.new_client", world.client)
+    required = ["--repository", f"{REPOSITORY}={BUILDER}", "--workflow", WORKFLOW, "--family", FAMILY,
+                "--predicate-type", PREDICATE, "--gh", str(gh.path)]
 
-    assert entries == {} and summary.verified == 0
+    assert main(required + ["--release", "v1.2.3", "--print"]) == 1
+    assert capsys.readouterr().out == ""
 
 
 @pytest.mark.parametrize("arguments", [["--release", "v1.2.3"], ["--print"], ["--release", "1.2.3", "--print"]])
@@ -207,3 +214,102 @@ def test_seed_mode_needs_a_release_tag_and_print_together(arguments: list[str]) 
         main(required + arguments)
 
     assert stopped.value.code == 2
+
+
+def test_candidates_are_checked_newest_first_after_the_floor(gh: FakeGh) -> None:
+    """Defect: a run that dies part-way through has checked only old releases, and every new one waits
+    another five minutes while the newest tags were seen first."""
+    world = _world("1.2.4")
+    world.publish("1.2.4-cloud", "sha256:" + "b" * 64, b'{"bundle":"1.2.4"}')
+    # The fake gh proves only 1.2.3's statement, so 1.2.4's check is refused on the statement.
+    gh.say(stdout=statement_json())
+    api = FakeApi()
+
+    _run(world, api, gh)
+
+    read_tags = [request.url.path.rsplit("/", 1)[1] for request in world.requests
+                 if "/manifests/" in request.url.path and request.url.path.endswith("-cloud")]
+    assert read_tags[:2] == ["1.2.4-cloud", "1.2.3-cloud"]
+
+
+def test_a_candidate_that_keeps_timing_out_cannot_hold_back_the_releases_behind_it(
+    gh: FakeGh, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Defect: oldest-first with one stuck gh spends the whole Job deadline on it, and a release cut
+    after it is never reached in any run."""
+    monkeypatch.setattr(attestation, "GH_TIMEOUT_SECONDS", 1)
+    world = _world("1.2.4")
+    world.publish("1.2.4-cloud", "sha256:" + "b" * 64, b'{"bundle":"1.2.4"}')
+    gh.say(sleep=30)
+    api = FakeApi()
+    record = Record(api, "exomem-release-policy", "current")  # type: ignore[arg-type]
+
+    with world.client() as client:
+        summary = run_once(record, Registry(client), client, PAIRS[:1], _settings(gh),
+                           deadline=time.monotonic() + 1.2)
+
+    # Both candidates got their own slice; the run spent no more than one gh timeout on each.
+    assert (summary.refused, summary.verified) == (2, 0)
+
+
+def test_a_run_past_its_deadline_leaves_every_candidate_pending(gh: FakeGh) -> None:
+    """A run whose time is already spent checks nothing and names the pending work for the next run."""
+    gh.say(stdout=statement_json())
+    api = FakeApi()
+    record = Record(api, "exomem-release-policy", "current")  # type: ignore[arg-type]
+
+    with _world().client() as client:
+        summary = run_once(record, Registry(client), client, PAIRS[:1], _settings(gh),
+                           deadline=time.monotonic() - 1)
+
+    assert (summary.pending, summary.exit_code) == (1, 0)
+    assert not gh.was_called()
+
+
+def test_a_record_read_that_fails_is_one_named_failed_line_and_no_traceback(
+    gh: FakeGh, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Defect: a failed record read crashes with a traceback, so a lasting failure has no named line."""
+    api = FakeApi()
+    api.spec = "not-a-spec"  # the API answered but the object is unusable
+
+    summary = _run(_world(), api, gh)
+
+    assert (summary.failed, summary.exit_code) == (1, 1)
+    assert "failed: the record exomem-release-policy/current could not be read" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_a_run_whose_incluster_config_cannot_load_fails_with_one_named_line(
+    gh: FakeGh, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Defect: running outside a Pod crashes with a traceback instead of the line the runbook names."""
+    monkeypatch.setattr("releaseverifier.cli.new_client", lambda: FakeWorld().client())
+    monkeypatch.setattr(
+        "releaseverifier.cli.k8s_config.load_incluster_config",
+        lambda: (_ for _ in ()).throw(OSError("no token file")))
+    required = ["--repository", f"{REPOSITORY}={BUILDER}", "--workflow", WORKFLOW, "--family", FAMILY,
+                "--predicate-type", PREDICATE, "--gh", str(gh.path)]
+
+    assert main(required) == 1
+    assert "failed: the in-cluster Kubernetes configuration could not be loaded" in caplog.text
+    assert "Traceback" not in caplog.text
+
+
+def test_an_entry_the_repository_policy_refuses_names_the_policy_not_the_floor(
+    gh: FakeGh, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Defect: a repository-list refusal is told to raise the floor, which can never fix it."""
+    gh.say(stdout=statement_json())
+    body = json.dumps({
+        "kind": "Status", "status": "Failure", "reason": "Invalid", "code": 422,
+        "message": "cellimagequalifications.release.exomem.io \"current\" is invalid: spec.images: Invalid value: "
+                   "ValidatingAdmissionPolicy 'exomem-release-verifier-repositories' with binding "
+                   "'exomem-release-verifier-repositories' denied request: the repository is not in the set"})
+    api = FakeApi(reject=ApiException(status=422, reason="Unprocessable Entity", http_resp=_Response(body)))
+
+    summary = _run(_world(), api, gh)
+
+    assert (summary.failed, summary.exit_code) == (1, 1)
+    assert "exomem-release-verifier-repositories" in caplog.text
+    assert "raise the floor" not in caplog.text
