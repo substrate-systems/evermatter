@@ -39,21 +39,22 @@ RECORD_FILE = "identity-rewrite.jsonl"
 RENAME, DROP = "rename", "drop"
 EDITED_SINCE_REWRITE = "edited since the rewrite"
 GONE_SINCE_REWRITE = (
-    "no page holds its identity now: it was deleted, or its identity key was changed since the rewrite"
+    "no page holds its identity now: it was deleted, or its identity key changed since the rewrite"
 )
 NOT_CHANGEABLE_IN_PLACE = "the identity key cannot be changed in place"
 HOLDS_OLD_KEY = (
-    "holds exomem_id only: the rewrite never renamed it, or an earlier rollback already restored it"
+    "holds exomem_id only: the rewrite never renamed it, or an earlier rollback restored it"
 )
 NOT_RECORDED = (
-    "the rewrite on this machine has no record of this page: another computer may have rewritten it, "
-    "the vault folder may have moved, the state folder may have been reset, "
+    "the rewrite on this machine has no record of this page: another computer may have "
+    "rewritten it, the vault folder may have moved, the state folder may have been reset, "
     "or a writer may have created it with the new key; the rollback leaves it as it is"
 )
 RELEASE_PRECONDITION = (
-    "Run the rewrite only after every computer that shares this vault runs the Evermatter release that "
-    "writes evermatter_id, or a later one. An older computer does not read evermatter_id: it sees every "
-    "renamed note as having no identity, and its backfill-ids would stamp a second, different exomem_id on it."
+    "Run the rewrite only after every computer that shares this vault runs the Evermatter "
+    "release that writes evermatter_id, or a later one. An older computer does not read "
+    "evermatter_id: it sees every renamed note as having no identity, and its backfill-ids "
+    "would stamp a second, different exomem_id on it."
 )
 
 
@@ -83,7 +84,7 @@ _ROLLBACK = _Direction(
 
 @dataclass(frozen=True)
 class _Held:
-    """What the record holds about a note a rewrite wrote: where it wrote it, and the text hashes."""
+    """What the record holds about a note a rewrite wrote: its path then, and the text hashes."""
 
     #: The path at the rewrite. The note may have moved since, so the identity finds it, not this.
     path: str
@@ -112,7 +113,9 @@ class _Record(PageJournal):
             if not isinstance(identity, str):
                 continue  # not a line this reader wrote
             if line.get("kind") == "rewrite":
-                held[identity] = _Held(line["path"], str(line.get("before")), str(line.get("after")))
+                held[identity] = _Held(
+                    line["path"], str(line.get("before")), str(line.get("after"))
+                )
             elif line.get("kind") == "rollback":
                 held.pop(identity, None)
         return held
@@ -150,7 +153,9 @@ def _action(frontmatter: dict[str, Any], direction: _Direction) -> tuple[str | N
         return None, "conflicting identity keys"
     if held.status == "malformed":
         return None, "malformed identity"
-    empty = [key for key in (source, destination) if key in frontmatter and frontmatter[key] is None]
+    empty = [
+        key for key in (source, destination) if key in frontmatter and frontmatter[key] is None
+    ]
     if empty:
         return None, "empty " + " and ".join(empty)
     return (DROP if destination in frontmatter else RENAME), None
@@ -190,7 +195,7 @@ def _renamed(raw: str, source: str, destination: str) -> str | None:
     block = match.group(1)
     span = record_formats.frontmatter_entry_spans(block).get(source)
     if span is None:
-        return None  # the parser reads the key, but no entry spells it: a YAML merge key supplies it
+        return None  # the parser reads the key but no entry spells it: a YAML merge key supplies it
     if not block.startswith(source, span[0]):
         return None  # a quoted key: its bytes are not the name
     at = match.start(1) + span[0]
@@ -229,7 +234,7 @@ def _settled_by_record(
     seen: set[str],
     direction: _Direction,
 ) -> bool:
-    """For a rollback: whether the record names this page's note and the page is as the rewrite left it.
+    """For a rollback: whether the record names this note and the page is as the rewrite left it.
 
     A page that fails the test is counted or listed here with the reason, and is not changed.
     """
@@ -388,14 +393,14 @@ def run(vault_root: Path, mode: str, *, dry_run: bool = True, plan_id: str | Non
     }
     if direction.recorded:
         report["not_rewritten"] = plan.not_rewritten
-        # Flat keys, so a receipt that omits the long path list still keeps the count and the reason.
+        # Flat keys: a receipt that omits the long path list still keeps the count and the reason.
         report["not_recorded"] = len(plan.not_recorded)
         report["not_recorded_reason"] = NOT_RECORDED
         report["not_recorded_paths"] = plan.not_recorded
     else:
         report["diagnostics"] = {"release_precondition": RELEASE_PRECONDITION}
         if dry_run:
-            # A compact job reply drops the diagnostics part, so the job's status says it as a note too.
+            # A compact job reply drops the diagnostics part, so the job status notes it too.
             maintenance_jobs.note(release_precondition=RELEASE_PRECONDITION)
     if dry_run:
         maintenance_jobs.record_planned(
