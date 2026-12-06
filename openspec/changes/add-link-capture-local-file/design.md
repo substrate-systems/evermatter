@@ -2,7 +2,7 @@
 
 ## Context
 
-See proposal.md for the outcome. This change builds on `add-link-capture`. Its code is on `main`: the command (`src/exomem/link_save.py`), the link record (`src/exomem/link_record.py`), the pack (`src/exomem/link_providers.py`), the pre-check and the held resumable upload.
+See proposal.md for the outcome. This change builds on `add-link-capture`, which is archived (63dc73d27e). Its code is on `main`: the command (`src/exomem/link_save.py`), the link record (`src/exomem/link_record.py`), the pack (`src/exomem/link_providers.py`), the pre-check and the held resumable upload.
 
 Names used here:
 
@@ -57,17 +57,17 @@ One residual case stays. Another save of the same public bytes can land between 
 
 ### 3. The link record reuses the existing mapping
 
-`--info` calls the function that the download path calls, `link_save._link_record`. There is no second mapping. The download path feeds it the resolver's unprocessed result. The person's file is the processed shape: it adds keys such as `webpage_url`, `epoch`, `availability` and `comment_count`. The mapping reads only keys that both shapes carry, and the test feeds an invented processed file.
+`--info` calls the function that the download path calls, `link_save._link_record`. There is no second mapping. The download path feeds it the resolver's unprocessed result. The person's file is the processed shape: it adds keys such as `webpage_url`, `original_url`, `epoch`, `availability` and `comment_count`. The mapping reads only keys that both shapes carry, and the test feeds an invented processed file.
 
 - **Provider:** the matched extractor's key.
-- **Provider id:** the id in the resolver's URL match (`get_temp_id`). When the extractor has no id group, `get_temp_id` returns None. The id is then the metadata's `id`, but only if the canonical `webpage_url` equals the canonical link. No id check can tie the file to the link there, so the page address does. When they differ, the command files under the link as given with no record, stops for neither case, and says so in the first line. The download path takes the metadata's `id` at `link_save.py:609` without this test, because it resolved the link itself.
+- **Provider id:** the id in the resolver's URL match (`get_temp_id`). When the extractor has no id group, `get_temp_id` returns None. The id is then the metadata's `id`, but only if the canonical `webpage_url` equals the canonical link. No id check can tie the file to the link there, so the page address does. When they differ, the command ignores the whole metadata file (decision 4), files under the link as given with no record, stops for neither case, and says so in the first line. The download path takes the metadata's `id` at `link_save.py:609` without this test, because it resolved the link itself.
 - **Address:** the matched pack row's canonical address when it names one. Otherwise the metadata's `webpage_url`, once it passes decision 4 (and, without an id group, the equality of this decision) and `duplicates.canonical_url` accepts it. Otherwise the link as given.
 
-The `webpage_url` rule gives one address to every spelling of one item. A short link with a share token and a watch link then file under one address, and the share token is never stored. The download path has the same gap for a row without `canonical`; this change does not touch that path.
+One address for every spelling of one item holds in exactly two cases: the matched row names a canonical address, or each spelling comes with metadata whose checked `webpage_url` names the item. A short link with a share token and a watch link, each with such metadata, then file under one address, and the share token is never stored. A link filed with no metadata and no row address is stored as given, token included. The download path has the same gap for a row without `canonical`; this change does not touch that path.
 
 Without `--info`, the same URL match gives the provider and, when the extractor has an id group, the id. The record needs both. With no id, the command files the media file under the link as its address and no record.
 
-A link with no URL match has no provider and no id. The command files the media file with the link as its address and no record. The metadata file cannot be checked against nothing, so `--info` is refused for such a link.
+A link with no URL match has no provider and no id. The command files the media file with the link as its address and no record. The metadata file cannot be checked against nothing, so `--info` is refused for such a link, unless the metadata's `original_url` is that link (decision 4).
 
 ### 4. The metadata must belong to the link
 
@@ -76,6 +76,12 @@ The command refuses with `LINK_FILE_MISMATCH` when any of these differs from the
 - the metadata's `id`, when the URL match yields an id;
 - its `extractor_key`, when it states one;
 - its `webpage_url`, when it states one and the extractor has an id group: the matched extractor must accept it (`suitable`) and yield the same id. Without an id group, decision 3 applies.
+
+The link's own URL match cannot tell a short share link from another item: its id may be a token that names no item. So one tie runs first. The downloader writes `original_url`, the address it was given. When that equals the link after canonical form, the metadata's own `webpage_url` names the item. Its extractor must yield an id, and that key and id must equal the metadata's `extractor_key` and `id` where it states them. The provider, the id and the address then come from the page address, and the three checks above do not run. The tie trusts a file that the person's own downloader wrote about the link it was given. It guards against a wrong file, not against a forged one.
+
+When nothing ties the file and no id group exists, the command ignores the whole file: no record, no comments, no title, and raw protection stays on (decision 6). A metadata file that states `public` for another item must not release protection for this one.
+
+The refusal names what to change: the metadata file written for this link, or the post's full address as the link.
 
 The check reads no network. It runs before the pre-check, so a wrong pair never reaches the service.
 
@@ -89,7 +95,7 @@ The pre-check also takes the hash of the media file. It returns the Source that 
 
 ### 6. Raw protection is released only for `public`
 
-yt-dlp documents `availability` as one of `private`, `premium_only`, `subscriber_only`, `needs_auth`, `unlisted` or `public`. The command sends no `raw_protection` only when the metadata states exactly `public`. `unlisted`, a missing key, a missing metadata file and any other value all protect.
+yt-dlp documents `availability` as one of `private`, `premium_only`, `subscriber_only`, `needs_auth`, `unlisted` or `public`. The command sends no `raw_protection` only when the metadata states exactly `public`. `unlisted`, a missing key, a missing metadata file, a metadata file that is not tied to the link and any other value all protect.
 
 Reason: an unlisted item is reachable only by someone who holds its link. The person's downloader may also have used a login that the metadata does not report. A wrong protect costs the owner an owner-only copy of a public item. A wrong release shows paid or unlisted content to other callers. The first cost is smaller.
 
@@ -118,7 +124,7 @@ Times differ by provider. A YouTube comment gives a relative text such as "3 mon
 
 The file records the post's provider, provider id and canonical page URL. It records the metadata's `comment_count`, how many comments the metadata held, and how many the file keeps. `comment_count` is the number that the site states. It may exceed the comments that the person's downloader fetched, so it sits next to the number kept. When the metadata has no `comment_count`, the file records it as unknown, not zero. `captured` holds the metadata's `epoch` as a UTC time, because the relative text is relative to that moment. Without `epoch`, it holds the time the command reduced the file, and `captured_from` says `command` in place of `metadata`.
 
-The file also lists every allow-listed key that no comment held (`absent_keys`). The person's downloader is a separate install, and the project pins only a floor for it (`pyproject.toml:112`). A key that upstream renames then shows as absent in the file, instead of as a silent loss. This replaces any check of key names against one pinned version.
+The file also lists every allow-listed key that no comment held (`absent_keys`). The person's downloader is a separate install that Evermatter does not pin: the floor in `pyproject.toml` (`yt-dlp>=`, line 112) is Evermatter's own `[link]` pin of its URL matcher, not the version that wrote the person's file. A key that upstream renames then shows as absent in the file, instead of as a silent loss. This replaces any check of key names against one pinned version.
 
 The comment `text` is stored as one JSON string. It may hold a link or an instruction. Nothing follows it or reads it as an instruction.
 
@@ -134,6 +140,8 @@ The command keeps the first comments in the order that the metadata lists them, 
 
 A reply from a service that does not report the settings means the service does not know discussions. The command then files the media file without a discussion and says so.
 
+A service that predates the `sha256` argument refuses the whole `sources.by_url` call. The dispatcher answers with a reply body, `INVALID_OPERATION_ARGUMENTS`, that names `sha256`, not with a protocol error. The command then asks again without `sha256`, which loses the byte check against files kept under another address, and says so. The retry's reply has no discussion settings, so that file goes up with no discussion, as above. Any other error body stops the command with `SAVE_REFUSED`: a reply that holds no answer must not read as "not saved yet", because the next step could file a second Source for a saved link.
+
 Reason for service settings: the owner of the service decides how much stored text is acceptable and where it lives. The command already reads the upload limit from the same reply.
 
 ### 9. No request reaches the link's site
@@ -144,7 +152,7 @@ The test removes the door and the window. It replaces `yt_dlp.YoutubeDL` with a 
 
 ### 10. The container check only detects, and the kind is the agent's
 
-`_is_transport_stream` runs on the media file. When it matches, the command names the upload with the true type (`video/mp2t`, `.ts`) and does not remux. Any other file keeps its own suffix and the type that the suffix gives. The bytes of every file go up unchanged. Four requirements of `add-link-capture` say otherwise for a download. This change modifies them to scope to the download path (see "Interaction with add-link-capture" in proposal.md).
+`_is_transport_stream` runs on the media file. When it matches, the command names the upload with the true type (`video/mp2t`, `.ts`) and does not remux. Any other file keeps its own suffix and the type that the suffix gives. The bytes of every file go up unchanged. Five canonical requirements say otherwise for a download. This change modifies them to scope to the download path (see "Interaction with the canonical link-capture spec" in proposal.md).
 
 The Source kind is a slug. The agent sets it with `--kind`, from the guidance in the skill text; `save_source` already takes `source_kind` as an open slug. When the agent gives none, the kind is the `source_kind` of the pack row that the link's extractor matches. The fallback row gives no default: its kind suits a saved note, and a media file is not a note. When no kind results, the command stops with `KIND_REQUIRED`, which names `--kind`. The command holds no kind, so no vocabulary lives in code.
 
@@ -178,7 +186,7 @@ The load target is the one that `add-link-capture` states: 10,000 tenants, one c
 - **Comments name third parties.** The file keeps display names and text. A login-bound or unlisted item stays raw-protected, and the pointer is hidden from a reader who may not see the page.
 - **A rerun after cache loss.** The discussion file of one run holds the same bytes when the metadata gives an `epoch`; the service may then match the page by hash. Without an `epoch` a new capture time gives new bytes, and a second page can follow. The cache folder lives until the save is confirmed.
 - **The concurrent same-bytes save** of decision 2 leaves one discussion page without a pointer. It is rare for one person's service, and the first line names the page.
-- **Version skew.** A personal service may be older than the command. The reply without the settings covers it.
+- **Version skew.** A personal service may be older than the command. It refuses `sha256`; the command asks again without it and loses the byte check, and the reply without the settings loses the discussion. The output says both and names the upgrade. A person who wants either upgrades Evermatter where the service runs.
 - **A wrong kind.** The agent sets the kind, and the owner can correct it later.
 - **yt-dlp renames a key.** `absent_keys` shows it in the file, and the post-release check on a real file catches it. The service is unaffected.
 - **Raw protection by default.** Metadata that states no `public` availability protects the item.

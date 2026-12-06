@@ -54,11 +54,6 @@ With `--info <path>`, the command SHALL build the link record from the metadata 
 - **WHEN** an invented processed metadata file states a publish date, an uploader, a title, a description and a `webpage_url` for the matched item
 - **THEN** the link record holds those values under its seven keys
 
-#### Scenario: Two links to one item
-- **WHEN** a person files `https://video.example/s/abc123?share=tok1` and another files `https://video.example/watch?v=abc123`, and both metadata files state `webpage_url` `https://video.example/watch?v=abc123`
-- **THEN** both Sources hold the address `https://video.example/watch?v=abc123`
-- **AND** no share token is stored
-
 #### Scenario: No metadata file
 - **WHEN** a person gives `--file` and no `--info` for a link that has a URL match
 - **THEN** the record holds the provider, the provider id and the address only
@@ -67,13 +62,27 @@ With `--info <path>`, the command SHALL build the link record from the metadata 
 - **WHEN** the link matches no extractor and no `--info` is given
 - **THEN** the Source holds the media file under the link's address with no link record
 
+### Requirement: Spellings of one item share an address only with a row address or checked metadata
+
+Two links to one item SHALL file under one address when the matched row names a canonical address, or when each comes with metadata whose checked `webpage_url` names the item. A link that comes with neither SHALL be stored as given, with any share token in it.
+
+#### Scenario: Two links to one item
+- **WHEN** a person files `https://video.example/s/abc123?share=tok1` and another files `https://video.example/watch?v=abc123`, and both metadata files state `webpage_url` `https://video.example/watch?v=abc123`
+- **THEN** both Sources hold the address `https://video.example/watch?v=abc123`
+- **AND** no share token is stored
+
+#### Scenario: No metadata and no row address
+- **WHEN** a person files `https://video.example/s/abc123?share=tok1` with no `--info` and the matched row names no canonical address
+- **THEN** the Source holds that link as given
+
 ### Requirement: Metadata for another item is refused
 
-The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `id` differs from the id in the link's URL match. It SHALL stop the same way for an `extractor_key` other than the matched extractor's. It SHALL stop the same way for a `webpage_url` that names another item than the link's id. The check SHALL read no network and SHALL run before any request to the service. It SHALL stop with `INFO_UNREADABLE` when the file is not a JSON object.
+The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `id`, `extractor_key` or `webpage_url` names another item than the link's URL match does. The check SHALL read no network and run before any request to the service. The message SHALL name the fix: the metadata file written for this link, or the post's full address. It SHALL stop with `INFO_UNREADABLE` when the file is not a JSON object.
 
 #### Scenario: The id differs
 - **WHEN** the metadata file describes item `zzz999` and the link names item `abc123`
 - **THEN** the command stops with `LINK_FILE_MISMATCH` and sends nothing to the service
+- **AND** the message names the metadata file written for this link, or the post's full address, as the fix
 
 #### Scenario: The page URL names another item
 - **WHEN** the metadata's `webpage_url` names an item other than the link's
@@ -87,9 +96,22 @@ The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `id` differ
 - **WHEN** the file at `--info` is not a JSON object
 - **THEN** the command stops with `INFO_UNREADABLE` before any request to the service
 
+### Requirement: A link that the downloader was given ties its metadata
+
+When the metadata's `original_url` equals the link after canonical form, the command SHALL tie the file to the link by the metadata's own `webpage_url`. That page address SHALL match an extractor whose URL match yields an id, and the extractor's key and that id SHALL equal the metadata's `extractor_key` and `id` where it states them. The provider, the id and the address SHALL then come from that page address, not from the link. Otherwise the requirement above applies.
+
+#### Scenario: A short share link
+- **WHEN** the link is `https://short.example/Zk9xQ`, whose own id is a token, and the metadata states that `original_url` and the `webpage_url` of item `abc123`
+- **THEN** the Source is filed with provider id `abc123` and the address of that page
+- **AND** the token appears nowhere in the Source
+
+#### Scenario: Nothing ties the metadata to the link
+- **WHEN** the link is `https://short.example/Zk9xQ` and the metadata states another `original_url` and the id `abc123`
+- **THEN** the command stops with `LINK_FILE_MISMATCH` and sends nothing to the service
+
 ### Requirement: An extractor with no id needs an equal page address
 
-When the matched extractor's URL match yields no id, the command SHALL take the metadata's `id` only if the canonical `webpage_url` equals the canonical link. Otherwise it SHALL file the file under the link as given, with no link record, and its first output line SHALL say that the metadata was not tied to the link. The command SHALL stop for neither case.
+When the matched extractor's URL match yields no id, the command SHALL take the metadata's `id` only if the canonical `webpage_url` equals the canonical link. Otherwise it SHALL ignore the whole metadata file: no link record, no comments, no title, and raw protection stays on. It SHALL file the file under the link as given, and its first output line SHALL say that none of the metadata was used. It SHALL stop for neither case.
 
 #### Scenario: The page address equals the link
 - **WHEN** the extractor's URL match yields no id, the metadata states `id` `abc123`, and its `webpage_url` equals the link after canonical form
@@ -97,8 +119,9 @@ When the matched extractor's URL match yields no id, the command SHALL take the 
 
 #### Scenario: The page address differs
 - **WHEN** the extractor's URL match yields no id and the metadata's `webpage_url` differs from the link
-- **THEN** the Source is filed under the link as given with no link record
-- **AND** the first output line says that the metadata was not tied to the link
+- **THEN** the Source is filed under the link as given with no link record, no comments and no title from the metadata
+- **AND** the Source is raw-protected, whatever availability the metadata states
+- **AND** the first output line says that none of the metadata was used
 
 ### Requirement: Only a Source with an original stops the file
 
@@ -115,7 +138,7 @@ When the matched extractor's URL match yields no id, the command SHALL take the 
 
 ### Requirement: Identical bytes are matched before the upload
 
-For a capture that is not raw-protected, the command SHALL send the file's SHA-256 with the pre-check. `sources.by_url` SHALL return the Source that keeps those bytes. The command SHALL then stop before the upload with "Already saved" and file no discussion, because a pointer cannot be added to an append-only Source. A raw-protected capture SHALL never be matched by hash.
+For a capture that is not raw-protected, the command SHALL send the file's SHA-256 with the pre-check. `sources.by_url` SHALL return the Source that keeps those bytes. The command SHALL then stop before the upload with "Already saved" and file no discussion. A raw-protected capture SHALL never be matched by hash. A service that refuses the `sha256` argument SHALL get the pre-check again without it, and the command SHALL say that the byte check was lost. Any other refusal SHALL stop the command.
 
 #### Scenario: The same public bytes under another address
 - **WHEN** a Source already keeps the same bytes and the new capture is not raw-protected
@@ -125,6 +148,15 @@ For a capture that is not raw-protected, the command SHALL send the file's SHA-2
 #### Scenario: The same bytes, raw-protected
 - **WHEN** a Source keeps the same bytes and the new capture is raw-protected
 - **THEN** the command stores its own copy, as the service does for any raw-protected hand-over
+
+#### Scenario: A service older than the command
+- **WHEN** the service refuses `sources.by_url` with an unexpected `sha256` argument
+- **THEN** the command asks again without `sha256` and files the media file
+- **AND** its output says that the service could not check whether these bytes are kept under another address, and names the upgrade
+
+#### Scenario: Another refusal of the pre-check
+- **WHEN** the service refuses the pre-check for any other reason
+- **THEN** the command stops with `SAVE_REFUSED`, names the service's reason and uploads nothing
 
 ### Requirement: The discussion is reduced on the device
 
@@ -180,7 +212,7 @@ The command SHALL keep at most the number of comments that the service reports a
 - **AND** the output states 500 kept of 1,200
 
 #### Scenario: An older service
-- **WHEN** the pre-check reply holds no discussion settings
+- **WHEN** the pre-check reply holds no discussion settings, as an older service's reply does
 - **THEN** the command files the media file without a discussion and says that the service does not keep one
 
 ### Requirement: The pre-check reports the discussion settings
@@ -248,7 +280,7 @@ From the metadata file, only the seven keys of the link record and the reduced d
 
 ### Requirement: Raw protection is released only for a public item
 
-The command SHALL send `raw_protection` for the Source and the discussion page unless the metadata states the availability `public`, exactly. An availability of `unlisted`, a missing availability, any other value and no metadata file SHALL all keep the protection.
+The command SHALL send `raw_protection` for the Source and the discussion page unless the metadata states the availability `public`, exactly. An availability of `unlisted`, a missing availability, any other value, no metadata file and a metadata file that is not tied to the link SHALL all keep the protection.
 
 #### Scenario: The item is public
 - **WHEN** the metadata states the availability `public`
@@ -266,6 +298,10 @@ The command SHALL send `raw_protection` for the Source and the discussion page u
 - **WHEN** no metadata file is given, or it states no availability, or a value outside the documented set
 - **THEN** the Source and the discussion page are raw-protected
 
+#### Scenario: The metadata is not tied to the link
+- **WHEN** the metadata states `public` and nothing ties it to the link
+- **THEN** the Source is raw-protected, because the command ignores the whole file
+
 ### Requirement: The first output line states what was filed
 
 The first output line SHALL state in plain words that the command filed the given file and made no download. It SHALL name the number of comments kept when it filed a discussion. The diagnostics SHALL follow it, marked as diagnostics, and SHALL hold the Source path, the discussion page path, the raw-protection state and any closed code. This follows "The first output line states the outcome".
@@ -280,6 +316,28 @@ The first output line SHALL state in plain words that the command filed the give
 - **THEN** its first line says that nothing was filed and what to change, and the code follows in the diagnostics
 
 ## MODIFIED Requirements
+
+### Requirement: Links are fetched on the person's device
+
+`evermatter save <link>` SHALL resolve and download the media on the machine that runs it, unless given `--file`. It SHALL read a browser login only through the resolver's own cookie option on that machine. No cookie, token for the link's site or signed media address SHALL reach the service. The service SHALL NOT fetch a link for a caller. The command SHALL ship as the optional extra `evermatter[link]` and SHALL leave every other command unchanged when the extra is absent.
+
+#### Scenario: A paid video post is saved with the person's login
+- **WHEN** a person runs `evermatter save <link> --browser <name>` for a video that needs their login
+- **THEN** the device downloads the video using that browser's login
+- **AND** the service receives the file, the link record and the person's note, and no cookie
+
+#### Scenario: The extra is not installed
+- **WHEN** a person runs `evermatter save` without the `link` extra
+- **THEN** the command names the extra to install and changes nothing
+
+#### Scenario: The browser's cookie store is locked
+- **WHEN** the browser's cookie store is locked or encrypted
+- **THEN** the command stops with the closed code `COOKIES_UNREADABLE` and downloads nothing
+
+#### Scenario: The person gives a file
+- **WHEN** a person runs `evermatter save <link> --file <path>`
+- **THEN** the command resolves and downloads nothing and makes no request to the link's site
+- **AND** the service receives the file, the link record and the person's note
 
 ### Requirement: A link that keeps only the link saves a note
 
