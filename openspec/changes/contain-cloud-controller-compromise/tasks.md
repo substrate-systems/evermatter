@@ -28,7 +28,7 @@
   - Live fence: build the admission webhook (design, "Live fence failure"). Define the operator's recorded close for a fence that never clears, and the executor availability alert.
   - Deletion: move enrolled-cell storage deletion from `cellctl` to the executor. Amend `automate-cell-storage-deletion` so that, for an enrolled cell, the executor removes the namespace after the content keys retire.
   - [ ] Prove the granted restore live on a cluster with a CSI storage driver (the TopoLVM rehearsal), as part of worker creation.
-  - Built so far, not complete: the executor serves only the restore permission route. Substrate's route signs only restic sources in a generation repository, onto the confirmed destination. The executor reads the Pod-to-disk chain from the Kubernetes API for both TopoLVM and Hetzner volumes. No production code opens a fence, creates a restore worker or creates a storage binding.
+  - Built so far, not complete: the executor serves the restore permission route, and import registration under task 4.3. Substrate's route signs only restic sources in a generation repository, onto the confirmed destination. The executor reads the Pod-to-disk chain from the Kubernetes API for both TopoLVM and Hetzner volumes. No production code opens a fence, creates a restore worker or creates a storage binding.
 
 ## 4. Command pin
 
@@ -38,6 +38,7 @@
 - [ ] 4.3 Encrypt owner exports to the grant's recipient, and authenticate each import recipient reply against the verified serving Pod registration and lookup challenge. Substrate (separate repository): the browser-side key pair, verified decryption and recipients in the grants. Confirm fresh export with a new key after loss. Prove verified CLI, stopped-cell exports, serving key rotation and refusal of unsigned or unrelated import recipient replies.
   - Publication: prove the protected source and staging binding, authenticated phase identities and exact provider version. Exercise a stopped cell, changed storage, late evidence after replacement, and bounded verification of a large archive. Verify Home and CLI accept only the version that matches the authenticated receipt.
   - Imports: prove the exact gateway proof through the Cloud edge and the worker's recipient check. Qualify the API-chain serving mount evidence on the storage class before enrolment. Exercise the prepare-to-resume wait, stale storage, cancellation, retry, an older owner API replica and refusal of legacy grants and recipient writes after enrolment.
+  - Built so far, not complete: the executor serves `POST /internal/v1/import-recipient/register` beside the restore permission route, and the chart accepts `cellOperations.allowProtectedImportRegistration: true`. A serving Pod on storage that matches the cell's binding gets one registration generation, renewed under the same generation. A replacement Pod withdraws the old generation in the same write, and a second key for one Pod is refused. These are proven on PostgreSQL with Substrate's schema, and the live K3s scenario proves the path up to the storage refusal. Not built: enrolment, gateway reply verification, the Cloud edge check, Substrate's recipient acceptance and a successful registration on a cluster with a CSI storage driver. No production code writes `import_storage_binding_id`, so every registration answers pending.
 
 ## 5. Enforcement
 
