@@ -5772,6 +5772,18 @@ def _filing_reply(root: Path, store: AdoptionRunStore, run: dict, *, stop: dict 
         if residual is not None:
             done["residual"] = residual
         reply["filed"] = done
+        from . import table_calls
+
+        # Every file that a run of the import filed, in the order it was filed: each outcome records when.
+        filed_files = sorted(
+            (str(outcome.get("at") or ""), Path(path).name, outcome["target_path"], outcome.get("artifact_path"))
+            for page in (store.runs_of_stage(stage_id) if stage_id is not None else pages)
+            for path, outcome in (page.get("outcomes") or {}).items()
+            if isinstance(outcome, dict) and outcome.get("status") == "applied" and isinstance(outcome.get("target_path"), str)
+        )
+        tables = table_calls.filing_reply(root, (filed[1:] for filed in filed_files))
+        if tables is not None:
+            reply["tables"] = tables
         for action in _residual_actions(residual, where="filed.residual"):
             person.append({"need": action["action"].replace("-", "_"), "text": action["description"]})
     reply["person"] = person

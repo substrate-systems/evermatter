@@ -1831,6 +1831,9 @@ def test_owner_journey_through_preserve_and_record_memory(store, monkeypatch):
         "mapping",
         "check_sum",
         "continuation",
+        "title",
+        "natural_key",
+        "draft",
     }
     malformed = refused(agent, mode=["preview"])
     assert (malformed.code, malformed.details["at"]) == (
