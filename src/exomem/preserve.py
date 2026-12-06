@@ -2645,6 +2645,18 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         fields.append(("asr_tracks_policy", text(asr.tracks_policy)))
     if asr.tracks_skipped is not None:
         fields.append(("asr_tracks_skipped", text(asr.tracks_skipped)))
+    # A state is always written, so a reader can tell "no terms applied" from "written before hints existed";
+    # a count is written when it is above 0, and an absent count beside a state is 0.
+    if asr.hints_state is not None:
+        fields.append(("asr_hints_state", text(asr.hints_state)))
+    if asr.hints:
+        fields.append(("asr_hints", json.dumps(asr.hints, ensure_ascii=False)))
+    if asr.hints_dropped:
+        fields.append(("asr_hints_dropped", str(asr.hints_dropped)))
+    if asr.hints_withheld:
+        fields.append(("asr_hints_withheld", str(asr.hints_withheld)))
+    if asr.hints_vocabulary is not None:
+        fields.append(("asr_hints_vocabulary", text(asr.hints_vocabulary)))
     if asr.language_requested is not None:
         fields.append((_ASR_PIN_FIELD, yaml_scalar(asr.language_requested)))
     if asr.language_mode_requested is not None:

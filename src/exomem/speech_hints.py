@@ -9,8 +9,13 @@ declaration, not an extraction fact.
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from functools import cache
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .speech_hints_catalogue import HintTerm
 
 
 class HintDeclarationError(ValueError):
@@ -19,10 +24,15 @@ class HintDeclarationError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class HintsPolicy:
-    """The `speech.hints` block of the speech policy."""
+    """The `speech.hints` block of the speech policy: the bounds every engine shares.
 
-    max_tokens: int
+    The token budget is per engine (`speech.<engine block>.hints.max_tokens`, `engine_budget`).
+    """
+
     context_tokens: int
+    #: Tokens the decoder adds around the hint tokens: previous-text, start, language and task.
+    prompt_tokens: int
+    #: The generation allowance a budget must leave: the decoding policy's own cap.
     generation_tokens: int
     term_max_characters: int
     max_terms: int
@@ -30,18 +40,41 @@ class HintsPolicy:
 
 @cache
 def hints_policy() -> HintsPolicy:
-    """The shipped hints policy; the media manifest's own load check already bounds the budget."""
+    """The shipped hints policy; the media manifest's own load check already bounds each engine's budget."""
     from . import media_models
 
     spec = media_models.model_spec("speech")
     hints = spec.get("hints") or {}
     return HintsPolicy(
-        max_tokens=int(hints.get("max_tokens", 0)),
         context_tokens=int(hints.get("context_tokens", 0)),
+        prompt_tokens=int(hints.get("prompt_tokens", 0)),
         generation_tokens=int(spec.get("decoding", {}).get("max_new_tokens", 0)),
         term_max_characters=int(hints.get("term_max_characters", 0)),
         max_terms=int(hints.get("max_terms", 0)),
     )
+
+
+def engine_budget(block: str) -> int:
+    """The hint-token budget in one engine's speech policy block (`speech.<block>.hints.max_tokens`).
+
+    0 turns hints off on that engine with a policy-data release; a block with no `hints` has none.
+    """
+    from . import media_models
+
+    hints = media_models.model_spec("speech").get(block, {}).get("hints") or {}
+    return int(hints.get("max_tokens", 0))
+
+
+def effective_budget(budget: int, context: int | None = None) -> int:
+    """The budget an engine packs into: the policy's, held to what the model's own context leaves.
+
+    `context` is the text context the model's own config states (its `max_length`); the
+    policy's `context_tokens` stands in where the engine cannot read one. The prompt's
+    other tokens and the generation allowance come out of it, as the load check counts them.
+    """
+    policy = hints_policy()
+    room = (context or policy.context_tokens) - policy.prompt_tokens - policy.generation_tokens
+    return max(0, min(budget, room))
 
 
 def term_error(term: object) -> str | None:
@@ -63,14 +96,19 @@ def term_error(term: object) -> str | None:
     return None
 
 
+def state_of(backend: object) -> str | None:
+    """None when `backend` applies hint terms; `unsupported` when it takes none, `disabled` when its policy
+    budget is 0. An engine without support has no budget to disable, so support comes first."""
+    if not getattr(backend, "supports_hints", False):
+        return "unsupported"
+    return "disabled" if getattr(backend, "hints_budget", 0) <= 0 else None
+
+
 def engine_hints_state() -> str | None:
-    """None when the configured speech engine applies hint terms; `disabled` when the policy's budget
-    is 0, `unsupported` when the engine takes none. The reply and the claim read only this."""
-    if hints_policy().max_tokens <= 0:
-        return "disabled"
+    """`state_of` the configured speech engine. The reply and the extraction read the same answer."""
     from . import extract
 
-    return None if getattr(extract.get_transcriber(), "supports_hints", False) else "unsupported"
+    return state_of(extract.get_transcriber())
 
 
 def hints_off_note() -> str | None:
@@ -117,3 +155,46 @@ def declaration(value: object) -> tuple[str, ...]:
 def as_data(terms: tuple[str, ...]) -> list[str]:
     """The declaration as the sidecar's `speech_hints` field keeps it: a list of term strings."""
     return list(terms)
+
+
+@dataclass(frozen=True, slots=True)
+class Packed:
+    """The terms an engine fits into its budget, in rank order, and the ranked terms that did not fit."""
+
+    applied: tuple[HintTerm, ...]
+    dropped: tuple[HintTerm, ...]
+
+    @property
+    def text(self) -> str:
+        """The hint text both engines encode; empty when nothing applies."""
+        return hint_text(entry.term for entry in self.applied)
+
+
+def hint_text(terms: Iterable[str]) -> str:
+    """The terms as the bare list a prompt carries: never a sentence, which would steer the decode's wording."""
+    return ", ".join(terms)
+
+
+def pack_terms(terms: Sequence[HintTerm], budget: int, encode: Callable[[str], Sequence[int]]) -> Packed:
+    """Fit whole terms, in rank order, into `budget` tokens of `encode`: the longest prefix that fits.
+
+    A term is never cut. The first term that does not fit ends the packing, so a lower-ranked
+    term never takes the place of a higher-ranked one that was dropped; it also keeps the
+    work at one encode per packed term plus one, whatever the vocabulary's size. Tokens are
+    counted on the text as the decoder reads it: Whisper encodes a prompt with a leading
+    space, which `encode` receives.
+    """
+    applied: list[HintTerm] = []
+    for position, entry in enumerate(terms):
+        if len(encode(" " + hint_text([*(item.term for item in applied), entry.term]))) > budget:
+            return Packed(tuple(applied), tuple(terms[position:]))
+        applied.append(entry)
+    return Packed(tuple(applied), ())
+
+
+def applied_as_data(packed: Packed) -> list[dict[str, str]]:
+    """The applied terms as `asr_hints` records them: each with its source and, where it has one, its origin."""
+    return [
+        {"term": entry.term, "source": entry.source, **({"origin": entry.origin} if entry.origin else {})}
+        for entry in packed.applied
+    ]

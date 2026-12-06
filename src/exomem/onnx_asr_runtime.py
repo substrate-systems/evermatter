@@ -8,15 +8,17 @@ import os
 import tempfile
 import threading
 import zlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
-from . import media_models, runtime_resources
+from . import media_models, runtime_resources, speech_hints
 from .asr_facts import (
     ENGINE_ONNX,
+    HINTS_UNSUPPORTED,
     LANGUAGE_MODE_MULTILINGUAL,
     LANGUAGE_MODE_SINGLE,
     AsrFacts,
@@ -24,6 +26,9 @@ from .asr_facts import (
 )
 from .embedding_backend import ModelFilesUnavailable
 from .speech_tracks import Track
+
+if TYPE_CHECKING:
+    from .speech_hints_catalogue import HintTerm
 
 
 @dataclass(frozen=True)
@@ -384,6 +389,28 @@ class _SeekBuffer:
         return self._samples[begin:begin + length]
 
 
+def _hint_encoder(root: Path) -> Callable[[str], list[int]] | None:
+    """The upstream tokenizer's encoder, or None where the artifact holds no tokenizer file.
+
+    The artifact ships `tokenizer.json` beside the graphs; a cell on an artifact built before it
+    decodes without hints. `tokenizers` is imported here, so a cell without it decodes as before too.
+    """
+    file = root / "tokenizer.json"
+    if not file.is_file():
+        return None
+    try:
+        import tokenizers
+    except ImportError:
+        return None
+    tokenizer = tokenizers.Tokenizer.from_file(str(file))
+    return lambda text: tokenizer.encode(text, add_special_tokens=False).ids
+
+
+def hints_digest(tokens: Sequence[int]) -> str | None:
+    """What a progress record keeps of the hint tokens a run decoded with; None when no term applied."""
+    return hashlib.sha256(",".join(map(str, tokens)).encode("ascii")).hexdigest() if tokens else None
+
+
 class OnnxWhisperBackend:
     family = ENGINE_ONNX
     #: The ONNX decode takes prompt tokens: it packs hint terms.
@@ -393,6 +420,13 @@ class OnnxWhisperBackend:
         self.spec = media_models.model_spec("speech")
         self._model = None
         self._vad = None
+        self._encode_hints: Callable[[str], list[int]] | None = None
+        self._text_context: int | None = None
+
+    @property
+    def hints_budget(self) -> int:
+        """The hint-token budget in this engine's policy block (`decoding.hints.max_tokens`); 0 is off."""
+        return speech_hints.engine_budget("decoding")
 
     @property
     def supports_per_window(self) -> bool:
@@ -438,6 +472,9 @@ class OnnxWhisperBackend:
         self._start_token = int(generation["decoder_start_token_id"])
         self._end_token = int(generation["eos_token_id"])
         self._prompt_tokens = (int(generation["task_to_id"]["transcribe"]),)
+        self._previous_token = int(generation["prev_sot_token_id"])
+        self._text_context = int(generation["max_length"])
+        self._encode_hints = _hint_encoder(artifact.root)
         self._timestamp_begin = int(generation["no_timestamps_token_id"]) + 1
         self._max_initial_timestamp = int(generation["max_initial_timestamp_index"])
         self._languages = {int(token_id): token for token, token_id in generation["lang_to_id"].items()}
@@ -452,6 +489,20 @@ class OnnxWhisperBackend:
         if not policy["temperatures"] or policy["max_new_tokens"] + 3 > int(generation["max_length"]):
             raise ValueError("the speech registry's decoding policy does not fit the model")
         self._model, self._vad = model, vad
+
+    def _pack_hints(self, hints: Sequence[HintTerm]) -> tuple[speech_hints.Packed | None, tuple[int, ...]]:
+        """The terms that fit this engine's budget, and their tokens; `(None, ())` where the artifact cannot encode them.
+
+        The budget is the policy's, held to what the model's own text context leaves.
+        """
+        if not hints:
+            return speech_hints.Packed((), ()), ()
+        if self._encode_hints is None:
+            return None, ()
+        budget = speech_hints.effective_budget(self.hints_budget, self._text_context)
+        packed = speech_hints.pack_terms(hints, budget, self._encode_hints)
+        # The packing counted the text with its leading space, so the prompt carries the same tokens.
+        return packed, tuple(self._encode_hints(" " + packed.text)) if packed.applied else ()
 
     def _step(self, encoding) -> Callable[[list[int], object], tuple[np.ndarray, object]]:
         whisper = self._model.asr
@@ -536,12 +587,15 @@ class OnnxWhisperBackend:
         seed: int,
         *,
         slice_seconds: float | None = None,
+        hint_tokens: Sequence[int] = (),
     ) -> tuple[int, int | None, tuple[int, ...], float | None, float | None, tuple | None]:
         """Decode one window; the probability and detected language are set only when this call detected.
 
         A detecting window decodes in its own top-1 language: the next window's start depends on
         this decode, so no look-ahead can confirm a change, and the switch rule does not apply here.
-        Returns `(language, detected, tokens, probability, compression_ratio, slices)`.
+        `hint_tokens` go after the previous-text token and before the start token, as Whisper's own
+        prompt does; language detection never sees them. Returns
+        `(language, detected, tokens, probability, compression_ratio, slices)`.
         """
         whisper = self._model.asr
         encoding = whisper._encode(waveform[None], np.array([len(waveform)], dtype=np.int64))
@@ -556,9 +610,13 @@ class OnnxWhisperBackend:
         policy = self.spec["decoding"]
         rng = np.random.default_rng(seed)
 
+        # No term leaves the prompt as it was: no previous-text token either.
+        context = [self._previous_token, *hint_tokens] if hint_tokens else []
+        prompt = [*context, self._start_token, language, *self._prompt_tokens]
+
         def decode(temperature: float) -> Decoded:
             return decode_window(
-                self._step(encoding), [self._start_token, language, *self._prompt_tokens], policy=policy,
+                self._step(encoding), prompt, policy=policy,
                 suppressed=self._suppressed, begin_suppressed=self._begin_suppressed, end_token=self._end_token,
                 timestamp_begin=self._timestamp_begin, max_initial_timestamp=self._max_initial_timestamp,
                 detokenize=self._text, temperature=temperature, rng=rng,
@@ -628,6 +686,7 @@ class OnnxWhisperBackend:
         multilingual: bool = False,
         report: AsrFacts | None = None,
         track: Track | None = None,
+        hints: Sequence[HintTerm] = (),
     ) -> tuple[Iterator[Segment], str]:
         """Transcribe by seeking through the audio; with a vault, a stopped run resumes at its last seek.
 
@@ -636,6 +695,8 @@ class OnnxWhisperBackend:
         spoken window's language serves the whole file. `report` receives what the engine decided.
         A `track` reads that stream or channel alone and keeps its own progress record. The record of a
         finished track stays until the file's transcript is complete, so a stop never transcribes it again.
+        `hints` are ranked candidate terms: the ones that fit the budget go before every window's start
+        token, and the record's identity includes them, so a resume with other terms starts the file again.
         """
         if multilingual and not self.supports_per_window:  # one language serves the whole file, so the mode cannot be honoured
             from .extract import MultilingualUnsupported
@@ -652,6 +713,8 @@ class OnnxWhisperBackend:
         def segments() -> Iterator[Segment]:
             with runtime_resources.model_execution():
                 self._load()
+                packed, hint_tokens = self._pack_hints(hints)
+                hints_id = hints_digest(hint_tokens)
                 requested = self._language_id(language) if language else None
                 per_window = bool(multilingual)
                 rate = self.spec["sample_rate"]
@@ -667,6 +730,8 @@ class OnnxWhisperBackend:
                     or record.get("chunk_samples") != chunk_samples
                     or record.get("language_requested") != language
                     or bool(record.get("per_window")) != per_window
+                    # A record written without terms has no key, which equals a run without terms.
+                    or record.get("hints") != hints_id
                 ):
                     record = None
                 done = [Segment(**segment) for segment in record["segments"]] if record else []
@@ -712,6 +777,7 @@ class OnnxWhisperBackend:
                                 if per_window and requested is None and detection.get("slice_seconds")
                                 else None
                             ),
+                            **({"hint_tokens": hint_tokens} if hint_tokens else {}),
                         )
                         previous = chosen
                         if detected_probability is not None:
@@ -752,6 +818,7 @@ class OnnxWhisperBackend:
                             "chunk_samples": chunk_samples, "language_requested": language,
                             "language": previous, "language_probability": probability, "next_offset": seek,
                             "per_window": per_window,
+                            **({"hints": hints_id} if hints_id else {}),
                             "segments": [segment.__dict__ for segment in done],
                         })
                 if report is not None:
@@ -764,6 +831,10 @@ class OnnxWhisperBackend:
                         **detection,
                         "compression_ratio_threshold": self.spec["decoding"]["compression_ratio_threshold"],
                     }
+                    if packed is None:
+                        report.hints_state = HINTS_UNSUPPORTED
+                    elif hints:
+                        report.hints, report.hints_dropped = speech_hints.applied_as_data(packed), len(packed.dropped)
                 if progress is not None and track is None:
                     progress.unlink(missing_ok=True)
 

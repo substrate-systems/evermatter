@@ -119,6 +119,9 @@
       "revision_without_continuation": 2,
       "source": "openai/whisper v20250625 transcribe.py seek and ApplyTimestampRules, decoding.py defaults; the single-timestamp seek continues at the timestamp, per the per-window detection change; per_window switches the per-window language detection and continue_single_timestamp the continuation, and with either false the engine decodes as it did before this change (revision_without_continuation labels the decoding without the continuation); both ship false, so the default ONNX decode is the one before this change, until the held-out run's ONNX gate turns them on",
       "max_new_tokens": 224,
+      "hints": {
+        "max_tokens": 220
+      },
       "temperatures": [
         0.0,
         0.2,
@@ -141,6 +144,9 @@
     },
     "faster_whisper": {
       "revision": "fw-policy-4",
+      "hints": {
+        "max_tokens": 220
+      },
       "source": "faster-whisper 1.2.x; BatchedInferencePipeline.transcribe on every device at the batch size for the device (batch_size on CUDA, cpu_batch_size on CPU; 0 decodes with WhisperModel.transcribe), and WhisperModel.transcribe after a CUDA out-of-memory error, so only the batched path applies the switch rule and resumes tails; cpu_batch_size is kept small because each batched window adds the decoder's memory for that window on the host; the library's default VadOptions, so language is detected on speech and a quiet opening does not decide it, except that the batched pipeline cuts speech at the library's own batched settings, declared as batched.vad so the decode and the language check read the same windows; options (sequential) and batched.options are tuned separately on purpose, because the two pipelines accept different options and a CUDA run that runs out of memory before its first segment falls back to options; compression_ratio_threshold is declared at the library's default so the decoder and the repetition flag read one value",
       "options": {
         "vad_filter": true,
@@ -207,10 +213,10 @@
       ]
     },
     "hints": {
-      "revision": "hints-policy-1",
-      "source": "openai/whisper v20250625 decoding.py: prompt tokens and generated tokens share one context window, so a hints budget must leave the decoder the whole generation allowance; the term bound and the per-recording list bound are this deployment's choice",
+      "revision": "hints-policy-2",
+      "source": "openai/whisper v20250625 decoding.py: prompt tokens and generated tokens share one context window, so each engine's hints budget (max_tokens in its own block: decoding for ONNX, faster_whisper) must leave the decoder the whole generation allowance after the prompt's own tokens (previous-text, start, language and task); faster-whisper cuts hotwords at 223 tokens, which a budget below that never reaches; the term bound and the per-recording list bound are this deployment's choice",
       "context_tokens": 448,
-      "max_tokens": 224,
+      "prompt_tokens": 4,
       "term_max_characters": 64,
       "max_terms": 32
     },
@@ -218,6 +224,7 @@
       "config.json",
       "vocab.json",
       "added_tokens.json",
+      "tokenizer.json",
       "generation_config.json",
       "preprocessor_config.json",
       "LICENSES.txt"
@@ -243,18 +250,24 @@
       ]
     },
     "recipe": {
-      "version": 2,
+      "version": 3,
       "script": "scripts/build-media-artifacts.py",
-      "pipeline": "external data with 1024-byte threshold; upstream int8 weights unchanged; decoder constants folded at ONNX Runtime basic level into file-backed initializers; fp32 Silero VAD",
-      "offline_optimized": ["onnx/decoder_model_merged_int8.onnx"]
+      "pipeline": "external data with 1024-byte threshold; upstream int8 weights unchanged; decoder constants folded at ONNX Runtime basic level into file-backed initializers; fp32 Silero VAD; version 3 takes every file of the version 2 artifact unchanged (--published) and adds the upstream tokenizer.json, which encodes speech hint terms",
+      "offline_optimized": ["onnx/decoder_model_merged_int8.onnx"],
+      "base": {
+        "version": 2,
+        "digest": "34b91be0730d62f43110f993586d0171fa4a920a1063899f3799c55f76a4dfab",
+        "asset_digest": "36255d00220a6e22d5dee169e48f9e73d7bfd1163968238464bf89831023e94a",
+        "added_files": ["tokenizer.json"]
+      }
     },
     "artifact": {
       "revision": "360ebcde2559d60bb474678be3c1de9ef347d01a",
       "source": [],
       "quantization": "int8",
       "file_format": "onnx-external-data",
-      "digest": "34b91be0730d62f43110f993586d0171fa4a920a1063899f3799c55f76a4dfab",
-      "asset_digest": "36255d00220a6e22d5dee169e48f9e73d7bfd1163968238464bf89831023e94a",
+      "digest": "PENDING-REBUILD: sha256 of the recipe 3 artifact; the build prints it",
+      "asset_digest": "PENDING-REBUILD: sha256 of the recipe 3 release asset; the build prints it",
       "files": [
         "onnx/encoder_model_int8.onnx",
         "onnx/encoder_model_int8.data",
@@ -263,6 +276,7 @@
         "config.json",
         "vocab.json",
         "added_tokens.json",
+        "tokenizer.json",
         "generation_config.json",
         "preprocessor_config.json",
         "vad/silero_vad.onnx",
@@ -279,6 +293,7 @@
       "generation_config.json": "16f95291d2f47c944d3c2b19390bba7965666555c1ea2a0bdc850d1fab45612f",
       "vocab.json": "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387",
       "added_tokens.json": "3c51f66c4c21f9e126970078f11ae77a78c74aee8df606ee9daba86e467108e0",
+      "tokenizer.json": "PENDING-UPSTREAM-DIGEST: sha256 of tokenizer.json at the pinned artifact.revision",
       "preprocessor_config.json": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
       "LICENSES.txt": "2c8c9bc758a833b08655ca6521828a23c86d360a8ac36d14508141a0c9a21561"
     },

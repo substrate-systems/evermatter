@@ -54,6 +54,8 @@ FIELD_CHARS = 200
 #: Per-Source bounds on the speech facts a compile proposal carries; a cut list is marked.
 SPEECH_SPANS_LISTED = 24
 SPEECH_FLAGS_LISTED = 24
+#: The engine's token budget keeps the applied terms near this many; a hand-edited sidecar is cut here.
+SPEECH_HINTS_LISTED = 60
 #: The excerpts of one compilation scaffold share this many characters.
 SCAFFOLD_EXCERPT_CHARS = 6000
 #: An excerpt shorter than this says too little to group by, so the scaffold omits it.
@@ -423,16 +425,22 @@ def describe(
 def _speech_facts(frontmatter: Mapping[str, Any]) -> dict[str, Any]:
     """The speech facts a compile proposal carries for a media Source, as recorded.
 
-    `asr_languages`, `asr_language_spans`, `asr_flags` and `asr_language_mode` pass through
-    as the sidecar wrote them; spans and flags are cut at a per-Source bound and marked when
-    cut. A Source that the `single_language_transcript` audit family lists also carries that
+    `asr_languages`, `asr_language_spans`, `asr_flags`, `asr_language_mode` and the hint facts
+    (`asr_hints`: each applied term with its source and origin, `asr_hints_state`, `asr_hints_dropped`,
+    `asr_hints_withheld`) pass through as the sidecar wrote them, so the compiling agent sees which
+    names the decoder was told to expect; spans, flags and applied terms are cut at a per-Source
+    bound and marked when cut. A Source that the `single_language_transcript` audit family lists also carries that
     family's warning with its action. A Source without the fields carries none of them.
     """
     out: dict[str, Any] = {}
-    for key in ("asr_languages", "asr_language_mode"):
+    for key in ("asr_languages", "asr_language_mode", "asr_hints_state", "asr_hints_dropped", "asr_hints_withheld"):
         if frontmatter.get(key) is not None:
             out[key] = frontmatter[key]
-    for key, bound in (("asr_language_spans", SPEECH_SPANS_LISTED), ("asr_flags", SPEECH_FLAGS_LISTED)):
+    for key, bound in (
+        ("asr_language_spans", SPEECH_SPANS_LISTED),
+        ("asr_flags", SPEECH_FLAGS_LISTED),
+        ("asr_hints", SPEECH_HINTS_LISTED),
+    ):
         value = frontmatter.get(key)
         if isinstance(value, list | tuple) and value:
             out[key] = list(value[:bound])

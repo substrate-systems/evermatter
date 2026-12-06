@@ -59,7 +59,8 @@ jobs:
           path: |
             ~/.cache/huggingface
             ~/.cache/torch
-          key: heavy-media-tiny-whisper-clip-v1
+          # v2: the speech tests below also read the `base` model, which a v1 cache lacks and never gains.
+          key: heavy-media-tiny-base-whisper-clip-v2
       - name: Run real media product smoke
         env:
           # The smoke proves the media lanes; recall's text model stays the one
@@ -68,6 +69,15 @@ jobs:
         run: >-
           uv run --frozen --extra embeddings --extra media
           python scripts/smoke-media-pipeline.py --require-all
+      - name: Run the real faster-whisper tests
+        # The modules that `importorskip("faster_whisper")`, which skip in every other job for lack of the library.
+        # The CPU is chosen so a runner with a GPU decodes on the path the tests claim.
+        env:
+          EXOMEM_ASR_DEVICE: cpu
+        run: >-
+          uv run --frozen --extra embeddings --extra media
+          python -m pytest -q tests/test_extract.py tests/test_language_check_windows.py
+          tests/test_speech_hints_real_engine.py
 
   speech-cpu:
     name: speech languages CPU arms (amendments 14-15, gate O)

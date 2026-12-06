@@ -678,3 +678,138 @@ def test_with_the_continuation_on_the_decoding_carries_the_new_revision(monkeypa
     _segments, label = backend.transcribe(audio, vault_root=vault)
 
     assert label.endswith(":decoding-3")
+
+
+# --- vocabulary hints: terms go before the start token, and only in decoding windows
+
+PREVIOUS, START, ENGLISH, TASK = 4, 5, 1, 6  # token ids inside the stand-in decoder's vocabulary of 12
+
+
+class _Decoder:
+    """The ONNX decoder stand-in: it ends every window after its first timestamp and keeps each prompt it is given."""
+
+    def __init__(self):
+        self.prompts = []
+
+    def _encode(self, _waveform, _lengths):
+        return object()
+
+    def _create_state(self):
+        return []
+
+    def _decode(self, tokens, state, _encoding):
+        if not state:  # a decode's first call carries the prompt; later calls repeat it with the tokens generated
+            self.prompts.append(tokens[0].tolist())
+            state.append(True)
+        logits = np.full((1, tokens.shape[1], VOCAB), -20.0)
+        logits[..., END] = 10.0
+        return logits, state
+
+
+def _hinting_backend(monkeypatch, *, encoder="bytes"):
+    """A backend that runs its own decode over `_Decoder`; `encoder` is its hint tokenizer, None for an artifact without one."""
+    backend, _window = _resumable_backend(monkeypatch, [])
+    backend.__dict__.pop("_recognize")  # the real decode, not the scripted window
+    backend._model = type("_Model", (), {"asr": _Decoder()})()
+    backend._start_token, backend._previous_token, backend._prompt_tokens = START, PREVIOUS, (TASK,)
+    backend._suppressed = backend._begin_suppressed = np.array([], dtype=np.int64)
+    backend._end_token, backend._max_initial_timestamp = END, VOCAB - TS - 1
+    backend._languages, backend._language_ids = {ENGLISH: "<|en|>"}, {"en": ENGLISH}
+    backend._encode_hints = (lambda text: list(text.encode())) if encoder == "bytes" else encoder
+    return backend, backend._model.asr
+
+
+def _terms(*names):
+    from exomem.speech_hints_catalogue import HintTerm
+
+    return tuple(HintTerm(name, "recording") for name in names)
+
+
+def test_with_terms_the_prompt_is_the_previous_text_token_the_hint_tokens_and_then_the_usual_start(monkeypatch, vault):
+    audio = _recording(vault)
+    backend, decoder = _hinting_backend(monkeypatch)
+
+    segments, _label = backend.transcribe(audio, vault_root=vault, hints=_terms("Vantor"))
+    list(segments)
+
+    # The first call is the language detection, which never sees a term; every window then decodes with them.
+    assert decoder.prompts[0] == [START]
+    assert set(map(tuple, decoder.prompts[1:])) == {(PREVIOUS, *b" Vantor", START, ENGLISH, TASK)}
+
+
+@pytest.mark.parametrize("hints", [None, ()], ids=["no-argument", "no-term"])
+def test_with_no_term_the_prompt_is_the_one_before_hints(monkeypatch, vault, hints):
+    audio = _recording(vault)
+    backend, decoder = _hinting_backend(monkeypatch)
+    options = {} if hints is None else {"hints": hints}
+
+    segments, _label = backend.transcribe(audio, vault_root=vault, **options)
+    list(segments)
+
+    assert decoder.prompts[0] == [START]
+    assert set(map(tuple, decoder.prompts[1:])) == {(START, ENGLISH, TASK)}
+
+
+def test_the_terms_that_fit_the_budget_are_packed_whole_and_reported(monkeypatch, vault):
+    from exomem import speech_hints
+    from exomem.asr_facts import AsrFacts
+
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 12)  # " Vantor" is 7 tokens; with a second term 21
+    audio = _recording(vault)
+    backend, decoder = _hinting_backend(monkeypatch)
+    report = AsrFacts()
+
+    segments, _label = backend.transcribe(audio, vault_root=vault, hints=_terms("Vantor", "Kestrel Labs"), report=report)
+    list(segments)
+
+    assert set(map(tuple, decoder.prompts[1:])) == {(PREVIOUS, *b" Vantor", START, ENGLISH, TASK)}
+    assert report.hints == [{"term": "Vantor", "source": "recording"}] and report.hints_dropped == 1
+
+
+def test_an_artifact_without_the_tokenizer_file_decodes_as_before_and_reports_unsupported(monkeypatch, vault):
+    from exomem.asr_facts import AsrFacts
+
+    audio = _recording(vault)
+    backend, decoder = _hinting_backend(monkeypatch, encoder=None)
+    report = AsrFacts()
+
+    segments, _label = backend.transcribe(audio, vault_root=vault, hints=_terms("Vantor"), report=report)
+    list(segments)
+
+    assert set(map(tuple, decoder.prompts[1:])) == {(START, ENGLISH, TASK)}
+    assert (report.hints_state, report.hints) == ("unsupported", None)
+
+
+def _stopped_after_one_window(monkeypatch, audio, vault, terms):
+    backend, window = _resumable_backend(monkeypatch, [], stop_after=1)
+    backend._encode_hints = lambda text: list(text.encode())
+    segments, _label = backend.transcribe(audio, vault_root=vault, hints=_terms(*terms))
+    with pytest.raises(_Stopped):
+        list(segments)
+    return window
+
+
+def test_a_resume_with_other_terms_starts_the_file_again(monkeypatch, vault):
+    audio = _recording(vault)
+    window = _stopped_after_one_window(monkeypatch, audio, vault, ["Vantor"])
+
+    again = []
+    backend, _window = _resumable_backend(monkeypatch, again)
+    backend._encode_hints = lambda text: list(text.encode())
+    segments, _label = backend.transcribe(audio, vault_root=vault, hints=_terms("Kestrel"))
+    list(segments)
+
+    assert again == [0, window, 2 * window]
+
+
+def test_a_resume_with_the_same_terms_continues_after_the_last_finished_window(monkeypatch, vault):
+    audio = _recording(vault)
+    window = _stopped_after_one_window(monkeypatch, audio, vault, ["Vantor"])
+
+    again = []
+    backend, _window = _resumable_backend(monkeypatch, again)
+    backend._encode_hints = lambda text: list(text.encode())
+    segments, _label = backend.transcribe(audio, vault_root=vault, hints=_terms("Vantor"))
+    list(segments)
+
+    assert again == [window, 2 * window]

@@ -167,6 +167,7 @@ nli = [
 media-cpu = [
     "evermatter[frame-codecs]",  # shared image/video codecs, without a model
     "onnx-asr[cpu]==0.12.0",  # pinned Whisper adapter and CPU execution provider
+    "tokenizers>=0.20",  # the upstream Whisper tokenizer file: encodes speech hint terms (no torch, no transformers)
     "pypdfium2>=5.15,<6",  # PDFium (BSD-3-Clause, Apache-2.0): page text, page rendering for OCR, information dictionary
     "pypdf>=7.1,<8",       # BSD-3-Clause: the XMP packet only, which PDFium has no call for
     # docx/xlsx/pptx/html/epub → markdown (Microsoft MarkItDown, MIT). The per-format extras

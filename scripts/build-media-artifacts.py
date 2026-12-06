@@ -178,6 +178,32 @@ def compare_faces(kind: str, spec: dict, built: Path, source: Path, fixtures: Pa
     return report
 
 
+def extend_published(published: Path, source: Path, spec: dict, root: Path) -> None:
+    """Recipe 3: every file of the published artifact unchanged, plus the upstream files the recipe adds.
+
+    `published` holds the files of the artifact whose digest `recipe.base.digest` names, so the graphs keep
+    their bytes. The files listed in `recipe.base.added_files` come from `source`, the upstream
+    snapshot at the pinned revision, and must match their `source_files` digests. `source.json` is
+    written afresh by the caller, so the published one is not copied.
+    """
+    from exomem.embedding_backend import artifact_sha256
+
+    base, added = spec["recipe"]["base"], spec["recipe"]["base"]["added_files"]
+    # The manifest lists the new artifact's files in the old order with the added ones inserted.
+    kept = tuple(name for name in spec["artifact"]["files"] if name not in added)
+    if artifact_sha256(published, kept) != base["digest"]:
+        raise ValueError("the published artifact is not the one this recipe extends")
+    for name in added:
+        if sha256(source / name) != spec["source_files"][name]:
+            raise ValueError(f"the pinned source file does not match: {name}")
+    for name in kept:
+        if name != "source.json":
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(published / name, root / name)
+    for name in added:
+        shutil.copyfile(source / name, root / name)
+
+
 def pack(root: Path, spec: dict, destination: Path) -> dict:
     from exomem.embedding_backend import artifact_sha256, write_artifact_asset
     from exomem.media_models import artifact_spec
@@ -195,6 +221,10 @@ def main() -> None:
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--externalized", action="store_true", help="Reuse a previously qualified external-data build")
+    parser.add_argument(
+        "--published", type=Path,
+        help="Speech recipe 3: the extracted published artifact to extend unchanged; --source is then the upstream snapshot",
+    )
     parser.add_argument("--vad-source", type=Path)
     parser.add_argument("--compare", type=Path, help="Face kinds: fixture images to compare with OpenCV (build time only)")
     parser.add_argument("--detector-source", type=Path, help="face-embed --compare: the pinned detector's source folder")
@@ -206,18 +236,24 @@ def main() -> None:
 
     spec = json.loads(args.registry.read_text())[args.kind]
     check_entry(args.kind, spec)
-    inputs = (
-        {name: spec["source_files"][name] for name in spec["metadata_files"]} | spec["external_files"]
-        if args.externalized else spec["source_files"]
-    )
-    for name, expected in inputs.items():
-        if sha256(args.source / name) != expected:
-            raise ValueError(f"the pinned source file does not match: {name}")
+    if args.published is not None and args.kind != "speech":
+        raise ValueError("--published extends the speech artifact only")
+    if args.published is None:
+        inputs = (
+            {name: spec["source_files"][name] for name in spec["metadata_files"]} | spec["external_files"]
+            if args.externalized else spec["source_files"]
+        )
+        for name, expected in inputs.items():
+            if sha256(args.source / name) != expected:
+                raise ValueError(f"the pinned source file does not match: {name}")
     root = args.output / args.kind
     root.mkdir(parents=True, exist_ok=False)
-    for name in spec.get("metadata_files", []):
-        shutil.copyfile(args.source / name, root / name)
-    if args.kind == "image":
+    if args.published is None:
+        for name in spec.get("metadata_files", []):
+            shutil.copyfile(args.source / name, root / name)
+    if args.published is not None:
+        extend_published(args.published, args.source, spec, root)
+    elif args.kind == "image":
         import torch
         from transformers import CLIPModel
 
@@ -324,7 +360,7 @@ def main() -> None:
     provenance = {
         "model": spec["model"], "revision": spec["artifact"]["revision"],
         "source": spec["source"], "recipe": spec["recipe"],
-        "qualified_external_input": args.externalized,
+        "qualified_external_input": args.externalized or args.published is not None,
         **({"onnx": onnx.__version__} if onnx else {}),
         **({"torch": __import__("torch").__version__, "transformers": __import__("transformers").__version__} if args.kind == "image" else {}),
         **({"onnxruntime": __import__("onnxruntime").__version__} if spec["recipe"].get("offline_optimized") else {}),

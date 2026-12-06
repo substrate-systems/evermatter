@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import types
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -159,19 +158,15 @@ def test_hints_for_a_document_are_refused_and_queue_no_job(vault: Path) -> None:
 
 @pytest.mark.parametrize(
     ("budget", "engine_takes_hints", "says"),
-    [(0, True, "budget is 0"), (None, False, "(stand-in)"), (None, True, None)],
+    [(0, True, "budget is 0"), (220, False, "(stand-in)"), (220, True, None)],
     ids=["budget-0", "engine-without-hints", "engine-applies-hints"],
 )
 def test_the_reply_says_when_the_configured_engine_applies_no_hints(
-    vault: Path, monkeypatch: pytest.MonkeyPatch, budget: int | None, engine_takes_hints: bool, says: str | None
+    vault: Path, monkeypatch: pytest.MonkeyPatch, budget: int, engine_takes_hints: bool, says: str | None
 ) -> None:
-    policy = speech_hints.hints_policy()
-    monkeypatch.setattr(
-        speech_hints, "hints_policy", lambda: policy if budget is None else replace(policy, max_tokens=budget)
-    )
     monkeypatch.setattr(
         extract, "get_transcriber",
-        lambda: types.SimpleNamespace(supports_hints=engine_takes_hints, family="stand-in"),
+        lambda: types.SimpleNamespace(supports_hints=engine_takes_hints, hints_budget=budget, family="stand-in"),
     )
     relative, sidecar = recording(vault, "call.mp3")
 

@@ -999,6 +999,7 @@ media = [
     { name = "pypdfium2" },
     { name = "rawpy", marker = "platform_machine != 'x86_64' or sys_platform != 'darwin'" },
     { name = "striprtf" },
+    { name = "tokenizers" },
 ]
 media-cpu = [
     { name = "av" },
@@ -1011,6 +1012,7 @@ media-cpu = [
     { name = "pypdfium2" },
     { name = "rawpy", marker = "platform_machine != 'x86_64' or sys_platform != 'darwin'" },
     { name = "striprtf" },
+    { name = "tokenizers" },
 ]
 media-mlx = [
     { name = "mlx-whisper", marker = "platform_machine == 'arm64' and sys_platform == 'darwin'" },
@@ -1119,6 +1121,7 @@ requires-dist = [
     { name = "striprtf", marker = "extra == 'media-cpu'", specifier = ">=0.0.33" },
     { name = "textual", marker = "extra == 'tui'", specifier = ">=5.0" },
     { name = "tokenizers", marker = "extra == 'embeddings-onnx'", specifier = ">=0.20" },
+    { name = "tokenizers", marker = "extra == 'media-cpu'", specifier = ">=0.20" },
     { name = "torch", marker = "(sys_platform == 'linux' and extra == 'embeddings') or (sys_platform == 'win32' and extra == 'embeddings')", specifier = ">=2.12", index = "https://download.pytorch.org/whl/cu132" },
     { name = "torch", marker = "(sys_platform == 'linux' and extra == 'nli') or (sys_platform == 'win32' and extra == 'nli')", specifier = ">=2.12", index = "https://download.pytorch.org/whl/cu132" },
     { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'embeddings'", specifier = ">=2.12" },

@@ -35,24 +35,37 @@ def check_entry(kind: str, spec: dict[str, Any]) -> None:
 
 
 def _check_hints(spec: dict[str, Any]) -> None:
-    """Refuse a hints budget that leaves the decoder fewer generation tokens than the policy's own allowance.
+    """Refuse an engine's hints budget that leaves the decoder fewer generation tokens than the policy's allowance.
 
-    Prompt tokens and generated tokens share one context (`hints.context_tokens`); a budget that
-    crowds the generation allowance out produces decodes nothing asked for, so the data refuses at load.
+    The prompt (the hint tokens and `hints.prompt_tokens` around them) and the generated tokens
+    share one context (`hints.context_tokens`); a budget that crowds the generation allowance out
+    (`decoding.max_new_tokens`) produces decodes nothing asked for, so the data refuses at load.
+    Each engine's own block (`speech.<block>.hints.max_tokens`) is checked, whichever engines ship.
     """
-    hints = spec.get("hints")
-    if hints is None:
+    shared = spec.get("hints")
+    if shared is None:
         return
-    budget = hints.get("max_tokens")
+    context, prompt = shared.get("context_tokens"), shared.get("prompt_tokens")
     generation = spec.get("decoding", {}).get("max_new_tokens")
-    context = hints.get("context_tokens")
-    if not all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in (budget, generation, context)):
-        raise ValueError("speech: hints needs integer max_tokens, context_tokens and decoding.max_new_tokens")
-    if context - budget < generation:
-        raise ValueError(
-            f"speech: hints.max_tokens {budget} leaves {context - budget} tokens to generate, "
-            f"fewer than the {generation} the decoding policy allows"
-        )
+    if not all(_count(value) for value in (context, prompt, generation)):
+        raise ValueError("speech: hints needs integer context_tokens and prompt_tokens, and decoding.max_new_tokens")
+    for name, block in spec.items():
+        engine = block.get("hints") if name != "hints" and isinstance(block, dict) else None
+        if engine is None:
+            continue
+        budget = engine.get("max_tokens")
+        if not _count(budget):
+            raise ValueError(f"speech: {name}.hints needs an integer max_tokens")
+        if context - prompt - budget < generation:
+            raise ValueError(
+                f"speech: {name}.hints.max_tokens {budget} leaves {context - prompt - budget} tokens to generate, "
+                f"fewer than the {generation} the decoding policy allows"
+            )
+
+
+def _count(value: object) -> bool:
+    """A non-negative integer; a bool is not one."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 #: The keys each node of a recogniser group must hold. The reader reads them on a picture's path, so a

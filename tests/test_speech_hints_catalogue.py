@@ -253,20 +253,14 @@ def test_an_unreadable_snapshot_keeps_the_recording_terms_and_marks_the_state() 
     assert resolved.state == "vocabulary_unreadable"
 
 
-def test_a_zero_hint_budget_marks_the_engine_as_disabled(
+def test_a_zero_hint_budget_in_the_engine_policy_marks_the_engine_as_disabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Policy `speech.hints.max_tokens: 0` — the reply note and the engine state say hints are off."""
-    from exomem import speech_hints
+    """Policy `speech.<engine block>.hints.max_tokens: 0` — the reply note and the engine state say hints are off."""
+    from exomem import extract, speech_hints
 
-    monkeypatch.setattr(
-        speech_hints,
-        "hints_policy",
-        lambda: speech_hints.HintsPolicy(
-            max_tokens=0, context_tokens=0, generation_tokens=0,
-            term_max_characters=64, max_terms=32,
-        ),
-    )
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 0)
+    monkeypatch.setattr(extract, "get_transcriber", lambda: extract.FasterWhisperBackend())
 
     assert speech_hints.engine_hints_state() == "disabled"
     assert speech_hints.hints_off_note() is not None

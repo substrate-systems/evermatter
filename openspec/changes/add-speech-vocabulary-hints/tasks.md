@@ -14,21 +14,21 @@
 
 ## 3. Engines
 
-- [ ] 3.1 One shared function packs whole terms into a token budget with a given encoder; `speech.hints.max_tokens` per engine policy, refused at load when it leaves fewer than 224 tokens to generate
-- [ ] 3.2 faster-whisper: `hotwords` on the batched options, the out-of-memory sequential options and the tail continuation
+- [x] 3.1 One shared function packs whole terms into a token budget with a given encoder; `speech.hints.max_tokens` per engine policy, refused at load when it leaves fewer than 224 tokens to generate
+- [x] 3.2 faster-whisper: `hotwords` on the batched options, the out-of-memory sequential options and the tail continuation
 - [ ] 3.3 ONNX: hint tokens before the start token; the upstream tokenizer file in the shared artifact and a new digest; `tokenizers` in the `media-cpu` extra; the hints digest in the resume identity; `unsupported` with the old artifact
-- [ ] 3.4 mlx-whisper: `unsupported`
+- [x] 3.4 mlx-whisper: `unsupported`
 - [ ] 3.5 (deferred to its own change, design decision 9) the targeted second decode
 
 ## 4. Facts and guidance
 
-- [ ] 4.1 `asr_hints` (each term with its source and page or collection), `asr_hints_dropped`, `asr_hints_withheld`, `asr_hints_state`, `asr_hints_vocabulary` as extraction facts, moved to the prior page on reprocess; the compile proposal shows the applied terms and their sources
+- [x] 4.1 `asr_hints` (each term with its source and page or collection), `asr_hints_dropped`, `asr_hints_withheld`, `asr_hints_state`, `asr_hints_vocabulary` as extraction facts, moved to the prior page on reprocess; the compile proposal shows the applied terms and their sources
 - [ ] 4.2 The media workflow skill: find an existing vocabulary in the collection inventory; add a misheard name to it (creating one on first use, scoped by a family tag where it fits; many terms through the bulk row path) or to the recording's hints; say when hints are off on the engine; find transcripts that hold the misheard form with a lexical search; reprocess them; keep the scaffold generic
 - [ ] 4.3 A user note
 
 ## 5. Proof
 
-- [ ] 5.1 Real-library test: the three-language fixture on the batched path gives the same main-window languages with and without hints
+- [x] 5.1 Real-library test: the three-language fixture on the batched path gives the same main-window languages with and without hints
 - [ ] 5.2 Worker tests: ranking and scoping, a term added while jobs wait, the persisted declaration, an unreadable snapshot, budget 0; withholding: a name whose Entity page, vocabulary row or linking note has other readers than the recording enters no prompt and is counted, including after the page moves into a restricted scope
 - [ ] 5.3 Real-model check on the subscription: an agent that hears a user correct a misheard name adds it to a vocabulary and reprocesses the affected recordings, on a few scenarios, pass^k
 - [ ] 5.4 Evaluation harness: a hints dimension in `benchmarks/speech_languages/run.py` for both engines, term cases from Earnings-21 excerpts (and Earnings-22 only if its files carry entity tags) around name tags only (organisation, product, person, place), development and held-out sets split by call, and a `workflow_dispatch` input in `.github/workflows/heavy-media.yml`

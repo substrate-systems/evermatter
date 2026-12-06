@@ -1,25 +1,32 @@
 """A claimed speech job resolves its hint terms from its sidecar and the published catalogue.
 
-The jobs, sidecars, published catalogue and worker are real; the speech model is a stand-in. The worker does not hand
-the terms to an engine yet, so each case reads what the claim resolved.
+The jobs, sidecars, published catalogue, worker and the faster-whisper wrapper are real; the speech model is a stand-in
+that reads each token of a term as one byte. Cases read what the claim resolved, what the decode was handed and what the
+sidecar recorded.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from exomem import (
     commands,
     extract,
+    find,
     media_jobs,
     media_processing,
     media_worker,
     preserve,
+    prior_extraction,
+    source_coverage,
+    speech_hints,
     speech_hints_catalogue,
 )
+from exomem.vault import parse_frontmatter
 
 WHY = "testing speech hints"
 
@@ -151,3 +158,112 @@ def test_an_unreadable_catalogue_leaves_the_recording_terms_and_does_not_stop_th
     assert resolved.strings == ("Vantor",)
     sidecar = binary.with_name(binary.name + ".md")
     assert "One voice." in preserve.extracted_text(sidecar.read_text(encoding="utf-8"))
+
+
+class _Model:
+    """A faster-whisper stand-in whose tokenizer reads each byte of a hint as one token."""
+
+    supported_languages = ("en",)
+    model = SimpleNamespace(device="cpu")
+    feature_extractor = SimpleNamespace(chunk_length=30, nb_max_frames=3000, time_per_frame=0.01)
+    hf_tokenizer = SimpleNamespace(
+        encode=lambda text, add_special_tokens: SimpleNamespace(ids=list(text.encode()))
+    )
+
+    def transcribe(self, audio, **options):
+        segment = SimpleNamespace(text="One voice.", start=0.0, end=1.0)
+        info = SimpleNamespace(language="en", language_probability=0.9, duration=1.0, duration_after_vad=1.0)
+        return iter([segment]), info
+
+
+@pytest.fixture
+def whisper(monkeypatch: pytest.MonkeyPatch, batched_calls: list) -> list:
+    """The real faster-whisper wrapper over a stand-in model; returns the decodes it was given: (model, audio, options)."""
+    monkeypatch.setenv("EXOMEM_ASR_BACKEND", "faster-whisper")
+    monkeypatch.setattr(extract, "_decode_audio_float32", lambda *_track: [0.0])
+    monkeypatch.setattr(extract, "_get_whisper", _Model)
+    return batched_calls
+
+
+def _transcribed(vault: Path, binary: Path) -> dict:
+    """Run the claimed job and return the sidecar's front matter."""
+    worker, job, _content = _claim(vault)
+    worker._process(job)  # noqa: SLF001 - one claimed job, as the loop runs it
+    media_jobs.MediaJobStore(vault).complete(job)
+    return parse_frontmatter(binary.with_name(binary.name + ".md").read_text(encoding="utf-8"))[0]
+
+
+def test_the_terms_that_fit_reach_the_decode_and_the_sidecar_records_them_with_the_dropped_count(
+    vault: Path, whisper: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 12)  # " Vantor" is 7 tokens, with a second term 21
+    _vocabulary(vault, "Every recording", "Kestrel Labs")
+    binary = _recording(vault, "call.mp3", hints=["Vantor"])
+    _publish(vault)
+
+    facts = _transcribed(vault, binary)
+
+    assert whisper[0][2]["hotwords"] == "Vantor"
+    assert facts["asr_hints_state"] == "applied"
+    assert facts["asr_hints"] == [{"term": "Vantor", "source": "recording"}]
+    assert facts["asr_hints_dropped"] == 1
+    assert "asr_hints_withheld" not in facts
+    assert facts["asr_hints_vocabulary"]
+
+
+def test_a_budget_of_zero_decodes_without_terms_and_records_disabled(
+    vault: Path, whisper: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 0)
+    binary = _recording(vault, "call.mp3", hints=["Vantor"])
+
+    facts = _transcribed(vault, binary)
+
+    assert "hotwords" not in whisper[0][2]
+    assert facts["asr_hints_state"] == "disabled"
+    assert "asr_hints" not in facts
+
+
+def test_a_recording_with_no_applicable_term_decodes_as_before_and_records_none(vault: Path, whisper: list) -> None:
+    binary = _recording(vault, "call.mp3")
+    _publish(vault)  # a catalogue that holds nothing for this recording; an unpublished one reads as unreadable
+
+    facts = _transcribed(vault, binary)
+
+    assert "hotwords" not in whisper[0][2]
+    assert facts["asr_hints_state"] == "none"
+    assert "asr_hints" not in facts
+
+
+def test_the_compile_proposal_lists_the_applied_terms_with_their_sources(
+    vault: Path, whisper: list, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 12)
+    _vocabulary(vault, "Every recording", "Kestrel Labs")
+    binary = _recording(vault, "call.mp3", hints=["Vantor"])
+    _publish(vault)
+    _transcribed(vault, binary)
+    sidecar = binary.with_name(binary.name + ".md")
+
+    described = source_coverage.describe(vault, find._CACHE.get(sidecar, vault))
+
+    assert described["asr_hints"] == [{"term": "Vantor", "source": "recording"}]
+    assert (described["asr_hints_state"], described["asr_hints_dropped"]) == ("applied", 1)
+
+
+def test_a_reprocess_moves_the_hint_facts_of_the_old_extraction_to_its_prior_page(
+    vault: Path, whisper: list
+) -> None:
+    binary = _recording(vault, "call.mp3", hints=["Vantor"])
+    _transcribed(vault, binary)
+    commands.op_process_media(
+        vault, path=binary.relative_to(vault).as_posix(), operation="reprocess", hints=["Kestrel"]
+    )
+
+    live = _transcribed(vault, binary)
+
+    sidecar = binary.with_name(binary.name + ".md")
+    (link,) = prior_extraction.links_of(sidecar.read_text(encoding="utf-8"))
+    prior = parse_frontmatter((vault / f"{link}.md").read_text(encoding="utf-8"))[0]
+    assert prior["asr_hints"] == [{"term": "Vantor", "source": "recording"}]
+    assert live["asr_hints"] == [{"term": "Kestrel", "source": "recording"}]

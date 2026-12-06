@@ -243,6 +243,12 @@ def test_from_payload_still_refuses_corrupt_known_fields() -> None:
     with pytest.raises(ValueError):
         AsrFacts.from_payload({"language_mode": "both"})
     with pytest.raises(ValueError):
+        AsrFacts.from_payload({"hints_state": "partly"})
+    with pytest.raises(ValueError):
+        AsrFacts.from_payload({"hints": ["Vantor"]})
+    with pytest.raises(ValueError):
+        AsrFacts.from_payload({"hints_dropped": True})
+    with pytest.raises(ValueError):
         AsrFacts.from_payload("not a mapping")
 
 
@@ -253,6 +259,19 @@ def test_from_payload_round_trips_the_derived_fields() -> None:
     restored = AsrFacts.from_payload(report.as_payload())
 
     assert restored == report
+
+
+def test_from_payload_round_trips_the_hint_facts() -> None:
+    report = _report()
+    report.hints = [{"term": "Vantor", "source": "recording"}, {"term": "Kestrel", "source": "vocabulary", "origin": "Names"}]
+    report.hints_dropped, report.hints_withheld = 2, 1
+    report.hints_state, report.hints_vocabulary = "applied", "d" * 16
+
+    restored = AsrFacts.from_payload(report.as_payload())
+
+    # Each field by name: a field the class did not declare would compare equal by omission.
+    assert (restored.hints, restored.hints_dropped, restored.hints_withheld) == (report.hints, 2, 1)
+    assert (restored.hints_state, restored.hints_vocabulary) == ("applied", "d" * 16)
 
 
 # ---- the sidecar pin -----------------------------------------------------
@@ -325,3 +344,17 @@ def test_a_whole_span_list_and_a_whole_flag_list_record_no_truncation() -> None:
 
     assert "asr_language_spans_truncated" not in fields
     assert "asr_flags_truncated" not in fields
+
+
+def test_the_sidecar_records_the_hint_facts_as_extraction_facts_and_a_state_alone_when_none_applied() -> None:
+    applied = _rendered(
+        language="aa", hints=[{"term": "Vantor", "source": "recording"}], hints_dropped=2, hints_withheld=1,
+        hints_state="applied", hints_vocabulary="abc123",
+    )
+    none = _rendered(language="aa", hints_state="none", hints_dropped=0, hints_withheld=0)
+
+    assert applied["asr_hints"] == [{"term": "Vantor", "source": "recording"}]
+    assert (applied["asr_hints_dropped"], applied["asr_hints_withheld"]) == (2, 1)
+    assert (applied["asr_hints_state"], applied["asr_hints_vocabulary"]) == ("applied", "abc123")
+    assert none["asr_hints_state"] == "none"
+    assert not {"asr_hints", "asr_hints_dropped", "asr_hints_withheld"} & set(none)

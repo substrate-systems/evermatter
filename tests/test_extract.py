@@ -543,6 +543,124 @@ def test_a_cpu_run_decodes_in_batches_at_the_policy_cpu_batch_size(
     assert result.text == "tere" and result.asr.decoding == "batched"
 
 
+def _resolved(*terms: str, state: str = "ok"):
+    """Ranked candidate terms as the worker's claim resolves them, each from the recording's own declaration."""
+    from exomem.speech_hints_catalogue import HintTerm, ResolvedHints
+
+    return ResolvedHints(terms=tuple(HintTerm(term, "recording") for term in terms), withheld=0, state=state)
+
+
+def _byte_tokenizer(model: _FakeWhisper) -> _FakeWhisper:
+    """The model's own tokenizer, here reading each byte of a hint as one token."""
+    model.hf_tokenizer = SimpleNamespace(
+        encode=lambda text, add_special_tokens: SimpleNamespace(ids=list(text.encode()))
+    )
+    return model
+
+
+def test_hint_terms_reach_every_batched_window_as_hotwords_and_never_as_an_initial_prompt(
+    monkeypatch: pytest.MonkeyPatch, batched_calls: list
+) -> None:
+    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)]))
+    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
+
+    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor", "Kestrel Labs"))
+
+    options = batched_calls[0][2]
+    assert options["hotwords"] == "Vantor, Kestrel Labs" and "initial_prompt" not in options
+    assert [item["term"] for item in result.asr.hints] == ["Vantor", "Kestrel Labs"]
+    assert (result.asr.hints_state, result.asr.hints_dropped) == ("applied", 0)
+
+
+def test_hint_terms_reach_the_sequential_decode_after_an_out_of_memory_fallback(
+    monkeypatch: pytest.MonkeyPatch, batched_calls: list
+) -> None:
+    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)], device="cuda"))
+    model.batched_failure = RuntimeError("CUDA failed with error out of memory")
+    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
+
+    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor"))
+
+    assert result.asr.decoding == "sequential"
+    assert model.calls[0][1]["hotwords"] == "Vantor"
+
+
+def test_a_term_that_does_not_fit_the_budget_is_dropped_whole_and_counted(
+    monkeypatch: pytest.MonkeyPatch, batched_calls: list
+) -> None:
+    from exomem import speech_hints
+
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 12)  # " Vantor" is 7 tokens; with the next 21
+    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)]))
+    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
+
+    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor", "Kestrel Labs", "Mu 630"))
+
+    assert batched_calls[0][2]["hotwords"] == "Vantor"
+    assert [item["term"] for item in result.asr.hints] == ["Vantor"] and result.asr.hints_dropped == 2
+
+
+def test_a_decode_with_no_applicable_term_is_called_with_the_options_it_had_before_hints(
+    monkeypatch: pytest.MonkeyPatch, batched_calls: list
+) -> None:
+    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)]))
+    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
+
+    extract._transcribe(Path("x.wav"), "audio")
+    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved())
+
+    assert batched_calls[1][2] == batched_calls[0][2] and "hotwords" not in batched_calls[1][2]
+    assert (result.asr.hints_state, result.asr.hints) == ("none", None)
+
+
+def test_a_term_budget_of_zero_decodes_without_terms_and_records_disabled(
+    monkeypatch: pytest.MonkeyPatch, batched_calls: list
+) -> None:
+    from exomem import speech_hints
+
+    monkeypatch.setattr(speech_hints, "engine_budget", lambda _block: 0)
+    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)]))
+    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
+
+    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor"))
+
+    assert "hotwords" not in batched_calls[0][2]
+    assert (result.asr.hints_state, result.asr.hints) == ("disabled", None)
+
+
+def test_an_engine_without_hint_support_decodes_as_before_and_records_unsupported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    taken: list[dict] = []
+
+    class _Mlx:
+        def transcribe(self, audio, *, path_or_hf_repo, **options):
+            taken.append(options)
+            return {"language": "en", "segments": [{"text": "tere", "start": 0.0, "end": 4.0}]}
+
+    backend = extract.MlxWhisperBackend()
+    monkeypatch.setattr(backend, "_require_mlx", _Mlx)
+    monkeypatch.setattr(backend, "_load_audio", lambda _path: [0.0])
+    monkeypatch.setattr(extract, "get_transcriber", lambda: backend)
+
+    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor"))
+
+    assert taken == [{}]  # the engine takes no terms, so its call is the one it had
+    assert (result.asr.hints_state, result.asr.hints) == ("unsupported", None)
+
+
+def test_a_catalogue_that_could_not_be_read_is_recorded_beside_the_terms_that_were_applied(
+    monkeypatch: pytest.MonkeyPatch, batched_calls: list
+) -> None:
+    model = _byte_tokenizer(_FakeWhisper([_FakeSeg("tere", 0.0, 4.0)]))
+    monkeypatch.setattr(extract, "_get_whisper", lambda: model)
+
+    result = extract._transcribe(Path("x.wav"), "audio", hints=_resolved("Vantor", state="vocabulary_unreadable"))
+
+    assert batched_calls[0][2]["hotwords"] == "Vantor"
+    assert result.asr.hints_state == "vocabulary_unreadable" and len(result.asr.hints) == 1
+
+
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_the_multilingual_mode_reaches_the_engine_on_either_device_and_is_recorded(
     monkeypatch: pytest.MonkeyPatch, batched_calls: list, device: str

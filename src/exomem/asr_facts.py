@@ -38,6 +38,18 @@ ENGINE_ONNX = "onnx-asr"
 ENGINE_MLX = "mlx-whisper"
 ENGINE_FAMILIES = (ENGINE_FASTER_WHISPER, ENGINE_ONNX, ENGINE_MLX)
 
+#: Whether the speech decode applied hint terms, and if not why. A closed set: the spec fixes it.
+HINTS_APPLIED = "applied"
+#: No term applies to the recording.
+HINTS_NONE = "none"
+#: The engine's policy budget is 0.
+HINTS_DISABLED = "disabled"
+#: The engine, or the artifact it decodes with, takes no hint terms.
+HINTS_UNSUPPORTED = "unsupported"
+#: The vocabulary snapshot could not be read; the decode went on with the recording's own terms.
+HINTS_VOCABULARY_UNREADABLE = "vocabulary_unreadable"
+HINTS_STATES = frozenset({HINTS_APPLIED, HINTS_NONE, HINTS_DISABLED, HINTS_UNSUPPORTED, HINTS_VOCABULARY_UNREADABLE})
+
 #: The reasons a decoded passage is flagged for a reader's doubt.
 FLAG_REPETITION = "repetition"
 FLAG_LANGUAGE_UNCERTAIN = "language_uncertain"
@@ -84,6 +96,16 @@ class AsrFacts:
     tracks_policy: str | None = None
     #: The declared tracks that the file does not have, each with the reason; the recording was read without them.
     tracks_skipped: str | None = None
+    #: The hint terms the decode applied, in order: [{term, source, origin?}]; None until the extraction decides.
+    hints: list[dict] | None = None
+    #: How many ranked candidate terms did not fit the engine's budget.
+    hints_dropped: int | None = None
+    #: How many catalogue names the disclosure rule kept out of the prompt.
+    hints_withheld: int | None = None
+    #: Why the decode applied the terms it did; one of `HINTS_STATES`.
+    hints_state: str | None = None
+    #: The digest of the vocabulary catalogue the terms were resolved from.
+    hints_vocabulary: str | None = None
 
     @property
     def reported(self) -> bool:
@@ -109,6 +131,7 @@ class AsrFacts:
         texts = (
             "language", "language_source", "language_requested", "language_mode",
             "language_mode_requested", "decoding", "policy", "tracks_policy", "tracks_skipped",
+            "hints_state", "hints_vocabulary",
         )
         numbers = ("language_probability", "speech_seconds", "duration_seconds")
         for key in texts:
@@ -129,6 +152,16 @@ class AsrFacts:
             item = value.get(key)
             if item is not None and (not isinstance(item, list) or any(not isinstance(span, dict) for span in item)):
                 raise ValueError(f"ASR fact {key!r} must be a list of spans")
+        if value.get("hints") is not None and (
+            not isinstance(value["hints"], list) or any(not isinstance(term, dict) for term in value["hints"])
+        ):
+            raise ValueError("ASR fact 'hints' must be a list of terms")
+        for key in ("hints_dropped", "hints_withheld"):
+            item = value.get(key)
+            if item is not None and (isinstance(item, bool) or not isinstance(item, int)):
+                raise ValueError(f"ASR fact {key!r} must be a count")
+        if value.get("hints_state") not in (None, *HINTS_STATES):
+            raise ValueError("ASR fact 'hints_state' is not a known state")
         for key in ("language_spans_truncated", "flags_truncated"):
             if value.get(key) is not None and not isinstance(value[key], bool):
                 raise ValueError(f"ASR fact {key!r} must be true or absent")

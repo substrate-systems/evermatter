@@ -1050,8 +1050,8 @@ class MediaWorker:
 
         Resolution happens at claim: the snapshot is re-read when its file identity changed,
         and the disclosure key of the claimed sidecar decides which catalogue names its
-        readers may see. Engines consume the list in packet H2; an unreadable snapshot is the
-        `vocabulary_unreadable` state and never stops transcription.
+        readers may see. The speech engine packs what fits its budget; an unreadable snapshot is
+        the `vocabulary_unreadable` state and never stops transcription.
         """
         if job.media_type not in {"audio", "video"}:
             return None
@@ -1137,7 +1137,7 @@ class MediaWorker:
             return self._publication_outcome(committed, FAILED, unreadable)
         # A request's declaration wins over the one the sidecar records; the commit then records it.
         tracks = speech_tracks.as_data(job.tracks) if job.tracks is not None else preserve.speech_tracks_pin(claimed_content)
-        self._resolve_speech_hints(job, claimed_content)
+        hints = self._resolve_speech_hints(job, claimed_content)
         if job.check_languages and reprocessing:
             outcome = self._checked_language_reprocess(
                 job,
@@ -1171,6 +1171,8 @@ class MediaWorker:
                 kwargs["diarize"] = diarize
             if tracks is not None:
                 kwargs["tracks"] = tracks
+            if hints is not None and (accepts_kwargs or "hints" in signature.parameters):
+                kwargs["hints"] = hints
             # The second OCR reader never reads a video's scene frame.
             if (accepts_kwargs or "scene_frame" in signature.parameters) and preserve.is_scene_frame(claimed_content):
                 kwargs["scene_frame"] = True

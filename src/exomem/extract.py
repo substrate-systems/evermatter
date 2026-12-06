@@ -37,7 +37,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -48,6 +48,7 @@ from . import (
     capture_metadata,
     diarizer_sidecar,
     runtime_resources,
+    speech_hints,
     speech_tracks,
 )
 from .asr_facts import (
@@ -55,6 +56,9 @@ from .asr_facts import (
     DECODING_SEQUENTIAL,
     ENGINE_FASTER_WHISPER,
     ENGINE_MLX,
+    HINTS_APPLIED,
+    HINTS_NONE,
+    HINTS_VOCABULARY_UNREADABLE,
     LANGUAGE_CONFIGURED,
     LANGUAGE_DETECTED,
     LANGUAGE_MODE_MULTILINGUAL,
@@ -83,6 +87,7 @@ from .speech_tracks import Track
 
 if TYPE_CHECKING:
     from .ocr_models import OcrReading
+    from .speech_hints_catalogue import HintTerm, ResolvedHints
 
 log = logging.getLogger(__name__)
 
@@ -251,6 +256,7 @@ def extract_text(
     diarize: bool | None = None,
     tracks: object = None,
     scene_frame: bool = False,
+    hints: ResolvedHints | None = None,
 ) -> ExtractResult:
     """Extract text from a media file. Raises ExtractionUnavailable if no engine fits/installed.
 
@@ -270,6 +276,10 @@ def extract_text(
     single_voice}` (`speech_tracks.declaration`). Without it, published fields that the speech
     data maps to a microphone decide; the shipped data maps none, so the file is read as one mix
     from its first audio stream.
+
+    `hints` are the ranked terms the worker resolved when it claimed the job. The engine packs the
+    ones that fit its budget into the decode, and the facts record what it applied, what it dropped
+    and why it applied none.
     """
     p = Path(path)
     mt = media_type or media_type_for(p)
@@ -283,6 +293,8 @@ def extract_text(
             options["diarize"] = diarize
         if tracks is not None:
             options["tracks"] = tracks
+        if hints is not None:
+            options["hints"] = hints
         result = _transcribe(p, mt, vault_root=vault_root, **options)
         if mt == "video":
             result.capture = capture_metadata.read(p, mt)
@@ -894,7 +906,9 @@ def vad_parameters(policy: dict, chunk_length: float) -> dict:
     return {**policy["batched"]["vad"], "max_speech_duration_s": chunk_length}
 
 
-def _start_decoding(model, policy: dict, audio, *, language: str | None, multilingual: bool):
+def _start_decoding(
+    model, policy: dict, audio, *, language: str | None, multilingual: bool, hotwords: str | None = None
+):
     """Begin one decode under the policy: `(segments, info, decoding path)`.
 
     The path is batched windows on every device, at the policy's batch size for the device
@@ -911,6 +925,11 @@ def _start_decoding(model, policy: dict, audio, *, language: str | None, multili
 
     The batched pipeline ignores `condition_on_previous_text` and `hallucination_silence_threshold`,
     so its options (`batched` in media_models.json) leave both out.
+
+    `hotwords` are the packed hint terms. The library puts them in every window's prompt on both
+    pipelines, and the batched tail continuation decodes with the same options. `initial_prompt` stays
+    unused: the two pipelines apply it differently, and it would share the budget. Language detection
+    reads the encoder output alone, before any prompt, so hints never move a main window's language.
     """
     detections = None
     shared = model
@@ -929,6 +948,8 @@ def _start_decoding(model, policy: dict, audio, *, language: str | None, multili
         from faster_whisper import BatchedInferencePipeline
 
         options = dict(batched["options"])
+        if hotwords:
+            options["hotwords"] = hotwords
         # The decoder and the repetition flag read one declared threshold.
         options.setdefault("compression_ratio_threshold", policy["options"].get("compression_ratio_threshold"))
         # A fresh dict: the library pops `max_speech_duration_s` from the one it is given.
@@ -971,6 +992,8 @@ def _start_decoding(model, policy: dict, audio, *, language: str | None, multili
                 )
                 model = _hooked_model(model, detections)
     options = dict(policy["options"])
+    if hotwords:
+        options["hotwords"] = hotwords
     # The library needs word timestamps to apply the hallucination guard, so the two go together.
     if options.get("hallucination_silence_threshold") is not None:
         options["word_timestamps"] = True
@@ -986,9 +1009,14 @@ class FasterWhisperBackend:
     live in `_get_whisper`; this wrapper keeps the loader seam that tests patch."""
 
     supports_per_window = True
-    #: faster-whisper takes initial_prompt / hotwords: it packs hint terms.
+    #: faster-whisper takes hotwords: it packs hint terms.
     supports_hints = True
     family = ENGINE_FASTER_WHISPER
+
+    @property
+    def hints_budget(self) -> int:
+        """The hint-token budget in this engine's policy block (`faster_whisper.hints.max_tokens`); 0 is off."""
+        return speech_hints.engine_budget("faster_whisper")
 
     def transcribe(
         self,
@@ -999,6 +1027,7 @@ class FasterWhisperBackend:
         multilingual: bool = False,
         report: AsrFacts | None = None,
         track: Track | None = None,
+        hints: Sequence[HintTerm] = (),
     ) -> tuple[Iterable[TranscriptionSegment], str]:
         # The policy is data (media_models.json): its VAD makes the language be detected
         # on speech rather than on a quiet opening, and it stops one wrong stretch from
@@ -1012,12 +1041,14 @@ class FasterWhisperBackend:
                     model = _get_whisper()
                     if language is not None and language not in (supported := model.supported_languages):
                         raise UnsupportedLanguage(language, supported)
+                    packed = self._pack_hints(model, hints)
                     segments, info, decoding = _start_decoding(
                         model,
                         policy,
                         _decode_audio_float32(path) if track is None else _decode_audio_float32(path, track),
                         language=language,
                         multilingual=multilingual,
+                        hotwords=packed.text or None,
                     )
                     if report is not None:
                         report.language = getattr(info, "language", None)
@@ -1031,6 +1062,8 @@ class FasterWhisperBackend:
                             **policy["detection"],
                             "compression_ratio_threshold": policy["options"].get("compression_ratio_threshold"),
                         }
+                        if hints:
+                            report.hints, report.hints_dropped = speech_hints.applied_as_data(packed), len(packed.dropped)
                     yield from segments
                 except Exception as exc:
                     typed = asr_runtime.as_compute_runtime_error(exc)
@@ -1039,6 +1072,19 @@ class FasterWhisperBackend:
                     raise
 
         return guarded_segments(), f"{ENGINE_FASTER_WHISPER}:{WHISPER_MODEL}"
+
+    def _pack_hints(self, model, hints: Sequence[HintTerm]) -> speech_hints.Packed:
+        """The terms that fit the budget, counted with the model's own tokenizer.
+
+        The budget is the policy's, held to what the model's own text context leaves; it stays under
+        the library's own cut of a hotwords prompt, which could split a term.
+        """
+        if not hints:
+            return speech_hints.Packed((), ())
+        budget = speech_hints.effective_budget(self.hints_budget, getattr(model, "max_length", None))
+        return speech_hints.pack_terms(
+            hints, budget, lambda text: model.hf_tokenizer.encode(text, add_special_tokens=False).ids
+        )
 
     @staticmethod
     def check_basis() -> tuple[str, dict]:
@@ -1117,7 +1163,7 @@ class MlxWhisperBackend:
     to mlx-whisper's own loader. MLX caches the model in memory after the first load."""
 
     supports_per_window = False
-    #: mlx-whisper's transcribe takes no prompt or hotword argument.
+    #: mlx-whisper's decode loop replaces the prompt in every window, so a hint term cannot reach each one.
     supports_hints = False
     family = ENGINE_MLX
 
@@ -1324,6 +1370,7 @@ def _transcribe(
     multilingual: bool | None = None,
     diarize: bool | None = None,
     tracks: object = None,
+    hints: ResolvedHints | None = None,
 ) -> ExtractResult:
     # A silent video (no audio stream) can't be transcribed — that's NOT a failure.
     # Return an empty transcript cleanly; its visual content is still searchable via
@@ -1345,18 +1392,20 @@ def _transcribe(
         result = _transcribe_tracks(
             path, media_type, declared, vault_root=vault_root, timestamps=timestamps, forced=forced,
             source=source, mode_requested=mode_requested, multilingual=per_window,
-            diarize=_diarize_enabled() if diarize is None else diarize, skipped=skipped,
+            diarize=_diarize_enabled() if diarize is None else diarize, skipped=skipped, hints=hints,
         )
         if result is not None:
             return result
         log.warning("no declared track of %s is in the file; reading its first audio stream", path.name)
     report = AsrFacts(tracks_skipped="; ".join(skipped) or None)
     segments, engine = backend.transcribe(
-        path, vault_root=vault_root, language=forced, multilingual=per_window, report=report
+        path, vault_root=vault_root, language=forced, multilingual=per_window, report=report,
+        **_hint_arguments(backend, hints),
     )
     seg_list = list(segments)  # materialize once: diarization needs per-segment timing
     derive_language_facts(report, seg_list)
     asr = _asr_facts(report, forced, source, mode_requested)
+    _record_hints(asr, hints, backend)
     diarize = _diarize_enabled() if diarize is None else diarize
 
     # The deterministic clustering model adds labels such as `[Speaker A]: …`.
@@ -1512,6 +1561,7 @@ def _transcribe_tracks(
     multilingual: bool,
     diarize: bool,
     skipped: list[str],
+    hints: ResolvedHints | None = None,
 ) -> ExtractResult | None:
     """Transcribe each declared track on its own and merge the segments by start, named by track.
 
@@ -1539,7 +1589,8 @@ def _transcribe_tracks(
         report = AsrFacts()
         try:
             segments, engine = backend.transcribe(
-                path, vault_root=vault_root, language=forced, multilingual=multilingual, report=report, track=track
+                path, vault_root=vault_root, language=forced, multilingual=multilingual, report=report, track=track,
+                **_hint_arguments(backend, hints),
             )
             heard[track.key] = [
                 _Heard(
@@ -1597,6 +1648,7 @@ def _transcribe_tracks(
     # The kept segments carry their windows' languages; shares, spans and flags merge over all tracks in time order.
     derive_language_facts(facts, merged)
     asr = _asr_facts(facts, forced, source, mode_requested)
+    _record_hints(asr, hints, backend)
     engine_label = f"{engine}+tracks"
     labelled = label_transcript(
         merged, turns, timed=timestamps or _semantic_segments_enabled(), require_timed=timestamps, description=path.name
@@ -1616,6 +1668,38 @@ def _transcribe_tracks(
     return ExtractResult(
         text=text, media_type=media_type, engine=marker, speakers=speakers, speaker_verification=verification, asr=asr,
     )
+
+
+def _hint_arguments(backend, hints: ResolvedHints | None) -> dict[str, Sequence[HintTerm]]:
+    """The `hints` keyword for the backend call: the ranked candidates, only where the engine applies them.
+
+    A decode with no candidate, or on an engine that applies none, is called as it was before hints.
+    """
+    if hints is None or not hints.terms or speech_hints.state_of(backend) is not None:
+        return {}
+    return {"hints": hints.terms}
+
+
+def _record_hints(asr: AsrFacts | None, hints: ResolvedHints | None, backend) -> None:
+    """Put on the facts what the decode did with the resolved terms: applied, or why not.
+
+    The backend reported the terms it packed, or that its artifact takes none; the claim's own
+    resolution adds the withheld count, the catalogue digest and an unreadable catalogue. Nothing to
+    record when the engine reported no facts, or when the caller resolved no terms: a decode that never
+    looked for terms must not say that none applied.
+    """
+    if asr is None or hints is None:
+        return
+    engine = speech_hints.state_of(backend) or asr.hints_state
+    if hints.terms and engine is not None:
+        state, asr.hints, asr.hints_dropped = engine, None, None
+    elif hints.state == HINTS_VOCABULARY_UNREADABLE:
+        state = HINTS_VOCABULARY_UNREADABLE
+    else:
+        state = HINTS_APPLIED if asr.hints else HINTS_NONE
+    asr.hints_state = state
+    asr.hints_withheld = hints.withheld
+    asr.hints_vocabulary = hints.digest
 
 
 def _merged_facts(reports: list[AsrFacts]) -> AsrFacts:
