@@ -1,4 +1,4 @@
-"""init: bootstrap a fresh Exomem scaffold into a vault.
+"""init: bootstrap a fresh Evermatter scaffold into a vault.
 
 A new user (no existing KB) needs the three load-bearing files — `index.md`,
 `log.md`, `_Schema/SKILL.md` — plus the typed folder tree, before the writers
@@ -361,7 +361,7 @@ def _overlay_in_store(vault_root: Path) -> dict:
             return None
         return write.StoreChange(
             write.Origin.GOVERNED,
-            "exomem init --force",
+            "evermatter init --force",
             puts=tuple(write.PagePut(rel, body) for rel, body in sorted(puts.items())),
             expect={
                 rel: write.Expect(sha256=hashlib.sha256(current[rel]).hexdigest())
@@ -392,7 +392,7 @@ def _overlay_in_store(vault_root: Path) -> dict:
                         parents=True, exist_ok=True
                     )
 
-    _commit_offline(vault_root, "exomem init --force", overlay, then=write_files)
+    _commit_offline(vault_root, "evermatter init --force", overlay, then=write_files)
     return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": vault_layout.value}
 
 
@@ -714,14 +714,14 @@ def _reclaim_in_store(vault_root: Path, *, apply: bool) -> dict:
         )
         return write.StoreChange(
             write.Origin.GOVERNED,
-            "exomem reclaim-schema --apply",
+            "evermatter reclaim-schema --apply",
             deletes=tuple(write.PageDelete(rel) for rel in expect),
             expect=expect,
             vacated_folders=folders,
         )
 
     if apply:
-        _commit_offline(vault_root, "exomem reclaim-schema --apply", judge)
+        _commit_offline(vault_root, "evermatter reclaim-schema --apply", judge)
     else:
         with read.snapshot(vault_root) as view:
             judge(view)

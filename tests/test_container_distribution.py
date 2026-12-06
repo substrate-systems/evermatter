@@ -46,7 +46,7 @@ def test_dockerfile_has_a_fixed_nonroot_immutable_cloud_target() -> None:
     assert "EVERMATTER_CONTAINER_VARIANT=cloud" in cell
     assert "PYTHONDONTWRITEBYTECODE=1" in cell
     assert "USER 10001:10001" in cell
-    assert "ENTRYPOINT [\"exomem\"]" in cell
+    assert "ENTRYPOINT [\"evermatter\"]" in cell
     assert "VOLUME" not in cell
 
 

@@ -468,7 +468,7 @@ def _resolve_vault(vault: str | None) -> tuple[Path | None, DoctorCheck]:
             "fail",
             "No vault path supplied and EXOMEM_VAULT_PATH is unset.",
             "Set EXOMEM_VAULT_PATH to the vault root or pass --vault. Then run "
-            "`uv run python -m exomem init --vault <path>` if the vault is new.",
+            "`uv run evermatter init --vault <path>` if the vault is new.",
         )
 
     path = Path(raw).expanduser()
@@ -482,7 +482,7 @@ def _resolve_vault(vault: str | None) -> tuple[Path | None, DoctorCheck]:
             f"{path} contains no Evermatter schema contract "
             f"(looked in .exomem/schema/ and {managed_join('_Schema/')}).",
             f"Pass the vault root, not the {managed_root_label()} folder. For a new vault, run "
-            "`uv run python -m exomem init --vault <path>`.",
+            "`uv run evermatter init --vault <path>`.",
         )
     return path, _check("vault.path", "pass", f"Vault found at {path}.")
 
@@ -541,14 +541,14 @@ def _check_uv() -> DoctorCheck:
 
 
 def _check_console_scripts() -> DoctorCheck:
-    found = [name for name in ("exomem", "kb") if shutil.which(name)]
+    found = [name for name in ("evermatter", "exomem", "kb") if shutil.which(name)]
     if found:
         return _check("cli.entrypoint", "pass", f"Console script(s) on PATH: {', '.join(found)}.")
     return _check(
         "cli.entrypoint",
         "warn",
-        "No `exomem` or `kb` console script found on PATH.",
-        "Run through `uv run python -m exomem ...`, or install the package into the active "
+        "No `evermatter` console script found on PATH.",
+        "Run through `uv run evermatter ...`, or install the package into the active "
         "environment with `uv sync` / `pip install -e .`.",
     )
 
@@ -561,7 +561,7 @@ def _check_package_import() -> DoctorCheck:
             "package.import",
             "fail",
             f"Could not import Evermatter: {e}",
-            "Run `uv sync` from the repo root, then retry with `uv run python -m exomem doctor`.",
+            "Run `uv sync` from the repo root, then retry with `uv run evermatter doctor`.",
         )
     return _check("package.import", "pass", "Evermatter imports successfully.")
 
@@ -620,7 +620,7 @@ def _check_schema_files(vault_root: Path | None) -> list[DoctorCheck]:
                 id_,
                 status,
                 f"{label} is missing.",
-                "Run `uv run python -m exomem init --vault <path>` for a new vault, or "
+                "Run `uv run evermatter init --vault <path>` for a new vault, or "
                 "restore the missing scaffold file from src/exomem/_scaffold/.",
             ))
     return checks
@@ -2604,7 +2604,7 @@ def _list_exomem_processes() -> list[dict[str, object]]:
         if pid == current_pid:
             continue
         command_l = command.lower()
-        if "exomem" not in command_l:
+        if "exomem" not in command_l and "evermatter" not in command_l:
             continue
         if "exomem.media_worker_child" in command_l:
             continue

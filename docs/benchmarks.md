@@ -2,7 +2,7 @@
 
 # Measured retrieval quality
 
-exomem ships a golden-set eval harness, so retrieval quality is a number you can
+Evermatter ships a golden-set eval harness, so retrieval quality is a number you can
 re-derive, not a claim. This page documents the methodology and the measured
 results. It is deliberately transparent about what the numbers are and are not:
 a small, single-vault, self-graded benchmark — strictly more evidence than "no
@@ -282,7 +282,7 @@ seam, recall-gated by the same golden floors.
 **ANN decision record (2026-07-04).** The "recorded next step" above was
 evaluated and is deliberately **not shipping**. Candidates: **hnswlib** 0.8.0
 publishes no binary wheels (source-only install, no release since 2023; the
-chroma-hnswlib fork's wheels stop at cp312 while exomem supports 3.13) —
+chroma-hnswlib fork's wheels stop at cp312 while Evermatter supports 3.13) —
 disqualified on packaging before recall was ever measured. **sqlite-vec's ANN**
 exists only in 0.1.10 alphas whose DiskANN DELETEs are documented as expensive —
 fatal for a write path that deletes + reinserts a file's rows on every note

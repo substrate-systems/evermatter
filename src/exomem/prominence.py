@@ -935,7 +935,7 @@ def hook_cadence(surface: str | None) -> dict | None:
     The saved preference lives on the SERVER, per identity. The capture and
     retrieve nudges are standalone copies deployed into a hook directory on the
     CLIENT machine, and they resolve from `EXOMEM_PROMINENCE` and that machine's
-    exomem configuration file only — they cannot import this package, and on a
+    Evermatter configuration file only — they cannot import this package, and on a
     remote client there is no credential with which to ask the service. So a user
     who saves `off` through the agent is told never to write unasked while the
     Stop hook on their own machine keeps injecting the capture reminder.
@@ -961,7 +961,7 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     if context != CODING_CONTEXT:
         return None
     return {
-        "reads": "operator environment, then this client machine's exomem configuration file",
+        "reads": "operator environment, then this client machine's Evermatter configuration file",
         "saved_preference_reaches_hooks": False,
         # Scoped deliberately. Without the parenthesis an agent reads the CLI as
         # THE way to set the level and starts telling users to run it for
