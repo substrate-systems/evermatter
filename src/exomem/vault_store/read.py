@@ -1536,9 +1536,10 @@ def stored_case_twin(vault_root: Path, rel: str, vacated: str | None = None) -> 
 def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpError | None:
     """The ``CASE_COLLISION`` error that a governed commit of the new path ``rel`` would raise, or None.
 
-    A door that takes a path from its caller reads this before any bytes land, so that no input passes its
-    validation and then meets the refusal at its commit. The error is the commit's own: a file twin names
-    the path, a folder twin names the folder spelling that ``rel`` would split.
+    A door that takes a path from its caller reads this before any bytes land, so that it refuses a twin with
+    the commit's message. A concurrent write can still take the key before the commit, which then refuses.
+    The error is the commit's own: a file twin names the path, a folder twin names the folder spelling that
+    ``rel`` would split.
     """
     from . import case_check
 

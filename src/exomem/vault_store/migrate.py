@@ -62,8 +62,6 @@ from .write import Origin, frontmatter_json
 #: A migration's private directory beside the live store; a run that died leaves one, and the next migrate or rollback removes it.
 STAGING_PREFIX = ".exomem-vault-store-migration-"
 _COPY_BATCH = 5000
-#: The case twins that a refusal names; the count says how many more there are.
-_TWINS_SHOWN = 5
 #: The longest that apply spends draining queued graph repair, checked between passes. A pass
 #: clears at most `graph_drain.DRAIN_LIMIT` receipts and a whole-vault marker is one long pass,
 #: so a deep queue takes many. Past it the apply goes on: the staged graph rows come from the
@@ -523,7 +521,7 @@ def preflight(vault_root: Path) -> dict:
 
 
 def refuse_case_twins(paths: Iterable[str]) -> None:
-    """Refuse with ``CASE_COLLISION`` a vault whose paths hold a case twin, naming each pair and its fix.
+    """Refuse with ``CASE_COLLISION`` a vault whose paths hold a case twin: the first pairs, a count of the rest, the fix.
 
     The store keeps one spelling for each case key on every platform, so a vault that holds two
     spellings of one key cannot enter store mode. The names that two spellings share are the whole
@@ -537,9 +535,9 @@ def refuse_case_twins(paths: Iterable[str]) -> None:
         return
     shown = "; ".join(
         f"{'folders' if twin.is_folder else 'files'} {' and '.join(repr(name) for name in twin.spellings)}"
-        for twin in twins[:_TWINS_SHOWN]
+        for twin in twins[:mode.CASE_TWINS_SHOWN]
     )
-    more = f", and {len(twins) - _TWINS_SHOWN} more" if len(twins) > _TWINS_SHOWN else ""
+    more = f", and {len(twins) - mode.CASE_TWINS_SHOWN} more" if len(twins) > mode.CASE_TWINS_SHOWN else ""
     raise OpError(
         "CASE_COLLISION",
         f"this vault holds {len(twins)} case twins that store mode cannot keep apart ({shown}{more})",

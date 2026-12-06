@@ -154,7 +154,7 @@ def refusal(new: str, existing: str) -> OpError:
     A folder has a closing ``/``. A folder split is mended by writing to the folder spelling that exists. A file
     twin is another file that the person may have meant, so its advice is a different name and never the
     existing spelling, which would write over it. The commit and every validation that reads the same keys
-    raise this one error, so the code and the advice agree.
+    raise this one error, so the message agrees; an upload carries the message under its taken-name code.
     """
     if existing.endswith("/"):
         return OpError(

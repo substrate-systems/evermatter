@@ -247,7 +247,7 @@ STORE_FIGURES = (
     "wal",
 )
 
-#: The case twins that a status or the doctor names; the count says how many more there are.
+#: The case twins that a status, the doctor or the migration preflight names; the count says how many more there are.
 CASE_TWINS_SHOWN = 5
 
 

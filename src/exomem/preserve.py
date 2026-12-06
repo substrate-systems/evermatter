@@ -561,8 +561,8 @@ def evidence_artifact(
 def case_collision(vault_root: Path, artifact_path: Path) -> str | None:
     """Why the artifact's path would split a stored spelling by case, or None; always None in file mode.
 
-    The store refuses such a name when its commit runs, after the bytes are on disk, so every door that
-    checks that a name is free asks this too. The text is the commit's own: a file twin says to choose
+    The store refuses such a name when its commit runs, so every door that checks that a name is free asks
+    this too, and refuses before any bytes land. The text is the commit's own: a file twin says to choose
     another name, and a folder twin names the folder spelling that the vault holds.
     """
     from .vault_store import read
@@ -736,8 +736,8 @@ def preserve(
         taken = artifact_path.exists() or originals.pooled(vault_root, artifact_path) is not None
     except originals.RetirementUnconfirmed:
         taken = True  # A filing whose deletion its witness cannot confirm still holds its name.
-    # The store refuses a name that differs only by case from a stored path, and its bytes would already be on
-    # disk by then, so a twin of the stored name counts as taken here, before any bytes land.
+    # The store's commit refuses a name that differs only by case from a stored path, so a twin of the stored
+    # name counts as taken here, and the upload refuses as for any taken name, before any bytes land.
     collision = None if taken else case_collision(vault_root, artifact_path)
     if collision is not None:
         if _allocation is not None:

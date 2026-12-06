@@ -42,6 +42,21 @@ def revision(root):
     return read.current_revision(root)
 
 
+def _volume_folds_case(directory: Path) -> bool:
+    probe = directory / "Probe-Case"
+    probe.write_bytes(b"")
+    try:
+        return (directory / "probe-case").exists()
+    finally:
+        probe.unlink()
+
+
+def needs_two_spellings(directory: Path) -> None:
+    """Skip where the volume folds case: it cannot hold two spellings of one name, so making them raises."""
+    if _volume_folds_case(directory):
+        pytest.skip("this volume folds case, so it cannot hold two spellings of one name")
+
+
 def refused(store_writer, change):
     with pytest.raises(OpError) as error:
         write.commit(store_writer, change)
@@ -218,6 +233,7 @@ def test_a_build_without_the_key_table_changes_pages_and_the_next_start_catches_
 
 def test_a_migration_dry_run_refuses_case_twins_names_them_and_keeps_file_mode(vault, capsys):  # noqa: F811
     folder = vault / NOTES
+    needs_two_spellings(folder)
     for name in ("Research Food", "Research food"):
         (folder / name).mkdir()
         (folder / name / "plan.md").write_text(BODY.decode(), encoding="utf-8")
@@ -368,6 +384,7 @@ def test_a_case_only_rename_of_one_file_imports_as_a_move_where_the_volume_folds
 
     A hard link stands for them here: the old name still opens the file, which a gone path would not.
     """
+    needs_two_spellings(stored)
     monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "1")
     renamed = f"{NOTES}/alpha.md"
     os.link(stored / ALPHA, stored / renamed)
@@ -378,8 +395,29 @@ def test_a_case_only_rename_of_one_file_imports_as_a_move_where_the_volume_folds
     assert rows(stored, "SELECT path FROM store_pages WHERE lower(path) = lower(?)", ALPHA) == [(renamed,)]
 
 
+def test_a_case_only_rename_then_an_edit_imports_as_an_edit_and_a_new_page_where_the_volume_folds_case(stored, writer, monkeypatch):  # noqa: F811
+    """A rename pairs only while the one file holds the stored bytes. An edit before the import breaks that:
+    the stored page takes the edit, the new name becomes a page of its own, and the pair is counted."""
+    needs_two_spellings(stored)
+    monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "1")
+    renamed = f"{NOTES}/alpha.md"
+    os.link(stored / ALPHA, stored / renamed)
+    with open(stored / renamed, "ab") as edit:
+        edit.write(b"\nAn edit after the rename.\n")
+    edited = sha((stored / ALPHA).read_bytes())
+
+    report = importer.Importer(stored, run=lambda work: work(writer)).import_paths([ALPHA, renamed])
+
+    assert report.moved == {} and sorted(report.imported) == sorted([ALPHA, renamed]) and report.held == []
+    assert rows(stored, "SELECT path, sha256 FROM store_pages WHERE lower(path) = lower(?) ORDER BY path", ALPHA) == [
+        (ALPHA, edited), (renamed, edited),
+    ]
+    assert mode.case_twins_now(stored)["count"] == 1
+
+
 def test_a_same_named_copy_is_a_page_of_its_own_where_the_volume_keeps_case(stored, writer, monkeypatch):  # noqa: F811
     """A copy that differs by case is another file on a volume that keeps case, so it is no rename."""
+    needs_two_spellings(stored)
     monkeypatch.setenv("EXOMEM_CASEFOLD_PATHS", "0")
     copied = f"{NOTES}/alpha.md"
     os.link(stored / ALPHA, stored / copied)
@@ -390,15 +428,6 @@ def test_a_same_named_copy_is_a_page_of_its_own_where_the_volume_keeps_case(stor
     assert rows(stored, "SELECT COUNT(*) FROM store_pages WHERE lower(path) = lower(?)", ALPHA) == [(2,)]
 
 
-def _volume_folds_case(directory: Path) -> bool:
-    probe = directory / "Probe-Case"
-    probe.write_bytes(b"")
-    try:
-        return (directory / "probe-case").exists()
-    finally:
-        probe.unlink()
-
-
 def test_a_twin_page_is_held_unresolvable_and_never_written_over_the_file_that_the_other_spelling_projected(stored, writer):  # noqa: F811
     """Where the volume folds case, two stored spellings open one file, which a hard link stands for here.
 
@@ -407,6 +436,7 @@ def test_a_twin_page_is_held_unresolvable_and_never_written_over_the_file_that_t
     pages as they are. Keep-mine would import the other page's bytes as the twin's, and keep-store would write
     the twin over the other page's file, so the hold lists no choice and a resolve refuses both.
     """
+    needs_two_spellings(stored)
     twin = f"{NOTES}/alpha.md"
     twin_body = BODY.replace(b"Seed", b"Twin")
     write.commit(writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "twin", puts=(write.PagePut(twin, twin_body),)))
@@ -433,6 +463,37 @@ def test_a_twin_page_is_held_unresolvable_and_never_written_over_the_file_that_t
     assert (stored / ALPHA).read_bytes() == projected
     assert rows(stored, "SELECT sha256 FROM store_pages WHERE path = ?", ALPHA) == alpha_sha
     assert rows(stored, "SELECT sha256 FROM store_pages WHERE path = ?", twin) == [(sha(twin_body),)]
+
+
+def test_a_governed_move_of_the_held_twin_to_a_name_of_its_own_ends_the_hold_and_keeps_both_pages(served, writer):  # noqa: F811
+    """The exit from the twin hold. A hard link stands for the one file that both spellings open.
+
+    The shared file holds the other spelling's projection and none of the person's bytes, so the projector
+    drops the hold, writes the moved page at its new name from the store and leaves the shared file alone.
+    """
+    needs_two_spellings(served)
+    twin, own_name = f"{NOTES}/alpha.md", f"{NOTES}/Alpha twin.md"
+    twin_body = BODY.replace(b"Seed", b"Twin")
+    write.commit(writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "twin", puts=(write.PagePut(twin, twin_body),)))
+    os.link(served / ALPHA, served / twin)
+    projected = (served / ALPHA).read_bytes()
+    alpha_sha = rows(served, "SELECT sha256 FROM store_pages WHERE path = ?", ALPHA)
+    projecting = projector.Projector(served, run=lambda work: work(writer))
+    importer.Importer(served, run=lambda work: work(writer)).sweep()
+    assert projecting.run_pass().held == 1
+
+    move_file.move_file(served, old_path=twin, new_path=own_name, update_wikilinks=False)
+    report = projecting.run_pass()
+
+    assert not report.deferred and report.held == 0
+    assert rows(served, "SELECT path FROM store_held") == [] and held.list_held(served) == []
+    assert rows(served, "SELECT COUNT(*) FROM store_projection_queue") == [(0,)]
+    moved = (served / own_name).read_bytes()
+    assert b"# Twin\n\nA page for the case checks." in moved
+    assert rows(served, "SELECT sha256 FROM store_pages WHERE path = ?", own_name) == [(sha(moved),)]
+    assert (served / ALPHA).read_bytes() == projected and (served / twin).read_bytes() == projected
+    assert rows(served, "SELECT sha256 FROM store_pages WHERE path = ?", ALPHA) == alpha_sha
+    assert mode.case_twins_now(served)["count"] == 0
 
 
 def test_a_projected_case_only_move_leaves_one_file_and_no_hold(stored, writer):  # noqa: F811

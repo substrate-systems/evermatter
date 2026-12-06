@@ -59,11 +59,11 @@ _LIST_AGAIN = (
 BINARY_BLOCK = "Binaries cannot be resolved here yet and stay held until a later release adds that."
 #: A held page whose file is also the file of its stored case twin: the volume folds case, so the two
 #: stored spellings share one file, and keep-mine or keep-store would put one page's bytes over the other.
+#: A governed move of the held page is the exit that the projector settles (``_release_twin_holds``).
 TWIN_BLOCK = (
     "This page shares one file with `{twin}`, which differs from it only by case, on a volume that folds "
-    "case. Keeping either side would write one page over the other, so it stays held. Rename one of the "
-    "two pages by hand, or merge their folders with the path-variants preview and apply, then list the "
-    "held items again."
+    "case. Keeping either side would write one page over the other, so it stays held. Move this page to "
+    "a name of its own with a governed move: the hold then ends, and both pages keep their bytes."
 )
 LARGE_BLOCK = (
     f"A file above {projector.HELD_BODY_LIMIT // 2**20} MiB cannot be saved or adopted here, "

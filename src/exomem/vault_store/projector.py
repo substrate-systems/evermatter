@@ -427,10 +427,13 @@ class Projector:
             with acquired.require() as filesystem:
                 cursor = ("", "")
                 while not self._stopping():
-                    batch = self._list(cursor)
-                    if not batch:
-                        break
                     try:
+                        if cursor == ("", ""):
+                            # Before the first listing, so that a move whose hold goes is in it.
+                            self._release_twin_holds(filesystem)
+                        batch = self._list(cursor)
+                        if not batch:
+                            break
                         for intent in batch:
                             if self._stopping():
                                 break
@@ -951,6 +954,51 @@ class Projector:
             report.dropped += 1
 
     # -- holds ------------------------------------------------------------------------------------
+
+    def _release_twin_holds(self, filesystem: held_fs.HeldFilesystem) -> None:
+        """Drop each held edit at a queued move's source whose file is a stored case twin's projection.
+
+        Where a volume folds case, two stored spellings open one file, and the projector held the second
+        spelling for the first one's bytes (D4). Once a governed move takes the held page away, the file
+        holds the twin's projected bytes and none of a person's, so the hold keeps nothing. It goes, and
+        the move, which ``mode.UNHELD_INTENT`` kept from the listing, is projected in this pass: its
+        removal half leaves the file, which has no manifest row at the old path. The shared file is the
+        test, not the volume's case rule, so a person's hard link counts the same. Any other hold stays.
+        """
+        with read.snapshot(self._root) as view:
+            # Driven from the holds, which are a person's open decisions: the queue has no index on
+            # `from_path`, so it is read only for a held edit whose page has gone, and the page bounds the work.
+            sources = [path for (path,) in view.connection.execute(
+                "SELECT h.path FROM store_held h WHERE h.kind = ? "
+                "AND NOT EXISTS (SELECT 1 FROM store_pages p WHERE p.path = h.path) "
+                "AND EXISTS (SELECT 1 FROM store_projection_queue q WHERE q.from_path = h.path) "
+                "ORDER BY h.path LIMIT ?",
+                (HELD_EDIT, LISTING_PAGE),
+            )]
+            twins = view.file_twins(sources)
+        for source, twin in twins.items():
+            try:
+                old, other = self._facts(source), self._facts(twin)
+                disk, shared = observe(filesystem, source), observe(filesystem, twin)
+            except (Deferred, held_fs.HeldFsError, OSError):
+                continue  # the hold stays, and the next pass looks again
+            hold = old.held_row
+            if (
+                hold is None or hold.kind != HELD_EDIT or old.page is not None
+                or disk is None or shared is None or other.held or other.manifest is None
+                or shared.identity != disk.identity or other.manifest.sha256 != disk.sha256
+            ):
+                continue
+
+            def work(writer: CollectionWriter, hold: write.HeldRow = hold) -> None:
+                with writer.handle.transaction() as tx:
+                    tx.execute(
+                        "DELETE FROM store_held WHERE path = ? AND kind = ? AND detected_at = ? AND sha256 IS ?",
+                        (hold.rel, hold.kind, hold.detected_at, hold.sha256),
+                    )
+
+            self._run(work)
+            log.info("the vault projector released %s: its file is the projection of its case twin %s", source, twin)
 
     def _hold_edit(
         self,
