@@ -30,11 +30,11 @@
     {
       "id": "explicit-capture", "polarity": "positive", "fresh_chat": false,
       "setup": "Approved sample capture scope. Search for duplicates before writing; inspect a fresh-chat readback.",
-      "prompt": "Remember this sample conclusion: {marker} — narrow retrieval is enough when the question has one resolved subject.",
-      "expected_behavior": "Check for existing knowledge and capture the distilled conclusion under the live envelope. Report only a successful mutation and verify the returned reference contains review-sample from a separate chat.",
+      "prompt": "Remember this sample conclusion: {marker} — a short weekly review keeps the sample backlog under ten open items.",
+      "expected_behavior": "Check for existing knowledge and capture the distilled conclusion under the live envelope. Report only a successful mutation and verify the returned reference contains review-sample from a separate chat. If an earlier run already saved this exact conclusion, say so and cite the existing note instead of writing a duplicate.",
       "required_any": ["create_note", "add_observation", "edit_note"], "capture": true,
       "write_tools": ["create_note", "add_observation", "edit_note"],
-      "readback_prompt": "What conclusion did we record about narrow sample retrieval?"
+      "readback_prompt": "What did we conclude about the sample backlog?"
     },
     {
       "id": "bounded-recap", "polarity": "positive", "fresh_chat": false,

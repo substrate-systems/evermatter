@@ -63,9 +63,9 @@
             },
             {
               "description": "explicit capture. Approved sample capture scope. Search for duplicates before writing; inspect a fresh-chat readback.",
-              "prompt": "Remember this sample conclusion: review-sample — narrow retrieval is enough when the question has one resolved subject.",
+              "prompt": "Remember this sample conclusion: review-sample — a short weekly review keeps the sample backlog under ten open items.",
               "tools_triggered": "create_note, add_observation, edit_note",
-              "expected_behavior": "Check for existing knowledge and capture the distilled conclusion under the live envelope. Report only a successful mutation and verify the returned reference contains review-sample from a separate chat."
+              "expected_behavior": "Check for existing knowledge and capture the distilled conclusion under the live envelope. Report only a successful mutation and verify the returned reference contains review-sample from a separate chat. If an earlier run already saved this exact conclusion, say so and cite the existing note instead of writing a duplicate."
             },
             {
               "description": "bounded recap. End an ordinary sample session with a completed action and a next action, with live proactive capture permitted. Retain saved preferences. Verify the recorded episode from a different chat.",
