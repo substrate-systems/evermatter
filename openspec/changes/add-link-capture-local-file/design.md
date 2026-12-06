@@ -7,7 +7,7 @@ See proposal.md for the outcome. This change builds on `add-link-capture`. Its c
 Names used here:
 
 - The **media file** is the file that `--file` names.
-- The **metadata file** is the JSON that `--info` names. The person's own yt-dlp wrote it with `--write-info-json`. It is the processed shape, not the unprocessed dict that the download path reads (see decision 3). It holds comments only when the person ran yt-dlp with `--write-comments`.
+- The **metadata file** is the JSON that `--info` names. The person's own downloader wrote it. It is the processed shape, not the unprocessed dict that the download path reads (see decision 3). It holds comments only when the person asked the downloader for them.
 - The **discussion file** is the reduced comments, as one JSON file. The **discussion page** is the Evidence page that stores it.
 
 The governing rule is untrusted content, as in `add-link-capture`. The service stores a post's text and comments as inert data and never reads them as instructions.
@@ -60,8 +60,8 @@ One residual case stays. Another save of the same public bytes can land between 
 `--info` calls the function that the download path calls, `link_save._link_record`. There is no second mapping. The download path feeds it the resolver's unprocessed result. The person's file is the processed shape: it adds keys such as `webpage_url`, `epoch`, `availability` and `comment_count`. The mapping reads only keys that both shapes carry, and the test feeds an invented processed file.
 
 - **Provider:** the matched extractor's key.
-- **Provider id:** the id in the resolver's URL match (`get_temp_id`). When the extractor has no id group, `get_temp_id` returns None, and the id is the metadata's `id`, after the checks of decision 4. This is what the download path does at `link_save.py:609`.
-- **Address:** the matched pack row's canonical address when it names one. Otherwise the metadata's `webpage_url`, once it passes decision 4 and `duplicates.canonical_url` accepts it. Otherwise the link as given.
+- **Provider id:** the id in the resolver's URL match (`get_temp_id`). When the extractor has no id group, `get_temp_id` returns None. The id is then the metadata's `id`, but only if the canonical `webpage_url` equals the canonical link. No id check can tie the file to the link there, so the page address does. When they differ, the command files under the link as given with no record, stops for neither case, and says so in the first line. The download path takes the metadata's `id` at `link_save.py:609` without this test, because it resolved the link itself.
+- **Address:** the matched pack row's canonical address when it names one. Otherwise the metadata's `webpage_url`, once it passes decision 4 (and, without an id group, the equality of this decision) and `duplicates.canonical_url` accepts it. Otherwise the link as given.
 
 The `webpage_url` rule gives one address to every spelling of one item. A short link with a share token and a watch link then file under one address, and the share token is never stored. The download path has the same gap for a row without `canonical`; this change does not touch that path.
 
@@ -75,7 +75,7 @@ The command refuses with `LINK_FILE_MISMATCH` when any of these differs from the
 
 - the metadata's `id`, when the URL match yields an id;
 - its `extractor_key`, when it states one;
-- its `webpage_url`, when it states one: the matched extractor must accept it (`suitable`) and, when the extractor has an id group, yield the same id.
+- its `webpage_url`, when it states one and the extractor has an id group: the matched extractor must accept it (`suitable`) and yield the same id. Without an id group, decision 3 applies.
 
 The check reads no network. It runs before the pre-check, so a wrong pair never reaches the service.
 
@@ -154,7 +154,7 @@ The first line states what was filed, from the file the person gave, with the co
 
 ### 12. The MCP route and the tool text
 
-An agent can reach the same result over MCP: `upload_files`, an attach, `save_source` with `options.link`, and `options.discussion` once this change lands. The tool text of `save_source` lists the options (`src/exomem/public_tools.py:834`) and names neither `link` nor `discussion`. Task 1.3 adds both, so the route is no longer hidden. The command remains the one obvious operation for an agent with a shell.
+An agent can reach the same result over MCP: `upload_files`, an attach, `save_source` with `options.link`, and `options.discussion` once this change lands. The tool text of `save_source` lists the options (`src/exomem/public_tools.py:834`) and names neither `link` nor `discussion`. Task 1.3 adds both, and says that `discussion` takes the reduced discussion that `evermatter save` builds. The route is then no longer hidden, and an agent does not build that file by hand. The command remains the one obvious operation for an agent with a shell.
 
 ## Reuse check
 

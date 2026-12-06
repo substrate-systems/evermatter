@@ -48,7 +48,7 @@ All fixtures named in the scenarios are invented. The repository holds no real c
 
 ### Requirement: Metadata becomes the link record with the existing mapping
 
-With `--info <path>`, the command SHALL build the link record from the metadata file, with the mapping that the download path uses. The provider SHALL be the matched extractor's key. The provider id SHALL be the id in the resolver's URL match, else the metadata's `id`. The address SHALL be the matched row's canonical address, else the checked `webpage_url` of the metadata, else the link as given. Without `--info`, it SHALL set only those three keys.
+With `--info <path>`, the command SHALL build the link record from the metadata file, with the download path's mapping. The provider SHALL be the matched extractor's key. The provider id SHALL be the id in the resolver's URL match, else the metadata's `id` where the requirement on an extractor with no id allows. The address SHALL be the matched row's canonical address, else the metadata's checked `webpage_url`, else the link as given. Without `--info`, it SHALL set only those three keys.
 
 #### Scenario: Metadata fills the record
 - **WHEN** an invented processed metadata file states a publish date, an uploader, a title, a description and a `webpage_url` for the matched item
@@ -58,10 +58,6 @@ With `--info <path>`, the command SHALL build the link record from the metadata 
 - **WHEN** a person files `https://video.example/s/abc123?share=tok1` and another files `https://video.example/watch?v=abc123`, and both metadata files state `webpage_url` `https://video.example/watch?v=abc123`
 - **THEN** both Sources hold the address `https://video.example/watch?v=abc123`
 - **AND** no share token is stored
-
-#### Scenario: The extractor has no id in its URL match
-- **WHEN** the matched extractor's URL match yields no id and the metadata states `id` `abc123`
-- **THEN** the provider id is `abc123`
 
 #### Scenario: No metadata file
 - **WHEN** a person gives `--file` and no `--info` for a link that has a URL match
@@ -73,7 +69,7 @@ With `--info <path>`, the command SHALL build the link record from the metadata 
 
 ### Requirement: Metadata for another item is refused
 
-The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `id` differs from the id in the link's URL match. It SHALL stop the same way for an `extractor_key` other than the matched extractor's. It SHALL stop the same way for a `webpage_url` that the matched extractor does not accept for the same item. The check SHALL read no network and SHALL run before any request to the service. It SHALL stop with `INFO_UNREADABLE` when the file is not a JSON object.
+The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `id` differs from the id in the link's URL match. It SHALL stop the same way for an `extractor_key` other than the matched extractor's. It SHALL stop the same way for a `webpage_url` that names another item than the link's id. The check SHALL read no network and SHALL run before any request to the service. It SHALL stop with `INFO_UNREADABLE` when the file is not a JSON object.
 
 #### Scenario: The id differs
 - **WHEN** the metadata file describes item `zzz999` and the link names item `abc123`
@@ -90,6 +86,19 @@ The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `id` differ
 #### Scenario: The metadata file is not JSON
 - **WHEN** the file at `--info` is not a JSON object
 - **THEN** the command stops with `INFO_UNREADABLE` before any request to the service
+
+### Requirement: An extractor with no id needs an equal page address
+
+When the matched extractor's URL match yields no id, the command SHALL take the metadata's `id` only if the canonical `webpage_url` equals the canonical link. Otherwise it SHALL file the file under the link as given, with no link record, and its first output line SHALL say that the metadata was not tied to the link. The command SHALL stop for neither case.
+
+#### Scenario: The page address equals the link
+- **WHEN** the extractor's URL match yields no id, the metadata states `id` `abc123`, and its `webpage_url` equals the link after canonical form
+- **THEN** the provider id is `abc123` and the record is built
+
+#### Scenario: The page address differs
+- **WHEN** the extractor's URL match yields no id and the metadata's `webpage_url` differs from the link
+- **THEN** the Source is filed under the link as given with no link record
+- **AND** the first output line says that the metadata was not tied to the link
 
 ### Requirement: Only a Source with an original stops the file
 
@@ -210,7 +219,7 @@ The command SHALL file the discussion file as Evidence after the media upload an
 
 ### Requirement: A Source records the discussion that was kept with it
 
-`save_source` SHALL accept `options.discussion`, the path of an Evidence page, together with files. It SHALL write that page as the pointer field `discussion` of the Source, in the same write as the Source. The registry SHALL declare the field as a `pointer` that `carries: page-link`. The service SHALL refuse a value that names no readable Evidence page, and the refusal SHALL name `discussion`. The tool text SHALL describe `options.link` and `options.discussion`.
+`save_source` SHALL accept `options.discussion`, the path of an Evidence page, with files. It SHALL write that page as the pointer field `discussion` of the Source, in the same write. The registry SHALL declare the field a `pointer` that `carries: page-link`. The service SHALL refuse a value that names no readable Evidence page, and the refusal SHALL name `discussion`. The tool text SHALL describe `options.link`, and `options.discussion` as the discussion that `evermatter save` builds.
 
 #### Scenario: A Source saves with its discussion
 - **WHEN** `save_source` receives a file and the path of a readable discussion page
@@ -227,6 +236,7 @@ The command SHALL file the discussion file as Evidence after the media upload an
 #### Scenario: An agent reads the tool text
 - **WHEN** an agent reads the options of `save_source`
 - **THEN** the text names `link` and `discussion`
+- **AND** it says that `discussion` takes the reduced discussion that `evermatter save` builds
 
 ### Requirement: Only the link record and the reduced discussion leave the device
 
@@ -273,7 +283,7 @@ The first output line SHALL state in plain words that the command filed the give
 
 ### Requirement: A link that keeps only the link saves a note
 
-When the command downloads, a row that keeps `link`, or a link with no row, SHALL save a text Source. The Source holds the given URL and the person's note. It needs no download and no network resolve. A file that the person gives with `--file` is filed as that file, whatever the row keeps.
+Without `--file`, a row that keeps `link`, or a link with no row, SHALL save a text Source. The Source holds the given URL and the person's note. It needs no download and no network resolve.
 
 #### Scenario: A link with no row uses the fallback
 - **WHEN** the resolver's URL match names an extractor with no row
@@ -285,7 +295,7 @@ When the command downloads, a row that keeps `link`, or a link with no row, SHAL
 
 ### Requirement: Device-side data stays private
 
-The command SHALL write downloads only to a user cache directory (mode 0700, files 0600) and delete them after a verified receipt. It SHALL write no resolver log and no info file. From the resolver's data, only the link record's keys and the caption transcript SHALL leave the device. With `--file`, the reduced discussion leaves too. It SHALL map resolver errors to closed codes and SHALL NOT print a signed address. It SHALL send `raw_protection` for a save that used a browser login.
+The command SHALL write downloads only to a user cache directory (mode 0700, files 0600) and delete them after a verified receipt. It SHALL write no resolver log and no info file. Only the link record's keys and the caption transcript SHALL leave the device from the resolver's data. With `--file`, the reduced discussion leaves too. It SHALL map resolver errors to closed codes and SHALL NOT print a signed address. It SHALL send `raw_protection` for a save that used a browser login.
 
 #### Scenario: A resolver error embeds a signed address
 - **WHEN** the resolver fails with a message that contains a signed media address
@@ -301,7 +311,7 @@ The command SHALL write downloads only to a user cache directory (mode 0700, fil
 
 ### Requirement: The command checks the container of the file
 
-When the command downloads, it SHALL check the container of the file. It SHALL remux an MPEG transport stream to MP4 without re-encoding, even when the file name ends in `.mp4`. When the remux fails, it SHALL store the bytes under their true type. It SHALL NOT need ffmpeg. With `--file`, it SHALL only detect a transport stream and upload the bytes unchanged under the true type, and SHALL remux nothing.
+Without `--file`, the command SHALL check the container of the downloaded file. It SHALL remux an MPEG transport stream to MP4 without re-encoding, even when the file name ends in `.mp4`. When the remux fails, it SHALL store the bytes under their true type. It SHALL NOT need ffmpeg. With `--file`, it SHALL only detect a transport stream and upload the bytes unchanged under the true type, and SHALL remux nothing.
 
 #### Scenario: A stream arrives with an MP4 name
 - **WHEN** the downloaded bytes are an MPEG transport stream named `.mp4`
@@ -317,7 +327,7 @@ When the command downloads, it SHALL check the container of the file. It SHALL r
 
 ### Requirement: A read-only operation finds a link that is already saved
 
-`inspect_memory` SHALL offer one read-only operation, `sources.by_url`. It SHALL return at most five Sources that the caller may see for a canonical URL, including raw-protected Sources for the owner. It SHALL also return the largest file that the service accepts. The command SHALL call it before any download, and a match SHALL stop a download with "already saved". Identical bytes SHALL dedupe by hash, except a raw-protected capture. A matching URL SHALL NOT make two Sources duplicates.
+`inspect_memory` SHALL offer one read-only operation, `sources.by_url`. It SHALL return the Sources that the caller may see for a canonical URL, at most five, including raw-protected Sources for the owner. It SHALL also return the largest file that the service accepts. It SHALL add no public tool. The command SHALL call it before any download, and without `--file`, a match SHALL stop the command with "already saved". Identical bytes SHALL still dedupe by hash, except a raw-protected capture. A matching URL SHALL NOT make two Sources duplicates.
 
 #### Scenario: A rerun finds the earlier save
 - **WHEN** a person saves a link that an owner-only Source already holds under its canonical URL
