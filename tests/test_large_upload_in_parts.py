@@ -173,19 +173,35 @@ def test_held_evidence_sent_in_parts_from_a_shell_is_saved_with_its_hash(upload_
 
 @needs_shell
 def test_evidence_sent_in_parts_to_its_destination_is_saved_on_arrival(upload_env, tmp_path, monkeypatch):  # noqa: F811
-    """Catches a session that holds a destination ticket's file without saving it, or leaves its status stale."""
-    vault, who, *_ = upload_env
+    """Catches a large file whose save waits for a later call, or whose `status` step never reads saved with its hash.
+
+    The agent sends the parts and then reads only the reply's `status` step, never the session's `check`.
+    """
+    vault, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
     original = tmp_path / "recording.bin"
     original.write_bytes(_DATA)
 
-    reply, steps, receipt = _send_in_parts(
-        upload_env, monkeypatch, original, {"lane": "evidence", "scope": "Case", "category": "Recordings"})
+    with _listening(receiver) as listener:
+        reply = _ask({"lane": "evidence", "scope": "Case", "category": "Recordings"}, _DATA)
+        steps = {step["step"]: step for step in reply["next"]}
+        opened = _shell(steps["open"]["shell"], listener, token=reply["token"])
+        session = {"location": _header(opened, "location"), "secret": _header(opened, upload_sessions.SECRET_HEADER)}
+        _shell(steps["send"]["shell"], listener, file=str(original), **session)
 
-    assert receipt["state"] == "stored" and receipt["hash"] == hashlib.sha256(_DATA).hexdigest()
-    assert (vault / receipt["stored_path"]).read_bytes() == _DATA
-    with principal.request_scope(who):
-        status = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
-    assert status["state"] == "saved" and status["receipt"]["hash"] == receipt["hash"]
+        async def read_status():
+            async with Client(server.build_server(require_auth=False)) as client:
+                deadline = time.monotonic() + 60
+                while (status := (await client.call_tool(
+                        steps["status"]["tool"], steps["status"]["arguments"])).structured_content)["state"] != "saved":
+                    assert status["state"] == "arriving" and time.monotonic() < deadline, status
+                    await asyncio.sleep(0.05)
+                return status
+
+        status = asyncio.run(read_status())
+
+    assert status["receipt"]["hash"] == hashlib.sha256(_DATA).hexdigest()
+    assert (vault / status["receipt"]["stored_path"]).read_bytes() == _DATA
 
 
 @needs_shell

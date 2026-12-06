@@ -31,6 +31,8 @@ Upgrade effect: before this change a ticket took at most the smaller of `EXOMEM_
 - An import identity rides on the hold, so a replayed import finds the earlier Source.
 - An Evidence ticket with a destination saves on arrival and records the same `upload-…` status that a one-request send records. Each part that the session accepts extends that status record to the session's expiry plus one hold's life, so the status never lapses while its session lives. A session that keeps nothing settles that status as `refused` or `failed`, with its code and reason: bytes that fail the digest, a cancelled session, and an open refused after the claim.
 
+The save on arrival runs in the session's background commit, outside any MCP request, so a file of several gigabytes fits no request budget. Evidence with `scope` and `category`, and a Source without a hold, therefore keep a large file as its last part arrives. A hold remains only where a later call needs its handle: `imports.file`, or a save that takes fields the ticket does not carry. The reply then says that this save copies and hashes the whole file and can take a while.
+
 A resumable ticket requires `expected_sha256` and the owner's unrestricted login, as a large Source did before. A caller that passes its own `max_bytes` keeps a one-request ticket.
 
 The active change `add-link-capture` also modifies the requirement "A personal Source handoff can carry a large original". This delta starts from that change's text and changes only the import identity scenario. Whichever change archives second refreshes its block so that both edits remain.

@@ -315,7 +315,8 @@ def _status_step(name: str) -> dict:
     """The read that reports a page ticket's state; its name cannot redeem the ticket."""
     return {"step": "status", "tool": "inspect_memory",
             "arguments": {"operation": "uploads.status", "arguments": {"status": name}},
-            "text": "Read this upload's state at any time, for example after the person opens the link."}
+            "text": ("Read this upload's state at any time, for example after the person opens the link. Once the "
+                     "file is kept, `state` is `saved` and `receipt` names the stored file and its `hash`.")}
 
 
 def _import_steps(token: str, endpoint: str, *, filename: str | None = None) -> list[dict]:
@@ -357,13 +358,13 @@ def _file_steps(endpoint: str, lane: str, *, filename: str | None = None) -> lis
 
 
 def _session_steps(
-    endpoint: str, *, lane: str, size: int, digest: str, filename: str | None, last: str,
+    endpoint: str, *, lane: str, size: int, digest: str, filename: str | None, last: str, arrival: str,
 ) -> list[dict]:
     """The curl steps that send a file in parts through an upload session, for a client with only a shell.
 
     As in `_send_step`, the token, the session's location and its secret stay out of the lines: the agent
     fills them in. Run again, the send step asks the server where it stopped and resumes there. `last` says
-    what the committed state's `receipt` is.
+    what the committed state's `receipt` is, and `arrival` what the server does when the last part arrives.
     """
     base = endpoint.removesuffix("/upload")
     tus = f"-H 'Tus-Resumable: {upload_sessions.TUS_VERSION}'"
@@ -379,6 +380,7 @@ def _session_steps(
     offset = "awk -F': *' 'tolower($1)==\"upload-offset\"{print $2+0}'"
     # A part that does not move the offset was refused: show the server's answer and stop with an error.
     stop = "{ printf '%s\\n' \"$r\" >&2; exit 1; }"
+    arrival = f" {arrival}" if arrival else ""
     fill = "Replace <token> with this reply's `token`" + (" and <file> with the file's path" if filename is None else "")
     if lane in upload_tokens.UPLOAD_LANES:
         # The lanes that `evermatter attach` sends; it refuses an import ticket.
@@ -393,7 +395,7 @@ def _session_steps(
          "text": (f"From a POSIX shell, open the upload once. {fill}. Keep the `Location` path and the "
                   f"`{upload_sessions.SECRET_HEADER}` value that it prints: the next steps need them. "
                   "A refusal with `handoff_spent` used up this upload, so ask upload_files again; any other "
-                  f"refusal leaves it unspent, so fix what its `reason` names and open again.{instead}"),
+                  f"refusal leaves it unspent, so fix what its `reason` names and open again.{arrival}{instead}"),
          "shell": (f'curl -sS -D - -X POST -H "Authorization: Bearer <token>" {tus} -H \'Upload-Length: {size}\' '
                    f'-H "Upload-Metadata: filename {name},sha256 {encoded(digest)}" '
                    f"{shlex.quote(base + upload_sessions.SESSIONS_PATH)}")},
@@ -588,21 +590,32 @@ def prepare_upload(
             token = (RESUMABLE_PREFIX if resumable else TOKEN_PREFIX) + secret
         # Name the next step before writing a ticket.
         if resumable:
+            # A file above one request is kept by a background commit as its last part arrives. Only a hold that a
+            # later call names keeps it waiting: imports.file, or a save that takes fields this ticket does not carry.
+            arrival = ""
             if saved_to is not None:
                 last = "is the saved file: its stored_path, hash and `cite` wikilink"
+                arrival = ("The server saves the file as its last part arrives: read the `status` step until it says "
+                           "`saved`, with the stored file's hash.")
             elif lane == held_uploads.IMPORT_LANE:
                 last = "says the archive is held for the import step"
             elif resumable_hold:
                 last = "holds the `file` handle for the save step"
+                arrival = ("The save step after it copies and checks the whole file, so it can take a while: wait "
+                           "for its receipt." + (" Ask upload_files with `scope` and `category` instead, and the "
+                                                 "file is saved as its last part arrives." if lane == "evidence" else ""))
             else:
                 last = "names the kept Source"
-            steps = _session_steps(endpoint, lane=lane, size=size_bytes, digest=expected, filename=filename, last=last)
+                arrival = "The server keeps the Source as its last part arrives."
+            steps = _session_steps(endpoint, lane=lane, size=size_bytes, digest=expected, filename=filename, last=last,
+                                   arrival=arrival)
             if lane == held_uploads.IMPORT_LANE:
                 steps.append(_import_steps(token, endpoint)[1])
             elif resumable_hold and saved_to is None:
                 steps.append({**_file_steps(endpoint, lane)[1],
-                              "text": "Pass the committed receipt's `file` in `files`. Check each saved row's `hash` "
-                                      "against expected_sha256 before you tell the person it is saved."})
+                              "text": "Pass the committed receipt's `file` in `files`. The save copies and checks the "
+                                      "whole file and can take a while: wait for its receipt. Check each saved row's "
+                                      "`hash` against expected_sha256 before you tell the person it is saved."})
         elif saved_to is not None:
             # A Cloud cell's byte route sits behind the gateway, which serves no page, so only a personal server offers one.
             page_url = None if route is not None else page_endpoint(endpoint) + "#" + token

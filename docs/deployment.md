@@ -2013,7 +2013,9 @@ and `import`. Above the single-request limit, the reply describes a resumable
 upload. Its `next` steps `open`, `send` and `check` give the curl lines that
 send the file in parts from a POSIX shell, such as a chat client's sandbox. Run
 the `send` line again after an interruption: it reads the server's offset and
-goes on from there. For a `source` or `evidence` upload, you can instead save
+goes on from there. When the server refuses a part, the `send` line prints the
+HTTP status and the server's answer and exits with an error. For a `source` or
+`evidence` upload, you can instead save
 that reply privately as a handoff file and run
 `evermatter attach --handoff-file handoff.json original.bin`, which does the same.
 A client that has only a native Windows shell uses `evermatter attach`.
@@ -2021,8 +2023,10 @@ A client that has only a native Windows shell uses `evermatter attach`.
 `evermatter import <folder>` copies a folder into the vault instead.
 An Evidence or import session, a held Source session and a Source session with
 an import identity end as a held file. Its lane's save, or `imports.file`,
-redeems it as for a small file. An Evidence session with a destination saves
-the file on arrival. A Source session without a hold returns a Source receipt
+redeems it as for a small file. That save copies and hashes the whole file, so
+for a large file it can take a while. An Evidence session with a destination saves
+the file on arrival, and its `status` step then reads `saved` with the stored
+file's hash. A Source session without a hold returns a Source receipt
 after the full hash matches and the Source commits.
 It can retrieve the same receipt for 24 hours after settlement. The account
 must retain its owner binding and the issuing MCP login must remain active.
@@ -2032,7 +2036,8 @@ original. If the policy withholds either path, the upload keeps its receipt
 and reports that it cannot release it.
 
 If creation reports a spent handoff without returning a session, request a
-new handoff. If a known session becomes unavailable, check Source custody
+new handoff. A refused creation that does not report `handoff_spent` leaves the
+handoff usable. If a known session becomes unavailable, check Source custody
 before starting another upload.
 
 Requests within the single-request limit still produce a held file for `save_source`.
