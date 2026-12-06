@@ -2,7 +2,7 @@
 name: evermatter-continue
 description: 'Resume earlier work from Evermatter: what was being done, what was decided and what comes next. Use when the user says continue, pick this back up, where were we, or asks what they were doing on a project or topic.'
 metadata:
-  skill_contract: 43b8907b484fcc785f9e9f357c4903d4364252b1790b3846bd9b76d94383c1c1
+  skill_contract: 20fda9d5e8675fb74efd07d9e11b5c3ae79c969d4a6c60be497c48ab7f67379e
   version: "0.2.0"
 ---
 

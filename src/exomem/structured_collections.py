@@ -302,7 +302,7 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
                 "properties": {"collection": {"type": "string", "format": "uuid"}},
                 "additionalProperties": False,
                 "description": (
-                    "Declares that the field's values name rows of the collection with this exomem_id, "
+                    "Declares that the field's values name rows of the collection with this evermatter_id, "
                     "matched on that collection's single natural-key field. Allowed on a string field, an "
                     "array of strings, or a string property of the objects in an array."
                 ),
@@ -484,7 +484,7 @@ def manifest_authoring_contract(*, store: bool = False) -> dict[str, Any]:
             "keys": list(_CAPTURE_KEYS),
             "purpose": (
                 "the one vault page that holds how to capture into this collection; a write or a turn "
-                "that routes here names it so the agent reads and follows it. Prefer an exomem:// ref: it "
+                "that routes here names it so the agent reads and follows it. Prefer an evermatter:// ref: it "
                 "survives a rename or a move and needs no link resolver. A quoted wiki link, method: "
                 "\"[[Page title]]\", may not be served on a turn until the link resolver is warm. "
                 "Routing never depends on it"
@@ -886,7 +886,7 @@ item_schema:
                 "effective_on": "2026-01-01",
                 "status": "active",
                 "observed_precision": "exact",
-                "sources": ["exomem://memory/00000000-0000-4000-8000-000000000001"],
+                "sources": ["evermatter://memory/00000000-0000-4000-8000-000000000001"],
             },
             "backfill_rule": (
                 "Approximate or inferred values are never recorded as exact; backfilled "
@@ -1555,7 +1555,7 @@ _MANIFEST_PARSE_CACHE_CAP = 256
 
 
 def assign_missing_id(manifest_text: str) -> tuple[str, str | None]:
-    """Give a new collection's manifest an exomem_id when it names none.
+    """Give a new collection's manifest an evermatter_id when it names none.
 
     A client with no shell has no UUID source, so create mints the id. Returns the text to use
     and the assigned id, or the text unchanged and None when the manifest has no frontmatter or
@@ -1588,7 +1588,7 @@ def note_assigned_id(result: Any, action: str, assigned_id: str | None) -> Any:
         return result
     note = {
         "code": "COLLECTION_ID_ASSIGNED_AT_CREATE",
-        "message": "the manifest names no exomem_id, so create assigns one and reports it as collection_id",
+        "message": "the manifest names no evermatter_id, so create assigns one and reports it as collection_id",
     }
     return {**result, "warnings": [*result.get("warnings", []), note]}
 
@@ -1771,6 +1771,29 @@ def discover_collections_with_errors(
             identities.extend(writer.released_identities(sorted(files - visible), authorize_path=authorize_path))
         raise_duplicate_ids(identities)
     return tuple(manifests), tuple(unreadable)
+
+
+def discover_served(
+    vault_root: Path, *, authorize_path: Callable[[str], bool] | None = None
+) -> tuple[tuple[CollectionManifest, ...], tuple[UnreadableManifest, ...]]:
+    """`discover_collections_with_errors` for a pass that no request binds to the store (the due-state full pass).
+
+    The service reads the store's collections in one short slice (`runtime.read_slice`); the pass reads each
+    collection's rows in a slice of its own (`record_formats.read_served_snapshot`). Where the store cannot answer,
+    the sweep lists every store collection as unreadable (`STORE_UNAVAILABLE`), as it does without a service,
+    so a caller reports them unevaluated instead of silent.
+    """
+    from .collection_store import runtime as store_runtime
+
+    def sweep():
+        return discover_collections_with_errors(Path(vault_root), authorize_path=authorize_path)
+
+    try:
+        return store_runtime.read_slice(vault_root, sweep)
+    except CollectionError as error:
+        if error.code != STORE_UNAVAILABLE:
+            raise
+        return sweep()
 
 
 def discover_file_manifests(
@@ -2031,13 +2054,14 @@ def plan_ref_target(collection_id: str, value: Any) -> str | None:
 def plan_ref_spellings(collection_id: str, item_key: str) -> tuple[tuple[str | None, str | None], ...]:
     """Half-open text ranges, None unbounded, that hold every stored reference to one Planning item.
 
-    The canonical reference, also with trailing space, starts with ``plan_ref``. Every other spelling
-    that ``parse_plan_ref`` reads (another case, a leading space, another UUID form) differs from the
-    canonical collection prefix before its end, so it sorts below or above that prefix's range.
-    Not held: a spelling inside the canonical prefix that percent-encodes the key differently from
-    ``plan_ref``, which writes every reference that Evermatter returns.
+    The canonical reference is ``plan_ref`` in the stored scheme, which every write stores
+    (`context_refs.stored`); it also starts the canonical reference with trailing space. Every other
+    spelling that ``parse_plan_ref`` reads (the other scheme, another case, a leading space, another
+    UUID form) differs from the canonical collection prefix before its end, so it sorts below or above
+    that prefix's range. Not held: a spelling inside the canonical prefix that percent-encodes the key
+    differently from ``plan_ref``, which writes every reference that Evermatter returns.
     """
-    canonical = plan_ref(collection_id, item_key)
+    canonical = context_refs.stored(plan_ref(collection_id, item_key))
     prefix = canonical.rpartition("/")[0] + "/"
     return ((canonical, _successor(canonical)), (None, prefix), (_successor(prefix), None))
 
@@ -2389,7 +2413,7 @@ def _manifest_from_frontmatter(
     if collection_id is None:
         raise CollectionError(
             "INVALID_COLLECTION_ID",
-            "manifest requires a UUID exomem_id",
+            "manifest requires a UUID evermatter_id",
             {
                 "field": memory_refs.ID_FIELD,
                 "received": held.raw if held.present else None,
@@ -3796,11 +3820,11 @@ def _parse_field_reference(value: object, at: str) -> FieldReference | None:
     if target is None:
         raise CollectionError(
             "INVALID_FIELD_REFERENCE",
-            "references must be a mapping with exactly one key, collection, holding the target collection's exomem_id",
+            "references must be a mapping with exactly one key, collection, holding the target collection's evermatter_id",
             {
                 "field": f"{at}.references",
                 "received": value,
-                "expected": "{collection: <exomem_id of the target collection>}",
+                "expected": "{collection: <evermatter_id of the target collection>}",
                 "example": "references: {collection: 15dd81cd-9ae2-488c-bd9e-14771d86343e}",
             },
         )
@@ -4260,6 +4284,10 @@ def _natural_key_value(value: Any, field_type: str | None) -> Any:
         return _normalize_date(value)
     if field_type == "datetime":
         return _normalize_datetime(value)
+    if field_type == "link" and type(value) is str:
+        # A link names one row whichever scheme its ref is spelled in, so the key hashes the stored spelling.
+        # Left over: a key that a build hashed from a new-scheme ref now derives another; no released build wrote one.
+        return context_refs.stored(unicodedata.normalize("NFC", value))
     if type(value) is str:
         return unicodedata.normalize("NFC", value)
     if type(value) is float and not math.isfinite(value):

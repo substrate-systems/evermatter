@@ -76,14 +76,18 @@ def registry_relpath(vault_root: Path | None = None) -> str:
 def project_folder_parent(vault_root: Path) -> Path | None:
     """The folder that holds a folder for each project, or None in a `root` vault.
 
-    A `root` vault files every page flat in its area, so no project has a folder there and a
-    project key creates none.
+    That is the area of the shipped note type whose folder its project splits, as the typed writer
+    places it. A `root` vault files every page flat in its area, so no project has a folder there
+    and a project key creates none.
     """
-    from . import layout  # imported here: `layout` imports the registries that import this module
+    # imported here: `layout` imports the registries that import this module
+    from . import layout, note_types
 
     if layout.of(vault_root) is layout.Layout.ROOT:
         return None
-    return kb_root(vault_root) / "Notes" / "Research"
+    # `project` is the closed partition value that the note-type registry schema fixes.
+    split = next((t for t in note_types.shipped() if t.partition == "project" and t.folder), None)
+    return None if split is None else kb_root(vault_root) / str(layout.area_folder(split, layout.Layout.NESTED))
 
 
 # Fallback used when project-keys.yaml is missing or malformed. A neutral

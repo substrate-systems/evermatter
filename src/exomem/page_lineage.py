@@ -32,6 +32,11 @@ PATH_KEY = "path"
 #: move's pointer-write records by it in owner-only state, so the page never says how many
 #: referrers the move repointed; the relocation record format fixes it.
 OPERATION_KEY = "operation"
+#: The entry keys of a move that changed the page's kind (`kind_move`): each frontmatter key the
+#: move changed with its prior value, and the keys it added to a page that did not hold them. A
+#: move back sets the one and removes the other. The relocation specification fixes both.
+PRIOR_FIELDS_KEY = "prior_fields"
+ABSENT_FIELDS_KEY = "absent_fields"
 
 
 class LineageError(ValueError):

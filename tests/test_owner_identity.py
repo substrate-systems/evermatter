@@ -8,7 +8,14 @@ import pytest
 import yaml
 from conftest import _drain_background_threads
 
-from exomem import commands, context_catalogue, epistemic_graph, workflow_skills, working_set_index
+from exomem import (
+    commands,
+    context_catalogue,
+    epistemic_graph,
+    memory_refs,
+    workflow_skills,
+    working_set_index,
+)
 from exomem.governance import principal
 from exomem.vault import content_hash
 
@@ -100,7 +107,7 @@ def test_bootstrap_names_the_one_marked_page(vault: Path) -> None:
     owner = _owner_page(vault)
     assert owner["state"] == "identified"
     assert owner["title"] == "Ada Lovelace"
-    assert owner["ref"] == f"exomem://memory/{ADA_ID}"
+    assert owner["ref"] == f"{memory_refs.REF_PREFIX}{ADA_ID}"
     assert "Ada Lovelace" in owner["summary"]
 
 
@@ -218,7 +225,7 @@ def test_recall_carries_only_the_title_and_ref_of_the_owner_page(vault: Path) ->
 
     packet = commands.op_activate_context(vault, turn="Who is the owner of this vault?")
 
-    assert packet["owner_page"] == {"state": "identified", "title": "Ada Lovelace", "ref": f"exomem://memory/{ADA_ID}"}
+    assert packet["owner_page"] == {"state": "identified", "title": "Ada Lovelace", "ref": f"{memory_refs.REF_PREFIX}{ADA_ID}"}
 
 
 def test_recall_carries_only_the_state_when_no_page_is_marked(vault: Path) -> None:

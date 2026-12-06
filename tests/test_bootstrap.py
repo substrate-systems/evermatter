@@ -9,7 +9,7 @@ import pytest
 import yaml
 from starlette.testclient import TestClient
 
-from exomem import commands, entity_types, semantic_authoring, server, workflow_skills
+from exomem import commands, entity_types, memory_refs, semantic_authoring, server, workflow_skills
 from exomem.__main__ import main
 from exomem.capabilities import ActiveSurfaceDescriptor, active_surface
 
@@ -542,7 +542,8 @@ def test_bootstrap_teaches_human_readable_memory_citations(vault: Path) -> None:
         "plain title-first citation",
     ):
         assert required in guidance
-    assert "exomem://memory/<uuid>" in guidance
+    # The guidance names the scheme that every memory reference is emitted in.
+    assert f"{memory_refs.REF_PREFIX}<uuid>" in guidance
 
 
 def test_bootstrap_profiles_and_validation(vault: Path) -> None:

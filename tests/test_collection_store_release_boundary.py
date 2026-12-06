@@ -14,7 +14,7 @@ import pytest
 from test_collection_store_service import CID, service  # noqa: F401 - service is a fixture
 from test_connector_boundary import INBOX, PRIVATE, SCOPE, configured_boundary  # noqa: F401 - a fixture
 
-from exomem import commands, writer_lease
+from exomem import cli_ops, commands, writer_lease
 from exomem.governance.principal import request_scope
 
 NAMES_PRIVATE_PAGE = {"path": PRIVATE}
@@ -57,7 +57,10 @@ def test_a_ceiling_tightened_during_a_store_routed_read_applies_to_what_it_relea
 
     query = {"action": "query", "collection": CID}
     assert released(service.root, who, lambda: None, **query)["related"] == [NAMES_PRIVATE_PAGE]
-    assert not released(service.root, who, tighten, **query).get("related")
+    # The read answers again under the tightened ceiling, which hides the collection from this client as it does
+    # from a read that starts under it, so the caller receives that refusal and never the private page.
+    with pytest.raises(cli_ops.OpError, match="COLLECTION_NOT_FOUND"):
+        released(service.root, who, tighten, **query)
 
 
 def test_a_policy_changed_during_a_store_routed_write_applies_to_what_it_releases(

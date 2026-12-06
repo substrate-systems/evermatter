@@ -31,7 +31,7 @@ from exomem.governance import principal
 from exomem.writer_lease import invoke_command
 
 REF_ID = "6b1f2c3e-0d4a-4e5f-8a9b-1c2d3e4f5a6b"
-REF = f"exomem://memory/{REF_ID}"
+REF = f"evermatter://memory/{REF_ID}"
 TURN = "Inspect the optical alignment before the workshop"
 STEP = "Inspect optical alignment against the reference target"
 

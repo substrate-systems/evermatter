@@ -150,6 +150,19 @@ def readers_busy(message: str):
                    details={"status": "retryable", "committed": False})
 
 
+def copying_busy():
+    """The refusal of a read whose deadline ended at the reader gate that the store thread closed
+    for its truncating WAL copy (design D7): retryable, nothing committed."""
+    return readers_busy("Records was saving a copy of its recent changes; send the same read again in a moment")
+
+
+def governance_store_busy():
+    """The refusal of a read that the lock of another write on the governance store kept out: retryable, nothing
+    committed."""
+    return readers_busy("the governance store, which decides what this read may show, was busy with a save; "
+                        "send the same read again in a moment")
+
+
 def read_allowance_spent(message: str):
     """The refusal of a read whose policy or Access check outran its read allowance: retryable, nothing committed."""
     from ..cli_ops import OpError

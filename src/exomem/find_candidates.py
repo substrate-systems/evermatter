@@ -612,8 +612,6 @@ def collect_candidates(
                                     "encoded_for": encoded_for,
                                     "defer_cold_load": readiness.runtime_managed(),
                                     "incomplete_out": incomplete,
-                                    # A ranking lane of `find` reads at its admission floor (D8, D9).
-                                    "floor": "named_pages",
                                 }
                                 if isinstance(source, embeddings.EmbeddingIndex)
                                 else {}

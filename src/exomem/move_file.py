@@ -31,6 +31,7 @@ from . import (
     call_spans,
     capabilities,
     graph_sync,
+    kind_move,
     media_bindings,
     original_pool,
     originals,
@@ -102,6 +103,12 @@ class MoveFileResult:
     store_rows: str | None = None
     #: The digest a commit that repoints append-only referrers passes; None when it cannot commit.
     preview_digest: str | None = None
+    #: A move with `fields`: the moved page's keys its new kind does not declare, which it keeps.
+    undeclared_fields: list[str] | None = None
+    #: A move with `fields`: each link to the page that its new kind makes debt (`kind_move.inbound_debt`).
+    inbound_debt: list[dict[str, Any]] | None = None
+    #: The edit that settles those links, which the reply's `next_action` carries.
+    debt_next_action: str | None = None
 
     def as_dict(self) -> dict:
         answer = {
@@ -122,7 +129,29 @@ class MoveFileResult:
             answer["preview_digest"] = self.preview_digest
         if self.store_rows is not None:
             answer["store_rows"] = self.store_rows
+        if self.undeclared_fields is not None:
+            answer["undeclared_fields"] = self.undeclared_fields
+            answer["inbound_debt"] = self.inbound_debt or []
+            answer.update(_kind_outcome(self))
         return answer
+
+
+def _kind_outcome(result: MoveFileResult) -> dict[str, str]:
+    """The sentences a kind-changing move adds to its reply: what it kept, and the links now in debt."""
+    sentences: list[str] = []
+    if result.undeclared_fields:
+        kept = ", ".join(f"`{key}`" for key in result.undeclared_fields)
+        sentences.append(f"It keeps {kept}, which its new kind does not declare")
+    debt = result.inbound_debt or []
+    if debt:
+        pages = sorted({PurePosixPath(row["path"]).stem for row in debt})
+        sentences.append(f"Links to it from {', '.join(pages)} now need a specific relation")
+    if not sentences:
+        return {}
+    answer = {"outcome": ". ".join(sentences) + "."}
+    if result.debt_next_action:
+        answer["next_action"] = result.debt_next_action
+    return answer
 
 
 @dataclass
@@ -341,6 +370,29 @@ def _repoint_artifact(old_binary: str, new_binary: str):
         try:
             return splice_markdown_frontmatter(text, changes)
         except FrontmatterSpliceError as error:
+            raise MoveFileError(error.code, error.reason) from error
+
+    return transform
+
+
+def _kind_report(change: kind_move.KindChange | None, debt: kind_move.InboundDebt) -> dict[str, Any]:
+    """The result fields of a move with `fields`; none for any other move."""
+    if change is None:
+        return {}
+    return {
+        "undeclared_fields": list(change.undeclared),
+        "inbound_debt": list(debt.rows),
+        "debt_next_action": debt.next_action,
+    }
+
+
+def _kind_transform(change: kind_move.KindChange) -> Callable[[str], str]:
+    """The kind change as a content transform that refuses as a move does."""
+
+    def transform(text: str) -> str:
+        try:
+            return change.transform(text)
+        except kind_move.KindMoveError as error:
             raise MoveFileError(error.code, error.reason) from error
 
     return transform
@@ -717,8 +769,13 @@ def move_file(
     _stage: Callable[[str], None] | None = None,
     _exact_content: bool = False,
     _caller_judges_contract: bool = False,
+    fields: Mapping[str, Any] | None = None,
 ) -> MoveFileResult | MoveFileValidation:
     """Relocate a file; see `_move_file_local`.
+
+    `fields` changes the page's frontmatter with the move, a null value removing its key, so a
+    page changes kind in one step (`kind_move`). The new kind decides the destination folder and
+    its writer checks run on the moved page; the lineage entry records each prior value.
 
     `lineage_entry` adds keys to the lineage entry the move appends, such as a
     reclassification's prior classification. `undo_lineage` marks the move as an undo:
@@ -746,7 +803,7 @@ def move_file(
     with ExitStack() as mutation_context, ExitStack() as originals_context:
         mutation_context.enter_context(boundary(vault_root, operation="move_file"))
         try:
-            return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract)
+            return _move_file_local(vault_root, old_path=old_path, new_path=new_path, update_wikilinks=update_wikilinks, allow_curated=allow_curated, today=today, promotion_reason=promotion_reason, content_transform=content_transform, extra_writes=extra_writes, validate_only=validate_only, _validate_prepared_bindings=_validate_prepared_bindings, _referrer_proof=_referrer_proof, originals_context=originals_context, mutation_context=mutation_context, lineage_entry=lineage_entry, undo_lineage=undo_lineage, preview=preview, preview_digest=preview_digest, record_repoints=record_repoints, _preview_call=_preview_call, _stage=_stage, _exact_content=_exact_content, _caller_judges_contract=_caller_judges_contract, fields=fields)
         except originals.RetirementUnconfirmed as error:
             raise MoveFileError(code=error.code, reason=error.reason) from error
 
@@ -943,6 +1000,7 @@ def _move_file_local(
     _stage: Callable[[str], None] | None = None,
     _exact_content: bool = False,
     _caller_judges_contract: bool = False,
+    fields: Mapping[str, Any] | None = None,
 ) -> MoveFileResult | MoveFileValidation:
     """Relocate a file, optionally rewriting wikilinks that point at it.
 
@@ -955,6 +1013,10 @@ def _move_file_local(
     caller's own registry updates commit with the move or not at all.
     A caller's binding witness is checked before rename and batch publication.
     """
+    try:
+        kind_fields = kind_move.normalize(fields)
+    except kind_move.KindMoveError as error:
+        raise MoveFileError(error.code, error.reason) from error
     # None in file mode, and for a move between two paths that the store does not own. A store-mode
     # move of a page is one store transaction, planned against one snapshot of the store.
     store_writer = None
@@ -1047,6 +1109,15 @@ def _move_file_local(
     moved_parts: list[Path] = []
     reconcile_parts = False
     recovering_from_trash = trash_metadata.is_trash_path(old_rel) and not trash_metadata.is_trash_path(new_rel)
+    if kind_fields is not None and (
+        recovering_from_trash
+        or not (old_rel.lower().endswith(".md") and new_rel.lower().endswith(".md"))
+    ):
+        raise MoveFileError(
+            "FIELDS_NEED_MARKDOWN",
+            "only a Markdown page moved to a Markdown path has a kind that `fields` can change; "
+            "move this file without `fields`",
+        )
     # Recovery owns retirement of a Trash reference companion; it is not a page relocation.
     pair = (
         None
@@ -1288,11 +1359,9 @@ def _move_file_local(
     # Scan inbound links BEFORE the move, while the old path still exists.
     stored_check: store_targets.InboundCheck | None = None
     if store_writer is not None and update_wikilinks:
-        # The store's links and the disk's, each once; the commit binds the store's linking pages. A
-        # limited mover that rewrites for itself reads its linking pages through its governed views.
-        own_view = _referrer_proof is None and referrer_visible is not None
-        stored_check = store_targets.inbound_links(vault_root, [old_rel], governed=own_view)[old_rel]
-        inbound = list(stored_check.links if stored_check.released is None else stored_check.released)
+        # The store's links and the disk's, each once; the commit binds the store's linking pages.
+        stored_check = store_targets.inbound_links(vault_root, [old_rel])[old_rel]
+        inbound = list(stored_check.links)
     else:
         inbound = (
             find_inbound_wikilinks(
@@ -1301,7 +1370,7 @@ def _move_file_local(
             if update_wikilinks
             else []
         )
-    if referrer_visible is not None and (stored_check is None or stored_check.released is None):
+    if referrer_visible is not None:
         inbound = [hit for hit in inbound if referrer_visible(hit.path)]
     # Pages that cite the moved paths in prose come from the catalogue, never from a walk.
     mention_lookup = (
@@ -1428,7 +1497,7 @@ def _move_file_local(
                 reported_updated += item.changes
                 reported_mentions += item.mentions
     moves = {old_rel: new_rel}
-    digest = None if refused else pointer_write.preview_digest(moves, repoints)
+    digest = None if refused else pointer_write.preview_digest(moves, repoints, fields=kind_fields)
     if refused and not preview:
         raise refused[0]
     if preview and refused:
@@ -1448,6 +1517,7 @@ def _move_file_local(
             pointer_write.require_preview(
                 moves, repoints, digest if _referrer_proof is not None else preview_digest,
                 preview_call=capabilities.active_call_text("manage_memory_file", _preview_call),
+                fields=kind_fields,
             )
         except pointer_write.PointerWriteError as error:
             raise MoveFileError(code=error.code, reason=error.reason) from None
@@ -1511,6 +1581,7 @@ def _move_file_local(
                 referrers=referrers if preview else None,
                 preview_digest=digest if preview else None,
                 store_rows=store_rows,
+                **_kind_report(kind_change, kind_debt),
             ),
             tuple(before),
             tuple(after),
@@ -1569,20 +1640,36 @@ def _move_file_local(
     log_rel_no_ext: str
     log_body: str
     log_plan: LogWritePlan
+    kind_change: kind_move.KindChange | None = None
+    kind_debt = kind_move.InboundDebt([])
     if old_rel.lower().endswith(".md") and new_rel.lower().endswith(".md"):
-        # The page's lineage changes last, so it records the move of the final bytes.
         declared_transform = content_transform
-        lineage = (
-            None
-            if _exact_content
-            else _lineage_transform(
-                old_rel, new_rel, lineage_entry, undo_lineage, keep_vacated=keep_vacated
-            )
-        )
-        if lineage is not None:
-            content_transform = _compose_transforms(declared_transform, lineage)
         try:
             source, source_guard = read_guarded_text(vault_root, old_abs)
+            if kind_fields is not None:
+                # The kind change joins the caller's declared change, and its prior values join
+                # the lineage entry, so a move back can restore the page.
+                try:
+                    kind_change = kind_move.plan(
+                        vault_root, old_rel=old_rel, new_rel=new_rel, source=source, fields=kind_fields
+                    )
+                except kind_move.KindMoveError as error:
+                    raise MoveFileError(error.code, error.reason) from error
+                declared_transform = _compose_transforms(
+                    declared_transform, _kind_transform(kind_change)
+                )
+                lineage_entry = {**dict(lineage_entry or {}), **kind_change.lineage()}
+            # The page's lineage changes last, so it records the move of the final bytes.
+            lineage = (
+                None
+                if _exact_content
+                else _lineage_transform(
+                    old_rel, new_rel, lineage_entry, undo_lineage, keep_vacated=keep_vacated
+                )
+            )
+            content_transform = (
+                declared_transform if lineage is None else _compose_transforms(declared_transform, lineage)
+            )
             moved_source = source
             if update_wikilinks:
                 moved_source, source_changes = _rewrite_wikilinks(
@@ -1665,6 +1752,16 @@ def _move_file_local(
                 item.after.path: semantic_index.from_semantic_page_state(item.after)
                 for item in preflight.evaluations
             }
+            if kind_change is not None:
+                # Reported, not refused: the move commits, and each page that holds such a link
+                # is the agent's to edit. A page the mover may not see is never named.
+                kind_debt = kind_move.inbound_debt(
+                    preflight.before_corpus,
+                    preflight.after_corpus,
+                    old_rel=old_rel,
+                    new_rel=new_rel,
+                    visible=visible,
+                )
 
             def prepared_catalog(
                 lifecycle_writes: tuple[PlannedWrite, ...],
@@ -2139,6 +2236,7 @@ def _move_file_local(
             semantic=semantic,
             pointer_writes=pointer_writes,
             pointer_repointed=[write.reported() for write in (*repoints, *restored)],
+            **_kind_report(kind_change, kind_debt),
             # A bound store filters every caller, so the caller decides who reads the row report,
             # as file mode decides it: the paths it names may include pages withheld from others.
             index=(
@@ -2283,6 +2381,7 @@ def _move_file_local(
         # The index outcome covers every rewritten page, so a mover other
         # than the owner receives none.
         index=None if restricted else index_feedback,
+        **_kind_report(kind_change, kind_debt),
     )
 
 

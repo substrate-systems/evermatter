@@ -1602,6 +1602,46 @@ def _admit_disclosure_write(conn: sqlite3.Connection, check: request_budget.Read
     check()
 
 
+@contextmanager
+def _admitted_receipt_writer(
+    vault_root: Path, *, durable: bool, check: request_budget.ReadCheckpoint | None,
+):
+    """Yield the receipt connection under the receipt lock, with a bounded disclosure's write transaction begun.
+
+    The bounded writer waits for no lock (`_receipt_sqlite_timeout`). A disclosure that a write's lock on the
+    governance store keeps out tries again until its deadline, waiting between attempts outside the receipt lock, so
+    no other receipt waits behind it (`store._attempts_outside_the_guard`). A read queued for the store thread makes
+    one attempt, so it never holds that thread.
+    """
+    pause = store._LOCK_PAUSE_SECONDS[0]
+    kept_out = False
+    while True:
+        try:
+            with ExitStack() as attempt:
+                attempt.enter_context(_receipt_lock(vault_root))
+                conn = attempt.enter_context(_receipt_connection(vault_root, durable=durable, check=check))
+                if check is not None:
+                    _admit_disclosure_write(conn, check)
+                admitted = attempt.pop_all()
+        except store.GovernanceStoreBusy:
+            if check is None or check.queued:
+                raise
+            kept_out = True
+            time.sleep(max(0.0, min(pause, check.budget.deadline - time.monotonic())))
+            if time.monotonic() >= check.budget.deadline:
+                raise  # the lock outlasted the read: it reports the lock, never a deadline met mid-attempt
+            pause = min(2 * pause, store._LOCK_PAUSE_SECONDS[1])
+            continue
+        except request_budget.ReadBudgetExhausted:
+            if kept_out:
+                # An attempt after the lock kept the read out met the deadline: the read answers the lock it waited for.
+                raise store.GovernanceStoreBusy() from None
+            raise
+        with admitted:
+            yield conn
+        return
+
+
 def append_event(
     vault_root: Path,
     *,
@@ -1646,147 +1686,144 @@ def append_event(
             # Both receipts share the cutoff. Only the page receipt can keep the caller waiting.
             check.begin_receipt_append(releases_result=event_type == "disclosure")
 
-    with _receipt_lock(vault_root):
-        with _receipt_connection(vault_root, durable=critical, check=check) as conn:
-            if check is not None:
-                _admit_disclosure_write(conn, check)
-            instance_id = _instance_id(conn)
-            if check is not None:
-                _admit_disclosure_write(conn, check)
-            instance_dir = _instance_dir(vault_root, instance_id)
-            with _receipt_name_creation(vault_root, instance_dir, check) as create:
-                _ensure_receipt_instance_directory(instance_dir, create=create)
-                if create:
-                    _publish_receipt_identity(vault_root, instance_dir)
-            instance_dir = _instance_dir(vault_root, instance_id)
-            if _conflicted_evidence(instance_dir, checkpoint=prepare_check):
-                raise ReceiptError("conflicted receipt evidence must be resolved")
-            (
-                durable_seq,
-                durable_hash,
-                observed_seq,
-                observed_hash,
-                locator,
-                durable_offset,
-            ) = _head(conn, instance_id)
-            if check is not None:
-                # Bootstrap commits keep the instance recoverable if an
-                # append crashes. Reacquire if bootstrap released the lock.
-                _admit_disclosure_write(conn, check)
-            eid = event_id or uuid.uuid4().hex
-            tail = _read_tail_record(instance_dir, checkpoint=prepare_check)
-            actual_seq, actual_hash = (0, GENESIS_HASH) if tail is None else (tail["seq"], tail["hash"])
-            if durable_seq > actual_seq or not _durable_locator_matches(
-                vault_root,
-                instance_id,
-                durable_seq,
-                durable_hash,
-                locator,
-                durable_offset,
+    with _admitted_receipt_writer(vault_root, durable=critical, check=check) as conn:
+        instance_id = _instance_id(conn)
+        if check is not None:
+            _admit_disclosure_write(conn, check)
+        instance_dir = _instance_dir(vault_root, instance_id)
+        with _receipt_name_creation(vault_root, instance_dir, check) as create:
+            _ensure_receipt_instance_directory(instance_dir, create=create)
+            if create:
+                _publish_receipt_identity(vault_root, instance_dir)
+        instance_dir = _instance_dir(vault_root, instance_id)
+        if _conflicted_evidence(instance_dir, checkpoint=prepare_check):
+            raise ReceiptError("conflicted receipt evidence must be resolved")
+        (
+            durable_seq,
+            durable_hash,
+            observed_seq,
+            observed_hash,
+            locator,
+            durable_offset,
+        ) = _head(conn, instance_id)
+        if check is not None:
+            # Bootstrap commits keep the instance recoverable if an
+            # append crashes. Reacquire if bootstrap released the lock.
+            _admit_disclosure_write(conn, check)
+        eid = event_id or uuid.uuid4().hex
+        tail = _read_tail_record(instance_dir, checkpoint=prepare_check)
+        actual_seq, actual_hash = (0, GENESIS_HASH) if tail is None else (tail["seq"], tail["hash"])
+        if durable_seq > actual_seq or not _durable_locator_matches(
+            vault_root,
+            instance_id,
+            durable_seq,
+            durable_hash,
+            locator,
+            durable_offset,
+        ):
+            raise ReceiptError("durable receipt locator is missing or divergent")
+        if (actual_seq, actual_hash) != (observed_seq, observed_hash):
+            if (
+                tail is not None
+                and tail.get("event_id") == eid
+                and tail.get("event_type") == event_type
+                and tail.get("phase") == phase
+                and int(tail["seq"]) == observed_seq + 1
+                and tail.get("prev") == observed_hash
             ):
-                raise ReceiptError("durable receipt locator is missing or divergent")
-            if (actual_seq, actual_hash) != (observed_seq, observed_hash):
-                if (
-                    tail is not None
-                    and tail.get("event_id") == eid
-                    and tail.get("event_type") == event_type
-                    and tail.get("phase") == phase
-                    and int(tail["seq"]) == observed_seq + 1
-                    and tail.get("prev") == observed_hash
-                ):
-                    admit_append(conn)
-                    if critical and tail.get("durable") is True:
-                        tail_path = Path(tail["_path"])
-                        _fsync_durable_prefix(instance_dir, tail_path)
-                        _fsync_durable_directories(vault_root, instance_dir)
-                        conn.execute(
-                            "UPDATE receipts_head SET durable_seq=?, durable_hash=?, observed_seq=?, observed_hash=?, "
-                            "path=?, byte_offset=? WHERE instance_id=?",
-                            (
-                                actual_seq,
-                                actual_hash,
-                                actual_seq,
-                                actual_hash,
-                                _relative_locator(vault_root, tail_path),
-                                int(tail["_offset"]),
-                                instance_id,
-                            ),
-                        )
-                    else:
-                        conn.execute(
-                            "UPDATE receipts_head SET observed_seq=?, observed_hash=? WHERE instance_id=?",
-                            (actual_seq, actual_hash, instance_id),
-                        )
-                    conn.commit()
-                    if on_commit is not None:
-                        on_commit()
-                    return tail
-                raise ReceiptError("receipt anchor is stale; reconcile before append")
-            if event_id is not None and critical:
-                existing = _matching_existing_event(instance_dir, eid, event_type, phase, payload)
-                if existing is not None:
-                    return existing
-            path = _month_path(vault_root, instance_id, timestamp)
-            if tail is not None:
-                previous = Path(tail["_path"])
-                if path.stem < previous.name[:7]:
-                    raise ReceiptError("backdated receipt month rotation is refused")
-                if path.stem == previous.name[:7]:
-                    path = previous
-            record: dict[str, Any] = {
-                "schema": SCHEMA,
-                "event_id": eid,
-                "event_type": event_type,
-                "phase": phase,
-                "timestamp": timestamp,
-                "instance_id": instance_id,
-                "seq": actual_seq + 1,
-                "prev": actual_hash,
-                "durable": critical,
-                **dict(payload),
-            }
-            record["hash"] = _record_hash(record)
-            encoded = _canonical_json(record)
-            if len(encoded) + 1 > MAX_RECORD_BYTES:
-                raise ReceiptError("receipt record exceeds the bounded tail window")
-            path = _receipt_append_target(path, sequence=actual_seq + 1, bytes_to_append=len(encoded) + 1)
-            with ExitStack() as append:
-                with _receipt_name_creation(vault_root, path, check) as create:
-                    fd = append.enter_context(_open_month_fd(instance_dir, path.name, write=True, create=create))
-                    if create:
-                        _publish_receipt_identity(vault_root, path, descriptor=fd)
-                output = os.fdopen(fd, "ab", closefd=False)
-                try:
-                    offset = output.tell()
-                    if offset + len(encoded) + 1 > _RECEIPT_PART_BYTES:
-                        raise ReceiptError("receipt part grew before the append")
-                    admit_append(conn)
-                    output.write(encoded + b"\n")
-                    _crash_point("after_jsonl_write")
-                    output.flush()
-                    _crash_point("after_jsonl_flush")
-                    if critical:
-                        os.fsync(fd)
-                        _crash_point("after_jsonl_fsync")
-                finally:
-                    output.close()
-            _crash_point("before_sidecar_commit")
-            if critical:
-                _fsync_durable_prefix(instance_dir, path)
-                _fsync_durable_directories(vault_root, instance_dir)
-                _update_durable_head(conn, vault_root, instance_id, record, path, offset)
-            else:
-                conn.execute(
-                    "UPDATE receipts_head SET observed_seq=?, observed_hash=? WHERE instance_id=?",
-                    (record["seq"], record["hash"], instance_id),
-                )
-            conn.commit()
-            if on_commit is not None:
-                on_commit()
-            _crash_point("after_sidecar_commit")
-            if event_type == "critical" and phase in {"committed", "aborted"}:
-                _crash_point("after_terminal_append")
-            return record
+                admit_append(conn)
+                if critical and tail.get("durable") is True:
+                    tail_path = Path(tail["_path"])
+                    _fsync_durable_prefix(instance_dir, tail_path)
+                    _fsync_durable_directories(vault_root, instance_dir)
+                    conn.execute(
+                        "UPDATE receipts_head SET durable_seq=?, durable_hash=?, observed_seq=?, observed_hash=?, "
+                        "path=?, byte_offset=? WHERE instance_id=?",
+                        (
+                            actual_seq,
+                            actual_hash,
+                            actual_seq,
+                            actual_hash,
+                            _relative_locator(vault_root, tail_path),
+                            int(tail["_offset"]),
+                            instance_id,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE receipts_head SET observed_seq=?, observed_hash=? WHERE instance_id=?",
+                        (actual_seq, actual_hash, instance_id),
+                    )
+                conn.commit()
+                if on_commit is not None:
+                    on_commit()
+                return tail
+            raise ReceiptError("receipt anchor is stale; reconcile before append")
+        if event_id is not None and critical:
+            existing = _matching_existing_event(instance_dir, eid, event_type, phase, payload)
+            if existing is not None:
+                return existing
+        path = _month_path(vault_root, instance_id, timestamp)
+        if tail is not None:
+            previous = Path(tail["_path"])
+            if path.stem < previous.name[:7]:
+                raise ReceiptError("backdated receipt month rotation is refused")
+            if path.stem == previous.name[:7]:
+                path = previous
+        record: dict[str, Any] = {
+            "schema": SCHEMA,
+            "event_id": eid,
+            "event_type": event_type,
+            "phase": phase,
+            "timestamp": timestamp,
+            "instance_id": instance_id,
+            "seq": actual_seq + 1,
+            "prev": actual_hash,
+            "durable": critical,
+            **dict(payload),
+        }
+        record["hash"] = _record_hash(record)
+        encoded = _canonical_json(record)
+        if len(encoded) + 1 > MAX_RECORD_BYTES:
+            raise ReceiptError("receipt record exceeds the bounded tail window")
+        path = _receipt_append_target(path, sequence=actual_seq + 1, bytes_to_append=len(encoded) + 1)
+        with ExitStack() as append:
+            with _receipt_name_creation(vault_root, path, check) as create:
+                fd = append.enter_context(_open_month_fd(instance_dir, path.name, write=True, create=create))
+                if create:
+                    _publish_receipt_identity(vault_root, path, descriptor=fd)
+            output = os.fdopen(fd, "ab", closefd=False)
+            try:
+                offset = output.tell()
+                if offset + len(encoded) + 1 > _RECEIPT_PART_BYTES:
+                    raise ReceiptError("receipt part grew before the append")
+                admit_append(conn)
+                output.write(encoded + b"\n")
+                _crash_point("after_jsonl_write")
+                output.flush()
+                _crash_point("after_jsonl_flush")
+                if critical:
+                    os.fsync(fd)
+                    _crash_point("after_jsonl_fsync")
+            finally:
+                output.close()
+        _crash_point("before_sidecar_commit")
+        if critical:
+            _fsync_durable_prefix(instance_dir, path)
+            _fsync_durable_directories(vault_root, instance_dir)
+            _update_durable_head(conn, vault_root, instance_id, record, path, offset)
+        else:
+            conn.execute(
+                "UPDATE receipts_head SET observed_seq=?, observed_hash=? WHERE instance_id=?",
+                (record["seq"], record["hash"], instance_id),
+            )
+        conn.commit()
+        if on_commit is not None:
+            on_commit()
+        _crash_point("after_sidecar_commit")
+        if event_type == "critical" and phase in {"committed", "aborted"}:
+            _crash_point("after_terminal_append")
+        return record
 
 
 def critical_event_id(operation_identity: Any) -> str:

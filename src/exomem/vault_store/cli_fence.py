@@ -11,11 +11,19 @@ A ``STORE`` entry serves a store-mode vault itself. A ``RETIRED`` entry refuses 
 service has its own route for the job. A ``PAGES`` entry is unfinished: it refuses a store-mode vault because the
 command works outside the service, and another task of the change owns its store route. A refusing entry names
 the command or tool the owner can use.
+
+Each subcommand also declares whether it reads the vault's managed pages, so that none reads a `root` vault as
+`nested`. ``exomem.__main__`` binds the vault that ``--vault`` or ``EXOMEM_VAULT_PATH`` names before any subcommand
+runs, and leaves a failure to the subcommand, so that status and doctor report it. A ``PAGES``, ``RETIRED`` or
+``STORE`` handler binds the vault it resolved in ``require``, and refuses a layout it cannot read in its own format.
+A ``NONE`` or ``SELF_FENCED`` handler that reads pages without ``require`` declares ``reads_pages``, and
+``refuse_unread_layout`` refuses it before it runs.
 """
 
 from __future__ import annotations
 
 import enum
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -45,10 +53,16 @@ class Declaration:
     remedy: str = ""
     #: ``STORE`` only: the command reads collection ownership, which needs the writer-lease environment.
     lease: bool = False
+    #: ``NONE`` and ``SELF_FENCED`` only: the handler reads or writes the vault's managed pages, projections or
+    #: companions and binds no layout itself, so ``refuse_unread_layout`` refuses it when the binding failed. A
+    #: handler that binds through ``require`` or the registry path refuses a layout it cannot read there.
+    reads_pages: bool = False
 
 
 _NONE = Declaration(VaultAccess.NONE)
+_NONE_READS_PAGES = Declaration(VaultAccess.NONE, reads_pages=True)
 _SELF_FENCED = Declaration(VaultAccess.SELF_FENCED)
+_SELF_FENCED_READS_PAGES = Declaration(VaultAccess.SELF_FENCED, reads_pages=True)
 _STORE = Declaration(VaultAccess.STORE)
 _STORE_WITH_LEASE = Declaration(VaultAccess.STORE, lease=True)
 _ROLLBACK = "Run `evermatter store-mode rollback` to return the pages to files, then run this command again."
@@ -86,8 +100,8 @@ ACCESS: dict[str, Declaration] = {
     "demo": _retired("Run `evermatter ask_memory QUERY` or `evermatter read_memory PAGE` to read from the store."),
     # Prints a URL.
     "studio": _NONE,
-    # The terminal UI backend calls require_servable when it starts its runtime.
-    "tui": _SELF_FENCED,
+    # The terminal UI backend calls require_servable when it starts its runtime. It counts and warms the vault's pages.
+    "tui": _SELF_FENCED_READS_PAGES,
     # Reports; it names store mode itself and stays reachable where a vault is refused.
     "doctor": _NONE,
     "install-info": _NONE,
@@ -111,15 +125,23 @@ ACCESS: dict[str, Declaration] = {
     "index": _retired("Run `evermatter` to start the service. It embeds the store's pages itself."),
     # The voice-profile store is per-machine state.
     "enroll-speaker": _NONE,
-    # Writes the face store in the state directory and reads pictures through the media store, never a page.
-    "faces": _NONE,
+    # Writes the face store in the state directory and reads pictures through the media store, never a page. The
+    # media store confines each picture to the managed root, so it reads through the vault's layout.
+    "faces": _NONE_READS_PAGES,
     "list-speakers": _NONE,
     "remove-speaker": _NONE,
     "trace": _NONE,
     "logs": _NONE,
     # The store route: `lease` and `store-mode` are the commands that act on a store-mode vault.
     "lease": _NONE,
-    "store-mode": _NONE,
+    "store-mode status": _NONE,
+    # They move the pages between the files and the store.
+    "store-mode migrate": _NONE_READS_PAGES,
+    "store-mode rollback": _NONE_READS_PAGES,
+    # Decides a store claim, and reads no page.
+    "store-mode release": _NONE,
+    # Its plan reads the layout through `layout.inspect` and reports it.
+    "store-mode relayout": _NONE,
     # Lists, shows and dismisses saves in the machine-local write-intake store, not pages.
     "intake": _NONE,
     # Reads the governance store and its custody, not pages.
@@ -142,7 +164,8 @@ ACCESS: dict[str, Declaration] = {
     "collections create": _retired("Call `manage_memory` with operation `records.create` to create the collection."),
     "collections rollback": _pages(),
     "collections migrate": _pages(),
-    "collections export": _SELF_FENCED,
+    # It reads the collections' pages to export them.
+    "collections export": _SELF_FENCED_READS_PAGES,
     # It converts collections inside the live store; a plan that needs the migration step blocks itself in store mode
     # (`collection_store.cutover`), before it changes anything.
     "collections cutover": _STORE_WITH_LEASE,
@@ -160,7 +183,8 @@ ACCESS: dict[str, Declaration] = {
     # The backup copies the vault's files and staged state to a repository, and restore writes a separate
     # directory; none answers a question from the files, so a store-mode vault changes nothing for them.
     "backup status": _NONE,
-    "backup run": _NONE,
+    # Its sampled restore compares the snapshot with the vault's notes under the managed root.
+    "backup run": _NONE_READS_PAGES,
     "backup restore": _NONE,
     # The Cloud backup Job copies the cell volume. Its vault check follows the store's mode, and it reads companions
     # only through the cell-media-* commands below.
@@ -185,7 +209,7 @@ ACCESS: dict[str, Declaration] = {
     "cell-media-collect": _NONE,
     # Writes one kept copy in the cell's machine-local state, from a backup snapshot; it mounts and reads no vault.
     "cell-original-offer": _NONE,
-    # An alias of the registry command `activate_context`.
+    # An alias of the registry command `activate_context`, whose path binds the layout and refuses one it cannot read.
     "activate": _SELF_FENCED,
 }
 
@@ -207,7 +231,8 @@ def require(command: str, vault_root: Path) -> None:
     vault already uses the store, and the message names the rollback or service tool the owner can use. A
     ``STORE`` command serves a store-mode vault itself, once this root's store claim stands. Every one of the three
     refuses a file-mode vault when another root holds the store, and an unreadable manifest in one line, because an
-    unknown mode must never pass for file mode.
+    unknown mode must never pass for file mode. A command that goes on binds the vault's layout, and refuses in one
+    line when the layout cannot be read, because an unknown layout must never pass for `nested`.
     """
     declared = ACCESS[command]
     if declared.access not in (VaultAccess.PAGES, VaultAccess.RETIRED, VaultAccess.STORE):
@@ -236,6 +261,7 @@ def require(command: str, vault_root: Path) -> None:
     except state_migration.StateMigrationManifestError as unreadable:
         raise StoreFenceRefusal(unreadable.code, str(unreadable)) from None
     if not in_store_mode or declared.access is VaultAccess.STORE:
+        bind_layout(command, vault_root)
         return
     if declared.access is VaultAccess.RETIRED:
         raise StoreFenceRefusal(
@@ -247,4 +273,56 @@ def require(command: str, vault_root: Path) -> None:
         REFUSED,
         f"`evermatter {command}` works on pages, projections or file-mode indexes outside the service, "
         f"and this vault keeps its pages in the collection store. {declared.remedy}",
+    )
+
+
+def bind_layout(command: str, vault_root: Path) -> None:
+    """Bind the layout of the vault that `command` works on, or refuse in one line.
+
+    ``require`` calls it for a ``PAGES``, ``RETIRED`` or ``STORE`` command that goes on, because the binding that
+    ``exomem.__main__`` attempts first leaves a failure to the command, and the command would read a `root` vault as
+    `nested`.
+    """
+    from .. import layout
+
+    try:
+        layout.bind(vault_root)
+    except Exception as failure:  # noqa: BLE001 - the store's read errors are open-ended, and none may pass for `nested`
+        raise _layout_refusal(command, failure) from None
+
+
+def refuse_unread_layout(argv: Sequence[str], failure: Exception) -> None:
+    """Refuse the subcommand that `argv` runs when it declares ``reads_pages``: its vault's layout failed with `failure`.
+
+    ``exomem.__main__`` calls it before the subcommand runs, when the binding of the vault that ``--vault`` or
+    ``EXOMEM_VAULT_PATH`` names has failed. Every other subcommand runs and reports the vault itself.
+    """
+    # A family's parser takes its subcommand as its first argument, so the declared name is the first two arguments.
+    name = argv[0] if argv[0] in ACCESS else " ".join(argv[:2])
+    declared = ACCESS.get(name)
+    if declared is not None and declared.reads_pages:
+        raise _layout_refusal(name, failure)
+
+
+def _layout_refusal(command: str, failure: Exception) -> StoreFenceRefusal:
+    """The one-line refusal for a layout that could not be read, with the failure's own code and reason where it has them.
+
+    A layout error names its fix, a busy store names a retry, and the manifest and the store name their own failure,
+    as ``require`` reports them. Any other failed read is open-ended.
+    """
+    from .. import layout_report, state_migration
+    from ..cli_ops import OpError
+    from ..collection_store.connection import CollectionStoreError
+
+    if isinstance(failure, OpError):
+        return StoreFenceRefusal(failure.code, f"{failure.message} {failure.remediation}")
+    if isinstance(failure, CollectionStoreError):
+        return StoreFenceRefusal(failure.code, failure.reason)
+    if isinstance(failure, state_migration.StateMigrationManifestError):
+        return StoreFenceRefusal(failure.code, str(failure))
+    code = str(getattr(failure, "code", None) or type(failure).__name__)
+    return StoreFenceRefusal(
+        code,
+        f"`evermatter {command}` did not run: the layout of this vault could not be read ({code}). "
+        + layout_report.unknown_remedy(failure, code, retry=f"Run `evermatter {command}` again"),
     )

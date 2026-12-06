@@ -188,7 +188,7 @@ def test_rest_facade_round_trip(vault: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert submitted["proposals"][0]["status"] == "proposed"
     proposal_ref = submitted["proposals"][0]["ref"]
     proposal_fp = submitted["proposals"][0]["fingerprint"]
-    assert proposal_ref.startswith("exomem://review/adoption/")
+    assert proposal_ref.startswith("evermatter://review/adoption/")
 
     queue = _post(client, "review_memory", {"mode": "adoption", "limit": 50})
     open_refs = {i["ref"] for group in queue["runs"] for i in group["items"]}

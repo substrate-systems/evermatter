@@ -1921,7 +1921,7 @@ def _sidecar_rows(
 ) -> tuple[list[tuple[object, ...]], int, str | None, str | None]:
     """Read at most one bounded census page without creating a sidecar.
 
-    A query that reads a protected table of the store names it `{source}` and passes it as `trusted_table`: the census
+    A query that reads a graph table of the store names it `{source}` and passes it as `trusted_table`: the census
     inventories suppressed rows that no request's visibility may cut, so it reads the table's trusted source.
     """
     import sqlite3
@@ -2064,14 +2064,14 @@ def semantic_recall_isolation_census(
         (
             "lexical",
             lexstore.lexical_path(vault_root),
-            "SELECT DISTINCT path FROM {source} WHERE path > ? ORDER BY path",
-            "pages",
+            "SELECT DISTINCT path FROM pages WHERE path > ? ORDER BY path",
+            None,
         ),
         (
             "lexical_units",
             lexstore.lexical_path(vault_root),
-            "SELECT DISTINCT parent_path FROM {source} WHERE parent_path > ? ORDER BY parent_path",
-            "semantic_units",
+            "SELECT DISTINCT parent_path FROM semantic_units WHERE parent_path > ? ORDER BY parent_path",
+            None,
         ),
         (
             "vector",
@@ -5728,9 +5728,7 @@ def _outcome_bindings(
 
     authorize = authorize or _release_filter(vault_root)
     try:
-        discovered, unreadable = collections_module.discover_collections_with_errors(
-            vault_root, authorize_path=authorize
-        )
+        discovered, unreadable = collections_module.discover_served(vault_root, authorize_path=authorize)
     except collections_module.CollectionError:
         return [], []
     manifests = list(discovered)
@@ -5977,24 +5975,31 @@ def _outcome_snapshot(vault_root: Path, manifest: Any, authorize: Any) -> Any | 
     from . import structured_collections as collections_module
 
     try:
-        return record_formats.load_adapter(vault_root, manifest, authorize_path=authorize).read()
+        return record_formats.read_served_snapshot(vault_root, manifest, authorize_path=authorize)
     except (collections_module.CollectionError, OSError, ValueError):
         return None
 
 
 def _unreflected_for_binding(
     vault_root: Path, binding: _OutcomeBinding, authorize: Any
-) -> tuple[list[AuditFinding], set[str]]:
-    """Findings for one bound pair, plus every plan-item path the pair covers.
+) -> tuple[list[AuditFinding], set[str], list[Any]]:
+    """Findings for one bound pair, plus every plan-item path the pair covers and the manifests it could not read.
 
     The second value is what a write-time delta must REPLACE: an item that no
     longer has a finding has to lose its stored entry, and only a pass that knows
-    the full candidate set can tell "cleared" from "not looked at".
+    the full candidate set can tell "cleared" from "not looked at". The third is
+    what the caller reports unevaluated, so a pair whose rows could not be read
+    is never a pair with nothing to say.
     """
     plan_snapshot = _outcome_snapshot(vault_root, binding.planning, authorize)
     record_snapshot = _outcome_snapshot(vault_root, binding.records, authorize)
     if plan_snapshot is None or record_snapshot is None:
-        return [], set()
+        unread = [
+            manifest
+            for manifest, snapshot in ((binding.planning, plan_snapshot), (binding.records, record_snapshot))
+            if snapshot is None
+        ]
+        return [], set(), unread
     record_fields = list(binding.join)
     plan_fields = [binding.join[name] for name in record_fields]
     grouped: dict[tuple[str, ...], list[Any]] = {}
@@ -6017,7 +6022,7 @@ def _unreflected_for_binding(
             finding = _unreflected_finding(binding, item, matched)
             if finding is not None:
                 findings.append(finding)
-    return findings, covered
+    return findings, covered, []
 
 
 def outcome_component(
@@ -6956,8 +6961,9 @@ def _check_unreflected_outcomes(
     findings: list[AuditFinding] = []
     for binding in bindings:
         request_budget.checkpoint()
-        pair_findings, _ = _unreflected_for_binding(vault_root, binding, authorize)
+        pair_findings, _, unread = _unreflected_for_binding(vault_root, binding, authorize)
         findings.extend(pair_findings)
+        unevaluated.extend({"collection": manifest.path, "reason": "unreadable_rows"} for manifest in unread)
     findings.sort(key=lambda finding: (finding.path, str((finding.meta or {}).get("plan_item"))))
     return findings, ({"unevaluated": unevaluated} if unevaluated else {})
 
@@ -6990,9 +6996,7 @@ def _recurrence_bindings(
 
     authorize = authorize or _release_filter(vault_root)
     try:
-        discovered, unreadable = collections_module.discover_collections_with_errors(
-            vault_root, authorize_path=authorize
-        )
+        discovered, unreadable = collections_module.discover_served(vault_root, authorize_path=authorize)
     except collections_module.CollectionError:
         return [], []
     bindings: list[tuple[Any, Any]] = []
@@ -7166,6 +7170,8 @@ def _check_recurring_outcomes(
         request_budget.checkpoint()
         snapshot = _outcome_snapshot(vault_root, manifest, authorize)
         if snapshot is None:
+            # Rows the store could not serve are an unknown, never a collection with no group.
+            unevaluated.append({"collection": str(manifest.path), "reason": "unreadable_rows"})
             continue
         rows = _recurrence_row_facts(binding, snapshot.records, resolve)
         # A withheld group page forms no group for this reader: its rows count
@@ -7221,7 +7227,7 @@ def recurrence_index(vault_root: Path) -> dict[str, dict[str, Any]]:
     for manifest, binding in bindings:
         request_budget.checkpoint()
         try:
-            snapshot = record_formats.load_adapter(vault_root, manifest).read()
+            snapshot = record_formats.read_served_snapshot(vault_root, manifest)
         except (collections_module.CollectionError, OSError, ValueError):
             continue
         rows = _recurrence_row_facts(binding, snapshot.records, resolve)

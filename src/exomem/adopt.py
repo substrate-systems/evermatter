@@ -268,7 +268,8 @@ def _render_manifest(report: dict[str, Any], *, rel_path: str, today: dt.date) -
         "",
         "## Write Contract",
         "",
-        str(report.get("write_contract", "")),
+        # The write boundary is the report's `scope_note`, so the contract names it once.
+        f"{report.get('write_contract', '')} {report.get('scope_note', '')}".strip(),
         "",
         "## Scan Summary",
         "",
@@ -1008,8 +1009,7 @@ def _import_bookkeeping(
     else:
         warnings.append(f"{managed_join('Sources/index.md')} missing; skipped Sources index update")
 
-    # In backticks, so a restricted reader's listing decides each folder name (indexes._released_items).
-    where = ", ".join(f"`Sources/{folder}/`" for folder in folders)
+    where = ", ".join(f"Sources/{folder}/" for folder in folders)
     top_index = kb / "index.md"
     if store_read.holds_file(root, relative_posix(top_index, root)):
         # The gate does not classify this bound index, and folder labels are registry data: keep them inert.
@@ -1571,8 +1571,7 @@ def adopt(
         "scope_note": overview_module.scope_note(),
         "write_contract": (
             "Default adoption is read-only. Originals stay where they are. "
-            f"Governed Evermatter writes happen only under {managed_root_label()} after an "
-            "explicit save/copy/compile action."
+            "Governed Evermatter writes happen only after an explicit save/copy/compile action."
         ),
         "governance": governance,
         "summary": {

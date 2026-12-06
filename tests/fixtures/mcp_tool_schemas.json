@@ -167,7 +167,8 @@
           "type": "boolean"
         },
         "held": {
-          "type": "string"
+          "type": "string",
+          "description": "Full held id from inspect_memory records.inspect, never a prefix."
         },
         "effective_at": {
           "type": "string",
@@ -257,7 +258,7 @@
             "type": "string"
           },
           "type": "array",
-          "description": "Titles of the pages this draws from."
+          "description": "Page titles, or the path a save_source reply gave."
         },
         "tags": {
           "items": {
@@ -1412,7 +1413,7 @@
           },
           "maxItems": 3,
           "type": "array",
-          "description": "Pages this concerns, by their exomem:// ref."
+          "description": "Pages this concerns, by their evermatter:// ref."
         },
         "client": {
           "type": "string"
@@ -1542,7 +1543,7 @@
         },
         "content": {
           "type": "string",
-          "description": "The original text; attached files go in `files`."
+          "description": "The original text. Send it or files, not both."
         },
         "url": {
           "type": "string"
