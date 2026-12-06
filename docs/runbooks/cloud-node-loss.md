@@ -173,7 +173,7 @@ First, as soon as the API answers, re-issue the routine reader, as in [cloud-ope
    [Raise the cell image floor](cloud-platform-deploy.md#raise-the-cell-image-floor). The snapshot holds the record as it
    stood then. It can hold a lower floor and images that a later raise removed.
 
-   Expect `The floor is already X.Y.Z. Nothing changed.` when the snapshot held that floor, or `Raised the cell image floor`
+   Expect `The floor is already X.Y.Z.` when the snapshot held that floor, or `Raised the cell image floor`
    when it did not. A `Refused` line lists the restored workloads that still name a removed image. Clear them as that section says.
 
 7. Resume cellctl:

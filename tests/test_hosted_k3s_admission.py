@@ -723,6 +723,8 @@ RECORD_POLICY = "exomem-cell-image-qualification-record"
 IMAGE_POLICY = "exomem-qualified-cell-image"
 FLOOR_REFUSAL = "Under the backup retention floor, a container that holds the repository credential may run only"
 SHARED_PROCESS_REFUSAL = "Under the backup retention floor, a pod that holds the repository credential cannot share"
+EPHEMERAL_REFUSAL = "Under the backup retention floor, an ephemeral container cannot target a container that holds"
+EXEC_REFUSAL = "Under the backup retention floor, a lifecycle hook or probe on a container that holds the repository credential"
 FLOOR_HOLD_STARTED_AT = "2026-01-01T02:00:00+00:00"
 
 
@@ -885,7 +887,8 @@ def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowere
                                   lambda result: result.returncode != 0)
         assert _denied_by(IMAGE_POLICY, FLOOR_REFUSAL, binding=IMAGE_POLICY)(floor_in_force), _errors(floor_in_force)
 
-        # Refused under the floor: every way to reach the repository other than the four fixed commands.
+        # Refused under the floor: a holder's command other than the four fixed ones, and a second command that runs
+        # in or beside a holder. Environment and mount overrides stay with the chart's closed templates.
         for jobs in real.values():
             refused(jobs["backup-daily"])
             # A restore Job that keeps cellctl's shell fallback is the one an operator tool without closed templates
@@ -912,15 +915,41 @@ def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowere
         refused(workload("Job", [holder(hourly), {"name": "sidecar", "image": image, "command": ["sleep", "1"]}],
                          shareProcessNamespace=True), SHARED_PROCESS_REFUSAL)
 
+        # An exec hook or exec probe on a holder runs another command in it. An HTTP handler runs none.
+        exec_handler = {"exec": {"command": ["restic", "forget", "--prune"]}}
+        for field, handler in (("livenessProbe", exec_handler), ("readinessProbe", exec_handler), ("startupProbe", exec_handler),
+                               ("lifecycle", {"postStart": exec_handler}), ("lifecycle", {"preStop": exec_handler})):
+            refused(workload("Job", [holder(hourly, **{field: handler})]), EXEC_REFUSAL)
+
         # Admitted under the floor: the Jobs the platform renders, and containers that hold no repository credential.
         for jobs in real.values():
             for name, job in jobs.items():
                 if name not in ("backup-daily", "restore-with-fallback"):
                     admitted(job)
         admitted(workload("Pod", [holder(hourly)]))
+        admitted(workload("Pod", [holder(hourly, livenessProbe={"httpGet": {"path": "/health", "port": 8080}},
+                                         lifecycle={"preStop": {"httpGet": {"path": "/stop", "port": 8080}}})]))
+        admitted(workload("Job", [holder(hourly), {"name": "sidecar", "image": image, "command": ["sleep", "1"],
+                                                   "livenessProbe": exec_handler}]))
         admitted(workload("Job", [holder(hourly), {"name": "sidecar", "image": image, "command": ["sh", "-c", "sleep 1"]}]))
         admitted(workload("Job", [{"name": "main", "image": image, "command": ["sleep", "1"]}], shareProcessNamespace=True))
         admitted(workload("Job", [holder(["sh", "-c", "run"], env=_secret_env("cell-credentials", "backup-password"))]))
+
+        # An ephemeral container shares the process namespace of the container that it targets. The update needs a
+        # stored Pod; the image never starts here because the node cannot pull it.
+        sidecar = {"name": "sidecar", "image": image, "command": ["sleep", "1"]}
+        _kubectl(k3s, ["create", "-f", "-"], documents=[workload("Pod", [holder(hourly), sidecar])])
+
+        def ephemeral(target: str) -> subprocess.CompletedProcess[str]:
+            added = {"spec": {"ephemeralContainers": [{"name": "debugger", "image": image, "command": ["sleep", "1"],
+                                                       "targetContainerName": target}]}}
+            return _kubectl(k3s, ["-n", namespace, "patch", "pod", "floor-fixture", "--subresource=ephemeralcontainers",
+                                  "--type=strategic", "--patch", json.dumps(added), "--dry-run=server"], check=False)
+
+        targets_holder = ephemeral("main")
+        assert _denied_by(IMAGE_POLICY, EPHEMERAL_REFUSAL, binding=IMAGE_POLICY)(targets_holder), _errors(targets_holder)
+        targets_other = ephemeral("sidecar")
+        assert targets_other.returncode == 0, _errors(targets_other)
 
         # The floor holds: neither the operator's record nor the verifier can clear or change it.
         record_refusal(patch({"backupRetentionFloor": None}), "The backup retention floor cannot be removed once set.")
@@ -929,6 +958,7 @@ def test_the_backup_retention_floor_pins_credential_holders_and_cannot_be_lowere
         unsupported = patch({"backupRetentionFloor": "daily"})
         assert unsupported.returncode and 'Unsupported value: "daily"' in unsupported.stderr, _errors(unsupported)
     finally:
+        _kubectl(k3s, ["-n", namespace, "delete", "pod", "floor-fixture", "--ignore-not-found", "--wait=false"], check=False)
         _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", IMAGE_POLICY, "exomem-qualify-scratch-cell-images",
                        "--ignore-not-found"], check=False)
 
@@ -1045,7 +1075,10 @@ def test_the_floor_raise_refuses_a_needed_image_and_confirms_enforcement_after_t
         bare = {**old_pod, "spec": {"containers": [{"name": "cell", "image": kept}]}}
         bare_result = _kubectl(k3s, ["create", "-f", "-", "--dry-run=server"], documents=[bare], check=False)
         assert bare_result.returncode and "violates PodSecurity" in bare_result.stderr, _errors(bare_result)
-        assert tool.raise_floor(["0.224.0"], runner)[1][0] == "The floor is already 0.224.0. Nothing changed."
+        # A rerun at the held floor still proves admission before it exits 0: nothing was removed this time, so it
+        # probes with an image that the record does not hold.
+        rerun_code, rerun = tool.raise_floor(["0.224.0"], runner)
+        assert rerun_code == 0 and rerun[0].startswith("The floor is already 0.224.0. Admission refuses"), rerun
     finally:
         _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", IMAGE_POLICY, "exomem-qualify-scratch-cell-images",
                        "--ignore-not-found"], check=False)

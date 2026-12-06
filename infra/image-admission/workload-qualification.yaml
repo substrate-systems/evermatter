@@ -75,7 +75,9 @@ spec:
     # copy the platform chart's closed-template rules (infra/helm/platform/templates/cellctl.yaml) and cellctl's
     # offer renderer, because infra/image-admission is not templated. test_the_admission_floor_vectors_equal_the_chart_literals
     # and the K3s floor case pin them. Any new command that holds the repository credential (for example a future
-    # cell-backup-migrate Job) needs its own entry here, or this rule refuses it.
+    # cell-backup-migrate Job) needs its own entry here, or this rule refuses it. The floor alone fixes the retention
+    # token and the command, not the environment names or mounts (PYTHONPATH, for one). Containment of injected code
+    # under the floor relies on the chart's closed templates, cellOperations.enforcePodTemplates.
     - expression: >-
         !has(params.spec.backupRetentionFloor) ||
         variables.credentialContainers.map(c, c.?command.orValue([]) + c.?args.orValue([])).all(cmd,
@@ -100,3 +102,18 @@ spec:
         !has(params.spec.backupRetentionFloor) || variables.credentialContainers.size() == 0 ||
         !variables.pod.?shareProcessNamespace.orValue(false)
       message: Under the backup retention floor, a pod that holds the repository credential cannot share its process namespace.
+    # An ephemeral container that targets a container shares its process namespace, which the rule above refuses for
+    # the whole pod.
+    - expression: >-
+        !has(params.spec.backupRetentionFloor) ||
+        !variables.pod.?ephemeralContainers.orValue([]).exists(e,
+          e.?targetContainerName.orValue('') in variables.credentialContainers.map(c, c.name))
+      message: Under the backup retention floor, an ephemeral container cannot target a container that holds the repository credential.
+    # A lifecycle hook or a probe with an exec handler runs a second command inside the container, beside the fixed
+    # one. An HTTP or TCP handler runs no command.
+    - expression: >-
+        !has(params.spec.backupRetentionFloor) ||
+        !variables.credentialContainers.exists(c,
+          c.?lifecycle.postStart.exec.hasValue() || c.?lifecycle.preStop.exec.hasValue() ||
+          c.?livenessProbe.exec.hasValue() || c.?readinessProbe.exec.hasValue() || c.?startupProbe.exec.hasValue())
+      message: Under the backup retention floor, a lifecycle hook or probe on a container that holds the repository credential cannot use exec.

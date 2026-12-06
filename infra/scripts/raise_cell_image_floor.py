@@ -65,33 +65,30 @@ IMAGE_POLICY = "exomem-qualified-cell-image"
 LIST_ARGS = ("-o", "json", "--chunk-size=500", "--request-timeout=60s")
 ADMISSION_DEADLINE_SECONDS = 120
 POLL_SECONDS = 5
+PROBE_CANDIDATES = 5
 REPORT_LINES = 50
 # The record schema's floor format: stable SemVer with no tag prefix and no leading zeros.
 FLOOR_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
-# Configured targets live in the control database, which only the cellctl pod reaches. The removed images
-# arrive as arguments, so the read returns only the cells that run one, never the whole fleet.
+# Configured targets live in the control database, which only the cellctl pod reaches. The pod runs cellctl's own
+# readers, so this holds no copy of their queries. The removed images arrive as arguments, so the output lists
+# only the cells that run one, never the whole fleet.
 TARGETS_BOOTSTRAP = """\
 import asyncio, json, os, sys
-import asyncpg
+from cellctl import db
 async def main():
-    connection = await asyncpg.connect(os.environ["CELLCTL_DATABASE_DSN"])
+    connection = await db.connect(os.environ["CELLCTL_DATABASE_DSN"])
     try:
-        value = await connection.fetchval("SELECT value FROM exomem_cloud_settings WHERE key = 'cell_image'")
-        desired = await connection.fetch(
-            "SELECT DISTINCT desired_image FROM exomem_cloud_cells "
-            "WHERE desired_image IS NOT NULL AND desired_state <> 'deleted'")
-        observed = await connection.fetch(
-            "SELECT cell_id, observed_image FROM exomem_cloud_cells "
-            "WHERE observed_image = ANY($1::text[]) AND desired_state <> 'deleted' ORDER BY cell_id", sys.argv[1:])
-        last_good = await connection.fetchval("SELECT last_good_image FROM exomem_cloud_rollout WHERE id = 1")
+        cell_image = await db.read_cell_image(connection)
+        rows = [row for row in await db.select_all_rows(connection) if row.desired_state != "deleted"]
+        rollout = await db.read_rollout(connection)
     finally:
         await connection.close()
-    decoded = json.loads(value) if isinstance(value, str) else value
-    print(json.dumps({"cell_image": decoded if isinstance(decoded, str) else None,
-                      "desired_images": sorted(row["desired_image"] for row in desired),
-                      "observed_images": {row["cell_id"]: row["observed_image"] for row in observed},
-                      "last_good_image": last_good}))
+    removed = set(sys.argv[1:])
+    print(json.dumps({"cell_image": cell_image,
+                      "desired_images": sorted({row.desired_image for row in rows if row.desired_image}),
+                      "observed_images": {row.cell_id: row.observed_image for row in rows if row.observed_image in removed},
+                      "last_good_image": rollout.last_good_image}))
 asyncio.run(main())
 """
 
@@ -132,7 +129,9 @@ class Reference:
 class Census:
     blockers: list[Reference] = field(default_factory=list)
     unrecorded: list[Reference] = field(default_factory=list)
-    probe_namespaces: list[str] = field(default_factory=list)
+    # One list per binding of its first live namespaces, in name order. A probe moves to the next one when its
+    # namespace ends between the census and the probe.
+    probe_groups: list[list[str]] = field(default_factory=list)
     # Admitted namespaces that hold a StatefulSet, at any replica count. A cell outside them restarts from the database.
     statefulset_namespaces: set[str] = field(default_factory=set)
 
@@ -146,6 +145,16 @@ def release(version: str) -> tuple[int, int, int]:
 
 def read_json(runner: Runner, step: str, argv: list[str]) -> dict:
     return json.loads(run(runner, step, argv).stdout)
+
+
+def image_outside_the_record(images: dict[str, str]) -> str:
+    """A reference in a recorded image's repository that no record can hold, because its digest is all zeros."""
+    return f"{sorted(images)[0].split('@')[0]}@sha256:{'0' * 64}"
+
+
+def read_record(runner: Runner) -> dict:
+    return read_json(runner, "record", [
+        "kubectl", "get", "cellimagequalification/current", "-n", RECORD_NAMESPACE, "-o", "json", "--request-timeout=10s"])
 
 
 def selector_matches(selector: dict | None, labels: dict[str, str]) -> bool:
@@ -185,14 +194,16 @@ def take_census(runner: Runner, images: dict[str, str], removed: frozenset[str])
     if not bindings:
         raise Stop(step, f"no live binding uses the {IMAGE_POLICY} policy, so no namespace is admitted")
     namespaces = read_json(runner, step, ["kubectl", "get", "namespaces", *LIST_ARGS])["items"]
-    census, admitted = Census(), set()
+    census, admitted = Census(), set[str]()
     for binding in bindings:
         selector = (binding["spec"].get("matchResources") or {}).get("namespaceSelector")
-        matched = sorted(item["metadata"]["name"] for item in namespaces
-                         if selector_matches(selector, item["metadata"].get("labels") or {}))
-        admitted.update(matched)
-        if matched and matched[0] not in census.probe_namespaces:
-            census.probe_namespaces.append(matched[0])
+        chosen = [item["metadata"] for item in namespaces
+                  if selector_matches(selector, item["metadata"].get("labels") or {})]
+        admitted.update(metadata["name"] for metadata in chosen)
+        # A namespace that is being deleted refuses every create, so it proves nothing about the record.
+        live = sorted(metadata["name"] for metadata in chosen if not metadata.get("deletionTimestamp"))
+        if live and live[:PROBE_CANDIDATES] not in census.probe_groups:
+            census.probe_groups.append(live[:PROBE_CANDIDATES])
     found: list[Reference] = []
     for item in read_json(runner, step, ["kubectl", "get", "statefulsets", "--all-namespaces", *LIST_ARGS])["items"]:
         namespace, owner = item["metadata"]["namespace"], f"StatefulSet {item['metadata']['name']}"
@@ -258,29 +269,60 @@ def dry_run_create(runner: Runner, namespace: str, image: str) -> tuple[bool, st
     return result.returncode == 0, (result.stderr.strip() or result.stdout.strip())
 
 
-def confirm_admission(runner: Runner, namespaces: list[str], removed_image: str, kept_image: str,
-                      sleep: Callable[[float], None], monotonic: Callable[[], float]) -> list[str]:
-    """Poll until admission refuses a removed image and admits a kept one in every probe namespace.
+def namespace_is_ending(runner: Runner, namespace: str) -> bool:
+    """Whether the namespace is gone or being deleted, read now.
 
-    Returns what is still unconfirmed at the deadline; an empty list means admission enforces the new
-    record. A fixed sleep would not bound how long the API server takes to read the raised record.
+    A probe there is refused for a reason that says nothing about the record. The namespace's own state decides,
+    never the wording of the refusal. A failed read is no evidence that it ended, so the probe's answer stands.
+    """
+    result = runner(["kubectl", "get", "namespace", namespace, "--ignore-not-found", "-o", "json",
+                     "--request-timeout=10s"], None, None)
+    if result.returncode != 0:
+        return False
+    try:
+        return not result.stdout.strip() or bool(json.loads(result.stdout)["metadata"].get("deletionTimestamp"))
+    except (ValueError, KeyError):
+        return False
+
+
+def probe_namespace(runner: Runner, namespace: str, removed_image: str, kept_image: str) -> list[str]:
+    """What one namespace's dry-run creates still show wrong: empty when it refuses the removed image and admits the kept one."""
+    problems = []
+    admitted, answer = dry_run_create(runner, namespace, removed_image)
+    # The policy name is this repository's own identifier, not wording to interpret: a refusal by any
+    # other admission control (quota, Pod Security) proves nothing about the record.
+    if admitted:
+        problems.append(f"{namespace}: a removed image is still admitted")
+    elif f"ValidatingAdmissionPolicy '{IMAGE_POLICY}'" not in answer:
+        problems.append(f"{namespace}: a removed image was refused, but not by {IMAGE_POLICY}: {answer}")
+    admitted, answer = dry_run_create(runner, namespace, kept_image)
+    if not admitted:
+        problems.append(f"{namespace}: a kept image is not admitted: {answer}")
+    return problems
+
+
+def confirm_admission(runner: Runner, groups: list[list[str]], removed_image: str, kept_image: str,
+                      sleep: Callable[[float], None], monotonic: Callable[[], float]) -> tuple[list[str], list[str]]:
+    """Poll until admission refuses a removed image and admits a kept one for every binding.
+
+    Returns what is still unconfirmed at the deadline, and the namespaces that carried the probes; an empty
+    first list means admission enforces the new record. A fixed sleep would not bound how long the API server
+    takes to read the raised record.
     """
     deadline = monotonic() + ADMISSION_DEADLINE_SECONDS
     while True:
-        unconfirmed = []
-        for namespace in namespaces:
-            admitted, answer = dry_run_create(runner, namespace, removed_image)
-            # The policy name is this repository's own identifier, not wording to interpret: a refusal by any
-            # other admission control (quota, Pod Security) proves nothing about the record.
-            if admitted:
-                unconfirmed.append(f"{namespace}: a removed image is still admitted")
-            elif f"ValidatingAdmissionPolicy '{IMAGE_POLICY}'" not in answer:
-                unconfirmed.append(f"{namespace}: a removed image was refused, but not by {IMAGE_POLICY}: {answer}")
-            admitted, answer = dry_run_create(runner, namespace, kept_image)
-            if not admitted:
-                unconfirmed.append(f"{namespace}: a kept image is not admitted: {answer}")
+        unconfirmed, probed = [], []
+        for group in groups:
+            for namespace in group:
+                problems = probe_namespace(runner, namespace, removed_image, kept_image)
+                if not problems or not namespace_is_ending(runner, namespace):
+                    probed.append(namespace)
+                    unconfirmed += problems
+                    break
+            else:
+                unconfirmed.append(f"{', '.join(group)}: every namespace was deleted or is being deleted, so none could be probed")
         if not unconfirmed or monotonic() >= deadline:
-            return unconfirmed
+            return unconfirmed, probed
         sleep(POLL_SECONDS)
 
 
@@ -336,14 +378,14 @@ def unrecorded_notes(census: Census) -> list[str]:
 
 def confirm_and_report(runner: Runner, floor: str, census: Census, images: dict[str, str], removed: frozenset[str],
                        headline: str, diagnostics: list[str], sleep: Callable[[float], None],
-                       monotonic: Callable[[], float]) -> tuple[int, list[str]]:
+                       monotonic: Callable[[], float], refused: str = "the removed images") -> tuple[int, list[str]]:
     """Steps 4 and 5. The record has changed or was raised earlier, so no failure here claims that nothing changed."""
     kept = sorted(set(images) - removed)
     unconfirmed: list[str] = []
     if removed:
-        unconfirmed = (confirm_admission(runner, census.probe_namespaces, sorted(removed)[0], kept[0], sleep, monotonic)
-                       if census.probe_namespaces else ["no namespace is admitted, so nothing could be probed"])
-        diagnostics.append(f"probed with dry-run Pods in: {', '.join(census.probe_namespaces) or 'no namespace'}")
+        unconfirmed, probed = (confirm_admission(runner, census.probe_groups, sorted(removed)[0], kept[0], sleep, monotonic)
+                               if census.probe_groups else (["no namespace is admitted, so nothing could be probed"], []))
+        diagnostics.append(f"probed with dry-run Pods in: {', '.join(probed) or 'no namespace'}")
     try:
         report = take_census(runner, images, removed)
     except Stop as stop:
@@ -356,7 +398,7 @@ def confirm_and_report(runner: Runner, floor: str, census: Census, images: dict[
     if report.blockers:
         return 2, [f"Record raised, but workloads or recoveries still name a removed image (references: {len(report.blockers)}), "
                    "and admission will refuse them.", *listing(report.blockers, images), *diagnostics]
-    enforced = "Admission refuses the removed images and admits the kept ones." if removed else "The record held no image below it."
+    enforced = f"Admission refuses {refused} and admits the kept ones." if removed else "The record held no image below it."
     return 0, [f"{headline} {enforced} No workload or recovery names a removed image.", *diagnostics]
 
 
@@ -377,8 +419,7 @@ def raise_floor(argv: list[str], runner: Runner, *, sleep: Callable[[float], Non
     if not minimum:
         raise Stop("review", "the live platform sets no CELLCTL_MINIMUM_QUALIFIED_RELEASE, so it does not use the "
                              "qualification record")
-    record = read_json(runner, "record", [
-        "kubectl", "get", "cellimagequalification/current", "-n", RECORD_NAMESPACE, "-o", "json", "--request-timeout=5s"])
+    record = read_record(runner)
     old_floor, images = record["spec"]["floor"], dict(record["spec"]["images"])
     # The review takes the record's own floor as its minimum. With the configured minimum it would refuse the repair
     # of a record that an older etcd snapshot restored below that minimum. It still proves the live policies.
@@ -400,7 +441,16 @@ def raise_floor(argv: list[str], runner: Runner, *, sleep: Callable[[float], Non
     if new_floor < release(old_floor):
         raise Stop("settings", f"the floor is {old_floor}, and the record cannot lower it")
     if new_floor == release(old_floor):
-        return 0, [f"The floor is already {args.floor}. Nothing changed.", *diagnostics]
+        # A rerun after a patch call that failed lands here with the record already raised. This run removes
+        # nothing, so the images that the record does not hold stand in for the removed ones: admission must refuse
+        # each of them, and the report names each workload that still names one.
+        census = take_census(runner, images, frozenset())
+        stand_in = frozenset(reference.image for reference in census.unrecorded) | {image_outside_the_record(images)}
+        diagnostics.append("this run removed no image, so it probed admission with images that the record does not hold. "
+                           "To prove that admission reads the raised record, run the command with --probe and an image "
+                           "that the raise removed.")
+        return confirm_and_report(runner, args.floor, census, images, stand_in, f"The floor is already {args.floor}.",
+                                  diagnostics, sleep, monotonic, refused="images that the record does not hold")
     removed = frozenset(image for image, version in images.items() if release(version) < new_floor)
     if set(images) <= removed:
         raise Stop("record", f"every recorded image is below {args.floor}, and the record needs one at or above the floor: "
@@ -416,9 +466,23 @@ def raise_floor(argv: list[str], runner: Runner, *, sleep: Callable[[float], Non
 
     # Step 3: raise the floor and delete the removed images. A merge patch keeps every other spec field.
     patch = {"spec": {"floor": args.floor, "images": dict.fromkeys(sorted(removed))}}
-    run(runner, "patch", ["kubectl", "patch", "cellimagequalification", "current", "-n", RECORD_NAMESPACE,
-                          "--type=merge", "--patch-file=/dev/stdin", "--request-timeout=10s"], stdin=json.dumps(patch))
+    patched = runner(["kubectl", "patch", "cellimagequalification", "current", "-n", RECORD_NAMESPACE,
+                      "--type=merge", "--patch-file=/dev/stdin", "--request-timeout=10s"], None, json.dumps(patch))
     headline = f"Raised the cell image floor from {old_floor} to {args.floor} and removed {len(removed)} images."
+    if patched.returncode != 0:
+        # A client timeout or a dropped connection does not say whether the server applied the patch: the record does.
+        failure = patched.stderr.strip() or patched.stdout.strip()
+        try:
+            held = read_record(runner)["spec"]["floor"]
+        except (Stop, ValueError, KeyError) as error:
+            return 2, [f"The patch call failed ({failure}), and the record could not be read ({error}), so whether the "
+                       "floor was raised is unknown.",
+                       "Run the command again with the same floor: it reads the record, then confirms admission and reports.",
+                       *diagnostics]
+        if release(held) != new_floor:
+            raise Stop("patch", f"the patch call failed ({failure}), and the record still holds floor {held}, so the "
+                                "floor was not raised")
+        diagnostics.append(f"the patch call reported an error, but the record holds floor {held}: {failure}")
     return confirm_and_report(runner, args.floor, census, images, removed, headline, diagnostics, sleep, monotonic)
 
 

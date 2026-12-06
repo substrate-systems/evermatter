@@ -280,7 +280,7 @@ Keep the image qualification record and admission bindings outside the Helm rele
 5. Account for live Pods, older revisions and pending Jobs. Drain any unqualified workload before enabling closed workload enforcement.
 6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources.
 
-The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
+The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. While the backup retention floor is set, also require a revision with `cellOperations.enforcePodTemplates` on: the floor alone does not close the Pod template, and the chart's closed templates keep injected code out of the containers that hold a repository credential. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
 
 The verifier adds an image only after its published proof qualifies. A desired image awaiting qualification leaves the current cell serving.
 
@@ -310,7 +310,7 @@ image of a cell that has no StatefulSet. Repeat step 1 for it. A `warning:` line
 means the database read failed, so none of those images was checked. A `warning:` line that says the floor stays below the configured minimum means the next platform upgrade stops until you raise the floor again. A `note:` line names an image that the record
 never held, which admission already refuses.
 
-When the first line starts with `Refused`, the command changed nothing. Each listed item names its next action.
+When the first line starts with `Refused`, the command changed nothing in this run. Each listed item names its next action.
 
 1. Clear each listed item, or wait for it to finish.
 2. Run the command again.
@@ -320,6 +320,15 @@ When the first line starts with `Refused`, the command changed nothing. Each lis
 6. When the command raises the floor, scale `cellctl` back to the noted replica count.
 
 Expected result: the command raises the floor, and `cellctl` runs at its noted replica count.
+
+When the first line starts with `The patch call failed`, the command could not read the record afterwards, so it does
+not know whether the floor was raised. A line that says the record still holds the old floor means it was not raised.
+
+1. Run the command again with the same floor. It reads the record first.
+2. Read the first line. `The floor is already X.Y.Z` means the earlier patch took effect.
+
+Expected result: the second run probes admission with an image that the record does not hold, then prints
+`The floor is already X.Y.Z. Admission refuses images that the record does not hold and admits the kept ones.`
 
 When the first line starts with `Record raised, but workloads or recoveries still name a removed image`, the floor is
 raised and admission refuses each listed item. A compromised `cellctl` that moved a cell onto a removed image during
@@ -346,8 +355,9 @@ Expected result: the probe command prints `The floor is X.Y.Z. Admission refuses
 
 The floor makes admission refuse every `daily` backup in a cell namespace, and every other command that holds a
 backup repository's credential, except the fixed `cell-backup` (hourly or none), `cell-restore`, `cell-original-offer`
-and restic verification commands. Cells keep their daily and weekly restore points. The step cannot be undone: the
-record policy refuses a change that removes the field. The operator restore tools must come from a release that
+and restic verification commands. It also refuses a shared process namespace in a pod that holds the credential, an
+ephemeral container that targets a container that holds it, and an exec lifecycle hook or exec probe on such a container. Cells keep their daily and weekly restore points. The step
+cannot be undone: the record policy refuses a change that removes the field. The operator restore tools must come from a release that
 includes this fix: an older tool renders a restore Job with a shell fallback, and the floor refuses that Job.
 
 1. Confirm that you measured the fleet cost of hourly retention and accepted it.
@@ -390,6 +400,11 @@ upgrade command compares the live policies with this checkout and stops when the
 Never delete or recreate the record. A new record has no floor, and a deleted record denies every cell start until you restore it.
 The floor binds every Job and Pod that holds a cell's repository credential, stored-key cells included. It cannot stop cellctl:
 cellctl holds a stored-key cell's backup password and key, so it can prune that cell's repository without a Job.
+
+The floor alone fixes the retention token and the command. It does not pin environment names or mounts, so
+containment of injected code under the floor relies on the chart's closed templates (`cellOperations.enforcePodTemplates`,
+step 2). While the floor is set, roll the platform back only to a revision with that setting on, as
+"Prepare the cell image floor" says.
 
 ### Enable the protected executor
 
