@@ -40,7 +40,7 @@ The call never moves text that the caller did not write, which an alternative of
 
 ### Name from the registration's scopes, gated by the stored-details basis
 
-A client registration is the audience, the issuer family, the client's issuer and its client id. A later sign-in has a scope of its own under it. The counts are range aggregates over the registration, however many scopes it holds. The names come from the scopes that the receipt count rows show holding a failed or kept row, the caller's own first, then each scope's newest rows through the existing indexes.
+A client registration is the audience, the issuer family, the client's issuer and its client id. A later sign-in has a scope of its own under it. The counts are range aggregates over the registration, however many scopes it holds. The names come from the scopes that the receipt count rows show holding a failed or kept row: at most 64 of them, the caller's own first, each ranked by its newest save with one indexed seek, so that a recent failure is named whatever its scope sorts like. The eight with the newest saves give their newest rows through the existing indexes.
 
 A named line is stored display text. `write_intake._stored_details_admitted` decides whether the caller may read it, and it includes `connector_boundary.unrestricted`. A caller that fails it, and any other client registration, gets the count line alone. That keeps the earlier count-only rule where it protects something.
 
@@ -74,7 +74,7 @@ One range aggregate for each count table covers the registration, in at most one
 
 A named reply for a signed login also takes the final login check. That check draws on a pool of its own, four checks and two for each client, the release pool's shape, so an exact receipt lookup that holds its slot through a full lookup round cannot starve it and two sign-ins of one client that read together keep their names. One sign-in still has one check at a time, as in the release pool; a client that reads several times at once through one sign-in, with a slow issuer, can lose names on the later reads and gets the count line. A check that does not confirm the login drops the names, keeps the count line and logs `save_notice_names_withheld`, so the fallback is never silent.
 
-The cost is bounded: the aggregates, one read of the caller's open kept rows, then at most two seeks of five rows for each of up to eight scopes. The cached counts stay.
+The cost is bounded: the aggregates, one read of the caller's open kept rows, then at most one ranking seek for each of up to 64 candidate scopes, then at most two seeks of five rows for each of eight scopes. A registration with up to eight such scopes skips the ranking. The cached counts stay.
 
 An untitled save is labelled by the file name of its first custody target, read through the operation's own declaration, never by matching its arguments. The person knows a note by its file name, and a vault path reads as a folder listing. The stored refusal text stays as written.
 

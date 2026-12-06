@@ -819,6 +819,24 @@ def test_a_status_reply_whose_counts_are_withheld_carries_no_named_failure(
     assert json.loads(withheld)["write_intake"] == {"state": "unknown"}
 
 
+def test_the_newest_failure_is_named_though_older_ones_stand_in_scopes_that_sort_before_it(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: the notice read the scopes holding a failure in key order, so a failure from a sign-in that sorts after
+    eight older ones was counted but never named, and the person never learned the newest one failed."""
+    for letter in "abcdefgh":
+        _keep_as(vault, _login(f"login-{letter}"), f"Older {letter}")
+    _keep_as(vault, _login("login-z"), "Newest")
+    _end_every_grace(vault)
+
+    lines = _notice_for(vault, _login("login-m")).splitlines()
+
+    assert lines[0].startswith("9 saves failed")
+    assert lines[1].startswith('Not saved: "Newest".')
+    named = [line.split('"')[1] for line in lines if line.startswith("Not saved:")]
+    assert named == ["Newest", "Older h", "Older g", "Older f", "Older e"]
+
+
 def test_names_that_run_past_the_read_bound_go_missing_while_the_counts_stay(
     vault: Path, managers, drainer, signed_logins, monkeypatch, caplog,
 ) -> None:

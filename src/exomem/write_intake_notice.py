@@ -49,8 +49,11 @@ _RETRY_FIRST_SECONDS, _RETRY_MOST_SECONDS, _UNKNOWN_AFTER_SECONDS = 1.0, 30.0, 6
 _CACHED_CALLERS = 1024
 #: A notice names at most this many saves; its counts still cover every one.
 NAMED_LIMIT = 5
-#: A read looks for names in this many scopes of the registration, the caller's own first.
+#: A read looks for names in this many scopes of the registration: the ones that hold its newest saves.
 _NAMED_SCOPES = 8
+#: A read ranks this many scopes of the registration, besides the caller's own, by their newest save; each costs one
+#: seek. A save in a scope past them is counted, never named.
+_CANDIDATE_SCOPES = 64
 #: A read whose names did not finish tries them again after this long, so one slow read does not hide them
 #: until the next commit.
 _NAMES_RETRY_SECONDS = 5.0
@@ -363,10 +366,12 @@ def _read(conn: sqlite3.Connection, scopes: tuple[str, ...], deadline: float | N
 
 
 def _names(conn: sqlite3.Connection, scopes: tuple[str, ...], in_grace: int) -> tuple[Named, ...]:
-    """The newest failed and kept saves of the registration, from at most `_NAMED_SCOPES` of its scopes.
+    """The newest failed and kept saves of the registration, from the `_NAMED_SCOPES` scopes that hold the newest.
 
     The scopes come from bounded reads of the count rows that hold a failed or kept save, the caller's own
-    first. A save outside those scopes is counted, never named.
+    first, at most `_CANDIDATE_SCOPES` of them. Each candidate is ranked by its newest save with one indexed seek,
+    so a recent failure is named whatever its scope sorts like. A save in a scope beyond the candidates is counted,
+    never named.
     """
     from . import write_intake, write_intake_kept
 
@@ -376,15 +381,35 @@ def _names(conn: sqlite3.Connection, scopes: tuple[str, ...], in_grace: int) -> 
         for scope, state in conn.execute(
             "SELECT scope, state FROM intake_receipt_counts WHERE scope >= ? AND scope < ? AND state IN (?, ?) "
             "AND n > 0 ORDER BY scope LIMIT ?",
-            (low, high, write_intake.FAILED, write_intake_kept.KEPT, 2 * (_NAMED_SCOPES + len(scopes))),
+            (low, high, write_intake.FAILED, write_intake_kept.KEPT, 2 * (_CANDIDATE_SCOPES + len(scopes))),
         ):
             holding.setdefault(scope, set()).add(state)
+    candidates = list(holding)[:_CANDIDATE_SCOPES + len(scopes)]
+    if len(candidates) > _NAMED_SCOPES:
+        # Not needed while every holding scope is read anyway, which keeps the usual notice to its two seeks a scope.
+        candidates.sort(key=lambda scope: -_newest_seq(conn, scope, holding[scope]))
     named: list[Named] = []
-    for scope in list(holding)[:_NAMED_SCOPES]:
+    for scope in candidates[:_NAMED_SCOPES]:
         named += _named(conn, scope, failed=write_intake.FAILED in holding[scope],
                         kept=write_intake_kept.KEPT in holding[scope], in_grace=in_grace)
     named.sort(key=lambda save: -save.seq)
     return tuple(named[:NAMED_LIMIT + in_grace])
+
+
+def _newest_seq(conn: sqlite3.Connection, scope: str, states: set[str]) -> int:
+    """The sequence of the newest failed or kept save of `scope`, from the same indexes that `_named` seeks."""
+    from . import write_intake, write_intake_kept
+
+    newest = 0
+    if write_intake.FAILED in states:
+        newest = conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM intake_scoped_receipts INDEXED BY intake_receipt_scope "
+            "WHERE receipt_scope = ? AND state = ?", (scope, write_intake.FAILED)).fetchone()[0]
+    if write_intake_kept.KEPT in states:
+        newest = max(newest, conn.execute(
+            "SELECT COALESCE(MAX(seq), 0) FROM intake INDEXED BY intake_kept_grace WHERE scope = ? "
+            "AND state = 'kept' AND superseded_at IS NULL", (scope,)).fetchone()[0])
+    return newest
 
 
 def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in_grace: int) -> list[Named]:
