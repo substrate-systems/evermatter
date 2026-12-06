@@ -1,6 +1,6 @@
 ## Context
 
-A cell's backup Job runs `restic backup` over `/data/vault` and `/data/host` (`BACKUP_PATHS` in `infra/cellctl/src/cellctl/manifests.py`), less `STATE_BACKUP_EXCLUDES`: the catalogue databases, the face index and pending kept copies. The drill supports cells that are not on local storage (`cloud_restore_manifests.py` refuses local cells). For those cells, every backup reads the stopped cell's own volume: the nightly backup, the pre-upgrade backup and the move backup. Hourly backups and upgrade backups from a VolumeSnapshot clone exist only for local cells.
+A cell's backup Job runs `restic backup` over `/data/vault` and `/data/host` (`BACKUP_PATHS` in `infra/cellctl/src/cellctl/manifests.py`), less `STATE_BACKUP_EXCLUDES`: the catalogue staging files, the face index and pending kept copies. The drill supports cells that are not on local storage (`cloud_restore_manifests.py` refuses local cells). For those cells, every backup reads the stopped cell's own volume: the nightly backup, the pre-upgrade backup and the move backup. Hourly backups and upgrade backups from a VolumeSnapshot clone exist only for local cells.
 
 The drill restores a snapshot into a scratch namespace with cellctl's own restore Job. It hashes both restored roots and both reference roots with `cloud_vault_digest.py hash`, then requires an exact match through `compare`. A hash line holds an entry's digest and relative path. A symlink's digest covers its target, and the entry type is recorded. The in-place restore uses the same `hash` and `compare` while the cell is down.
 
