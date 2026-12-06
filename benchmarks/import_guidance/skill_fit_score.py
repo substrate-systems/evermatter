@@ -135,7 +135,7 @@ def mean(values: Sequence[float]) -> float:
 
 
 def summarise(scored: list[dict], base: str, change: str) -> dict:
-    """The design's pass rule per mode and pooled. Repeats of a case average within the case before pairing."""
+    """The pass rule (scenarios/skill-fit/README.md) per mode and pooled. Repeats of a case average within the case before pairing."""
     cell: dict[tuple, list] = defaultdict(list)
     guard: dict[tuple, list] = defaultdict(list)
     for item in scored:

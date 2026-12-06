@@ -139,7 +139,7 @@ def key_problems(case: Case, key: object) -> list[str]:
     problems = []
     allowed = KEY_FIELDS | METHOD_KEY_FIELDS | FITS_KEY_FIELDS | CUSTODY_KEY_FIELDS
     if not isinstance(key, dict) or not KEY_FIELDS <= set(key) <= allowed:
-        return [f"fields must be exactly {sorted(KEY_FIELDS)}, optionally with {sorted(METHOD_KEY_FIELDS)} or {sorted(CUSTODY_KEY_FIELDS)}"]
+        return [f"fields must be exactly {sorted(KEY_FIELDS)}, optionally with {sorted(METHOD_KEY_FIELDS)}, {sorted(FITS_KEY_FIELDS)} or {sorted(CUSTODY_KEY_FIELDS)}"]
     if "evidence" in key and key["evidence"] not in EVIDENCE_CHECKS:
         problems.append(f"evidence must be one of {sorted(EVIDENCE_CHECKS)}")
     elif key.get("evidence") == "keep" and not case.turn_images:

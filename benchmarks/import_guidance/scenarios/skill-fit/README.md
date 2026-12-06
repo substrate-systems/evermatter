@@ -23,7 +23,7 @@ Kinds:
 5. "The change loses at most one case" counts the cases that are right on base and wrong on the change.
 6. Amendment 1, made after the first run was scored: a key may declare `fits_from_turn`, the first turn whose own text already fits the keyed skill, when that turn is earlier than `trigger_turn`. A case with that field is right when the keyed skill is opened or given on a turn at or after `fits_from_turn`, so an open on a turn that fits is not counted as early. The author declares the field from the case text and never from a run. Ruling 3 and ruling 4 keep `trigger_turn`. The nine method-activation cases m04 to m09, m13, m15 and m19 declare `fits_from_turn: 0`. In m04 to m06 and m15, turn 0 itself puts the subject of the skill forward. In m07 to m09 it announces the experiment whose outcome the next turn reports. In m13 it says the person finished an article, and in m19 it describes the relative's files, without either yet asking for anything. Those five are the closest calls.
 
-The pass rule, fixed in the change's design: on the new cases pooled over the three modes, the lower bound of the per-case difference's interval is above zero, and no mode's own difference is negative. On the keyed cases, the change loses at most one case per mode. On turns that no skill fits, wrong-skill opens rise by at most one case per mode.
+The pass rule, fixed before the run: on the new cases pooled over the three modes, the lower bound of the per-case difference's interval is above zero, and no mode's own difference is negative. On the keyed cases, the change loses at most one case per mode. On turns that no skill fits, wrong-skill opens rise by at most one case per mode.
 
 ## Cases
 
