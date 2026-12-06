@@ -3829,7 +3829,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                 "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
             ).fetchone()[0]
             # Another login's kept save past its grace waits on a sender who may never return, so it counts
-            # with the failed ones. The partial index holds only open kept rows, which the cell cap bounds.
+            # with the failed ones. The partial index holds only open kept rows: the cell cap bounds them,
+            # apart from the crash and unknown-outcome rows that are written past a cap.
             all_kept = 0
             if conn.execute("SELECT 1 FROM intake_receipt_counts WHERE state = ? AND n > 0", (KEPT,)).fetchone():
                 all_kept = conn.execute(

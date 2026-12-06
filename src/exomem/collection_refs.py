@@ -204,9 +204,9 @@ def bound_row(
 
     `matches` are `(item_key, item_version)` of the rows the caller may read, never of withheld
     ones, so a withheld row answers as an absent one. `snapshot` is the container hash the
-    query of that read returned. A row's key is no row id: it is refused for a row the caller may
-    read, and answers as no row otherwise. A stale id is refused unless `stale_ok`: a reader of the
-    row, which needs no version guard, takes the head's row at its current version.
+    query of that read returned. A row's key is no row id for an edit: it is refused for a row the
+    caller may read, and answers as no row otherwise. With `stale_ok`, a reader of the row, which needs
+    no version guard, takes the row by its key or by a stale id, at its current version.
     """
     key_named = memory_refs.normalize_id(item_id)
     if key_named is not None:

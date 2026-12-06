@@ -1866,22 +1866,27 @@ def test_a_save_queued_through_a_wrapper_over_the_dispatcher_still_applies(vault
     _wait_for_state(vault, ref, "applied")
 
 
+@pytest.mark.parametrize("tool", ["remember", "replace_memory"])
 def test_a_note_without_the_project_its_type_files_by_is_refused_before_it_queues(
-    vault, managers, drainer, monkeypatch,
+    vault, managers, drainer, monkeypatch, tool,
 ):
     """Defect (2026-12-06): a busy research-note save without `project` got a queued receipt, then failed at its
     commit with INVALID_NOTE, so a save reported as accepted ended as a refusal nobody was waiting for."""
     _, holder = managers
-    remember = _command("remember")
+    command = _command(tool)
     call = {"title": "Tide study", "content": "# Tide study\n\nThe harbour tide runs late.\n",
             "note_type": "research-note", "projects": ["harbour"], "suggestions": False}
+    if tool == "replace_memory":
+        old = vault / "Knowledge Base" / "Notes" / "Tide guess.md"
+        old.write_text("---\ntitle: Tide guess\ntype: insight\nstatus: active\n---\n# Tide guess\n")
+        call = {**call, "old_path": "Knowledge Base/Notes/Tide guess.md"}
     with pytest.raises((ValueError, OpError)) as direct:
-        _send(remember, vault, call)
+        _send(command, vault, call)
 
     first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
     try:
         with pytest.raises((ValueError, OpError)) as busy:
-            _send(remember, vault, call, scope="principal:session-b")
+            _send(command, vault, call, scope="principal:session-b")
         assert [item["ref"] for item in _queue_listing(vault)] == [first]
     finally:
         paused.set()

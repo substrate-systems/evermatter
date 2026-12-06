@@ -2418,8 +2418,7 @@ def note(
         # `missing` names fields to add; a stale draft_hash was sent, so the reason names the next call instead.
         raise NoteError(
             "DRAFT_HASH_MISMATCH", [],
-            "the page or its draft changed since the preview; preview again with validate_only and send the "
-            "draft_hash that preview returns",
+            "the page or its draft changed since the preview; preview it again and send what that preview returns",
         )
     adjusted = filename_adjusted_warning(
         title,
