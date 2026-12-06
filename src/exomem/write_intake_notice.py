@@ -246,6 +246,9 @@ def save_notice(vault_root: Path, who: Any) -> str | None:
 
     if write_intake.drainer_for(vault_root) is None or not write_intake_kept.person_parts_on():
         return None
+    if write_intake.unverified_acceptance():
+        # The notice counts the caller's other saves, which a login the service could not verify may not learn.
+        return None
     scopes = write_intake._unsettled_scopes(who)  # noqa: SLF001
     if not scopes:
         return None

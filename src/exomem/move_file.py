@@ -1230,6 +1230,12 @@ def _move_file_local(
                     f"This op refuses to overwrite — pick a different name."
                 ),
             )
+        # The commit refuses a destination that differs only by case from a stored path, as a stored
+        # page or binary of another spelling, so a validation reads the same keys. The move's own source
+        # is vacated by then, so a case-only rename of a path to itself passes.
+        for destination, vacated in ((new_rel, old_rel), *(() if paired_binary is None else (paired_binary[::-1],))):
+            if (collision := store_read.case_refusal(vault_root, destination, vacated)) is not None:
+                raise MoveFileError(code=collision.code, reason=collision.message)
     else:
         _refuse_taken_destination(vault_root, new_rel)
     if not recovering_from_trash:

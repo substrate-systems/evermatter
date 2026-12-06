@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from contextlib import suppress
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -89,6 +90,21 @@ esac
 
 def calls(job):
     return [json.loads(line) for line in (job / "calls").read_text().splitlines()]
+
+
+def test_backup_covers_the_paths_and_excludes_the_restore_drill_reads(job, monkeypatch):
+    """The restore drill judges a restore against cellctl's copies; a family added on one side only fails the drill."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra" / "cellctl" / "src"))
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "infra" / "key-custodian" / "src"))
+    from cellctl.manifests import BACKUP_PATHS, STATE_BACKUP_EXCLUDES
+
+    assert main(["cell-backup", "--retention", "none", "--captured-at", CAPTURED]) == 0
+    backup = calls(job)[1]["argv"]
+    data = str(job / "data")
+    excludes = [backup[i + 1].replace(data, "/data", 1) for i, arg in enumerate(backup) if arg == "--exclude"]
+    assert sorted(excludes) == sorted(STATE_BACKUP_EXCLUDES)
+    # Without a media edge, the backed-up paths end the command.
+    assert [arg.replace(data, "/data", 1) for arg in backup[-len(BACKUP_PATHS):]] == list(BACKUP_PATHS)
 
 
 @pytest.mark.parametrize(("retention", "keep"), [
