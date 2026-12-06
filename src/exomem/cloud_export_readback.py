@@ -11,8 +11,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .cloud_export import VERIFY_BLOCK_BYTES
-from .cloud_worker_identity import BoundWorker, authenticate_worker
+from .cloud_export_protocol import VERIFY_BLOCK_BYTES
 
 # S3 SigV4 defines these authentication headers, including the optional STS token.
 _SIGNATURE_HEADERS = frozenset({"authorization", "x-amz-date", "x-amz-content-sha256", "x-amz-security-token"})
@@ -40,17 +39,15 @@ def _require_current_attempt(deadline: float, active: Callable[[], bool]) -> Non
         raise ReadbackUnavailable
 
 
-async def open_readback(
-    *, kubernetes_api: httpx.AsyncClient, storage: httpx.AsyncClient, worker_token: str, expected_worker: BoundWorker,
-    audience: str, archive: CommittedExport, staging_bucket_url: httpx.URL, deadline: float,
+def open_readback(
+    *, storage: httpx.AsyncClient, archive: CommittedExport, staging_bucket_url: httpx.URL, deadline: float,
     sign_read: Callable[[str, str], httpx.Headers], active: Callable[[], bool],
 ) -> _AuthenticatedReadback:
-    """Open a reader for one private connection after checking its bound Pod token.
+    """Open a reader for the committed object of one attempt that the route has already authenticated.
 
-    The executor obtains the worker and committed object from its current attempt
-    and the bucket URL from its pinned settings. The signer adds credential headers.
-    The private connection serves one read at a time and cancels pending reads
-    when the executor retires the attempt. `active` reads that local signal.
+    The route authenticates every range request itself, through a cached TokenReview of the pack Pod bound to the
+    attempt (P-g), and takes the committed object from that attempt. The bucket URL comes from pinned settings and
+    the signer adds the credential headers. `active` reads the local signal that retires the attempt.
     """
     # S3's literal null version can be overwritten when versioning is suspended.
     if (not archive.version_id or archive.version_id == "null" or type(archive.ciphertext_bytes) is not int
@@ -65,8 +62,6 @@ async def open_readback(
         bucket + b"/" + quote(archive.object_key, safe="/").encode("ascii")
         + b"?versionId=" + quote(archive.version_id, safe="").encode("ascii")
     ))
-    _require_current_attempt(deadline, active)
-    await authenticate_worker(kubernetes_api, worker_token, expected_worker, audience=audience, deadline=deadline)
     _require_current_attempt(deadline, active)
     return _AuthenticatedReadback(storage, archive, target, deadline, sign_read, active)
 

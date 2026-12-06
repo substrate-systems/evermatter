@@ -104,6 +104,7 @@ def build_reconcile_config() -> ReconcileConfig:
     if concurrency_raw is not None:
         kwargs["backup_concurrency"] = int(concurrency_raw)
     for field, variable in (("export_pause_copy_floor_mib", "CELLCTL_EXPORT_PAUSE_COPY_FLOOR_MIB"),
+                            ("export_readback_floor_mib", "CELLCTL_EXPORT_READBACK_FLOOR_MIB"),
                             ("export_concurrency_per_node", "CELLCTL_EXPORT_CONCURRENCY_PER_NODE")):
         if variable in os.environ:
             kwargs[field] = int(os.environ[variable])
@@ -437,6 +438,7 @@ def build_cluster_config() -> ClusterConfig:
         enforce_pod_templates=os.environ.get("CELLCTL_ENFORCE_POD_TEMPLATES") == "true",
         require_qualified_images=os.environ.get("CELLCTL_REQUIRE_QUALIFIED_IMAGES") == "true",
         import_registration_url=os.environ.get("CELLCTL_IMPORT_REGISTRATION_URL", ""),
+        export_executor_url=os.environ.get("CELLCTL_EXPORT_EXECUTOR_URL", ""),
         protected_executor_namespace=os.environ.get("CELLCTL_PROTECTED_EXECUTOR_NAMESPACE", ""),
         media_engine_cell_ids=media_engine_cell_ids,
         media_engine_fleet_default=tuple(media_default_raw),

@@ -240,6 +240,26 @@ spec:
               value: {{ include "exomem.cellNamespacePrefix" . | quote }}
             - name: EXOMEM_EXECUTOR_TLS_DIR
               value: {{ $tlsDir }}
+            {{- if .Values.cellOperations.allowProtectedExports }}
+            # Owner exports: only this executor holds the staging key. The key fields follow the cellctl staging Secret's names.
+            - name: EXOMEM_EXECUTOR_STAGING_ENDPOINT
+              value: {{ .Values.cellData.endpoint | quote }}
+            - name: EXOMEM_EXECUTOR_STAGING_BUCKET
+              value: {{ .Values.cellData.stagingBucketName | quote }}
+            - name: EXOMEM_EXECUTOR_STAGING_KEY_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $executor.stagingSecretName }}
+                  key: keyId
+            - name: EXOMEM_EXECUTOR_STAGING_APPLICATION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $executor.stagingSecretName }}
+                  key: applicationKey
+            # One value feeds this and cellctl's own setting, so a link never outlives the cellctl export row.
+            - name: EXOMEM_EXPORT_TTL_HOURS
+              value: {{ .Values.cellctl.exportTtlHours | quote }}
+            {{- end }}
           ports:
             - name: api
               containerPort: {{ $port }}

@@ -189,7 +189,7 @@ def test_a_member_that_the_pack_cannot_reproduce_fails_the_export(vault: Path, s
     spool = staging / cloud_export_steps.EXPORT_DIR / cloud_export_steps.SPOOL_NAME
     assert not (spool / cloud_export_steps.END_NAME).exists()
     with pytest.raises(cloud_export.ExportRefused, match="^EXPORT_FAILED$"):
-        cloud_export_steps.upload(staging, ["https://storage.invalid/part-1"], sleep=pytest.fail)
+        cloud_export_steps.upload(staging, lambda number: "https://storage.invalid/part-1", max_parts=1, sleep=pytest.fail)
 
 
 def test_an_evicted_original_behind_a_companion_that_cannot_be_read_is_archived(vault: Path, selected_store,  # noqa: F811

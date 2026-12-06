@@ -15,6 +15,14 @@ import httpx
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from . import cloud_cell, cloud_grant, cloud_origin
+from .cloud_executor_client import (
+    EXCHANGE_TIMEOUT,
+    MAX_ATTEMPTS,
+    RETRY_BUDGET,
+    RETRY_DELAY,
+    RETRY_STATUSES,
+    retry_after,
+)
 from .cloud_worker_identity import TOKEN_MAX_BYTES
 from .originals import is_sha256
 
@@ -23,14 +31,6 @@ RESTORE_POD_UID_ENV = "EXOMEM_CLOUD_RESTORE_POD_UID"
 RESTORE_PERMISSION_PATH = "/internal/v1/restore/permission"
 RESTORE_JOB_SECONDS = 900
 _CREDENTIAL_PATH = Path("/run/exomem/restore-authority")
-# One attempt is bounded by `_EXCHANGE_TIMEOUT`; the whole exchange by the budget and the attempt count.
-_EXCHANGE_TIMEOUT = 4
-_RETRY_BUDGET = 60.0
-_RETRY_DELAY = 0.5
-_RETRY_AFTER_CAP = 5.0
-_MAX_ATTEMPTS = 10
-# The executor says "try again" with these two statuses (RFC 9110); its refusals (403) and malformed requests (400) are final.
-_RETRY_STATUSES = frozenset({429, 503})
 _RECEIPT_BYTES = cloud_origin.MAX_TOKEN_CHARS + 128
 
 
@@ -128,7 +128,7 @@ async def _exchange(
     process_nonce: str,
 ) -> object:
     reply = bytearray()
-    async with asyncio.timeout(_EXCHANGE_TIMEOUT), client.stream(
+    async with asyncio.timeout(EXCHANGE_TIMEOUT), client.stream(
         "POST", url, headers={"Authorization": f"Bearer {token}"},
         json={"cell_id": cell_id, "operation_id": operation_id, "pod_uid": pod_uid, "process_nonce": process_nonce},
         follow_redirects=False,
@@ -144,32 +144,24 @@ async def _exchange(
     return document["grant"]
 
 
-def _retry_after(response: httpx.Response) -> float:
-    """The executor's delay in seconds, capped; a missing or unreadable header is the ordinary retry delay."""
-    try:
-        return min(max(float(int(response.headers.get("retry-after", ""))), 0.0), _RETRY_AFTER_CAP)
-    except ValueError:
-        return _RETRY_DELAY
-
-
 async def _exchange_with_retries(client: httpx.AsyncClient, url: httpx.URL, **request: str) -> object:
     """Ask again only as the same process, so the journal can return its committed receipt."""
     loop = asyncio.get_running_loop()
-    give_up = loop.time() + _RETRY_BUDGET
+    give_up = loop.time() + RETRY_BUDGET
     attempt = 0
     while True:
         attempt += 1
         try:
             return await _exchange(client, url, **request)
         except httpx.HTTPStatusError as error:
-            if error.response.status_code not in _RETRY_STATUSES:
+            if error.response.status_code not in RETRY_STATUSES:
                 raise
-            delay = _retry_after(error.response)
-            if attempt >= _MAX_ATTEMPTS or loop.time() + delay >= give_up:
+            delay = retry_after(error.response)
+            if attempt >= MAX_ATTEMPTS or loop.time() + delay >= give_up:
                 raise
         except (TimeoutError, httpx.TransportError):
-            delay = _RETRY_DELAY
-            if attempt >= _MAX_ATTEMPTS or loop.time() + delay >= give_up:
+            delay = RETRY_DELAY
+            if attempt >= MAX_ATTEMPTS or loop.time() + delay >= give_up:
                 raise
         await asyncio.sleep(delay)
 
@@ -189,7 +181,7 @@ async def request_permission(cell_id: str, operation_id: str) -> RestorePermissi
     tls = ssl.create_default_context(cafile=str(_CREDENTIAL_PATH / "ca.pem"))
     request = {"token": token.decode("ascii"), "cell_id": cell_id, "operation_id": operation_id,
                "pod_uid": pod_uid, "process_nonce": process_nonce}
-    async with httpx.AsyncClient(verify=tls, timeout=_EXCHANGE_TIMEOUT, trust_env=False) as client:
+    async with httpx.AsyncClient(verify=tls, timeout=EXCHANGE_TIMEOUT, trust_env=False) as client:
         signed = await _exchange_with_retries(client, url, **request)
     return verify_permission(
         signed, cell_id=cell_id, operation_id=operation_id, pod_uid=pod_uid,

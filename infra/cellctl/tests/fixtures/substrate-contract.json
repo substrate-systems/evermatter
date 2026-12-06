@@ -13,14 +13,15 @@
     "access_migration": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
     "access_grants": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
     "key_expiry_migration": "325c7a687565ae574377cf0c7822c8dd9ee7dbc5",
-    "executor_migrations": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
-    "executor_grants": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c"
+    "executor_migrations": "ee036c52db082e7e3f59a2abcf98754aed4dc6d3",
+    "executor_grants": "ee036c52db082e7e3f59a2abcf98754aed4dc6d3"
   },
   "executor_migrations": [
     "migrations/0102_exomem_cloud_encrypted_export_requests.sql",
     "migrations/0103_exomem_protect_import_recipients.sql",
     "migrations/0104_exomem_cloud_restore_requests.sql",
-    "migrations/0105_exomem_cloud_writer_fences.sql"
+    "migrations/0105_exomem_cloud_writer_fences.sql",
+    "migrations/0114_exomem_cloud_export_attempts.sql"
   ],
   "executor_grants": "scripts/exomem-cloud-grants.sql"
 }

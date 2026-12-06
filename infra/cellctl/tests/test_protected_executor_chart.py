@@ -9,7 +9,7 @@ from typing import Any
 
 import prometheus_client
 import pytest
-from exomem import cloud_executor_service, cloud_import_registration
+from exomem import cloud_executor_service, cloud_export_protocol, cloud_import_registration
 
 from cellctl import manifests
 
@@ -148,3 +148,63 @@ def test_import_registration_needs_the_executor_and_names_its_address_and_namesp
     policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
     pin = " ".join(" ".join(v["expression"].split()) for v in policy["spec"]["validations"] if "import registration policy" in v["message"])
     assert "{'kubernetes.io/metadata.name': \"exomem-executor-two\"}" in pin
+
+
+EXPORTS = (*EXECUTOR, *CLOSED_TEMPLATES, "--set", "cellOperations.allowProtectedExports=true")
+
+
+def test_protected_exports_need_the_executor_closed_templates_and_a_ttl_that_the_bucket_keeps() -> None:
+    """Defect: the switch lifts while no executor holds the staging key, or while open pod templates let any workload
+    take the export worker account, or while the bucket hides the object before the owner's link expires."""
+    for arguments, reason in (
+        ((*CLOSED_TEMPLATES, "--set", "cellOperations.allowProtectedExports=true"), "/protectedExecutor/enabled"),
+        ((*EXECUTOR, "--set", "cellOperations.allowProtectedExports=true"), "/cellOperations/enforcePodTemplates"),
+        ((*EXPORTS, "--set", "cellData.endpoint=http://s3.example"), "/cellData/endpoint"),
+        ((*EXPORTS, "--set", "cellctl.exportTtlHours=25", "--set", "cellData.stagingObjectExpiryDays=1"), "must not exceed"),
+        ((*EXPORTS, "--set", "cellctl.exportTtlHours=169", "--set", "cellData.stagingObjectExpiryDays=30"), "must not exceed"),
+    ):
+        result = _helm_template_result(*arguments)
+        assert result.returncode != 0 and reason in result.stderr, (reason, result.stderr[-300:])
+    assert _helm_template_result(*EXPORTS, "--set", "cellctl.exportTtlHours=168",
+                                 "--set", "cellData.stagingObjectExpiryDays=7").returncode == 0
+
+
+def test_the_protected_export_settings_reach_the_executor_and_cellctl_as_one_set() -> None:
+    """Defect: cellctl renders Jobs for an executor URL that the executor does not serve, or the executor starts
+    without the staging key or with another export TTL than cellctl's rows use, so every export fails or a link
+    outlives its row."""
+    off = _helm_template(*EXECUTOR, *CLOSED_TEMPLATES)
+    assert "CELLCTL_EXPORT_EXECUTOR_URL" not in _container_env(off, "cellctl")
+    assert "EXOMEM_EXECUTOR_STAGING_BUCKET" not in _container_env(off, "exomem-protected-executor")
+
+    documents = _helm_template(*EXPORTS, "--set", "cellctl.exportTtlHours=48")
+    cellctl = _container_env(documents, "cellctl")
+    executor = _find(documents, "Deployment", "exomem-protected-executor")["spec"]["template"]["spec"]["containers"][0]
+    config = cloud_executor_service.ExecutorConfig.from_env({
+        **_resolved_env(executor), "KUBERNETES_SERVICE_HOST": "10.43.0.1", "KUBERNETES_SERVICE_PORT": "443",
+    })
+
+    assert cellctl["CELLCTL_EXPORT_EXECUTOR_URL"]["value"] == config.url + cloud_export_protocol.EXPORT_PATH
+    assert config.staging is not None and config.staging.export_ttl_hours == 48
+    assert cellctl["EXOMEM_EXPORT_TTL_HOURS"]["value"] == "48"
+    keys = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in executor["env"] if "secretKeyRef" in e.get("valueFrom", {})}
+    assert keys[cloud_executor_service.STAGING_KEY_ID_ENV]["key"] == "keyId"
+    assert keys[cloud_executor_service.STAGING_KEY_ENV]["key"] == "applicationKey"
+
+
+def test_the_policy_admits_the_export_worker_account_only_for_the_protocols_three_jobs_and_their_one_projection() -> None:
+    """Defect: the policy's account, audience or container names drift from the protocol that the executor and the
+    renderer share, so admission refuses every protected Job or admits the account on another Pod."""
+    documents = _helm_template(*EXPORTS)
+    policy = _find(documents, "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
+    expressions = " ".join(" ".join(v["expression"].split()) for v in [*policy["spec"]["variables"], *policy["spec"]["validations"]])
+    audience = _container_env(documents, "cellctl")["CELLCTL_EXPORT_EXECUTOR_URL"]["value"]
+
+    assert f"serviceAccountName.orValue('') == '{cloud_export_protocol.WORKER_SERVICE_ACCOUNT}'" in expressions
+    assert f"v.name == '{cloud_export_protocol.CREDENTIAL_VOLUME}'" in expressions
+    assert f"'audience': dyn(\"{audience}\")" in expressions
+    assert f"'{cloud_export_protocol.CREDENTIAL_VOLUME}': '{cloud_export_protocol.CREDENTIAL_DIR}'" in expressions
+    assert all(f"'{container}'" in expressions for container in cloud_export_protocol.CONTAINERS.values())
+    off = _find(_helm_template(), "ValidatingAdmissionPolicy", "exomem-cellctl-scope")
+    assert "'audience': dyn(" + json.dumps(audience) not in " ".join(
+        " ".join(v["expression"].split()) for v in off["spec"]["variables"])

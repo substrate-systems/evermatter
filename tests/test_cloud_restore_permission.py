@@ -7,7 +7,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from exomem import cloud_restore_permission
+from exomem import cloud_executor_client, cloud_restore_permission
 
 
 def _worker(tmp_path, monkeypatch, serve):
@@ -59,10 +59,10 @@ def test_restore_worker_reuses_its_nonce_when_the_permission_reply_is_lost(tmp_p
 
     assert len(bodies) == 2
     assert bodies[0] == bodies[1]
-    assert sleeps == [cloud_restore_permission._RETRY_DELAY]
+    assert sleeps == [cloud_executor_client.RETRY_DELAY]
 
 
-@pytest.mark.parametrize(("retry_after", "waited"), [("2", 2.0), ("30", cloud_restore_permission._RETRY_AFTER_CAP)])
+@pytest.mark.parametrize(("retry_after", "waited"), [("2", 2.0), ("30", cloud_executor_client.RETRY_AFTER_CAP)])
 def test_restore_worker_waits_as_long_as_a_busy_executor_asks_and_retries_as_the_same_process(
     tmp_path, monkeypatch, retry_after, waited,
 ):

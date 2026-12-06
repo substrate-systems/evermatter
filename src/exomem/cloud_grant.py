@@ -252,6 +252,8 @@ def _grant_reason(
 class EncryptedExportGrant:
     recipient: str
     object_key: str
+    # The grant's own `exp`: the protected executor starts no phase and publishes nothing at or after it (P-h).
+    expires_at: int
 
 
 def authorize_encrypted_export(
@@ -278,7 +280,7 @@ def authorize_encrypted_export(
     # it must be a single printable argument from the signed claims.
     if not isinstance(recipient, str) or not recipient or not recipient.isascii() or not recipient.isprintable():
         raise OperationRefused(Reason.GRANT_INVALID)
-    return EncryptedExportGrant(recipient, object_key)
+    return EncryptedExportGrant(recipient, object_key, claims["exp"])
 
 
 def _operation_checks(

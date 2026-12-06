@@ -216,7 +216,7 @@ jobs:
           # is left out because release bumps touch it; chart tests pin the
           # invariants it carries. Git quotes a path with special or
           # non-ASCII characters, hence the optional leading quote.
-          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/key-custodian/src/keycustodian/cells\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/exomem/cloud_(import[^/]*|export[^/]*|grant|executor[^/]*|restore[^/]*|service_tls|service_config|writer_fence|binding_store|storage_binding|serving_registration|kubernetes|worker_identity|mount)\.py$|src/exomem/cell_backup\.py$|tests/test_hosted_k3s_admission\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
+          LIVE_K3S_PATTERN: '^"?(infra/helm/platform/(templates/|values\.schema\.json$|values\.validation\.yaml$|Chart\.(yaml|lock)$)|infra/cellctl/src/cellctl/manifests\.py$|infra/cellctl/src/cellctl/k8s_client\.py$|infra/key-custodian/src/keycustodian/cells\.py$|infra/ansible/roles/k3s/files/audit-policy\.yaml$|infra/cellctl/tests/test_k3s_integration\.py$|infra/cellctl/tests/test_export_storage\.py$|infra/cellctl/tests/test_executor_export_storage\.py$|infra/cellctl/tests/test_protected_export_publication\.py$|infra/cellctl/tests/fixtures/substrate-contract\.json$|infra/cellctl/src/cellctl/exports\.py$|infra/cellctl/src/cellctl/export_layout\.py$|src/exomem/cloud_(import[^/]*|export[^/]*|grant|executor[^/]*|restore[^/]*|service_tls|service_config|writer_fence|binding_store|storage_binding|serving_registration|kubernetes|worker_identity|mount)\.py$|src/exomem/cell_backup\.py$|tests/test_hosted_k3s_admission\.py$|Dockerfile$|pyproject\.toml$|uv\.lock$|\.github/workflows/cloud-cellctl\.yml$|\.github/actions/free-runner-disk/)'
         run: |
           case "$EVENT" in
             # Reusable workflows retain the full-CI caller's scheduled event.
@@ -380,7 +380,9 @@ jobs:
             test_owner_export_packs_the_real_volume_and_serves_one_verified_archive or
             test_source_cell_subcommands_back_up_prune_and_restore or
             test_protected_executor_refuses_a_worker_that_the_api_chain_does_not_confirm or
-            test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_registers
+            test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_registers or
+            test_a_protected_export_of_a_stopped_cell_ends_at_the_storage_refusal or
+            test_protected_export_admission_accepts_the_rendered_jobs_and_refuses_a_borrowed_credential
         run: |
           selection="$PROTECTED_IMPORT_SELECTION"
           if test "$SUITE_GROUP" = platform; then
@@ -409,10 +411,27 @@ jobs:
           CELLCTL_TEST_S3_SECRET_KEY: export-proof-secret
           PYTHONUNBUFFERED: "1"
         run: |
-          uv run --frozen python -m pytest -q -s -rs -p no:cacheprovider tests/test_export_storage.py \
+          uv run --frozen python -m pytest -q -s -rs -p no:cacheprovider \
+            tests/test_export_storage.py tests/test_executor_export_storage.py \
             | tee "${RUNNER_TEMP}/export-storage.txt"
           if grep -q '^SKIPPED \[' "${RUNNER_TEMP}/export-storage.txt"; then
             echo "::error::the export transport suite was skipped"
+            exit 1
+          fi
+      # The publication test runs the three export phases from the source-built image over a real bucket and
+      # schema. One shard runs it because it needs no cluster; a skip (no image, no Docker) must fail the job.
+      - name: Protected export publication
+        if: matrix.suite == 'protected-import' && matrix.shard == 1
+        working-directory: infra/cellctl
+        shell: bash
+        env:
+          CELLCTL_K3S_IMPORT_IMAGE: cellctl-import-source:ci-${{ github.sha }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          uv run --frozen python -m pytest -q -s -rs -p no:cacheprovider tests/test_protected_export_publication.py \
+            | tee "${RUNNER_TEMP}/export-publication.txt"
+          if grep -q '^SKIPPED \[' "${RUNNER_TEMP}/export-publication.txt"; then
+            echo "::error::the protected export publication test was skipped"
             exit 1
           fi
       - name: Upload live K3s evidence
