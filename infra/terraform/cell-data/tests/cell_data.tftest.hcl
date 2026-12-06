@@ -161,8 +161,8 @@ run "cellctl_staging_key_reaches_only_the_staging_bucket" {
 
   assert {
     condition = (
-      b2_application_key.cellctl_staging.bucket_ids == toset(["mock-staging-bucket"]) &&
-      toset(b2_application_key.cellctl_staging.capabilities) == toset([
+      b2_application_key.cellctl_staging_cells.bucket_ids == toset(["mock-staging-bucket"]) &&
+      toset(b2_application_key.cellctl_staging_cells.capabilities) == toset([
         "listBuckets", "listFiles", "readFiles", "writeFiles", "deleteFiles"
       ])
     )
@@ -219,22 +219,33 @@ run "controller_staging_key_is_limited_to_cells" {
 
   assert {
     condition = (
-      b2_application_key.cellctl_staging.name_prefix == "cells/" &&
-      b2_application_key.cellctl_staging.bucket_ids == toset(["mock-staging-bucket"])
+      b2_application_key.cellctl_staging_cells.name_prefix == "cells/" &&
+      b2_application_key.cellctl_staging_cells.bucket_ids == toset(["mock-staging-bucket"])
     )
     error_message = "The controller's staging key must be limited to the cells/ prefix of the staging bucket."
+  }
+
+  # The first apply only adds keys: B2 restores no deleted key, and cellctl holds this one until its Secret changes.
+  assert {
+    condition = (
+      b2_application_key.cellctl_staging.key_name == "exomem-cell-data-cellctl-staging" &&
+      b2_application_key.cellctl_staging.name_prefix == null
+    )
+    error_message = "The unscoped staging key must stay unchanged until cellctl runs on the scoped key."
   }
 }
 
 run "only_the_executor_key_can_write_exports" {
   command = plan
 
+
+  # The unscoped cellctl_staging key is left out: the second step of "Scope the staging keys" deletes it.
   # A key reaches an object under exports/ when it has no name prefix, or its prefix and exports/ share a start.
   # The key custodian is account-wide and holds no file capability: it can only mint keys, which the key watcher pins.
   assert {
     condition = toset([
       for name, key in {
-        cellctl_staging  = b2_application_key.cellctl_staging
+        cellctl_staging  = b2_application_key.cellctl_staging_cells
         executor_staging = b2_application_key.executor_staging
         cellctl_backup   = b2_application_key.cellctl_backup_list
         watcher_backup   = b2_application_key.key_watcher_backup_list
@@ -245,7 +256,7 @@ run "only_the_executor_key_can_write_exports" {
       try(contains(key.bucket_ids, "mock-staging-bucket"), false) &&
       (key.name_prefix == null || startswith("exports/x", key.name_prefix) || startswith(key.name_prefix, "exports/"))
     ]) == toset(["executor_staging"])
-    error_message = "Only the executor's key may write or delete under exports/ in the staging bucket."
+    error_message = "Only the executor's key, and the unscoped key until it is deleted, may write or delete under exports/ in the staging bucket."
   }
 
   assert {

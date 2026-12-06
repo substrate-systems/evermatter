@@ -2,7 +2,7 @@
 
 Owns only the Backblaze B2 cell-data member account's storage and keys: the locked
 cell backup bucket, the export and import staging bucket, and six purpose-scoped
-application keys. It never owns another account's resource, the Hetzner server,
+application keys (seven until the unscoped `cellctl` staging key is deleted). It never owns another account's resource, the Hetzner server,
 Cloudflare, Kubernetes objects, or tenant records. Production changes use the
 `cell-data/` remote-state key, and its credentials belong to the member account only.
 Its provider variables are `cell_data_b2_application_key_id` and `cell_data_b2_application_key`,
@@ -19,8 +19,10 @@ so it can mint any capability within this account. The out-of-cluster key watche
 settings, and every per-cell key shape. A change to a key capability or a bucket
 setting here needs a matching change to the watcher's pinned set. The `cellctl`
 keys cannot create keys: one reaches only the `cells/` prefix of the staging bucket,
-and one only lists backup files. The protected executor's key reaches only the
-`exports/` prefix of the staging bucket, and no other key can write there. The
+and one only lists backup files. Until a later change deletes it, the earlier
+unscoped `cellctl` staging key also exists and reaches the whole staging bucket. The protected
+executor's key reaches only the `exports/` prefix of the staging bucket. Once the unscoped key is deleted,
+no other key can write there. The
 watcher's backup key holds only `listFiles` and `readFileRetentions` on the backup bucket. The watcher lists each deleted cell's
 backup prefix and reads each current version's lock with it, and no in-cluster
 component holds it. The lock extender's key lists the backup bucket, reads its default

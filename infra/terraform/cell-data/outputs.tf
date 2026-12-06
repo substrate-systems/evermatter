@@ -28,13 +28,13 @@ output "key_custodian_application_key" {
   sensitive = true
 }
 
-output "cellctl_staging_application_key_id" {
-  value     = b2_application_key.cellctl_staging.application_key_id
+output "cellctl_staging_cells_application_key_id" {
+  value     = b2_application_key.cellctl_staging_cells.application_key_id
   sensitive = true
 }
 
-output "cellctl_staging_application_key" {
-  value     = b2_application_key.cellctl_staging.application_key
+output "cellctl_staging_cells_application_key" {
+  value     = b2_application_key.cellctl_staging_cells.application_key
   sensitive = true
 }
 
