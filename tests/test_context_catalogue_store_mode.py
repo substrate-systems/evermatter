@@ -1,7 +1,7 @@
-"""A store-mode catalogue folds every store write, also in a worker whose `kb` freshness registry is live.
+"""A store-mode catalogue folds every store write, also after a standby's rebaseline.
 
-A promoted standby's rebaseline seeds that registry from the disk, and in store mode nothing maintains it
-afterwards. A fold that bridged its delta then read "nothing changed" for ever and stamped itself current.
+In store mode nothing maintains the freshness registry, so a registry that a rebaseline seeded from the disk
+read "nothing changed" for ever, and a catalogue that bridged its delta stamped itself current.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def _description(root) -> str:
     return next(entry for entry in cc.ContextCatalogue(root).entries() if entry.path == ALPHA).description
 
 
-def test_a_store_write_reaches_the_catalogue_after_a_standby_made_the_kb_registry_live(stored, monkeypatch):  # noqa: F811
+def test_a_store_write_reaches_the_catalogue_after_a_standby_rebaseline(stored, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cc, "_managed", lambda: True)
     freshness.rebaseline(stored)  # what a promoted standby's warm runs
     _background_fold(stored)  # builds the catalogue
