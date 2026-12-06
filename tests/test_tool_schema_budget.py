@@ -120,9 +120,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # The weak-relation preview wording also counts toward the wire budget.
 # `query_records.options` names `detail`, and `more` tells callers to resend the same query.
 # Each fragment reply explains how to reassemble the row.
-# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
-# measures 36,307 B and the total rounds it up to 10.
-TOTAL_BUDGET = 36_310
+# `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers).
+# `upload_files.uploads`, up to eight files with their own name, size, digest and caption in one call, added 457 B on
+# 2026-12-05 (keep-originals-until-the-disk-is-full) with no prose beyond the field's own line; the wire measures
+# 36,763 B on the merged main, and the total and the `upload_files` ceiling round it up to 10.
+TOTAL_BUDGET = 36_770
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -166,7 +168,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # A pointer to edit_note's supersede_observation joined 2026-11-24
     # (add-unit-level-supersession).
     "supersede_note": 1410,
-    "upload_files": 1810,  # the declared Evidence `filename` (declared-upload-allowance)
+    "upload_files": 2260,  # the declared Evidence `filename` (declared-upload-allowance); `uploads` (2026-12-05)
 }
 
 #: A Cloud cell serves the local surface minus the tools it withholds plus the Cloud-only

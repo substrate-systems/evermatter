@@ -19,7 +19,7 @@ from test_cloud_upload_bridge import cell as cell
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_governance_egress import _reset_governance_caches, write_rule, write_scope
 
-from exomem import held_fs, memory_refs, originals, reserved_paths
+from exomem import held_fs, media_capacity, memory_refs, originals, reserved_paths
 from exomem.governance.principal import library_scope
 
 
@@ -3339,7 +3339,7 @@ def test_a_speech_job_that_waits_for_a_busy_gpu_keeps_its_original_and_gives_up_
         preserve,
     )
 
-    _configure(selected_store, vault, max_hydrations=1)
+    _configure(selected_store, vault, max_hydrations=1, small_save_floor_bytes=0)
     # Only a transcribed original goes to the store, so the jobs that hydrate one are requests to process it again.
     speech, later = (preserve.preserve_bytes(vault, scope="Test", category="audio", filename=name, data=name.encode(),
                                              text="[0:00] earlier words") for name in ("meeting.m4a", "call.m4a"))
@@ -3370,6 +3370,8 @@ def test_a_speech_job_that_waits_for_a_busy_gpu_keeps_its_original_and_gives_up_
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
     # The volume stays above the eviction target, so each timer pass evicts every original that no job pins.
     monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 8_000))
+    # The invented volume is kilobytes: a whole 4,096-byte allocation block would not fit beside a hydrated copy.
+    monkeypatch.setattr(media_capacity, "_allocation_unit", lambda _vault: 1)
 
     for _recheck in range(3):  # the supervisor starts a child for each GPU recheck, and it has not seen the busy GPU
         assert media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.05) == media_worker._GPU_BUSY_EXIT_CODE
@@ -4288,7 +4290,8 @@ def test_a_ledger_that_refuses_the_census_record_does_not_stop_the_batch(vault: 
 
 def _retained(selected_store, vault: Path, **policy) -> None:
     """The policy cellctl renders for a cell whose edge is turned off: offload off, the rest of the policy kept."""
-    _configure(selected_store, vault, **{"enabled": False, "growth_threshold": 0.8, **policy})
+    # The invented volumes in these tests are kilobytes, which a volume-sized hard floor would never leave room on.
+    _configure(selected_store, vault, **{"enabled": False, "growth_threshold": 0.8, "small_save_floor_bytes": 0, **policy})
 
 
 def _evicted_pair(vault: Path) -> tuple[Path, Path, int]:
@@ -4310,6 +4313,8 @@ def test_a_retained_store_that_cannot_hold_its_evicted_originals_evicts_a_hydrat
     newcomer = _preserved(vault, category="newcomer")
     # 450 bytes in use; the growth threshold of 800 leaves room for 350 of the evicted bytes, 250 after the margin.
     monkeypatch.setattr(shutil, "disk_usage", _volume(1_000, 450, first, second))
+    # The invented volume is kilobytes: a whole 4,096-byte allocation block would not fit beside a hydrated copy.
+    monkeypatch.setattr(media_capacity, "_allocation_unit", lambda _vault: 1)
 
     with media_store.open_original(vault, first, read=True):
         pass
@@ -4332,6 +4337,8 @@ def test_a_retained_store_whose_evicted_originals_fit_keeps_a_hydrated_copy(vaul
     first, second, _evicted = _evicted_pair(vault)
     _retained(selected_store, vault, growth_threshold=0.99, eviction_target=0.5)
     monkeypatch.setattr(shutil, "disk_usage", _volume(1_000, 250, first, second))
+    # The invented volume is kilobytes: a whole 4,096-byte allocation block would not fit beside a hydrated copy.
+    monkeypatch.setattr(media_capacity, "_allocation_unit", lambda _vault: 1)
 
     with media_store.open_original(vault, first, read=True):
         pass
@@ -5064,6 +5071,8 @@ def test_the_drain_stops_when_an_owners_write_takes_the_room_below_the_growth_th
         return SimpleNamespace(total=1_000, used=used, free=1_000 - used)
 
     monkeypatch.setattr(shutil, "disk_usage", usage)
+    # The invented volume is kilobytes: a whole 4,096-byte allocation block would not fit beside a hydrated copy.
+    monkeypatch.setattr(media_capacity, "_allocation_unit", lambda _vault: 1)
 
     assert media_store.drain_step(vault) == 1
 
@@ -5332,6 +5341,22 @@ def test_a_suffixless_upload_of_a_pooled_archive_is_not_charged_to_the_allowance
 
     assert media_store.upload_refusal(vault, 5_000, "LICENSE", "source") is None
     assert media_store.upload_refusal(vault, 5_000, "scan.pdf", "source") is not None
+
+
+def test_a_batch_is_admitted_on_the_total_of_the_files_that_the_allowance_charges(vault: Path, selected_store):
+    """Catches a batch whose every file fits what remains of the allowance but whose files together do not,
+    and an Evidence note, which the volume keeps, counted into that total."""
+    from exomem import media_store
+
+    used = _recorded_by_a_batch(vault)
+    values, config = selected_store
+    config.write_text(json.dumps({"vaults": {str(vault): {**values, "allowance_bytes": used + 1_000}}}))
+
+    assert media_store.upload_refusal(vault, 600, "first.pdf", "source") is None
+    assert media_store.allowance_charges(vault, "source", [("first.pdf", 600), ("second.pdf", 600)]) == [600, 600]
+    refused = media_store.upload_refusal(vault, 600, "first.pdf", "source", together=600)
+    assert isinstance(refused, str) and "the batch's 1,200 bytes exceed" in refused
+    assert media_store.allowance_charges(vault, "evidence", [("minutes.md", 600), ("second.pdf", 600)]) == [0, 600]
 
 
 def test_an_unreadable_pool_marker_admits_a_suffixless_upload_as_unknown(vault: Path, selected_store, monkeypatch):

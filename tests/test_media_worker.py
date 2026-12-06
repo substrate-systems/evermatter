@@ -5594,14 +5594,14 @@ def test_a_slow_eviction_pass_leaves_the_supervisor_watching(
     def poll(_timeout):
         nonlocal now, polls_while_evicting
         now += 0.5
-        if now > media_worker._EVICTION_INTERVAL_SECONDS:
+        if now > media_worker.EVICTION_INTERVAL_SECONDS:
             assert entered.wait(5), "the eviction timer never ran"
         if inside:
             polls_while_evicting += 1
             if polls_while_evicting == 3:
                 released.set()
                 worker._stop_event.set()
-        if now >= 3 * media_worker._EVICTION_INTERVAL_SECONDS:
+        if now >= 3 * media_worker.EVICTION_INTERVAL_SECONDS:
             worker._stop_event.set()
         return False
 
@@ -5614,6 +5614,20 @@ def test_a_slow_eviction_pass_leaves_the_supervisor_watching(
     released.set()
 
     assert polls_while_evicting == 3
+
+
+def test_a_running_supervisor_is_the_worker_that_a_refusal_in_this_process_can_wake(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a supervisor that never registers: each refusal would then say that no worker takes its request."""
+    worker = media_worker.MediaWorker(vault, execution_mode="process")
+    seen = []
+    monkeypatch.setattr(worker, "_supervise_loop", lambda: seen.append(media_worker.eviction_worker_present(vault)))
+    assert media_worker.eviction_worker_present(vault) is False
+
+    worker._supervise()
+
+    assert seen == [True] and media_worker.eviction_worker_present(vault) is False
 
 
 def test_a_store_change_puts_the_backed_off_recheck_back_at_five_seconds(

@@ -1216,6 +1216,7 @@ def bind_vault(
                     )
                 # Last, after the egress filter: the notice is the gateway's own text, never vault content.
                 result = with_service_notice(result)
+                result = with_disk_warning(result, tool_name, principal, injected[0])
                 result = with_update_notice(result, injected[0])
                 call_spans.record_span_since("command.postfilter", "command.leaf_done")
                 _log_tool_success(
@@ -1601,6 +1602,39 @@ def with_service_notice(result: typing.Any) -> typing.Any:
     if notice is None:
         return result
     return {key: item for key, item in result.items() if key != "service_notice"} | {"service_notice": notice}
+
+
+#: The two replies that open a session with the owner's assistant: the one place to say the disk is running low.
+DISK_WARNING_COMMANDS = frozenset({"bootstrap", "activate_context"})
+
+
+def with_disk_warning(result: typing.Any, command_name: str, principal: typing.Any, vault_root: Path) -> typing.Any:
+    """`result` with `disk_warning` as a field when the local owner's disk is near its floor or a save waits too long.
+
+    Only the owner of a local personal service hears it: a cloud cell's disk belongs to its host, and another
+    principal's assistant cannot act on it. Like the service notice, it is the service's own text, copied in and
+    never changed in place. Any failure reading the disk leaves the reply as it was.
+    """
+    from . import cloud_cell
+    from .governance import principal as principal_module
+
+    if (
+        not isinstance(result, dict)
+        or command_name not in DISK_WARNING_COMMANDS
+        or cloud_cell.cloud_mode_enabled()
+        or principal.audience_id != principal_module.OWNER_AUDIENCE
+    ):
+        return result
+    from . import disk_report
+
+    try:
+        line = disk_report.warning(vault_root)
+    except Exception:  # noqa: BLE001 - the line is a courtesy; it must not fail the call
+        _log.debug("disk warning skipped", exc_info=True)
+        return result
+    if line is None:
+        return result
+    return {key: item for key, item in result.items() if key != "disk_warning"} | {"disk_warning": line}
 
 
 def gateway_app_id() -> str | None:

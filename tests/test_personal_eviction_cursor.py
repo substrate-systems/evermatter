@@ -9,7 +9,7 @@ from test_media_store import _configure, _stored, _volume, selected_store as sel
 from test_personal_original_eviction import local_store as local_store
 
 from exomem import (
-    artifact_lifecycle, held_fs, import_windows, media_bindings, media_jobs, media_replicas, media_store,
+    artifact_lifecycle, held_fs, import_windows, media_bindings, media_capacity, media_jobs, media_replicas, media_store,
     original_pool, originals, personal_eviction, preserve, reserved_paths,
 )
 from exomem.governance.principal import library_scope
@@ -21,14 +21,17 @@ def test_personal_eviction_reaches_a_later_original_after_a_bounded_pass(
     _, configured = local_store
     # The fixture gives the first copy an unexported key and the second an exported key.
     monkeypatch.setenv(originals.CONFIG_ENV, str(configured))
-    _configure((selected_store[0], configured), vault, key_version="2")
+    # The invented volume is kilobytes, so the volume-sized hard floor stays off here.
+    _configure((selected_store[0], configured), vault, key_version="2", small_save_floor_bytes=0)
     first = _stored(vault, "a", 601)
-    _configure((selected_store[0], configured), vault)
+    _configure((selected_store[0], configured), vault, small_save_floor_bytes=0)
     second = _stored(vault, "b", 300)
     monkeypatch.delenv(originals.CONFIG_ENV)
     first_before = first.read_bytes()
     expected = second.read_bytes()
     monkeypatch.setattr(shutil, "disk_usage", _volume(10_000, 7_500, first, second))
+    # The invented volume is kilobytes, so a whole allocation block would not fit beside a hydrated copy.
+    monkeypatch.setattr(media_capacity, "_allocation_unit", lambda _vault: 1)
     monkeypatch.setattr(media_store, "_EVICTION_BATCH", 1)
 
     assert media_store.evict_to_target(vault) == 0

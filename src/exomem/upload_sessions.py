@@ -127,13 +127,14 @@ _now = time.time
 
 
 class SessionError(Exception):
-    """A content-free refusal with the HTTP status the route answers."""
+    """A content-free refusal with the HTTP status the route answers, and the headers that it carries."""
 
-    def __init__(self, code: str, reason: str, status: int) -> None:
+    def __init__(self, code: str, reason: str, status: int, headers: dict[str, str] | None = None) -> None:
         super().__init__(reason)
         self.code = code
         self.reason = reason
         self.status = status
+        self.headers = headers or {}
 
 
 class CommitFailed(Exception):
@@ -758,7 +759,11 @@ def _vault_upload_room(vault_root: Path, *, reserve: bool = False):
         with media_capacity.upload_room(vault_root, reserve=reserve) as room:
             yield room
     except OpError as error:
-        raise SessionError(error.code, error.message, 503) from error
+        from .disk_report import explain_refusal, retry_headers
+
+        # The refusal is explained here, after the allocation lock is released; `Retry-After` is set only when waiting can help.
+        explain_refusal(error)
+        raise SessionError(error.code, error.message, 503, retry_headers(error)) from error
 
 
 def commit_copy_count(vault_root: Path, target: dict) -> int:

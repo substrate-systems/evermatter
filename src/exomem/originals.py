@@ -229,12 +229,8 @@ def uses_local_configuration() -> bool:
     return CONFIG_ENV not in os.environ and store_identity()["kind"] == "personal"
 
 
-def configuration(vault: Path) -> dict[str, object] | None:
-    """Read per-vault configuration, retaining identity while disabled.
-
-    Configuration errors propagate: silently losing a selected store identity
-    would turn every evicted original into an apparent deletion.
-    """
+def _document(vault: Path) -> object | None:
+    """The parsed media store configuration that applies to this install, or None when it has none."""
     configured = os.environ.get(CONFIG_ENV)
     if configured:
         raw = Path(configured).read_text(encoding="utf-8")
@@ -245,14 +241,51 @@ def configuration(vault: Path) -> dict[str, object] | None:
             return None
     else:
         return None
-    return configuration_entry(vault, json.loads(raw))
+    return json.loads(raw)
+
+
+def configuration(vault: Path) -> dict[str, object] | None:
+    """Read per-vault configuration, retaining identity while disabled.
+
+    Configuration errors propagate: silently losing a selected store identity
+    would turn every evicted original into an apparent deletion. A vault with no media store has none.
+    """
+    document = _document(vault)
+    return None if document is None else configuration_entry(vault, document)
+
+
+def policy_entry(vault: Path) -> dict[str, object] | None:
+    """The vault's policy entry, which may name no media store; None when the vault has no entry.
+
+    A personal install with no media store still meets the hard floor, and its owner sets that floor here. Only
+    the floor settings read it: everything that needs a store reads `configuration`, which has none for this entry.
+    """
+    document = _document(vault)
+    if document is None:
+        return None
+    selected = _vault_entry(vault, document)
+    return selected if _storeless(selected) else configuration_entry(vault, document)
+
+
+#: The policy keys that an entry may carry with no `store`: the owner's hard floor. Any other key without a store
+#: is a lost store identity, which stays an error.
+STORELESS_POLICY = frozenset({"small_save_floor_bytes"})
+
+
+def _vault_entry(vault: Path, value: object) -> object | None:
+    if not isinstance(value, dict) or not isinstance(value.get("vaults"), dict):
+        raise ValueError("media store configuration requires vaults")
+    return value["vaults"].get(str(Path(vault).resolve()))
+
+
+def _storeless(selected: object) -> bool:
+    return isinstance(selected, dict) and bool(selected) and "store" not in selected \
+        and selected.keys() <= STORELESS_POLICY
 
 
 def configuration_entry(vault: Path, value: object) -> dict[str, object] | None:
-    if not isinstance(value, dict) or not isinstance(value.get("vaults"), dict):
-        raise ValueError("media store configuration requires vaults")
-    selected = value["vaults"].get(str(Path(vault).resolve()))
-    if selected is None:
+    selected = _vault_entry(vault, value)
+    if selected is None or _storeless(selected):
         return None
     if not isinstance(selected, dict) or not isinstance(selected.get("store"), str) or not selected["store"]:
         raise ValueError("media store configuration requires a stable store identity")

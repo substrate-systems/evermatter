@@ -1877,6 +1877,34 @@
           "type": "array",
           "description": "Attached files, up to eight."
         },
+        "uploads": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "filename": {
+                "type": "string"
+              },
+              "size_bytes": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "expected_sha256": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "filename",
+              "size_bytes"
+            ],
+            "type": "object"
+          },
+          "maxItems": 8,
+          "type": "array",
+          "description": "Several files on disk, up to eight, each with filename, size_bytes and expected_sha256, instead of those three above. Lane, scope and category apply to all."
+        },
         "detail": {
           "enum": [
             "compact",
