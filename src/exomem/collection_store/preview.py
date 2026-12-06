@@ -811,6 +811,13 @@ def dispatch(
     writer = binding[1]
     prove = _prover(vault_root, writer, binding)
     args = _dispatch_arguments(vault_root, binding, action, values, prove)
+    if action == "import" and profile == "records" and args.get("collection") is None:
+        from . import importer
+
+        # A preview without a collection drafts one; it names no collection for the marker to route.
+        writer._require_operation_context()
+        writer._facade_profile = profile
+        return True, importer.dispatch(vault_root, writer, None, args["import_request"])
 
     if action == "describe" and profile == "records":
         from ..query_engine import route

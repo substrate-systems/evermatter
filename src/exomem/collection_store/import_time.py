@@ -23,6 +23,9 @@ _MAX_NAME_BYTES = 64
 BASIS_PATHS = ("date", "instant", "offset", "offset_minutes", "seconds", "milliseconds", "duration", "index")
 # nosemgrep: ep-word-set -- The time-mapping grammar fixes these output targets, each a declared collection field.
 TIME_TARGETS = ("instant", "offset", "local_date", "local_datetime")
+#: The field type that each time target receives: an instant, its offset as ±HH:MM, the day, and the wall clock as text.
+# nosemgrep: ep-word-set -- the closed time-mapping grammar, keyed by its targets.
+TIME_TARGET_TYPES = {"instant": "datetime", "offset": "string", "local_date": "date", "local_datetime": "string"}
 
 # nosemgrep: ep-word-set -- ISO 8601 fixes these designators; a year or month is absent because its length depends on the calendar.
 _UNIT_MICROSECONDS = {
