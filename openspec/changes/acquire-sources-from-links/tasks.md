@@ -6,7 +6,7 @@
 
 ## 1. Contract and routes
 
-- [ ] 1.1 Let `save_source` treat `url` with no `content`, no `files` and no `options` as a fetch request; make `source_kind` optional for it; refuse `http://` with "use the https address" and a non-URL with the search hint; raise the tool text budget deliberately.
+- [ ] 1.1 Let `save_source` treat `url` with blank or absent `content`, absent or empty `files` and absent or empty `options` as a fetch request (`null` counts as absent); refuse a `url` over 2048 characters with its fix; make `source_kind` optional for it; refuse `http://` with "use the https address" and a non-URL with the search hint; raise the tool text budget deliberately.
 - [ ] 1.2 Add the acquisition job store, the acquisition ref (caller-only, kept 30 days), the closed outcome set, the `text` state on `saved`, and `read_page` on an acquisition ref without waiting.
 - [ ] 1.3 Add host-suffix and content-type rows with `route`, `max_bytes`, `source_kind` and the `personal`, `hosted` and `business` columns to `link-providers`; change `link_providers.parse` to accept them; keep `keeps()` on extractor rows.
 - [ ] 1.4 Add the deployment setting: the column plus route and host-suffix overrides of `off` or `link-only`.
@@ -25,7 +25,7 @@
 
 ## 3. Cloud
 
-- [ ] 3.1 Add `acquire` to `GRANT_OPERATIONS` with the claims `v`, `aud`, `jti`, `op`, `sub`, `url`, `max_bytes`, `issued_ms` and `exp`; keep grants single-use by `jti`; check the 15-minute expiry at fetch start; allow the 200 MiB cap for `acquire` only; end a job whose grant predates a broker restart with the restart failure.
+- [ ] 3.1 Add `acquire` to `GRANT_OPERATIONS` with the claims `v`, `aud`, `jti`, `op`, `sub`, `url_sha256`, `max_bytes`, `issued_ms` and `exp`; hash the URL the cell sends and refuse a mismatch; drop a fragment after the match; keep used acquire grants in their own bounded table so they cannot crowd out file grants; keep grants single-use by `jti`; check the 15-minute expiry at fetch start; allow the 200 MiB cap for `acquire` only; end a job whose grant predates a broker restart with the restart failure.
 - [ ] 3.2 Make the broker derive and fetch `robots.txt` and `tdmrep.json` for the first and final origins, and enforce the smaller of the row's and the grant's `max_bytes` while streaming.
 - [ ] 3.3 Add the small and large broker pools with configured sizes (starting at 8 and 4 slots, 1 GiB scratch), a saturation metric and alert, and the busy failure at window end; pass through the status and allow-listed headers.
 - [ ] 3.4 Make a cell without a grant refuse the fetch with the next step.
