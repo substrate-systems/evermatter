@@ -4858,6 +4858,31 @@ def test_stateless_reads_only_disclose_explicit_owned_pending_receipts(vault, ma
     assert write_intake.MODE in result["user_summary"]
 
 
+def test_another_login_counts_a_kept_save_past_its_grace_with_the_failed_ones(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Defect (2026-12-06): a kept save whose sender never came back reached no other login, because the count of
+    other logins' saves held failed rows only."""
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    fresh_login = replace(sender, origin_session=OriginSessionBinding("login-b", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync",
+                        lambda _who, **_kwargs: auth_sessions.OriginLogin.VALID)
+    remember = _command("remember")
+    uncited = {"content": "## Claim\n\nA derived conclusion.\n", "title": "Uncited claim", "note_type": "insight",
+               "status": "draft", "sources": ["Knowledge Base/Sources/Articles/uncaptured-original"]}
+    with pytest.raises((ValueError, OpError)) as refused:
+        _send(remember, vault, uncited, principal=sender)
+    assert refused.value.kept["ref"].startswith("exomem://queued-write/")
+    monkeypatch.setattr(write_intake_kept, "GRACE_SECONDS", -1)  # The sender's grace has passed.
+
+    other = _send(remember, vault, _remember_kwargs(vault, 48), principal=fresh_login)
+
+    assert other["unsettled_writes"]["other_logins_failed"] == 1
+    assert other["unsettled_writes"]["saves"] == []
+
+
 def test_another_login_sees_only_a_count_of_failed_saves(
     vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
