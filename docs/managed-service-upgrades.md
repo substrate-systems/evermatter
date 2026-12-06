@@ -1401,6 +1401,9 @@ After an upgrade installs a release and the service passes its health check, `sc
 A host with no installed observer skips this step.
 The host has one observer, and it watches the default service.
 An upgrade of another unit, named with `--unit-file`, leaves the observer alone.
+Doctor's `recall.canary` check judges only the vault that the managed-install manifest records for the default service.
+For another vault, it reports a failed observer as a warning that names the default service, so the other unit's preflight does not stop on it.
+Without a recorded vault, doctor judges every vault by the observer.
 The step runs the new release's `exomem.canary_systemd upgrade` command, which does five things:
 
 1. It builds a new virtual environment named for the release, beside the installed observer's environment.
