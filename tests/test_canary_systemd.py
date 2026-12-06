@@ -635,6 +635,22 @@ def test_a_failed_run_is_a_recall_failure_only_from_the_observer_of_the_serving_
     assert ("-I -m exomem.canary_systemd upgrade" in check.remediation) == (state == "not-measuring")
 
 
+def test_a_failed_canary_warns_only_a_doctor_run_for_another_service(installed):
+    """The default service's failed canary must not fail the doctor run for a second service."""
+    units = Path(os.environ["XDG_CONFIG_HOME"]) / "systemd" / "user"
+    units.parent.mkdir(parents=True)
+    installed.units.rename(units)
+    report = {**installed.report, "check_verdict": "failed"}
+    installed.configuration["report_file"].write_text(json.dumps(report))
+    installed.properties[(monitor.SERVICE, "Service")]["Result"] = "exit-code"
+
+    other = doctor._check_recall_canary(observes_another_service=True)
+    assert (other.status, other.details["state"]) == ("warn", "failed")
+    assert "observes the default service" in other.message
+
+    assert doctor._check_recall_canary().status == "fail"
+
+
 def test_doctor_surfaces_the_adapter_state_without_a_probe(monkeypatch):
     monkeypatch.setattr(monitor, "status", lambda: {"state": "old-success-after-failed-execution"})
     check = doctor._check_recall_canary()
