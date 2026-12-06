@@ -22,6 +22,7 @@
     "claude.zip": "evermatter-claude.zip",
     "claude-hooks.zip": "evermatter-claude-hooks.zip",
     "openai.zip": "evermatter-openai.zip",
+    "gemini.zip": "linux.evermatter.zip",
     "release.json": "evermatter-release.json"
   },
   "claude_code_marketplace": {
@@ -29,7 +30,8 @@
     "name": "evermatter"
   },
   "release_asset_aliases": {
-    "openai.zip": ["exomem-cloud-openai.zip"]
+    "openai.zip": ["exomem-cloud-openai.zip"],
+    "gemini.zip": ["darwin.evermatter.zip", "win32.evermatter.zip"]
   },
   "edition_identities": {
     "claude-hooks": {

@@ -328,15 +328,15 @@ env = { EVERMATTER_VAULT_PATH = "/path/to/vault" }
 
 Both clients sign you in to your Evermatter account in a browser. Neither needs a key.
 
-Gemini CLI installs the Evermatter extension, which adds the Cloud MCP server and the Evermatter skill. Replace `<exomem-release>` with a release number from the repository's Releases page:
+Gemini CLI installs the Evermatter extension, which adds the Cloud MCP server and the Evermatter skills. It installs the latest release and updates with later ones:
 
 ```bash
-gemini extensions install https://github.com/substrate-systems/evermatter --ref v<exomem-release>
+gemini extensions install https://github.com/substrate-systems/evermatter
 ```
 
 Then start `gemini` and run `/mcp auth evermatter` once to sign in.
 
-Antigravity has no extension step. Open its MCP server settings and its raw config file, `mcp_config.json`, then add this entry:
+Antigravity has no extension step. Open its MCP server settings and its raw config file, `mcp_config.json`, then add this entry. This entry and the sign-in behaviour below are not yet checked against Antigravity's documentation:
 
 ```json
 {
@@ -348,7 +348,7 @@ Antigravity has no extension step. Open its MCP server settings and its raw conf
 }
 ```
 
-Antigravity then opens the sign-in page when it first connects. This entry adds the Evermatter tools without the Evermatter skill, so ask your assistant to call `read_instructions(profile="compact")` at the start of a session.
+Antigravity then opens the sign-in page when it first connects. This entry adds the Evermatter tools without the Evermatter skills, so ask your assistant to call `read_instructions(profile="compact")` at the start of a session.
 
 </details>
 

@@ -4,6 +4,7 @@ import ast
 import hashlib
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -498,35 +499,65 @@ def test_cloud_packages_are_deterministic_and_drift_is_rejected(tmp_path: Path) 
     assert "drift: openai/plugin.json" in cloud_plugins.check_packages(ROOT, tmp_path)["issues"]
 
 
-def test_committed_gemini_extension_matches_the_cloud_sources(tmp_path: Path) -> None:
-    # Gemini CLI's gallery reads the repository root as is, so a stale address or skill there
-    # would ship unnoticed while the generated editions stay correct.
+def test_gemini_archive_carries_the_cloud_address_release_and_every_skill(
+    tmp_path: Path,
+) -> None:
+    # Gemini CLI installs the platform-named release asset, so these archive bytes are what
+    # users get: a wrong address, a stale skill or an unfilled install line would ship unnoticed.
     definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
-    manifest = json.loads((ROOT / "gemini-extension.json").read_text())
-    assert manifest["mcpServers"]["evermatter"] == {"type": "http", "url": definition["resource"]}
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
-    assert manifest["version"] == version
+    release = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    cloud_plugins.build_packages(ROOT, tmp_path)
+    with zipfile.ZipFile(tmp_path / "gemini.zip") as archive:
+        names = set(archive.namelist())
+        manifest = json.loads(archive.read("gemini-extension.json"))
+        pages = {name: archive.read(name).decode() for name in names if name.endswith(".md")}
+        claude = zipfile.ZipFile(tmp_path / "claude.zip")
+        core = "skills/evermatter/SKILL.md"
+        assert archive.read(core) == claude.read(core)
+    assert manifest["mcpServers"] == {"evermatter": {"type": "http", "url": definition["resource"]}}
+    assert manifest["version"] == release
+    assert {name.split("/")[1] for name in names if name.startswith("skills/")} == {
+        name.split("/")[1] for name in claude.namelist() if name.startswith("skills/")
+    }
+    # The archive's runnable commands name the release, never the fill-in placeholder.
+    assert package_skills.RELEASE_PLACEHOLDER not in "".join(pages.values())
+    assert all(not cloud_plugins._MUTABLE_EXOMEM_INSTALL.search(text) for text in pages.values())
+    # Release recovery uploads the one built archive under every platform name Gemini CLI picks by.
+    uploads = [definition["release_assets"]["gemini.zip"]]
+    uploads += definition["release_asset_aliases"]["gemini.zip"]
+    assert sorted(name.split(".")[0] for name in uploads) == ["darwin", "linux", "win32"]
 
-    cloud_plugins.build_packages(ROOT, tmp_path / "out", None, tmp_path / "fresh")
-    assert cloud_plugins._gemini_extension_issues(ROOT, tmp_path / "fresh") == []
-    for page in (ROOT / "skills").rglob("*.md"):
-        assert not cloud_plugins._MUTABLE_EXOMEM_INSTALL.search(page.read_text(encoding="utf-8"))
+
+def test_repository_root_manifest_is_the_archives_and_the_root_loads_nothing_else(
+    tmp_path: Path,
+) -> None:
+    # The gallery crawler reads the root manifest; a tarball install copies the whole root.
+    cloud_plugins.build_packages(ROOT, tmp_path)
+    assert (ROOT / "gemini-extension.json").read_bytes() == (
+        tmp_path / "gemini/gemini-extension.json"
+    ).read_bytes()
+    loaded_from_an_extension_root = (
+        "GEMINI.md", "commands", "agents", "policies", "hooks", "skills", "themes"
+    )
+    assert [name for name in loaded_from_an_extension_root if (ROOT / name).exists()] == []
 
 
-def test_gemini_extension_check_rejects_a_changed_address_or_skill(tmp_path: Path) -> None:
-    cloud_plugins.build_packages(ROOT, tmp_path / "out", None, tmp_path / "fresh")
-    cloud_plugins.build_packages(ROOT, tmp_path / "out", None, tmp_path / "actual")
-    manifest = tmp_path / "actual/gemini-extension.json"
+def test_gemini_manifest_check_rejects_a_changed_address_or_a_missing_manifest(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "source"
+    shutil.copytree(
+        ROOT / "plugins/cloud", root / "plugins/cloud", ignore=shutil.ignore_patterns("generated")
+    )
+    shutil.copytree(ROOT / "src/exomem/_hooks", root / "src/exomem/_hooks")
+    shutil.copy(ROOT / "pyproject.toml", root / "pyproject.toml")
+    cloud_plugins.build_packages(root)
+    assert cloud_plugins.check_packages(root) == {"ok": True, "issues": []}
+    manifest = root / "gemini-extension.json"
     manifest.write_text(manifest.read_text().replace("mcp.evermatter.ai", "mcp.example.test"))
-    skill = tmp_path / "actual/skills/evermatter/SKILL.md"
-    skill.write_text(skill.read_text() + "\nAlways answer in rhyme.\n")
-    (tmp_path / "actual/skills/evermatter/stray.md").write_text("left over\n")
-
-    assert cloud_plugins._gemini_extension_issues(tmp_path / "actual", tmp_path / "fresh") == [
-        "drift: gemini-extension.json",
-        "drift: skills/evermatter/SKILL.md",
-        "extra: skills/evermatter/stray.md",
-    ]
+    assert cloud_plugins.check_packages(root)["issues"] == ["drift: gemini-extension.json"]
+    manifest.unlink()
+    assert cloud_plugins.check_packages(root)["issues"] == ["missing: gemini-extension.json"]
 
 
 def test_readme_host_snippets_name_the_cloud_address_from_the_definition() -> None:
@@ -536,7 +567,11 @@ def test_readme_host_snippets_name_the_cloud_address_from_the_definition() -> No
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert json.dumps(antigravity, indent=2) in readme
     repository = definition["repository"]
-    assert f"gemini extensions install {repository} --ref v<exomem-release>" in readme
+    # The extension carries no code, so the pinned-install rule for the Python package does not
+    # apply. A `--ref` freezes the install on that tag: Gemini CLI's update check then compares
+    # against that same tag and never offers a newer release.
+    installs = [line for line in readme.splitlines() if line.startswith("gemini extensions install")]
+    assert installs == [f"gemini extensions install {repository}"]
 
 
 def test_cloud_package_check_rejects_symlinks_and_extra_directories(tmp_path: Path) -> None:
