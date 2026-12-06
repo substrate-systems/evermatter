@@ -13,8 +13,8 @@
     "access_migration": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
     "access_grants": "69c3c9dbccf636409d36b0560a35178eb1cdbe1c",
     "key_expiry_migration": "325c7a687565ae574377cf0c7822c8dd9ee7dbc5",
-    "executor_migrations": "ee036c52db082e7e3f59a2abcf98754aed4dc6d3",
-    "executor_grants": "ee036c52db082e7e3f59a2abcf98754aed4dc6d3"
+    "executor_migrations": "b202aca3ceb2d20b12378bd3c97c25c0aff792c2",
+    "executor_grants": "b202aca3ceb2d20b12378bd3c97c25c0aff792c2"
   },
   "executor_migrations": [
     "migrations/0102_exomem_cloud_encrypted_export_requests.sql",

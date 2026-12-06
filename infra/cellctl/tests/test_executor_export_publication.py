@@ -469,6 +469,46 @@ async def test_no_phase_begins_after_the_grant_window_but_a_repeat_and_the_end_s
         assert await world.attempts.end(world.export_id)
 
 
+async def test_late_evidence_of_a_store_action_lands_but_a_new_phase_and_publication_do_not(cell_db) -> None:
+    """The pinned guard (Substrate b202aca3): evidence columns stay recordable until the attempt ends.
+
+    The upload id and the seal's record of an action the provider already took are exempt from the authority
+    window; binding a phase Pod after it is not, and publication never lands after it.
+    """
+    async with _world(cell_db, grant_seconds=3) as world, _world(cell_db, grant_seconds=3) as other:
+        pause, upload, pack = uuid4(), uuid4(), uuid4()
+        world.kube.run_pod(PAUSE_PHASE, pause)
+        assert (await world.call(ADMIT, pause)).status_code == 200
+        assert (await world.call(CAPTURE, pause)).status_code == 200
+        assert await world.attempts.bind_upload(world.export_id, upload) is not None
+
+        # The second cell's export records every phase inside the window, so its publication is a late write.
+        pause2, upload2, pack2 = uuid4(), uuid4(), uuid4()
+        other.kube.run_pod(PAUSE_PHASE, pause2)
+        assert (await other.call(ADMIT, pause2)).status_code == 200
+        assert (await other.call(CAPTURE, pause2)).status_code == 200
+        assert await other.attempts.bind_upload(other.export_id, upload2) is not None
+        assert await other.attempts.record_upload(other.export_id, upload2, "upload-2") is not None
+        assert await other.attempts.record_seal(
+            other.export_id, pack2, sealed_bytes=SEAL_BYTES, sealed_sha256=DIGEST, sealed_parts=2) is not None
+        assert await other.attempts.record_version(other.export_id, pack2, "version-2") is not None
+
+        await asyncio.sleep(3.3)
+
+        # The upload's provider identity is evidence: it records after the window, until the attempt ends.
+        assert await world.attempts.record_upload(world.export_id, upload, "upload-1") is not None
+        # A pack Pod binding is a phase start: still refused after the window.
+        with pytest.raises(AttemptRefused):
+            await world.attempts.record_seal(
+                world.export_id, pack, sealed_bytes=SEAL_BYTES, sealed_sha256=DIGEST, sealed_parts=2)
+        with pytest.raises(AttemptRefused):
+            await other.attempts.publish(
+                other.export_id, pack2, "version-2",
+                link_url="https://staging.example.test/e", link_expires_at=datetime.now(UTC) + timedelta(hours=1))
+        assert await world.attempts.end(world.export_id)
+        assert await other.attempts.end(other.export_id)
+
+
 async def test_an_executor_clock_ahead_of_the_database_cannot_push_the_link_past_the_presign_maximum(
         cell_db, monkeypatch) -> None:
     # The route stamps the link's expiry from its own clock; Substrate refuses a link beyond seven days of `verified_at`.
