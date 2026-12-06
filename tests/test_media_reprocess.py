@@ -191,7 +191,9 @@ def test_reprocess_publishes_when_a_part_of_the_old_extraction_is_missing(
 
     now = sidecar.read_text(encoding="utf-8")
     assert RIGHT in now
-    assert media_jobs.status(vault)["jobs"] == []
+    # The first transcription queued a transcript comparison, which waits for the full-text index that this vault
+    # does not build; the reprocess itself leaves no job.
+    assert [job for job in media_jobs.MediaJobStore(vault).pending_jobs() if not job.do_match] == []
     assert not extraction_parts.folder_for(sidecar).exists()
     (link,) = prior_extraction.links_of(now)
     kept = extraction_parts.whole_text(vault, vault / f"{link}.md", (vault / f"{link}.md").read_text(encoding="utf-8"))
