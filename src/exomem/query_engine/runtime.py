@@ -370,6 +370,9 @@ class ReadSession:
     def __init__(self, root, conn, limits, cancelled, deadline, *, visit_summary_rows=True):
         self.connection = conn
         self.limits = limits
+        # The temp store already holds the connection's own views (the store's governed and trusted views) when the
+        # session opens; they are no query's cost, so the limit counts only what the session adds.
+        self._temp_base = self._temp_bytes()
         self.queued_records = limits.profile == "records" and current_queued_checkpoint() is not None
         self._visit_summary_rows = visit_summary_rows
         self._root = root
@@ -480,11 +483,14 @@ class ReadSession:
         check()
         return selected
 
-    def check_temp(self) -> None:
-        self.check()
+    def _temp_bytes(self) -> int:
         pages = self.connection.execute("PRAGMA temp.page_count").fetchone()[0]
         size = self.connection.execute("PRAGMA temp.page_size").fetchone()[0]
-        if pages * size > self.limits.max_temp_bytes:
+        return pages * size
+
+    def check_temp(self) -> None:
+        self.check()
+        if self._temp_bytes() - self._temp_base > self.limits.max_temp_bytes:
             raise QueryError("QUERY_COST_LIMIT")
 
     def fetch(self, cursor: sqlite3.Cursor) -> Iterator[list[tuple]]:
