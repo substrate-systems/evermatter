@@ -5,10 +5,12 @@ All bytes, names and addresses are synthetic.
 
 from __future__ import annotations
 
+import hashlib
+import logging
 from pathlib import Path
 
 import pytest
-from duplicate_fixtures import index
+from duplicate_fixtures import evidence_filing, index, source_filing
 from test_attachment_custody import _command, _hold, _local_session, _source_schema, lease  # noqa: F401
 
 from exomem import guards
@@ -115,3 +117,152 @@ def test_the_address_lookup_shows_a_raw_protected_source_to_the_owner_only(vault
     assert found["sources"][0]["raw_protected"] is True
     assert found["max_upload_bytes"] > 0
     assert hidden["state"] == "none" and hidden["sources"] == []
+
+
+def _lookup(lease, vault: Path, **extra) -> dict:  # noqa: ANN001, F811
+    return lease.invoke_command(_command("inspect_source_url"), vault, url=LINK["url"], **extra)
+
+
+def test_the_address_lookup_tells_a_link_only_note_from_a_source_that_keeps_the_file(vault: Path, lease) -> None:  # noqa: F811
+    """A link-only note that the person's own file save mistakes for their copy, or a kept file that reads as link-only."""
+    note = source_filing(vault, "a-link-only-note", "Notes on the post.", url=LINK["url"], captured="2026-02-01")
+    kept = source_filing(vault, "the-kept-copy", "ignored", original=b"synthetic video bytes", url=LINK["url"], captured="2026-03-01")
+    index(vault, note, kept)
+
+    with _local_session("session-home"):
+        found = {row["path"]: row["keeps_original"] for row in _lookup(lease, vault)["sources"]}
+
+    assert found == {note: False, kept: True}
+
+
+def test_a_hash_match_names_only_an_unprotected_source_that_keeps_those_bytes(vault: Path, lease) -> None:  # noqa: F811
+    """A hash match that reuses or discloses a raw-protected page, or that misses bytes an unprotected Source keeps."""
+    from exomem.governance.principal import owner_principal, request_scope
+
+    public, secret = b"synthetic public bytes", b"synthetic bytes kept only under protection"
+    kept = source_filing(vault, "the-kept-copy", "ignored", original=public, url=LINK["url"])
+    protected = source_filing(vault, "__exomem_raw_v1__the-login-copy", "ignored", original=secret, url=LINK["url"])
+    index(vault, kept, protected)
+
+    with request_scope(owner_principal(surface="mcp")):
+        same = _lookup(lease, vault, sha256=hashlib.sha256(public).hexdigest())["same_bytes"]
+        only_protected = _lookup(lease, vault, sha256=hashlib.sha256(secret).hexdigest())["same_bytes"]
+        no_hash = _lookup(lease, vault)
+
+    # The protected Source is real and keeps its file, so "none" below is the protection rule at work.
+    assert {(row["path"], row["raw_protected"], row["keeps_original"]) for row in no_hash["sources"]} == {
+        (kept, False, True), (protected, True, True)}
+    assert (same["state"], same["path"]) == ("found", kept)
+    assert only_protected == {"state": "none"}
+    assert "same_bytes" not in no_hash
+
+
+def test_the_discussion_settings_come_from_the_owners_environment_and_a_bad_value_keeps_its_default(
+    vault: Path, lease, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    """A service that refuses a save over a typo, or loses a setting the owner made."""
+    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_MAX_COMMENTS", "120")
+    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_CATEGORY", "talk")
+    assert _lookup(lease, vault)["discussion"] == {"max_comments": 120, "scope": "links", "category": "talk"}
+
+    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_MAX_COMMENTS", "many")
+    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_SCOPE", "work/orders")
+    with caplog.at_level(logging.WARNING, logger="exomem.sources_by_url"):
+        settings = _lookup(lease, vault)["discussion"]
+
+    assert settings == {"max_comments": 500, "scope": "links", "category": "talk"}
+    assert "EXOMEM_LINK_DISCUSSION_MAX_COMMENTS" in caplog.text and "EXOMEM_LINK_DISCUSSION_SCOPE" in caplog.text
+
+
+def test_a_comment_limit_over_the_ceiling_keeps_the_default_and_the_ceiling_itself_is_accepted(
+    vault: Path, lease, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    """A typo such as an extra zero that lifts the discussion file past what one upload takes."""
+    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_MAX_COMMENTS", "10000")
+    assert _lookup(lease, vault)["discussion"]["max_comments"] == 10_000
+
+    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_MAX_COMMENTS", "10001")
+    with caplog.at_level(logging.WARNING, logger="exomem.sources_by_url"):
+        assert _lookup(lease, vault)["discussion"]["max_comments"] == 500
+    assert "EXOMEM_LINK_DISCUSSION_MAX_COMMENTS" in caplog.text
+
+
+DISCUSSION = b'{"comments": [{"id": "c1", "text": "A kept comment."}]}'
+
+
+def _discussion_page(vault: Path, *, protected: bool = False) -> str:
+    """An Evidence page that keeps a discussion file, as `save_evidence` leaves it."""
+    return evidence_filing(vault, "links", "discussions", "743933-discussion.json", DISCUSSION, protected=protected)
+
+
+def _sources(vault: Path) -> list[Path]:
+    return sorted((vault / "Knowledge Base" / "Sources").rglob("*.md"))
+
+
+def test_a_source_saved_with_a_discussion_page_holds_the_pointer_to_it(vault: Path, lease) -> None:  # noqa: F811
+    """A Source that loses its link to the comments, or links a path the vault does not hold."""
+    page = _discussion_page(vault)
+
+    front, _text = _page(vault, _save(lease, vault, "with-discussion", link=LINK, discussion=page))
+
+    assert front["discussion"] == f"[[{page.removesuffix('.md')}]]"
+
+
+@pytest.mark.parametrize(
+    "named",
+    [
+        "Knowledge Base/Evidence/links/discussions/missing.json.md",
+        "Knowledge Base/Sources/Session/a-source-page.md",
+        "../outside.md",
+        "",
+    ],
+    ids=["no-such-page", "a-source-page", "outside-the-vault", "empty"],
+)
+def test_a_discussion_that_names_no_evidence_page_is_refused_and_stores_no_source(vault: Path, lease, named: str) -> None:  # noqa: F811
+    """A half-saved Source whose pointer names nothing, or a refusal that does not name `discussion`."""
+    before = _sources(vault)
+
+    with pytest.raises(ValueError, match="INVALID_DISCUSSION.*`discussion`"):
+        _save(lease, vault, "bad-discussion", link=LINK, discussion=named)
+
+    assert _sources(vault) == before
+
+
+def test_a_discussion_page_the_caller_may_not_read_is_refused(vault: Path, lease) -> None:  # noqa: F811
+    """A caller that learns a raw-protected page exists, or points its own Source at a page it cannot read."""
+    from exomem.governance.principal import RequestPrincipal, request_scope
+
+    page = _discussion_page(vault, protected=True)
+    before = _sources(vault)
+
+    with request_scope(RequestPrincipal("external", surface="mcp", issuer_family="test-issuer")), pytest.raises(
+        ValueError, match="INVALID_DISCUSSION.*`discussion`"
+    ):
+        _save(lease, vault, "unreadable-discussion", link=LINK, discussion=page)
+
+    assert _sources(vault) == before
+
+
+def test_a_reader_who_may_not_see_a_protected_discussion_page_is_not_shown_the_pointer(vault: Path, lease) -> None:  # noqa: F811
+    """A Source that names, to a reader of the Source, a page that only the owner may see."""
+    from exomem import commands
+    from exomem.governance.principal import RequestPrincipal, owner_principal, request_scope
+
+    page = _discussion_page(vault, protected=True)
+    # A governance scope elsewhere in the vault makes the policy non-empty, so a read is projected for its audience.
+    scopes = vault / "Knowledge Base" / "_Governance" / "scopes"
+    scopes.mkdir(parents=True, exist_ok=True)
+    (scopes / "elsewhere.yaml").write_text(
+        'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FAV\nname: Elsewhere\npaths: ["Knowledge Base/Private/**"]\n', encoding="utf-8"
+    )
+    with request_scope(owner_principal(surface="mcp")):
+        reply = _save(lease, vault, "protected-discussion", link=LINK, discussion=page)
+    source = reply["files"][0]["page"]
+    assert parse_frontmatter((vault / source).read_text(encoding="utf-8"))[0]["discussion"].startswith("[[")
+
+    with request_scope(owner_principal(surface="mcp")):
+        owner_sees = commands.op_get(vault, path=source)["frontmatter"]
+    with request_scope(RequestPrincipal("external", surface="mcp", issuer_family="test-issuer")):
+        other_sees = commands.op_get(vault, path=source)["frontmatter"]
+
+    assert "discussion" in owner_sees and "discussion" not in other_sees

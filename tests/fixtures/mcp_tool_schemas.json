@@ -1613,7 +1613,7 @@
         },
         "options": {
           "type": "object",
-          "description": "Rare settings: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity."
+          "description": "Rare settings: raw_protection, source_identity, expected_sha256, correction, custody_only, import_identity, link (the post's provider record)."
         },
         "detail": {
           "enum": [

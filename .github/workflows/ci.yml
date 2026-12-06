@@ -618,8 +618,8 @@ jobs:
         uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with: *setup-uv-inputs
       - name: Save a link end to end against a local site
-        # The lean matrix has no `link` extra, so tests/test_link_save.py skips there; this job opts in.
-        run: uv run --frozen --extra link python -m pytest tests/test_link_save.py -q
+        # The lean matrix has no `link` extra, so the link modules skip there; this job opts in.
+        run: uv run --frozen --extra link python -m pytest tests/test_link_save.py tests/test_link_save_file.py -q
 
   product-e2e:
     needs: scope
