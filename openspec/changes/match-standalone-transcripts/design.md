@@ -37,7 +37,7 @@ No registry entry or code names a kind of transcript.
 
 ### D3. Where the comparison runs
 
-1. **Before a recording is transcribed.** The worker has claimed an automatic speech job, and neither finished text nor speech progress exists. It compares, then either records the transcript's text as the result or transcribes in the same claim. A match that cannot supply text adds nothing here, because step 2 adds its link. No job waits for a person, so no hold or deadline exists.
+1. **Before a recording is transcribed.** The worker has claimed an automatic speech job, and neither finished text nor speech progress exists. It compares, then either records the transcript's text as the result or transcribes in the same claim. A match that cannot supply text adds nothing here, because step 2 adds its link. A build or setting without phrase search takes no sample, because no search can find a transcript. No job waits for a person, so no hold or deadline exists.
 2. **After text is published.** One comparison stage in the media ledger follows. While the index cannot answer, the ledger returns the stage and tries it again later; a build or setting without phrase search queues no stage, because its search never answers. The ledger queues it in the transaction that ends a published extraction result. The two publishers that bypass that transaction, attached speech and adopted text, queue it after their page commit; a crash between the two loses only that comparison. It compares stretches of the published text and can only add a link. Text that `subtitles` supplied to a recording, and a write that only adds a link, queue nothing. A pasted note has no extraction, so it queues nothing and links only to a recording that is transcribed after it.
 
 The worker does not claim speech while a `subtitles` job is claimable or running, or while a `subtitles` result younger than five minutes waits to be published. It passes the existing filter for media types to the claim, and other work continues. The supervisor starts no worker for that speech alone. A blocked, failed or older row does not count, so subtitles cannot stop speech for good. One filing call queues its subtitles before its recordings. When the files arrive in separate uploads and speech recognition has already started, the recording keeps its own text and step 2 adds the link.
@@ -50,7 +50,7 @@ The core relation `transcript_of` points from the transcript to the recording. T
 
 In step 1, the link travels in the extraction result with the supplied text and the transcript's content hash. The parent checks the transcript again and commits the text and the link in one write. When that check fails, the parent returns the job, and the recording is transcribed or compared again.
 
-One comparison adds all its matches together, and neither step adds to a page that already has the field. So a person removes a link by editing the list, also when that leaves it empty, and the link does not return. Deleting the whole field lets the next comparison decide again.
+One comparison adds all its matches together, and neither step adds to a page that already has the field. So a person removes a link by editing the list, also when that leaves it empty, and the link does not return. Deleting the whole field lets a later comparison link the recording again. When `text_from` is set, deleting the field also starts the undo below, whose transcription queues no comparison, so only text published later on another page can link the recording again.
 
 A match that nobody confirmed must be visible and have one undo.
 
@@ -61,9 +61,9 @@ A match that nobody confirmed must be visible and have one undo.
 
 Both link fields are pointers like `transcripts`, so a move rewrites all three together.
 
-**One undo.** Removing the link to the transcript in `text_from` queues the existing job that transcribes a recording again. That job keeps the old text until the new text is published, and D3 already makes it skip both steps. The edit that removes the link queues the job when it commits. Media reconciliation makes the same check for an edit made in the file itself.
+**One undo.** Removing the link to the transcript in `text_from` queues the existing job that transcribes a recording again. That job keeps the old text until the new text is published, and D3 already makes it skip both steps. The edit that removes the link queues the job when it commits. For an edit made in the file itself, media reconciliation makes the check at its next periodic sweep, once the recording has no job of any kind. That can be hours later, and the page shows nothing until the new text is published. Reverting the edit brings the link back, but it does not withdraw a transcription already queued, which then clears `text_from`.
 
-The undo applies when `transcripts` holds no entry for the target of `text_from`. Two links are the same when they resolve to the same page, or when they are written the same. So a moved or deleted transcript never starts the undo, because both fields still agree, and unlinking a transcript before deleting it does. The undo queues nothing while the recording has an extraction job in any state, so a recording that fails is not tried again and again.
+The undo applies when `transcripts` holds no entry for the target of `text_from`. Two links are the same when they name the same vault path, with or without the knowledge-base folder, the `.md` suffix, an alias or a heading. A bare name compares as written, so rewriting the link as a bare name starts the undo. So a moved or deleted transcript never starts the undo, because both fields still agree, and unlinking a transcript before deleting it does. The undo queues nothing while the recording has an extraction job in any state, so a recording that fails is not tried again and again.
 
 ### D5. When the transcript's text is used
 

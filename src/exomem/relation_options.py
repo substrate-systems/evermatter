@@ -46,9 +46,9 @@ def ranked_options(
     accepts: Callable[[str], bool] | None = None,
     usage: Mapping[str, int] | None = None,
     tied: Collection[str] = frozenset(),
-    limit: int = MAX_OPTIONS,
+    limit: int | None = MAX_OPTIONS,
 ) -> list[dict[str, Any]]:
-    """Up to `limit` admissible relations, best first.
+    """Up to `limit` admissible relations, best first; every one when `limit` is None.
 
     A page kind of None (the note type cannot say what the page is, or the caller must not
     use it) never fits a declared endpoint, so a relation with endpoints is left out.

@@ -9571,6 +9571,19 @@ def borrow_query_resolver(
     return None
 
 
+def writer_resolver_is_resident(vault_root: Path) -> bool:
+    """Whether `writer_resolver_snapshot` has a built resolver to fork, so it walks no vault to answer.
+
+    A store-mode snapshot reads the resident corpus and builds from no disk, so only the corpus matters there
+    (`semantic_contract.corpus_is_resident`). A file-mode snapshot forks the shared resolver when it is current,
+    and otherwise proves the corpus by walking every Markdown path. This reads presence only and takes no lock,
+    because a build holds `_RESOLVER_LOCK` for the whole vault; a resolver that has since gone stale costs the
+    caller's budget, which bounds the walk.
+    """
+    root = Path(vault_root)
+    return find_corpus.store_serves(root) or _RESOLVER_CACHE.get(root) is not None
+
+
 def borrow_preview_resolver(vault_root: Path):
     """Borrow the current file-mode resolver without hashing or waiting for a build."""
     root = Path(vault_root)
