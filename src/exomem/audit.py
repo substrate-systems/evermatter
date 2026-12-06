@@ -1914,7 +1914,7 @@ def _sidecar_rows(
 ) -> tuple[list[tuple[object, ...]], int, str | None, str | None]:
     """Read at most one bounded census page without creating a sidecar.
 
-    A query that reads a protected table of the store names it `{source}` and passes it as `trusted_table`: the census
+    A query that reads a graph table of the store names it `{source}` and passes it as `trusted_table`: the census
     inventories suppressed rows that no request's visibility may cut, so it reads the table's trusted source.
     """
     import sqlite3
@@ -2057,14 +2057,14 @@ def semantic_recall_isolation_census(
         (
             "lexical",
             lexstore.lexical_path(vault_root),
-            "SELECT DISTINCT path FROM {source} WHERE path > ? ORDER BY path",
-            "pages",
+            "SELECT DISTINCT path FROM pages WHERE path > ? ORDER BY path",
+            None,
         ),
         (
             "lexical_units",
             lexstore.lexical_path(vault_root),
-            "SELECT DISTINCT parent_path FROM {source} WHERE parent_path > ? ORDER BY parent_path",
-            "semantic_units",
+            "SELECT DISTINCT parent_path FROM semantic_units WHERE parent_path > ? ORDER BY parent_path",
+            None,
         ),
         (
             "vector",

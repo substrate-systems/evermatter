@@ -834,7 +834,7 @@ def _delete_in_store(
         hashes = {page: hashlib.sha256(body).hexdigest() for page, body in stored.items()}
 
         # The links into the folder from outside it; a link between two of its pages moves with them.
-        checks = store_targets.inbound_links(root, pages, governed=True)
+        checks = store_targets.inbound_links(root, pages)
         counted = store_targets.visible_links(root, checks)
         inbound_total = 0
         inbound_samples: list[str] = []

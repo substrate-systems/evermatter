@@ -18,19 +18,12 @@ A page with a current row takes its set's level. A simple page whose row fails o
 stale route (D4): Python evaluates its stored subject under the current policy, once for each distinct
 subject, and `stale_level` decides the resulting scope set once for each distinct set. Any other page has no
 answering row and no named exception: it is absent, at level 0.
-
-A page cut (D9) outlives its request only in `_KEPT_CUTS`, whose key holds every input that the cut's statement
-reads: the store's rows at one stamp, the levels that the view decided from them, and what the stale route decides
-a stored subject from.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import threading
-from collections import OrderedDict
-from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -41,52 +34,6 @@ from .principal import RequestPrincipal, effective_principal
 if TYPE_CHECKING:
     import sqlite3
 
-
-class PageCut:
-    """The stored pages that one floor of a request's view admits, and a digest of their paths (D9).
-
-    A sidecar reader, which no governed view reaches, takes the cut in place of a decision for each page that the
-    store owns. The digest names the set's content and never the caller, so two callers with one cut share what a
-    reader keeps for it.
-    """
-
-    __slots__ = ("paths", "_digest")
-
-    def __init__(self, paths: frozenset[str]) -> None:
-        self.paths = paths
-        self._digest: str | None = None
-
-    @property
-    def digest(self) -> str:
-        """The digest of the paths, computed on first use: it sorts the whole set, and only a sidecar reader keys on
-        it (`vault_store.read.SidecarCut`). Two threads that race compute the same text."""
-        digest = self._digest
-        if digest is None:
-            text = "\0".join(sorted(self.paths)).encode("utf-8", "surrogatepass")
-            digest = self._digest = hashlib.blake2b(text, digest_size=16).hexdigest()
-        return digest
-
-
-#: Page cuts kept across requests: (vault, store stamp, epoch, fill, set levels, overrides, stale route's caller) ->
-#: the cut of each floor. The cuts' statement reads the store's rows, the view's four values and, on the stale route,
-#: the policy that the epoch digests and the caller's terms of `egress.scope_set_level`. So a caller whose levels
-#: change, a commit and a scope-set pass batch each read cuts of their own. Each entry holds path sets the size of the
-#: vault (the floors share their path strings), so the memo keeps the few that the callers of one process take.
-_KEPT_CUTS: OrderedDict[tuple, dict[str, PageCut]] = OrderedDict()
-_KEPT_CUTS_MAX = 8
-_KEPT_CUTS_LOCK = threading.Lock()
-
-
-def forget_cuts(vault_root: Path | None = None) -> None:
-    """Release the kept cuts of the vault at `vault_root`, or of every vault; the next request reads its cut again."""
-    with _KEPT_CUTS_LOCK:
-        if vault_root is None:
-            _KEPT_CUTS.clear()
-            return
-        # A key holds the root as its request named it, and a caller may name another spelling of the same vault.
-        root = Path(vault_root).resolve()
-        for key in [key for key in _KEPT_CUTS if Path(key[0]).resolve() == root]:
-            del _KEPT_CUTS[key]
 
 
 class AdmittedViewUnbuilt(RuntimeError):
@@ -115,8 +62,6 @@ class AdmittedView:
         self._indexable = None
         self._excluded: dict[str, bool] = {}
         self._lookups: dict = {}
-        #: The page cut of each floor read so far, kept until the request ends (`cut`).
-        self._cuts: dict[str, PageCut] = {}
         #: The caller the view was built for; None for the system view, which answers alike for every caller.
         self._who: RequestPrincipal | None = None
 
@@ -172,9 +117,8 @@ class AdmittedView:
             self._who = basis.who
             self._epoch = "" if current is None else current.epoch
             self._fill = fill
-            # Sorted, so one content gives one text, and a kept cut's key (`cut`) matches it.
-            self._sets = json.dumps(levels, sort_keys=True)
-            self._over = json.dumps(over, sort_keys=True)
+            self._sets = json.dumps(levels)
+            self._over = json.dumps(over)
             # The access file read once for the request; a fail-closed file excludes every path (`access`).
             self._indexable = access.indexable_filter(self._root)[1]
             self._built = True
@@ -199,7 +143,6 @@ class AdmittedView:
             self._stale_levels = {}
             self._excluded = {}
             self._lookups = {}
-            self._cuts = {}
             self._indexable = None
 
     def require_built(self) -> None:
@@ -243,16 +186,10 @@ class AdmittedView:
             raise AdmittedViewUnbuilt("the admitted view is not built for this request")
         # The host configuration and the registry storage lookups that the evaluation reads are kept for this view's
         # request: a worker thread holds no request scope of its own, and would read them again for every page.
-        # A statement calls this once for each stale page, so a subject that the process map holds answers before
-        # that scope is entered: the scope costs more than the hit, and a hit reads no lookup.
-        header = self._header
-        if header is None:
-            with state_paths.pinned_lookups(self._lookups):
-                header = self._header = page_admission.scope_header(self._root, basis.policy)
-        scopes = page_admission.kept_scopes(self._root, header, path, subject)
-        if scopes is page_admission.UNKNOWN:
-            with state_paths.pinned_lookups(self._lookups):
-                scopes = page_admission.subject_scopes(self._root, basis.policy, header, path, subject)
+        with state_paths.pinned_lookups(self._lookups):
+            if self._header is None:
+                self._header = page_admission.scope_header(self._root, basis.policy)
+            scopes = page_admission.subject_scopes(self._root, basis.policy, self._header, path, subject)
         if scopes is None:
             return egress.DISCLOSURE_MIN
         level = self._stale_levels.get(scopes)
@@ -269,43 +206,3 @@ class AdmittedView:
         if excluded is None:
             excluded = self._excluded[path] = not self._indexable(path)
         return excluded
-
-    def cut(self, floor: str, read: Callable[[], dict[str, frozenset[str]]], store: tuple | None = None) -> PageCut:
-        """The page cut at `floor` for this request, kept with the other floors' cuts until the view closes.
-
-        `read` reads the cut of every floor in one statement (`governed_views.page_cut`): each statement decides the
-        level of every stored page, so a request that takes a second floor reads nothing more. A worker of the request
-        reads at the request's revision, so the first reader's cuts answer for every thread. `store` names the stamp
-        of the rows that `read` reads. With it, cuts kept for the same stamp, the same levels and the same stale route
-        answer without the read, and the cuts read are kept for the next request. A cut's digest names its content, so
-        a kept cut also keeps what its readers keyed on the digest.
-        """
-        self.require_built()
-        with self._lock:
-            cut = self._cuts.get(floor)
-            if cut is not None:
-                return cut
-            basis = self._basis
-            # The stale route decides a stored subject under the epoch's policy for these terms of the caller alone.
-            route = None if basis is None else (
-                basis.who.audience_id, basis.purpose, tuple(sorted(basis.denied)), basis.grants_hash,
-            )
-            key = None if store is None else (
-                str(self._root), store, self._epoch, self._fill, self._sets, self._over, route,
-            )
-            cuts = None
-            if key is not None:
-                with _KEPT_CUTS_LOCK:
-                    cuts = _KEPT_CUTS.get(key)
-                    if cuts is not None:
-                        _KEPT_CUTS.move_to_end(key)
-            if cuts is None:
-                cuts = {name: PageCut(paths) for name, paths in read().items()}
-                if key is not None:
-                    with _KEPT_CUTS_LOCK:
-                        _KEPT_CUTS[key] = cuts
-                        _KEPT_CUTS.move_to_end(key)
-                        while len(_KEPT_CUTS) > _KEPT_CUTS_MAX:
-                            _KEPT_CUTS.popitem(last=False)
-            self._cuts.update(cuts)
-            return cuts[floor]
