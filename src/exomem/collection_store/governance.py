@@ -1078,8 +1078,9 @@ class ReleaseCache:
         self.view_decisions = self.view_hits = 0
         self.last_drop = self.kept_key_digest = None
         self.pending = None
-        #: The collections whose view rows (projection state, holds) the open transaction wrote, which no
-        #: collection state, row decision or membership reads; `wrote_views` fills it, `begin` empties it.
+        #: The collections whose projection state rows (in-place hold marks included) the open transaction
+        #: wrote, which no collection state, row decision or membership reads; `wrote_views` fills it, `begin`
+        #: empties it. Hold records are collection state and take `touch`.
         self.views_written = set()
         self.replacements = {}
         self.observed = self._stamp()
@@ -1240,11 +1241,13 @@ class ReleaseCache:
             self.pending.setdefault(cid, set()).add(identity)
 
     def wrote_views(self, cid):
-        """Name a collection whose view rows (projection state, holds) this transaction may write.
+        """Name a collection whose projection state rows (in-place hold marks included) this transaction may write.
 
-        It is `touch` for the kept view decisions alone. A view write moves no collection state, row
-        decision or membership, so naming it with `touch` would also rebuild that collection's state at
-        `finish`. A superset of the written collections is safe; a missing one keeps a stale decision.
+        It is `touch` for the kept view decisions alone. A projection state write moves no collection state,
+        row decision or membership, so naming it with `touch` would also rebuild that collection's state at
+        `finish`. Hold records (`held_candidates`) are collection state: they take `touch`. The cache trusts
+        the names and checks none: a superset of the written collections is safe; a missing one keeps a
+        stale decision, which can release bytes that a fresh decision withholds.
         """
         if self.pending is not None:
             self.views_written.add(cid)
@@ -2925,7 +2928,11 @@ class OperationAuthorization:
         # stamp and the store, this connection's or another's, stayed there throughout.
         if (key is not None and keepable and self.undecided == undecided and cache.pending is None
                 and not cache.unmanaged and stamp == cache.observed == cache._stamp()):
-            owner = self.projection_ownership().owner(self.root, path)
+            try:
+                owner = self.projection_ownership().owner(self.root, path)
+            except _PROJECTION_RELEASE_ERRORS:
+                # An owner that cannot be read leaves the decision unkept; the decision itself stands.
+                return decision
             value = (decision, stamp[1:], None if owner is None else owner["collection_id"])
             cache._remember(cache.projections, key, value, _MAX_CACHED_SUBJECTS)
         return decision

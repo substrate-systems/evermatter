@@ -1807,8 +1807,9 @@ class CollectionWriter:
             visited_parents = set()
             history_pages = {}
             refused = {}
-            # Every write below is of a window path's collection, or of the history sweep's: its projection
-            # state, its holds, the history pages that it queues. Naming the whole window, skipped rows too, is safe.
+            # Every write below is of a window path's collection, or of the history sweep's: its projection state
+            # (in-place hold marks included) and the history pages that it queues; a hold record that it stores takes
+            # `touch` (`_store_view_correction`). Naming the whole window, skipped rows too, is safe.
             cache = self.handle.release_cache
             for cid in {row["collection_id"] for row in rows}:
                 cache.wrote_views(cid)
