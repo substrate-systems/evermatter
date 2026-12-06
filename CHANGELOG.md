@@ -5,6 +5,50 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.228.0](https://github.com/substrate-systems/evermatter/compare/v0.227.0...v0.228.0) (2026-12-06)
+
+
+### Features
+
+* **cloud:** restore one original from a backup without writing into the cell ([#3733](https://github.com/substrate-systems/evermatter/issues/3733)) ([ba22cfe](https://github.com/substrate-systems/evermatter/commit/ba22cfef6e578b4bd706a42608e8f5b3cb100be1))
+* **entities:** keep links when entity pages are created or change kind ([#3756](https://github.com/substrate-systems/evermatter/issues/3756)) ([8f7b013](https://github.com/substrate-systems/evermatter/commit/8f7b013c2a7fee21d277cdbbfd692101dbde12f0))
+* **layout:** create new vaults in the root layout, with flat areas, unique title names and short links ([#2911](https://github.com/substrate-systems/evermatter/issues/2911)) ([ec3b518](https://github.com/substrate-systems/evermatter/commit/ec3b518fa2f57d8f818fa6a77014e1560707d791))
+* list Evermatter Cloud in the MCP Registry beside the local package ([#3788](https://github.com/substrate-systems/evermatter/issues/3788)) ([6683f89](https://github.com/substrate-systems/evermatter/commit/6683f89b1167ad8ead69f5e925450da8d597dfb1))
+* **media:** link a saved transcript to its recording ([#3727](https://github.com/substrate-systems/evermatter/issues/3727)) ([f9cd322](https://github.com/substrate-systems/evermatter/commit/f9cd3221d6fcdc72579a812b5c04bd16126a933c))
+* **ocr:** read Japanese and Cyrillic photo text a second time with RapidOCR ([#3751](https://github.com/substrate-systems/evermatter/issues/3751)) ([e72bc81](https://github.com/substrate-systems/evermatter/commit/e72bc81798d46df1e6d6764274ea05f9ee64a8c8))
+* **records:** keep the tables of a saved export as Records ([#3726](https://github.com/substrate-systems/evermatter/issues/3726)) ([565e913](https://github.com/substrate-systems/evermatter/commit/565e913beac3417d799a4374a96aa6c6ff6bd096))
+* **store:** admit restricted reads from one page cut per request ([#3771](https://github.com/substrate-systems/evermatter/issues/3771)) ([73cfce8](https://github.com/substrate-systems/evermatter/commit/73cfce8ff6f29f15f321eab014d491e1c6f14d81))
+* **store:** convert collections on store-mode vaults ([#3747](https://github.com/substrate-systems/evermatter/issues/3747)) ([c66864a](https://github.com/substrate-systems/evermatter/commit/c66864ac6e3d06f8d760db9752f5045c23bc2127))
+* **vocabulary:** warn when a new relation inherits its direction ([#3724](https://github.com/substrate-systems/evermatter/issues/3724)) ([a870b57](https://github.com/substrate-systems/evermatter/commit/a870b5776007beb126996eefe8266ec16bcdabaf))
+
+
+### Bug Fixes
+
+* **bench:** leave a search index rebuild out of the outcome suite's case check ([#3742](https://github.com/substrate-systems/evermatter/issues/3742)) ([8f97787](https://github.com/substrate-systems/evermatter/commit/8f97787b8aa17fabbc65a75952edd511ffcf3604))
+* **bench:** serve the vault suite's copy in store mode and wait for whole recall ([#3761](https://github.com/substrate-systems/evermatter/issues/3761)) ([55520a6](https://github.com/substrate-systems/evermatter/commit/55520a666ae418628f37e8dab45ff1ba4a0ed41a))
+* **bootstrap:** tell the agent when due items run out of time ([#3709](https://github.com/substrate-systems/evermatter/issues/3709)) ([30493b6](https://github.com/substrate-systems/evermatter/commit/30493b67fe05d2f187fceab5f173a5b41af41907))
+* **identity:** finish the change-log follow-ups and hold publication at two leftover copies ([#3746](https://github.com/substrate-systems/evermatter/issues/3746)) ([4ca04ae](https://github.com/substrate-systems/evermatter/commit/4ca04ae377f91c14d846ff3efc195097ed9b488d))
+* **media:** bind the vault's layout in the media, sensor and video-frame children ([#3781](https://github.com/substrate-systems/evermatter/issues/3781)) ([7898fa8](https://github.com/substrate-systems/evermatter/commit/7898fa8fc52d9f2024f7ce991d209480b5d4b272))
+* **media:** let a removed transcript link give the recording its own text ([#3780](https://github.com/substrate-systems/evermatter/issues/3780)) ([5a06ff2](https://github.com/substrate-systems/evermatter/commit/5a06ff29b40da0b6e51f1bec7832a3bcda013439))
+* **media:** stop the offload scan from re-reading every note on each pass ([#3763](https://github.com/substrate-systems/evermatter/issues/3763)) ([ff26327](https://github.com/substrate-systems/evermatter/commit/ff26327d2d7c41b787a64eb27d28577eaad8e359))
+* **planning:** name each failing core field, scaffold them, and ship a Planning example ([#3735](https://github.com/substrate-systems/evermatter/issues/3735)) ([58d625d](https://github.com/substrate-systems/evermatter/commit/58d625d1f9c05c17f39214d6ed363e601c29225a))
+* **plugins:** name the client plugin evermatter ([#3346](https://github.com/substrate-systems/evermatter/issues/3346)) ([017a1d7](https://github.com/substrate-systems/evermatter/commit/017a1d7b2adbd228577485f8d2e1a006cb3848d0))
+* **recall:** keep plans withheld from a reader out of its recall map ([#3734](https://github.com/substrate-systems/evermatter/issues/3734)) ([7cfe945](https://github.com/substrate-systems/evermatter/commit/7cfe9455e85c0789a51b76b3c99e04aae77341a0))
+* **recall:** keep standing preferences and positions in recall after a restart on an inherited link graph ([#3762](https://github.com/substrate-systems/evermatter/issues/3762)) ([e7dd665](https://github.com/substrate-systems/evermatter/commit/e7dd6659f774b5981a2ac62a45690781079ecb2d))
+* **records:** end a queued save that the schema refused as that refusal ([#3783](https://github.com/substrate-systems/evermatter/issues/3783)) ([6e841d2](https://github.com/substrate-systems/evermatter/commit/6e841d2275e03319b8243543b2f78d8e80c21181))
+* **records:** wait out a brief store lock when a read looks up its collection ([#3753](https://github.com/substrate-systems/evermatter/issues/3753)) ([5fe3851](https://github.com/substrate-systems/evermatter/commit/5fe385157bc99836be2b3ac38d944c7f2f490a76))
+* **saves:** let saves through on a busy service and say what to send next ([#3757](https://github.com/substrate-systems/evermatter/issues/3757)) ([fd0cf9a](https://github.com/substrate-systems/evermatter/commit/fd0cf9a61b552483738b80f5a34c24e4281b8a23))
+* **saves:** mark advice that a closed collector strands, and bound the rebuilds of an always-failing delta ([#3764](https://github.com/substrate-systems/evermatter/issues/3764)) ([b4500d4](https://github.com/substrate-systems/evermatter/commit/b4500d433e135efe9b906f2d6725513832e6de4e))
+* **store:** ask the store, not the disk, before a manifest save or a page backfill ([#3749](https://github.com/substrate-systems/evermatter/issues/3749)) ([6c9dc33](https://github.com/substrate-systems/evermatter/commit/6c9dc330a9dbeaf0774567d40de9de2eee55fe32))
+* **store:** read a just-saved page by its id while derivation catches up ([#3752](https://github.com/substrate-systems/evermatter/issues/3752)) ([4ac1e35](https://github.com/substrate-systems/evermatter/commit/4ac1e35aea978182fcfed7fbaea5d93a48fd7537))
+* **store:** stop saves waiting on resolver rebuilds and re-derive passes ([#3769](https://github.com/substrate-systems/evermatter/issues/3769)) ([c274e60](https://github.com/substrate-systems/evermatter/commit/c274e603a91b37bb01a4ede723d4318382e69609))
+* **writes:** refuse a save its own arguments condemn before it waits, on every path ([#3737](https://github.com/substrate-systems/evermatter/issues/3737)) ([380fd32](https://github.com/substrate-systems/evermatter/commit/380fd325cd58d11c8bea1a8e67c7a95961ee2992))
+
+
+### Performance
+
+* **saves:** work out a save's follow-up advice after it commits ([#3671](https://github.com/substrate-systems/evermatter/issues/3671)) ([8c742ea](https://github.com/substrate-systems/evermatter/commit/8c742ea69cd706a49be8e0b75baac5b23803ac31))
+
 ## [0.227.0](https://github.com/substrate-systems/evermatter/compare/v0.226.0...v0.227.0) (2026-12-05)
 
 
