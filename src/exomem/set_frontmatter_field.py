@@ -481,15 +481,10 @@ def set_pointer_field(
     old_value = front.get(field)
     value = _governed_enum_value(field, value, page_type=front.get("type"), page=(vault_root, rel_path, front))
     project_plan = _plan_project_keys(vault_root, field, value)
-    changes = {field: value}
+    changes = _with_coupled_fields(vault_root, front, {field: value})
     # Imported here: the module brings the media stack, which a server start does not load.
     from . import transcript_links
 
-    if field == transcript_links.TRANSCRIPTS and transcript_links.MATCHED in front:
-        # A link the person removed leaves the comparison's list too, or it would still count as a link.
-        changes[transcript_links.MATCHED] = transcript_links.unmatched(
-            vault_root, front, transcript_links.links_in(value)
-        )
     try:
         after = splice_markdown_frontmatter(text, changes)
         write = pointer_write.plan(
@@ -673,6 +668,21 @@ def _land_pointer_write(
     return _Landed(semantic=committed.as_dict(), record_id=record_id, warnings=warnings)
 
 
+def _with_coupled_fields(vault_root: Path, front: Mapping[str, Any], changes: Mapping[str, Any]) -> dict[str, Any]:
+    """`changes` with the fields that a pointer write changes together with them, so that a sealed preview of the
+    write (`apply_pointer_patch`) and the write itself (`set_pointer_field`) land the same bytes."""
+    coupled = dict(changes)
+    # Imported here: the module brings the media stack, which a server start does not load.
+    from . import transcript_links
+
+    if transcript_links.TRANSCRIPTS in changes and transcript_links.MATCHED in front:
+        # A link the person removed leaves the comparison's list too, or it would still count as a link.
+        coupled[transcript_links.MATCHED] = transcript_links.unmatched(
+            vault_root, front, transcript_links.links_in(changes[transcript_links.TRANSCRIPTS])
+        )
+    return coupled
+
+
 def apply_pointer_patch(
     vault_root: Path, rel_path: str, text: str, fields: Mapping[str, Any]
 ) -> str:
@@ -697,7 +707,7 @@ def apply_pointer_patch(
         for field, value in fields.items()
     }
     try:
-        return splice_markdown_frontmatter(text, values)
+        return splice_markdown_frontmatter(text, _with_coupled_fields(vault_root, front, values))
     except FrontmatterSpliceError as error:
         raise SetFrontmatterError(error.code, error.reason) from error
 

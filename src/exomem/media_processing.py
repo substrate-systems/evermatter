@@ -1047,7 +1047,17 @@ def _needs_reconciliation(
         if digest is not None:
             preview_intents[binary] = sidecar, digest
     if _is_completed_sidecar_shape(vault, binary, frontmatter, body, media_type):
-        return store is not None and store.has_pending_ocr(binary)
+        if store is not None and store.has_pending_ocr(binary):
+            return True
+        # A link removed in the file itself, from the transcript that supplied the text, asks for the recording's
+        # own transcription (D4); only such a page, with no job for its recording, reaches that check.
+        from . import transcript_links
+
+        return (
+            transcript_links.TEXT_FROM in frontmatter
+            and transcript_links.undo_due(vault, frontmatter)
+            and (store is None or not store.has_binary(binary))
+        )
     if _is_pending_sidecar_shape(vault, binary, frontmatter, media_type):
         if not media_engines.stage_enabled(media_type):
             return False  # waits for its engine; nothing to queue until it is enabled

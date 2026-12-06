@@ -207,13 +207,31 @@ def supplied_recording(vault: Path, speech, *, second_version: bool = False):
 
 
 def unlink(vault: Path, recording, kept: list[str]) -> None:
-    """A person's agent removes links from the recording's page, as a confirmed curation edit does."""
-    from exomem import set_frontmatter_field
+    """A person's agent removes links from the recording's page by a curation edit, the route that an append-only
+    Evidence page offers: it proposes the edit, the person confirms it, and it applies the sealed bytes."""
+    from exomem import curation
 
-    set_frontmatter_field.set_pointer_field(
-        vault, path=Path(recording.sidecar_path).as_posix(), field="transcripts", value=kept,
-        why="these subtitles belong to another recording", expected_hash=None,
+    rel = Path(recording.sidecar_path).as_posix()
+    step = {
+        "step_id": "unlink-transcript",
+        "kind": "edit",
+        "args": {
+            "path": rel,
+            "why": "these subtitles belong to another recording",
+            "operation": {
+                "kind": "patch_frontmatter", "field": "transcripts", "value": kept,
+                "expected_hash": vault_module.content_hash((vault / rel).read_text(encoding="utf-8")),
+            },
+        },
+    }
+    proposed = curation.propose(vault, {"version": 1, "title": "Unlink a transcript", "steps": [step]})
+    result = curation.apply(
+        vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"],
+        expected_plan_fingerprint=proposed["plan_fingerprint"], why="The person confirmed it.",
     )
+    while result["phase"] == "executing":
+        result = curation.resume(vault, run_id=proposed["run_id"], plan_id=proposed["plan_id"])
+    assert result["phase"] == "completed", result
 
 
 @needs_decoder
@@ -281,7 +299,7 @@ def test_removing_the_link_in_the_file_itself_queues_the_same_transcription(vaul
     sidecar.write_text(content.replace(f'transcripts: ["{link(subtitles)}"]', "transcripts: []", 1), encoding="utf-8")
     assert page(vault, recording)[0]["transcripts"] == []
 
-    media_processing.reconcile_media(vault, vault / recording.path, explicit=False)
+    media_processing.reconcile_all_media(vault)  # the sweep a running service makes, not a call for this file
     queued = media_jobs.MediaJobStore(vault).get_by_binary(vault / recording.path)
     assert queued is not None and queued.do_ocr and queued.reprocess
 
