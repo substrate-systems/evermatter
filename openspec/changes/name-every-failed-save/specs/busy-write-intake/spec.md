@@ -86,7 +86,7 @@ After its count line, the `save_notice` SHALL name up to five failed saves of th
 
 ### Requirement: A later applied save to the same target clears a named failure
 
-A failed save SHALL leave the notice when a later save to its target applies, from any scope of the same client registration whose caller may read stored details, if its declared effect is `create`, `update` or an `append` that names one item. An `append` to a whole note or collection SHALL leave only by its own resend, a redeem or the person's dismissal. A caller that may not read stored details SHALL clear only its own scope. A not-confirmed save SHALL NOT clear by a later save.
+A failed save SHALL leave the notice when a later save to its target applies, from any scope of the same client registration whose caller may read stored details, if both saves are a `create`, an `update` or an `append` to one named row. Any other failed save SHALL leave only when its own call is sent again and applies, or by the person's dismissal. A caller that may not read stored details SHALL clear only its own scope. A not-confirmed save SHALL NOT clear.
 
 #### Scenario: A later sign-in's corrected save clears the earlier login's failure
 
@@ -102,7 +102,22 @@ A failed save SHALL leave the notice when a later save to its target applies, fr
 #### Scenario: An unrelated observation does not clear a failed one
 
 - **WHEN** a queued observation added to a note ends failed and a later observation is added to the same note and applies
-- **THEN** the notice still names the failed observation and says that a later save does not clear it
+- **THEN** the notice still names the failed observation and says that the agent can prepare its dismissal once it has sent the corrected line
+
+#### Scenario: An observation does not clear a failed edit of the same note
+
+- **WHEN** a queued edit of a note ends failed and an observation is then added to that note and applies
+- **THEN** the notice still names the failed edit
+
+#### Scenario: A second episode on a subject does not clear a failed one
+
+- **WHEN** a refused episode names a subject and a later episode on that subject applies
+- **THEN** the notice still names the refused episode
+
+#### Scenario: The same call sent again clears a queued failure
+
+- **WHEN** a queued observation ends failed and the same call is then sent again and applies
+- **THEN** the sender's next notice names no failure
 
 #### Scenario: A caller that may not read stored details clears only its own
 
@@ -116,7 +131,7 @@ A failed save SHALL leave the notice when a later save to its target applies, fr
 
 ### Requirement: A named line says only what the agent can do with that save
 
-A named line SHALL say to fix the cause and send the save again, and that a save to the same place clears it, only for a save that a later save clears. For any other failed save, the line SHALL say that the person must dismiss it in review, and that sending it again does not clear the notice. For a not-confirmed save, the line SHALL tell the agent to read the target and check whether the save landed before it sends anything.
+A named line SHALL say to fix the cause and send the save again, and that a save to the same place clears it, only for a save that a later save clears. For any other failed save, the line SHALL say to send the corrected line, and that the agent can then prepare the dismissal of this one for the person to confirm. For a not-confirmed save, the line SHALL tell the agent to read the target and check whether the save landed before it sends anything.
 
 #### Scenario: A save that clears says to send it again
 
@@ -129,10 +144,10 @@ A named line SHALL say to fix the cause and send the save again, and that a save
 - **WHEN** a queued record add ends failed because a value had the wrong type and the collection kept the row as a held candidate
 - **THEN** its line names the field and says to send it again with the held candidate's identifier and the corrected value
 
-#### Scenario: A save that does not clear says who dismisses it
+#### Scenario: A save that does not clear says how it is dismissed
 
 - **WHEN** a failed save has no recorded target
-- **THEN** its line says that the person must dismiss it in review and that sending it again does not clear the notice
+- **THEN** its line says to send the corrected line and that the agent can then prepare the dismissal of this one for the person to confirm
 
 #### Scenario: A not-confirmed save says to check first
 

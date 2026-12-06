@@ -79,8 +79,8 @@ class Named:
     held: str | None
     #: When a kept save was told to its sender; the notice names it once its grace has ended.
     told_at: float | None
-    #: Whether a later applied save to the same target clears this one. A save with no recorded target
-    #: or an unknown effect does not clear that way, so its line tells the person to dismiss it.
+    #: Whether a later applied save to the same target clears this one. A save with no recorded target, or one
+    #: that no other save stands in for, does not clear that way, so its line asks for the corrected line.
     clearable: bool = False
 
 
@@ -112,7 +112,7 @@ def _named_line(save: Named) -> str:
         fix = _HELD.format(held=_clip(save.held))
         how = f"{fix} {_CLEARS_AFTER}" if save.clearable else f"{fix} {_DISMISS}"
     else:
-        how = _CLEARS if save.clearable else f"{_RESEND} {_DISMISS}"
+        how = _CLEARS if save.clearable else _RESEND
     return f"Not saved: {what}.{' ' + reason if reason else ''} {how}"
 
 
@@ -123,9 +123,10 @@ _CLEARS = f"Fix that and send it again. {_CLEARS_AFTER}"
 #: What a line says of a refused Records save whose candidate the collection kept: the value to correct is named by
 #: the refusal, and the held argument releases the candidate with the correction.
 _HELD = "The refused row is kept as a held candidate: send it again with held={held} and the corrected value."
-#: What a line says of a save that no later save clears, an added observation for one: a new save is the way to
-#: still make the change, and only the person's dismissal ends this notice.
-_RESEND = "If the change is still wanted, send it again; that does not clear this notice."
+#: What a line says of a save that no other save to its place clears, an added observation for one. The same call
+#: sent again and landed clears it, so the line speaks of the corrected one, which only the person's dismissal ends.
+_RESEND = ("If the change is still wanted, send the corrected line; then I can prepare the dismissal of this one for "
+           "you to confirm.")
 #: What a line says for a save that nothing but its owner clears (the agent prepares, the person confirms).
 _DISMISS = "The person must dismiss it in review; the diagnostics line below holds its reference."
 
@@ -401,9 +402,9 @@ def _named(conn: sqlite3.Connection, scope: str, *, own: bool, failed: bool, kep
     reason = "".join(f", CASE WHEN json_valid(intake.error) THEN json_extract(intake.error, '$.{path}') END "
                      f"AS {field}" for field, path in (("code", "code"), ("message", "message"),
                                                         ("remediation", "remediation"), ("held", "held.held_id")))
-    # A later save to the row's target clears it only where the row recorded a target, its effect is known and a
-    # later save answers that effect (`write_intake_kept.CLEARED_BY_A_LATER_SAVE`).
-    answered = write_intake_kept.clearing_effect_sql(conn, "intake")
+    # A later save to the row's target clears it only where the row recorded a target and a later save may stand in
+    # for it (`Custody.answerable`); any other row clears by its own call sent again, or by the person's dismissal.
+    answered = write_intake_kept.answerable_sql(conn, "intake")
     columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, "
                f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
                f"intake.target_collection IS NOT NULL AND intake.target_item IS NOT NULL AND {answered} AS targeted, "

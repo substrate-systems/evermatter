@@ -107,6 +107,16 @@ class Custody:
         """The values of the target paths in `arguments`, None where a path is absent."""
         return tuple(_value_at(arguments, path) for path in self.target)
 
+    @property
+    def answerable(self) -> bool:
+        """Whether a later save to the same target key stands in for this one, and this one for it.
+
+        A `create` or an `update` writes what its key names, so a later one to that key is the correction. An `append`
+        stands in only where its key names one row of a collection (`profile`). Any other append is one of many
+        independent additions under its key: a whole note's observation, or an episode's subject.
+        """
+        return self.effect != "append" or self.profile is not None
+
     def names_row_by_key_alone(self, arguments: Mapping[str, Any]) -> bool:
         """Whether an edit of a row stated no version of it: a key, with no versioned id and no `as_sent` guard.
 

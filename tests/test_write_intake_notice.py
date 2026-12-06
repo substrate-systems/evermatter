@@ -487,7 +487,7 @@ def test_a_save_settled_as_not_landed_is_cleared_only_by_a_save_from_its_own_log
 
     assert "A later save to the same place clears it" in line_for(_login("login-a"))
     assert "A later save to the same place clears it" not in line_for(_login("login-b"))
-    assert "must dismiss it" in line_for(_login("login-b"))
+    assert "prepare the dismissal of this one" in line_for(_login("login-b"))
 
 
 def _wait_for_recorded_target(vault: Path) -> None:
@@ -567,7 +567,100 @@ def test_an_unrelated_observation_on_the_same_note_does_not_clear_a_failed_obser
     assert failed["error"]["code"] == "STALE_PAGE_REVISION"
     assert _counts(notice) == "1 save failed; see review."
     named = next(line for line in notice.splitlines() if line.startswith("Not saved"))
-    assert "does not clear this notice" in named and "A later save to the same place clears it" not in named
+    assert "send the corrected line; then I can prepare the dismissal" in named
+    assert "A later save to the same place clears it" not in named
+
+
+_OTHER_PAGE = "Knowledge Base/Notes/Insights/autovacuum-thresholds-prevent-table-bloat.md"
+
+
+def _queue_a_save_that_fails_because_its_page_went_missing(
+    vault: Path, holder, monkeypatch, command, call, sender,
+):
+    """Queue `call` on `_OTHER_PAGE` behind a held replay, take the page away until the replay has refused it, then
+    put the page back. Returns the failed save's view once its target is recorded."""
+    first, paused = test_write_intake._queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    page = vault / _OTHER_PAGE
+    away = page.with_name(page.name + ".away")
+    try:
+        queued = test_write_intake._send(command, vault, call, principal=sender)
+        page.rename(away)
+    finally:
+        paused.set()
+    test_write_intake._wait_for_state(vault, first, "applied")
+    failed = test_write_intake._wait_for_state(vault, queued["queued_write"]["ref"], "failed")
+    away.rename(page)
+    _wait_for_recorded_target(vault)
+    return failed
+
+
+def test_an_observation_on_a_note_does_not_clear_a_failed_edit_of_that_note(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a failed edit of a page was cleared by any observation that later landed on the same page, because both
+    saves are keyed to the whole page and the later one was never checked; the person never learned the edit was lost."""
+    sender = _login("login-a")
+    _, holder = managers
+    edit = test_write_intake._command("edit_memory")
+    failed = _queue_a_save_that_fails_because_its_page_went_missing(
+        vault, holder, monkeypatch, edit, {
+            "path": _OTHER_PAGE, "why": "a source corrected the threshold",
+            "operation": {"kind": "replace_string", "old_string": "autovacuum", "new_string": "auto-vacuum"}}, sender)
+
+    assert _counts(_notice_for(vault, sender)) == "1 save failed; see review."
+
+    test_write_intake._send(test_write_intake._command("observe_memory"), vault, {
+        **test_write_intake._ADD_TO_THE_FLAG_PAGE, "path": _OTHER_PAGE, "content": "Tune per table"},
+                            principal=sender)
+
+    notice = _notice_for(vault, sender)
+    assert failed["state"] == "failed"
+    assert notice is not None and _counts(notice) == "1 save failed; see review."
+    assert "edit_memory" in notice
+
+
+def test_a_second_episode_on_a_subject_does_not_clear_a_failed_one(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: an episode's subject was read as a named item, so the next episode on that subject cleared a refused
+    one, though each episode is its own save and the refused one was never written."""
+    who = _login("login-a")
+    episode = test_write_intake._command("episode_memory")
+    first = {"action": "record", "episode": "ep-0123456789abcdef0123456789abcdef", "subject": "Rollout review",
+             "summary": "Reviewed the rollout steps."}
+    again = {**first, "summary": "Reviewed the rollback steps."}
+    with request_scope(who):
+        captured = kept.capture(vault, episode, first)
+        kept.keep(vault, captured.attempted({
+            "code": "SCHEMA_ENUM", "message": "sensitivity: 'secret' is not a declared value",
+            "remediation": "Use a declared sensitivity."}), bound=2)
+        _end_every_grace(vault)
+        assert _counts(_notice_for(vault, who)) == "1 save failed; see review."
+
+        kept._settle_resend(vault, episode, again, None)  # noqa: SLF001
+
+    notice = _notice_for(vault, who)
+    assert notice is not None and _counts(notice) == "1 save failed; see review."
+
+
+def test_a_queued_observation_that_failed_is_cleared_when_the_same_call_is_sent_again_and_lands(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a whole-note addition that failed in the queue stayed named after the agent sent the identical call
+    again and it landed, because only a kept save's own resend closed its row and a queued failure keeps none."""
+    sender = _login("login-a")
+    _, holder = managers
+    observe = test_write_intake._command("observe_memory")
+    call = {**test_write_intake._ADD_TO_THE_FLAG_PAGE, "path": _OTHER_PAGE, "content": "Tune per table"}
+    failed = _queue_a_save_that_fails_because_its_page_went_missing(vault, holder, monkeypatch, observe, call, sender)
+    assert _counts(_notice_for(vault, sender)) == "1 save failed; see review."
+
+    # Another idempotency scope: in the failed save's own, the same call is answered with that save's receipt.
+    test_write_intake._send(observe, vault, call, scope="principal:session-b", principal=sender)
+
+    assert failed["state"] == "failed"
+    assert "Tune per table" in (vault / _OTHER_PAGE).read_text(encoding="utf-8")
+    assert _notice_for(vault, sender) is None
 
 
 def test_a_queued_add_that_the_collection_held_for_a_value_type_names_its_field_and_release_call(
@@ -624,10 +717,10 @@ def test_a_store_that_cannot_be_read_for_queued_failures_logs_it_and_clears_the_
         queued_key = tuple(conn.execute("SELECT target_collection, target_item FROM intake WHERE id = 'q1'").fetchone())
         kept_key = tuple(conn.execute("SELECT target_collection, target_item FROM intake WHERE kept_custody = 1")
                          .fetchone())
-        readable = kept._supersedable(conn, queued_key, scope, None)  # noqa: SLF001
+        readable = kept._supersedable(conn, queued_key, scope, None, answers=True, leaf={})  # noqa: SLF001
         with caplog.at_level(logging.WARNING, logger=kept.log.name):
-            locked = kept._supersedable(_Locked(conn), queued_key, scope, None)  # noqa: SLF001
-        kept_alone = kept._supersedable(_Locked(conn), kept_key, scope, None)  # noqa: SLF001
+            locked = kept._supersedable(_Locked(conn), queued_key, scope, None, answers=True, leaf={})  # noqa: SLF001
+        kept_alone = kept._supersedable(_Locked(conn), kept_key, scope, None, answers=True, leaf={})  # noqa: SLF001
 
     assert [row for row, _scope in readable] == ["q1"] and locked == []
     assert len(kept_alone) == 1
@@ -649,7 +742,7 @@ def test_each_named_line_tells_the_agent_only_what_it_can_do_with_that_save(
 
     said = {line.split('"')[1]: line for line in notice if line.startswith(("Not saved", "Not confirmed"))}
     assert "A later save to the same place clears it" in said["Keyed note"]
-    assert "clears it" not in said["Unkeyed note"] and "must dismiss it" in said["Unkeyed note"]
+    assert "clears it" not in said["Unkeyed note"] and "prepare the dismissal of this one" in said["Unkeyed note"]
     assert "send it again" not in said["Unconfirmed note"] and "check whether it did" in said["Unconfirmed note"]
     assert not any(code in line for line in said.values() for code in ("SCHEMA_ENUM", keyed, unkeyed, unconfirmed))
     for ref in (keyed, unkeyed, unconfirmed):
