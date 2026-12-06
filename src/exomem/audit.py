@@ -124,7 +124,7 @@ import sys
 import threading
 import unicodedata
 import weakref
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -3783,6 +3783,11 @@ def _check_unprocessed_sources(
                 # Every note that compiles it is live; the Source text moved on after its last edit.
                 headline = "Source's compiled note is outdated"
                 what = f"{len(outdated)} note(s) to revise in place against its current text"
+            elif outdated:
+                # An outdated note is live, so "no live note compiles it" would be false for it: say each reason's count.
+                others = Counter(item.reason for item in failing if item.reason != source_coverage.OUTDATED)
+                counted = ", ".join(f"{count} {reason} derivative(s)" for reason, count in sorted(others.items()))
+                what = f"{len(outdated)} note(s) to revise in place against its current text, plus {counted}"
         else:
             what = "nothing compiled from it yet"
         rows.append(
@@ -3820,7 +3825,6 @@ def _check_single_language_transcripts(
     from . import media_processing
 
     type_basis = note_types.Basis(vault_root)
-    bases = media_processing.language_check_bases()  # read once for the run, not once per page
     rows: list[AuditFinding] = []
     for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
@@ -3831,7 +3835,7 @@ def _check_single_language_transcripts(
             continue
         if frontmatter.get("processing_state") not in (None, "completed"):
             continue
-        review = media_processing.one_language_transcript_review(frontmatter, bases)
+        review = media_processing.one_language_transcript_review(frontmatter)
         if review is None:
             continue
         derivatives = source_coverage._entries(frontmatter.get("ingested_into"))

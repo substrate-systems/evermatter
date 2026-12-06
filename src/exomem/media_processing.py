@@ -7,6 +7,7 @@ durable media job.  Model-backed extraction remains the worker's responsibility.
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
 import json
 import logging
@@ -1550,17 +1551,31 @@ def _speech_recorded(frontmatter: Mapping) -> bool:
     return not any(str(key).startswith("asr_") for key in frontmatter) and _review_engine(frontmatter) != "unknown"
 
 
-def language_check_bases() -> dict[str, tuple[str, dict]]:
-    """The speech model and the check settings that a recorded language check must match, by engine family.
+# Cached for the process: the policy ships inside the package, so it cannot change under a running process,
+# and a caller over many pages (the audit, compile proposals) must not parse it once per page.
+@functools.cache
+def _speech_policy() -> tuple[Mapping[str, tuple[str, dict]], bool]:
+    """What a review reads of the speech policy; treat it as read-only.
 
-    A run over many pages reads this once and passes it to `one_language_transcript_review`.
+    The model and check settings that a recorded language check must match, by engine family, and
+    whether the ONNX engine decodes per window (`decoding.per_window`).
     """
-    from . import extract, onnx_asr_runtime
+    from . import extract, media_models, onnx_asr_runtime
 
-    return {
+    bases = {
         ENGINE_FASTER_WHISPER: extract.FasterWhisperBackend.check_basis(),
         ENGINE_ONNX: onnx_asr_runtime.OnnxWhisperBackend.check_basis(),
     }
+    return bases, onnx_asr_runtime.per_window_enabled(media_models.model_spec("speech")["decoding"])
+
+
+def _engine_decodes_per_window(engine: str) -> bool:
+    """Whether a speech engine family detects each window's language, which a `check_languages` reprocess needs."""
+    from . import extract
+
+    if engine == ENGINE_ONNX:  # a switch in the speech policy, not a property of the engine
+        return _speech_policy()[1]
+    return {ENGINE_FASTER_WHISPER: extract.FasterWhisperBackend, ENGINE_MLX: extract.MlxWhisperBackend}[engine].supports_per_window
 
 
 def _language_check_current(check: object, bases: Mapping[str, tuple[str, dict]]) -> bool:
@@ -1584,17 +1599,15 @@ def _language_check_current(check: object, bases: Mapping[str, tuple[str, dict]]
     return check.get("model") == model and all(recorded.get(key) == value for key, value in settings.items())
 
 
-def one_language_transcript_review(
-    frontmatter: Mapping, bases: Mapping[str, tuple[str, dict]] | None = None
-) -> dict | None:
+def one_language_transcript_review(frontmatter: Mapping) -> dict | None:
     """The unchecked one-language transcript a completed speech sidecar records, else None.
 
     The `single_language_transcript` audit family and the compile proposal's warning read
     this one predicate: a detected or absent language source with a `single` or absent
     mode, speech recorded, and no language check that still holds under the current model
-    and the settings the check reads (`language_check_bases`; a caller over many pages passes
-    one read as `bases`). The returned row names the recorded language, the speech
-    seconds and the finding's action for the engine that made the transcript.
+    and the settings the check reads (`_speech_policy`). The returned row names the
+    recorded language, the speech seconds and the finding's action for the engine that made
+    the transcript.
     """
     from .asr_facts import LANGUAGE_DETECTED
 
@@ -1605,12 +1618,15 @@ def one_language_transcript_review(
         return None
     if not _speech_recorded(frontmatter):
         return None
-    if _language_check_current(frontmatter.get("asr_language_check"), bases if bases is not None else language_check_bases()):
+    recorded_check = frontmatter.get("asr_language_check")
+    if recorded_check is not None and _language_check_current(recorded_check, _speech_policy()[0]):
         return None
     engine = _review_engine(frontmatter)
-    action = {ENGINE_FASTER_WHISPER: "reprocess", ENGINE_ONNX: "reprocess", ENGINE_MLX: "language"}.get(
-        engine, "reprocess" if engine == "unknown" else engine
-    )
+    if engine in ENGINE_FAMILIES:
+        # A check runs only on an engine that decodes per window; the other engines name the way out that mlx-whisper has.
+        action = "reprocess" if _engine_decodes_per_window(engine) else "language"
+    else:
+        action = "reprocess" if engine == "unknown" else engine
     return {
         "recorded_language": frontmatter.get("asr_language"),
         "speech_seconds": frontmatter.get("asr_speech_seconds"),
@@ -1799,7 +1815,9 @@ def _queue_extraction(
 
 def wants_frame_vectors(media_type: str) -> bool:
     """Whether a recording of this kind gets visual (frame-vector) indexing: a visual kind, unless the operator turned it off."""
-    from . import embeddings  # numpy loads with it, which a caller that never reads frames need not pay for
+    from . import (
+        embeddings,  # numpy loads with it, which a caller that never reads frames need not pay for
+    )
 
     return media_type in media_types.VISUAL_KINDS and embeddings.clip_enabled()
 

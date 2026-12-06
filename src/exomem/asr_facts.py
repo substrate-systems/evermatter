@@ -179,34 +179,23 @@ def choose_window_languages(
     return chosen
 
 
-def dominant_language(detected: Sequence[tuple[str | None, float]]) -> str | None:
-    """The language that holds the most speech seconds when each window counts in its own top-1 language.
-
-    `detected` holds each window's top-1 language and its speech seconds. A tie goes to the language heard first.
-    """
-    totals: dict[str, float] = {}
-    for language, seconds in detected:
-        if language:
-            totals[language] = totals.get(language, 0.0) + seconds
-    return max(totals, key=totals.__getitem__) if totals else None
-
-
 def other_languages_heard(windows: Sequence[Mapping], recorded: str | None, threshold: float) -> dict[str, float]:
     """The speech seconds of each language other than the transcript's own, as a language check counts them.
 
     A window holds `language`, `probability`, `speech_seconds` and, for a recording read by track, `track`.
-    The transcript's own language is the recorded one; with none recorded, it is the language that holds
-    the most speech seconds over every window, each in its own top-1 language. Each track's windows run
-    the switch rule in order from that language, and the seconds of every track count.
+    The transcript's own language is the recorded one. With none recorded, it is the language that the
+    one-language rule forced, which is where the old default detected: the top-1 language of the first
+    window of speech of each track, so a recording that the old decode wrote wholly in that language is
+    kept and one whose later speech is another language is not. Each track's windows run the switch
+    rule in order from that language, and the seconds of every track count.
     """
-    own = recorded or dominant_language(
-        [(window.get("language"), float(window.get("speech_seconds") or 0.0)) for window in windows]
-    )
     by_track: dict[object, list[Mapping]] = {}
     for window in windows:
         by_track.setdefault(window.get("track"), []).append(window)
     heard: dict[str, float] = {}
     for track_windows in by_track.values():
+        # A window the engine detected nothing in decides nothing, so the first detected one is the reference.
+        own = recorded or next((window["language"] for window in track_windows if window.get("language")), None)
         chosen = choose_window_languages(
             [(window.get("language"), float(window.get("probability") or 0.0)) for window in track_windows],
             threshold,

@@ -115,7 +115,8 @@ The agent guidance tells the compiling agent to write in the spoken language, to
 
 A plain reprocess keeps its contract: it decodes again. A reprocess with `check_languages: true` first detects the language in each window, without decoding text. The check lays the engine's window length over the engine's own voice-activity speech, so its windows match the windows a decode would use.
 
-- When no language other than the recorded `asr_language` holds at least the policy's minimum speech seconds, the job keeps the transcript. It records `asr_language_check` on the sidecar: the result, the speech model and the detection settings it ran under. The audit finding in decision 8 then clears from the sidecar alone.
+- The reference language is the recorded `asr_language`. A sidecar written before the language facts existed records none; its reference is then the language that the one-language rule forced, which is the top-1 language of the first window of speech of each checked track, where the old default detected. A reference taken from the check's own windows would keep a recording that the old decode wrote wholly in another language.
+- When no language other than the reference holds at least the policy's minimum speech seconds, the job keeps the transcript. It records `asr_language_check` on the sidecar: the result, the speech model and the detection settings it ran under. The audit finding in decision 8 then clears from the sidecar alone.
 - Otherwise the job decodes per window as usual.
 
 A recorded check stays valid while the speech model and its detection settings are unchanged. A policy revision that changes only decoding options does not reopen it.
@@ -124,7 +125,7 @@ The check exists because re-decoding a one-language recording changes its text s
 
 `check_languages` cannot be combined with a language code or `multilingual: false`: both force one language, so there is nothing to check.
 
-The check applies decision 11's rule to its window detections, starting from the recorded `asr_language` and looking ahead across the whole recording, not only within a batch. One weak window between windows of the recorded language therefore does not count. On an engine whose policy declares no switch rule, each window counts in its own top-1 language. The recording's last window has no next window, so, as in a decode, its weak change counts as another language. The check predicts what a decode would produce, so it keeps the decoder's rule even there: a one-language recording whose last window flips weakly for at least the minimum seconds is decoded again, and its notes are flagged outdated.
+The check applies decision 11's rule to its window detections, starting from the reference language and looking ahead across the whole recording, not only within a batch. One weak window between windows of the recorded language therefore does not count. On an engine whose policy declares no switch rule, each window counts in its own top-1 language. The recording's last window has no next window, so, as in a decode, its weak change counts as another language. The check predicts what a decode would produce, so it keeps the decoder's rule even there: a one-language recording whose last window flips weakly for at least the minimum seconds is decoded again, and its notes are flagged outdated.
 
 The check has the decoder's own limit: a short passage inside a window of the other language is not detected. The spec states this. On an engine that reads one language per file, `check_languages` fails with the next action that decision 8 names for that engine.
 

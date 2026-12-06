@@ -277,13 +277,23 @@ class WindowSplit:
     seek: int
 
 
+def per_window_enabled(decoding: dict) -> bool:
+    """Whether `decoding.per_window` leaves per-window language detection on; a policy without the switch has it on."""
+    return bool(decoding.get("per_window", True))
+
+
+def continuation_enabled(decoding: dict) -> bool:
+    """Whether `decoding.continue_single_timestamp` leaves the single-timestamp continuation on; absent means on."""
+    return bool(decoding.get("continue_single_timestamp", True))
+
+
 def decoding_revision(decoding: dict) -> int:
     """The revision label of the decoding under its switches.
 
     With the single-timestamp continuation switched off the decoding is the one before it was added,
     and its label is `revision_without_continuation`.
     """
-    return decoding["revision"] if decoding.get("continue_single_timestamp", True) else decoding["revision_without_continuation"]
+    return decoding["revision"] if continuation_enabled(decoding) else decoding["revision_without_continuation"]
 
 
 def split_window(
@@ -385,7 +395,7 @@ class OnnxWhisperBackend:
     @property
     def supports_per_window(self) -> bool:
         """Whether the engine detects each window's language; `decoding.per_window` in media_models.json switches it."""
-        return bool(self.spec["decoding"].get("per_window", True))
+        return per_window_enabled(self.spec["decoding"])
 
     @staticmethod
     def check_basis() -> tuple[str, dict]:
@@ -630,7 +640,7 @@ class OnnxWhisperBackend:
 
             raise MultilingualUnsupported(self.family)
         revision = decoding_revision(self.spec["decoding"])
-        continuation = bool(self.spec["decoding"].get("continue_single_timestamp", True))
+        continuation = continuation_enabled(self.spec["decoding"])
         label = (
             f"{self.family}:{self.spec['model']}:{self.spec['artifact']['digest'][:16]}"
             f":decoding-{revision}"

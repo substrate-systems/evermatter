@@ -110,6 +110,22 @@ Each run header's `code` names the harness commit and the product commit.
 
 Expected result: the run file's header shows `code` with the base commit as `product` and `standin_copy: true`.
 
+### The decision run's two halves
+
+`driver-heldout.sh` runs section 8's GPU half locally (admission and the nvidia-smi
+exclusivity check per job); the CPU arms run on GitHub Actions, because benches and
+evals run on runners, not on local machines. One dispatch of the `speech-cpu` job in
+`.github/workflows/heavy-media.yml` runs, on one runner and one job at a time: S0-cpu,
+P-cpu at the policy's `cpu_batch_size`, P-cpu at half of it, O0 and O1, at a fixed
+thread count (`threads` input), then uploads its run files, score summaries and
+`decide` output as the `speech-cpu-runs` artifact. The job makes the stand-in copy
+itself; `cases=heldout` is this driver's dispatch, `dev-*` sets iterate. `only`
+restricts every arm to named cases so a too-long set splits over dispatches; run
+files carry a shard tag in the name, and `decide` merges same-label files whose case
+sets are disjoint into one draw (a repeated decode is labelled `-r2`, so disjoint
+shards cannot be mistaken for one). Groups key on the build's manifest sha256, so a
+runner path and the local copy of the same build land in one group.
+
 ### How per-chunk languages are captured
 
 faster-whisper does not put a language on a segment. The harness wraps the loaded CTranslate2 model in a

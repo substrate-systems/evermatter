@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# The protocol's CPU arms on a GitHub-hosted runner (heavy-media.yml, suite speech-cpu).
+# Benches and evals run on GitHub Actions, not on local machines; this is the CPU half
+# of protocol-heldout.md section 8 — driver-heldout.sh is the GPU half and dispatches
+# to this job. Not for local use.
+#
+# Usage: ci-cpu.sh RUNS_DIR
+#   RUNS_DIR receives every run JSONL, the score summaries, the decision output and
+#   suite.json; the workflow uploads it as the speech-cpu-runs artifact.
+#
+# Environment (defaults in brackets):
+#   WORKTREE   checkout under test                     [this script's repository]
+#   CASE_SET   dev-smoke | dev-cpu | heldout           (required)
+#   ONLY       space-separated case ids; restricts every arm in every built dir
+#              (split a long case set over several dispatches; decide merges the
+#              disjoint same-label files into one draw)
+#   THREADS    fixed thread count for every CPU arm    [4]
+#   ROOT       FLEURS download cache and the built cases [/tmp/speech-languages/fleurs]
+#   STANDIN    the base-code copy (README "Stand-in arms") [$ROOT/standin]
+#   PY         python with the media extra             [$WORKTREE/.venv/bin/python]
+#   XDG_STATE_HOME                                     [$RUNS_DIR/xdg-state]
+#
+# One dispatch runs, in order and one job at a time in this one runner, for each case
+# dir it builds: S0-cpu (arm A0 --force-sequential, stand-in), P-cpu at the policy's
+# cpu_batch_size and P-cpu-half at half of it (checkout under test), then O0 (stand-in)
+# and O1 (checkout under test) on every case of the dir. S0-cpu and the P-cpu arms read
+# the amendments 14-15 scope of the dir (run.py's cpu_scope_ids; all cases when a dir
+# has no scoped cases, which is the smoke set).
+#
+# Case sets:
+#   dev-smoke   two short dev cases (dev-sustained-et-en, dev-mono-et): the wiring proof
+#   dev-cpu     the development counterparts of amendments 14-15: dev-lowconf (4),
+#               mono-long (6) and dev-noise-between (2)
+#   heldout     recipes-heldout.json, for the section 8 driver's dispatch only;
+#               O0 and O1 need every case, so a dispatch that cannot hold them splits
+#               with ONLY
+set -euo pipefail
+
+RUNS=${1:?"usage: ci-cpu.sh RUNS_DIR"}
+WORKTREE=${WORKTREE:-$(git -C "$(dirname "$0")/../.." rev-parse --show-toplevel)}
+CASE_SET=${CASE_SET:?"set CASE_SET to dev-smoke, dev-cpu or heldout"}
+ONLY=${ONLY:-}
+THREADS=${THREADS:-4}
+ROOT=${ROOT:-/tmp/speech-languages/fleurs}
+STANDIN=${STANDIN:-$ROOT/standin}
+PY=${PY:-"$WORKTREE/.venv/bin/python"}
+export XDG_STATE_HOME=${XDG_STATE_HOME:-$RUNS/xdg-state}
+BENCH="$WORKTREE/benchmarks/speech_languages"
+
+log() { echo "[ci-cpu $(date +%H:%M:%S)] $*"; }
+die() { echo "[ci-cpu] $*" >&2; exit 1; }
+
+# --- the stand-in copy (README "Stand-in arms"): harness at HEAD, product at base ----
+HEAD=$(git -C "$WORKTREE" rev-parse HEAD)
+BASE=$(git -C "$WORKTREE" merge-base HEAD origin/main)
+log "harness ${HEAD:0:10}, base ${BASE:0:10}"
+[ -f "$STANDIN/standin.json" ] || {
+    mkdir -p "$STANDIN"
+    git -C "$WORKTREE" archive HEAD benchmarks | tar -x -C "$STANDIN"
+    git -C "$WORKTREE" archive "$BASE" src | tar -x -C "$STANDIN"
+    printf '{"harness": "%s", "base": "%s"}\n' "$HEAD" "$BASE" > "$STANDIN/standin.json"
+}
+STANDIN_BENCH="$STANDIN/benchmarks/speech_languages"
+
+# --- build the case set with the harness's own build step -----------------------------
+BUILT_DIRS=()
+build() { # recipes-file out-dir [only ids...]
+    local recipes=$1 out=$2; shift 2
+    BUILT_DIRS+=("$out")
+    [ -f "$out/manifest.json" ] && { log "$out exists"; return; }
+    "$PY" -I "$BENCH/run.py" build --recipes "$BENCH/$recipes" --root "$ROOT" --out "$out" ${@:+--only "$@"}
+}
+case "$CASE_SET" in
+    dev-smoke)
+        build recipes-dev.json "$ROOT/cases/dev-smoke" dev-sustained-et-en dev-mono-et ;;
+    dev-cpu)
+        build recipes-dev.json "$ROOT/cases/dev-lowconf" \
+            dev-sustained-en-hi-x2 dev-sustained-hi-en-x2 dev-sustained-et-ka-x2 dev-sustained-en-ka-x2
+        build recipes-mono-long.json "$ROOT/cases/mono-long"
+        build recipes-dev.json "$ROOT/cases/dev-noise-between" \
+            dev-noise-between-et-en dev-noise-between-ru-en ;;
+    heldout)
+        build recipes-heldout.json "$ROOT/cases/heldout" ;;
+    *) die "unknown CASE_SET $CASE_SET" ;;
+esac
+
+# half of the policy's frozen cpu_batch_size (amendment 15, task 1.1c), from data not code
+CPU_BATCH=$(python3 -c "import json; print(json.load(open('$WORKTREE/src/exomem/media_models.json'))['speech']['faster_whisper']['batched']['cpu_batch_size'])")
+HALF_BATCH=$(( CPU_BATCH / 2 ))
+[ "$HALF_BATCH" -ge 1 ] || die "cpu_batch_size $CPU_BATCH has no half"
+
+ids_in_dir() { # cases-dir -> all case ids, or the --only restriction of them
+    "$PY" -c "import sys; sys.path.insert(0, '$STANDIN_BENCH'); import run
+cases, _ = run.load_cases(run.Path('$1'))
+only = set('''$ONLY'''.split())
+print(' '.join(sorted(c.case_id for c in cases if not only or c.case_id in only)))"
+}
+scope_in_dir() { # cases-dir -> the amendments 14-15 scope ids (or all ids), restricted by ONLY
+    "$PY" -c "import sys; sys.path.insert(0, '$STANDIN_BENCH'); import run
+cases, _ = run.load_cases(run.Path('$1'))
+ids = run.cpu_scope_ids(cases, '$1') or [c.case_id for c in cases]
+only = set('''$ONLY'''.split())
+print(' '.join(sorted(cid for cid in ids if not only or cid in only)))"
+}
+tag_of() { echo -n "$1" | sha256sum | cut -c1-8; }
+
+run_arm() { # bench arm label cases-dir ids extra...
+    local bench=$1 arm=$2 label=$3 dir=$4 ids=$5; shift 5
+    [ -n "$ids" ] || { log "$label on $(basename "$dir"): nothing in scope, skipping"; return; }
+    local out="$RUNS/$(basename "$dir")-$label-$(tag_of "$ids").jsonl"
+    log "run $arm as $label on $(basename "$dir") [$ids]"
+    "$PY" -I "$bench/run.py" run --arm "$arm" --label "$label" --cases "$dir" \
+        --out "$out" --device cpu --threads "$THREADS" --only $ids "$@"
+}
+
+mkdir -p "$RUNS"
+for dir in "${BUILT_DIRS[@]}"; do
+    scope=$(scope_in_dir "$dir")
+    all=$(ids_in_dir "$dir")
+    run_arm "$STANDIN_BENCH" A0 S0-cpu "$dir" "$scope" --force-sequential
+    run_arm "$BENCH" P P-cpu "$dir" "$scope"
+    run_arm "$BENCH" P P-cpu-half "$dir" "$scope" --batch-size "$HALF_BATCH"
+    run_arm "$STANDIN_BENCH" O0 O0 "$dir" "$all"
+    run_arm "$BENCH" O1 O1 "$dir" "$all"
+done
+
+# --- score + decide over what ran; a partial CPU suite is evidence, not a failure -----
+RUN_FILES=$(ls "$RUNS"/*.jsonl 2>/dev/null || true)
+[ -n "$RUN_FILES" ] || die "no run files were written"
+for dir in "${BUILT_DIRS[@]}"; do
+    name=$(basename "$dir")
+    files=$(ls "$RUNS/$name"-*.jsonl 2>/dev/null || true)
+    [ -n "$files" ] || continue
+    "$PY" -I "$BENCH/run.py" score --cases "$dir" --runs $files \
+        --out "$RUNS/$name-score.json" --pair P-cpu:S0-cpu O1:O0 || true
+done
+"$PY" -I "$BENCH/run.py" decide --runs $RUN_FILES --summary "$RUNS"/*-score.json \
+    --expect-base "$BASE" --expect-product "$HEAD" --out "$RUNS/decision.json" \
+    > "$RUNS/decision.md" 2>&1 || true
+python3 - "$RUNS/suite.json" <<EOF
+import json, sys
+json.dump({"case_set": "$CASE_SET", "only": "$ONLY" or None, "threads": $THREADS,
+           "cpu_batch_size": $CPU_BATCH, "half_batch_size": $HALF_BATCH,
+           "head": "$HEAD", "base": "$BASE"}, open(sys.argv[1], "w"), indent=1)
+EOF
+log "runs and decision under $RUNS"

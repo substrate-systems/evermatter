@@ -8,6 +8,7 @@ predicate. Only the speech engine's decode and detection passes are replaced.
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ from exomem import audit as audit_module
 from exomem import (
     commands,
     extract,
+    media_models,
     media_processing,
     media_worker,
     preserve,
@@ -226,7 +228,7 @@ def _with_field(sidecar: Path, line: str) -> None:
 def test_a_transcript_with_no_recorded_language_is_kept_when_its_windows_hold_one_language(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A transcript made before the language facts existed has no `asr_language`: its own language is the one its windows hold."""
+    """A transcript made before the language facts existed has no `asr_language`: its own language is the one its first window detects."""
     _engine(monkeypatch, ["[0:00] first transcript", "[0:00] second transcript"])
     _detection(monkeypatch, [_window("es", 40.0), _window("es", 20.0, 40.0)])
     binary, sidecar, worker = _recording(vault, monkeypatch)
@@ -250,6 +252,49 @@ def test_a_transcript_with_no_recorded_language_still_decodes_when_another_langu
     _check_reprocess(vault, binary, worker)
 
     assert "[0:00] second transcript" in sidecar.read_text(encoding="utf-8")
+
+
+def test_a_transcript_with_no_recorded_language_is_decoded_again_when_the_old_decode_forced_the_first_window_language(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The one-language rule forced the first window's language on the whole file, so speech after it in another language, longer than the minimum, was written as a translation."""
+    _engine(monkeypatch, ["[0:00] first transcript", "[0:00] second transcript"])
+    _detection(monkeypatch, [_window("en", 3.0), _window("es", 40.0, 3.0)])
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+    _without_field(sidecar, "asr_language")
+
+    _check_reprocess(vault, binary, worker)
+
+    assert "[0:00] second transcript" in sidecar.read_text(encoding="utf-8")
+
+
+def test_each_track_with_no_recorded_language_takes_its_own_first_window_as_the_language(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The old decode detected on each track alone, so a recording with one language per track was not translated."""
+    _engine(monkeypatch, ["[0:00] first transcript", "[0:00] second transcript"])
+    monkeypatch.setattr(
+        extract,
+        "detect_language_windows",
+        lambda view, *, media_type=None, vault_root=None, tracks=None: (
+            [
+                {**_window("en", 40.0), "track": "0:0"},
+                {**_window("es", 30.0), "track": "0:1"},
+            ],
+            {"engine": "faster-whisper", "model": extract.WHISPER_MODEL, "detection": {"check_min_seconds": MINIMUM}},
+        ),
+    )
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+    _without_field(sidecar, "asr_language")
+    declaration = (speech_tracks.Track("Left", 0, 0), speech_tracks.Track("Right", 0, 1))
+
+    media_processing.reprocess_media(vault, binary, check_languages=True, tracks=declaration)
+    media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1)
+    worker._drain_parent_results()
+
+    text = sidecar.read_text(encoding="utf-8")
+    assert preserve.asr_language_check(text)["result"] == "kept"
+    assert "[0:00] first transcript" in text
 
 
 def test_a_one_language_pin_from_an_earlier_request_does_not_stop_a_check_from_decoding_per_window(
@@ -385,12 +430,13 @@ SOURCE_REL = "Knowledge Base/Sources/Articles/imported-recording.md"
 
 
 def _speech_source(vault: Path, rel: str, *, stamp: str | None = None, check: dict | None = None,
-                   source: str = "detected", mode: str = "single", derivatives: list[str] = ()) -> None:
+                   source: str = "detected", mode: str = "single", derivatives: list[str] = (),
+                   engine: str = "faster-whisper:test") -> None:
     """A completed speech sidecar written straight to disk with the fields under test."""
     entries = "".join(f"  - '[[{d}]]'\n" for d in derivatives)
     fields = (
         "type: source\nmedia_type: audio\nprocessing_state: completed\n"
-        "extracted_by: faster-whisper:test\nasr_language: en\n"
+        f"extracted_by: {engine}\nasr_language: en\n"
         f"asr_language_source: {source}\nasr_language_mode: {mode}\n"
         "asr_speech_seconds: 40.0\n"
         f"ingested_into:{chr(10) + entries if entries else ' []'}\n"
@@ -451,7 +497,8 @@ def test_a_source_with_an_outdated_note_and_a_missing_one_keeps_a_detail_that_is
 
     (finding,) = _audit(vault, "unprocessed_source", SOURCE_REL)
 
-    assert "2 derivative(s)" in finding.detail and "missing" in finding.detail and "outdated" in finding.detail
+    assert "no live note compiles it" not in finding.detail
+    assert "1 note(s) to revise in place" in finding.detail and "plus 1 missing derivative(s)" in finding.detail
     assert "in place" in finding.proposed_fix
 
 
@@ -491,6 +538,71 @@ def test_the_single_language_transcript_family_lists_an_unchecked_transcript(vau
     assert finding.category == "single_language_transcript" and finding.path == SOURCE_REL
     assert finding.meta["language"] == "en" and finding.meta["speech_seconds"] == 40.0
     assert "check_languages" in finding.proposed_fix
+
+
+@pytest.fixture
+def fresh_speech_policy():
+    """The review reads the speech policy once per process; a test that patches it starts and ends with none read."""
+    media_processing._speech_policy.cache_clear()
+    yield
+    media_processing._speech_policy.cache_clear()
+
+
+def test_an_onnx_transcript_offers_the_check_only_while_the_policy_detects_per_window(
+    vault: Path, monkeypatch: pytest.MonkeyPatch, fresh_speech_policy: None
+) -> None:
+    """With `decoding.per_window` off the engine reads one language per file, so a `check_languages` reprocess fails."""
+    _speech_source(vault, SOURCE_REL, engine="onnx-asr:test")
+    (finding,) = _audit(vault, "single_language_transcript", SOURCE_REL)
+    assert "check_languages" in finding.proposed_fix
+
+    spec = copy.deepcopy(media_models.model_spec("speech"))
+    spec["decoding"]["per_window"] = False
+    real = media_models.model_spec
+    monkeypatch.setattr(media_models, "model_spec", lambda kind: spec if kind == "speech" else real(kind))
+    media_processing._speech_policy.cache_clear()
+
+    (finding,) = _audit(vault, "single_language_transcript", SOURCE_REL)
+    assert "check_languages" not in finding.proposed_fix
+    assert media_processing.LANGUAGE_REVIEW_ACTIONS["language"] in finding.proposed_fix
+
+
+def _review_fields(**more: object) -> dict:
+    return {
+        "asr_language_source": "detected", "asr_language_mode": "single", "asr_language": "en",
+        "asr_speech_seconds": 40.0, "extracted_by": "faster-whisper:test", **more,
+    }
+
+
+def test_a_review_of_a_transcript_with_no_recorded_check_reads_no_speech_policy(
+    monkeypatch: pytest.MonkeyPatch, fresh_speech_policy: None
+) -> None:
+    """The compile proposal asks per Source; a Source with no check to compare must not parse the policy."""
+    reads: list[str] = []
+    real = media_models.model_spec
+    monkeypatch.setattr(media_models, "model_spec", lambda kind: reads.append(kind) or real(kind))
+
+    for _ in range(3):
+        assert media_processing.one_language_transcript_review(_review_fields()) is not None
+
+    assert reads == []
+
+
+def test_reviews_of_checked_transcripts_read_the_speech_policy_once_per_process(
+    monkeypatch: pytest.MonkeyPatch, fresh_speech_policy: None
+) -> None:
+    model, settings = extract.FasterWhisperBackend.check_basis()
+    checked = _review_fields(asr_language_check={"result": "kept", "engine": "faster-whisper", "model": model, "detection": settings})
+    reads: list[str] = []
+    real = media_models.model_spec
+    monkeypatch.setattr(media_models, "model_spec", lambda kind: reads.append(kind) or real(kind))
+
+    assert media_processing.one_language_transcript_review(checked) is None
+    reads_for_the_first = len(reads)
+    for _ in range(5):
+        assert media_processing.one_language_transcript_review(checked) is None
+
+    assert reads_for_the_first > 0 and len(reads) == reads_for_the_first
 
 
 def test_a_kept_language_check_takes_the_source_off_the_family(vault: Path) -> None:

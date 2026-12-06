@@ -434,6 +434,21 @@ def load_cases(directory: Path) -> tuple[list[Case], str]:
     return cases, sha256_file(manifest_path)
 
 
+def cpu_scope_ids(cases: list[Case], dir_name: str) -> list[str]:
+    """The amendments 14-15 CPU-arm scope of a build: long monolingual, switch into a
+    low-confidence language, and noise-between cases. A build dir named *lowconf* is the
+    development counterpart of `switch_lowconf`: its cases read `sustained`, so the whole
+    directory is in scope. `decide` and the drivers share this one definition."""
+    lowconf_dir = "lowconf" in dir_name
+    return [
+        case.case_id
+        for case in cases
+        if case.category in ("monolingual_long", "switch_lowconf")
+        or lowconf_dir
+        or (case.category == "noise" and any(r["kind"] == "speech" for r in case.truth["regions"]))
+    ]
+
+
 # ------------------------------------------------------------------------------- capture and arms
 
 
@@ -624,9 +639,12 @@ def capturing_pipeline(base: type, capture: Capture) -> type:
                     # The no-speech rule reads the whole tail: its segments share one probability and one score.
                     silent = bool(segments) and capture.resume["drop_silent"] and (
                         segments[0]["no_speech_prob"] > TAIL_NO_SPEECH_PROB and segments[0]["avg_logprob"] < TAIL_LOGPROB_FLOOR)
+                    span = (chunk_intervals(options.clip_timestamps, meta["offset"] + begin, meta["duration"] - begin)
+                            if options.clip_timestamps else [])
                     record = {"round": number, "from_s": round(begin, 3), "capture": index, "dropped": silent,
                               "no_speech_prob": round(float(segments[0]["no_speech_prob"]), 4) if segments else None,
                               "avg_logprob": round(float(segments[0]["avg_logprob"]), 4) if segments else None,
+                              "intervals": [[round(a, 3), round(b, 3)] for a, b in span],
                               "n_segments": 0, "to_s": None, "recovered_s": 0.0}
                     tails[position].append(record)
                     if silent:
@@ -650,12 +668,14 @@ def capturing_pipeline(base: type, capture: Capture) -> type:
                      "run stand-in arms from a checkout whose src/ is the base commit's (README, 'Stand-in arms')")
             before, previous = len(capture.items), capture.phase
             capture.phase = "chunk"
+            intervals = [
+                chunk_intervals(options.clip_timestamps, meta["offset"], meta["duration"])
+                if options.clip_timestamps else []
+                for meta in chunks_metadata
+            ]
             routed = None
             if capture.truth is not None:
-                routed = [
-                    routed_language(capture.truth, chunk_intervals(options.clip_timestamps, meta["offset"], meta["duration"]))
-                    for meta in chunks_metadata
-                ]
+                routed = [routed_language(capture.truth, spans) for spans in intervals]
             capture.routed = routed
             if capture.switch is not None and capture.switch["previous"] is None:
                 capture.switch["previous"] = tokenizer.language_code  # the file-level detection, as the library resolved it
@@ -677,6 +697,7 @@ def capturing_pipeline(base: type, capture: Capture) -> type:
                     "offset": meta["offset"], "duration": meta["duration"],
                     "n_segments": len(output), "main_segments": main[position], "capture": new[position] if new else None,
                     "routed_language": routed[position] if routed else None,
+                    "intervals": [[round(a, 3), round(b, 3)] for a, b in intervals[position]],
                 }
                 if tails is not None:
                     chunk.update(tails=tails[position], resumes=len(tails[position]),
@@ -697,15 +718,64 @@ class Decoded:
     captures: list[dict]
     chunks: list[dict]
     capture_check: dict
+    windows: list[dict] = dataclasses.field(default_factory=list)
+
+
+def _window_record(kind: str, record: dict, items: list[dict], file_language: dict,
+                   chunk_offset: float, chunk_duration: float) -> dict:
+    """One decoding window of a batched decode: its VAD speech in file time and its language answer.
+
+    The chunk's record carries `offset`/`duration` of the joined audio; a tail's `from_s`/`to_s` are
+    seconds into its chunk, so its joined span starts at `chunk_offset + from_s` and runs to the
+    chunk's speech end. `detected` is the model's own top-1 (kept under `detected` on a routed
+    window), `chosen` the language the window decoded in, `held_back`/`confirmed` the switch rule's
+    outcome. A window without a capture item (the file-detection path) decodes in the file's
+    language.
+    """
+    index = record.get("capture")
+    item = items[index] if index is not None else None
+    if item is None:
+        detected = probability = chosen_p = None
+        chosen, held, confirmed, routed, slices = file_language["language"], False, False, False, None
+    elif item.get("routed"):
+        detected, probability = item["detected"][0] if item.get("detected") else (None, None)
+        chosen, chosen_p = item["dist"][0]
+        held, confirmed, routed, slices = False, False, True, None
+    else:
+        dist = item["dist"]
+        detected, probability = dist[0]
+        chosen = item.get("chosen", dist[0][0])
+        chosen_p = dict(dist).get(chosen)
+        held, confirmed, routed = bool(item.get("overridden")), bool(item.get("confirmed")), False
+        slices = item.get("slices")
+    from_s = record.get("from_s")
+    offset = record.get("offset")
+    if offset is None:
+        offset = chunk_offset + (from_s or 0.0)
+    duration = record.get("duration")
+    if duration is None:
+        duration = chunk_offset + chunk_duration - offset
+    return {
+        "kind": kind, "round": record.get("round", 0), "index": index,
+        "offset": round(offset, 3), "duration": round(duration, 3),
+        "from_s": from_s, "to_s": record.get("to_s"),
+        "intervals": record.get("intervals") or [],
+        "detected": detected, "probability": _number(probability),
+        "chosen": chosen, "chosen_probability": _number(chosen_p),
+        "held_back": held, "confirmed": confirmed, "routed": routed,
+        "dropped": bool(record.get("dropped")), "slices": slices,
+        "n_segments": record.get("n_segments", 0),
+    }
 
 
 class Session:
     """The product's loaded Whisper model, its speech policy, and the capture around them."""
 
     def __init__(self, device: str, model: str, batch_size: int | None, force_batched: bool, chunk_seconds: int | None = None,
-                 force_sequential: bool = False, switch_probability: float | None = None):
+                 force_sequential: bool = False, switch_probability: float | None = None, threads: int | None = None):
         os.environ["EXOMEM_ASR_DEVICE"] = device
         os.environ["EXOMEM_WHISPER_MODEL"] = model
+        self.threads = threads
         sys.path.insert(0, str(REPO / "src"))  # this checkout's product code, not an editable install elsewhere
         import ctranslate2
         import faster_whisper
@@ -741,6 +811,7 @@ class Session:
             "forced_batched": self.force_batched,
             "forced_sequential": self.force_sequential,
             "switch_probability": self.switch_probability,
+            "threads": self.threads,
             "faster_whisper": self.faster_whisper.__version__,
             "ctranslate2": self.ctranslate2.__version__,
             "exomem_module": self.extract.__file__,
@@ -865,14 +936,72 @@ class Session:
                            and check["segments_without_language"] == 0)
         else:  # the engine's windows are not countable from outside; every segment must still carry a detection
             check["ok"] = check["segments_without_language"] == 0
+        windows = []
+        if decoding == extract.DECODING_BATCHED:
+            for chunk in capture.chunks:
+                windows.append(_window_record("chunk", chunk, capture.items, file_language,
+                                              chunk["offset"], chunk["duration"]))
+                for tail in chunk.get("tails", []):
+                    windows.append(_window_record("tail", tail, capture.items, file_language,
+                                                  chunk["offset"], chunk["duration"]))
         return Decoded(
             records, file_language, decoding, _number(getattr(info, "duration_after_vad", None)),
             [dict(item, index=i) for i, item in enumerate(capture.items)], list(capture.chunks), check,
+            windows,
         )
+
+
+class OnnxSession:
+    """The product's ONNX ASR backend on CPU: the engine for arms O0 and O1, loaded once per run.
+
+    There is no faster-whisper model here: `decode` calls `OnnxWhisperBackend.transcribe`, which reads
+    the WAV itself, so `load_audio` only sizes the case record. Threading is `EXOMEM_CPU_THREADS`, set
+    by `run --threads` before this session loads.
+    """
+
+    def __init__(self, threads: int | None = None):
+        sys.path.insert(0, str(REPO / "src"))
+        from exomem import extract, onnx_asr_runtime
+
+        self.extract, self.onnx = extract, onnx_asr_runtime
+        self.backend = onnx_asr_runtime.get_backend()
+        self.spec = self.backend.spec
+        self.threads = threads
+        self.device = "cpu"
+        self.policy = self.spec["decoding"]
+
+    def describe(self) -> dict:
+        return {
+            "model": f"onnx-asr:{self.spec['model']}",
+            "device": "cpu",
+            "compute_type": self.spec.get("precision"),
+            "batch_size": None,
+            "chunk_seconds": self.spec.get("chunk_seconds"),
+            "policy_revision": self.policy["revision"],
+            "policy": self.policy,
+            "forced_batched": False,
+            "forced_sequential": False,
+            "switch_probability": None,
+            "threads": self.threads,
+            "exomem_module": self.extract.__file__,
+        }
+
+    def load_audio(self, path: Path) -> np.ndarray:
+        return self.onnx.decode_audio(path, int(self.spec["sample_rate"]))
 
 
 def _number(value) -> float | None:
     return float(value) if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
+def peak_rss_mib() -> float | None:
+    """The process's maximum resident set so far, in MiB (Linux `ru_maxrss` counts KiB)."""
+    try:
+        import resource
+
+        return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    except (ImportError, ValueError, OSError):
+        return None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -888,6 +1017,7 @@ class Arm:
     resume: dict | None = None  # tail resume after an early stop: {"drop_silent": bool}
     switch: str | None = None  # the language switch rule on every window, "causal" or "lookahead" (needs a tail-resume arm)
     product: bool = False  # the product's own decode: it runs on the commit under test, never from a stand-in copy
+    onnx: bool = False  # the ONNX backend's session (CPU): an OnnxSession, not a faster-whisper Session
 
 
 def decode_whole_file(multilingual: bool, resume: dict | None = None,
@@ -951,6 +1081,10 @@ ARMS = {
         Arm("OracleRouting", "the whole file as A1 decodes it, each chunk's detection replaced by the truth language",
             decode_oracle_routing, needs_truth=True, batched_only=True),
         Arm(*product_arm.ARM, product=True),
+        Arm(*product_arm.ARM_A1R, product=True),
+        Arm(*product_arm.ARM_A1, product=True),
+        Arm(*product_arm.ARM_O0, onnx=True),
+        Arm(*product_arm.ARM_O1, product=True, onnx=True),
     )
 }
 ARM_ALIASES = {"Oracle": "OracleIsolated"}  # the arm's first name; run files written under it still score
@@ -1009,7 +1143,7 @@ def run_case(session: Session, arm: Arm, label: str, case: Case) -> dict:
     settings = session.describe()
     record = {"record": "case", "case_id": case.case_id, "category": case.category, "arm": label,
               **{key: settings[key] for key in ("model", "compute_type", "batch_size", "chunk_seconds", "device",
-                                                "forced_sequential")}}
+                                                "forced_sequential", "threads")}}
     try:
         started = time.perf_counter()
         audio = arm.transform(session.load_audio(case.wav))
@@ -1017,13 +1151,17 @@ def run_case(session: Session, arm: Arm, label: str, case: Case) -> dict:
         record["audio_load_seconds"] = round(time.perf_counter() - started, 3)
         with GpuPoll(session.device == "cuda") as gpu:
             started = time.perf_counter()
+            cpu_started = time.process_time()
             decoded = arm.decode(session, case, audio)
             wall = time.perf_counter() - started
+            cpu_seconds = time.process_time() - cpu_started
         record.update(
-            status="ok", error=None, wall_seconds=round(wall, 3), gpu_memory=gpu.report(),
+            status="ok", error=None, wall_seconds=round(wall, 3),
+            cpu_seconds=round(cpu_seconds, 3), peak_rss_mib=round(peak_rss_mib() or 0.0, 1),
+            gpu_memory=gpu.report(),
             decoding=decoded.decoding, file_language=decoded.file_language, speech_seconds=decoded.speech_seconds,
             capture_check=decoded.capture_check, segments=decoded.segments, captures=decoded.captures,
-            chunks=decoded.chunks,
+            chunks=decoded.chunks, windows=decoded.windows,
         )
     except Exception as error:  # noqa: BLE001 - one failed case is recorded and stays in the denominator
         # The innermost frames say where it failed, so a failed case is diagnosed from its record, not a rerun.
@@ -1094,11 +1232,23 @@ def cmd_run(args: argparse.Namespace) -> None:
     if args.force_sequential and (args.force_batched or args.chunk_seconds is not None or args.batch_size is not None):
         fail("--force-sequential cannot combine with --force-batched, --chunk-seconds or --batch-size: "
              "the sequential path has no batches or chunk length")
+    if arm.onnx:
+        if args.device != "cpu":
+            fail(f"the {arm.name} arm is the ONNX backend on CPU; run it with --device cpu")
+        for flag in (args.force_batched, args.force_sequential, args.batch_size is not None,
+                     args.chunk_seconds is not None, args.switch_probability is not None):
+            if flag:
+                fail(f"the {arm.name} arm takes neither batching, device nor switch flags: the ONNX backend decodes itself")
     if args.audio:
         audio = Path(args.audio).resolve()
         cases, manifest_sha = [Case(audio.stem, "adhoc", audio, None)], None
     else:
         cases, manifest_sha = load_cases(Path(args.cases))
+    if args.only:
+        wanted = set(args.only)
+        cases = [case for case in cases if case.case_id in wanted]
+        if missing := sorted(wanted - {case.case_id for case in cases}):
+            fail(f"no case in {args.cases} is named {missing}")
     out = Path(args.out)
     done: set[str] = set()
     if out.exists():
@@ -1108,8 +1258,15 @@ def cmd_run(args: argparse.Namespace) -> None:
             record = json.loads(line)
             if record.get("record") == "case" and record["status"] == "ok":
                 done.add(record["case_id"])
-    session = Session(args.device, args.model, args.batch_size, args.force_batched, args.chunk_seconds, args.force_sequential,
-                      switch_probability)
+    if args.threads is not None:
+        if args.threads < 1:
+            fail("--threads takes a positive whole number")
+        os.environ["EXOMEM_CPU_THREADS"] = str(args.threads)  # read when the engine loads, product's own mechanism
+    if arm.onnx:
+        session = OnnxSession(args.threads)
+    else:
+        session = Session(args.device, args.model, args.batch_size, args.force_batched, args.chunk_seconds,
+                          args.force_sequential, switch_probability, args.threads)
     header = {"record": "run", "arm": label, "arm_class": arm.name, "arm_description": arm.description, **session.describe(),
               **({"tail_resume": {**arm.resume, "min_s": TAIL_MIN_S, "max_rounds": MAX_RESUMES,
                                   "no_speech_prob": TAIL_NO_SPEECH_PROB, "logprob_floor": TAIL_LOGPROB_FLOOR}} if arm.resume else {}),
@@ -1410,6 +1567,20 @@ def bootstrap_difference(differences: list[float]) -> dict:
     return {"n": n, "mean": float(values.mean()), "lo": float(lo), "hi": float(hi)}
 
 
+def score_records(cases: list[Case], records: dict[str, dict]) -> dict[str, dict]:
+    """`score_case` over the case list; a case the run missed or failed keeps its status."""
+    scored = {}
+    for case in cases:
+        record = records.get(case.case_id)
+        if record is None:
+            scored[case.case_id] = {"status": "missing"}
+        elif record["status"] != "ok":
+            scored[case.case_id] = {"status": "failed", "error": record.get("error")}
+        else:
+            scored[case.case_id] = score_case(case.truth, record)
+    return scored
+
+
 def cmd_score(args: argparse.Namespace) -> None:
     cases, manifest_sha = load_cases(Path(args.cases))
     runs = {}
@@ -1423,15 +1594,7 @@ def cmd_score(args: argparse.Namespace) -> None:
     categories = sorted({c.category for c in cases})
     scored: dict[str, dict[str, dict]] = {}
     for arm, (_, records) in runs.items():
-        scored[arm] = {}
-        for case in cases:
-            record = records.get(case.case_id)
-            if record is None:
-                scored[arm][case.case_id] = {"status": "missing"}
-            elif record["status"] != "ok":
-                scored[arm][case.case_id] = {"status": "failed", "error": record.get("error")}
-            else:
-                scored[arm][case.case_id] = score_case(case.truth, record)
+        scored[arm] = score_records(cases, records)
 
     def ok_metrics(entry: dict) -> dict:
         return entry if entry["status"] == "ok" else {"status": entry["status"], "metrics": dict.fromkeys(METRICS)}
@@ -1471,11 +1634,867 @@ def cmd_score(args: argparse.Namespace) -> None:
                     a, b = scored[first][case.case_id], scored[second][case.case_id]
                     if a["status"] == b["status"] == "ok" and a["metrics"][name] is not None and b["metrics"][name] is not None:
                         differences.append(a["metrics"][name] - b["metrics"][name])
-                by_category[category][name] = bootstrap_difference(differences)
+                by_category[category][name] = {**bootstrap_difference(differences), "t": t_interval(differences)}
         summary["pairs"].append({"difference": f"{first} - {second}", "by_category": by_category})
     dump_json(Path(args.out), summary)
     print_tables(summary, categories)
     print(f"\nwrote {args.out}")
+
+
+# ------------------------------------------------------------------------------------------ decide
+
+T_CRIT_975 = {  # t(0.975, df) for the protocol's small-category intervals (n < 20 -> df < 19)
+    1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306,
+    9: 2.262, 10: 2.228, 11: 2.201, 12: 2.179, 13: 2.160, 14: 2.145, 15: 2.131,
+    16: 2.120, 17: 2.110, 18: 2.101, 19: 2.093,
+}
+
+
+def t_interval(differences: list[float]) -> dict:
+    """95% Student-t interval of a mean over cases: mean ± t(0.975, n-1)·s/√n; s = 0 gives the point."""
+    n = len(differences)
+    if n == 0:
+        return {"n": 0, "mean": None, "lo": None, "hi": None, "method": "t"}
+    mean = sum(differences) / n
+    if n == 1:
+        return {"n": 1, "mean": mean, "lo": None, "hi": None, "method": "t"}
+    spread = math.sqrt(sum((d - mean) ** 2 for d in differences) / (n - 1))
+    if spread == 0:
+        return {"n": n, "mean": mean, "lo": mean, "hi": mean, "method": "t"}
+    half = T_CRIT_975[n - 1] * spread / math.sqrt(n)
+    return {"n": n, "mean": mean, "lo": mean - half, "hi": mean + half, "method": "t"}
+
+
+def case_interval(differences: list[float]) -> dict:
+    """The protocol's per-category interval: Student-t under 20 cases, the fixed-seed bootstrap over them."""
+    if len(differences) < 20:
+        return t_interval(differences)
+    return {**bootstrap_difference(differences), "method": "bootstrap"}
+
+
+def wilson_interval(successes: int, n: int, z: float = 1.959964) -> dict:
+    """95% Wilson score interval of a proportion."""
+    if n == 0:
+        return {"n": 0, "k": 0, "p": None, "lo": None, "hi": None}
+    p = successes / n
+    denom = 1 + z * z / n
+    centre = (p + z * z / (2 * n)) / denom
+    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
+    return {"n": n, "k": successes, "p": p, "lo": max(0.0, centre - half), "hi": min(1.0, centre + half)}
+
+
+MIX_MIN_SECONDS = 2.0  # section 4: a truly mixed window holds at least 2.0 s per language
+MONOLINGUAL_CATEGORIES = ("monolingual", "monolingual_long")
+
+
+def window_truth_seconds(regions: list[dict], intervals: list[list[float]]) -> dict[str, float]:
+    """Truth speech seconds per language inside a window's VAD speech intervals (file time)."""
+    seconds: dict[str, float] = {}
+    for region in regions:
+        if region["kind"] != "speech":
+            continue
+        amount = sum(overlap(a, b, region["start"], region["end"]) for a, b in intervals)
+        if amount > 0:
+            seconds[region["language"]] = seconds.get(region["language"], 0.0) + amount
+    return seconds
+
+
+def window_class(seconds: dict[str, float]) -> tuple[str, str | None]:
+    """`pure` (one truth language), `mixed` (>= 2.0 s of each of >= 2), `thin` (mixed under the
+    depth), `none` (no truth speech); with the window's majority truth language."""
+    if not seconds:
+        return "none", None
+    majority = max(seconds, key=seconds.get)
+    if len(seconds) == 1:
+        return "pure", majority
+    if sum(1 for s in seconds.values() if s >= MIX_MIN_SECONDS) >= 2:
+        return "mixed", majority
+    return "thin", majority
+
+
+def _rate(table: dict[str, list[int]]) -> dict:
+    return {key: {"n": n, "k": k, "rate": k / n if n else None} for key, (k, n) in table.items()}
+
+
+def arm_window_stats(records: dict[str, dict], cases: list[Case], *, language_threshold: float = 0.5,
+                     slice_probability: float = 0.9) -> dict:
+    """Section 4's window truth and measures for one arm, from its run records and the truths.
+
+    A dropped tail's window is out of every measure (it decoded nothing into the output). The false
+    switch reads `detected` (the model's answer, before the rule) as section 4 states, with the
+    `chosen` variant alongside. `language_uncertain` precision is per cause as amendment 13 defines a
+    correct flag; `language_mixed` needs the arm's slices, so only arms that record them get numbers.
+    """
+    counts = {"pure": 0, "mixed": 0, "thin": 0, "none": 0}
+    false_detected = {"all": [0, 0], "monolingual": [0, 0]}
+    false_chosen = {"all": [0, 0], "monolingual": [0, 0]}
+    held_back = confirmed = dropped = 0
+    uncertain = {"held_back": [0, 0], "below_threshold": [0, 0], "no_truth": 0}
+    mixed_flags = {"flagged": 0, "correct": 0, "true_mixed": 0,
+                   "no_truth": 0, "on_monolingual_cases": set()}
+    for case in cases:
+        record = records.get(case.case_id)
+        if record is None or record.get("status") != "ok":
+            continue
+        regions = case.truth["regions"]
+        mono = case.category in MONOLINGUAL_CATEGORIES
+        for window in record.get("windows") or []:
+            if window.get("dropped"):
+                dropped += 1
+                continue
+            cls, truth_lang = window_class(window_truth_seconds(regions, window["intervals"]))
+            counts[cls] += 1
+            held_back += bool(window.get("held_back"))
+            confirmed += bool(window.get("confirmed"))
+            if cls == "pure":
+                for table, key in ((false_detected, "detected"), (false_chosen, "chosen")):
+                    miss = window.get(key) is not None and window[key] != truth_lang
+                    table["all"][0] += miss
+                    table["all"][1] += 1
+                    if mono:
+                        table["monolingual"][0] += miss
+                        table["monolingual"][1] += 1
+            for cause, flagged in (
+                ("held_back", window.get("held_back")),
+                ("below_threshold", window.get("chosen_probability") is not None
+                 and window["chosen_probability"] < language_threshold),
+            ):
+                if not flagged:
+                    continue
+                if cls == "none":
+                    uncertain["no_truth"] += 1
+                    continue
+                uncertain[cause][1] += 1
+                uncertain[cause][0] += cls == "mixed" or window.get("chosen") != truth_lang
+            slices = window.get("slices")
+            if slices is None:
+                continue
+            flagged = len({code for code, p in slices if p >= slice_probability}) >= 2
+            mixed_flags["true_mixed"] += cls == "mixed"
+            if flagged:
+                mixed_flags["flagged"] += 1
+                if cls == "none":
+                    mixed_flags["no_truth"] += 1
+                else:
+                    mixed_flags["correct"] += cls == "mixed"
+                if mono:
+                    mixed_flags["on_monolingual_cases"].add(case.case_id)
+    evaluable = mixed_flags["flagged"] - mixed_flags["no_truth"]
+    precision = wilson_interval(mixed_flags["correct"], evaluable)
+    return {
+        "windows": sum(counts.values()), "classes": counts, "dropped_tails": dropped,
+        "held_back": held_back, "confirmed": confirmed,
+        "false_switches": {"detected": _rate(false_detected), "chosen": _rate(false_chosen)},
+        "language_uncertain": {
+            "held_back": wilson_interval(uncertain["held_back"][0], uncertain["held_back"][1]),
+            "below_threshold": wilson_interval(uncertain["below_threshold"][0], uncertain["below_threshold"][1]),
+            "no_truth_windows": uncertain["no_truth"],
+        },
+        "language_mixed": {
+            "flagged": mixed_flags["flagged"], "not_evaluable_no_truth": mixed_flags["no_truth"],
+            "precision": precision,
+            "recall": mixed_flags["correct"] / mixed_flags["true_mixed"] if mixed_flags["true_mixed"] else None,
+            "true_mixed_windows": mixed_flags["true_mixed"],
+            "on_monolingual_cases": sorted(mixed_flags["on_monolingual_cases"]),
+        },
+    }
+
+
+def chain_differences(first: dict[str, dict], second: dict[str, dict]) -> list[str]:
+    """Case ids whose decoded segment lists differ (start, end, text, language); a case one run
+    misses or failed counts as a difference."""
+    diffs = []
+    for case_id in sorted(set(first) | set(second)):
+        a, b = first.get(case_id), second.get(case_id)
+        if a is None or b is None or a.get("status") != "ok" or b.get("status") != "ok":
+            diffs.append(case_id)
+            continue
+        def key(record):
+            return [(s["start"], s["end"], s["text"], s["language"]) for s in record["segments"]]
+        if key(a) != key(b):
+            diffs.append(case_id)
+    return diffs
+
+
+def cmd_compare(args: argparse.Namespace) -> None:
+    _, first = load_run(Path(args.first))
+    _, second = load_run(Path(args.second))
+    diffs = chain_differences(first, second)
+    common = sum(1 for i in set(first) & set(second)
+                 if first[i].get("status") == "ok" and second[i].get("status") == "ok")
+    print(json.dumps({"first": args.first, "second": args.second,
+                      "cases_compared": common, "differing": diffs}, indent=2))
+    if args.out:
+        dump_json(Path(args.out), {"differing": diffs, "cases_compared": common})
+    if diffs:
+        sys.exit(1)
+
+
+# protocol-heldout.md's gates, as fractions (1 CER point = 0.01)
+L_SUSTAINED = 0.01      # CER vs OracleRouting, t upper bound, sustained and quiet_second
+L_MONOLINGUAL = 0.005   # CER vs A0, t upper bound
+L_MINORITY = 0.01       # CER and WLS vs A0, t upper bound, minority and rapid
+WLS_SUSTAINED_MAX = 0.05
+WLS_MONOLINGUAL_MAX = 0.01
+L_NOISE_BETWEEN = 0.01  # of the case's reference characters
+WALL_LIMIT = 1.25
+L_MONOLONG_CASE = 0.01  # amendment 12: per case vs A0 (vs O0 on gate O, vs S0-cpu for P-cpu)
+L_LOWCONF_CASE = 0.01   # amendment 12: per case vs A1R
+L_CPU_LOWCONF = 0.02    # amendment 15: P-cpu per case vs P
+CPU_SECONDS_LIMIT = 1.10
+WLS_EXCLUSION = 0.5     # amendment 12: the long-monolingual check excludes a case whose baseline is here
+CLOSE_PAIR_CASE = "heldout-sustained-cs-sk"
+CLOSE_PAIR_WLS = 0.05
+GATE_F_MIN_FLAGS = 10
+GATE_F_LOWER = 0.60
+GATED_ARMS = ("A1", "A1R", "P")           # section 5 judged in this order (amendment 12's order)
+PRODUCT_ROLES = {"P", "P-A1R", "P-A1", "P-cpu", "O1"}
+CPU_ROLES = {"S0-cpu", "P-cpu"}
+ARM_ROLES = ["A0", "A1", "A1R", "A1RH", "A1RHS", "OracleRouting", "OracleIsolated",
+             "P", "P-A1R", "P-A1", "S0-cpu", "P-cpu", "O0", "O1"]
+SPEC_LIMIT_MARKERS = ("holds two languages", "two languages in one window")
+
+
+def cpu_per_audio_hour(records: dict[str, dict], field: str) -> float | None:
+    """Sum of `field` (wall_seconds or cpu_seconds) over the ok records, per hour of their audio."""
+    spent = audio = 0.0
+    for r in records.values():
+        if r.get("status") == "ok" and r.get(field) is not None:
+            spent += r[field]
+            audio += r.get("audio_seconds") or 0.0
+    return spent * 3600 / audio if audio else None
+
+
+def arm_resources(records: dict[str, dict]) -> dict:
+    """Amendment 14's reported-not-gated figures for one draw: wall and CPU seconds per hour
+    of audio (user+system of the process, threads included) and the run's peak resident set."""
+    rss_values = [r["peak_rss_mib"] for r in records.values()
+                  if r.get("status") == "ok" and r.get("peak_rss_mib") is not None]
+    return {"wall_s_per_audio_h": cpu_per_audio_hour(records, "wall_seconds"),
+            "cpu_s_per_audio_h": cpu_per_audio_hour(records, "cpu_seconds"),
+            "peak_rss_mib": max(rss_values) if rss_values else None}
+
+
+def merge_shards(entries: list[tuple]) -> list[dict]:
+    """One logical draw per run label. Files that share a label and cover disjoint cases are
+    the same draw continued across dispatches (an `only` subset per CI job), not a repeated
+    decode; a repeat decode carries the -r2/-r3 labels. Overlapping same-label files stay
+    separate draws, so a mislabeled rerun still shows as a draw instead of corrupting one."""
+    merged: list[dict] = []
+    for path, header, records in entries:
+        slot = next((m for m in merged if m["ids"].isdisjoint(records)), None)
+        if slot is None:
+            slot = {"paths": [], "headers": [], "records": {}, "ids": set()}
+            merged.append(slot)
+        slot["paths"].append(path)
+        slot["headers"].append(header)
+        slot["records"].update(records)
+        slot["ids"] |= set(records)
+    return merged
+
+
+def _metric_of(entry: dict, name: str):
+    return entry["metrics"][name] if entry.get("status") == "ok" else None
+
+
+def _mean_of(scored: dict[str, dict], ids: list[str], name: str):
+    values = [v for cid in ids if (v := _metric_of(scored.get(cid, {}), name)) is not None]
+    return sum(values) / len(values) if values else None
+
+
+def _sum_of(scored: dict[str, dict], ids: list[str], name: str):
+    values = [v for cid in ids if (v := _metric_of(scored.get(cid, {}), name)) is not None]
+    return sum(values) if values else None
+
+
+def _case_diffs(x: dict[str, dict], base: dict[str, dict], ids: list[str], name: str) -> list[float]:
+    return [
+        a - b
+        for cid in ids
+        if (a := _metric_of(x.get(cid, {}), name)) is not None and (b := _metric_of(base.get(cid, {}), name)) is not None
+    ]
+
+
+def _interval_verdict(diffs: list[float], bound: float) -> dict:
+    """upper interval bound <= bound; a single case's measured difference is the point."""
+    iv = case_interval(diffs)
+    if not diffs:
+        return {"verdict": "unavailable", "interval": iv, "bound": bound}
+    ok = iv["mean"] <= bound if iv["hi"] is None else iv["hi"] <= bound
+    return {"verdict": "pass" if ok else "fail", "interval": iv, "bound": bound}
+
+
+def _per_case_verdict(x: dict[str, dict], base: dict[str, dict], ids: list[str], name: str, margin: float,
+                      exclude=None) -> dict:
+    """Per case: x's metric may pass the baseline's by at most `margin`; `exclude` drops a case on
+    the baseline's record (amendment 12 excludes on the baseline's own wrong-language share)."""
+    bad, excluded, compared = [], [], 0
+    for cid in ids:
+        a, b = _metric_of(x.get(cid, {}), name), _metric_of(base.get(cid, {}), name)
+        if a is None or b is None:
+            bad.append(cid)  # a pair that cannot be compared cannot pass
+            continue
+        if exclude is not None and exclude(base[cid]):
+            excluded.append(cid)
+            continue
+        compared += 1
+        if a > b + margin:
+            bad.append(cid)
+    verdict = "pass" if not bad and compared else ("fail" if bad or compared else "unavailable")
+    return {"verdict": verdict, "failed": bad, "excluded": excluded, "n": compared}
+
+
+def _emitted_zero(x: dict[str, dict], ids: list[str]) -> dict:
+    """Noise-only: the case's normalised hypothesis must be empty."""
+    bad = [cid for cid in ids
+           if x.get(cid, {}).get("status") != "ok" or len(x[cid].get("hypothesis") or "")]
+    return {"verdict": "pass" if not bad and ids else ("unavailable" if not ids else "fail"), "failed": bad}
+
+
+def _ins_over(x: dict[str, dict], base: dict[str, dict], ids: list[str], share: float) -> dict:
+    """Noise-between: per case, insertions <= baseline's insertions + `share` of its reference chars."""
+    bad, compared = [], 0
+    for cid in ids:
+        a, b = x.get(cid, {}), base.get(cid, {})
+        if a.get("status") != "ok" or b.get("status") != "ok":
+            bad.append(cid)
+            continue
+        compared += 1
+        ref_chars = sum(r["ref_chars"] for r in a.get("regions", []) if r["kind"] == "speech")
+        if a["char_ops"]["ins"] > b["char_ops"]["ins"] + share * ref_chars:
+            bad.append(cid)
+    return {"verdict": "pass" if not bad and compared else ("unavailable" if not compared and not bad else "fail"),
+            "failed": bad, "n": compared}
+
+
+def _run_check_decoding(records: dict[str, dict], need_device: str | None, need_decoding: str) -> dict:
+    """Every ok case ran the expected device and decoding path."""
+    bad = [cid for cid, r in records.items()
+           if r.get("status") == "ok" and ((need_device and r.get("device") != need_device)
+                                          or r.get("decoding") != need_decoding)]
+    return {"verdict": "pass" if not bad else "fail", "failed": bad}
+
+
+def _spec_limit_check() -> dict:
+    """Section 5's spec row: the product's spec states the two-languages-in-one-window limit."""
+    hits = []
+    for spec in (REPO / "openspec").glob("**/specs/**/spec.md"):
+        try:
+            text = spec.read_text(encoding="utf-8")
+        except OSError:
+            continue
+        if any(marker in text for marker in SPEC_LIMIT_MARKERS):
+            hits.append(str(spec.relative_to(REPO)))
+    return {"verdict": "pass" if hits else "fail", "files": hits}
+
+
+def gate_g_checks(x: dict[str, dict], ctx: dict, group: dict, arm_label: str) -> list[dict]:
+    """The section 5 table for one judged arm, plus amendment 12's extra rows."""
+    checks = []
+    cases = group["cases"]
+
+    def ids_of(*cats):
+        return [c.case_id for c in cases if c.category in cats]
+    a0, oracle, a1r = ctx.get("A0"), ctx.get("OracleRouting"), ctx.get("A1R")
+
+    def named(name, result):
+        result["check"] = name
+        checks.append(result)
+        return result
+
+    def no_cases():
+        return {"verdict": "n/a", "why": "the build has no such cases"}
+
+    for category in ("sustained", "quiet_second"):
+        ids = ids_of(category)
+        mean = _mean_of(x, ids, "wrong_language_share")
+        named(f"{category}: mean wrong-language share ≤ {WLS_SUSTAINED_MAX}",
+              no_cases() if not ids else
+              {"verdict": "pass" if mean is not None and mean <= WLS_SUSTAINED_MAX else
+               ("fail" if mean is not None else "unavailable"), "value": mean, "n": len(ids)})
+        named(f"{category}: CER vs OracleRouting upper ≤ {L_SUSTAINED}",
+              no_cases() if not ids else
+              (_interval_verdict(_case_diffs(x, oracle, ids, "cer"), L_SUSTAINED) if oracle
+               else {"verdict": "unavailable", "why": "no OracleRouting run"}))
+
+    ids = ids_of("monolingual")
+    mean = _mean_of(x, ids, "wrong_language_share")
+    named(f"monolingual: mean wrong-language share ≤ {WLS_MONOLINGUAL_MAX}",
+          no_cases() if not ids else
+          {"verdict": "pass" if mean is not None and mean <= WLS_MONOLINGUAL_MAX else
+           ("fail" if mean is not None else "unavailable"), "value": mean, "n": len(ids)})
+    named(f"monolingual: CER vs A0 upper ≤ {L_MONOLINGUAL}",
+          no_cases() if not ids else
+          (_interval_verdict(_case_diffs(x, a0, ids, "cer"), L_MONOLINGUAL) if a0
+           else {"verdict": "unavailable", "why": "no A0 run"}))
+
+    for category in ("minority", "rapid"):
+        ids = ids_of(category)
+        for metric in ("cer", "wrong_language_share"):
+            named(f"{category}: {metric} vs A0 upper ≤ {L_MINORITY}",
+                  no_cases() if not ids else
+                  (_interval_verdict(_case_diffs(x, a0, ids, metric), L_MINORITY) if a0
+                   else {"verdict": "unavailable", "why": "no A0 run"}))
+
+    noise = [c for c in cases if c.category == "noise"]
+    noise_only = [c.case_id for c in noise if not any(r["kind"] == "speech" for r in c.truth["regions"])]
+    noise_between = [c.case_id for c in noise if any(r["kind"] == "speech" for r in c.truth["regions"])]
+    named("noise-only: emitted characters = 0 on each case",
+          no_cases() if not noise_only else _emitted_zero(x, noise_only))
+    named(f"noise-between: insertions ≤ A0's + {L_NOISE_BETWEEN:.0%} of reference chars per case",
+          no_cases() if not noise_between else
+          (_ins_over(x, a0, noise_between, L_NOISE_BETWEEN) if a0 else {"verdict": "unavailable", "why": "no A0 run"}))
+
+    all_ids = [c.case_id for c in cases]
+    named("timestamp faults ≤ A0's total",
+          {"verdict": "pass" if (m := _sum_of(x, all_ids, "timestamp_faults")) is not None
+           and _sum_of(a0, all_ids, "timestamp_faults") is not None and m <= _sum_of(a0, all_ids, "timestamp_faults")
+           else ("fail" if m is not None else "unavailable"), "value": m} if a0 else
+          {"verdict": "unavailable", "why": "no A0 run"})
+    wall_x, wall_a0 = _sum_of(x, all_ids, "wall_seconds"), _sum_of(a0, all_ids, "wall_seconds") if a0 else None
+    named(f"wall time ≤ {WALL_LIMIT} × A0",
+          {"verdict": "pass" if wall_x is not None and wall_a0 is not None and wall_x <= WALL_LIMIT * wall_a0
+           else ("fail" if wall_x is not None and wall_a0 is not None else "unavailable"),
+           "value": wall_x, "baseline": wall_a0})
+    named("spec states the two-languages-in-one-window limit", _spec_limit_check())
+
+    ids = ids_of("monolingual_long")
+    if ids:
+        for metric in ("cer", "wrong_language_share"):
+            named(f"monolingual_long: per case {metric} ≤ A0 + {L_MONOLONG_CASE} (amendment 12)",
+                  _per_case_verdict(x, a0, ids, metric, L_MONOLONG_CASE,
+                                    exclude=lambda b: _metric_of(b, "wrong_language_share") > WLS_EXCLUSION) if a0
+                  else {"verdict": "unavailable", "why": "no A0 run"})
+    ids = ids_of("switch_lowconf") or ([c.case_id for c in cases] if group.get("lowconf_dir") else [])
+    if ids:
+        if arm_label == "P":  # the rule-bearing judged arm compares with A1R
+            for metric in ("cer", "wrong_language_share"):
+                named(f"switch_lowconf: per case {metric} ≤ A1R + {L_LOWCONF_CASE} (amendment 12)",
+                      _per_case_verdict(x, a1r, ids, metric, L_LOWCONF_CASE) if a1r
+                      else {"verdict": "unavailable", "why": "no A1R run"})
+        elif arm_label == "A1R":
+            named("switch_lowconf: A1R is the baseline of this check", {"verdict": "n/a"})
+        else:
+            named("switch_lowconf: not a rule-bearing arm", {"verdict": "n/a"})
+    return checks
+
+
+def gate_o_checks(o1: dict[str, dict], o1_records: dict[str, dict], o0: dict[str, dict] | None,
+                  o0_records: dict[str, dict], group: dict) -> list[dict]:
+    """Section 9: the section 5 table with O0 in place of A0, plus CPU seconds per hour ≤ 1.10×."""
+    checks = []
+    cases = group["cases"]
+
+    def ids_of(*cats):
+        return [c.case_id for c in cases if c.category in cats]
+
+    def named(name, result):
+        result["check"] = name
+        checks.append(result)
+        return result
+
+    if o0 is None:
+        return [{"check": "gate O: no O0 run", "verdict": "unavailable"}]
+    for category in ("sustained", "quiet_second"):
+        ids = ids_of(category)
+        mean = _mean_of(o1, ids, "wrong_language_share")
+        named(f"O1 {category}: mean wrong-language share ≤ {WLS_SUSTAINED_MAX}",
+              {"verdict": "pass" if mean is not None and mean <= WLS_SUSTAINED_MAX else
+               ("fail" if mean is not None else "unavailable"), "value": mean})
+        named(f"O1 {category}: CER vs O0 upper ≤ 0 (section 9)",
+              _interval_verdict(_case_diffs(o1, o0, ids, "cer"), 0.0))
+    ids = ids_of("monolingual")
+    mean = _mean_of(o1, ids, "wrong_language_share")
+    named(f"O1 monolingual: mean wrong-language share ≤ {WLS_MONOLINGUAL_MAX}",
+          {"verdict": "pass" if mean is not None and mean <= WLS_MONOLINGUAL_MAX else
+           ("fail" if mean is not None else "unavailable"), "value": mean})
+    named(f"O1 monolingual: CER vs O0 upper ≤ {L_MONOLINGUAL}",
+          _interval_verdict(_case_diffs(o1, o0, ids, "cer"), L_MONOLINGUAL))
+    for category in ("minority", "rapid"):
+        ids = ids_of(category)
+        for metric in ("cer", "wrong_language_share"):
+            named(f"O1 {category}: {metric} vs O0 upper ≤ {L_MINORITY}",
+                  _interval_verdict(_case_diffs(o1, o0, ids, metric), L_MINORITY))
+    noise = [c for c in cases if c.category == "noise"]
+    noise_only = [c.case_id for c in noise if not any(r["kind"] == "speech" for r in c.truth["regions"])]
+    noise_between = [c.case_id for c in noise if any(r["kind"] == "speech" for r in c.truth["regions"])]
+    named("O1 noise-only: emitted characters = 0 on each case", _emitted_zero(o1, noise_only))
+    named(f"O1 noise-between: insertions ≤ O0's + {L_NOISE_BETWEEN:.0%} of reference chars",
+          _ins_over(o1, o0, noise_between, L_NOISE_BETWEEN))
+    all_ids = [c.case_id for c in cases]
+    x_faults, b_faults = _sum_of(o1, all_ids, "timestamp_faults"), _sum_of(o0, all_ids, "timestamp_faults")
+    named("O1 timestamp faults ≤ O0's total",
+          {"verdict": "pass" if x_faults is not None and b_faults is not None and x_faults <= b_faults
+           else ("fail" if x_faults is not None and b_faults is not None else "unavailable"),
+           "value": x_faults, "baseline": b_faults})
+    wall_x, wall_b = _sum_of(o1, all_ids, "wall_seconds"), _sum_of(o0, all_ids, "wall_seconds")
+    named(f"O1 wall time ≤ {WALL_LIMIT} × O0",
+          {"verdict": "pass" if wall_x is not None and wall_b is not None and wall_x <= WALL_LIMIT * wall_b
+           else ("fail" if wall_x is not None and wall_b is not None else "unavailable"),
+           "value": wall_x, "baseline": wall_b})
+    named("O1 spec states the two-languages-in-one-window limit", _spec_limit_check())
+    ids = ids_of("monolingual_long")
+    if ids:
+        for metric in ("cer", "wrong_language_share"):
+            named(f"O1 monolingual_long: per case {metric} ≤ O0 + {L_MONOLONG_CASE} (amendment 12)",
+                  _per_case_verdict(o1, o0, ids, metric, L_MONOLONG_CASE,
+                                    exclude=lambda b: _metric_of(b, "wrong_language_share") > WLS_EXCLUSION))
+    # CPU seconds per hour of audio: user+system of the decode, over the cases' audio time
+    x_rate = cpu_per_audio_hour(o1_records, "cpu_seconds")
+    b_rate = cpu_per_audio_hour(o0_records, "cpu_seconds")
+    named(f"O1 CPU seconds per hour ≤ {CPU_SECONDS_LIMIT} × O0",
+          {"verdict": "pass" if x_rate is not None and b_rate is not None and x_rate <= CPU_SECONDS_LIMIT * b_rate
+           else ("fail" if x_rate is not None and b_rate is not None else "unavailable"),
+           "value": x_rate, "baseline": b_rate})
+    return checks
+
+
+def cmd_decide(args: argparse.Namespace) -> None:
+    role_map = {}
+    for spec in [s for group_specs in args.role or [] for s in group_specs]:
+        if "=" not in spec or not spec.split("=", 1)[0]:
+            fail("--role takes ROLE=LABEL, for example --role P=P5")
+        role_map[spec.split("=", 1)[0]] = spec.split("=", 1)[1]
+
+    # group the run files by the case build they ran on: the manifest sha256 names the build,
+    # so a run file from another machine (the CPU arms run on CI) groups with a local build
+    # whose manifest matches even though the recorded cases_dir paths differ
+    groups: dict[str, dict] = {}
+    for name in args.runs:
+        path = Path(name)
+        header, records = load_run(path)
+        if not header.get("cases_dir"):
+            fail(f"{path}: the run header names no cases_dir")
+        key = header.get("manifest_sha256") or str(Path(header["cases_dir"]).resolve())
+        group = groups.setdefault(key, {"dirs": []})
+        group["dirs"].append(Path(header["cases_dir"]))
+        label = header["arm"]
+        group.setdefault("runs", {}).setdefault(label, []).append((path, header, records))
+    for key, group in groups.items():
+        existing = [d for d in group["dirs"] if (d / "manifest.json").exists()]
+        if not existing:
+            fail(f"{group['dirs'][0]}: the cases dir of a run is not a build (no manifest.json)")
+        matching = [d for d in existing if sha256_file(d / "manifest.json") == key]
+        group["dir"] = (matching or existing)[0]  # truth and WAVs are read from this local copy
+        group["lowconf_dir"] = any("lowconf" in d.name for d in group["dirs"])
+        group["cases"], group["manifest_sha"] = load_cases(group["dir"])
+        group["cat"] = {c.case_id: c.category for c in group["cases"]}
+
+    # summaries, one per manifest, when the caller has them; decide computes the same metrics itself
+    summaries = {}
+    for name in args.summary or []:
+        body = json.loads(Path(name).read_text(encoding="utf-8"))
+        summaries[body["manifest_sha256"]] = body
+
+    out = {"runs": [str(p) for _, group in groups.items() for runs in group["runs"].values() for p, _, _ in runs],
+           "groups": {}, "arms": {}, "verdict": {}}
+    for key, group in sorted(groups.items()):
+        group["summary"] = summaries.get(group["manifest_sha"])
+        out["groups"][key] = {"manifest_sha256": group["manifest_sha"], "cases": len(group["cases"]),
+                              "summary": bool(group["summary"])}
+
+    def draws_of(role: str, group: dict) -> list[dict]:
+        """Every draw of a role: the label's files (disjoint shards merged by `merge_shards`),
+        then label-r2, label-r3, ... in order."""
+        label = role_map.get(role, role)
+        runs = group["runs"]
+        draws = merge_shards(list(runs.get(label, [])))
+        draw = 2
+        while (label_r := f"{label}-r{draw}") in runs:
+            draws += merge_shards(list(runs[label_r]))
+            draw += 1
+        return draws
+
+    def scored_draws(role: str, group: dict) -> list[tuple[dict, dict[str, dict]]]:
+        """(draw, scored records) per draw."""
+        return [(d, score_records(group["cases"], d["records"])) for d in draws_of(role, group)]
+
+    # ---- partial-run conditions and provenance, per arm in each group it ran in
+    def arm_state(role: str, group: dict) -> dict:
+        draws = draws_of(role, group)
+        state = {"draws": len(draws), "partial": [],
+                 "files": [str(p) for d in draws for p in d["paths"]]}
+        if not draws:
+            state["partial"].append("no run")
+            return state
+        scope = (set(cpu_scope_ids(group["cases"], "+".join(d.name for d in group["dirs"])))
+                 if role in CPU_ROLES else {c.case_id for c in group["cases"]})
+        for d in draws:
+            names = "+".join(p.name for p in d["paths"])
+            records = d["records"]
+            missing = sorted(cid for cid in scope if records.get(cid, {}).get("status") != "ok")
+            if missing:
+                state["partial"].append(f"{names}: cases missing or failed {missing}")
+            failed_check = sorted(cid for cid in scope
+                                  if (records.get(cid, {}).get("capture_check") or {}).get("ok") is False)
+            if failed_check:
+                state["partial"].append(f"{names}: capture check failed on {failed_check}")
+            if any(h.get("manifest_sha256") not in (None, group["manifest_sha"]) for h in d["headers"]):
+                state["partial"].append(f"{names}: a file's manifest differs from the build's {group['manifest_sha']}")
+            for path in d["paths"]:
+                if Path(str(path) + ".gpu-busy").exists():
+                    state["partial"].append(f"{path.name}: another process was on the GPU during this timed arm")
+            decoding_of = [r.get("decoding") for cid, r in records.items()
+                           if cid in scope and r.get("status") == "ok"]
+            if any(h.get("device") == "cuda" for h in d["headers"]) and any(x != "batched" for x in decoding_of):
+                state["partial"].append(f"{names}: a GPU arm left the batched path")
+            if role == "P-cpu" and (any(h.get("device") != "cpu" for h in d["headers"])
+                                    or any(x != "batched" for x in decoding_of)):
+                state["partial"].append(f"{names}: amendment 15 wants device cpu and decoding batched on every case")
+        # provenance (amendment 16): every file's header, also inside a merged draw
+        product_role = role in PRODUCT_ROLES
+        for d in draws:
+            for path, header in zip(d["paths"], d["headers"], strict=True):
+                code = header.get("code")
+                if not code:
+                    state["partial"].append(f"{path.name}: no code record in the run header")
+                    continue
+                if product_role:
+                    if code.get("standin_copy"):
+                        state["partial"].append(f"{path.name}: a product arm ran from a stand-in copy")
+                    if code.get("src_dirty") is not False:
+                        state["partial"].append(f"{path.name}: src/ was dirty")
+                    if args.expect_product and code.get("product") != args.expect_product:
+                        state["partial"].append(f"{path.name}: product code {code.get('product')} ≠ {args.expect_product}")
+                else:
+                    if not code.get("standin_copy"):
+                        state["partial"].append(f"{path.name}: a base-code arm ran outside a stand-in copy")
+                    if args.expect_base and code.get("product") != args.expect_base:
+                        state["partial"].append(f"{path.name}: base code {code.get('product')} ≠ {args.expect_base}")
+        base_commits = {h.get("code", {}).get("product") for d in draws for h in d["headers"]
+                        if not product_role and h.get("code")}
+        if not product_role and len(base_commits) > 1:
+            state["partial"].append(f"base-code runs name different base commits {sorted(base_commits)}")
+        return state
+
+    verdict = {"order": [], "ship": None, "detail": []}
+    for key, group in sorted(groups.items()):
+        # scored draw pools per role; a check of draw i pairs with the baseline's draw i (or its last)
+        pools = {role: scored_draws(role, group) for role in ARM_ROLES}
+
+        def pool(role: str, i: int = 0, pools=pools) -> dict[str, dict] | None:
+            draws = pools[role]
+            return draws[min(i, len(draws) - 1)][1] if draws else None
+
+        for role in ARM_ROLES:
+            draws = draws_of(role, group)
+            if not draws:
+                continue
+            state = arm_state(role, group)
+            state["checks"] = []
+            # gate G for the judged arms (every draw must pass: pass^k)
+            if role in GATED_ARMS:
+                for i, d in enumerate(draws):
+                    x = score_records(group["cases"], d["records"])
+                    ctx = {r: pool(r, i) for r in ARM_ROLES}
+                    state["checks"] += [dict(c, draw=i + 1) for c in gate_g_checks(x, ctx, group, role)]
+            if role == "P":
+                # section 6: the close pair
+                for i, d in enumerate(draws):
+                    records = d["records"]
+                    x = score_records(group["cases"], records)
+                    if CLOSE_PAIR_CASE in group["cat"]:
+                        share = _metric_of(x.get(CLOSE_PAIR_CASE, {}), "wrong_language_share")
+                        state["checks"].append({"check": f"close pair {CLOSE_PAIR_CASE}: wrong-language share ≤ {CLOSE_PAIR_WLS}",
+                                                "verdict": "pass" if share is not None and share <= CLOSE_PAIR_WLS
+                                                else ("fail" if share is not None else "unavailable"),
+                                                "value": share, "draw": i + 1})
+                    else:
+                        state["checks"].append({"check": f"close pair {CLOSE_PAIR_CASE}", "verdict": "n/a",
+                                                "why": "the case is not in this build", "draw": i + 1})
+                # chain: P vs A1RHS (the product's shipped rule)
+                a1rhs = draws_of("A1RHS", group)
+                if a1rhs:
+                    for i, d in enumerate(draws):
+                        diffs = chain_differences(d["records"], a1rhs[min(i, len(a1rhs) - 1)]["records"])
+                        state["checks"].append({"check": "chain: P's segments equal A1RHS's", "verdict":
+                                                "pass" if not diffs else "fail", "differing": diffs, "draw": i + 1})
+                else:
+                    state["checks"].append({"check": "chain: P's segments equal A1RHS's", "verdict": "unavailable",
+                                            "why": "no A1RHS run"})
+            for pair_role, against in (("P-A1R", "A1R"), ("P-A1", "A1")):
+                if role == pair_role:
+                    base_draws = draws_of(against, group)
+                    for i, d in enumerate(draws):
+                        if not base_draws:
+                            state["checks"].append({"check": f"chain: {pair_role}'s segments equal {against}'s",
+                                                    "verdict": "unavailable", "why": f"no {against} run"})
+                            continue
+                        diffs = chain_differences(d["records"], base_draws[min(i, len(base_draws) - 1)]["records"])
+                        state["checks"].append({"check": f"chain: {pair_role}'s segments equal {against}'s",
+                                                "verdict": "pass" if not diffs else "fail", "differing": diffs,
+                                                "draw": i + 1})
+            # run-check + amendment 14/15 for the CPU arms
+            if role == "P-cpu":
+                d0 = draws[0]
+                state["checks"].append({"check": "P-cpu run check: device cpu, decoding batched on every case",
+                                        **_run_check_decoding(d0["records"], "cpu", "batched")})
+                frozen = (d0["headers"][0].get("policy") or {}).get("batched", {}).get("cpu_batch_size")
+                wrong_batch = [h.get("batch_size") for h in d0["headers"] if h.get("batch_size") != frozen]
+                state["checks"].append({"check": "P-cpu ran at the frozen cpu_batch_size (amendment 15)",
+                                        "verdict": "pass" if not wrong_batch else "fail",
+                                        "value": [h.get("batch_size") for h in d0["headers"]],
+                                        "expected": frozen})
+                s0 = pool("S0-cpu")
+                x = score_records(group["cases"], d0["records"])
+                ids = [c.case_id for c in group["cases"] if c.category == "monolingual_long"]
+                for metric in ("cer", "wrong_language_share"):
+                    state["checks"].append(
+                        {"check": f"P-cpu monolingual_long: per case {metric} ≤ S0-cpu + {L_MONOLONG_CASE}",
+                         **(_per_case_verdict(x, s0, ids, metric, L_MONOLONG_CASE,
+                                             exclude=lambda b: _metric_of(b, "wrong_language_share") > WLS_EXCLUSION)
+                            if s0 else {"verdict": "unavailable", "why": "no S0-cpu run"})})
+                p_gpu = pool("P")
+                ids = [c.case_id for c in group["cases"]
+                       if c.category == "switch_lowconf" or group["lowconf_dir"]]
+                for metric in ("cer", "wrong_language_share"):
+                    state["checks"].append(
+                        {"check": f"P-cpu switch_lowconf: per case {metric} ≤ P + {L_CPU_LOWCONF} (amendment 15)",
+                         **(_per_case_verdict(x, p_gpu, ids, metric, L_CPU_LOWCONF) if p_gpu
+                            else {"verdict": "unavailable", "why": "no P run"})})
+                noise_between = [c.case_id for c in group["cases"] if c.category == "noise"
+                                 and any(r["kind"] == "speech" for r in c.truth["regions"])]
+                state["checks"].append(
+                    {"check": f"P-cpu noise-between: insertions ≤ S0-cpu + {L_NOISE_BETWEEN:.0%} of reference chars",
+                     **(_ins_over(x, s0, noise_between, L_NOISE_BETWEEN) if s0
+                        else {"verdict": "unavailable", "why": "no S0-cpu run"})})
+            # gate O for O1 vs O0
+            if role == "O1":
+                d0 = draws[0]
+                o0_draws = draws_of("O0", group)
+                x = score_records(group["cases"], d0["records"])
+                state["checks"].append({"check": "O1 run check: device cpu, decoding onnx on every case",
+                                        **_run_check_decoding(d0["records"], "cpu", "onnx")})
+                state["checks"] += gate_o_checks(x, d0["records"], pool("O0"),
+                                                 o0_draws[0]["records"] if o0_draws else {}, group)
+            out["arms"].setdefault(role, {})[key] = state
+
+    # ---- the verdict: the simplest passing arm ships, in the order A1, A1R, P
+    ship_chain = {"A1": ("P-A1", "A1"), "A1R": ("P-A1R", "A1R"), "P": (None, None)}
+    for arm in GATED_ARMS:
+        states = out["arms"].get(arm, {})
+        if not states:
+            verdict["order"].append({"arm": arm, "result": "no run"})
+            continue
+        failed = []
+        for _key, state in states.items():
+            failed += state["partial"]
+            # a check that could not run is not a passed check; n/a marks a category the build lacks
+            failed += [c["check"] for c in state["checks"] if c.get("verdict") in ("fail", "unavailable")]
+        product_form, _ = ship_chain[arm]
+        chain_ok = True
+        if product_form is not None:
+            chain_checks = [c for state in out["arms"].get(product_form, {}).values()
+                            for c in state["checks"] if c["check"].startswith("chain:")]
+            chain_ok = bool(chain_checks) and all(c["verdict"] == "pass" for c in chain_checks)
+            chain_ok = chain_ok and all(not s["partial"] for s in out["arms"].get(product_form, {}).values())
+        result = "pass" if not failed and chain_ok else "fail" if failed else "blocked"
+        verdict["order"].append({"arm": arm, "result": result,
+                                 "product_form": product_form,
+                                 "failed": failed or None,
+                                 "chain": None if product_form is None else
+                                 ("pass" if chain_ok else "fail")})
+        if result == "pass":
+            verdict["ship"] = product_form or arm
+            break
+    if verdict["ship"] is None:
+        verdict["detail"].append("gate G: no arm ships")
+    else:
+        verdict["detail"].append(f"gate G: {verdict['ship']} ships "
+                                 f"(the simplest passing arm; checked in order A1, A1R, P)")
+    out["verdict"] = verdict
+
+    # ---- window measures and gate F, reported per arm
+    for role, by_group in out["arms"].items():
+        for key, state in by_group.items():
+            group = groups[key]
+            draws = draws_of(role, group)
+            for i, d in enumerate(draws):
+                policy = d["headers"][0].get("policy") or {}
+                detection = policy.get("detection", {})
+                stats = arm_window_stats(
+                    d["records"], group["cases"],
+                    language_threshold=float(detection.get("language_threshold", 0.5)),
+                    slice_probability=float(detection.get("slice_probability", 0.9)))
+                entry = {"draw": i + 1, **stats}
+                if role in ("P", "O1") and stats["language_mixed"]["flagged"]:
+                    w = stats["language_mixed"]["precision"]
+                    entry["gate_F"] = ("ships" if w["n"] >= GATE_F_MIN_FLAGS and (w["lo"] or 0) >= GATE_F_LOWER
+                                       else "undetermined" if w["n"] < GATE_F_MIN_FLAGS else "does not ship")
+                state.setdefault("windows", []).append(entry)
+                # amendment 14/15, section 9: cost figures for the CPU and ONNX arms, reported not gated
+                if role in CPU_ROLES or role in ("O0", "O1"):
+                    state.setdefault("resources", []).append({"draw": i + 1, **arm_resources(d["records"])})
+
+    if args.out:
+        dump_json(Path(args.out), out)
+    print_decision(out)
+    bad = any(s.get("partial") for arm in out["arms"].values() for s in arm.values())
+    if out["verdict"]["ship"] is None or bad:
+        sys.exit(1)
+
+
+def _rate_text(rate: dict) -> str:
+    return f"{rate['k']}/{rate['n']}" + (f" ({rate['rate']:.3f})" if rate.get("rate") is not None else "")
+
+
+def print_decision(out: dict) -> None:
+    print("| arm | check | draw | verdict | detail |")
+    print("|---|---|---|---|---|")
+    for arm, by_group in out["arms"].items():
+        for _key, state in by_group.items():
+            for c in state.get("checks", []):
+                detail = c.get("failed") or c.get("differing") or c.get("why") or ""
+                if c.get("excluded"):
+                    detail = (f"{detail} " if detail else "") + f"excluded {c['excluded']}"
+                if not detail and isinstance(c.get("value"), float):
+                    detail = f"{c['value']:.4f}"
+                print(f"| {arm} | {c['check']} | {c.get('draw', '')} | {c['verdict']} | {detail} |")
+            for reason in state.get("partial", []):
+                print(f"| {arm} | partial | – | partial | {reason} |")
+            for w in state.get("windows", []):
+                if not w["windows"] and not w["dropped_tails"]:
+                    print(f"| {arm} | windows | {w['draw']} | reported | no window records in this run file |")
+                    continue
+                cls = w["classes"]
+                det = w["false_switches"]["detected"]
+                lm = w["language_mixed"]
+                print(f"| {arm} | windows: pure/mixed/thin/none | {w['draw']} | reported | "
+                      f"{cls['pure']}/{cls['mixed']}/{cls['thin']}/{cls['none']} |")
+                print(f"| {arm} | false switches detected/chosen (all, monolingual) | {w['draw']} | reported | "
+                      f"{_rate_text(det['all'])}/{_rate_text(w['false_switches']['chosen']['all'])} "
+                      f"{_rate_text(det['monolingual'])}/{_rate_text(w['false_switches']['chosen']['monolingual'])} |")
+                print(f"| {arm} | held back / confirmed / dropped tails | {w['draw']} | reported | "
+                      f"{w['held_back']} / {w['confirmed']} / {w['dropped_tails']} |")
+                for cause in ("held_back", "below_threshold"):
+                    iv = w["language_uncertain"][cause]
+                    print(f"| {arm} | language_uncertain ({cause}) precision | {w['draw']} | reported | "
+                          f"{_rate_text({'k': iv['k'], 'n': iv['n']})}"
+                          + (f" lo={iv['lo']:.3f}" if iv["lo"] is not None else "") + " |")
+                prec = lm["precision"]
+                line = f"{lm['flagged']} flagged, precision {prec['k']}/{prec['n']}"
+                if prec["lo"] is not None:
+                    line += f" [{prec['lo']:.3f}, {prec['hi']:.3f}]"
+                if lm["recall"] is not None:
+                    line += f", recall {lm['recall']:.3f}"
+                print(f"| {arm} | language_mixed precision (Wilson 95%) | {w['draw']} | "
+                      f"{w.get('gate_F', 'reported')} | {line} |")
+                if lm["on_monolingual_cases"]:
+                    print(f"| {arm} | language_mixed flags on monolingual cases | {w['draw']} | reported | "
+                          f"{', '.join(lm['on_monolingual_cases'])} |")
+            for res in state.get("resources", []):
+                print(f"| {arm} | resources: wall s/audio-h, cpu s/audio-h, peak RSS MiB | {res['draw']} | reported | "
+                      f"{cell(res['wall_s_per_audio_h'], '.1f')} / {cell(res['cpu_s_per_audio_h'], '.1f')} "
+                      f"/ {cell(res['peak_rss_mib'], '.0f')} |")
+    for step in out["verdict"]["order"]:
+        line = f"{step['arm']}: {step['result']}"
+        if step.get("product_form"):
+            line += f" (product form {step['product_form']}: {step['chain']})"
+        if step.get("failed"):
+            line += f" — {step['failed'][:3]}"
+        print(line)
+    for line in out["verdict"]["detail"]:
+        print(line)
 
 
 def cell(value, spec: str = ".3f") -> str:
@@ -1549,6 +2568,9 @@ def main() -> None:
     run.add_argument("--force-sequential", action="store_true",
                      help="decode with the product's sequential path (WhisperModel.transcribe, policy options) even on CUDA; "
                           "records decoding=sequential. Not with OracleRouting, --chunk-seconds or --batch-size")
+    run.add_argument("--only", nargs="+", metavar="CASE_ID", help="decode only these cases of the build")
+    run.add_argument("--threads", type=int, metavar="N",
+                     help="fixed CPU thread count (EXOMEM_CPU_THREADS) for the CPU arms; recorded in the run header")
     run.set_defaults(handler=cmd_run)
 
     score = commands.add_parser("score", help="metrics per region, case and category; paired differences between arms")
@@ -1557,6 +2579,26 @@ def main() -> None:
     score.add_argument("--out", required=True, help="summary JSON to write")
     score.add_argument("--pair", nargs="+", metavar="A:B", help="differences A minus B (default: every arm minus the first)")
     score.set_defaults(handler=cmd_score)
+
+    compare = commands.add_parser("compare", help="the chain check between two run files: differing case ids")
+    compare.add_argument("first")
+    compare.add_argument("second")
+    compare.add_argument("--out", help="write the comparison JSON here too")
+    compare.set_defaults(handler=cmd_compare)
+
+    decide = commands.add_parser(
+        "decide",
+        help="the frozen held-out decision: every gated check of sections 5-9 and the amendments, per arm, "
+             "with the verdict of 'the simplest passing arm ships'")
+    decide.add_argument("--runs", nargs="+", required=True, help="every run JSONL of the decision run")
+    decide.add_argument("--summary", nargs="+", metavar="JSON",
+                        help="score summaries of the same builds; decide computes the same metrics when absent")
+    decide.add_argument("--role", nargs="+", action="append", metavar="ROLE=LABEL",
+                        help="a run label stands in for a protocol arm, for example --role P=P5")
+    decide.add_argument("--expect-base", metavar="SHA", help="the base commit every base-code run must name")
+    decide.add_argument("--expect-product", metavar="SHA", help="the commit under test every product run must name")
+    decide.add_argument("--out", help="write the decision JSON here")
+    decide.set_defaults(handler=cmd_decide)
 
     args = parser.parse_args()
     args.handler(args)

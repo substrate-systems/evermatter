@@ -203,9 +203,19 @@ For a Source that the `single_language_transcript` audit family lists, the compi
 - **THEN** the proposal's entry warns that the languages need a check before compiling
 - **AND** it names the audit family's action for that Source
 
+### Requirement: The Language Check Has A Reference Language
+
+The reference language of a checked reprocess SHALL be the recorded `asr_language`. When none is recorded, it SHALL be the language that the one-language rule forced: the top-1 language of the first window of speech of each checked track.
+
+#### Scenario: An old transcript with no recorded language, written in the wrong language
+
+- **WHEN** a checked reprocess runs over a sidecar that records no `asr_language`
+- **AND** the first window of speech detects one language and the rest of the recording, longer than the minimum, detects another
+- **THEN** the job decodes the recording per window
+
 ### Requirement: A Checked Reprocess Re-Decodes Only Where Another Language Was Heard
 
-A reprocess with `check_languages: true` SHALL first detect each window's language over the engine's windows of its voice-activity speech, without decoding text, and count each window in the language that the switch rule would choose. When no language other than the recorded `asr_language` holds the policy's minimum speech seconds, the job SHALL keep the transcript and record `asr_language_check` with the result, speech model and detection settings. Otherwise it SHALL decode per window.
+A reprocess with `check_languages: true` SHALL first detect each window's language over the engine's windows of its voice-activity speech, without decoding text, and count each window in the language that the switch rule would choose. When no language other than the reference language holds the policy's minimum speech seconds, the job SHALL keep the transcript and record `asr_language_check` with the result, speech model and detection settings. Otherwise it SHALL decode per window.
 
 #### Scenario: A one-language recording keeps its transcript
 
