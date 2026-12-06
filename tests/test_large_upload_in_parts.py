@@ -73,23 +73,33 @@ def _header(output: str, name: str) -> str:
                 if line.lower().startswith(name.lower() + ":"))
 
 
-def _send_in_parts(upload_env, monkeypatch, path, arguments):  # noqa: F811
-    """Ask `upload_files` for `path`, run the reply's open, send and check lines, and return the reply and receipt."""
-    vault, who, *_, receiver = upload_env
+def _small_requests(upload_env, monkeypatch):  # noqa: F811
+    """Serve MCP as the fixture's login, where one request carries at most 64 KiB and a part is 48 KiB."""
+    _, who, *_ = upload_env
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setattr(principal, "resolve_mcp_principal", lambda: who)
-    # One request carries at most 64 KiB here, and the send step's parts are 48 KiB.
     monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", str(64 * 1024))
     monkeypatch.setattr(upload_sessions, "PART_BYTES", 48 * 1024)
+
+
+def _ask(arguments: dict, data: bytes, filename: str = "recording.bin") -> dict:
+    """The `upload_files` reply for `data`, asked over MCP as an agent asks."""
+    async def ask():
+        async with Client(server.build_server(require_auth=False)) as client:
+            return (await client.call_tool("upload_files", {
+                **arguments, "expected_sha256": hashlib.sha256(data).hexdigest(),
+                "size_bytes": len(data), "filename": filename})).structured_content
+
+    return asyncio.run(ask())
+
+
+def _send_in_parts(upload_env, monkeypatch, path, arguments):  # noqa: F811
+    """Ask `upload_files` for `path`, run the reply's open, send and check lines, and return the reply and receipt."""
+    *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
     data = path.read_bytes()
     with _listening(receiver) as listener:
-        async def ask():
-            async with Client(server.build_server(require_auth=False)) as client:
-                return (await client.call_tool("upload_files", {
-                    **arguments, "expected_sha256": hashlib.sha256(data).hexdigest(),
-                    "size_bytes": len(data), "filename": path.name})).structured_content
-
-        reply = asyncio.run(ask())
+        reply = _ask(arguments, data, path.name)
         steps = {step["step"]: step for step in reply["next"]}
         opened = _shell(steps["open"]["shell"], listener, token=reply["token"])
         session = {"location": _header(opened, "location"),
@@ -220,6 +230,69 @@ def test_a_refused_destination_is_refused_when_its_upload_opens(upload_env, monk
         opened = _shell(opening["shell"], listener, token=reply["token"])
 
     assert opened.split(None, 2)[1] == "400" and "WRITE_REFUSED" in opened
+
+
+@needs_shell
+def test_a_save_on_arrival_whose_bytes_fail_their_digest_reads_refused(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a destination status left `arriving` after its session refused bytes that do not match the digest."""
+    vault, who, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    altered = tmp_path / "recording.bin"
+    altered.write_bytes(_DATA[:-1] + bytes([_DATA[-1] ^ 1]))
+
+    with _listening(receiver) as listener:
+        reply = _ask({"lane": "evidence", "scope": "Case", "category": "Recordings"}, _DATA)
+        steps = {step["step"]: step for step in reply["next"]}
+        opened = _shell(steps["open"]["shell"], listener, token=reply["token"])
+        session = {"location": _header(opened, "location"), "secret": _header(opened, upload_sessions.SECRET_HEADER)}
+        _shell(steps["send"]["shell"], listener, file=str(altered), **session)
+        deadline = time.monotonic() + 60
+        while (state := json.loads(_shell(steps["check"]["shell"], listener, **session)))["state"] != "failed":
+            assert state["state"] != "committed" and time.monotonic() < deadline, state
+            time.sleep(0.05)
+
+    with principal.request_scope(who):
+        status = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
+    assert (status["state"], status["code"]) == ("refused", "UPLOAD_SHA256_MISMATCH") and status["reason"]
+
+
+@needs_shell
+def test_a_cancelled_save_on_arrival_reads_failed(upload_env, monkeypatch):  # noqa: F811
+    """Catches a destination status left `arriving` after its session was deleted with nothing kept."""
+    vault, who, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+
+    with _listening(receiver) as listener:
+        reply = _ask({"lane": "evidence", "scope": "Case", "category": "Recordings"}, _DATA)
+        steps = {step["step"]: step for step in reply["next"]}
+        opened = _shell(steps["open"]["shell"], listener, token=reply["token"])
+        session = {"location": _header(opened, "location"), "secret": _header(opened, upload_sessions.SECRET_HEADER)}
+        _shell(steps["check"]["shell"].replace("curl -sS", "curl -sS -X DELETE", 1), listener, **session)
+
+    with principal.request_scope(who):
+        status = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
+    assert (status["state"], status["code"]) == ("failed", "UPLOAD_CANCELLED") and status["reason"]
+
+
+@needs_shell
+def test_an_open_refused_after_its_ticket_is_spent_reads_refused(upload_env, monkeypatch):  # noqa: F811
+    """Catches a destination status left `arriving` when its open is refused after the claim spent the ticket."""
+    vault, who, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    monkeypatch.setattr(upload_sessions, "MAX_LIVE_PER_BINDING", 1)
+    destination = {"lane": "evidence", "scope": "Case", "category": "Recordings"}
+
+    with _listening(receiver) as listener:
+        first = _ask(destination, _DATA)
+        _shell(next(step for step in first["next"] if step["step"] == "open")["shell"], listener, token=first["token"])
+        second = _ask(destination, _DATA, "second.bin")
+        opened = _shell(next(step for step in second["next"] if step["step"] == "open")["shell"], listener,
+                        token=second["token"])
+
+    assert opened.split(None, 2)[1] == "429" and '"handoff_spent":true' in opened
+    with principal.request_scope(who):
+        status = commands.op_transfer_artifact(vault, operation="status", status=second["status"])
+    assert (status["state"], status["code"]) == ("refused", "UPLOAD_SESSION_QUOTA") and status["reason"]
 
 
 def test_a_redemption_reads_its_hold_without_the_store_lock(upload_env, monkeypatch):  # noqa: F811

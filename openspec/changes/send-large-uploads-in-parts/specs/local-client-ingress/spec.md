@@ -18,3 +18,22 @@ A session that an `upload_files` ticket opens SHALL take its lane, hold, destina
 
 - **WHEN** a destination ticket's session takes its parts over three hours
 - **THEN** the ticket's status still reports the upload as arriving
+
+### Requirement: A ticket's session that keeps nothing settles its status
+
+When a destination ticket's session ends with nothing kept, the ticket's status SHALL report `refused` or `failed` with the code and reason, as a refused one-request send does. This SHALL hold when the bytes fail the declared digest, when the session is cancelled, and when the open is refused after the claim spent the ticket. A status that already reports an outcome SHALL keep it.
+
+#### Scenario: Bytes that fail the declared digest
+
+- **WHEN** a destination ticket's session receives every byte and the bytes fail the declared digest
+- **THEN** the ticket's status reports `refused` with the code `UPLOAD_SHA256_MISMATCH` and its reason
+
+#### Scenario: A cancelled session
+
+- **WHEN** the agent deletes a destination ticket's session before it commits
+- **THEN** the ticket's status reports `failed` with the code `UPLOAD_CANCELLED` and its reason
+
+#### Scenario: An open refused after the claim
+
+- **WHEN** a destination ticket's open is refused after the claim spent the ticket, such as at the live session limit
+- **THEN** the refusal reports `handoff_spent`, and the ticket's status reports `refused` with the refusal's code and reason

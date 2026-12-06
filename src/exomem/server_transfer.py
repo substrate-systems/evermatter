@@ -650,9 +650,8 @@ def _commit_held_session(vault_root: Path, part: Path, record: dict) -> dict:
             )
     except held_uploads.HeldUploadError as exc:
         # A quota or space refusal passes when the person's other holds are redeemed or expire; a mismatch does not.
+        # The session's failure settles a destination ticket's status as refused.
         retryable = exc.code not in ("SOURCE_HASH_MISMATCH", "TOO_LARGE", "INVALID_UPLOAD")
-        if status is not None and not retryable:
-            upload_handoff.update_status(vault_root, key, state="refused", code=exc.code)
         raise upload_sessions.CommitFailed(exc.code, exc.reason, retryable=retryable) from exc
     if status is None:
         return handle
@@ -1050,7 +1049,7 @@ async def _receive_ticket_upload(vault_root: Path, request: Request, ticket: dic
 def _record_send_outcome(vault_root: Path, key: str, status: int, body: dict) -> None:
     """Move a destination ticket's status, named by the ticket's digest `key`, to what its send settled."""
     if status != 201:
-        upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"))
+        upload_handoff.update_status(vault_root, key, state="refused", code=body.get("code"), reason=body.get("reason"))
     elif (body.get("save") or {}).get("state") == "kept":
         upload_handoff.update_status(vault_root, key, state="kept", code=body["save"].get("code"),
                                      kept_as=body["save"].get("kept_as"))
@@ -1967,6 +1966,13 @@ def register_transfer_routes(
                 # What the held session's commit needs beyond the hold: the save on arrival, or the import identity.
                 target.update({key: ticket_record[key] for key in ("destination", "import_key") if key in ticket_record})
 
+        async def refused(code: str, reason: str, status: int, **extra: str) -> JSONResponse:
+            # Once the claim has spent the ticket, a refusal says so and settles the ticket's destination status.
+            if ticket is not None:
+                await run_in_threadpool(upload_handoff.end_arrival, vault_root, ticket["source_handoff"]["ticket_sha256"],
+                                        state="refused", code=code, reason=reason)
+            return _tus_refusal(code, reason, status, handoff_spent=ticket is not None, **extra)
+
         try:
             if delegated:
                 try:
@@ -1996,20 +2002,19 @@ def register_transfer_routes(
                 source_handoff=ticket["source_handoff"] if ticket is not None else None,
             )
         except preserve_module.PreserveError as exc:
-            return _tus_refusal(exc.code, exc.reason, 400)
+            return await refused(exc.code, exc.reason, 400)
         except (OpError, ValueError) as exc:
             error = error_dict(exc)
-            return _tus_refusal(error["code"], error["message"], 400)
+            return await refused(error["code"], error["message"], 400)
         except add.AddError as exc:
-            return _tus_refusal(exc.code, exc.reason, 400)
+            return await refused(exc.code, exc.reason, 400)
         except upload_sessions.SessionError as exc:
-            return _tus_refusal(exc.code, exc.reason, exc.status, handoff_spent=ticket is not None,
-                                **getattr(exc, "headers", {}))
+            return await refused(exc.code, exc.reason, exc.status, **getattr(exc, "headers", {}))
         except OSError:
             if ticket is None:
                 raise
             log.exception("could not create a delegated upload session")
-            return _tus_refusal("UPLOAD_SESSION_BUSY", "the service did not confirm session creation", 503, handoff_spent=True)
+            return await refused("UPLOAD_SESSION_BUSY", "the service did not confirm session creation", 503)
         await run_in_threadpool(upload_sessions.start_commit, session, commit)
         return Response(
             status_code=201,

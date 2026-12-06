@@ -789,6 +789,8 @@ def delete(session: Session) -> None:
             _drop(session.store, session.id, session.vault_root)
     except Timeout as exc:
         raise committing from exc
+    _end_ticket_arrival(current or session.record, session.vault_root, state="failed", code="UPLOAD_CANCELLED",
+                        reason="the upload was cancelled before it finished, so nothing was kept")
 
 
 @contextmanager
@@ -924,6 +926,18 @@ Committer = Callable[[Path, dict], dict]
 
 def _fail(store: Path, record: dict, code: str, reason: str, vault_root: Path | None) -> None:
     _finish(store, {**record, "state": FAILED, "code": code, "reason": reason}, vault_root)
+    _end_ticket_arrival(record, vault_root, state="refused", code=code, reason=reason)
+
+
+def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -> None:
+    """Settle the status of the ticket that opened a session which ends with nothing kept."""
+    key = (record.get("source_handoff") or {}).get("ticket_sha256")
+    if vault_root is None or not isinstance(key, str):
+        return
+    # The ticket's status store belongs to the handoff module, which builds on this one.
+    from . import upload_handoff
+
+    upload_handoff.end_arrival(vault_root, key, **outcome)
 
 
 def _release_credit(vault_root: Path | None, session_id: str) -> None:

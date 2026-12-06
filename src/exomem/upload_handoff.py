@@ -210,6 +210,15 @@ def extend_status(vault_root: Path, ticket_key: str, until: float) -> None:
                    lambda record: {**record, "expires": until} if float(record.get("expires", 0)) < until else None)
 
 
+def end_arrival(vault_root: Path, ticket_key: str, *, state: str, code: str, reason: str) -> None:
+    """Settle a status that still reads arriving when its upload in parts ends with nothing kept.
+
+    A status that already names an outcome keeps it, so a late cancellation never hides a saved file.
+    """
+    _change_status(vault_root, status_name(ticket_key), lambda record: (
+        {**record, "state": state, "code": code, "reason": reason} if record.get("state") == "arriving" else None))
+
+
 def mark_kept(vault_root: Path, name: str, ref: str) -> None:
     """Say on a status record that its file is kept with the save `ref`: no hold expiry ends it."""
     _change_status(vault_root, name, lambda record: {
