@@ -83,9 +83,10 @@ _DERIVED = {
     ),
 }
 PUBLIC_VIEWS = frozenset((*_PUBLIC, *_DERIVED))
-#: The floors a page cut is read at (D9): `find` admission and its ranking lanes take the named pages, and a reader
-#: that serves text or ranks passages takes the released ones.
-CUT_FLOORS = frozenset(("named_pages", "released_pages"))
+#: The floors a page cut is read at (D9), each with the level name of `_PUBLIC`'s cut: `find` admission and its ranking
+#: lanes take the named pages, and a reader that serves text or ranks passages takes the released ones.
+_CUT_FLOORS = {"named_pages": "named", "released_pages": "released"}
+CUT_FLOORS = frozenset(_CUT_FLOORS)
 #: The trusted views, by the name a reader asks for: what each reads whole, for governance kernel reads, background
 #: builders and the byte chokepoint, which no request's visibility cuts. A view joins when a reader that no governed
 #: view can serve needs it; each costs a statement at every connection open. `store_pages_meta` keeps the covering
@@ -202,7 +203,7 @@ class Admitted(Protocol):
     def overrides(self) -> str: ...
     def stale_level(self, path: str, subject: str) -> int: ...
     def recall_excluded(self, path: str) -> bool: ...
-    def cut(self, floor: str, read: Callable[[], frozenset[str]], store: tuple | None = None) -> PageCut: ...
+    def cut(self, floor: str, read: Callable[[], dict[str, frozenset[str]]], store: tuple | None = None) -> PageCut: ...
 
 
 class Slot:
@@ -218,10 +219,16 @@ class Slot:
         self.derived = derived
 
 
+def _floor_levels() -> dict[str, int]:
+    """The level at which each floor of `_PUBLIC` starts: a view keeps the pages at or above it."""
+    from ..governance.egress import LEVEL_FULL, LEVEL_NOTICE, RELEASE_FLOOR
+
+    return {"named": LEVEL_NOTICE, "released": RELEASE_FLOOR, "full": LEVEL_FULL}
+
+
 def install(conn: sqlite3.Connection) -> None:
     """Create the connection's functions and views. Call it before `PRAGMA query_only=ON`."""
     from ..governance import page_admission, scope_sets
-    from ..governance.egress import LEVEL_FULL, LEVEL_NOTICE, RELEASE_FLOOR
 
     inner = f"gv_{secrets.token_hex(8)}_pages"
     slot = Slot(
@@ -275,7 +282,7 @@ def install(conn: sqlite3.Connection) -> None:
           ON s.epoch <> (SELECT epoch FROM ctl) AND f.path = p.path AND f.sha256 = p.sha256
          AND f.facts_version = {page_admission.FACTS_VERSION} AND f.simple = 1
         WHERE (SELECT exomem_gv_open())""")
-    levels = {"named": LEVEL_NOTICE, "released": RELEASE_FLOOR, "full": LEVEL_FULL}
+    levels = _floor_levels()
     for name, (columns, cut) in _PUBLIC.items():
         conn.execute(f'CREATE TEMP VIEW {name} AS SELECT {columns} FROM "{inner}" WHERE {cut.format(**levels)}')
     for view, name in slot.derived.items():
@@ -346,10 +353,12 @@ def unfiltered(conn: sqlite3.Connection) -> bool:
 def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
     """The request's page cut at `floor` for `conn`'s bound caller, or None when a sidecar reader keeps its own filter.
 
-    One statement over the floor's view reads it, once for each request and floor (`AdmittedView.cut`), and a later
-    request reuses it while the store's stamp, the view's levels and the stale route's caller terms stay the same. An
-    unfiltered caller takes no cut, and nor does a view that `decides_by_page` refuses: while admission rows are
-    behind, or when the view withholds every page at once, the reader filters as it did before the cut.
+    One statement reads the cut of every floor, once for each request (`AdmittedView.cut`), and decides each page's
+    level once: a stale page's level is a call into Python (D4), so a request that takes both floors (a restricted
+    unit `find`) pays it once and not once for each floor. A later request reuses the cuts while the store's stamp,
+    the view's levels and the stale route's caller terms stay the same. An unfiltered caller takes no cut, and nor
+    does a view that `decides_by_page` refuses: while admission rows are behind, or when the view withholds every
+    page at once, the reader filters as it did before the cut.
     """
     from ..governance.egress import LEVEL_FULL
     from . import rederive
@@ -368,10 +377,19 @@ def page_cut(conn: sqlite3.Connection, floor: str) -> PageCut | None:
         "SELECT revision, changed_at, (SELECT value FROM store_meta WHERE key = ?) FROM store_mode WHERE id = 1",
         (rederive.SCOPE_ROWS,),
     ).fetchone()
-    return admitted.cut(
-        floor, lambda: frozenset(path for (path,) in conn.execute(f"SELECT path FROM {floor}")),  # noqa: S608
-        None if store is None else tuple(store),
-    )
+
+    def read() -> dict[str, frozenset[str]]:
+        # The inner view, which every public view cuts: a public view computes a selected `level` again for each row
+        # that its filter keeps, so each floor here keeps the levels at or above its start, as that filter does.
+        inner = conn.governed_slot.inner  # type: ignore[attr-defined] - `decides_by_page` found the slot
+        rows = conn.execute(f'SELECT path, level FROM "{inner}"').fetchall()  # noqa: S608 - the connection's own view
+        starts = _floor_levels()
+        return {
+            cut_floor: frozenset(path for path, level in rows if level >= starts[name])
+            for cut_floor, name in _CUT_FLOORS.items()
+        }
+
+    return admitted.cut(floor, read, None if store is None else tuple(store))
 
 
 def ready(conn: sqlite3.Connection) -> sqlite3.Connection:
