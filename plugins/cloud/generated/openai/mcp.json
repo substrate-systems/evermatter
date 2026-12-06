@@ -3,7 +3,19 @@
   "mcpServers": {
     "evermatter": {
       "type": "streamable-http",
-      "url": "https://mcp.evermatter.ai/mcp"
+      "url": "https://mcp.evermatter.ai/mcp",
+      "extensions": {
+        "com.openai": {
+          "auth": {
+            "type": "oauth",
+            "client": {
+              "mode": "cimd"
+            },
+            "authorizationUrl": "https://evermatter.ai/api/exomem/oauth/authorize",
+            "tokenUrl": "https://evermatter.ai/api/exomem/oauth/token"
+          }
+        }
+      }
     }
   }
 }

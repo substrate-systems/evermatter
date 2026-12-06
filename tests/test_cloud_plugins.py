@@ -534,7 +534,20 @@ def test_cloud_openai_schema_and_public_archives(tmp_path: Path) -> None:
     assert extension["publication"]["countries"] == []
     assert extension["publication"]["release_notes"].strip()
     assert json.loads((tmp_path / "openai/mcp.json").read_text())["mcpServers"] == {
-        "evermatter": {"type": "streamable-http", "url": "https://mcp.evermatter.ai/mcp"}
+        "evermatter": {
+            "type": "streamable-http",
+            "url": "https://mcp.evermatter.ai/mcp",
+            "extensions": {
+                "com.openai": {
+                    "auth": {
+                        "type": "oauth",
+                        "client": {"mode": "cimd"},
+                        "authorizationUrl": "https://evermatter.ai/api/exomem/oauth/authorize",
+                        "tokenUrl": "https://evermatter.ai/api/exomem/oauth/token",
+                    }
+                }
+            },
+        }
     }
     archives = [
         tmp_path / "claude.zip",
