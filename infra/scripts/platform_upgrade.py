@@ -24,7 +24,9 @@ unless a crossed platform barrier is `one-way` or the independent image
 floor is selected), waits for `cellctl` and
 the gateway, proves the scheduler CronJobs unsuspended and the encrypted
 storage class present, records the platform Deployment, and dispatches
-`cloud-deploy`.
+`cloud-deploy`. With the independent image floor it also proves that no
+Kyverno webhook rule names a cell Pod, StatefulSet or Job, so a registry or
+Kyverno outage cannot stop a cell write.
 
 The live release's tag comes from the Helm release description this command
 writes on every upgrade (`platform-v<tag>`); an older platform needs
@@ -47,6 +49,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -80,6 +83,13 @@ SCHEDULER_CRONJOBS = (
     "exomem-hosted-scheduler-exomem-reconcile",
 )
 STORAGE_CLASS = "exomem-cloud-encrypted"
+IMAGE_ADMISSION_PROFILE = "infra/helm/platform/files/image-admission-v1.json"
+# The API group and resource of each object that a cell write reaches. These are Kubernetes' fixed API
+# names, so a webhook rule can be matched against them without a tenant-defined list.
+CELL_WRITE_RESOURCES = (("", "pods"), ("apps", "statefulsets"), ("batch", "jobs"))
+# Kyverno rewrites its webhook rules some seconds after the policies change, so the check polls within this bound.
+WEBHOOK_REWRITE_SECONDS = 120.0
+WEBHOOK_POLL_SECONDS = 5.0
 
 
 class Stop(Exception):
@@ -229,6 +239,47 @@ def verify_csi_node_rollout(runner: Runner) -> None:
         raise Stop("verify", "CSI node driver has no scheduled pods; check its node selector and affinity")
     if updated != desired or ready != desired:
         raise Stop("verify", "CSI node driver is not ready on all scheduled nodes")
+
+
+def webhook_rule_selects(rule: dict, group: str, resource: str) -> bool:
+    """Whether a webhook rule selects `resource` itself in API group `group`, as the API server matches it:
+    `*` covers every resource but no subresource, `*/*` covers both, and a rule such as `policies/*` covers
+    subresources only."""
+    return (any(name in (group, "*") for name in rule.get("apiGroups") or ())
+            and any(name in (resource, "*", "*/*") for name in rule.get("resources") or ()))
+
+
+def cell_write_webhook_rules(runner: Runner, profile: dict) -> list[str]:
+    """Each rule of Kyverno's own webhooks (the names in the image admission profile) that selects a cell write."""
+    listed = run(runner, "verify", ["kubectl", "get", "validatingwebhookconfigurations,mutatingwebhookconfigurations",
+                                    "-o", "json", "--request-timeout=10s"]).stdout
+    own = {(hook["kind"], hook["name"]) for hook in profile["webhooks"]}
+    try:
+        configurations = [item for item in json.loads(listed)["items"]
+                          if (item["kind"], item["metadata"]["name"]) in own]
+    except (ValueError, KeyError, TypeError) as error:
+        raise Stop("verify", "the webhook configuration list is incomplete; "
+                             "run `kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations` again") from error
+    return [f"{item['metadata']['name']} webhook {hook.get('name', '?')} selects {group or 'core'}/{resource}"
+            for item in configurations for hook in item.get("webhooks") or ()
+            for rule in hook.get("rules") or () for group, resource in CELL_WRITE_RESOURCES
+            if webhook_rule_selects(rule, group, resource)]
+
+
+def verify_cell_writes_need_no_verifier(runner: Runner, checkout: Path) -> None:
+    """With the independent image floor the API server's own policies admit a cell write, so no rule of
+    Kyverno's may select a cell Pod, StatefulSet or Job. A webhook that stays registered fails closed when
+    Kyverno or its registry is down, and then every cell create and upgrade stops."""
+    profile = json.loads((checkout / IMAGE_ADMISSION_PROFILE).read_text(encoding="utf-8"))
+    deadline = time.monotonic() + WEBHOOK_REWRITE_SECONDS
+    while rules := cell_write_webhook_rules(runner, profile):
+        if time.monotonic() >= deadline:
+            raise Stop("verify", "Kyverno still has webhook rules for cell workloads: " + "; ".join(rules) + ". "
+                                 "A Ready Kyverno removes them: wait until deployment/kyverno-admission-controller "
+                                 "is Ready in the namespace that kyverno.namespaceOverride names, then rerun the "
+                                 "upgrade. A rule that stays while Kyverno is Ready is a defect: do not start a "
+                                 "cell create or upgrade until it is fixed.")
+        time.sleep(WEBHOOK_POLL_SECONDS)
 
 
 def diff_manifests(live: str, new: str) -> list[str]:
@@ -647,6 +698,9 @@ def _platform_upgrade(argv: list[str], env: dict[str, str], runner: Runner) -> i
                 line.endswith("suspend=false") for line in lines):
             raise Stop("verify", "a scheduler CronJob is missing or suspended: " + "; ".join(lines))
         run(runner, "verify", ["kubectl", "get", "storageclass", STORAGE_CLASS])
+        if minimum:
+            print("verify: no Kyverno webhook rule selects a cell Pod, StatefulSet or Job")
+            verify_cell_writes_need_no_verifier(runner, checkout)
     except Stop as error:
         print(f"{error.step}: {error.message}")
         try:

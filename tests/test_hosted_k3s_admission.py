@@ -727,6 +727,7 @@ def test_current_qualification_controls_native_cell_and_scratch_starts(k3s: str)
 RELEASE_POLICY = "exomem-release-policy"
 RECORD_POLICY = "exomem-cell-image-qualification-record"
 IMAGE_POLICY = "exomem-qualified-cell-image"
+UNQUALIFIED_REFUSAL = "The workload needs an image qualified by the current cell release floor."
 FLOOR_REFUSAL = "Under the backup retention floor, a container that holds the repository credential may run only"
 SHARED_PROCESS_REFUSAL = "Under the backup retention floor, a pod that holds the repository credential cannot share"
 EPHEMERAL_REFUSAL = "Under the backup retention floor, an ephemeral container cannot target a container that holds"
@@ -734,14 +735,18 @@ EXEC_REFUSAL = "Under the backup retention floor, a lifecycle hook or probe on a
 FLOOR_HOLD_STARTED_AT = "2026-01-01T02:00:00+00:00"
 
 
-def _restore_tool() -> Any:
-    """The operator restore tools' renderers, loaded from the script as the operator runs it."""
-    path = ROOT / "infra/scripts/cloud_restore_manifests.py"
-    spec = importlib.util.spec_from_file_location("cloud_restore_manifests", path)
+def _script_module(name: str) -> Any:
+    """An operator script under infra/scripts, loaded as the operator runs it."""
+    spec = importlib.util.spec_from_file_location(name, ROOT / f"infra/scripts/{name}.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module  # its dataclass resolves annotations through sys.modules
     spec.loader.exec_module(module)
     return module
+
+
+def _restore_tool() -> Any:
+    """The operator restore tools' renderers."""
+    return _script_module("cloud_restore_manifests")
 
 
 def _floor_jobs(cellctl: Any, tool: Any, image: str, stored_key_id: str) -> dict[str, dict[str, Any]]:
@@ -1102,8 +1107,7 @@ def test_the_floor_raise_refuses_a_needed_image_and_confirms_enforcement_after_t
                                       "securityContext": cellctl_manifests._container_security_context()}]}
         old_pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "cell", "namespace": managed}, "spec": restricted}
         denied = _kubectl(k3s, ["create", "-f", "-", "--dry-run=server"], documents=[old_pod], check=False)
-        assert _denied_by(IMAGE_POLICY, "The workload needs an image qualified by the current cell release floor.",
-                          binding=IMAGE_POLICY)(denied), _errors(denied)
+        assert _denied_by(IMAGE_POLICY, UNQUALIFIED_REFUSAL, binding=IMAGE_POLICY)(denied), _errors(denied)
         pods = _kubectl(k3s, ["get", "pods", "--all-namespaces", "--output=name"])
         assert "cell-image-floor-probe" not in pods.stdout
         # Pod Security enforces here: the probe passed it only because it carries cellctl's restricted fields.
@@ -1150,6 +1154,7 @@ requires_admission_runtime = pytest.mark.skipif(
     reason="dedicated disposable admission runtime job",
 )
 KYVERNO_RESOURCE_WEBHOOK = "kyverno-resource-validating-webhook-cfg"
+IMAGE_ADMISSION_PROFILE = ROOT / "infra/helm/platform/files/image-admission-v1.json"
 
 
 @dataclass(frozen=True)
@@ -1158,6 +1163,7 @@ class DeployTier:
 
     k3s: str
     namespace: str
+    repositories: list[dict[str, str]]
     documents: list[dict[str, Any]]
     selected: list[dict[str, Any]]
     cellctl: list[str]
@@ -1288,9 +1294,16 @@ def deploy_tier(unsigned_image: str, tier_k3s: str) -> DeployTier:
     return install_deploy_tier(tier_k3s, str(HELM), repositories)
 
 
-def install_deploy_tier(k3s: str, helm: str, repositories: list[dict[str, str]]) -> DeployTier:
-    """Install real image admission on a disposable K3s from either integration suite."""
-    profile = json.loads((ROOT / "infra/helm/platform/files/image-admission-v1.json").read_text())
+def render_deploy_tier(
+    helm: str,
+    repositories: list[dict[str, str]],
+    namespace: str,
+    *,
+    minimum_release: str | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Render the chart and pick the documents the deploy tier installs: all documents, then the selection.
+    A `minimum_release` renders the qualified mode, which drops the cell policies of the legacy mode."""
+    profile = json.loads(IMAGE_ADMISSION_PROFILE.read_text())
     rendered = _run(
         [
             helm,
@@ -1308,10 +1321,35 @@ def install_deploy_tier(k3s: str, helm: str, repositories: list[dict[str, str]])
             "operatorDeploy.registryReadSecretName=registry-read",
             "--set-json",
             f"cellctl.cellImageRepositories={json.dumps(repositories)}",
+            *(["--set", f"operatorDeploy.minimumRelease={minimum_release}"] if minimum_release else []),
         ]
     )
     all_docs = [doc for doc in yaml.safe_load_all(rendered.stdout) if isinstance(doc, dict)]
+    own_names = {hook["name"] for hook in profile["webhooks"]}
+    selected = [
+        doc
+        for doc in all_docs
+        if (
+            doc.get("metadata", {}).get("namespace") == namespace
+            or doc.get("kind") == "Namespace"
+            and doc["metadata"]["name"] == namespace
+            or doc.get("metadata", {}).get("name") == "exomem-image-admission"
+            or doc.get("metadata", {}).get("name") == "exomem-image-deploy-cellctl"
+            or doc.get("metadata", {}).get("name") in own_names
+            or doc.get("kind") == "ImageValidatingPolicy"
+            or doc.get("kind") in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
+            and doc["metadata"]["name"] in ("exomem-cell-job-image", "exomem-image-only-deploy")
+            or doc.get("kind") == "ClusterIssuer"
+            and doc["metadata"]["name"] == "kyverno-selfsigned-issuer"
+        )
+    ]
+    return all_docs, selected
+
+
+def install_deploy_tier(k3s: str, helm: str, repositories: list[dict[str, str]]) -> DeployTier:
+    """Install real image admission on a disposable K3s from either integration suite."""
     namespace = "exomem-admission"
+    all_docs, selected = render_deploy_tier(helm, repositories, namespace)
     # These groups are the selected vendor's versioned CRD API, not tenant vocabulary.
     crds = [
         doc
@@ -1355,24 +1393,6 @@ def install_deploy_tier(k3s: str, helm: str, repositories: list[dict[str, str]])
                 f"--timeout={max(1, int(deadline - time.monotonic()))}s",
             ],
         )
-    own_names = {hook["name"] for hook in profile["webhooks"]}
-    selected = [
-        doc
-        for doc in all_docs
-        if (
-            doc.get("metadata", {}).get("namespace") == namespace
-            or doc.get("kind") == "Namespace"
-            and doc["metadata"]["name"] == namespace
-            or doc.get("metadata", {}).get("name") == "exomem-image-admission"
-            or doc.get("metadata", {}).get("name") == "exomem-image-deploy-cellctl"
-            or doc.get("metadata", {}).get("name") in own_names
-            or doc.get("kind") == "ImageValidatingPolicy"
-            or doc.get("kind") in ("ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding")
-            and doc["metadata"]["name"] in ("exomem-cell-job-image", "exomem-image-only-deploy")
-            or doc.get("kind") == "ClusterIssuer"
-            and doc["metadata"]["name"] == "kyverno-selfsigned-issuer"
-        )
-    ]
     namespaces = [doc for doc in selected if doc["kind"] == "Namespace"]
     # A Role's namespace that the chart's other templates create gets a bare Namespace here. A bare copy of a
     # namespace that the selection already declares would strip its pod-security labels, so skip those.
@@ -1464,6 +1484,7 @@ def install_deploy_tier(k3s: str, helm: str, repositories: list[dict[str, str]])
     return DeployTier(
         k3s=k3s,
         namespace=namespace,
+        repositories=repositories,
         documents=all_docs,
         selected=selected,
         cellctl=[
@@ -1695,15 +1716,19 @@ def _wait_for_job_completion(tier: DeployTier, job: dict[str, Any]) -> None:
     assert complete.returncode == 0, _errors(complete)
 
 
-def stop_image_admission(tier: DeployTier, probe_job: dict[str, Any]) -> None:
-    """Scale Kyverno to zero. Its webhooks stay registered, with no endpoint behind them."""
-    def job_webhook_registered(resource: subprocess.CompletedProcess[str]) -> bool:
-        if resource.returncode != 0:
+def stop_image_admission(
+    tier: DeployTier, probe: Callable[[], subprocess.CompletedProcess[str]], resource: str
+) -> None:
+    """Scale Kyverno to zero. Its webhooks stay registered, with no endpoint behind them. `resource` names
+    the fail-closed webhook rule that must exist first, and `probe` is one write to that resource, which must
+    then fail because its webhook is unavailable."""
+    def resource_webhook_registered(webhooks: subprocess.CompletedProcess[str]) -> bool:
+        if webhooks.returncode != 0:
             return False
         return any(
             hook.get("failurePolicy") == "Fail"
-            and any("jobs" in rule["resources"] and "CREATE" in rule["operations"] for rule in hook.get("rules", []))
-            for hook in json.loads(resource.stdout)["webhooks"]
+            and any(resource in rule["resources"] and "CREATE" in rule["operations"] for rule in hook.get("rules", []))
+            for hook in json.loads(webhooks.stdout)["webhooks"]
         )
 
     registered = _settled(
@@ -1711,9 +1736,9 @@ def stop_image_admission(tier: DeployTier, probe_job: dict[str, Any]) -> None:
             tier.k3s, ["get", f"validatingwebhookconfiguration/{KYVERNO_RESOURCE_WEBHOOK}", "-o", "json"],
             check=False,
         ),
-        job_webhook_registered,
+        resource_webhook_registered,
     )
-    assert job_webhook_registered(registered), "Kyverno did not register the fail-closed Job webhook"
+    assert resource_webhook_registered(registered), f"Kyverno did not register the fail-closed {resource} webhook"
     _kubectl(
         tier.k3s,
         ["scale", "deployment/kyverno-admission-controller", "-n", tier.namespace, "--replicas=0"],
@@ -1742,7 +1767,7 @@ def stop_image_admission(tier: DeployTier, probe_job: dict[str, Any]) -> None:
             and "failed calling webhook" in result.stderr
         )
 
-    denied = _settled(lambda: _cellctl_applies(tier, probe_job, dry_run=True), webhook_unavailable)
+    denied = _settled(probe, webhook_unavailable)
     assert webhook_unavailable(denied), _errors(denied)
 
 
@@ -1832,17 +1857,17 @@ class CellctlCell:
     node: str
     seeded_image: str
 
-    def spec(self, image: str) -> Any:
+    def spec(self, image: str, *, replicas: int = 0) -> Any:
         return self.manifests.CellManifestSpec(
             cell_id=CELLCTL_CELL_ID,
             image=image,
-            replicas=0,
+            replicas=replicas,
             read_only=False,
             catalogue_build_resources=self.manifests.ResourceSettings(),
         )
 
-    def statefulset(self, image: str) -> dict[str, Any]:
-        return self.manifests.render_statefulset(self.spec(image))
+    def statefulset(self, image: str, *, replicas: int = 0) -> dict[str, Any]:
+        return self.manifests.render_statefulset(self.spec(image, replicas=replicas))
 
     def prepare_job(self, image: str) -> dict[str, Any]:
         return self.manifests.render_prepare_job(self.spec(image), node=self.node, image=image)
@@ -1860,6 +1885,13 @@ class CellctlCell:
         return self.manifests.render_backup_job(
             held, bucket_name=BACKUP_BUCKET, endpoint=BACKUP_ENDPOINT
         )
+
+    def clone_restore_job(self, image: str) -> dict[str, Any]:
+        # A rollback restores from the attempt's clone, inside a restore hold.
+        held = replace(
+            self.spec(image), hold_kind="restore", hold_started_at="2026-01-01T00:00:00+00:00"
+        )
+        return self.manifests.render_clone_restore_job(held, snapshot_claim="cell-clone")
 
 
 @pytest.fixture(scope="module")
@@ -2027,10 +2059,7 @@ def test_image_admission_runtime_checks_the_signed_cell_release_floor(
         for workload in (cellctl_cell.statefulset, cellctl_cell.prepare_job):
             admitted = _admission_of_a_live_policy(
                 lambda render=workload: _cellctl_applies(deploy_tier, render(PREVIOUS_CLOUD_IMAGE), dry_run=True),
-                _denied_by(
-                    "exomem-qualified-cell-image", "The workload needs an image qualified by the current cell release floor.",
-                    binding="exomem-qualified-cell-image",
-                ),
+                _denied_by(IMAGE_POLICY, UNQUALIFIED_REFUSAL, binding=IMAGE_POLICY),
                 lambda render=workload: _cellctl_applies(deploy_tier, render(RELEASE_CLOUD_IMAGE), dry_run=True),
             )
             assert admitted.returncode == 0, _errors(admitted)
@@ -2427,10 +2456,179 @@ def test_image_admission_runtime_has_no_tenant_keys_and_rotates_its_webhook_ca(
         changed_image.returncode != 0 and "exomem-release-image-cloud-cell" in changed_image.stderr
     ), changed_image.stderr
     # Task 4.9: with Kyverno gone, the writes of cellctl that name no new image still need no verifier, and a
-    # labelled Job, whose image only Kyverno can check, is refused rather than admitted unchecked. This runs last because
-    # it leaves the admission controller at zero replicas for the rest of this cluster's life, and the
-    # image admission evidence tests above read that controller from the same module-scoped cluster.
+    # labelled Job, whose image only Kyverno can check, is refused rather than admitted unchecked. This leaves the
+    # admission controller at zero replicas, and the image admission evidence tests above read that controller from
+    # the same module-scoped cluster, so only the verification-down test below follows it: it starts Kyverno again.
     # Use a new Job name because Kyverno verifies Job creations only.
     next_release = f"{RELEASE_CLOUD_IMAGE.split('@')[0]}@sha256:{'b' * 64}"
-    stop_image_admission(deploy_tier, cellctl_cell.prepare_job(next_release))
+    probe_job = cellctl_cell.prepare_job(next_release)
+    stop_image_admission(deploy_tier, lambda: _cellctl_applies(deploy_tier, probe_job, dry_run=True), "jobs")
     _assert_admission_during_verifier_outage(deploy_tier, cellctl_cell)
+
+
+@requires_admission_runtime
+@pytest.mark.timeout(900)
+def test_image_admission_runtime_admits_cells_with_image_verification_down(
+    deploy_tier: DeployTier, cellctl_cell: CellctlCell, platform_workload: None
+) -> None:
+    """Task 4.2a: with the independent image floor in force, no cell write waits on Kyverno or on a registry.
+
+    This runs last: it changes the tier to qualified mode and ends with Kyverno at zero replicas. The API server
+    runs validating policies before validating webhooks, so an admitted write proves Kyverno is out of its path,
+    while a refusal by the record proves the policy is live."""
+    k3s = deploy_tier.k3s
+    manifests = cellctl_cell.manifests
+    seeded = cellctl_cell.seeded_image  # A: the digest the record qualifies and the cell already runs
+    repository = seeded.split("@")[0]
+    next_release = f"{repository}@sha256:{'b' * 64}"  # U
+    pending_release = f"{repository}@sha256:{'c' * 64}"  # P: published but not yet qualified
+    platform_image = f"{RELEASE_CELLCTL_IMAGE.split('@')[0]}@sha256:{'b' * 64}"
+    controller = "deployment/kyverno-admission-controller"
+
+    # The tier comes from the previous test with Kyverno at zero. Qualified mode is reached by a platform upgrade
+    # with Kyverno running, so start it and wait until the API server calls its webhook again.
+    _kubectl(k3s, ["scale", controller, "-n", deploy_tier.namespace, "--replicas=1"])
+    _kubectl(k3s, ["rollout", "status", controller, "-n", deploy_tier.namespace, "--timeout=180s"])
+    reachable = _settled(
+        lambda: _deployer_patches(deploy_tier, _set_image(platform_image)),
+        lambda result: "failed calling webhook" not in result.stderr,
+    )
+    assert "failed calling webhook" not in reachable.stderr, _errors(reachable)
+
+    # Render the chart in qualified mode, apply it and delete what it drops: the cell policies of the legacy mode.
+    _, qualified = render_deploy_tier(
+        str(HELM), deploy_tier.repositories, deploy_tier.namespace, minimum_release=RELEASE_VERSION
+    )
+    # Apply only what differs from the installed documents: Kyverno rewrites its webhook configurations after
+    # the install, and every render draws a new immutable provenance Secret that the live one would refuse.
+    provenance = json.loads(IMAGE_ADMISSION_PROFILE.read_text())["provenanceSecret"]
+    changed = [
+        doc for doc in qualified if doc not in deploy_tier.selected and doc["metadata"]["name"] != provenance
+    ]
+    if changed:
+        _kubectl(k3s, ["apply", "--server-side", "-f", "-"], documents=changed)
+
+    def identity(doc: dict[str, Any]) -> tuple[str, str | None, str]:
+        return doc["kind"], doc["metadata"].get("namespace"), doc["metadata"]["name"]
+
+    kept = {identity(doc) for doc in qualified}
+    dropped = [doc for doc in deploy_tier.selected if identity(doc) not in kept]
+    assert dropped and all(doc["kind"] == "ImageValidatingPolicy" for doc in dropped), dropped
+    _kubectl(k3s, ["delete", "--ignore-not-found", "-f", "-"], documents=dropped)
+
+    # The platform upgrade command's own check: Kyverno rewrote its webhooks, so none selects a cell write.
+    upgrade = _script_module("platform_upgrade")
+
+    def run_in_k3s(argv: list[str], cwd: Path | None, stdin: str | None) -> Any:
+        done = _run(["docker", "exec", "--interactive", k3s, *argv], input_text=stdin, check=False)
+        return upgrade.Completed(done.returncode, done.stdout, done.stderr)
+
+    upgrade.verify_cell_writes_need_no_verifier(run_in_k3s, ROOT)
+
+    # The record qualifies A and U, and leaves P out. The floor cannot be lowered, so an earlier test's record is replaced.
+    apply = _apply_admission_manifest(k3s)
+    apply("qualification-record.yaml")
+    _kubectl(k3s, ["wait", "--for=condition=Established", "crd/cellimagequalifications.release.exomem.io"])
+    _kubectl(k3s, ["delete", "cellimagequalification/current", "-n", RELEASE_POLICY, "--ignore-not-found"])
+    _kubectl(k3s, ["create", "-f", "-"], documents=[{
+        "apiVersion": "release.exomem.io/v1alpha1",
+        "kind": "CellImageQualification",
+        "metadata": {"name": "current", "namespace": RELEASE_POLICY},
+        "spec": {"floor": RELEASE_VERSION, "images": {seeded: RELEASE_VERSION, next_release: "0.218.0"}},
+    }])
+    apply("workload-qualification.yaml")
+    apply("workload-qualification-bindings.yaml")
+
+    stop_image_admission(
+        deploy_tier, lambda: _deployer_patches(deploy_tier, _set_image(platform_image)), "deployments"
+    )
+
+    unqualified = _denied_by(IMAGE_POLICY, UNQUALIFIED_REFUSAL, binding=IMAGE_POLICY)
+
+    # Creation: a new cell's namespace and StatefulSet, as cellctl writes them.
+    new_cell = "eeeeeeeeeeeeeeee"
+
+    def new_cell_statefulset(image: str) -> dict[str, Any]:
+        return manifests.render_statefulset(replace(cellctl_cell.spec(image), cell_id=new_cell))
+
+    namespace = _cellctl_applies(deploy_tier, manifests.render_cell_namespace(new_cell, media_edge_access=False))
+    assert namespace.returncode == 0, _errors(namespace)
+    created = _admission_of_a_live_policy(
+        lambda: _cellctl_applies(deploy_tier, new_cell_statefulset(pending_release), dry_run=True),
+        unqualified,
+        lambda: _cellctl_applies(deploy_tier, new_cell_statefulset(seeded), dry_run=True),
+    )
+    assert created.returncode == 0, _errors(created)
+
+    # Reuse: the controller replaces a deleted Pod on A. A Pod stays Pending here; its creation is what counts.
+    def pod_uid() -> subprocess.CompletedProcess[str]:
+        return _kubectl(
+            k3s,
+            ["get", "pod", "cell-0", "-n", cellctl_cell.namespace, "--ignore-not-found", "--output=jsonpath={.metadata.uid}"],
+            check=False,
+        )
+
+    def pod_after(previous: str) -> str:
+        found = _settled(pod_uid, lambda result: result.stdout.strip() not in ("", previous))
+        uid = found.stdout.strip()
+        if uid in ("", previous):
+            events = _kubectl(
+                k3s, ["get", "events", "-n", cellctl_cell.namespace, "--sort-by=.metadata.creationTimestamp"], check=False
+            )
+            print(events.stdout + events.stderr)
+        assert uid not in ("", previous), "the StatefulSet controller did not create the Pod"
+        return uid
+
+    started = _cellctl_applies(deploy_tier, cellctl_cell.statefulset(seeded, replicas=1))
+    assert started.returncode == 0, _errors(started)
+    first_pod = pod_after("")
+    _kubectl(k3s, ["delete", "pod", "cell-0", "-n", cellctl_cell.namespace, "--timeout=120s"])
+    pod_after(first_pod)
+
+    # Upgrade: the labelled prepare and catalogue Jobs and the StatefulSet take U and refuse P.
+    upgrade_writes = {
+        "StatefulSet": lambda image: cellctl_cell.statefulset(image, replicas=1),
+        "prepare Job": cellctl_cell.prepare_job,
+        "catalogue Job": cellctl_cell.catalogue_job,
+    }
+    for name, render in upgrade_writes.items():
+        admitted = _cellctl_applies(deploy_tier, render(next_release), dry_run=True)
+        assert admitted.returncode == 0, (name, _errors(admitted))
+        refused = _cellctl_applies(deploy_tier, render(pending_release), dry_run=True)
+        assert unqualified(refused), (name, _errors(refused))
+    upgraded = _cellctl_applies(deploy_tier, upgrade_writes["StatefulSet"](next_release))
+    assert upgraded.returncode == 0, _errors(upgraded)
+
+    # Rollback: the StatefulSet returns to A, which changes its template, so the qualification policy judges it.
+    # The native Job rule admits an unlabelled Job only on the StatefulSet's own image, so A is applied before its Jobs.
+    rollback = cellctl_cell.statefulset(seeded, replicas=1)
+    admitted = _cellctl_applies(deploy_tier, rollback, dry_run=True)
+    assert admitted.returncode == 0, _errors(admitted)
+    rolled_back = _cellctl_applies(deploy_tier, rollback)
+    assert rolled_back.returncode == 0, _errors(rolled_back)
+    for name, job in {
+        "clone restore": cellctl_cell.clone_restore_job(seeded),
+        "backup": cellctl_cell.backup_job(seeded),
+    }.items():
+        admitted = _cellctl_applies(deploy_tier, job, dry_run=True)
+        assert admitted.returncode == 0, (name, _errors(admitted))
+
+    # Scratch restore: the operator starts the restore Job in a scratch namespace, which the other binding covers.
+    tool = _restore_tool()
+    scratch = tool.scratch_documents(
+        cell_id=CELLCTL_CELL_ID,
+        scratch=f"exo-scratch-{CELLCTL_CELL_ID}-0123abcd",
+        snapshot="a" * 64,
+        image=seeded,
+        storage_gib=10,
+        settings=tool.PlatformSettings(
+            object_storage_bucket=BACKUP_BUCKET, object_storage_endpoint=BACKUP_ENDPOINT,
+            cell_data_backup_bucket=BACKUP_BUCKET, cell_data_endpoint=BACKUP_ENDPOINT, job_egress_except=(),
+        ),
+        started_at=FLOOR_HOLD_STARTED_AT,
+        storage_class="exomem-cloud-encrypted",
+        credential={"backup-password": "p", "b2-key-id": "k", "b2-key-secret": "s"},
+    )
+    _kubectl(k3s, ["apply", "-f", "-"], documents=[scratch[0]])
+    restore = _kubectl(k3s, ["create", "--dry-run=server", "-f", "-"], documents=[scratch[-1]], check=False)
+    assert restore.returncode == 0, _errors(restore)

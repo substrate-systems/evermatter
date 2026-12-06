@@ -141,8 +141,10 @@ class Recorded:
                  failures=(), cronjobs=None, storage_class=True,
                  status_fails=None, manifest_exists=None, schema_exit=0,
                  live_manifest=LIVE_MANIFEST, new_manifest=NEW_MANIFEST,
-                 csi_rollout=None, seccomp_nodes=()) -> None:
+                 csi_rollout=None, seccomp_nodes=(), webhook_reads=None) -> None:
         self.seccomp_nodes = list(seccomp_nodes)
+        # One answer per read of the webhook configurations; the last answer repeats.
+        self.webhook_reads = [list(read) for read in (webhook_reads or [[]])]
         self.checkout = tmp_path / "upgrade" / "checkout"
         self.barriers = list(barriers)
         self.schema_check = schema_check
@@ -188,6 +190,8 @@ class Recorded:
             json.dumps({"schema_version": 1, "barriers": self.barriers}))
         (self.checkout / "infra/helm/platform").mkdir(parents=True, exist_ok=True)
         (self.checkout / "infra/helm/platform/reservation-post-renderer.py").write_text("")
+        (self.checkout / pu.IMAGE_ADMISSION_PROFILE).parent.mkdir(parents=True, exist_ok=True)
+        (self.checkout / pu.IMAGE_ADMISSION_PROFILE).write_text((ROOT / pu.IMAGE_ADMISSION_PROFILE).read_text())
 
     def _render_platform(self) -> str:
         manifest = self.new_manifest
@@ -254,6 +258,9 @@ class Recorded:
                     env={**os.environ, "CELLCTL_DATABASE_DSN": "postgres://pod.invalid/cells"})
                 self.cluster_schema_result = result
                 return pu.Completed(result.returncode, result.stdout, result.stderr)
+            case "kubectl" if argv[2].startswith("validatingwebhookconfigurations"):
+                read = self.webhook_reads.pop(0) if len(self.webhook_reads) > 1 else self.webhook_reads[0]
+                return pu.Completed(0, json.dumps({"items": read}))
             case "kubectl" if "cronjob" in argv:
                 return pu.Completed(0, self.cronjobs)
             case "kubectl" if "get" in argv and "daemonset/exomem-platform-hcloud-csi-node" in argv:
@@ -434,6 +441,76 @@ def test_qualification_mode_fixes_forward_after_a_failed_upgrade(tmp_path: Path,
     assert pu.platform_upgrade([TAG], env_for(tmp_path), runner) == 1
     assert "Keep independent cell image qualification" in capsys.readouterr().err
     assert runner.mutating() == []
+
+
+QUALIFIED_MANIFEST = NEW_MANIFEST.replace("          image: cellctl@sha256:2222", """          image: cellctl@sha256:2222
+          env:
+            - name: CELLCTL_MINIMUM_QUALIFIED_RELEASE
+              value: '0.223.0'""")
+
+
+def webhook_configuration(name: str, *rules: tuple[list[str], list[str]], kind: str = "ValidatingWebhookConfiguration") -> dict:
+    hook = {"name": "validate.example.svc-fail",
+            "rules": [{"apiGroups": groups, "apiVersions": ["v1"], "operations": ["CREATE", "UPDATE"], "resources": resources}
+                      for groups, resources in rules]}
+    return {"kind": kind, "metadata": {"name": name}, "webhooks": [hook]}
+
+
+KYVERNO_RESOURCES = "kyverno-resource-validating-webhook-cfg"
+
+
+@pytest.fixture
+def qualified_upgrade(monkeypatch):
+    """A qualified-mode upgrade whose earlier checks pass and whose webhook polling takes no real time."""
+    monkeypatch.setattr(pu, "review_cell_image_qualification", lambda *_args: None)
+    monkeypatch.setattr(pu, "WEBHOOK_POLL_SECONDS", 0)
+    monkeypatch.setattr(pu, "WEBHOOK_REWRITE_SECONDS", 0)
+
+
+@pytest.mark.parametrize("group,resource", [
+    ("apps", "statefulsets"), ("batch", "jobs"), ("", "pods"), ("*", "*"), ("apps", "*/*")])
+def test_a_qualified_upgrade_stops_while_a_kyverno_rule_still_selects_a_cell_workload(
+    tmp_path: Path, capsys, qualified_upgrade, group: str, resource: str
+) -> None:
+    """Defect: an upgrade that Kyverno was down for leaves its fail-closed cell rule registered, and the first
+    registry outage after the upgrade stops every cell create and upgrade while the upgrade reported success."""
+    stale = webhook_configuration(KYVERNO_RESOURCES, ([group], [resource]))
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[stale]])
+
+    output = capsys.readouterr().out
+    assert result == 1
+    assert f"{KYVERNO_RESOURCES} webhook validate.example.svc-fail selects" in output
+    assert "A Ready Kyverno removes them" in output
+    assert any("state=failure" in " ".join(c) for c in runner.calls if "/statuses" in " ".join(c))
+    assert not any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_a_qualified_upgrade_goes_ahead_when_kyvernos_rules_leave_cell_workloads_alone(
+    tmp_path: Path, qualified_upgrade
+) -> None:
+    """Defect: the check stops on Kyverno's own subresource rules, on a deploy-only policy, or on another
+    controller's webhook, which would block every qualified upgrade for a reason that no outage reaches."""
+    kyverno = webhook_configuration(
+        KYVERNO_RESOURCES,
+        (["apps"], ["deployments"]), (["kyverno.io"], ["clusterpolicies/*", "policies/*"]), ([""], ["pods/*"]))
+    other = webhook_configuration("topolvm-hook", ([""], ["pods"]), kind="MutatingWebhookConfiguration")
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[kyverno, other]])
+
+    assert result == 0
+    assert any(c[:3] == ["gh", "workflow", "run"] for c in runner.calls)
+
+
+def test_a_qualified_upgrade_waits_for_kyverno_to_rewrite_its_rules(tmp_path: Path, monkeypatch, qualified_upgrade) -> None:
+    """Defect: the check reads once, right after helm returns, so every qualified upgrade stops before Kyverno has
+    removed the rules of the cell policies that the upgrade deleted."""
+    monkeypatch.setattr(pu, "WEBHOOK_REWRITE_SECONDS", 30)
+    stale = webhook_configuration(KYVERNO_RESOURCES, (["apps"], ["statefulsets"]))
+    rewritten = webhook_configuration(KYVERNO_RESOURCES, (["apps"], ["deployments"]))
+    result, runner, _ = run_upgrade(tmp_path, new_manifest=QUALIFIED_MANIFEST, webhook_reads=[[stale], [rewritten]])
+
+    reads = [c for c in runner.calls if c[:2] == ["kubectl", "get"] and c[2].startswith("validatingwebhookconfigurations")]
+    assert result == 0
+    assert len(reads) == 2
 
 
 def test_the_schema_check_uses_the_local_dsn_when_set(tmp_path: Path) -> None:

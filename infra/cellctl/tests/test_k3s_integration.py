@@ -1559,13 +1559,18 @@ def test_cellctl_against_a_real_k3s_cluster(
         # Use the same Kyverno installation as the attestations suite. The cell above already serves
         # its current image, as it would when enabling the tier on a cluster with existing cells.
         monkeypatch.syspath_prepend(str(REPO_ROOT / "tests"))
-        from test_hosted_k3s_admission import install_deploy_tier, stop_image_admission
+        from test_hosted_k3s_admission import (
+            _cellctl_applies,
+            install_deploy_tier,
+            stop_image_admission,
+        )
 
         assert HELM and broken_image
         tier = install_deploy_tier(k3s.name, HELM, [{"repository": repository, "builder": "example/standin"}])
         _wait_for_policies_to_type_check(k3s.name, "exomem-cell-job-image")
         probe_spec = CellManifestSpec(cell_id=cell_id, image=broken_image, replicas=0, read_only=False)
-        stop_image_admission(tier, render_prepare_job(probe_spec, node=node_name, image=broken_image))
+        probe_job = render_prepare_job(probe_spec, node=node_name, image=broken_image)
+        stop_image_admission(tier, lambda: _cellctl_applies(tier, probe_job, dry_run=True), "jobs")
 
         observe_cells = cluster.observe_cells
         run_job = cluster.run_job
