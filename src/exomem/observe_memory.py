@@ -1876,6 +1876,14 @@ def _canonical_category(value: str) -> str:
         raise ObserveMemoryError("INVALID_SEMANTIC_CATEGORY", str(error)) from error
 
 
+def _names_compact_kind(kind: str | None) -> bool:
+    """Whether a `kind` argument picks the compact observation: none named, or its own name."""
+    return (
+        kind is None
+        or semantic_language_registry.normalize_label(kind) in semantic_kinds.compact_kinds()
+    )
+
+
 def _select_kind(
     language: semantic_language_registry.SemanticLanguageRegistry,
     *,
@@ -1887,10 +1895,7 @@ def _select_kind(
     raw = kind
     if raw is None and current_unit is not None and current_unit.form == "rich":
         raw = current_unit.kind
-    if (
-        raw is None
-        or semantic_language_registry.normalize_label(raw) in semantic_kinds.compact_kinds()
-    ):
+    if raw is None or _names_compact_kind(raw):
         return semantic_kinds.compact_kind()
     registry = semantic_language_registry.for_attached_projects(
         language, projects
@@ -2253,11 +2258,7 @@ def _compact_names_passed(arguments: Mapping[str, Any]) -> tuple[str, ...] | Non
         unit=arguments.get("unit"),
     )
     kind = arguments.get("kind")
-    if kind is None:
-        compact_kind = mode in {"add", "validate"}
-    else:
-        key = semantic_language_registry.normalize_label(kind)
-        compact_kind = key in semantic_kinds.compact_kinds()
+    compact_kind = mode in {"add", "validate"} if kind is None else _names_compact_kind(kind)
     if not compact_kind:
         return None
     # A blank value is no value, as `_resolve_governed_value` reads it on an add.
@@ -2310,10 +2311,7 @@ def refusal_before_page(
     or that cannot be read, gets the core kinds instead.
     """
     op = str(operation or "").strip().lower()
-    # The two operations that write a new unit, as `observe_memory` handles them: without a unit
-    # reference, `validate` previews an add.
-    # nosemgrep: ep-word-membership -- operation names, fixed by the `ObserveOperation` tool schema
-    if op not in ("add", "validate") or validate_only or unit is not None or unit_ref:
+    if not _writes_new_unit(op, validate_only=validate_only, unit=unit, unit_ref=unit_ref):
         return None
     if category is None or not str(category).strip() or content is None:
         return None
@@ -2328,16 +2326,10 @@ def refusal_before_page(
     except provenance.OriginError:
         return None
     try:
-        # The argument checks that `observe_memory` makes before this refusal, in its order.
-        _canonical_category(str(category))
-        _canonical_tags(tags or [])
-        _canonical_context(context)
-        _canonical_relations(relations or [])
-        dates = {
-            key: _canonical_date(str(value), key)
-            for key, value in (("as_of", as_of), ("until", until), ("check_by", check_by))
-            if value is not None and str(value).strip()
-        }
+        *_, dates = _canonical_arguments(
+            category=category, tags=tags, context=context, relations=relations,
+            as_of=as_of, until=until, check_by=check_by,
+        )
     except (ObserveMemoryError, ValueError):
         return None
     if "as_of" in dates and "until" in dates and dates["until"] < dates["as_of"]:
@@ -2349,6 +2341,116 @@ def refusal_before_page(
         passed=passed, kinds=kinds or _core_kinds_remediation(), with_relations=bool(relations),
         kind_named=kind is not None,
     )
+
+
+def _writes_new_unit(
+    op: str, *, validate_only: bool, unit: str | None, unit_ref: str | None,
+) -> bool:
+    """Whether the call writes a new unit, as `observe_memory` handles it.
+
+    The two operations that write one are `add` and, without a unit reference, `validate`, which
+    previews an add. An update keeps the unit's own kind and form, which only the page knows.
+    """
+    # nosemgrep: ep-word-membership -- operation names, fixed by the `ObserveOperation` tool schema
+    return op in ("add", "validate") and not validate_only and unit is None and not unit_ref
+
+
+def _canonical_arguments(
+    *,
+    category: str | None,
+    tags: list[str] | None,
+    context: str | None,
+    relations: list[dict[str, Any]] | None,
+    as_of: str | None,
+    until: str | None,
+    check_by: str | None,
+) -> tuple[str, tuple[str, ...], str | None, dict[str, str]]:
+    """The arguments `observe_memory` canonicalises before it renders, checked in its order.
+
+    Returns the category, tags, context and the dates the call carries, and raises the refusal of
+    the first one that is invalid. The relations are checked and left to the caller.
+    """
+    canonical_category = _canonical_category(str(category))
+    canonical_tags = _canonical_tags(tags or [])
+    canonical_context = _canonical_context(context)
+    _canonical_relations(relations or [])
+    dates = {
+        key: _canonical_date(str(value), key)
+        for key, value in (("as_of", as_of), ("until", until), ("check_by", check_by))
+        if value is not None and str(value).strip()
+    }
+    return canonical_category, canonical_tags, canonical_context, dates
+
+
+def one_line_refusal(
+    arguments: Mapping[str, Any],
+    *,
+    kept_text: Callable[[Any, Any], tuple[Any, Any]],
+) -> ObserveMemoryError | None:
+    """The refusal that a compact add's own text is certain to get for its line structure, or None.
+
+    The commit renders the unit as one Markdown line. It refuses blank content and content that
+    holds a line break, and it refuses a line that the governed parser splits at another line
+    separator, which leaves no unit to read at the anchor. All three follow from the arguments
+    alone, and no page can change them. The busy intake runs this before it queues, so the caller
+    hears of the refusal at once and not from a failed replay. The line is rendered and read by the
+    commit's own code, in an empty page, so the refusal is the commit's.
+
+    A trailing `#tag`, `(context)` or `^name` on one line is not judged here. The commit
+    refuses it today, but the documented observation syntax allows trailing tags, so the
+    commit stays its judge.
+
+    `kept_text` maps the call's content and context to the text that the commit keeps (the caller
+    removes card numbers and credentials). It runs only for a call that this check can judge.
+
+    Only a compact add is judged. A rich unit lands at a heading level that its page chooses, and
+    a unit with governed fields takes its kind from the page's registry, so those stay with the
+    commit. Every other refusal that the arguments decide is left to the commit too, so a call that
+    this check passes is not necessarily accepted.
+    """
+    op = str(arguments.get("operation") or "").strip().lower()
+    category, content = arguments.get("category"), arguments.get("content")
+    if not _writes_new_unit(
+        op, validate_only=bool(arguments.get("validate_only")),
+        unit=arguments.get("unit"), unit_ref=arguments.get("unit_ref"),
+    ):
+        return None
+    if category is None or not str(category).strip() or content is None:
+        return None
+    if not _names_compact_kind(arguments.get("kind")) or any(
+        str(arguments.get(key) or "").strip() for key in _GOVERNED_ARGUMENT_KEYS
+    ):
+        # Without a kind, a date moves the unit to a rich kind; any other governed field refuses it.
+        return None
+    kept_content, kept_context = kept_text(content, arguments.get("context"))
+    try:
+        text, _origin_block = origin_bindings.extract_origin_metadata(str(kept_content))
+        category_key, tags, context, _dates = _canonical_arguments(
+            category=category, tags=arguments.get("tags"), context=kept_context,
+            relations=arguments.get("relations"), as_of=None, until=None, check_by=None,
+        )
+    except (provenance.OriginError, ObserveMemoryError, ValueError):
+        return None
+    fields: dict[str, Any] = {
+        "kind": semantic_kinds.compact_kind(), "category": category_key, "content": text.strip(),
+        "tags": tags, "context": context, "relations": (),
+    }
+    # The anchor's spelling cannot change how the content parses, so no page's names are read.
+    anchor = _generated_anchor(**fields, existing=set())
+    try:
+        # The render refuses blank content and a "\n" or "\r" before any parse.
+        rendered = _render_unit(**fields, anchor=anchor)
+        # The parser reads lines by `str.splitlines`, as `semantic_units` does. A line that it
+        # splits is read as no unit at the anchor, or as a unit that does not match the one
+        # rendered.
+        if rendered.splitlines() != [rendered]:
+            _round_tripped_unit(
+                semantic_units.parse_semantic_units(_add_compact("", rendered)),
+                {**fields, "anchor": anchor},
+            )
+    except ObserveMemoryError as error:
+        return error
+    return None
 
 
 def _page_kinds_remediation(vault_root: Path, rel_path: str, category: str) -> str | None:
@@ -3072,9 +3174,9 @@ def _unit_by_anchor(document: Any, anchor: str | None) -> Any | None:
     return matches[0] if len(matches) == 1 else None
 
 
-def _round_tripped_unit(document: Any, expected: Mapping[str, Any]) -> Any:
-    """The rendered unit as the governed parser reads it back, refused unless it matches."""
-    unit = _unit_by_anchor(document, expected["anchor"])
+def _read_back_unit(document: Any, anchor: str | None) -> Any:
+    """The rendered unit at `anchor` as the governed parser reads it, refused when it reads none."""
+    unit = _unit_by_anchor(document, anchor)
     if unit is None:
         diagnostics = [item.code for item in document.errors]
         raise ObserveMemoryError(
@@ -3082,6 +3184,12 @@ def _round_tripped_unit(document: Any, expected: Mapping[str, Any]) -> Any:
             "rendered unit did not round-trip through the governed parser"
             + (f" ({', '.join(diagnostics)})" if diagnostics else ""),
         )
+    return unit
+
+
+def _round_tripped_unit(document: Any, expected: Mapping[str, Any]) -> Any:
+    """The rendered unit as the governed parser reads it back, refused unless it matches."""
+    unit = _read_back_unit(document, expected["anchor"])
     _assert_round_trip(unit, **expected)
     return unit
 
