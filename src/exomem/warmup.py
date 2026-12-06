@@ -612,8 +612,8 @@ def warm_all(vault_root: Path) -> dict[str, float]:
             (time.perf_counter() - catalog_started) * 1000.0,
             1,
         )
-    # After the catalogue step, so the walk never delays retrieval admission (catalog-first), and before the
-    # stages below, so it overlaps them instead of starting with the first recall.
+    # After the catalogue step, so the walk does not compete with the inline catalogue proof, and before the stages
+    # below, so it overlaps them instead of starting with the first recall.
     _run_step(durations, "identity_inventory", lambda: schedule_identity_inventory(vault_root))
     foreground_priority.check_cancelled()
     try:

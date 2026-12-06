@@ -208,9 +208,9 @@ def test_readiness_payload_is_absent_outside_standby_and_present_after_promotion
     _stub_corpus(monkeypatch)
     outside = service_standby.readiness_payload()
     assert outside["standby"] is False
-    # A one-worker process (a Cloud cell) has no cutover: "waiting" would never end and read as a stalled warm.
+    # A one-worker process (a Cloud cell) has no cutover, so it names no component as waiting on one.
     assert outside["applicable"] is False
-    assert set(outside["components"].values()) == {"not_applicable"}
+    assert outside["components"] == {}
     assert outside["cutover_ready"] is False
     service_standby.enter_standby()
     readiness.mark_ready("lexical")

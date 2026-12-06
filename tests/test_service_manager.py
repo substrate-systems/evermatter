@@ -3491,10 +3491,6 @@ def test_the_unready_reason_reads_only_the_readiness_contracts_vocabulary(tmp_pa
         )
         == "graph_snapshot"
     )
-    # A one-worker process has no cutover, so its components wait on nothing.
-    assert (
-        module.unready_reason({"cutover": {"components": {"lexical": "not_applicable"}}}) is None
-    )
     # The worker answering is a different release from this supervisor, so its
     # vocabulary is re-clamped here rather than trusted. Anything outside the
     # shape a record may carry is named as unreadable, never repeated.

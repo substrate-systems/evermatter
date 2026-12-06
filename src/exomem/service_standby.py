@@ -48,9 +48,6 @@ CUTOVER_COMPONENTS = (
     "lexical", "embeddings", "graph_snapshot", "semantic_corpus", "collections_migration",
 )
 
-#: The state of every cutover component on a process that has no cutover (see `cutover_applies`).
-COMPONENT_NOT_APPLICABLE = "not_applicable"
-
 #: Readiness components this standby completed AND promotion either re-verified
 #: or cannot invalidate. Written at promotion, read by the promoted worker's own
 #: `warm_all`, and deliberately still readable after `promote()` returns: it is
@@ -281,8 +278,9 @@ def cutover_components() -> dict[str, str]:
 def cutover_applies() -> bool:
     """Whether this process has a cutover to report: it warms as a standby or was promoted from one.
 
-    A standalone process, such as a Cloud cell or a cold-started worker, never warms toward a cutover,
-    so none of its components ever leaves ``waiting``.
+    A standalone process, such as a Cloud cell or a cold-started worker, never hands over to a
+    replacement, so it has nothing to report here. Its warm-up shows in readiness ``reasons`` and
+    ``retrieval``.
     """
     with _lock:
         return _standby or _promoted
@@ -304,12 +302,9 @@ def waiting_component() -> str | None:
 def readiness_payload(vault_root: Path | None = None) -> dict[str, Any]:
     """The ``cutover`` block published beside the serving readiness status."""
     applicable = cutover_applies()
-    components = cutover_components()
-    if not applicable:
-        # Reported as its own state: ``waiting`` here never ends and reads as a stalled warm, and
-        # ``ready`` would claim a standby's proof that no process ran. The supervisor reads
-        # `cutover_ready is True` of a standby only, so it stays False.
-        components = dict.fromkeys(components, COMPONENT_NOT_APPLICABLE)
+    # Empty without a cutover: a component that no standby will finish reads as a stalled hand-over, and an empty
+    # set also leaves every supervisor release's waiting-component reader with nothing to name.
+    components = cutover_components() if applicable else {}
     payload = {
         "applicable": applicable,
         "components": components,
