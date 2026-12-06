@@ -2026,7 +2026,8 @@ an import identity end as a held file. Its lane's save, or `imports.file`,
 redeems it as for a small file. That save copies and hashes the whole file, so
 for a large file it can take a while. An Evidence session with a destination saves
 the file on arrival, and its `status` step then reads `saved` with the stored
-file's hash. A Source session without a hold returns a Source receipt
+file's hash. While the save waits, for example for disk room, the step reads
+`waiting` with the code, the reason and what retries the save. A Source session without a hold returns a Source receipt
 after the full hash matches and the Source commits.
 It can retrieve the same receipt for 24 hours after settlement. The account
 must retain its owner binding and the issuing MCP login must remain active.

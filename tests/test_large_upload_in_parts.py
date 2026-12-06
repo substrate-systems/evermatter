@@ -290,6 +290,72 @@ def test_a_cancelled_save_on_arrival_reads_failed(upload_env, monkeypatch):  # n
     assert (status["state"], status["code"]) == ("failed", "UPLOAD_CANCELLED") and status["reason"]
 
 
+def _park_save_on_arrival(upload_env, monkeypatch, listener, original):  # noqa: F811
+    """Send `original` to a destination ticket while the hold store has no room; return the reply and session."""
+    def no_space(*args, **kwargs):
+        raise held_uploads.HeldUploadError("HELD_UPLOAD_NO_SPACE", "not enough free disk space to hold this upload")
+
+    monkeypatch.setattr(held_uploads, "hold_verified_file", no_space)
+    reply = _ask({"lane": "evidence", "scope": "Case", "category": "Recordings"}, original.read_bytes())
+    steps = {step["step"]: step for step in reply["next"]}
+    opened = _shell(steps["open"]["shell"], listener, token=reply["token"])
+    session = {"location": _header(opened, "location"), "secret": _header(opened, upload_sessions.SECRET_HEADER)}
+    _shell(steps["send"]["shell"], listener, file=str(original), **session)
+    deadline = time.monotonic() + 60
+    while (state := json.loads(_shell(steps["check"]["shell"], listener, **session)))["state"] != "retryable":
+        assert state["state"] not in ("committed", "failed") and time.monotonic() < deadline, state
+        time.sleep(0.05)
+    return reply, steps, session
+
+
+@needs_shell
+def test_a_parked_save_on_arrival_reads_waiting_until_it_is_saved(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a destination status left `arriving` while every byte waits for room, or still waiting once saved."""
+    vault, who, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+    hold = held_uploads.hold_verified_file
+
+    with _listening(receiver) as listener:
+        reply, steps, session = _park_save_on_arrival(upload_env, monkeypatch, listener, original)
+        with principal.request_scope(who):
+            waiting = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
+        monkeypatch.setattr(held_uploads, "hold_verified_file", hold)
+        deadline = time.monotonic() + 60
+        # Each read of the session retries the parked save.
+        while (state := json.loads(_shell(steps["check"]["shell"], listener, **session)))["state"] != "committed":
+            assert state["state"] != "failed" and time.monotonic() < deadline, state
+            time.sleep(0.05)
+
+    with principal.request_scope(who):
+        saved = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
+    assert (waiting["state"], waiting["code"]) == ("waiting", "HELD_UPLOAD_NO_SPACE")
+    assert waiting["reason"] and "`check`" in waiting["retry"]
+    assert saved["state"] == "saved" and saved["receipt"]["hash"] == hashlib.sha256(_DATA).hexdigest()
+    assert not {"code", "reason", "retry"} & saved.keys()
+
+
+@needs_shell
+def test_a_parked_save_on_arrival_that_expires_reads_failed(upload_env, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a waiting status that outlives its expired session instead of saying that nothing was kept."""
+    vault, who, *_, receiver = upload_env
+    _small_requests(upload_env, monkeypatch)
+    original = tmp_path / "recording.bin"
+    original.write_bytes(_DATA)
+
+    with _listening(receiver) as listener:
+        reply, *_ = _park_save_on_arrival(upload_env, monkeypatch, listener, original)
+    later = time.time() + upload_sessions.TTL_SECONDS + 1
+    monkeypatch.setattr(upload_sessions, "_now", lambda: later)
+    upload_sessions.sweep(vault)
+
+    with principal.request_scope(who):
+        status = commands.op_transfer_artifact(vault, operation="status", status=reply["status"])
+    assert (status["state"], status["code"]) == ("failed", "HELD_UPLOAD_NO_SPACE") and status["reason"]
+    assert "retry" not in status
+
+
 @needs_shell
 def test_an_open_refused_after_its_ticket_is_spent_reads_refused(upload_env, monkeypatch):  # noqa: F811
     """Catches a destination status left `arriving` when its open is refused after the claim spent the ticket."""

@@ -142,6 +142,11 @@ _REATTEMPT_CODES = frozenset({
 _now = time.time
 
 
+def retries_itself(code: str) -> bool:
+    """Whether the server retries a commit parked with `code` with no read of its session."""
+    return code in _REATTEMPT_CODES
+
+
 class SessionError(Exception):
     """A content-free refusal with the HTTP status the route answers."""
 
@@ -427,7 +432,19 @@ def _expire(store: Path, session_id: str, vault_root: Path | None, now: float) -
         if expiry > now:
             return record
         _drop(store, session_id, vault_root)
+    if record.get("state") in _LIVE:
+        _end_ticket_arrival(record, vault_root, state="failed", **_expiry_outcome(record))
     return None
+
+
+def _expiry_outcome(record: dict) -> dict[str, str]:
+    """The code and reason a ticket's status keeps when its session expires with nothing kept."""
+    if record.get("state") == RECEIVING:
+        return {"code": "UPLOAD_SESSION_EXPIRED", "reason": "the upload expired before every part arrived, so nothing was kept"}
+    reason = "the upload expired before its save finished, so nothing was kept"
+    if record.get("code"):
+        return {"code": record["code"], "reason": f"{reason}: {record.get('reason')}"}
+    return {"code": "UPLOAD_SESSION_EXPIRED", "reason": reason}
 
 
 def sweep(vault_root: Path) -> None:
@@ -929,10 +946,16 @@ def _fail(store: Path, record: dict, code: str, reason: str, vault_root: Path | 
     _end_ticket_arrival(record, vault_root, state="refused", code=code, reason=reason)
 
 
+def _ticket_key(record: dict) -> str | None:
+    """The digest of the ticket that opened a session, which names its status record."""
+    key = (record.get("source_handoff") or {}).get("ticket_sha256")
+    return key if isinstance(key, str) else None
+
+
 def _end_ticket_arrival(record: dict, vault_root: Path | None, **outcome: str) -> None:
     """Settle the status of the ticket that opened a session which ends with nothing kept."""
-    key = (record.get("source_handoff") or {}).get("ticket_sha256")
-    if vault_root is None or not isinstance(key, str):
+    key = _ticket_key(record)
+    if vault_root is None or key is None:
         return
     # The ticket's status store belongs to the handoff module, which builds on this one.
     from . import upload_handoff
@@ -1075,6 +1098,10 @@ def _commit_locked(store: Path, session_id: str, committer: Committer, running: 
         record_caller_refusal(refusal, tool="upload_session", code=code)
         running.parked = code
     _write_record(store, {**record, "state": RETRYABLE, "code": code, "reason": reason})
+    if vault_root is not None and (key := _ticket_key(record)) is not None:
+        from . import upload_handoff
+
+        upload_handoff.wait_for_save(vault_root, key, code=code, reason=reason)
 
 
 def _can_start(store: Path, record: dict) -> bool:

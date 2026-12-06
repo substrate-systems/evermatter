@@ -15,6 +15,7 @@
 - [x] 2.6 Extend a destination ticket's status record with each accepted part. Verify: parts over three hours leave the status arriving.
 - [x] 2.7 Name the cause and the remedy in the restricted-login and digestless page refusals, and keep `size_bytes` in the guide's name fallback. Verify: the restricted-login refusal test.
 - [x] 2.8 Settle a destination status as `refused` or `failed` when its session keeps nothing, and make the `send` line print a refused part's answer and exit non-zero. Verify: the digest, cancel, open-limit and 503 part tests.
+- [x] 2.9 Report a parked save on arrival as `waiting` with its code, reason and retry hint, and settle it as `failed` when its session expires. Verify: the parked and expired save tests.
 
 ## 3. Ship
 

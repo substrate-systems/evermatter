@@ -147,6 +147,10 @@ def status_name(ticket_key: str) -> str:
 
 
 _STATUS_LOCK_SECONDS = 5
+#: The states of an upload in parts that has kept nothing yet; only these settle when its session ends.
+_UNSETTLED = ("arriving", "waiting")
+#: What a waiting save adds to a status record; any later state replaces them.
+_WAITING_FIELDS = ("code", "reason", "retry")
 
 
 def _write_status(vault_root: Path, name: str, record: dict) -> None:
@@ -199,6 +203,9 @@ def update_status(vault_root: Path, ticket_key: str, **fields: object) -> None:
         # A claim moves only a ticket that has received nothing; a settled upload never reads as arriving again.
         if fields.get("state") == "arriving" and record.get("state") != "not_received":
             return None
+        if record.get("state") == "waiting" and "state" in fields:
+            # A save that waited and then settled no longer reports why it waited.
+            record = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
         return {**record, **fields}
 
     _change_status(vault_root, status_name(ticket_key), merged)
@@ -211,12 +218,32 @@ def extend_status(vault_root: Path, ticket_key: str, until: float) -> None:
 
 
 def end_arrival(vault_root: Path, ticket_key: str, *, state: str, code: str, reason: str) -> None:
-    """Settle a status that still reads arriving when its upload in parts ends with nothing kept.
+    """Settle a status that still reads arriving or waiting when its upload in parts ends with nothing kept.
 
     A status that already names an outcome keeps it, so a late cancellation never hides a saved file.
     """
+    def settled(record: dict) -> dict | None:
+        if record.get("state") not in _UNSETTLED:
+            return None
+        kept = {key: value for key, value in record.items() if key not in _WAITING_FIELDS}
+        return {**kept, "state": state, "code": code, "reason": reason}
+
+    _change_status(vault_root, status_name(ticket_key), settled)
+
+
+def wait_for_save(vault_root: Path, ticket_key: str, *, code: str, reason: str) -> None:
+    """Say on a status that every byte of its upload in parts arrived and the save waits, with why and what retries it.
+
+    The retry wording follows the session's own: a read of the session retries a parked save, and the server
+    also retries one that waits only for a busy or warming vault.
+    """
+    retry = ("The server retries the save itself until the upload expires; running the `check` step also retries "
+             "it." if upload_sessions.retries_itself(code) else
+             "Run the `check` step to retry the save once its reason is resolved; the server keeps every byte "
+             "until the upload expires.")
     _change_status(vault_root, status_name(ticket_key), lambda record: (
-        {**record, "state": state, "code": code, "reason": reason} if record.get("state") == "arriving" else None))
+        {**record, "state": "waiting", "code": code, "reason": reason, "retry": retry}
+        if record.get("state") in _UNSETTLED else None))
 
 
 def mark_kept(vault_root: Path, name: str, ref: str) -> None:
@@ -596,7 +623,8 @@ def prepare_upload(
             if saved_to is not None:
                 last = "is the saved file: its stored_path, hash and `cite` wikilink"
                 arrival = ("The server saves the file as its last part arrives: read the `status` step until it says "
-                           "`saved`, with the stored file's hash.")
+                           "`saved`, with the stored file's hash. A `waiting` status means every byte arrived and the "
+                           "save waits: `reason` says why, and `retry` says what retries it.")
             elif lane == held_uploads.IMPORT_LANE:
                 last = "says the archive is held for the import step"
             elif resumable_hold:
