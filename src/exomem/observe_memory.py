@@ -21,6 +21,7 @@ from . import (
     edit,
     find,
     markdown_regions,
+    memory_refs,
     note_types,
     origin_bindings,
     page_ids,
@@ -1686,7 +1687,7 @@ def _plan_stored_relationships(
             request_budget.checkpoint()
             assert resolver is not None
             status, locator, fragment, _ = semantic_contract._resolve_target(
-                root, target, resolver, visible, source_path=source_path,
+                root, _ref_as_path(root, target), resolver, visible, source_path=source_path,
             )
             if status == "ambiguous":
                 raise ObserveMemoryError(
@@ -1805,8 +1806,28 @@ def _plan_stored_relationships(
 def _relationship_end_missing() -> ObserveMemoryError:
     return ObserveMemoryError(
         "RELATIONSHIP_END_NOT_FOUND", "the relationship target is unavailable",
-        "Name each link's page by the title, path or memory ref of a page that exists and that you can read.",
+        "Name each link's page by the title, path or memory ref of a page that exists and that you can "
+        "read.",
     )
+
+
+def _ref_as_path(root: Path, target: str) -> str:
+    """A link target named by memory ref, rewritten to its page path; any other target unchanged.
+
+    The wikilink resolver has no id axis. Resolving here, per supplied link, keeps the corpus-wide
+    relation derive off a per-item identity lookup. The lookup leaves out pages the caller may not
+    see, so a hidden page answers as a missing one.
+    """
+    page, anchor, _alias = semantic_contract._target_parts(target)
+    if not memory_refs.has_ref_prefix(page):
+        return target
+    try:
+        path = egress.resolve_visible_identifier(root, page)
+    except memory_refs.ReferenceError as error:
+        if error.code == "AMBIGUOUS_REFERENCE":
+            raise ObserveMemoryError("AMBIGUOUS_RELATIONSHIP_END", "name one relationship target") from error
+        raise _relationship_end_missing() from error
+    return f"{path}#{anchor}" if anchor else path
 
 
 def _read_relationship_page(root: Path, path: str) -> _RelationshipPage:

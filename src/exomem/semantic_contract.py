@@ -6613,8 +6613,6 @@ def _resolve_target(
         if visible is not None and not visible(source_path):
             return "unresolved", None, authored_anchor, alias
         return "resolved", f"{source_path}#{authored_anchor}", authored_anchor, alias
-    if memory_refs.has_ref_prefix(page_part):
-        return _resolve_ref_target(root, page_part, visible, authored_anchor, alias)
     try:
         normalized, _, candidate = vault._normalize_wikilink(
             raw_target, root, resolver=resolver, strict=True, visible=visible
@@ -6628,29 +6626,6 @@ def _resolve_target(
     if separator:
         resolved = f"{resolved}#{anchor}"
     return "resolved", resolved, anchor or authored_anchor, alias
-
-
-def _resolve_ref_target(
-    root: Path,
-    ref: str,
-    visible: Callable[[str], bool] | None,
-    anchor: str | None,
-    alias: str | None,
-) -> tuple[str, str | None, str | None, str | None]:
-    """Resolve a target named by its memory ref, which the wikilink resolver has no id axis for.
-
-    The lookup leaves out pages the caller may not see, so a hidden page answers as a missing one.
-    """
-    from .governance import egress
-
-    try:
-        path = egress.resolve_visible_identifier(root, ref)
-    except memory_refs.ReferenceError as error:
-        status = "ambiguous" if error.code == "AMBIGUOUS_REFERENCE" else "unresolved"
-        return status, None, anchor, alias
-    if visible is not None and not visible(path):
-        return "unresolved", None, anchor, alias
-    return "resolved", f"{path}#{anchor}" if anchor else path, anchor, alias
 
 
 def _registry_resolution(
