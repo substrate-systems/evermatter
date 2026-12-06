@@ -1027,7 +1027,9 @@ def observe_memory(
             else None
         )
         suffix_outcome = (
-            _suffix_read_outcome(suffix_read, preview=previewing) if suffix_read is not None else None
+            _suffix_read_outcome(suffix_read, preview=previewing)
+            if suffix_read is not None
+            else None
         )
 
         if target_fingerprints is not None:
@@ -3131,7 +3133,9 @@ def _assert_round_trip(
         and relation_values == relations
     )
     if compact:
-        matches = (common_matches and unit.tags == tags and unit.context == context) or _suffix_read_from_text(
+        matches = (
+            common_matches and unit.tags == tags and unit.context == context
+        ) or _suffix_read_from_text(
             unit, kind=kind, category=category, content=content, tags=tags, context=context,
             relation_values=relation_values, relations=relations, anchor=anchor,
         )
@@ -3187,7 +3191,7 @@ def _suffix_read_from_text(
     relations: tuple[tuple[str, str], ...],
     anchor: str | None,
 ) -> bool:
-    """Whether the parser read trailing tags or context out of the written text and changed nothing else.
+    """Whether the parser read trailing tags or context out of the text and changed nothing else.
 
     The parse is accepted when the fields it read render the very line that the arguments rendered:
     nothing the caller wrote was moved or dropped, and only where the text ends reads as syntax.
@@ -3214,7 +3218,7 @@ def _suffix_read_from_text(
 def _suffix_read_fields(
     unit: Any, tags: tuple[str, ...], context: str | None,
 ) -> dict[str, Any] | None:
-    """The tags and context that the parser read out of the written text, or None when it read none."""
+    """The tags and context that the parser read out of the text, or None when it read none."""
     read_tags = list(unit.tags[: len(unit.tags) - len(tags)])
     read_context = unit.context if context is None else None
     if not read_tags and read_context is None:

@@ -1233,7 +1233,11 @@ def test_rich_kind_resolution_rejects_out_of_scope_project(tmp_path: Path) -> No
     ],
 )
 def test_content_ending_like_tags_or_context_saves_as_written_and_the_reply_names_what_was_read(
-    tmp_path: Path, content: str, stored_content: str, read_tags: list[str], read_context: str | None,
+    tmp_path: Path,
+    content: str,
+    stored_content: str,
+    read_tags: list[str],
+    read_context: str | None,
 ) -> None:
     """Defect: documented `- [category] text #tags` syntax was refused as ambiguous."""
     page = _write_page(tmp_path)
@@ -1281,11 +1285,13 @@ def test_content_that_already_saves_keeps_its_exact_line_and_fields(
     page = _write_page(tmp_path)
 
     result = commands.op_observe_memory(
-        tmp_path, path=PAGE, operation="add", category="rule", content=content, tags=tags, context=context,
+        tmp_path, path=PAGE, operation="add", category="rule", content=content,
+        tags=tags, context=context,
     )
 
     suffix = "".join(f" #{tag}" for tag in tags or []) + (f" ({context})" if context else "")
-    assert f"- [rule] {content}{suffix} ^{result['unit']['anchor']}\n" in page.read_text(encoding="utf-8")
+    line = f"- [rule] {content}{suffix} ^{result['unit']['anchor']}\n"
+    assert line in page.read_text(encoding="utf-8")
     assert result["unit"]["content"] == content
     assert result["unit"]["tags"] == (tags or []) and result["unit"]["context"] == context
     assert "suffix_read" not in result
