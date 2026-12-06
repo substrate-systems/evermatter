@@ -263,6 +263,32 @@ def test_a_kept_copy_that_goes_away_while_it_is_staged_leaves_no_failed_entry(
     assert all(step.get("source") != "kept_copy" for step in finding.meta["route"])
 
 
+def test_a_failed_kept_copy_entry_goes_when_someone_deletes_the_copy_between_passes(
+        vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A stale failed entry says the next check tries a copy that is gone, instead of asking for a new offer."""
+    original = _stored(vault, "Recordings")
+    original_fixity.walk(vault)
+    original_fixity.run_pass(vault)
+    original.unlink()
+    original_fixity.run_pass(vault, budget=0)
+    kept = _offer(vault)
+
+    def unreadable(*args, **kwargs):
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(original_fixity, "_copy_parts", unreadable)
+        original_fixity.run_pass(vault, budget=0)
+    [finding] = _findings(vault)
+    assert [step for step in finding.meta["route"] if step.get("source") == "kept_copy" and "failed" in step]
+
+    kept.unlink()
+    assert original_fixity.run_pass(vault, budget=0).outcomes == {"missing": 1}
+
+    [finding] = _findings(vault)
+    assert all(step.get("source") != "kept_copy" for step in finding.meta["route"])
+
+
 def test_two_deleted_originals_of_one_digest_both_come_back_from_one_kept_copy(vault: Path) -> None:
     """The sweep must not drop the copy after the first row: it serves every unresolved row of its digest."""
     first = _stored(vault, "Recordings")
@@ -301,6 +327,10 @@ def test_a_kept_copy_that_is_a_link_or_hashes_to_other_bytes_writes_nothing_unti
     [finding] = _findings(vault)
     assert [step["refused"] for step in finding.meta["route"] if step["source"] == "kept_copy"] == [code]
     assert not os.path.lexists(kept)  # every row of the digest refused it: the sweep removes it
+    original_fixity.run_pass(vault, budget=0)
+    [finding] = _findings(vault)
+    # The refusal outlives its copy: without it the operator's runbook would say to repeat the same offer.
+    assert [step["refused"] for step in finding.meta["route"] if step["source"] == "kept_copy"] == [code]
 
     _offer(vault)  # a new offer is a new file, which fixity tries again
 

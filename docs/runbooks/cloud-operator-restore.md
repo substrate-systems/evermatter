@@ -301,7 +301,7 @@ The kind decides what the expected SHA-256 covers:
    - `refused` with `companion_retired` or `read_back_failed`: the filing cannot be restored this way. Record it and stop.
    - `failed` with a code such as `OSError`: the pass could not read the offered copy into place, for example for want of space. The next pass tries again. Check the volume's free space, then wait for one more pass.
    - `code` with a value: the copy verified, but the pass could not write it into place, for example for want of space on the volume or a busy vault. The next pass tries again. Check the volume's free space, then wait for one more pass.
-   - No `kept_copy` entry: an offer that the pass never saw, or one that the sweep removed in a tiny window. Run the procedure again.
+   - No `kept_copy` entry: an offer that the pass never saw, a copy that someone removed from the volume, or one that the sweep removed in a tiny window. Run the procedure again.
 
 The first block stores the request in a Secret, so the Job's spec and log never name the path.
 The Job tries the snapshot's pool object for the digest first, then the file at the path. It keeps the first copy that hashes to the expected SHA-256.
