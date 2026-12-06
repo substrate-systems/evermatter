@@ -19,7 +19,8 @@ Each credential has one holder.
 | Credential | Account | Restricted to | Capabilities | Held by |
 | --- | --- | --- | --- | --- |
 | `exomem-cell-data-key-custodian` | cell-data | None. B2 allows key creation only on an account-level key. | `listKeys`, `writeKeys`, `deleteKeys` | The key custodian, in Secret `exomem-key-custodian-b2` |
-| `exomem-cell-data-cellctl-staging` | cell-data | The staging bucket | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | `cellctl`, for exports, imports and the staging sweep of a deletion |
+| `exomem-cell-data-cellctl-staging` | cell-data | The staging bucket and the prefix `cells/` | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | `cellctl`, for exports, imports and the staging sweep of a deletion |
+| `exomem-cell-data-executor-staging` | cell-data | The staging bucket and the prefix `exports/` | `listBuckets`, `listFiles`, `readFiles`, `writeFiles`, `deleteFiles` | The protected executor, for encrypted exports. No other key can write there. |
 | `exomem-cell-data-cellctl-backup-list` | cell-data | The locked backup bucket | `listBuckets`, `listFiles` | `cellctl`, to count backup versions for the log and to relay deletion grants |
 | `exomem-cell-data-key-watcher-backup-list` | cell-data | The locked backup bucket | `listFiles`, `readFileRetentions` | The key watcher, to list each deleted cell's backup prefix and to read the lock end of each current backup version, in secrets `B2_WATCHER_BACKUP_LIST_KEY_ID` and `B2_WATCHER_BACKUP_LIST_KEY` of environment `key-watcher` |
 | Lock extender | cell-data | Backup bucket | Object Lock maintenance | The extender's own Secret and namespace. See [cell-data Terraform](../../infra/terraform/cell-data/keys.tf). |

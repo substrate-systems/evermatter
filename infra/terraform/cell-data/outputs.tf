@@ -38,6 +38,16 @@ output "cellctl_staging_application_key" {
   sensitive = true
 }
 
+output "executor_staging_application_key_id" {
+  value     = b2_application_key.executor_staging.application_key_id
+  sensitive = true
+}
+
+output "executor_staging_application_key" {
+  value     = b2_application_key.executor_staging.application_key
+  sensitive = true
+}
+
 output "cellctl_backup_list_application_key_id" {
   value     = b2_application_key.cellctl_backup_list.application_key_id
   sensitive = true

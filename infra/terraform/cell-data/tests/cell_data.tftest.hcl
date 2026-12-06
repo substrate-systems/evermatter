@@ -213,3 +213,49 @@ run "lock_extender_key_extends_locks_and_cannot_shorten_write_or_delete" {
     error_message = "The lock extender key must be limited to the backup bucket with exactly its five capabilities: no write, delete, bypass or key capability."
   }
 }
+
+run "controller_staging_key_is_limited_to_cells" {
+  command = plan
+
+  assert {
+    condition = (
+      b2_application_key.cellctl_staging.name_prefix == "cells/" &&
+      b2_application_key.cellctl_staging.bucket_ids == toset(["mock-staging-bucket"])
+    )
+    error_message = "The controller's staging key must be limited to the cells/ prefix of the staging bucket."
+  }
+}
+
+run "only_the_executor_key_can_write_exports" {
+  command = plan
+
+  # A key reaches an object under exports/ when it has no name prefix, or its prefix and exports/ share a start.
+  # The key custodian is account-wide and holds no file capability: it can only mint keys, which the key watcher pins.
+  assert {
+    condition = toset([
+      for name, key in {
+        cellctl_staging  = b2_application_key.cellctl_staging
+        executor_staging = b2_application_key.executor_staging
+        cellctl_backup   = b2_application_key.cellctl_backup_list
+        watcher_backup   = b2_application_key.key_watcher_backup_list
+        lock_extender    = b2_application_key.lock_extender
+        key_custodian    = b2_application_key.key_custodian
+      } : name
+      if length(setintersection(key.capabilities, ["writeFiles", "deleteFiles"])) > 0 &&
+      try(contains(key.bucket_ids, "mock-staging-bucket"), false) &&
+      (key.name_prefix == null || startswith("exports/x", key.name_prefix) || startswith(key.name_prefix, "exports/"))
+    ]) == toset(["executor_staging"])
+    error_message = "Only the executor's key may write or delete under exports/ in the staging bucket."
+  }
+
+  assert {
+    condition = (
+      b2_application_key.executor_staging.name_prefix == "exports/" &&
+      b2_application_key.executor_staging.bucket_ids == toset(["mock-staging-bucket"]) &&
+      toset(b2_application_key.executor_staging.capabilities) == toset([
+        "listBuckets", "listFiles", "readFiles", "writeFiles", "deleteFiles"
+      ])
+    )
+    error_message = "The executor's key must be limited to exports/ in the staging bucket with exactly its five capabilities."
+  }
+}
