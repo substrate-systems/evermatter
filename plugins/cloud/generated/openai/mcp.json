@@ -10,7 +10,9 @@
             "type": "oauth",
             "client": {
               "mode": "cimd"
-            }
+            },
+            "authorizationUrl": "https://evermatter.ai/api/exomem/oauth/authorize",
+            "tokenUrl": "https://evermatter.ai/api/exomem/oauth/token"
           }
         }
       }

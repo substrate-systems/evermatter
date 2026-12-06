@@ -537,7 +537,16 @@ def test_cloud_openai_schema_and_public_archives(tmp_path: Path) -> None:
         "evermatter": {
             "type": "streamable-http",
             "url": "https://mcp.evermatter.ai/mcp",
-            "extensions": {"com.openai": {"auth": {"type": "oauth", "client": {"mode": "cimd"}}}},
+            "extensions": {
+                "com.openai": {
+                    "auth": {
+                        "type": "oauth",
+                        "client": {"mode": "cimd"},
+                        "authorizationUrl": "https://evermatter.ai/api/exomem/oauth/authorize",
+                        "tokenUrl": "https://evermatter.ai/api/exomem/oauth/token",
+                    }
+                }
+            },
         }
     }
     archives = [
