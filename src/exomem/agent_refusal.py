@@ -50,8 +50,6 @@ _SAVE_UNKNOWN = "Whether it was saved is not known."
 _NOTHING_READ = "Nothing was read or changed."
 
 _PENDING_CODE = "MUTATION_ACKNOWLEDGEMENT_PENDING"
-#: Said beside a `retry` that holds only the arguments to change: the agent resends its whole call with them.
-_RESEND_WITH_CHANGES = "Send the same call again, changing only the arguments `retry.arguments` lists."
 
 #: The refusals the seam renders by code: many producers raise them, so the agent-facing message
 #: lives here and the producer's own text moves to diagnostics and the log. The second item is the
@@ -378,9 +376,6 @@ def reply(
         if patch is not None or call is not None
         else None
     )
-    # `_retry_call` gives the tool that was called only the arguments to change, so the agent is told to
-    # resend its own call; a retry for another tool is a whole call and needs no such sentence.
-    sends_changes = retry is not None and retry["tool"] == _called_tool(command, called)
     if retry is None and call is not None and refusal.get("retry_same") is True:
         # `retry_same` marks a producer retry that is the refused call itself: the retry machinery
         # collapses an unchanged call to no retry because "nothing to change" cannot succeed, but
@@ -418,8 +413,7 @@ def reply(
     elif kept is not None:
         # The write-intake seam kept this refused save, or said why it could not (`write_intake_kept.mark`).
         message = f"{refusal.get('kept_lead') or _NOT_SAVED_LEAD} {message}"
-    resend = _RESEND_WITH_CHANGES if sends_changes else ""
-    sentences = (message, _at_fault(message, refusal), fix, resend, retry_hint, fate)
+    sentences = (message, _at_fault(message, refusal), fix, retry_hint, fate)
     body: dict[str, Any] = {"code": code, "message": " ".join(filter(None, sentences))}
     diagnostics = {}
     if code in _COMPOSED_REFUSALS:

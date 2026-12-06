@@ -482,39 +482,3 @@ def test_an_add_with_no_kind_is_refused_before_it_waits_for_the_store(tmp_path: 
         writer_lease.invoke_command(add, vault, content="The terms.", title="Pasted terms")
 
     assert refused.value.code == "SOURCE_KIND_REQUIRED"
-
-
-def _spelled_refusal(called: dict, retry_with: dict) -> dict:
-    """The agent-facing refusal of an `observe_memory` call whose producer states `retry_with`, as a typed surface spells it."""
-    from exomem import agent_refusal, capabilities
-
-    descriptor = capabilities.ActiveSurfaceDescriptor(
-        surface="mcp", profile="test", tier2_enabled=False,
-        product_commands=("observe_memory",), tool_shape="public",
-    )
-    refusal = {"code": "INVALID_OBSERVE_INPUT", "message": "The observation is not valid.", "retry_with": retry_with}
-    with capabilities.active_surface(descriptor):
-        return agent_refusal.reply(
-            refusal, ValueError(), command="observe_memory", called=called, parameters=(),
-            write=True, full=False, envelope={},
-        )["error"]
-
-
-def test_a_retry_that_lists_only_changes_tells_the_agent_to_resend_its_call_with_them() -> None:
-    # The retry holds a delta for the tool that was called; an agent that sends only the delta loses the rest of its call.
-    call = {"operation": "add", "path": "Notes/page.md", "content": "A line.", "category": "rule"}
-
-    refused = _spelled_refusal(call, {"category": "decision"})
-
-    assert refused["retry"] == {"tool": "add_observation", "arguments": {"category": "decision"}}
-    assert "Send the same call again" in refused["message"]
-
-
-def test_a_retry_to_another_tool_does_not_tell_the_agent_to_resend_its_call() -> None:
-    # The retry is that other tool's whole call, so "the same call again" would send the agent to the wrong tool.
-    call = {"operation": "insert", "path": "Notes/page.md", "content": "A line.", "category": "rule"}
-
-    refused = _spelled_refusal(call, {"operation": "validate"})
-
-    assert refused["retry"]["tool"] == "add_observation" and refused["retry"]["arguments"]["preview"] is True
-    assert "same call" not in refused["message"]
