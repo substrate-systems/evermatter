@@ -146,7 +146,7 @@ def list_directory(
     with store_read.request_snapshot(vault_root) if restricted else nullcontext():
         return _list_directory(
             vault_root, path=path, recursive=recursive, include_hidden=include_hidden, limit=limit, after=after,
-            exclude=exclude,
+            exclude=exclude, release_pass=release_pass,
         )
 
 
@@ -159,6 +159,7 @@ def _list_directory(
     limit: int | None,
     after: tuple[int, str, str] | None,
     exclude: Callable[[str], bool] | None,
+    release_pass: bool,
 ) -> ListDirectoryResult:
     """`list_directory`'s listing, read in the snapshot that `list_directory` holds."""
     from .governance import egress
