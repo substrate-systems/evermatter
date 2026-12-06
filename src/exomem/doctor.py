@@ -1169,6 +1169,37 @@ def _check_collection_store(vault_root: Path | None) -> DoctorCheck | None:
     return _check("collection_store", "pass", f"This vault has store collections. {connection.UNSUPPORTED_WRITERS}")
 
 
+def _check_collection_import(vault_root: Path | None) -> DoctorCheck | None:
+    """A store-mode vault's unfinished import of file collections, and the import gaps nobody acknowledged."""
+    if vault_root is None or not vault_root.is_dir():
+        return None
+    from .collection_store import served_import
+    from .vault_store import mode as store_mode
+
+    in_store_mode, unreadable = store_mode.store_mode_or_unreadable(vault_root)
+    if not in_store_mode or unreadable is not None:
+        return None
+    try:
+        found = served_import.status(vault_root)
+    except Exception as error:  # noqa: BLE001 - an unreadable store is this check's own finding
+        return _check("collection_import", "warn", "The collection import state is unreadable.",
+                      details={"error": type(error).__name__})
+    if found["pending"] is None and not found["gaps"]:
+        return None
+    lines, remedies = [], []
+    if found["pending"] is not None:
+        pending = found["pending"]
+        lines.append(f"The import of {', '.join(pending['collections'])} (request {pending['request_id']}) has not "
+                     f"finished ({pending['code']}): {pending['reason']}.")
+        remedies.append(f"Fix that cause, then call `manage_memory` with operation `{served_import.OPERATION}` and "
+                        "its preview's plan_id; the service also retries it on its own.")
+    if found["gaps"]:
+        lines.extend(f"Collection {gap['collection_id']}: {gap['message']}." for gap in found["gaps"])
+        remedies.append(f"Review those files, then call `manage_memory` with operation `{served_import.OPERATION}`, "
+                        "acknowledge_skipped=true, the collection and the plan_id its preview names.")
+    return _check("collection_import", "warn", " ".join(lines), " ".join(remedies), details=found)
+
+
 def _workspace_age_and_size(path: Path) -> tuple[float | None, int | None]:
     """The newest modification time under ``path`` and its file bytes; None for a part that cannot be read."""
     failed = False
@@ -4822,6 +4853,9 @@ def _doctor_report(vault_root, vault_check, *, profile, probe, replica_urls):
     collection_store = _check_collection_store(vault_root)
     if collection_store is not None:
         checks.append(collection_store)
+    collection_import = _check_collection_import(vault_root)
+    if collection_import is not None:
+        checks.append(collection_import)
     kept_workspaces = _check_kept_replica_workspaces(vault_root)
     if kept_workspaces is not None:
         checks.append(kept_workspaces)

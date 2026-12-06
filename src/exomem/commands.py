@@ -3605,6 +3605,20 @@ def _citation_url(_path: str) -> str:
 _resolve_memory_identifier = page_names_module.resolve_reference
 
 
+def _withheld_page_refusal(vault_root: Path, path: str, page_path: str) -> Exception:
+    """The refusal for a page the release gate withheld: the NOT_FOUND an absent page raises, under `path`.
+
+    The owner of a page whose collection a served import is finishing hears that instead, because the page
+    exists and the wait ends on its own; `preview.import_finishing` keeps that notice from anyone else.
+    """
+    from .collection_store import preview as collection_preview
+
+    finishing = collection_preview.import_finishing(vault_root, page_path)
+    if finishing is not None:
+        return finishing
+    return ValueError(f"NOT_FOUND: file does not exist: {get_page_module.missing_path_for(path)}")
+
+
 def _refuse_withheld_page_seed(vault_root: Path, path: str) -> get_page_module.GetResult:
     """Answer a withheld seed page exactly as an absent one, as `op_get` does.
 
@@ -3625,9 +3639,7 @@ def _refuse_withheld_page_seed(vault_root: Path, path: str) -> get_page_module.G
         snapshot_content=page.content,
         stable_ref=_snapshot_memory_ref(vault_root, page.path, page.frontmatter),
     ):
-        raise ValueError(
-            f"NOT_FOUND: file does not exist: {get_page_module.missing_path_for(path)}"
-        )
+        raise _withheld_page_refusal(vault_root, path, page.path)
     return page
 
 
@@ -4944,9 +4956,7 @@ def op_get(
                 stable_ref=snapshot_ref,
             )
         if withheld:
-            raise ValueError(
-                f"NOT_FOUND: file does not exist: {get_page_module.missing_path_for(path)}"
-            )
+            raise _withheld_page_refusal(vault_root, path, result.path)
     if max_body_chars is not None and max_body_chars < 0:
         raise ValueError("get: max_body_chars must be non-negative")
     query_log.log_get_call(
@@ -4992,9 +5002,7 @@ def op_get(
         # item was missing, and the fully resolved path when it existed but was
         # withheld. Existence AND location, from the branch whose entire purpose
         # is to be indistinguishable from absence.
-        raise ValueError(
-            f"NOT_FOUND: file does not exist: {get_page_module.missing_path_for(path)}"
-        )
+        raise _withheld_page_refusal(vault_root, path, result.path)
     out = released
     if "path" not in out:
         # A sub-floor notice: no path to resolve a memory ref against, and
@@ -9043,10 +9051,7 @@ def _read_unit_page(vault_root: Path, resolved_path: str, unit_ref: str, *, reso
     ):
         if probe:
             return None
-        raise ValueError(
-            "NOT_FOUND: file does not exist: "
-            f"{get_page_module.missing_path_for(resolved_path)}"
-        )
+        raise _withheld_page_refusal(vault_root, resolved_path, page.path)
     unit = semantic_unit_read_module.read_semantic_unit(
         vault_root,
         page=page,
@@ -13843,8 +13848,13 @@ def op_maintain_memory(
         raise ValueError("INVALID_MODE: rebuild_graph is valid only for reconcile")
     if exclude_groups is not None and mode != "tag-variants":
         raise ValueError("INVALID_ARGUMENTS: exclude_groups applies only to tag-variants")
-    if acknowledge_skipped is not None and (mode != "collections-store-adopt-local" or apply is not True):
-        raise ValueError("INVALID_ARGUMENTS: acknowledge_skipped applies only to a collections-store-adopt-local apply")
+    if acknowledge_skipped is not None and not (
+        (mode == "collections-store-adopt-local" and apply is True) or (mode == "collections-store" and dry_run is False)
+    ):
+        raise ValueError(
+            "INVALID_ARGUMENTS: acknowledge_skipped applies only to a collections-store-adopt-local apply "
+            "or a collections-store write"
+        )
     if cursor is not None and mode != "collections-store" and (mode != "maintenance-job" or run_id is None):
         raise ValueError(
             "INVALID_ARGUMENTS: cursor applies only to maintenance-job with a run_id or to collections-store"
@@ -14127,25 +14137,47 @@ def op_maintain_memory(
             return maintenance_jobs_module.job_list(vault_root)
         return maintenance_jobs_module.job_status(vault_root, run_id, cursor)
     if mode == "collections-store":
+        from .collection_store import preflight as store_preflight
+        from .collection_store import served_import
+
         if (
             categories is not None
-            or dry_run not in (None, True)  # it has no write path: an omitted dry_run is the preflight
             or rebuild_embeddings
             or detail != "actionable"
             or legacy_sample_limit != audit_module.DEFAULT_LEGACY_SAMPLE_LIMIT
-            or collection is not None
             or source_snapshot is not None
             or apply is not None
-            or plan_id is not None
-            or why is not None
         ):
             raise ValueError(
-                "INVALID_ARGUMENTS: collections-store runs only as a read-only preflight and takes only "
-                "an inventory cursor; migrating a vault is the declared offline upgrade step"
+                "INVALID_ARGUMENTS: collections-store takes an inventory cursor to preview, or dry_run=false "
+                "with the preview's plan_id and a why to import; acknowledge_skipped=true with a collection "
+                "acknowledges that collection's import gaps"
             )
-        from .collection_store import preflight as store_preflight
-
-        return store_preflight.tool_report(vault_root, cursor)
+        if dry_run is not False:
+            if collection is not None or plan_id is not None or why is not None or acknowledge_skipped is not None:
+                raise ValueError(
+                    "INVALID_ARGUMENTS: a collections-store preview takes only an inventory cursor; "
+                    "pass dry_run=false with its plan_id and a why to import"
+                )
+            return served_import.preview(vault_root, store_preflight.tool_report(vault_root, cursor))
+        if cursor is not None or not plan_id or not why:
+            raise ValueError(
+                "INVALID_ARGUMENTS: a collections-store write takes the preview's plan_id and a one-line why, "
+                "and no cursor"
+            )
+        if acknowledge_skipped:
+            if not collection:
+                raise ValueError(
+                    "INVALID_ARGUMENTS: acknowledge_skipped=true needs the collection whose import gaps it "
+                    "acknowledges, as the preview's hint names it"
+                )
+            return served_import.acknowledge(vault_root, collection_id=collection, plan_id=plan_id, why=why)
+        if collection is not None:
+            raise ValueError(
+                "INVALID_ARGUMENTS: a collections-store import takes no collection; it imports the whole "
+                "previewed plan, so preview again to change it"
+            )
+        return served_import.apply(vault_root, plan_id=plan_id, why=why)
     def store_preview_arguments_invalid() -> bool:
         # The preview-first store modes take no audit arguments; an apply needs true, plan_id and why.
         return (

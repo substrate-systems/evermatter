@@ -7913,7 +7913,7 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         "curation": "mutation",
         "tag-variants": "apply-conditional",
         "path-variants": "dry-run-default",
-        "collections-store": "structure",
+        "collections-store": "dry-run-default",
         "collections-store-adopt-local": "apply-conditional",
         "collections-store-export": "apply-conditional",
         "collections-cutover": "structure",

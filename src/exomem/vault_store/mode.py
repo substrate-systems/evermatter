@@ -243,6 +243,7 @@ STORE_FIGURES = (
     "name_changes_failed",
     "unit_anchors",
     "wal",
+    "collection_import",
 )
 
 
@@ -279,6 +280,9 @@ def status(vault_root: Path) -> dict:
     one. A store thread that starts after a stop that left frames waiting writes the clear record on its
     first turns. A null ``oldest_pin`` beside waiting frames means a reader outside the service holds
     them, or a records query reader of the service, which the registry of read snapshots does not name.
+    ``collection_import`` is the service's import of file collections (``served_import.status``): the
+    ``pending`` import that has not finished, with the code and reason it waits on, and the ``gaps``, the
+    held files that an import did not take, until the owner acknowledges them.
     ``vault_marker`` is what the replica under the vault says: ``store`` makes a file-mode start
     on another state root refuse. ``vault_decision`` is the newest store-mode decision that this
     root's store or the replica carries (``n``, ``mode``, ``id``, ``at`` and its ``source``), and
@@ -318,6 +322,7 @@ def _reason(error: Exception) -> str:
 
 
 def _store_figures(vault_root: Path) -> dict:
+    from ..collection_store import served_import
     from . import derivation, read, rederive, unit_anchors, wal_record
 
     reader, _ = connection._open_read_only(
@@ -386,4 +391,5 @@ def _store_figures(vault_root: Path) -> dict:
         "unowned_rows_as_of": unowned.get("at"),
         "unit_anchors": anchors,
         "wal": wal,
+        "collection_import": served_import.status(vault_root),
     }

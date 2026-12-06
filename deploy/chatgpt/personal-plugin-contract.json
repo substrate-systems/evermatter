@@ -9,11 +9,11 @@
     "offline_access"
   ],
   "registered_tool_surface_sha256": "819750430dc72129da8bc51c1163eccf6c0c536a04d1b72fcde265e0e54814b9",
-  "pending_tool_surface_sha256": "6f7854c02697471fa661a31bcea7122a218cb494dc66101daab22796afa46717",
+  "pending_tool_surface_sha256": "5cc8dec957107aa0c451a35b3295f8d5d02c1f8630bc91027802d7e579de5d1b",
   "records_pending_acceptance": {
     "profile": "hosted-alpha-agent-v2",
     "minimum_records_reader_version": 2,
-    "pending_tool_surface_sha256": "6f7854c02697471fa661a31bcea7122a218cb494dc66101daab22796afa46717",
+    "pending_tool_surface_sha256": "5cc8dec957107aa0c451a35b3295f8d5d02c1f8630bc91027802d7e579de5d1b",
     "state": "awaiting-post-deploy-v2-acceptance",
     "evidence": null
   },

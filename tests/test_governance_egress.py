@@ -3157,7 +3157,7 @@ def test_every_mixed_selector_uses_one_complete_receipt_registry() -> None:
             # Preview unless `apply=true`, like structured-files.
             "tag-variants": True,
             "path-variants": True,
-            # The migration preflight is read-only and takes no fields.
+            # Preview unless `dry_run=false`, which imports the previewed plan as a job.
             "collections-store": True,
             "collections-store-adopt-local": True,
             # Preview unless `apply=true`, which only the offline owner runs.

@@ -546,6 +546,9 @@ def prepare(vault_root, *, deadline=None) -> dict:
     admission.require_owner(vault_root, "the collections-store migration")
     capability.require_collections_migrate()
     root = Path(vault_root).resolve()
+    if _store_mode(root):
+        return {"mode": "collections-store", "step": "prepare", "status": "skipped", "reason": _STORE_MODE_REASON,
+                "verdict": None, "staging": "none"}
     coordinator = preflight.coordinator_capability()
     if coordinator["status"] == "not_configured":
         raise admission.coordination_required("the collections-store migration")
@@ -1189,6 +1192,17 @@ def cutover(session, manager, fence_client, *, deadline=None) -> dict:
 #: beside ``ABANDONED``, ``RESTORED`` and the report verdicts.
 MIGRATED, PENDING, UNFINISHED, UNSAFE = (handoff_state.MIGRATED, handoff_state.PENDING,
                                          handoff_state.UNFINISHED, handoff_state.UNSAFE)
+#: A store-mode vault's outcome: its service imports file collections (`served_import`), so the
+#: handoff touches no collection.
+STORE_MODE = "store_mode"
+_STORE_MODE_REASON = ("this vault keeps its pages in the collection store, so its service imports file "
+                      "collections with maintenance.collections; the offline migration does nothing here")
+
+
+def _store_mode(root) -> bool:
+    from ..vault_store import mode
+
+    return mode.store_mode_active(root)
 
 
 def settle_handoff(vault_root, *, deadline) -> dict:
@@ -1206,6 +1220,10 @@ def settle_handoff(vault_root, *, deadline) -> dict:
     ``unsafe`` is the one outcome that fails the handoff.
     """
     root = Path(vault_root).resolve()
+    if _store_mode(root):
+        # A served import's pending finish belongs to the replacement's store thread, which rolls it forward.
+        return {"mode": "collections-store", "step": "handoff", "status": "skipped", "reason": _STORE_MODE_REASON,
+                "outcome": STORE_MODE}
     before = handoff_state.left(root)
     try:
         result = admission.migrate_route(root, step="handoff", deadline=deadline)

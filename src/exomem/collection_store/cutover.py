@@ -40,7 +40,6 @@ from pathlib import Path
 from .. import records, state_paths, writer_lease
 from .. import structured_collections as collections
 from ..maintenance_jobs import plan_identity, require_current_plan
-from ..vault_store import availability
 from . import (
     admission,
     capability,
@@ -77,8 +76,8 @@ BACKUP_EXISTS = "COLLECTIONS_CUTOVER_BACKUP_EXISTS"
 MIGRATION_INCOMPLETE = "COLLECTIONS_CUTOVER_MIGRATION_INCOMPLETE"
 STORE_MODE_MIGRATE = "COLLECTIONS_CUTOVER_STORE_MODE_MIGRATE"
 #: How a store-mode vault brings a collection that is still in files into the store.
-FILE_COLLECTION_REMEDY = (f"run {availability.ROLLBACK}, then `evermatter collections migrate`, then "
-                          "`evermatter store-mode migrate`")
+FILE_COLLECTION_REMEDY = ("start the service, preview the import with `inspect_memory` operation "
+                          "`maintenance.collections`, and apply it with `manage_memory` and the preview's plan_id")
 #: Why the backup records the derived rows' file and does not copy it.
 DERIVED_NOT_COPIED = ("its rows rebuild from the store's import log and the sources the vault preserves, so the "
                       "backup names the file by size and sha256 and copies nothing")

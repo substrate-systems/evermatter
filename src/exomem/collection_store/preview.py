@@ -244,8 +244,40 @@ def selected_writer(vault_root, selector, *, prove=None):
     if entry is None:
         return None
     if entry["collection_id"] not in proof.admitted:
-        raise ownership.unavailable()
+        from . import authority, served_import
+
+        finishing = served_import.finishing(authority.pending_create(writer.connection), entry["collection_id"])
+        raise served_import.finishing_refusal() if finishing else ownership.unavailable()
     return writer
+
+
+def import_finishing(vault_root, path):
+    """The refusal for the owner's read of a page in a collection that a served import is finishing, or None.
+
+    The release gate withholds such a page, and a withheld page answers as a missing one. The page exists, so
+    its owner hears that its collection is being imported; anyone else still hears that it is missing.
+    """
+    import sqlite3
+
+    from ..cli_ops import OpError
+    from . import authority, ownership, served_import
+
+    if not store_notice(vault_root, lambda _path: False)(None):
+        return None
+    writer = bound_writer(vault_root)
+    try:
+        if writer is None:
+            # A request thread reads the public proof, and the intent through the store's head reader.
+            proof, intent = ownership.current(vault_root), served_import.pending_intent(vault_root)
+        else:
+            proof = ownership.current(vault_root, conn=writer.connection, private=not production_bound(vault_root))
+            intent = authority.pending_create(writer.connection)
+    except (OpError, CollectionStoreError, sqlite3.Error, OSError):
+        return None  # Without a proof the read keeps its missing answer, as before.
+    entry = proof.owner(vault_root, path)
+    if entry is None or entry["collection_id"] in proof.admitted:
+        return None
+    return served_import.finishing_refusal() if served_import.finishing(intent, entry["collection_id"]) else None
 
 
 #: What a caller hears about a store collection in a process that does not serve the store.
