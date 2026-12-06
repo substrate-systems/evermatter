@@ -1,0 +1,84 @@
+"""Whether writing one page's name into another page shows it to a reader that may not read the first.
+
+OpenSpec join-page-visibility-in-the-store, task 6.3. A move's link repair writes the moved page's new
+name into each page that links it. A caller reads a page released to it in full as its stored bytes, so a
+new name written into such a page reaches every reader of that page, and an excerpt of it may reach a reader
+that the page is released to below full. The repair asks `withholder` first
+and keeps the old link in a page where the name would reach a reader that may not read the moved page.
+The old link still reaches the moved page through its lineage (`move_file.records_lineage`).
+
+The readers of a page are the compiled decision domain (`projections.equivalence_domains`) with full
+session grants on the page's own scopes, as `projections.page_reader_states` counts them, that the page is
+released to. Both sides take the release floor that the artifact gate uses for a reference in text
+(`egress.RELEASE_FLOOR`): a reader reads the page at it or above, and may read the moved page when its
+decision for the moved page's scopes, under the same grants, reaches it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from . import membership, projections
+from . import policy as policy_module
+from .decisions import decide
+
+
+def withholder(
+    vault_root: Path, target_rel: str, target_frontmatter: Mapping[str, Any],
+) -> Callable[[str, str], bool] | None:
+    """`withholds(rel, text)`: whether the name of `target_rel` written into page `rel`, whose bytes are
+    `text`, would reach a reader of `rel` that may not read `target_rel`. None when the policy restricts no
+    reader, so every page may take the name.
+
+    A policy that cannot be read, or a membership that it cannot decide, withholds: the page keeps a link
+    that still resolves, and no name leaves.
+    """
+    from .. import indexes
+    from ..vault import parse_frontmatter
+    from .egress import RELEASE_FLOOR
+
+    root = Path(vault_root)
+    compiled = policy_module.load(root)
+    if compiled.empty:
+        return None
+    if compiled.blocked:
+        return lambda _rel, _text: True
+    try:
+        target = membership.prospective_scopes(root, target_rel, target_frontmatter, policy=compiled)
+    except membership.MembershipUnresolved:
+        return lambda _rel, _text: True
+    audiences, purposes = projections.equivalence_domains(compiled)
+    # Decisions grow with the distinct scope sets of the linking pages, not with the pages.
+    decided: dict[frozenset[str], bool] = {}
+
+    def reaches_a_reader_that_may_not_read(scopes: frozenset[str]) -> bool:
+        for audience in audiences:
+            grants = (*compiled.grants, *(
+                projections.synthetic_scope_grant(scope, audience, index, 6)
+                for index, scope in enumerate(sorted(scopes))
+            ))
+            for purpose in purposes:
+                reads_page = decide(scopes, audience=audience, purpose=purpose, policy=compiled,
+                                    active_grants=grants).level >= RELEASE_FLOOR
+                if reads_page and decide(target, audience=audience, purpose=purpose, policy=compiled,
+                                         active_grants=grants).level < RELEASE_FLOOR:
+                    return True
+        return False
+
+    def withholds(rel: str, text: str) -> bool:
+        # A restricted read of a generated listing omits each entry that names a page the caller may not
+        # read (`egress.release_generated_listing`), so the listing keeps the owner's current names.
+        if indexes.generated_listing_kind(root, rel) is not None:
+            return False
+        frontmatter, _body, _block = parse_frontmatter(text)
+        try:
+            scopes = membership.prospective_scopes(root, rel, frontmatter, policy=compiled)
+        except membership.MembershipUnresolved:
+            return True
+        if scopes not in decided:
+            decided[scopes] = reaches_a_reader_that_may_not_read(scopes)
+        return decided[scopes]
+
+    return withholds

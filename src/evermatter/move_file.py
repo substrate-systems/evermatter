@@ -559,6 +559,9 @@ class InboundRewrite:
     restored: bool = False
     #: The code and reason that refuse the change to an append-only page.
     refusal: tuple[str, str] | None = None
+    #: The page keeps its links and mentions: the moved page's new name would reach a reader of the page that
+    #: may not read the moved page (`name_disclosure`).
+    kept: bool = False
 
 
 @dataclass(frozen=True)
@@ -660,6 +663,7 @@ def iter_inbound_rewrites(
         and old_rel.lower().endswith(".md")
         and pointer_write.identity_at(vault_root, old_rel) is not None
     )
+    withholds = _name_withholder(vault_root, old_rel, new_rel) if pages else None
     for rel in pages:
         if check is not None:
             check()
@@ -677,6 +681,9 @@ def iter_inbound_rewrites(
         try:
             text, guard = reader(vault_root, abs_file)
         except (OSError, UnicodeDecodeError, PathGuardError):
+            continue
+        if withholds is not None and withholds(rel, text):
+            yield InboundRewrite(rel, abs_file, in_append_only_tree(rel), 0, text, guard, kept=True)
             continue
         new_text, n_changed = _rewrite_wikilinks(text, old_rel, new_rel)
         append_tree = in_append_only_tree(rel)
@@ -744,6 +751,17 @@ def iter_inbound_rewrites(
             mentions=0 if body_immutable else n_mentions, left_mentions=left,
             repoint=repoint, restored=restored, refusal=refusal,
         )
+
+
+def _name_withholder(vault_root: Path, old_rel: str, new_rel: str) -> Callable[[str, str], bool] | None:
+    """Which linking pages keep their old link, so the moved page's new name reaches no reader that may not
+    read the moved page at its new path (`name_disclosure.withholder`)."""
+    from .governance import name_disclosure
+    from .vault import served_page_bytes
+
+    raw = served_page_bytes(vault_root, old_rel) if old_rel.lower().endswith(".md") else None
+    frontmatter = parse_frontmatter(raw.decode("utf-8", errors="replace"))[0] if raw is not None else {}
+    return name_disclosure.withholder(vault_root, new_rel, frontmatter)
 
 
 def move_file(
@@ -1468,7 +1486,7 @@ def _move_file_local(
             if item.left_mentions and shown:
                 kept_mentions += 1
             if not (item.changes or item.mentions):
-                if shown and item.left_mentions:
+                if shown and (item.left_mentions or item.kept):
                     referrers.append({"path": rel, "outcome": unchanged})
                 continue
             if not writable_page(rel):

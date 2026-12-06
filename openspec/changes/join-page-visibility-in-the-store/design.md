@@ -269,6 +269,8 @@ The generated listings are pages that writers keep: the top `index.md`, `log.md`
 
 The byte chokepoint reads one named path through a trusted view.
 
+**A rename's link repair.** A move keeps the old link text in each linking page that a reader at the release floor can read while it may not read the moved page at its new path, so the new name reaches no such reader (task 6.3, `governance/name_disclosure.py`). The old text is a label that the reader already holds, and the link still reaches the moved page through its lineage; an opaque target would show nothing readable to the owner. A generated listing still takes the new name, because its restricted read omits the entry (task 6.2).
+
 **Rollout.**
 
 1. CI runs the authorizer in record mode over the registered-read run, from batch 2. Any protected read outside a governed or trusted view fails the build, so every read names its source. The record-mode allowance lists the reads that name none yet. The readers that still owe a governed view are the batches' tasks, not that allowance. The schema-walk check fails the build when a table of the store file has no registry entry.

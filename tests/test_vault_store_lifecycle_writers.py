@@ -22,6 +22,7 @@ import test_vault_store_write_path as write_path
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_bypass_writers import (
     DELTA,
+    DELTA_TEXT,
     GAMMA,
     GAMMA_TEXT,
     gamma_rows,
@@ -36,6 +37,7 @@ from test_vault_store_rederive import PROFILES, settle_to_the_end
 from test_vault_store_write_path import commits_since, planned, revision, store_rows, tree
 
 from evermatter import (
+    commands,
     delete_directory,
     delete_file,
     layout,
@@ -66,6 +68,7 @@ from evermatter.vault_store import (
     verify,
     write,
 )
+from evermatter.writer_lease import invoke_command
 
 # The fixtures of the suites that build this vault, re-exported by assignment: a test that takes one
 # is then no redefinition of an import.
@@ -1248,3 +1251,39 @@ def test_the_owner_judges_links_over_the_whole_corpus_in_a_bound_store_and_a_res
     assert vault_module.writer_link_visibility(served) is None
     with request_scope(most_restrictive_principal(surface="rest")):
         assert vault_module.writer_link_visibility(served) is not None
+
+
+def test_an_owner_rename_of_a_withheld_page_writes_its_new_name_into_no_page_a_restricted_reader_reads(served):
+    """A rename's link repair that writes a withheld page's new name into a linking page that the external audience
+    reads in full, so that audience learns what the owner renamed the page to."""
+    # Imported here: the readers suite imports this module through the served and binary-writer suites.
+    from test_vault_store_readers import EXTERNAL, restrict_external
+
+    restrict_external(served, 'paths: ["Notes/Hidden/**"]')
+    secret = "Knowledge Base/Notes/Hidden/Gamma.md"
+    renamed = "Knowledge Base/Notes/Hidden/Harbour Plan.md"
+    hidden_linker = "Knowledge Base/Notes/Hidden/Ledger.md"
+    vault_module.batch_atomic_write([
+        planned(served, secret, GAMMA_TEXT, create_only=True),
+        planned(served, DELTA, DELTA_TEXT, create_only=True),
+        planned(served, hidden_linker, "---\ntitle: Ledger\ntype: note\n---\n# Ledger\n\nSee [[Gamma]].\n",
+                create_only=True),
+    ], vault_root=served, post_commit_fanout=False)
+
+    with library_scope():
+        move_file.move_file(served, old_path=secret, new_path=renamed)
+
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    shown = [path for (path,) in store_rows(served, "SELECT path FROM store_pages ORDER BY path")
+             if path.endswith(".md") and not path.startswith("Knowledge Base/Notes/Hidden/")]
+    assert DELTA in shown
+    with request_scope(EXTERNAL):
+        external = {path: invoke_command(read_memory, served, path=path, include_raw=True) for path in shown}
+    assert external[DELTA]["content"] == DELTA_TEXT
+    assert not [path for path, answer in external.items() if "Harbour Plan" in json.dumps(answer)]
+    # The owner keeps the link to the renamed page: the old name resolves through the page's lineage.
+    assert store_rows(
+        served, "SELECT DISTINCT source_path FROM graph_edges WHERE dst_page_key = ? ORDER BY 1", f"file:{renamed}",
+    ) == [(DELTA,), (hidden_linker,)]
+    # A linking page that only readers of the renamed page read still gets the new name.
+    assert b"[[Harbour Plan]]" in read.owned_bytes(served, hidden_linker)
