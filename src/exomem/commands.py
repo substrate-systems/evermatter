@@ -6755,6 +6755,25 @@ _FOLDER_DELETE_REFUSAL = (
 )
 
 
+def _lifecycle_refusal(
+    error: (
+        delete_file_module.DeleteFileError
+        | delete_directory_module.DeleteDirectoryError
+        | recover_from_trash_module.RecoverError
+    ),
+) -> Exception:
+    """A delete or recovery refusal as the error a client reads.
+
+    A refusal that carries retry details (a busy identity domain) stays an `OpError`, so the client
+    reads `retry_after_ms` and that nothing committed. Any other refusal is the "CODE: reason" text.
+    """
+    if error.details:
+        from .cli_ops import OpError
+
+        return OpError(error.code, error.reason, details=error.details)
+    return ValueError(f"{error.code}: {error.reason}")
+
+
 def op_delete(
     vault_root: Path,
     path: str,
@@ -6877,7 +6896,7 @@ def op_delete(
         delete_file_module.DeleteFileError,
         delete_directory_module.DeleteDirectoryError,
     ) as e:
-        raise ValueError(f"{e.code}: {e.reason}") from e
+        raise _lifecycle_refusal(e) from e
     return result.as_dict()
 
 
@@ -6990,7 +7009,7 @@ def op_recover_from_trash(
             allow_curated=allow_curated,
         )
     except recover_from_trash_module.RecoverError as e:
-        raise ValueError(f"{e.code}: {e.reason}") from e
+        raise _lifecycle_refusal(e) from e
     return result.as_dict()
 
 
