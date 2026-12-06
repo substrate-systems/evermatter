@@ -50,6 +50,7 @@ from exomem import (
     write_intake,
     write_intake_access,
     write_intake_kept,
+    write_intake_notice,
     writer_lease,
 )
 from exomem import schema as schema_module
@@ -4313,6 +4314,16 @@ def test_a_save_admitted_unverified_is_never_applied_when_its_login_has_ended(va
     owner_reply = _send(remember, vault, _remember_kwargs(vault, 965))
     assert owner_reply["unsettled_writes"]["other_logins_failed"] == 1
     assert owner_reply["unsettled_writes"]["next_step"] == "evermatter intake list"
+    # A reply that accepts a save before its login is verified counts none of that login's other saves.
+    with _Hold(holder, vault):
+        authority = auth_sessions.OriginLogin.UNREADABLE
+        with write_intake.receipt_delivery():
+            _send(remember, vault, _remember_kwargs(vault, 966), principal=sender)
+            assert write_intake_notice.save_notice(vault, sender) is None
+        authority = auth_sessions.OriginLogin.VALID
+        with write_intake.receipt_delivery():
+            _send(remember, vault, _remember_kwargs(vault, 967), principal=sender)
+            assert write_intake_notice.save_notice(vault, sender) is not None
 
 
 def test_admission_refuses_an_ended_login_and_rechecks_a_verified_receipt_at_release(
@@ -4416,6 +4427,35 @@ def test_one_login_holds_a_bounded_number_of_unverified_saves(vault, managers, d
         accepted = _send(remember, vault, _remember_kwargs(vault, 973), principal=other)
         assert sorted(item["ref"] for item in write_intake.read(vault)["items"]) == sorted(
             receipt["queued_write"]["ref"] for receipt in (*held, accepted))
+
+
+@pytest.mark.parametrize("verified_by", ["a verified save", "the release check"])
+def test_a_login_the_issuer_answers_for_leaves_the_unverified_bound(vault, managers, drainer, monkeypatch, verified_by):
+    """The bound holds only while the issuer has never answered for a login. Defect: a login verified once kept its
+    earlier saves counted, so one slow check later refused its next save, which nothing kept."""
+    _, holder = managers
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    authority = auth_sessions.OriginLogin.UNREADABLE
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda _who, **_options: authority)
+    remember = _command("remember")
+    with _Hold(holder, vault):
+        for number in range(980, 987):
+            _send(remember, vault, _remember_kwargs(vault, number), principal=sender)
+        with write_intake.receipt_delivery() as delivery:
+            _send(remember, vault, _remember_kwargs(vault, 987), principal=sender)
+        with pytest.raises(OpError) as over:
+            _send(remember, vault, _remember_kwargs(vault, 988), principal=sender)
+        assert over.value.details["cause"] == "write_intake_unverified_full"
+        authority = auth_sessions.OriginLogin.VALID
+        if verified_by == "the release check":
+            assert delivery.check_release(sender, has_unsettled=False) is True
+        else:
+            _send(remember, vault, _remember_kwargs(vault, 989), principal=sender)
+        authority = auth_sessions.OriginLogin.UNREADABLE
+        accepted = _send(remember, vault, _remember_kwargs(vault, 988), principal=sender)
+        assert accepted["state"] == "queued"
 
 
 def test_a_fetched_source_is_refused_while_its_login_check_cannot_finish(

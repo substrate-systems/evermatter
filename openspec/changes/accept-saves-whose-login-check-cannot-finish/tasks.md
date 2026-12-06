@@ -5,7 +5,7 @@
 - [x] 1.2 Prove that the replay of such a save never applies it when its login has ended, and that the owner's list and notice name the failure.
       Verify: `test_a_save_admitted_unverified_is_never_applied_when_its_login_has_ended` passes.
 - [x] 1.3 Bound one login's open saves that are stored before its login is verified, and keep the retryable refusal of a fetched Source save from such a login.
-      Verify: `test_one_login_holds_a_bounded_number_of_unverified_saves` and `test_a_fetched_source_is_refused_while_its_login_check_cannot_finish` pass.
+      Verify: `test_one_login_holds_a_bounded_number_of_unverified_saves`, `test_a_login_the_issuer_answers_for_leaves_the_unverified_bound` and `test_a_fetched_source_is_refused_while_its_login_check_cannot_finish` pass.
 - [x] 1.4 Add a user note.
       Verify: the `User note decision` check passes.
 

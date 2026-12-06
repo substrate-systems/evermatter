@@ -50,6 +50,14 @@ The intake SHALL keep at most a configured number of open saves per login stored
 - **THEN** the intake answers with the retryable capacity refusal and keeps no copy of the input
 - **AND** a new save from another login is still accepted
 
+#### Scenario: A login that the issuer verifies leaves the bound
+
+- **WHEN** a login holds the configured number of open saves stored before its login is verified
+- **AND** an admission or release check for that login then verifies it
+- **THEN** those saves stop counting against the bound
+- **AND** the login's next new save is accepted even when its own check cannot finish
+- **AND** the drainer still verifies the login before each replay
+
 #### Scenario: A fetched Source is not fetched while the login check cannot finish
 
 - **WHEN** the issuer cannot finish checking a signed-in login

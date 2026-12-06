@@ -94,10 +94,11 @@ def hold_unverified(conn: sqlite3.Connection, intake_id: str, login: str) -> boo
     return held <= unverified_limit()
 
 
-def forget_unverified(conn: sqlite3.Connection, intake_id: str) -> None:
-    """Clear the mark of a save that an admission which verified its login queues again."""
+def forget_unverified(conn: sqlite3.Connection, login: str) -> None:
+    """Clear `login`'s marks after the issuer verified it, so the bound holds only for a login it never answered for."""
     if "unverified_login" in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
-        conn.execute("UPDATE intake SET unverified_login = NULL WHERE id = ?", (intake_id,))
+        conn.execute("UPDATE intake SET unverified_login = NULL WHERE unverified_login = ? AND state IN ('queued', 'applying')",
+                     (login,))
 
 
 def _open_charge(row: str, open_states: str) -> str:
