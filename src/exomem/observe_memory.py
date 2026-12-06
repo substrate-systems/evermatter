@@ -21,6 +21,7 @@ from . import (
     edit,
     find,
     markdown_regions,
+    memory_refs,
     note_types,
     origin_bindings,
     page_ids,
@@ -1685,16 +1686,21 @@ def _plan_stored_relationships(
         for kind, target in arguments:
             request_budget.checkpoint()
             assert resolver is not None
-            status, locator, fragment, _ = semantic_contract._resolve_target(
-                root, target, resolver, visible, source_path=source_path,
-            )
+            by_ref = _resolve_ref_target(root, target, visible)
+            if by_ref is not None:
+                status, path, fragment = by_ref
+            else:
+                status, locator, fragment, _ = semantic_contract._resolve_target(
+                    root, target, resolver, visible, source_path=source_path,
+                )
+                path = None if locator is None else locator.partition("#")[0]
             if status == "ambiguous":
                 raise ObserveMemoryError(
                     "AMBIGUOUS_RELATIONSHIP_END", "name one relationship target",
                 )
-            if locator is None:
+            if path is None:
                 raise _relationship_end_missing()
-            locators.append((kind, locator.partition("#")[0], fragment))
+            locators.append((kind, path, fragment))
         unit_paths = {path for _, path, fragment in locators if fragment is not None}
         restricted = bool(unit_paths) and egress.caller_restricted(root)
         if restricted:
@@ -1805,7 +1811,31 @@ def _plan_stored_relationships(
 def _relationship_end_missing() -> ObserveMemoryError:
     return ObserveMemoryError(
         "RELATIONSHIP_END_NOT_FOUND", "the relationship target is unavailable",
+        "Name each link's page by the title, path or memory ref of a page that exists "
+        "and that you can read.",
     )
+
+
+def _resolve_ref_target(
+    root: Path, target: str, visible: Callable[[str], bool] | None,
+) -> tuple[str, str | None, str | None] | None:
+    """A link target named by memory ref, as its status, page path and anchor; None otherwise.
+
+    The wikilink resolver has no id axis. Resolving here, per supplied link, keeps the corpus-wide
+    relation derive off a per-item identity lookup. The path is used as resolved and never parsed
+    again as link text, because a page path may hold `#` or `|`. The lookup leaves out pages the
+    caller may not see, so a hidden page answers as a missing one.
+    """
+    page, anchor, _alias = semantic_contract._target_parts(target)
+    if not memory_refs.has_ref_prefix(page):
+        return None
+    try:
+        path = egress.resolve_visible_identifier(root, page)
+    except memory_refs.ReferenceError as error:
+        return ("ambiguous" if error.code == "AMBIGUOUS_REFERENCE" else "unresolved"), None, anchor
+    if visible is not None and not visible(path):
+        return "unresolved", None, anchor
+    return "resolved", path, anchor
 
 
 def _read_relationship_page(root: Path, path: str) -> _RelationshipPage:
