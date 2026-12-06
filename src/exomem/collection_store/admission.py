@@ -342,12 +342,12 @@ def _replay_create(writer, request_id, receipt):
             "receipt": dict(receipt), "head": {"commit_seq": head[0], "head_hash": head[1]}}
 
 
-def resume_local(session, manager, *, fence_client):
+def resume_local(session, manager, *, fence_client, on_admit=None):
     session.verify_custody()
     _ProducerSession.bind(session, manager)
     _bind_fence_client(session, fence_client)
     with manager.consistency_guard(session.root, operation="collection_store_resume"):
-        return _resume_locked(session, fence_client)
+        return _resume_locked(session, fence_client, on_admit=on_admit)
 
 
 def _bind_fence_client(session, fence_client):
@@ -953,8 +953,15 @@ ADOPTION_COMMAND = ("evermatter collections adopt-local --why REASON --dry-run, 
                     "instead of --dry-run, with the service stopped and EXOMEM_LEASE_COORDINATOR_OPERATOR_TOKEN set")
 
 
-def migration_pending():
-    """The refusal for a store an unfinished migration owns: only the owner's apply finishes it."""
+def migration_pending(intent=None):
+    """The refusal for a store an unfinished migration owns: only the owner's apply finishes it.
+
+    A served import's migration (``served_import``) is the service's own to finish, so its refusal names that.
+    """
+    from . import served_import
+
+    if served_import.is_served(intent):
+        return CollectionStoreError(served_import.PENDING_IMPORT, served_import.FINISHING)
     return CollectionStoreError(
         "COLLECTION_STORE_LEASE_REQUIRED",
         "an unfinished migration owns this store; finish it with `evermatter collections migrate --apply`")
@@ -975,7 +982,7 @@ def _require_no_pending_migration(root):
         with closing(connection.open_reader(path)) as reader:
             intent = authority.pending_create(reader)
         if intent is not None and intent["kind"] == authority.MIGRATE:
-            raise migration_pending()
+            raise migration_pending(intent)
         if intent is not None and intent["kind"] == authority.EXPORT:
             raise export_pending()
 
@@ -1183,7 +1190,7 @@ def _routed_store(session, stack):
                     # The serving store thread resumes it, so the same request succeeds later.
                     raise connection.busy("a collection create is still publishing; retry shortly")
                 if intent["kind"] == authority.MIGRATE:
-                    return pending(takeover.SYNC_PENDING, migration_pending().reason)
+                    return pending(takeover.SYNC_PENDING, migration_pending(intent).reason)
                 if intent["kind"] == authority.EXPORT:
                     return pending(takeover.EXPORTING, export_pending().reason)
                 # A marker that changed under the create never resolves by retrying.
@@ -1334,8 +1341,12 @@ def _settle(session, runtime, token, facts, staged, action, reason, check, *, un
     return code, f"replica publication: {published.reason or published.status}"
 
 
-def _resume_locked(session, fence_client, *, preparation_token=None):
-    """Finish the one pending intent, a create or a migration, in the A5 order after its store is live."""
+def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=None):
+    """Finish the one pending intent, a create or a migration, in the A5 order after its store is live.
+
+    ``on_admit(conn, intent)`` writes in the transaction that ends the intent, after the marker routes its
+    collections, so its rows commit exactly when the intent ends.
+    """
     manager = session.manager
     intent = None
     # An intent an earlier release left stays at its schema until a writer below migrates it,
@@ -1425,6 +1436,8 @@ def _resume_locked(session, fence_client, *, preparation_token=None):
                 if authority.marker_status(writer, intent) != "marker_admitted":
                     raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker changed before cleanup")
                 conn.execute("DELETE FROM store_meta WHERE key=?", (authority.PENDING_CREATE,))
+                if on_admit is not None:
+                    on_admit(conn, intent)
             if _upgrade_marker(session, writer, token):
                 published = _publish_current_epoch(session, writer, token)
                 if published.status != "published":
@@ -1608,14 +1621,18 @@ def _upgrade_marker(session, writer, token):
     from . import ownership
 
     proof = ownership.current(session.root, conn=writer.connection, private=not session.production)
-    if proof.marker is not None:
-        # Admission validates all canonical projection containment, including collections absent from the hint.
-        authority.require_projection_ownership(writer.connection, proof.marker, root=session.root)
     raw = authority.read_marker(session.root)
     if raw is None:
+        if proof.marker is not None:
+            authority.require_projection_ownership(writer.connection, proof.marker, root=session.root)
         return
     marker = authority.parse_marker(session.root, raw)
-    authority.require_marker(writer.connection, marker, root=session.root)
+    checked = authority.require_marker(writer.connection, marker, root=session.root)
+    if proof.marker is not None and (
+            authority.projection_ownership(proof.marker) != authority.projection_ownership(checked)):
+        # Admission validates all canonical projection containment, including collections absent from the hint.
+        # When both markers name the same ownership, `require_marker` has already run this check.
+        authority.require_projection_ownership(writer.connection, proof.marker, root=session.root)
     if marker["version"] == 2:
         return
     # The same validated canonical head and fence determine every retry; no editable projection supplies ownership.

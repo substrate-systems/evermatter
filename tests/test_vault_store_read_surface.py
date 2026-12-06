@@ -54,6 +54,7 @@ from exomem import vault as vaults
 from exomem.cli_ops import OpError
 from exomem.collection_store import import_modes
 from exomem.collection_store.connection import CollectionStoreError
+from exomem.collection_store.import_operation import OPERATION as IMPORT_OPERATION
 from exomem.governance import egress, operations
 from exomem.governance.principal import request_scope
 from exomem.governance.transaction import GovernanceError
@@ -755,6 +756,14 @@ def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property
         for value in expected.values():
             if value.get("graph_generation") is not None:
                 value["graph_generation"] = revision
+    if sample == "maintain_memory:collections-store":
+        # A store-mode preview adds the served import's state, empty here, and names the service route, not the CLI it refuses.
+        owner = expected["owner"]
+        file_route = "ask the running service, or run `evermatter collections migrate --dry-run` on the host"
+        assert file_route in owner["outcome"], owner
+        owner["outcome"] = owner["outcome"].replace(
+            file_route, f"call `inspect_memory` with operation `{IMPORT_OPERATION}` on the running service")
+        owner.update(plan_id=None, pending_import=None, import_gaps=[])
     if sample == "review_memory:held":
         # Only a store-mode vault keeps a held queue; file mode answers that it has none.
         for value in expected.values():

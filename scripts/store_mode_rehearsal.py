@@ -760,6 +760,39 @@ def describe(differences: Sequence[dict[str, Any]]) -> list[str]:
     ]
 
 
+#: A failed kill step prints at most this many items of each list, each cut to ``REASON_WIDTH``
+#: characters; the report keeps them whole.
+REASONS_SHOWN = 3
+REASON_WIDTH = 120
+
+
+def kill_failure_lines(trial: dict[str, Any], trigger_error: str | None) -> list[str]:
+    """Why a kill step failed, one short line per reason, printed under its step line."""
+    lines = []
+    if trigger_error:
+        committed = sum(op["outcome"] == "committed" for op in trial["ops"])
+        seen = f", commit seen: {trial['commit_seen']}" if "commit_seen" in trial else ""
+        lines.append(
+            f"  {trigger_error}: {len(trial['ops'])} write(s), {committed} committed{seen}"
+        )
+    for label, key in (
+        ("left for a person", "left_work_for_a_person"),
+        ("wrong after recovery", "wrong_after_recovery"),
+    ):
+        items = trial[key]
+        lines += [f"  {label}: {item}"[:REASON_WIDTH] for item in items[:REASONS_SHOWN]]
+        if len(items) > REASONS_SHOWN:
+            lines.append(f"  {label}: {len(items) - REASONS_SHOWN} more in the report")
+    return lines
+
+
+def write_report(out: Path, report: dict[str, Any]) -> None:
+    """Write ``report.json`` to a temporary file renamed over it, so a stopped run leaves a whole file."""
+    temporary = out / "report.json.tmp"
+    temporary.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+    os.replace(temporary, out / "report.json")
+
+
 def refusal_message(data: Any) -> str | None:
     """What a refused call said, so that the report shows the product's own words."""
     error = data.get("error") if isinstance(data, dict) else None
@@ -823,17 +856,64 @@ print(json.dumps(rows))
 #: derive, SQLite's own integrity check, and the store's size. A projection writes a file after the
 #: commit that stored its page, so the file's modification time is never the stored one. The derived
 #: copy takes the stored time first and the run counts the pages where the two differ.
+#: A store-mode projection appends a managed relationships block to a page's file, and every import
+#: strips it, so the store never holds it, and the store's graph holds the stored relationships as
+#: edges of their own. The derivation reads the files as they are, so a page with a block differs in
+#: every row derived from its bytes. Such a difference counts as explained only when the page's stored
+#: body equals its file with the block stripped; a stored-relationship edge only when the store holds
+#: it alone. Every other difference fails the check.
+#: Limit: the excuse covers every derived row of a page with a block, so a derivation defect on such a
+#: page passes this check, and the run reports only how many rows it excused (`explained`). The sound
+#: check derives from the stripped bytes, which needs a second vault: a copy doubles the vault on disk,
+#: and a hard link changes the original file's ctime, which the service's file signature reads. A copy
+#: of the block pages alone does not do: a page's graph edges resolve against every page's catalogue
+#: rows, and its inbound rows come from the pages that link to it.
 _VERIFY_CHILD = """
 import json, os, sqlite3, sys, tempfile
 from pathlib import Path
 from exomem.collection_store import connection
-from exomem.vault_store import verify
+from exomem.vault_store import relationship_files, verify
 verify.KEYS_REPORTED = 1_000_000  # every differing key, not the first five
 vault = Path(sys.argv[1])
 store = connection.store_path(vault)
+
+def block_pages(vault):
+    found = {}
+    for folder, _dirs, files in os.walk(vault):
+        for name in files:
+            if name.lower().endswith(".md"):
+                source = Path(folder) / name
+                raw = source.read_bytes()
+                body = relationship_files.strip_block(raw)
+                if body != raw:
+                    found[source.relative_to(vault).as_posix()] = body
+    return found
+
+def page_of(conn, table, key):
+    for schema in ("main", "expected"):
+        columns = [row[1] for row in conn.execute(f'PRAGMA {schema}.table_info("{table}")')]
+        if not columns:
+            continue
+        for column in ("path", "source_path"):
+            if column in columns and column != columns[0]:
+                row = conn.execute(
+                    f'SELECT "{column}" FROM {schema}."{table}" WHERE "{columns[0]}" = ?', (key,)
+                ).fetchone()
+                if row is not None:
+                    return row[0]
+    return key
+
+def only_stored(conn, table, key):
+    present = [
+        conn.execute(f'SELECT 1 FROM {schema}."{table}" WHERE edge_key = ?', (key,)).fetchone() is not None
+        for schema in ("main", "expected")
+    ]
+    return present == [True, False]
+
 with tempfile.TemporaryDirectory() as scratch:
     expected = Path(scratch) / "expected.sqlite"
     verify.derive_expected(vault, expected)
+    blocked = block_pages(vault)
     # The product's reader registers the SQL functions that a collection's expression indexes call,
     # so the integrity check can evaluate them. It is the unguarded one: the comparison attaches the derivation.
     conn = connection.open_reader(store, governed=False)
@@ -850,6 +930,32 @@ with tempfile.TemporaryDirectory() as scratch:
         derived.commit()
         derived.close()
         comparison = verify.compare_tables(conn, expected)
+        body_differs = []
+        for path, body in blocked.items():
+            row = conn.execute("SELECT body FROM store_pages WHERE path = ?", (path,)).fetchone()
+            held = None if row is None else (row[0] if isinstance(row[0], bytes) else row[0].encode())
+            if held != body:
+                body_differs.append(path)
+        explained = {"block_pages": 0, "stored_relationship_edges": 0}
+        differences = []
+        conn.execute("ATTACH DATABASE ? AS expected", (str(expected),))
+        try:
+            for found in comparison.differences:
+                left = []
+                for composite in found.keys:
+                    key = composite.split("|", 1)[0]
+                    if found.table == "graph_edges" and key.startswith("stored:") and only_stored(conn, found.table, key):
+                        explained["stored_relationship_edges"] += 1
+                        continue
+                    page = page_of(conn, found.table, key)
+                    if page in blocked and page not in body_differs:
+                        explained["block_pages"] += 1
+                        continue
+                    left.append(composite)
+                if left:
+                    differences.append({"table": found.table, "keys": left})
+        finally:
+            conn.execute("DETACH DATABASE expected")
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
         pages = conn.execute("SELECT COUNT(*) FROM store_pages").fetchone()[0]
     finally:
@@ -858,9 +964,9 @@ size = sum(
     os.path.getsize(f"{store}{suffix}")
     for suffix in ("", "-wal") if os.path.exists(f"{store}{suffix}")
 )
-differences = [{"table": found.table, "keys": list(found.keys)} for found in comparison.differences]
 print(json.dumps({
-    "tables": len(comparison.tables), "differences": differences,
+    "tables": len(comparison.tables), "differences": differences, "explained": explained,
+    "pages_with_a_relationships_block": len(blocked), "block_page_bodies_differ": body_differs,
     "integrity": integrity, "pages": pages, "store_bytes": size, "mtime_differs_on": drift,
 }))
 """
@@ -1304,6 +1410,13 @@ class Rehearsal:
         finally:
             entry["seconds"] = round(time.monotonic() - started, 1)
             print(f"step {name}: {entry['ok']} in {entry['seconds']} s", flush=True)
+            # A run stopped mid-way keeps the steps it finished; only the finished run adds its totals.
+            try:
+                write_report(
+                    self.layout.out, {**self.report, "partial": "the run had not finished"}
+                )
+            except OSError as error:  # the end of the run writes the report again
+                print(f"report not saved after step {name}: {error}", flush=True)
 
     async def answers(self, label: str) -> dict[str, Any]:
         """The canary cases through a served process, then the query cases (graph on and off)."""
@@ -1603,6 +1716,8 @@ class Rehearsal:
         wrong = describe(verified["differences"])
         if verified["integrity"] != "ok":
             wrong.append(f"integrity check: {verified['integrity']}")
+        if verified["block_page_bodies_differ"]:
+            wrong.append("a stored body differs from its file without the relationships block")
         if count_of(dry_run.get("edited_on_disk")) or count_of(dry_run.get("deleted_on_disk")):
             wrong.append("a projection differs from the store's bytes")
         wrong += self.stream.check(in_flight)
@@ -1617,30 +1732,8 @@ class Rehearsal:
         with self.step("the run's lease coordinator starts", fatal=True):
             rig.start_coordinator()
         if args.adopt_replica:
-            # A copy of an enrolled vault carries its store's replica; a new host adopts it.
-            with self.step("adopt the collection store replica", fatal=True) as entry:
-                why = ("--why", "adopt the vault copy's collection store replica for a rehearsal")
-                preview = rig.cli_json(
-                    "collections adopt-local --dry-run",
-                    "collections",
-                    "adopt-local",
-                    "--dry-run",
-                    *why,
-                    *vault,
-                    operator=True,
-                )
-                done = rig.cli_json(
-                    "collections adopt-local",
-                    "collections",
-                    "adopt-local",
-                    "--preview-id",
-                    preview["preview_id"],
-                    *why,
-                    *vault,
-                    operator=True,
-                    wait_for_lease=True,
-                )
-                entry["detail"] = {"preview": preview.get("step"), "status": done.get("status")}
+            # The release runs first: adopting a replica whose claim names another root refuses
+            # with VAULT_STORE_ELSEWHERE, and the release is the remedy that refusal names.
             if args.release_claim:
                 # A copy of a vault in store mode names the holder's claim, and that holder is not
                 # this run; the product's own remedy releases it as the offline owner.
@@ -1666,6 +1759,30 @@ class Rehearsal:
                         if released["_exit"] != 0:
                             raise RuntimeError(f"the release refused: {released}")
                         entry["detail"] = {"claim": claim, "status": released.get("status")}
+            # A copy of an enrolled vault carries its store's replica; a new host adopts it.
+            with self.step("adopt the collection store replica", fatal=True) as entry:
+                why = ("--why", "adopt the vault copy's collection store replica for a rehearsal")
+                preview = rig.cli_json(
+                    "collections adopt-local --dry-run",
+                    "collections",
+                    "adopt-local",
+                    "--dry-run",
+                    *why,
+                    *vault,
+                    operator=True,
+                )
+                done = rig.cli_json(
+                    "collections adopt-local",
+                    "collections",
+                    "adopt-local",
+                    "--preview-id",
+                    preview["preview_id"],
+                    *why,
+                    *vault,
+                    operator=True,
+                    wait_for_lease=True,
+                )
+                entry["detail"] = {"preview": preview.get("step"), "status": done.get("status")}
         elif not args.skip_enrol:
             with self.step("enrol the collection store", fatal=True) as entry:
                 manifest = layout.work / "store-enrolment.md"
@@ -1730,7 +1847,11 @@ class Rehearsal:
                 rig.child, _VERIFY_CHILD, None, self.args.long_step_seconds
             )
             entry["detail"] = checked
-            entry["ok"] = not checked["differences"] and checked["integrity"] == "ok"
+            entry["ok"] = (
+                not checked["differences"]
+                and not checked["block_page_bodies_differ"]
+                and checked["integrity"] == "ok"
+            )
         with self.step("store mode: serve, run the answer cases, stop", fatal=True) as entry:
             migrated = await self.answers("store-after-migrate")
             self.report["store_after_migrate"] = slim(migrated)
@@ -1749,6 +1870,7 @@ class Rehearsal:
         self.report["kills"] = {"requested": args.kills, "trials": trials}
         held = count_of(rig.store_json("status").get("held"))
         for number in range(1, args.kills + 1):
+            trial = None
             with self.step(f"kill {number} of {args.kills}") as entry:
                 trial = await self.kill_trial(number, held)
                 trials.append(trial)
@@ -1762,6 +1884,9 @@ class Rehearsal:
                 entry["ok"] = trial["trigger_fired"] and not (
                     trial["left_work_for_a_person"] or trial["wrong_after_recovery"]
                 )
+            if trial is not None and entry["ok"] is False:
+                for line in kill_failure_lines(trial, entry.get("error")):
+                    print(line, flush=True)
             reap_served()
         with self.step("the registry catches up while a service runs") as entry:
             async with Served(rig, "registry") as served:
@@ -2132,9 +2257,7 @@ def run_command(args: argparse.Namespace) -> int:
         rig.close()
         totals = rehearsal.conclude()
         rehearsal.report["totals"] = totals
-        (layout.out / "report.json").write_text(
-            json.dumps(rehearsal.report, indent=1, default=str), encoding="utf-8"
-        )
+        write_report(layout.out, rehearsal.report)
         (layout.out / "summary.md").write_text(
             summary_markdown(rehearsal.report, totals), encoding="utf-8"
         )

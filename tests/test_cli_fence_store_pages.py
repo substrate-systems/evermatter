@@ -348,7 +348,7 @@ def test_a_cutover_plan_that_needs_the_migration_step_refuses_a_store_mode_vault
     assert status == 1
     assert len(err.strip().splitlines()) == 1
     assert kept_path in err
-    assert "`evermatter store-mode rollback`, then `evermatter collections migrate`" in err
+    assert "`inspect_memory` operation `maintenance.collections`" in err
     assert not backup.exists()
     assert tree(root) == before
 
