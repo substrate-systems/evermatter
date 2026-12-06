@@ -146,6 +146,22 @@ def test_a_record_id_is_refused_as_one_only_for_a_row_the_caller_may_read(store,
     assert refusal(OTHER)[0] == "ITEM_NOT_FOUND"
 
 
+def test_history_reads_a_row_named_by_its_record_id_and_an_edit_by_it_is_still_refused(store):
+    """Defect (2026-12-06): history named by `record_id` was refused with the edit guard's wording, though a
+    read needs no version to guard."""
+    create(store)
+    store.append_record(CID, item={"title": "Allowed"}, item_key=KEY, why="capture")
+    with request_scope(owner_principal()), preview_store(store.root, store.handle):
+        _edit(store, json.dumps({"record_id": KEY, "item_version": record_memory(
+            store.root, "query", collection=CID, columns=["item_version"])["rows"][0]["item_version"]}), "Renamed")
+        history = record_memory(store.root, "history", collection=CID, item_id=KEY)
+        with pytest.raises(OpError) as refused:
+            _edit(store, KEY, "Renamed again")
+
+    assert history["item_key"] == KEY
+    assert refused.value.code == "ITEM_ID_IS_KEY"
+
+
 def _edit(store, item_id: str, title: str) -> None:
     record_memory(store.root, "update", collection=CID, item_id=item_id, changes={"title": title},
                   why="rename")

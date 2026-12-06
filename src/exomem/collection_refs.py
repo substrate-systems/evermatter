@@ -210,6 +210,10 @@ def bound_row(
     """
     key_named = memory_refs.normalize_id(item_id)
     if key_named is not None:
+        if stale_ok and snapshot is not None and (named := [match for match in matches if match[0] == key_named]):
+            # A reader needs no version guard, so the row's key names it as well as its id does.
+            key, version = named[0]
+            return {"item_key": key, "expected_item_version": version, "expected_container_hash": snapshot}
         if any(key == key_named for key, _ in matches):
             label = collection_profiles.profile_for(profile).item_id_property
             raise OpError(

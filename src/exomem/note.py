@@ -2404,7 +2404,12 @@ def note(
     )
     preflight_ms = (time.perf_counter() - write_started) * 1000.0
     if draft_hash is not None and preflight.draft_hash != draft_hash:
-        raise NoteError("DRAFT_HASH_MISMATCH", ["draft_hash"], "draft requires fresh validation")
+        # `missing` names fields to add; a stale draft_hash was sent, so the reason names the next call instead.
+        raise NoteError(
+            "DRAFT_HASH_MISMATCH", [],
+            "the page or its draft changed since the preview; preview again with validate_only and send the "
+            "draft_hash that preview returns",
+        )
     adjusted = filename_adjusted_warning(
         title,
         slug,
