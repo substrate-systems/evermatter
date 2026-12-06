@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
@@ -12,6 +13,8 @@ from . import memory_refs, note_types
 from .entity_types import load_entity_types
 from .kbdir import managed_join
 from .vault import PathGuardError, kb_root, parse_frontmatter, read_guarded_text
+
+log = logging.getLogger(__name__)
 
 
 def identity_key(value: object) -> str:
@@ -324,3 +327,94 @@ def claimed_names(
         if kept:
             out[name] = tuple(kept)
     return out
+
+
+class AliasClaimError(ValueError):
+    """An alias that another page already answers to; the message leads with its code."""
+
+    def __init__(self, code: str, reason: str) -> None:
+        super().__init__(f"{code}: {reason}")
+        self.code = code
+        self.reason = reason
+
+
+def alias_fields() -> tuple[str, ...]:
+    """The frontmatter keys that hold names a page answers to: its aliases and its learned ones."""
+    from . import working_set_index
+
+    return ("aliases", working_set_index.LEARNED_ALIASES_FIELD)
+
+
+def learned_alias_verdicts(
+    vault_root: Path, value: object
+) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...]] | None:
+    """Use the index's admission rules for both claim checks and write advice."""
+    from . import activation_conventions, working_set_index
+
+    try:
+        conventions = activation_conventions.load_conventions(vault_root).conventions
+        return working_set_index.learned_alias_verdicts(
+            value,
+            stopwords=conventions.stopwords,
+            filler=activation_conventions.shipped_conventions().conventions.referential_filler,
+        )
+    except Exception:  # noqa: BLE001 - unavailable advice cannot disable the claim guard
+        log.debug("learned_aliases verdict unavailable", exc_info=True)
+        return None
+
+
+def refuse_claimed_aliases(
+    vault_root: Path,
+    path: str,
+    field: str,
+    value: object,
+    identity_decision: dict | None = None,
+    *,
+    decidable: bool = True,
+) -> None:
+    """Refuse an owner or learned alias naming what another page already answers to.
+
+    The guard `create-entity` and `edit_note` run (`claimed_names`): an alias another page holds
+    would make a turn naming it resolve both. The page's own title and current aliases are never a
+    collision. A genuinely shared name is admitted by an explicit `distinct` `identity_decision`
+    bound to that alias's candidate fingerprint; a page the caller may not see never claims an
+    alias, so a restricted caller is neither refused nor asked. `field` is the key that holds
+    `value`; a write that accepts no decision passes `decidable=False`, and its refusal offers none.
+    """
+    from . import link, working_set_index
+
+    if field == working_set_index.LEARNED_ALIASES_FIELD:
+        verdicts = learned_alias_verdicts(vault_root, value)
+        if verdicts is not None:
+            value = list(verdicts[0])
+    names = [value] if isinstance(value, str) else value if isinstance(value, list) else []
+    aliases = [str(item).strip() for item in names if isinstance(item, str) and str(item).strip()]
+    if not aliases:
+        return
+    rel = path if path.endswith(".md") else f"{path}.md"
+    claimed = claimed_names(vault_root, aliases, exclude_path=rel)
+    if not claimed:
+        return
+    fingerprint = claim_set_fingerprint(vault_root, list(claimed), exclude_path=rel)
+    if identity_decision is None:
+        alias, paths = next(iter(claimed.items()))
+        reason = (
+            f"another page already answers to the alias {alias!r} ({', '.join(paths)}); "
+            "pick a name only this page answers to"
+        )
+        if decidable:
+            reason += (
+                ", or pass identity_decision {outcome: distinct} with this candidate_fingerprint "
+                f"if it is a different identity (candidate_fingerprint: {fingerprint})"
+            )
+        raise AliasClaimError("ENTITY_EXISTS", reason)
+    try:
+        decision = link._identity_decision(identity_decision)  # noqa: SLF001
+    except link.LinkError as error:
+        raise AliasClaimError(error.code, error.reason) from error
+    if decision["candidate_fingerprint"] != fingerprint:
+        raise AliasClaimError(
+            "STALE_IDENTITY_DECISION",
+            "what these aliases resolve to changed since the decision, or the decision was made "
+            f"for other names; decide again (candidate_fingerprint: {fingerprint})",
+        )

@@ -104,13 +104,13 @@ MAX_EXTRACTED_TEXT_BYTES = 128 * 1024 * 1024
 _MAX_RESULT_PAYLOAD_BYTES = 2 * MAX_EXTRACTED_TEXT_BYTES + 256 * 1024
 _MAX_RESULT_TEXT_BYTES = MAX_EXTRACTED_TEXT_BYTES
 _MAX_RESULT_ERROR_BYTES = 4096
-_RESULT_KINDS = frozenset({"extraction", "failure", "pending", "offload", "scene_frames"})
+_RESULT_KINDS = frozenset({"extraction", "failure", "pending", "offload", "scene_frames", "links"})
 #: The result kinds that ask the serving process to commit what only it can: the media child does
 #: not serve the vault's store, so an offload's publication and a video's scene frames wait for the
 #: parent in a result of their own kind. The parent completes them one at a time, apart from the
 #: batch that publishes sidecar text (`MediaWorker._start_handoff`). Like `_RESULT_KINDS`, a closed set
 #: of this ledger's own protocol values, not vocabulary.
-HANDOFF_KINDS = frozenset({"offload", "scene_frames"})
+HANDOFF_KINDS = frozenset({"offload", "scene_frames", "links"})
 #: The result kinds that a claim records after its OCR stage ran or was skipped.
 _OCR_RAN_KINDS = frozenset({"extraction", "scene_frames"})
 _MAX_SCENE_FRAME_BYTES = 16 * 1024 * 1024
@@ -356,6 +356,14 @@ def _validated_result_payload(kind: str, payload: object) -> dict[str, object] |
             if not _is_sha256(replaces):
                 return None
             result["replaces"] = replaces
+        supplied = payload.get("supplied")
+        if supplied is not None:
+            from . import transcript_links
+
+            checked = transcript_links.supplied_payload(supplied)
+            if checked is None:
+                return None
+            result["supplied"] = checked
         verification = payload.get("speaker_verification")
         if verification is not None:
             verified = _bounded_text(verification, 128)
@@ -381,6 +389,10 @@ def _validated_result_payload(kind: str, payload: object) -> dict[str, object] |
         return result
     if kind == "offload":
         return {}  # the parent offloads the original itself; the claim's identity says which bytes
+    if kind == "links":
+        from . import transcript_links
+
+        return transcript_links.links_payload(payload)
     if kind == "scene_frames":
         return _validated_scene_frames(payload)
     if kind in {"failure", "pending"}:
@@ -639,6 +651,8 @@ class MediaJob:
     do_reembed: bool = False
     do_offload: bool = False
     offload_generation: int = 0
+    #: The comparison of published text with the transcripts or recordings it may belong to (`transcript_links`).
+    do_match: bool = False
     id: int | None = None
     attempts: int = 0
     claim_revision: int = 0
@@ -763,7 +777,8 @@ def _drop_ocr_stage(conn: sqlite3.Connection, match: str, params: tuple) -> int:
     state that belonged to its OCR stage; a row with nothing left goes.
     """
     deleted = conn.execute(
-        "DELETE FROM jobs WHERE " + match + " AND do_clip = 0 AND do_reembed = 0 AND do_offload = 0", params
+        "DELETE FROM jobs WHERE " + match + " AND do_clip = 0 AND do_reembed = 0 AND do_offload = 0 AND do_match = 0",
+        params
     ).rowcount
     kept = conn.execute(
         "UPDATE jobs SET do_ocr = 0, reprocess = 0, state = 'pending', last_error = NULL, "
@@ -773,6 +788,11 @@ def _drop_ocr_stage(conn: sqlite3.Connection, match: str, params: tuple) -> int:
     ).rowcount
     return int(deleted + kept)
 
+
+#: Seconds. A subtitles result younger than this that waits to be published holds back speech claims, so a
+#: recording filed with its subtitles is compared with them. An older one, and a blocked or failed subtitles
+#: job, holds nothing, so subtitles never stop speech for good (match-standalone-transcripts D3).
+SUBTITLES_RESULT_WAIT_SECONDS = 5 * 60
 
 # A returned job waits 1 minute, doubling with each return, up to 15 minutes (D3, M4).
 RETRY_FIRST_SECONDS = 60
@@ -800,6 +820,20 @@ _HYDRATED_CLAIMS = "SELECT COUNT(*) FROM jobs WHERE hydrated = 1 AND pinned = 1"
 def _extraction_stage(media_types: Collection[str]) -> tuple[str, tuple[str, ...]]:
     """SQL and parameters that select the extraction stage of these media types."""
     return f"(do_ocr = 1 AND media_type IN ({','.join('?' * len(media_types))}))", tuple(media_types)
+
+
+def _speech_waits_for_subtitles(conn: sqlite3.Connection) -> bool:
+    """See `MediaJobStore.speech_waits_for_subtitles`; raises `sqlite3.OperationalError` before the result table exists."""
+    from . import media_types
+
+    now = time.time()
+    return conn.execute(
+        f"SELECT 1 FROM jobs WHERE media_type = ? AND do_ocr = 1 AND (state = 'running' OR {_CLAIMABLE}) "
+        "AND NOT EXISTS (SELECT 1 FROM media_job_results r WHERE r.job_id = jobs.id) "
+        "UNION ALL SELECT 1 FROM media_job_results r JOIN jobs j ON j.id = r.job_id "
+        "WHERE j.media_type = ? AND r.kind = 'extraction' AND r.created_at > ? LIMIT 1",
+        (media_types.SUBTITLES, now, media_types.SUBTITLES, now - SUBTITLES_RESULT_WAIT_SECONDS),
+    ).fetchone() is not None
 
 
 def _next_pending_row(conn: sqlite3.Connection, *, max_hydrations: int | None, migrated: bool = True,
@@ -1088,6 +1122,7 @@ class MediaJobStore:
                 self._migrate_blocked_reasons(conn)
                 self._migrate_reprocess(conn)
                 self._migrate_extraction_preferences(conn)
+                self._migrate_match_stage(conn)
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS media_job_results (
@@ -1330,6 +1365,12 @@ class MediaJobStore:
             conn.execute("ALTER TABLE jobs ADD COLUMN language TEXT")
 
     @staticmethod
+    def _migrate_match_stage(conn: sqlite3.Connection) -> None:
+        columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+        if "do_match" not in columns:
+            conn.execute("ALTER TABLE jobs ADD COLUMN do_match INTEGER NOT NULL DEFAULT 0")
+
+    @staticmethod
     def _migrate_extraction_preferences(conn: sqlite3.Connection) -> None:
         columns = {str(row["name"]) for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
         if "language_mode" not in columns:
@@ -1381,7 +1422,7 @@ class MediaJobStore:
         for job in conn.execute(
             """
             SELECT id, job_key, binary_rel, sidecar_rel, media_type,
-                   do_ocr, do_clip, do_reembed, do_offload, offload_generation
+                   do_ocr, do_clip, do_reembed, do_offload, offload_generation, do_match
             FROM jobs ORDER BY id
             """
         ).fetchall():
@@ -1396,7 +1437,7 @@ class MediaJobStore:
                 """
                 UPDATE jobs SET do_ocr = MAX(do_ocr, ?), do_clip = MAX(do_clip, ?),
                     do_reembed = MAX(do_reembed, ?), do_offload = MAX(do_offload, ?),
-                    offload_generation = MAX(offload_generation, ?), updated_at = ?
+                    offload_generation = MAX(offload_generation, ?), do_match = MAX(do_match, ?), updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -1405,6 +1446,7 @@ class MediaJobStore:
                     job["do_reembed"],
                     job["do_offload"],
                     job["offload_generation"],
+                    job["do_match"],
                     time.time(),
                     keeper["id"],
                 ),
@@ -1458,14 +1500,15 @@ class MediaJobStore:
                     """
                     INSERT INTO jobs (
                         job_key, binary_rel, sidecar_rel, media_type,
-                        do_ocr, do_clip, do_reembed, do_offload, offload_generation, state,
+                        do_ocr, do_clip, do_reembed, do_offload, offload_generation, do_match, state,
                         attempts, created_at, updated_at, last_error
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, NULL)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, NULL)
                     ON CONFLICT(job_key) DO UPDATE SET
                         do_ocr = MAX(jobs.do_ocr, excluded.do_ocr),
                         ocr_generation = jobs.ocr_generation + excluded.do_ocr,
                         do_clip = MAX(jobs.do_clip, excluded.do_clip),
                         do_reembed = MAX(jobs.do_reembed, excluded.do_reembed),
+                        do_match = MAX(jobs.do_match, excluded.do_match),
                         do_offload = MAX(jobs.do_offload, excluded.do_offload),
                         offload_generation = jobs.offload_generation + excluded.do_offload,
                         updated_at = excluded.updated_at
@@ -1480,6 +1523,7 @@ class MediaJobStore:
                         int(job.do_reembed),
                         int(job.do_offload),
                         int(job.do_offload),
+                        int(job.do_match),
                         now,
                         now,
                     ),
@@ -1653,7 +1697,7 @@ class MediaJobStore:
             with conn:
                 deleted = conn.execute("DELETE FROM jobs WHERE " + match + " AND do_offload = 0", params).rowcount
                 kept = conn.execute(
-                    "UPDATE jobs SET do_ocr = 0, do_clip = 0, do_reembed = 0, "
+                    "UPDATE jobs SET do_ocr = 0, do_clip = 0, do_reembed = 0, do_match = 0, "
                     "state = 'pending', last_error = NULL, blocked_reason = NULL, blocked_context = NULL "
                     "WHERE " + match + " AND do_offload = 1", params,
                 ).rowcount
@@ -1844,7 +1888,7 @@ class MediaJobStore:
         try:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT do_ocr, do_clip, do_reembed, do_offload, state, claim_revision "
+                "SELECT do_ocr, do_clip, do_reembed, do_offload, do_match, state, claim_revision "
                 "FROM jobs WHERE id = ?",
                 (job.id,),
             ).fetchone()
@@ -1859,11 +1903,12 @@ class MediaJobStore:
                 "do_ocr": bool(row["do_ocr"]) and not job.do_ocr,
                 "do_clip": bool(row["do_clip"]) and not job.do_clip,
                 "do_reembed": bool(row["do_reembed"]) and not job.do_reembed,
+                "do_match": bool(row["do_match"]) and not job.do_match,
             }
             if any(remaining.values()) or row["do_offload"]:
                 conn.execute(
                     """
-                    UPDATE jobs SET do_ocr = ?, do_clip = ?, do_reembed = ?,
+                    UPDATE jobs SET do_ocr = ?, do_clip = ?, do_reembed = ?, do_match = ?,
                         reprocess = 0, language = NULL, language_mode = NULL, diarize = NULL, tracks = NULL,
                         state = 'pending', pinned = 0, returns = 0, retry_at = NULL,
                         updated_at = ?, last_error = NULL
@@ -1873,6 +1918,7 @@ class MediaJobStore:
                         int(remaining["do_ocr"]),
                         int(remaining["do_clip"]),
                         int(remaining["do_reembed"]),
+                        int(remaining["do_match"]),
                         time.time(),
                         job.id,
                         job.claim_revision,
@@ -2382,6 +2428,20 @@ class MediaJobStore:
         finally:
             conn.close()
 
+    def speech_waits_for_subtitles(self) -> bool:
+        """Whether a subtitles job is claimable or running, or its fresh result waits to be published.
+
+        The worker then passes over speech work and claims everything else, so a recording that arrives
+        with its subtitles finds their text published when it is compared (`transcript_links`).
+        """
+        conn = self._connect(readonly=True)
+        try:
+            return _speech_waits_for_subtitles(conn)
+        except sqlite3.OperationalError:
+            return False  # a ledger without the result table yet holds no subtitles result
+        finally:
+            conn.close()
+
     def next_pending(self, *, skip_media_types: Collection[str] = ()) -> MediaJob | None:
         """The job `claim_next` would claim now with the same `skip_media_types`, without claiming it."""
         max_hydrations = _max_hydrations(self.vault_root)
@@ -2632,18 +2692,21 @@ class MediaJobStore:
         requeue_remaining: bool,
         keep_ocr: bool = False,
         ocr_complete: bool = False,
+        queue_match: bool = False,
     ) -> bool:
         """CAS-remove a published result, retaining only stages the child did not own.
 
         `ocr_complete` says the sidecar already holds a completed transcript, so
         no OCR stage is kept whatever the result or its generation. A scene-frames result ends the
         claim's CLIP stage, and comes after its OCR stage like an extraction result does.
+        `queue_match` queues the comparison of the published text in this same transaction, so a
+        published text is never left without it (`transcript_links`); a links result ends that stage.
         """
         conn = self._connect()
         try:
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
-                "SELECT do_ocr, do_clip, do_reembed, do_offload, state, claim_revision, ocr_generation "
+                "SELECT do_ocr, do_clip, do_reembed, do_offload, do_match, state, claim_revision, ocr_generation "
                 "FROM jobs WHERE id = ?",
                 (result.job_id,),
             ).fetchone()
@@ -2669,13 +2732,14 @@ class MediaJobStore:
                 )
                 state_placeholders = ",".join("?" for _ in allowed_states)
                 remaining_clip = 0 if result.kind == "scene_frames" else int(row["do_clip"])
-                if remaining_ocr or remaining_clip or row["do_reembed"] or row["do_offload"]:
+                remaining_match = 1 if queue_match else 0 if result.kind == "links" else int(row["do_match"])
+                if remaining_ocr or remaining_clip or remaining_match or row["do_reembed"] or row["do_offload"]:
                     delete_job = False
                     # A published extraction consumes its request. Pending extraction keeps it.
                     keep_request = bool(remaining_ocr) and result.kind != "extraction"
                     changed = conn.execute(
                         """
-                        UPDATE jobs SET do_ocr = ?, do_clip = ?, state = 'pending', pinned = 0, returns = 0,
+                        UPDATE jobs SET do_ocr = ?, do_clip = ?, do_match = ?, state = 'pending', pinned = 0, returns = 0,
                             retry_at = NULL, last_error = NULL,
                             reprocess = CASE WHEN ? THEN reprocess ELSE 0 END,
                             language = CASE WHEN ? THEN language ELSE NULL END,
@@ -2688,6 +2752,7 @@ class MediaJobStore:
                         (
                             remaining_ocr,
                             remaining_clip,
+                            remaining_match,
                             keep_request,
                             keep_request,
                             keep_request,
@@ -3389,13 +3454,21 @@ class MediaJobStore:
             clauses = " OR ".join("lower(last_error) LIKE ?" for _ in COMPUTE_RUNTIME_MARKERS)
             # A returned job is no work before its retry time; the supervisor's forced
             # recheck finds it within a minute after.
-            work = conn.execute(
-                f"SELECT 1 FROM jobs WHERE {_ORDINARY_JOB} AND (state = 'running' OR " + _CLAIMABLE + ") "
-                "AND NOT EXISTS (SELECT 1 FROM media_job_results "
-                "WHERE media_job_results.job_id = jobs.id) "
-                "UNION ALL SELECT 1 FROM jobs WHERE state = 'running' AND media_type = ? LIMIT 1",
-                (time.time(), PREVIEW_MEDIA_TYPE),
-            ).fetchone()
+            def ordinary_work(skipped: list[str]):
+                return conn.execute(
+                    f"SELECT 1 FROM jobs WHERE {_ORDINARY_JOB} AND (state = 'running' OR (" + _CLAIMABLE
+                    + f" AND media_type NOT IN ({', '.join('?' for _ in skipped)}))) "
+                    "AND NOT EXISTS (SELECT 1 FROM media_job_results "
+                    "WHERE media_job_results.job_id = jobs.id) "
+                    "UNION ALL SELECT 1 FROM jobs WHERE state = 'running' AND media_type = ? LIMIT 1",
+                    (time.time(), *skipped, PREVIEW_MEDIA_TYPE),
+                ).fetchone()
+
+            work = ordinary_work([])
+            # Speech that waits for subtitles is no work, because the child would not claim it
+            # (`speech_waits_for_subtitles`). Only found work pays for the second look.
+            if work is not None and _speech_waits_for_subtitles(conn):
+                work = ordinary_work(sorted(media_engines.SPEECH_KINDS))
             if work is None and media_engines.preview_generation_enabled():
                 work = conn.execute(
                     f"SELECT 1 FROM jobs INDEXED BY {_PREVIEW_DUE_INDEX} "
@@ -3472,6 +3545,7 @@ class MediaJobStore:
             do_reembed=bool(row["do_reembed"]),
             do_offload=bool(row["do_offload"]) if "do_offload" in row.keys() else False,
             offload_generation=int(row["offload_generation"]) if "offload_generation" in row.keys() else 0,
+            do_match=bool(row["do_match"]) if "do_match" in row.keys() else False,
             attempts=int(row["attempts"]),
             claim_revision=int(row["claim_revision"]),
             ocr_generation=int(row["ocr_generation"]),

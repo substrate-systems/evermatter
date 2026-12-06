@@ -1042,6 +1042,17 @@ def _media_commit_guard(manager, vault_root: Path, operation: str):  # noqa: ANN
     return guard
 
 
+def _subtitles_first(staged: Mapping[int, Any]) -> list[tuple[int, Any]]:
+    """The staged files of one call with its subtitles first, so their extraction is queued before any recording.
+
+    A recording filed with its subtitles then finds their text when it is compared (`transcript_links`).
+    Each outcome keeps its own index, so the reply lists the files in the caller's order.
+    """
+    from . import media_types
+
+    return sorted(staged.items(), key=lambda item: media_types.media_type_for(item[1].filename) != media_types.SUBTITLES)
+
+
 def _schedule_media(  # noqa: ANN001
     manager, vault_root: Path, stored: str | None, warnings: list[str], *, kept: str, operation: str
 ) -> None:
@@ -2061,7 +2072,7 @@ def _commit_staged_sources(
     # Files that an earlier attempt of this batch stored still count toward the batch, so its titles stay the same.
     settled = sum(1 for outcome in outcomes if outcome is not None and outcome.get("outcome") == "stored")
     try:
-        for index, artifact in staged.items():
+        for index, artifact in _subtitles_first(staged):
             body_started = False
             key = import_key
             try:
@@ -2514,7 +2525,7 @@ def preserve_artifacts(
             yield
 
     try:
-        for index, artifact in staged.items():
+        for index, artifact in _subtitles_first(staged):
             body_started = False
             try:
                 if (
