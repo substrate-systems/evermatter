@@ -736,7 +736,7 @@ def test_a_shipped_kind_gets_its_registry_description(
 def test_legacy_index_descriptions_are_unchanged(
     vault: Path, source_schema: schema_module.SourceSchema
 ) -> None:
-    """Upgrading must not rewrite an existing index row's text."""
+    """Upgrading must keep an existing index row's description."""
     _capture(vault, source_schema, source_type="research-report", title="A report")
     index = (vault / KB / "Sources" / "index.md").read_text(encoding="utf-8")
     assert "\n- Articles — captured web/PDF content" in index

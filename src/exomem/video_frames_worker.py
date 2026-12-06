@@ -437,7 +437,7 @@ def _child(vault: Path) -> int:
         else:
             code, reason = "NO_DECODABLE_FRAMES", "the frame worker could not read this video"
         with contextlib.suppress(BrokenPipeError):
-            sys.stdout.buffer.write(_wire(_Error(code=code, reason=reason[:1024])))
+            sys.stdout.buffer.write(_wire(_Error(code=code, reason=reason[:_REASON_LIMIT])))
             sys.stdout.buffer.flush()
     finally:
         lock.release()
