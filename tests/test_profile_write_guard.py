@@ -224,3 +224,35 @@ def test_a_connected_agent_cannot_promote_a_note_to_a_profile_by_superseding_it(
 
     assert refusal["code"] == "PROFILE_SUPERSESSION_REFUSED"
     assert _bytes(pages, NOTE) == before
+
+
+UNLINKED = "No other page fits this preference."
+LINE = {"category": "rule", "text": "Prefer short sessions."}
+
+
+@pytest.fixture
+def unlinked_profile(pages: Path, mcp) -> str:
+    """A profile page created after the vault's first governed call: it is not grandfathered and links nowhere."""
+    # The first governed call installs the activation manifest, which grandfathers the pages that exist then.
+    _public(mcp, "add_observation", note=NOTE, preview=True, **LINE)
+    path = f"{KB}/Notes/Profiles/new-games.md"
+    (pages / path).write_text(
+        "---\ntitle: New games\ntype: profile\nstatus: active\ntopics: [games]\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000501\n---\n\n# New games\n\n## Observations\n\n"
+        f"{CHEAP}\n## Relations\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_a_connected_agent_saves_a_line_on_a_profile_page_that_links_nowhere(
+    pages: Path, mcp, unlinked_profile: str
+) -> None:
+    # The review proves the preview; the reason says the page stands alone. Both come from the agent's own call.
+    line = {"note": unlinked_profile, **LINE}
+    review = _public(mcp, "add_observation", **line, preview=True)["semantic"]["review_token"]
+
+    saved = _public(mcp, "add_observation", **line, review=review, unlinked_reason=UNLINKED)
+
+    assert "error" not in saved
+    assert b"Prefer short sessions." in _bytes(pages, unlinked_profile)

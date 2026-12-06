@@ -2351,10 +2351,10 @@ def test_an_edit_that_names_no_validated_transition_commits_the_decision_in_one_
     assert _decision_files(tmp_path) == [f"{reviewed.after.review_fingerprint}.json"]
 
 
-def test_a_validated_transition_without_the_hash_is_refused_by_name(tmp_path: Path) -> None:
-    """Naming a transition token ties the call to a validate result, whose hash it must send."""
+def test_a_validated_transition_commits_with_its_decision_and_no_hash(tmp_path: Path) -> None:
+    """The hash is derived from the token the call carries, so a caller that leaves it out is not refused."""
     before = _source(_semantic_body("Alpha"))
-    _write_page_needing_review(tmp_path, before)
+    page = _write_page_needing_review(tmp_path, before)
     after = before.replace("Alpha", "Beta")
     preview = semantic_writes.preflight_existing(
         tmp_path,
@@ -2364,20 +2364,21 @@ def test_a_validated_transition_without_the_hash_is_refused_by_name(tmp_path: Pa
         expected_before_hash=vault.content_hash(before),
     )
 
-    with pytest.raises(semantic_writes.SemanticWriteError) as refused:
-        semantic_writes.preflight_existing(
-            tmp_path,
-            path=_PAGE,
-            after_source=after,
-            operation="edit",
-            expected_before_hash=vault.content_hash(before),
-            transition_token=preview.transition_token,
-            relation_disposition="reviewed_none",
-            relation_review_reason="No honest relation exists for the revised page",
-        )
+    reviewed = semantic_writes.preflight_existing(
+        tmp_path,
+        path=_PAGE,
+        after_source=after,
+        operation="edit",
+        expected_before_hash=vault.content_hash(before),
+        transition_token=preview.transition_token,
+        relation_disposition="reviewed_none",
+        relation_review_reason="No honest relation exists for the revised page",
+    )
 
-    assert refused.value.code == "INVALID_RELATION_REVIEW"
-    assert refused.value.missing == ("relation_review_hash",)
+    committed = semantic_writes.commit_existing(tmp_path, preflight=reviewed)
+    assert committed.mutated is True
+    assert page.read_text(encoding="utf-8") == after
+    assert _decision_files(tmp_path) == [f"{reviewed.after.review_fingerprint}.json"]
 
 
 def test_a_reviewed_none_sent_with_an_edit_that_needs_none_records_no_decision(

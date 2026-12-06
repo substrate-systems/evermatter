@@ -254,10 +254,7 @@ def check_review_fields(
 
 
 def missing_review_fields_error(
-    missing: tuple[str, ...],
-    *,
-    validated: str,
-    hash_source: str = "the validate_only result",
+    missing: tuple[str, ...], *, validated: str
 ) -> RelationReviewError:
     """The refusal for a page that needs a review and lacks `missing` fields.
 
@@ -268,7 +265,7 @@ def missing_review_fields_error(
         "INVALID_RELATION_REVIEW",
         f"this write needs a relation review and lacks {', '.join(missing)}; "
         "send relation_disposition=reviewed_none, relation_review_reason and "
-        f"relation_review_hash (from {hash_source}) together, or send the first "
+        "relation_review_hash (from the validate_only result) together, or send the first "
         f"two without {validated} to commit in one call",
         missing,
     )
