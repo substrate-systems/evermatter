@@ -433,9 +433,11 @@ def test_the_populated_core_stays_under_the_hard_ceiling(monkeypatch, level, sur
     one: custom entity types, `due_state` and `latency` all at their worst
     (`tests/bootstrap_populated.py`). It fails at the ceiling and is never raised to fit."""
     size = len(_text(_bootstrap(monkeypatch, level, surface, populated=True)))
-    assert size <= CORE_BYTE_CEILING, (
-        f"populated core at {level} on {surface or 'default'} is {size:,} bytes, over the "
-        f"{CORE_BYTE_CEILING:,} ceiling by {size - CORE_BYTE_CEILING:,}"
+    check_budget(
+        size,
+        ceiling=CORE_BYTE_CEILING,
+        band=CORE_HEADROOM_WARNING_BYTES,
+        label=f"populated core at {level} on {surface or 'default'}",
     )
 
 
