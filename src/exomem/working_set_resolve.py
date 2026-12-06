@@ -20,6 +20,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Any, NamedTuple
@@ -2455,18 +2456,45 @@ def anchor_ref(row: Any) -> str:
     )
 
 
+def without_pages(
+    rows: Sequence[AnchorFacts], withheld: AbstractSet[str]
+) -> tuple[AnchorFacts, ...]:
+    """`rows` with the pages of `withheld` taken out of each neighbourhood.
+
+    A page withheld from the caller then links no two anchors, corroborates
+    none and counts toward no neighbourhood's size, as in a vault without it.
+    A row whose neighbourhoods name none of them is returned as it is.
+    """
+    return tuple(
+        row
+        if row.neighbourhood.isdisjoint(withheld) and row.anchor_neighbourhood.isdisjoint(withheld)
+        else replace(
+            row,
+            neighbourhood=row.neighbourhood - withheld,
+            anchor_neighbourhood=row.anchor_neighbourhood - withheld,
+        )
+        for row in rows
+    )
+
+
 def anchor_visible(row: AnchorFacts, visible: Callable[[str], bool]) -> bool:
     """Decide both a Planning item's collection home and its canonical page.
 
     Its visible manifest is not authority to name a withheld item. Opaque
     anchor identifiers are not page paths and must not be checked as pages.
     Resolution and recent-context reservation share this boundary.
+
+    A row in the collection store is released by the store, for this caller (`plan_rows`, carried by a
+    restricted caller's predicate); a predicate without one decides by path alone, as the owner's does.
     """
 
     if not row.path:
         return True
     if not visible(row.path):
         return False
+    plan_rows = getattr(visible, "plan_rows", None) if row.kind == "plan" else None
+    if plan_rows is not None and (decided := plan_rows.released(row.anchor_id)) is not None:
+        return decided
     ref = anchor_ref(row)
     return (
         row.kind != "plan"

@@ -103,7 +103,7 @@ def test_migration_keeps_every_row_version_and_proof(previous_schema_store):
 
     with connection.open_writer(path, lease_check=lambda: True) as handle, library_scope():
         conn = handle.connection
-        assert schema.schema_version(conn) == schema.SCHEMA_VERSION == schema.TIMELINE_SCHEMA_VERSION
+        assert schema.schema_version(conn) == schema.SCHEMA_VERSION
         assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert table_rows(conn, columns_of) == before

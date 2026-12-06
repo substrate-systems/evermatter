@@ -237,11 +237,12 @@ def _selected_masks(layout, masks, values):
 
 def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_bytes: int, check,
                             semantic_fields=frozenset(), bound_selected=False,
-                            page_metadata: ScalarPageMetadata | None = None):
+                            page_metadata: ScalarPageMetadata | None = None, include_whole_json=False):
     """Share one bounded physical decoder across an admitted scalar scan.
 
     Returns the column expressions, decoder, and count of leading integer or NULL columns.
     A caller with a bounded page may cap selected scalar bytes even when the full row is large.
+    A bounded Records page may also use this to read whole link arrays before it hydrates any row.
     With page metadata, also return the collector to run for each physical row before loading the pool.
     """
     from .field_admission import WHOLE_SUBTREE
@@ -251,7 +252,8 @@ def prepare_dense_selection(connection, layout: NativeLayout, selection, *, max_
     if page_metadata is not None and not bound_selected:
         raise TypedStorageError("native page metadata requires a bounded selection")
     if any(name not in layout.fields or tree is not True and tree is not WHOLE_SUBTREE
-           or layout.codecs[layout.fields.index(name)] is Codec.JSON for name, tree in selection.items()):
+           or (layout.codecs[layout.fields.index(name)] is Codec.JSON
+               and not (include_whole_json and tree is WHOLE_SUBTREE)) for name, tree in selection.items()):
         return None
     selected = [(ordinal, name) for ordinal, name in enumerate(layout.fields) if name in selection]
     masks = tuple(sorted({ordinal // MASK_BITS for ordinal, _ in selected}))

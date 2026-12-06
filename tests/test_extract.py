@@ -124,7 +124,7 @@ def test_extract_text_routes_by_media_type(monkeypatch: pytest.MonkeyPatch) -> N
         extract, "_transcribe",
         lambda p, mt, vault_root=None: extract.ExtractResult("T", mt, "whisper"),
     )
-    monkeypatch.setattr(extract, "_ocr_image", lambda p: extract.ExtractResult("O", "image", "tesseract"))
+    monkeypatch.setattr(extract, "_ocr_image", lambda p, scene_frame=False: extract.ExtractResult("O", "image", "tesseract"))
     monkeypatch.setattr(extract, "_extract_pdf", lambda p: extract.ExtractResult("P", "pdf", "pdfium"))
     monkeypatch.setattr(extract, "_extract_document", lambda p, mt: extract.ExtractResult("D", mt, "markitdown"))
     monkeypatch.setattr(extract, "_extract_textfile", lambda p: extract.ExtractResult("X", "text", "text"))
@@ -348,6 +348,49 @@ def test_extract_eml_pulls_headers_and_body(tmp_path) -> None:
     assert "Quokka invoice 7731" in r.text  # subject header
     assert "narwhal" in r.text              # body
     assert r.media_type == "email"
+
+
+def test_a_subtitle_file_reads_as_the_timed_lines_of_transcribed_speech(tmp_path) -> None:
+    srt = tmp_path / "talk.srt"
+    srt.write_bytes(
+        b"1\r\n00:00:01,000 --> 00:00:02,500\r\n<font color=\"#ffff00\"><i>Welcome</i> to</font>\r\nthe garden\r\n\r\n"
+        b"2\r\n01:02:03,000 --> 01:02:04,000\r\nWater the beans\r\n"
+    )
+    vtt = tmp_path / "talk.vtt"
+    vtt.write_text(
+        "WEBVTT\n\nNOTE a comment\n\n00:01.000 --> 00:02.000 align:start\n<v Ann>Salt &amp; pepper?</v> <v Bob>Yes</v>\n\n"
+        # A caption that stays on screen is one line; another voice, or the same words later, is another.
+        "00:02.000 --> 00:03.000\n<v Bob>Yes</v>\n\n00:03.000 --> 00:04.000\n<v Ann>Yes</v>\n\n"
+        "00:09.000 --> 00:10.000\n<v Ann>Yes</v>\n\n00:11.000 --> 00:12.000\n<v Ann>Thanks</v> (bell)\n",
+        encoding="utf-8",
+    )
+
+    assert extract.extract_text(srt).text == "[0:01] Welcome to the garden\n[1:02:03] Water the beans"
+    read = extract.extract_text(vtt)
+    assert read.text == (
+        "[0:01] [Ann]: Salt & pepper?\n[0:01] [Bob]: Yes\n[0:03] [Ann]: Yes\n[0:09] [Ann]: Yes\n[0:11] [Ann]: Thanks\n[0:11] (bell)"
+    )
+    assert (read.media_type, read.engine) == ("subtitles", "subtitles")
+
+
+@pytest.mark.parametrize(
+    ("name", "body"),
+    [
+        # The reader refuses the first two and skips text in the others.
+        ("notes.srt", "Just a page of notes\n\nwith no cues"),
+        ("empty.vtt", "WEBVTT\n"),
+        ("cut.srt", "1\n00:00:01,000 --> 00:00:02,000\nFirst words\n\n2\n00:00:03,000 --> 0"),
+        ("bad.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nFirst words\n\n00:03.000 --> later\nLast words"),
+        ("stray.vtt", "WEBVTT\n\n00:01.000 --> 00:02.000\nFirst words\n\nLast words"),
+    ],
+)
+def test_a_subtitle_file_with_an_unreadable_cue_keeps_all_its_text(tmp_path, name, body) -> None:
+    path = tmp_path / name
+    path.write_text(body, encoding="utf-8")
+
+    read = extract.extract_text(path)
+
+    assert (read.text, read.media_type, read.engine) == (body.strip(), "subtitles", "text")
 
 
 def test_extract_eml_with_only_an_html_body_files_its_text_not_its_markup(tmp_path) -> None:
@@ -1391,6 +1434,38 @@ def test_dark_text_on_a_transparent_image_reaches_tesseract_dark_on_white(tmp_pa
     extract.extract_text(tmp_path / "label.png")
 
     assert seen == {"background": (255, 255, 255), "text": (0, 0, 0)}
+
+
+def test_a_phone_photo_stored_sideways_reaches_tesseract_upright(tmp_path, monkeypatch) -> None:
+    # A phone stores a portrait shot as landscape pixels with EXIF orientation 6. Read as stored, the
+    # text lies on its side and both OCR readers lose most of it.
+    PIL = pytest.importorskip("PIL")
+    from PIL import Image
+
+    from exomem import ocr_models
+
+    stored = Image.new("RGB", (300, 100), (255, 255, 255))
+    stored.paste((0, 0, 0), (0, 0, 30, 100))  # the top of the upright picture is the stored left edge
+    exif = Image.Exif()
+    exif[0x0112] = 6  # rotate 90 degrees clockwise to view
+    stored.save(tmp_path / "receipt.jpg", exif=exif)
+    seen: dict[str, object] = {}
+
+    def read_image(_cmd: str, image: Path, **_options) -> ocr_models.OcrReading:
+        with PIL.Image.open(image) as page:
+            rgb = page.convert("RGB")
+            seen["size"] = rgb.size
+            seen["top"] = rgb.getpixel((50, 5))
+            seen["bottom"] = rgb.getpixel((50, 295))
+        return ocr_models.OcrReading("receipt", ())
+
+    monkeypatch.setattr(extract, "resolve_tesseract_cmd", lambda: "tesseract")
+    monkeypatch.setattr(ocr_models, "read_image", read_image)
+
+    extract.extract_text(tmp_path / "receipt.jpg")
+
+    assert seen["size"] == (100, 300)
+    assert max(seen["top"]) < 64 and min(seen["bottom"]) > 192
 
 
 _FAKE_TESSERACT = '''

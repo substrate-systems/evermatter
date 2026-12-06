@@ -811,6 +811,13 @@ def dispatch(
     writer = binding[1]
     prove = _prover(vault_root, writer, binding)
     args = _dispatch_arguments(vault_root, binding, action, values, prove)
+    if action == "import" and profile == "records" and args.get("collection") is None:
+        from . import importer
+
+        # A preview without a collection drafts one; it names no collection for the marker to route.
+        writer._require_operation_context()
+        writer._facade_profile = profile
+        return True, importer.dispatch(vault_root, writer, None, args["import_request"])
 
     if action == "describe" and profile == "records":
         from ..query_engine import route
@@ -864,7 +871,7 @@ def dispatch(
 
         with writer.read_snapshot():
             # A view resolves against its author's whole manifest and must also hold against the caller's.
-            _manifest = writer._collection(args["collection"], facade_profile=profile)[1]
+            _manifest = writer._collection(args["collection"], facade_profile=profile, action=action)[1]
             _plan = writer._operation.field_plan(_manifest)
             view = _collections.resolve_saved_view(
                 _manifest, args["view"], readable=None if _plan.holds_every_field(_manifest) else _plan.manifest)
@@ -901,7 +908,7 @@ def dispatch(
         # A query that names one row answers that row and its body; Records names the key item_key, Planning plan_id.
         key = args.pop("item_key", args.pop("plan_id", None))
         requested_timeline = args.pop("timeline", None)
-        with writer.read_collection(collection, facade_profile=profile) as manifest:
+        with writer.read_collection(collection, facade_profile=profile, action=action) as manifest:
             if requested_timeline is not None:
                 from . import timeline, timeline_query
 
@@ -926,9 +933,16 @@ def dispatch(
                     projected = planning.query(vault_root, manifest, **args, **({"lifecycle": "all"} if key is not None else {}))
                 else:
                     include_history = args.pop("include_agent_history", False)
+                    from .. import record_page
                     from .history import agent_history
 
-                    result = record_governance.query_collection(vault_root, manifest, **args)
+                    detail = args.pop("detail", None)
+                    result = record_governance.query_collection(
+                        vault_root, manifest, **args,
+                        page=record_page.flat_request(
+                            manifest=manifest, detail=detail, aggregate=args.get("aggregate"),
+                            output_format=args.get("output_format"), include_agent_history=include_history,
+                            item_key=key))
                     output_format = args.get("output_format")
                     if output_format is None:
                         from .. import command_surface
@@ -970,7 +984,7 @@ def dispatch(
 
             # Under the caller's own authority first, so a hidden collection still refuses as not found.
             # A summary collection stays one; an items-mode store collection from before S1 revises as before.
-            with writer.read_collection(collection, facade_profile=profile) as current:
+            with writer.read_collection(collection, facade_profile=profile, action=action) as current:
                 if current.view_mode == SUMMARY:
                     require_summary_manifest(vault_root, current.path, args["manifest_text"])
         return True, _mutate(vault_root, writer.revise_collection, collection, **args)
@@ -981,7 +995,7 @@ def dispatch(
     if action == "discard":
         return True, _mutate(vault_root, writer.discard_held, collection, **args)
     if action == "history":
-        with writer.read_collection(collection, facade_profile=profile) as manifest:
+        with writer.read_collection(collection, facade_profile=profile, action=action) as manifest:
             if manifest.derived:
                 from .derived_rows import refused
 

@@ -147,7 +147,8 @@ class _FragmentLanding:
             return
         rows = self.tx.execute(
             "SELECT stored.path, stored.sha256, stored.revision, pages.structure_json FROM store_pages AS stored "
-            "JOIN pages ON pages.path = stored.path WHERE pages.structure_json IS NOT NULL "
+            f"JOIN {lexstore.lexical_source(self.tx, 'pages')} AS pages ON pages.path = stored.path "
+            "WHERE pages.structure_json IS NOT NULL "
             "AND stored.path IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(paths)),),
         )
@@ -633,7 +634,9 @@ class _Derivation:
         These are the rows that file mode builds its graph resolver from, read before this commit
         changes any of them.
         """
-        return dict(self.tx.execute("SELECT path, title FROM pages WHERE in_vault = 1").fetchall())
+        return dict(self.tx.execute(
+            f"SELECT path, title FROM {lexstore.lexical_source(self.tx, 'pages')} WHERE in_vault = 1"
+        ).fetchall())
 
     # ------------------------------------------------------------------ lexical and identity rows
 
@@ -704,7 +707,7 @@ class _Derivation:
         """Replace the inbound-link rows of each page that the commit gives bytes to or removes.
 
         A page's link rows depend on its own bytes alone, so no dependent page is touched. The
-        index holds every page that the vault walk reaches, inside the Knowledge Base or not.
+        index holds every page that the vault walk reaches, inside the managed root or not.
         """
         for rel in self.removed:
             vault.replace_inbound_rows(self.tx, rel, None)
@@ -719,7 +722,7 @@ class _Derivation:
     # ------------------------------------------------------------------ graph rows
 
     def _graph_page(self, rel: str) -> _GraphPage | None:
-        # File mode builds the graph from the Knowledge Base walk alone: a refreshed page outside it
+        # File mode builds the graph from the managed root walk alone: a refreshed page outside it
         # has lexical rows and no graph rows, or it would get a node under a path that has no file.
         if not lexstore.page_membership(rel)[0] or (found := self.source(rel)) is None:
             return None

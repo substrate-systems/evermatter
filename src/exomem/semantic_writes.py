@@ -7,6 +7,7 @@ import binascii
 import contextlib
 import contextvars
 import datetime as dt
+import functools
 import hashlib
 import json
 import logging
@@ -51,6 +52,7 @@ from . import (
     unit_references,
     vault,
     vault_skills,
+    write_advice,
 )
 from . import (
     find as find_module,
@@ -1095,6 +1097,8 @@ class CreationCommit:
     after_hash: str | None = None
     #: Whether the page this commit wrote is a `SKILL.md` page without the fields that make it a skill.
     not_a_skill: bool = False
+    #: Where the request worker puts the advice it computes for this commit (`write_advice`).
+    advice_slot: str | None = None
 
     def receipt_warnings(self) -> list[str]:
         """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
@@ -1130,6 +1134,8 @@ class CreationCommit:
             value["vocabulary_resolution"] = self.vocabulary_resolution
         if self.after_hash is not None:
             value["after_hash"] = self.after_hash
+        if self.advice_slot is not None:
+            value[write_advice.SLOT_KEY] = self.advice_slot
         return value
 
 
@@ -1255,6 +1261,8 @@ class ExistingCommit:
     ignored_review_fields: tuple[str, ...] = ()
     #: Whether the page this commit wrote is a `SKILL.md` page without the fields that make it a skill.
     not_a_skill: bool = False
+    #: Where the request worker puts the advice it computes for this commit (`write_advice`).
+    advice_slot: str | None = None
 
     def receipt_warnings(self) -> list[str]:
         """What a commit adds to its receipt's warnings: the review fields it dropped, and a page that is no skill."""
@@ -1289,6 +1297,8 @@ class ExistingCommit:
             value["_relation_advisory_context"] = self.relation_advisory_context
         if self.after_hash is not None:
             value["after_hash"] = self.after_hash
+        if self.advice_slot is not None:
+            value[write_advice.SLOT_KEY] = self.advice_slot
         return value
 
 
@@ -3088,18 +3098,29 @@ def _records_routing_from_terms(
     vault_root: Path,
     terms: Sequence[str],
     facets: Mapping[str, Sequence[str]] | None = None,
+    *,
+    require_visible_claims: bool = False,
 ) -> dict[str, Any] | None:
     """Route authored terms through visible projected claims, naming the collection's capture method.
 
-    Advisory; fail open.
+    Advisory; fail open. `require_visible_claims` raises where a fault would leave the route unknown,
+    for a caller that marks it (`_routing_outcome`).
     """
-    try:
-        from . import capture_method, collection_claims, due_state
+    from . import capture_method, collection_claims, due_state
 
-        targets = due_state.routing_targets(vault_root, projected=True)
+    try:
+        targets = due_state.routing_targets(
+            vault_root, projected=True, require_visible_claims=require_visible_claims
+        )
         routed = collection_claims.route(terms, targets, facets=facets)
-        if routed is None:
-            return None
+    except Exception:  # noqa: BLE001 -- routing advice never breaks a commit
+        if require_visible_claims:
+            raise
+        log.debug("collection claims routing failed (non-fatal)", exc_info=True)
+        return None
+    if routed is None:
+        return None
+    try:
         declared = next(
             (target.capture_method for target in targets if target.collection == routed["collection"]), None
         )
@@ -3114,16 +3135,31 @@ def _records_routing_from_terms(
             return routed
         return {**routed, "method": {"title": method.title, "read_ref": method.ref}}
     except Exception:  # noqa: BLE001 -- routing advice never breaks a commit
-        log.debug("collection claims routing failed (non-fatal)", exc_info=True)
-        return None
+        log.debug("collection capture method unavailable", exc_info=True)
+        return routed if require_visible_claims else None
 
 
 @call_spans.timed("post_commit.records_routing")
-def _records_routing(vault_root: Path, state: Any) -> dict[str, Any] | None:
+def _records_routing(
+    vault_root: Path, state: Any, *, require_visible_claims: bool = False
+) -> dict[str, Any] | None:
     """Collect only the written compiled page's declared routing vocabulary."""
     return _records_routing_from_terms(
-        vault_root, _records_routing_terms(state), _records_routing_facets(state)
+        vault_root, _records_routing_terms(state), _records_routing_facets(state),
+        require_visible_claims=require_visible_claims,
     )
+
+
+def _routing_outcome(route: Callable[[], dict[str, Any] | None]) -> tuple[dict[str, Any] | None, bool]:
+    """A save's route and whether a fault left it unknown. A fault costs only the routing advice.
+
+    On the S1 arm the reply marks an unknown route `records_routing_unverified` (`write_advice`).
+    """
+    try:
+        return route(), False
+    except Exception as error:  # noqa: BLE001 -- a routing fault costs the routing advice, not the page's other blocks
+        log.warning("records routing advice failed (%s)", type(error).__name__)
+        return None, True
 
 
 @call_spans.timed("post_commit.records_delivery")
@@ -3234,27 +3270,50 @@ def _observation_delta(
     routing: Mapping[str, Any] | None,
 ) -> None:
     """Maintain claimed-observation state after a compiled write; fail open."""
+    try:
+        _apply_observation_delta(vault_root, state, routing)
+    except Exception:  # noqa: BLE001 -- observation advice never breaks a commit
+        log.debug("observation due-state delta failed (non-fatal)", exc_info=True)
+
+
+def _apply_observation_delta(
+    vault_root: Path,
+    state: Any,
+    routing: Mapping[str, Any] | None,
+) -> None:
     with (
         call_spans.meter(*call_spans.PROJECTION_WRITE_FIELDS) as measured,
         call_spans.span("post_commit.observation_delta", measured),
     ):
         if not getattr(state, "eligible_compiled", True):
             return
-        try:
-            from . import due_state, memory_refs
+        from . import due_state, memory_refs
 
-            identity = str(getattr(state, "identity", "") or "")
-            due_state.apply_observation_write_delta(
-                vault_root,
-                path=str(getattr(state, "path", "") or ""),
-                observation_ref=memory_refs.memory_ref(identity) if identity else "",
-                terms=_records_routing_terms(state),
-                routing=routing,
-                observation_aliases=(str(getattr(state, "path", "") or ""),),
-                facets=_records_routing_facets(state),
-            )
-        except Exception:  # noqa: BLE001 -- observation advice never breaks a commit
-            log.debug("observation due-state delta failed (non-fatal)", exc_info=True)
+        identity = str(getattr(state, "identity", "") or "")
+        due_state.apply_observation_write_delta(
+            vault_root,
+            path=str(getattr(state, "path", "") or ""),
+            observation_ref=memory_refs.memory_ref(identity) if identity else "",
+            terms=_records_routing_terms(state),
+            routing=routing,
+            observation_aliases=(str(getattr(state, "path", "") or ""),),
+            facets=_records_routing_facets(state),
+        )
+
+
+def _queue_observation_delta(vault_root: Path, state: Any) -> bool:
+    """On the S1 arm, append the observation delta, which the drainer routes as the owner.
+
+    So every stored route is owner-level, as a rebuild stores it (design D8). False where no
+    projection queue serves the vault: the caller then applies the delta with its own route. On
+    the drainer a failure is not swallowed: it is a lost update, which starts the rebuild.
+    """
+    from . import due_state_queue
+
+    root = Path(vault_root)
+    return due_state_queue.offer(
+        root, lambda: _apply_observation_delta(root, state, _records_routing(root, state))
+    )
 
 
 def _due_state_block(
@@ -3451,6 +3510,90 @@ def _page_reference(state: Any) -> str | None:
         return None
 
 
+@dataclass
+class _PageAdvice:
+    """One committed page's advice, run by the request worker of a store-mode save (`write_advice`).
+
+    The steps of the inline advice in `commit_existing` and `_creation_post_commit`, in the same
+    order, split where the served snapshot opens. ``previous`` is the page before an edit;
+    ``referent_previous`` is what the referents compare with (the predecessor's state for a
+    successor page). Its due-state deltas went to the projection queue at the commit, and no reply
+    carries a page's due block, so it owes none.
+    """
+
+    vault_root: Path
+    state: Any
+    corpus: Any
+    record: Callable[[], Any] | None
+    previous: Any
+    referent_previous: Any
+    created: bool
+    owes_due: bool = False
+    _ledger: Any = None
+
+    def before(self) -> None:
+        from . import capture_sweep
+
+        try:
+            if self.record is not None:
+                self.record()
+        finally:
+            self._ledger = capture_sweep.note_write(self.vault_root, ref=_page_reference(self.state))
+
+    def inside(self) -> dict[str, Any]:
+        from . import capture_sweep
+
+        root, state, corpus = self.vault_root, self.state, self.corpus
+        suggestion = _structure_suggestion(root, state, created=self.created, previous=self.previous)
+        routing, unverified = _routing_outcome(
+            lambda: _records_routing(root, state, require_visible_claims=True)
+        )
+        with call_spans.span("post_commit.capture_sweep"):
+            sweep = capture_sweep.advisory(root, self._ledger, page_state=state, corpus=corpus)
+        candidate = _entity_candidate_block(root, state, corpus, previous_state=self.previous)
+        return {
+            **({write_advice.ROUTING_UNVERIFIED_KEY: True} if unverified else {}),
+            "structure_suggestion": suggestion,
+            "records_routing": _records_routing_for_delivery(
+                root, routing, state=state, created=self.created
+            ),
+            "capture_sweep": sweep,
+            "entity_candidate": candidate,
+            "undeclared_referents": _undeclared_referents_block(
+                root, state, corpus, previous_state=self.referent_previous, candidate=candidate
+            ),
+        }
+
+    def due(self) -> dict[str, Any]:
+        return {}
+
+
+@dataclass
+class TermsRoutingAdvice:
+    """The records routing of a write that names its own terms, as Evidence custody does (`write_advice`)."""
+
+    vault_root: Path
+    terms: Sequence[str]
+    facets: Mapping[str, Sequence[str]]
+    owes_due: bool = False
+
+    def before(self) -> None:
+        return None
+
+    def inside(self) -> dict[str, Any]:
+        with call_spans.span("post_commit.records_routing"):
+            routing, unverified = _routing_outcome(lambda: _records_routing_from_terms(
+                self.vault_root, self.terms, self.facets, require_visible_claims=True,
+            ))
+        return {
+            **({write_advice.ROUTING_UNVERIFIED_KEY: True} if unverified else {}),
+            "records_routing": _records_routing_for_delivery(self.vault_root, routing),
+        }
+
+    def due(self) -> dict[str, Any]:
+        return {}
+
+
 def commit_existing(
     vault_root: Path,
     *,
@@ -3478,18 +3621,36 @@ def commit_existing(
             timings=timings,
             status_basis=status_basis,
         )
-    if not preflight.committed_replay:
-        promotions.record_page_write(
-            vault_root, preflight.path,
-            before_source=preflight.before_source, after_source=preflight.after_source,
-            corpus=preflight.after_corpus,
-            transition_id=_existing_transition_id(preflight.transition_token),
+    record = None if preflight.committed_replay else functools.partial(
+        promotions.record_page_write,
+        vault_root, preflight.path,
+        before_source=preflight.before_source, after_source=preflight.after_source,
+        corpus=preflight.after_corpus,
+        transition_id=_existing_transition_id(preflight.transition_token),
+    )
+    queued = _queue_observation_delta(vault_root, preflight.after)
+    if queued and (collector := write_advice.current(vault_root)) is not None:
+        # On the S1 arm the page delta goes to the projection queue too. No reply carries its block.
+        _due_state_block(vault_root, preflight.path, prior_markdown=preflight.before_source)
+        advice = _PageAdvice(
+            vault_root, preflight.after, preflight.after_corpus, record=record,
+            previous=preflight.before, referent_previous=preflight.before, created=False,
         )
+        return replace(
+            committed,
+            ignored_review_fields=preflight.ignored_review_fields,
+            not_a_skill=_leaves_no_skill(preflight.after),
+            relation_advisory_context=_relation_advisory_context(vault_root, preflight.after),
+            advice_slot=collector.defer(advice),
+        )
+    if record is not None:
+        record()
     suggestion = _structure_suggestion(
         vault_root, preflight.after, previous=preflight.before
     )
     routing = _records_routing(vault_root, preflight.after)
-    _observation_delta(vault_root, preflight.after, routing)
+    if not queued:
+        _observation_delta(vault_root, preflight.after, routing)
     delivered_routing = _records_routing_for_delivery(
         vault_root, routing, state=preflight.after, created=False
     )
@@ -3700,15 +3861,22 @@ def _commit_existing(
                     )
 
         if preflight.resolver_freshness is not None:
-            with mutation_timing_span(timings, "commit.resolver_prime"):
-                try:
-                    find_module.prime_resolver_from_entries(
-                        root,
-                        preflight.before_corpus.resolver_entries,
-                        expected_freshness=preflight.resolver_freshness,
-                    )
-                except Exception:  # noqa: BLE001 — rebuildable graph cache never blocks commit
-                    pass
+            prime = functools.partial(
+                find_module.prime_resolver_from_entries,
+                root,
+                preflight.before_corpus.resolver_entries,
+                expected_freshness=preflight.resolver_freshness,
+            )
+            if (collector := write_advice.current(root)) is not None:
+                # A store-mode save warms the cache on its request worker after the commit. The
+                # expected freshness keeps the warm from installing entries that the commit moved.
+                collector.steps.append(prime)
+            else:
+                with mutation_timing_span(timings, "commit.resolver_prime"):
+                    try:
+                        prime()
+                    except Exception:  # noqa: BLE001 — rebuildable graph cache never blocks commit
+                        pass
 
         index_reports: list[Any] = []
         try:
@@ -6102,17 +6270,44 @@ def _creation_post_commit(
     promotion_origin: Mapping[str, Any] | None = None,
 ) -> CreationCommit:
     """Record one committed creation's promotion and attach its advisory feedback."""
-    if predecessor_path is None:
-        # A successor page is a new version of an entity, not a new entity.
-        promotions.record_page_write(
-            vault_root, preflight.destination, before_source=None, after_source=preflight.source,
-            origin=promotion_origin, corpus=preflight.corpus, source_state=preflight.semantic_state,
+    # A successor page is a new version of an entity, not a new entity.
+    record = None if predecessor_path is not None else functools.partial(
+        promotions.record_page_write,
+        vault_root, preflight.destination, before_source=None, after_source=preflight.source,
+        origin=promotion_origin, corpus=preflight.corpus, source_state=preflight.semantic_state,
+    )
+    queued = _queue_observation_delta(vault_root, preflight.semantic_state)
+    if queued and (collector := write_advice.current(vault_root)) is not None:
+        # On the S1 arm the page delta goes to the projection queue too. No reply carries its block.
+        _due_state_block(
+            vault_root,
+            preflight.destination,
+            related_pages=(predecessor_path,) if predecessor_path else (),
         )
+        advice = _PageAdvice(
+            vault_root, preflight.semantic_state, preflight.corpus, record=record, previous=None,
+            referent_previous=_predecessor_state(preflight.corpus, predecessor_path), created=True,
+        )
+        return replace(
+            committed,
+            after_hash=vault.content_hash(preflight.source),
+            not_a_skill=_leaves_no_skill(preflight.semantic_state),
+            relation_advisory_context=_relation_advisory_context(vault_root, preflight.semantic_state),
+            vocabulary_resolution=(
+                preflight.vocabulary_binding.as_dict()
+                if preflight.vocabulary_binding is not None
+                else None
+            ),
+            advice_slot=collector.defer(advice),
+        )
+    if record is not None:
+        record()
     # A successor asks the ownership question too: a supersede is a write that can carry
     # a wrong project forward.
     suggestion = _structure_suggestion(vault_root, preflight.semantic_state, created=True)
     routing = _records_routing(vault_root, preflight.semantic_state)
-    _observation_delta(vault_root, preflight.semantic_state, routing)
+    if not queued:
+        _observation_delta(vault_root, preflight.semantic_state, routing)
     delivered_routing = _records_routing_for_delivery(
         vault_root, routing, state=preflight.semantic_state
     )

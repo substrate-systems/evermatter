@@ -49,7 +49,14 @@ from .collection_store.preview import (
     canonical_read,
     selected_writer,
 )
-from .kbdir import managed_root, managed_root_rel, managed_splitter
+from .kbdir import (
+    managed_root,
+    managed_root_parts,
+    managed_split,
+    managed_splitter,
+    managed_state,
+    outside_managed_root,
+)
 from .state_paths import vault_state_dir
 
 log = logging.getLogger(__name__)
@@ -134,7 +141,10 @@ log = logging.getLogger(__name__)
 #: v14 (`resolve-kinship-in-recall`) stores an entity page's own `relationship`
 #: value, folded, in `anchor_relationships`: recall maps it to a role per
 #: request, so an older sidecar holds no value and must rebuild once.
-SCHEMA_VERSION = 14
+#: v15 (`fix/recall-plan-anchor-row-release`) stores the canonical row ref of a plan anchor whose row lives in the
+#: collection store in `anchor_rows`: recall releases that anchor through the store's row decision, so an older
+#: sidecar holds no identity and must rebuild once.
+SCHEMA_VERSION = 15
 SIDECAR_NAME = ".working-set.sqlite"
 DISABLE_ENV = "EXOMEM_DISABLE_WORKING_SET"
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -420,7 +430,7 @@ _FILE_EXTENSION = re.compile(r"[^.]\.[A-Za-z0-9]{1,8}$")
 def _vault_path(kb: str) -> re.Pattern[str]:
     """A path into the indexed folder (`kb_dirname`), up to a file name with
     an extension, read as one reference even with spaces in its segments. A
-    root before the folder (`/srv/vault/Knowledge Base/...`) is part of it."""
+    root before the folder (`/srv/vault/<managed root>/...`) is part of it."""
     return re.compile(
         _STARTS_A_REFERENCE
         + _VAULT_PATH_PREFIX
@@ -485,7 +495,7 @@ def subject_text(turn: str) -> str:
     whose title is its file name; its directories are removed. A slash run is a
     relative path when it starts `./` or `../` or ends in a file name, so
     `dev/staging/prod` and `and/or` are prose, and `records/Node.js` loses
-    `records`. A path into the indexed folder (`Knowledge Base/...`), rooted or
+    `records`. A path into the indexed folder (`<managed root>/...`), rooted or
     not, is one reference up to its file name, spaces included. So is a quoted or
     backticked span. Any other path with spaces in it is cut at the first
     space: nothing marks where it ends.
@@ -527,7 +537,9 @@ def subject_text(turn: str) -> str:
         cursor = end
     parts.append(text[cursor:])
     text = "".join(parts)
-    text = _vault_path(managed_root_rel()).sub(lambda match: _final_segment(match.group(0)), text)
+    # A `root` vault has no wrapper folder for a path in prose to start with.
+    for wrapper in managed_root_parts():
+        text = _vault_path(wrapper).sub(lambda match: _final_segment(match.group(0)), text)
     return _SLASH_RUN.sub(slash_run, _REFERENCE.sub(reference, text))
 
 
@@ -798,6 +810,10 @@ class AnchorRow:
     #: An entity page's own `relationship` value, folded; empty otherwise. Relative to the vault's owner; the
     #: index never maps it to a role, because the registry that does is read per request.
     relationship: str = ""
+    #: The canonical row ref (`structured_collections.plan_ref`) of a plan anchor whose row lives in the collection
+    #: store and has no page of its own; empty otherwise. `ref` and `anchor_id` keep their shape: this only names
+    #: the row whose release decides the anchor.
+    row_ref: str = ""
 
     @property
     def neighbourhood(self) -> frozenset[str]:
@@ -845,6 +861,7 @@ class _Candidate:
     learned_rejected: int = 0
     entity_type: str = ""
     relationship: str = ""
+    row_ref: str = ""
 
 
 # --------------------------------------------------------------------------- #
@@ -1073,8 +1090,11 @@ def _walk_kb(
             entries = sorted(directory.iterdir(), key=lambda item: item.name)
         except OSError:
             continue
+        top = directory is root
         for entry in entries:
-            if _skipped_name(entry.name, skip_folders):
+            name = entry.name
+            # The managed root's own entries: in a `root` vault, the ones that sit outside it (`kbdir`'s rule).
+            if _skipped_name(name, skip_folders) or (top and outside_managed_root(name)):
                 continue
             if skip is not None and entry.suffix.lower() == ".md" and skip(entry):
                 continue
@@ -1187,12 +1207,17 @@ def _page_key(
     )
 
 
+def _below_managed_root(rel: str) -> str:
+    """`rel` read from the managed root; a path outside it keeps its spelling."""
+    below = managed_split(rel)
+    return rel if below is None else below
+
+
 def _page_entry(
     path: Path,
     rel: str,
     page: Any,
     *,
-    kb: str,
     conventions: Any,
     filler: frozenset[str],
     stored: freshness.FileSignature | None = None,
@@ -1216,7 +1241,7 @@ def _page_entry(
                 normalize(spelling)
                 for spelling in (
                     rel.removesuffix(".md"),
-                    rel.removesuffix(".md").removeprefix(f"{kb}/"),
+                    _below_managed_root(rel.removesuffix(".md")),
                     path.stem,
                     title,
                     *_strings(frontmatter.get("aliases")),
@@ -1236,11 +1261,11 @@ def _page_entry(
             if normalize(match)
         )
     )
-    head = rel.removeprefix(f"{kb}/").split("/", 1)[0]
+    head = _below_managed_root(rel).split("/", 1)[0]
     projects = (
         tuple(find_corpus.all_projects(frontmatter)) if head not in _RAW_MATERIAL_FOLDERS else ()
     )
-    kind = _page_anchor_kind(rel, frontmatter, kb=kb, conventions=conventions)
+    kind = _page_anchor_kind(rel, frontmatter, conventions=conventions)
     anchor: dict[str, Any] | None = None
     if kind is not None and not is_navigation_page(path):
         sections = _sections(page.body)
@@ -1354,11 +1379,10 @@ def _walk_page_entries(
     outbound: dict[str, tuple[str, ...]] = {}
     names: dict[str, list[str]] = {}
     project_members: dict[str, list[tuple[str, str, bool]]] = {}
-    kb = managed_root_rel()
-    kb_root = Path(vault_root) / kb
+    kb_root = managed_root(Path(vault_root))
     filler = activation_conventions.shipped_conventions().conventions.referential_filler
     # An entry is derived under these, so a walk under others reuses none.
-    context = (kb, conventions)
+    context = (managed_state(), conventions)
     vault_key = _vault_key(vault_root)
     previous: dict[str, tuple[tuple[Any, ...], _PageEntry]] = {}
     if reuse:
@@ -1385,8 +1409,10 @@ def _walk_page_entries(
         foreground_priority.check_cancelled()
         folder = folders.get(path.parent)
         if folder is None:
-            folder = folders[path.parent] = path.parent.relative_to(vault_root).as_posix()
-        rel = f"{folder}/{path.name}"
+            folder = path.parent.relative_to(vault_root).as_posix()
+            # A page at the vault root has no folder in front of its name.
+            folder = folders[path.parent] = "" if folder == "." else folder
+        rel = f"{folder}/{path.name}" if folder else path.name
         stored = stored_signatures.get(rel)
         # Taken before the read: a change after it moves the key the next walk sees. A stored page
         # keys on its stored signature, which a commit moves whatever its file shows (a revision has
@@ -1406,7 +1432,7 @@ def _walk_page_entries(
             if page is None:
                 continue
             entry = _page_entry(
-                path, rel, page, kb=kb, conventions=conventions, filler=filler, stored=stored
+                path, rel, page, conventions=conventions, filler=filler, stored=stored
             )
         if key is not None:
             current[rel] = (key, entry)
@@ -1574,7 +1600,7 @@ def page_anchor_kind(
 ) -> str | None:
     """`_page_anchor_kind` for a caller that holds a page's stored type and tags, not its frontmatter."""
     return _page_anchor_kind(
-        rel, {"type": page_type, "tags": list(tags)}, kb=managed_root_rel(), conventions=conventions
+        rel, {"type": page_type, "tags": list(tags)}, conventions=conventions
     )
 
 
@@ -1584,14 +1610,14 @@ def _folded_relationship(frontmatter: Mapping[str, Any]) -> str:
     return normalize(value) if isinstance(value, str) else ""
 
 
-def is_entity_page(rel: str, frontmatter: Mapping[str, Any], *, kb: str) -> bool:
+def is_entity_page(rel: str, frontmatter: Mapping[str, Any]) -> bool:
     """Whether a vault page is an entity page: under the managed `Entities` folder with an entity-hub type."""
-    inside = rel.removeprefix(f"{kb}/")
+    inside = _below_managed_root(rel)
     return inside.split("/", 1)[0] == "Entities" and note_types.entity_hub(frontmatter.get("type"))
 
 
 def _page_anchor_kind(
-    rel: str, frontmatter: Mapping[str, Any], *, kb: str, conventions: Any
+    rel: str, frontmatter: Mapping[str, Any], *, conventions: Any
 ) -> str | None:
     """Which anchor kind a walked page is, or None when it is not an anchor.
 
@@ -1609,10 +1635,10 @@ def _page_anchor_kind(
     """
     from . import activation_conventions, vault
 
-    inside = rel.removeprefix(f"{kb}/")
+    inside = _below_managed_root(rel)
     head = inside.split("/", 1)[0]
     if head == "Entities":
-        return "entity" if is_entity_page(rel, frontmatter, kb=kb) else None
+        return "entity" if is_entity_page(rel, frontmatter) else None
     # Append-only raw material (`Sources/`, `Evidence/`) and the governance
     # trees (`_Schema`, `_Governance`, `_Adoption`) are never an anchor,
     # whatever their tags or type — a captured article or a preserved receipt
@@ -1812,6 +1838,7 @@ def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Can
                 anchor_id=f"plan:{rel}#{normalize(title)}",
                 path=item_path or rel,
                 ref=item_page,
+                row_ref=_store_row_ref(manifest, values) if writer is not None and item_page in (None, rel) else "",
                 title=title,
                 kind="plan",
                 lifecycle=normalize(values.get("lifecycle") or "active") or "active",
@@ -1824,6 +1851,16 @@ def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Can
             )
         )
     return out
+
+
+def _store_row_ref(manifest: Any, values: Mapping[str, Any]) -> str:
+    """The canonical ref of a collection-store Planning row, or empty when the row names no valid key."""
+    from .structured_collections import plan_ref
+
+    try:
+        return plan_ref(manifest.collection_id, str(values.get("plan_id") or ""))
+    except ValueError:
+        return ""
 
 
 def _planning_item_pages(vault_root: Path, manifest: Any) -> dict[str, str]:
@@ -2352,6 +2389,7 @@ _CATALOGUE_TABLES: tuple[tuple[str, tuple[str, ...], int], ...] = (
     ("anchor_categories", ("anchor_id", "category"), 2),
     ("anchor_entity_types", ("anchor_id", "entity_type"), 1),
     ("anchor_relationships", ("anchor_id", "relationship"), 1),
+    ("anchor_rows", ("anchor_id", "row_ref"), 1),
     ("anchor_links", ("anchor_id", "other_path", "relation_type", "direction"), 4),
     ("anchor_term_rows", ("anchor_id", "term"), 2),
     ("page_names", ("name", "path"), 2),
@@ -2384,6 +2422,7 @@ def _catalogue_rows(
         "anchor_categories": {(c.anchor_id, category) for c in candidates for category in c.categories},
         "anchor_entity_types": {(c.anchor_id, c.entity_type) for c in candidates if c.entity_type},
         "anchor_relationships": {(c.anchor_id, c.relationship) for c in candidates if c.relationship},
+        "anchor_rows": {(c.anchor_id, c.row_ref) for c in candidates if c.row_ref},
         "anchor_links": {
             (anchor_id, *row) for anchor_id, rows in edges.items() if anchor_id in held for row in rows
         },
@@ -2514,6 +2553,10 @@ class WorkingSetIndex:
         conn.execute(
             "CREATE TABLE IF NOT EXISTS anchor_relationships "
             "(anchor_id TEXT PRIMARY KEY, relationship TEXT NOT NULL)"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS anchor_rows "
+            "(anchor_id TEXT PRIMARY KEY, row_ref TEXT NOT NULL)"
         )
         conn.execute(
             "CREATE TABLE IF NOT EXISTS anchor_links ("
@@ -2828,6 +2871,7 @@ class WorkingSetIndex:
         relationships = dict(
             conn.execute("SELECT anchor_id, relationship FROM anchor_relationships").fetchall()
         )
+        row_refs = dict(conn.execute("SELECT anchor_id, row_ref FROM anchor_rows").fetchall())
         terms: dict[str, list[str]] = {}
         for anchor_id, term in conn.execute(
             "SELECT anchor_id, term FROM anchor_term_rows ORDER BY anchor_id, term"
@@ -2868,6 +2912,7 @@ class WorkingSetIndex:
                     & anchor_paths,
                     entity_type=str(entity_types.get(anchor_id) or ""),
                     relationship=str(relationships.get(anchor_id) or ""),
+                    row_ref=str(row_refs.get(anchor_id) or ""),
                 )
             )
         return tuple(out)
@@ -3188,11 +3233,13 @@ class WorkingSetIndex:
         aliases = grouped("anchor_aliases", "alias")
         categories = grouped("anchor_categories", "category")
         terms = grouped("anchor_term_rows", "term")
+        row_refs = grouped("anchor_rows", "row_ref")
         return [
             _Candidate(
                 anchor_id=anchor_id, path=path, ref=ref, title=title, kind=kind, lifecycle=lifecycle,
                 signature=signature, aliases=aliases.get(anchor_id, ()), terms=terms.get(anchor_id, ()),
                 categories=categories.get(anchor_id, ()), source_signature=source_signature,
+                row_ref=next(iter(row_refs.get(anchor_id, ())), ""),
             )
             for anchor_id, path, ref, title, kind, lifecycle, signature, source_signature in rows
         ]

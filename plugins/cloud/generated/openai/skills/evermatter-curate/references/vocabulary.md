@@ -61,9 +61,10 @@ refusal or an invalid proposal is not a save.
 
 When a promotion's evidence comes from one domain, check that domain's register for a key you can reuse.
 Use `schema.inspect` with `subject="vocabulary-topics"` and `context={"domain": "<domain-key>"}`.
-After the promotion commits, inspect and preview a tie in `vocabulary-topics`. Set its `registry`, `key`
-and `topics` attributes to the registry, the saved key and the domain key. Save the tie in the promoted
-entry's registry scope. For vocabulary that applies across domains, keep the entry global.
+After the promotion commits, call `schema.inspect` with `subject="vocabulary-topics"` for its `content_hash`.
+Then call `schema.save` with that hash as `expected_hash`. Set the tie's `registry`, `key` and `topics`
+attributes to the registry, the saved key and the domain key. Use the promoted entry's registry scope in both
+calls. For vocabulary that applies across domains, keep the entry global.
 
 ## Answering a vocabulary item
 

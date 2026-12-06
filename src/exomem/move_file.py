@@ -676,7 +676,7 @@ def iter_inbound_rewrites(
                 if error.code == "APPEND_ONLY" and not identified:
                     reason = (
                         f"updating inbound wikilinks would rewrite {rel} in append-only "
-                        f"{append_tree}/, and {old_rel} has no `exomem_id` to prove that a "
+                        f"{append_tree}/, and {old_rel} has no identity to prove that a "
                         "repointed link still names it. Retry with `update_wikilinks=false` to "
                         "preserve exact bytes and run final-corpus semantic evaluation."
                     )
@@ -1288,9 +1288,11 @@ def _move_file_local(
     # Scan inbound links BEFORE the move, while the old path still exists.
     stored_check: store_targets.InboundCheck | None = None
     if store_writer is not None and update_wikilinks:
-        # The store's links and the disk's, each once; the commit binds the store's linking pages.
-        stored_check = store_targets.inbound_links(vault_root, [old_rel])[old_rel]
-        inbound = list(stored_check.links)
+        # The store's links and the disk's, each once; the commit binds the store's linking pages. A
+        # limited mover that rewrites for itself reads its linking pages through its governed views.
+        own_view = _referrer_proof is None and referrer_visible is not None
+        stored_check = store_targets.inbound_links(vault_root, [old_rel], governed=own_view)[old_rel]
+        inbound = list(stored_check.links if stored_check.released is None else stored_check.released)
     else:
         inbound = (
             find_inbound_wikilinks(
@@ -1299,7 +1301,7 @@ def _move_file_local(
             if update_wikilinks
             else []
         )
-    if referrer_visible is not None:
+    if referrer_visible is not None and (stored_check is None or stored_check.released is None):
         inbound = [hit for hit in inbound if referrer_visible(hit.path)]
     # Pages that cite the moved paths in prose come from the catalogue, never from a walk.
     mention_lookup = (
@@ -1724,9 +1726,9 @@ def _move_file_local(
                     ) from error
 
             if validate_only:
-                if not (preview or _caller_judges_contract):
-                    # A curation plan seals this validation, so a step that validates is one
-                    # whose contract its commit accepts.
+                if not _caller_judges_contract:
+                    # A preview, and a validation that a curation plan seals, refuse what the
+                    # commit refuses, so a move that validates is one whose contract accepts it.
                     semantic_writes.refuse_blocked_move(preflight)
                 if store_writer is not None:
                     # Prepared as the commit prepares it, so a move that validates is one whose

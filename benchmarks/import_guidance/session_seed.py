@@ -25,6 +25,7 @@ The process prints one JSON line: the graph state it saw and the seconds it took
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import subprocess
@@ -96,7 +97,9 @@ def main(seed: Path, vault: Path, product_root: Path, ready_graph: bool = False)
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from membench.outcome.incidents.arm_side import lay_seed_dir
 
-    init_vault(vault)
+    # The case seeds are trees of a `nested` vault. An arm from before the `root` layout takes no layout and makes `nested`.
+    layout = {"vault_layout": "nested"} if "vault_layout" in inspect.signature(init_vault).parameters else {}
+    init_vault(vault, **layout)
     stored = store_manifests(seed) if os.environ.get(OPERATOR_ENV) else []
     lay_seed_dir(seed, vault / kb_dirname(), skip=stored)
     for manifest in stored:

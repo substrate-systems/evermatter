@@ -20,6 +20,7 @@ from test_working_set_withheld_twins import _withhold
 from exomem import (
     context_views,
     lexstore,
+    memory_refs,
     read_next_action,
     served_context,
     stance,
@@ -313,6 +314,48 @@ def test_unavailable_replacement_lookup_does_not_reuse_held_stance(stance_vault,
     after = invoke_command(recall, stance_vault, turn="Keep a source", continuity=before["continuity"])
     assert after["stance"]["state"] == "unavailable"
     assert after["stance"]["items"] == [] and after["stance"]["generation"] is None
+
+
+def test_stance_survives_a_managed_restart_on_an_inherited_graph_sidecar(stance_vault, monkeypatch):
+    """After a restart's startup proof, recall serves stance from the inherited link graph.
+
+    The sidecar's stored recall checkpoint names the process that built it. Before
+    the fix, live-only readers refused it, so the stance block stayed "unavailable"
+    until some vault edit republished the graph. The sidecar itself stays unwritten,
+    so another server on the same vault keeps its lineage.
+    """
+    from test_graph_inherited_sidecar_proof import _seed_live_freshness
+
+    from exomem import commands, epistemic_graph, freshness, readiness, working_set_runtime
+    from exomem.writer_lease import invoke_command
+
+    monkeypatch.setenv("EXOMEM_ACTIVATION_PACKET", "maps")
+    recall = next(command for command in commands.PRODUCT_COMMANDS if command.name == "activate_context")
+    before = invoke_command(recall, stance_vault, turn="Keep a source")
+    assert before["stance"]["state"] == "ready"
+    sidecar = epistemic_graph.sidecar_path(stance_vault)
+    built = sidecar.stat().st_mtime_ns, sidecar.read_bytes()
+
+    # The restart, in the server's order: fence, warm-up adoption, startup proof.
+    _reset_caches()
+    working_set_runtime.reset_caches_for_tests()
+    freshness.clear()
+    epistemic_graph.clear_snapshot_proofs()
+    epistemic_graph.clear_publication_memos()
+    _seed_live_freshness(stance_vault)
+    epistemic_graph.require_startup_source_proof(stance_vault)
+    graph = epistemic_graph.EpistemicGraphIndex(stance_vault)
+    adoption = graph.adopt_published_snapshot()
+    assert adoption.adopted, adoption.reason
+    assert graph.validate_startup_snapshot() is True
+
+    # A managed reader never falls back to the standalone self-proof.
+    monkeypatch.setattr(readiness, "runtime_managed", lambda: True)
+    after = invoke_command(recall, stance_vault, turn="Keep a source")
+    block = after["stance"]
+    assert block["state"] == "ready"
+    assert [item["text"] for item in block["items"]] == ["Keep a source for each claim."]
+    assert (sidecar.stat().st_mtime_ns, sidecar.read_bytes()) == built
 
 
 def test_cross_page_replacement_lands_on_a_vault_defined_heading(stance_vault):
@@ -831,7 +874,7 @@ def test_identified_stance_page_is_served_on_a_store_enrolled_vault(stance_vault
     assert [item["text"] for item in packet["stance"]["items"]] == [
         "Keep a source for each claim.", "Prefer prose over lists.",
     ]
-    assert all(item["ref"].startswith("exomem://memory/") for item in packet["stance"]["items"])
+    assert all(item["ref"].startswith(memory_refs.REF_PREFIX) for item in packet["stance"]["items"])
 
 
 def test_a_vault_budget_caps_the_stance_lines(stance_vault):

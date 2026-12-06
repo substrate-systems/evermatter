@@ -10,6 +10,7 @@ every other path.
 
 from __future__ import annotations
 
+import functools
 import os
 import sqlite3
 import threading
@@ -21,14 +22,17 @@ from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING, TypeVar, overload
 
+from rpds import HashTrieMap, HashTrieSet
+
 from .. import find_corpus, request_budget, reserved_paths, semantic_index, vault
 from ..collection_store import connection, runtime, schema
 from ..governance import trusted_views
-from ..kbdir import managed_root_rel
-from . import governed_views, mode, ownership
+from ..held_fs import vault_name_key
+from ..kbdir import managed_state
+from . import governed_views, kept, mode, ownership
 
 if TYPE_CHECKING:
-    from ..governance.admitted_view import AdmittedView
+    from ..governance.admitted_view import AdmittedView, PageCut
     from ..governance.principal import RequestPrincipal
 
 NOT_ACTIVE = "VAULT_STORE_NOT_ACTIVE"
@@ -100,6 +104,16 @@ class _PageBatch:
     metadata: dict[str, PageMeta]
     current: int = -1
     bodies: dict[str, bytes] = field(default_factory=dict)
+
+
+def audit_point(conn: Connection) -> int:
+    """The last audit row that ``conn``'s transaction sees: the store's canonical commit point.
+
+    Every commit that changes a page's bytes writes a row, and so do a migration and a
+    rollback, whichever process or release wrote them. The key is ``AUTOINCREMENT`` on an
+    append-only table, so the point never goes back within one store.
+    """
+    return conn.execute("SELECT COALESCE(MAX(seq), 0) FROM store_audit").fetchone()[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,15 +306,8 @@ class StoreSnapshot:
         return tuple(PageMeta(*row) for row in rows)
 
     def audit_point(self) -> int:
-        """The last audit row that this snapshot sees: the store's canonical commit point.
-
-        Every commit that changes a page's bytes writes a row, and so do a migration and a
-        rollback, whichever process or release wrote them. The key is ``AUTOINCREMENT`` on an
-        append-only table, so the point never goes back within one store.
-        """
-        return self.connection.execute(
-            "SELECT COALESCE(MAX(seq), 0) FROM store_audit"
-        ).fetchone()[0]
+        """The last audit row that this snapshot sees: the store's canonical commit point (``audit_point``)."""
+        return audit_point(self.connection)
 
     def pages_changed_since(
         self, point: int, *, rows: int = AUDIT_ROWS_PER_READ,
@@ -337,8 +344,13 @@ class StoreSnapshot:
             (prefix, min(upper, before) if before is not None else upper, limit),
         )
 
-    def index_folder_counts(self, directories: tuple[str, ...]) -> Iterator[tuple[str, str, int]]:
-        """Each area's direct Markdown count per parent, including parents with only indexes."""
+    def index_folder_counts(
+        self, directories: tuple[str, ...], keep: Callable[[str], bool] | None = None,
+    ) -> Iterator[tuple[str, str, int]]:
+        """Each area's direct Markdown count per parent, including parents with only indexes.
+
+        With ``keep``, only the paths it admits count, and a parent that holds none of them is absent (D9).
+        """
         for directory in directories:
             # "/" sorts immediately before "0". Bound the scan to the area's children.
             prefix, upper = directory + "/", directory + "0"
@@ -350,6 +362,8 @@ class StoreSnapshot:
                     (lower, upper, KEYS_PER_QUERY),
                 ).fetchall()
                 for (path,) in rows:
+                    if keep is not None and not keep(path):
+                        continue
                     parent, slash, leaf = path.rpartition("/")
                     folder = parent + slash
                     counted = leaf.endswith(".md") and leaf != "index.md"
@@ -519,6 +533,51 @@ class StoreSnapshot:
         return found
 
 
+def _name_key(path: str) -> str | None:
+    """The key of a Markdown page's file name without `.md` (`vault_name_key`), or None for any other path."""
+    leaf = path.rpartition("/")[2]
+    return vault_name_key(leaf[: -len(".md")]) if ownership.is_markdown(leaf) else None
+
+
+def _build_names(view: StoreSnapshot) -> HashTrieMap[str, HashTrieSet[str]]:
+    # The raw table, not a governed view: every page holds its name, whatever the writer may see.
+    names: dict[str, HashTrieSet[str]] = {}
+    for (path,) in view.connection.execute("SELECT path FROM store_pages"):
+        key = _name_key(path)
+        if key is not None:
+            names[key] = names.get(key, HashTrieSet()).insert(path)
+    return HashTrieMap(names)
+
+
+def _step_names(
+    names: HashTrieMap[str, HashTrieSet[str]], delta: kept.PathDelta
+) -> HashTrieMap[str, HashTrieSet[str]]:
+    for path in delta.removed:
+        key = _name_key(path)
+        if key is not None and path in names.get(key, ()):
+            left = names[key].remove(path)
+            names = names.insert(key, left) if len(left) else names.remove(key)
+    for path in delta.added:
+        key = _name_key(path)
+        if key is not None:
+            names = names.insert(key, names.get(key, HashTrieSet()).insert(path))
+    return names
+
+
+_NAMES = kept.Kept(_build_names, _step_names)
+
+
+def page_names(vault_root: Path, view: StoreSnapshot) -> HashTrieMap[str, HashTrieSet[str]]:
+    """The paths of the Markdown pages at `view`'s revision, grouped by the key of their file name without `.md`.
+
+    The store indexes a page by its path and by no name key, so the first call for a store revision reads
+    the path index once, and this process then keeps the answer: its own commits move it (`kept`), so a
+    create asks about a name without reading the index. A page that a commit stored counts at once, so a
+    collision check reads the store and not the projection. Do not change the result: it is shared.
+    """
+    return _NAMES.at(vault_root, view)
+
+
 @dataclass(frozen=True, slots=True)
 class Listing:
     """The store's names below one folder, relative to it."""
@@ -579,7 +638,7 @@ def corpus_member(rel: str, scope: str) -> bool:
     """Whether the corpus of ``scope`` ("kb" or "vault") holds this stored page, as a walk of the
     disk would.
 
-    The Knowledge Base corpus is ``find_corpus.walk_md`` over that folder; the vault corpus is
+    The managed root corpus is ``find_corpus.walk_md`` over that folder; the vault corpus is
     ``vault.walk_vault_md``. The two differ in their anchor and in the folders they skip.
     """
     return find_corpus.kb_walk_member(rel) if scope == "kb" else walk_member(rel)
@@ -880,7 +939,7 @@ def vault_triple(conn: Connection, revision: int) -> tuple[int, int, str]:
 
 
 def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, str]:
-    count, rows = conn.execute(statement).fetchone()
+    count, rows = conn.execute(statement.format(pages=trusted_views.source(conn, "pages_scopes"))).fetchone()
     return (count, revision, f"store:{revision}:{rows}:parser:{semantic_index.PARSER_VERSION}")
 
 
@@ -888,11 +947,11 @@ def _triple(conn: Connection, statement: str, revision: int) -> tuple[int, int, 
 #: ``pages_vault``), with the revision that the catalogue's triggers give its rows.
 _KB_PAGES = (
     "SELECT COUNT(*), (SELECT value FROM meta WHERE key = 'frequency_revision') "
-    "FROM pages WHERE in_kb = 1"
+    "FROM {pages} WHERE in_kb = 1"
 )
 _VAULT_PAGES = (
     "SELECT COUNT(*), (SELECT value FROM meta WHERE key = 'frequency_revision') "
-    "FROM pages WHERE in_vault = 1"
+    "FROM {pages} WHERE in_vault = 1"
 )
 
 
@@ -1410,15 +1469,15 @@ def owned_as_pages(vault_root: Path, rels: Iterable[str]) -> Mapping[str, bool]:
     """Whether ownership makes each path of ``rels`` a page, by path.
 
     Inside this thread's store request each path is classified once for the whole request.
-    Ownership is a pure function of the path, the Knowledge Base folder name, the collection layers
-    and the reserved registry, none of which a request changes; the folder name is part of the key.
+    Ownership is a pure function of the path, the managed root (its name and unmanaged entries), the collection layers
+    and the reserved registry, none of which a request changes; the managed root is part of the key.
     """
     wanted = list(rels)
     memo = request_memo(vault_root)
     page = ownership.Ownership.PAGE
     if memo is None:
         return {rel: owner is page for rel, owner in ownership.classify_many(wanted).items()}
-    known = memo.setdefault((__name__, "page", managed_root_rel()), {})
+    known = memo.setdefault((__name__, "page", managed_state()), {})
     missing = [rel for rel in wanted if rel not in known]
     if missing:
         known.update((rel, owner is page) for rel, owner in ownership.classify_many(missing).items())
@@ -1611,6 +1670,116 @@ def held_lookup(vault_root: Path, rels: Iterable[str]) -> Callable[[str], bool |
 def in_request(vault_root: Path) -> bool:
     """Whether this thread reads inside a request snapshot of this vault, which binds the request's caller."""
     return request_memo(vault_root) is not None
+
+
+def page_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> PageCut | None:
+    """The current caller's page cut at `floor` for this request (D9), or None when its reader keeps its own filter.
+
+    None outside a request snapshot of this vault, while the store's admission rows are behind, for an unfiltered
+    caller, and for a view that withholds every page at once (`governed_views.page_cut`). The caller is the one bound
+    now, so a purpose that the request declared after it began decides the cut; `purpose` names one that the reader
+    holds explicitly. A worker thread of the request reads the same cut, at the request's revision.
+    """
+    from ..governance.principal import effective_principal
+
+    root = Path(vault_root)
+    scope = _REQUEST.get()
+    if scope is None or scope.root != root:
+        return None
+    with snapshot(root) as view:
+        # Building the view reads the admission rows, so their state is checked first.
+        if governed_views.admission_rows_behind(view.connection):
+            return None
+        with view.governed(principal=effective_principal(), purpose=purpose) as conn:
+            return governed_views.page_cut(conn, floor)
+
+
+def caller_unfiltered(vault_root: Path, *, purpose: str | None = None) -> bool:
+    """Whether the current caller reads every page that the store holds at full release in this request.
+
+    False outside a request snapshot of this vault and while the store's admission rows are behind, since then the
+    store cannot say.
+    """
+    from ..governance.principal import effective_principal
+
+    root = Path(vault_root)
+    scope = _REQUEST.get()
+    if scope is None or scope.root != root:
+        return False
+    with snapshot(root) as view:
+        if governed_views.admission_rows_behind(view.connection):
+            return False
+        with view.governed(principal=effective_principal(), purpose=purpose) as conn:
+            return governed_views.unfiltered(conn)
+
+
+class SidecarCut:
+    """A request's page cut as a reader of a sidecar file applies it (D9): a sidecar has no governed view.
+
+    A row of a page that the store holds serves only when the cut admits the page. A row of any other path (a file
+    outside the store, a Records item, a page that the store no longer holds) is its reader's own to decide, as it
+    was before the cut. Each answer is a set lookup, so no page that the store holds costs a release decision.
+    """
+
+    def __init__(self, vault_root: Path, cut: PageCut, revision: int) -> None:
+        self._root = Path(vault_root)
+        self.cut = cut
+        #: What a memo of a reader's cut work is keyed on, never the caller: the cut's content and the revision whose
+        #: pages `withheld` names.
+        self.key = (cut.digest, revision)
+
+    @functools.cached_property
+    def withheld(self) -> frozenset[str]:
+        """The pages that the store holds and the cut leaves out, read once for each request and cut."""
+        memo = request_memo(self._root)
+        key = ("sidecar_cut_withheld", self.cut.digest)
+        held = None if memo is None else memo.get(key)
+        if held is None:
+            with snapshot(self._root) as view:
+                held = view.page_paths() - self.cut.paths
+            if memo is not None:
+                memo[key] = held
+        return held
+
+    def keeps(self, path: str) -> bool:
+        """Whether the cut leaves a row of `path` to serve; a path outside the store's pages is its reader's."""
+        return path in self.cut.paths or path not in self.withheld
+
+    def decides(self, path: str) -> bool:
+        """Whether the cut alone decides `path`: a page that the store holds."""
+        return path in self.cut.paths or path in self.withheld
+
+    def admits(self, path: str, check: Callable[[str], bool]) -> bool:
+        """Whether a row of `path` serves: the cut decides a page that the store holds, `check` any other path."""
+        return path in self.cut.paths or (path not in self.withheld and bool(check(path)))
+
+
+def sidecar_cut(vault_root: Path, floor: str, *, purpose: str | None = None) -> SidecarCut | None:
+    """The current caller's `page_cut` at `floor` as a sidecar reader applies it, or None when the reader keeps its
+    own filter (an unfiltered caller, no request, admission rows behind, or a view that withholds every page)."""
+    cut = page_cut(vault_root, floor, purpose=purpose)
+    if cut is None:
+        return None
+    with snapshot(vault_root) as view:
+        return SidecarCut(vault_root, cut, view.revision)
+
+
+def cut_admitted(
+    vault_root: Path, cut: PageCut, paths: Iterable[str], check: Callable[[str], bool],
+) -> set[str]:
+    """The paths of `paths` that `cut` admits, and those that the store holds no page at and `check` admits.
+
+    The cut alone decides a page that the store owns. A path that it does not own (a file outside the store, an
+    artifact) keeps its reader's own check (D9). Ownership is read only for the paths outside the cut.
+    """
+    wanted = set(paths)
+    admitted = wanted & cut.paths
+    rest = wanted - admitted
+    if rest:
+        with snapshot(vault_root) as view:
+            owned = view.held_pages(rest)
+        admitted.update(path for path in rest - owned if check(path))
+    return admitted
 
 
 def request_memo(vault_root: Path) -> dict | None:

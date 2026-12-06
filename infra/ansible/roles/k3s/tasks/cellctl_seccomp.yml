@@ -1,0 +1,38 @@
+---
+# Prevents: cellctl's Pod starting under a seccomp profile its node does not hold. The
+# chart's cellctl.seccompProfile=Localhost selects the node label below, so the Pod lands
+# only on a node where this role put the exact file; the label comes after the file, and
+# only on x86_64, the one architecture the profile covers. Fires wrongly: only when the
+# role has not run on any node, which leaves a Localhost cellctl Pending while the cells
+# keep serving.
+- name: Install cellctl's seccomp profile and label the node that holds it
+  when: ansible_facts['architecture'] == 'x86_64'
+  block:
+    # K3s's kubelet root stays /var/lib/kubelet (no root-dir argument in k3s_kubelet_args),
+    # and the kubelet reads a Localhost profile from its seccomp directory.
+    - name: Create the directory for Evermatter's seccomp profiles
+      ansible.builtin.file:
+        path: "{{ k3s_cellctl_seccomp_file | dirname }}"
+        state: directory
+        owner: "{{ k3s_cellctl_seccomp_owner }}"
+        group: "{{ k3s_cellctl_seccomp_group }}"
+        mode: "0755"
+
+    - name: Install cellctl's seccomp profile
+      ansible.builtin.copy:
+        src: "{{ k3s_cellctl_seccomp_source }}"
+        dest: "{{ k3s_cellctl_seccomp_file }}"
+        owner: "{{ k3s_cellctl_seccomp_owner }}"
+        group: "{{ k3s_cellctl_seccomp_group }}"
+        mode: "0644"
+
+    # NodeRestriction stops a kubelet from setting this label on its own Node, so the
+    # server applies it, as it does the custody labels (node_custody_labels.yml).
+    - name: Label the node that holds cellctl's seccomp profile
+      ansible.builtin.command:
+        argv: >-
+          {{ k3s_custody_kubectl
+             + ['label', 'node', k3s_custody_node_name, k3s_cellctl_seccomp_label ~ '=installed', '--overwrite'] }}
+      delegate_to: "{{ k3s_server_host }}"
+      register: k3s_cellctl_seccomp_labeled
+      changed_when: "'not labeled' not in k3s_cellctl_seccomp_labeled.stdout"

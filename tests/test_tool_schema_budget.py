@@ -118,7 +118,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `upload_files` declares an Evidence file name with an exact size for allowance admission before the ticket
 # is issued, adding 77 B; the wire measures 36,162 B and the total rounds it up to 10.
 # The weak-relation preview wording also counts toward the wire budget.
-TOTAL_BUDGET = 36_190
+# `query_records.options` names `detail`, and `more` tells callers to resend the same query.
+# Each fragment reply explains how to reassemble the row.
+TOTAL_BUDGET = 36_240
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -147,7 +149,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "query_plan_items": 1050,
     # `options` names `query`, the typed version-1 query that a derived collection also answers, added 32 B on
     # 2026-11-25 (legacy arguments on a derived collection).
-    "query_records": 1330,
+    "query_records": 1380,
     "read_instructions": 780,
     "read_page": 800,
     "recall_context": 2930,

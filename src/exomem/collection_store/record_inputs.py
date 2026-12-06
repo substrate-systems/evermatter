@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass, field
 
-from .. import origin_bindings, planning, provenance, record_formats, records
+from .. import context_refs, origin_bindings, planning, provenance, record_formats, records
 from .. import structured_collections as collections
 from . import connection, edit_back, link_values, related_pages, timeline, views
 
@@ -310,7 +310,9 @@ def update(writer, row, manifest, declared, arguments):
         final = links.apply(final, written=changes)
     final_body = before["body"] if body is None else body
     records._validate_body(final_body)
-    if declared.kind == "intended" and final == old_values and final_body == before["body"]:
+    # A ref that an earlier release stored in the other scheme is no change either.
+    unchanged = context_refs.stored_values(final) == context_refs.stored_values(old_values)
+    if declared.kind == "intended" and unchanged and final_body == before["body"]:
         raise collections.CollectionError("INVALID_PLAN", "Planning update does not change authored state")
     records._expect_hash(arguments["expected_container_hash"], writer._container(row), "container")
     records._expect_hash(arguments["expected_item_version"], writer._version(before), "item")

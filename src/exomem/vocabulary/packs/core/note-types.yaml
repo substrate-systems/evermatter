@@ -4,8 +4,11 @@
 #
 # `role` is the note-type role: compiled, entity, source, evidence or collection. A type
 # without a role matches no role predicate. Only this pack declares `collection`, on the
-# type of a structured collection's manifest page. A compiled type declares its one
-# `Notes/<Name>` folder. `time_bounded` marks a compiled type whose pages
+# type of a structured collection's manifest page. `folder` names the type's area: a single
+# folder name whose parent the vault's layout supplies. A compiled type declares its
+# area, and a source, evidence or entity type may declare an area. A vault's overlay may
+# spell a compiled area `Notes/<Name>` too; both spellings read as the same area.
+# `time_bounded` marks a compiled type whose pages
 # record one bounded period; `sources: required` marks a type whose pages
 # must cite their sources. `partition` names what splits the type's folder into
 # sub-folders (project, domain, medium or none) and `stem` how the typed writer
@@ -32,7 +35,7 @@ entries:
     description: Findings from a research thread in one project.
     attributes:
       role: compiled
-      folder: Notes/Research
+      folder: Research
       sources: required
       partition: project
       index_row: research
@@ -45,7 +48,7 @@ entries:
     description: One durable conclusion and why it holds.
     attributes:
       role: compiled
-      folder: Notes/Insights
+      folder: Insights
       sources: required
       project_field: list
       claim_sections: [claim]
@@ -56,7 +59,7 @@ entries:
     description: Something that went wrong, its cause and the lesson.
     attributes:
       role: compiled
-      folder: Notes/Failures
+      folder: Failures
       sources: required
       project_field: list
       fields: [severity]
@@ -69,7 +72,7 @@ entries:
     description: A recurring structure seen across several cases.
     attributes:
       role: compiled
-      folder: Notes/Patterns
+      folder: Patterns
       sources: required
       project_field: list
       fields: [pattern_type]
@@ -83,7 +86,7 @@ entries:
     description: A bounded trial with a hypothesis and an outcome.
     attributes:
       role: compiled
-      folder: Notes/Experiments
+      folder: Experiments
       time_bounded: true
       partition: domain
       stem: started
@@ -101,7 +104,7 @@ entries:
     description: The record of one produced artifact and its reception.
     attributes:
       role: compiled
-      folder: Notes/Productions
+      folder: Productions
       time_bounded: true
       partition: medium
       stem: dated
@@ -117,7 +120,7 @@ entries:
     description: A reusable way of working, with when to use it and when not to.
     attributes:
       role: compiled
-      folder: Notes/Procedures
+      folder: Procedures
       sources: optional
       outline: *claim_outline
     guidance: >-
@@ -142,17 +145,19 @@ entries:
     description: A stable identity whose type lives in the entity-type registry.
     attributes:
       role: entity
+      folder: Entities
+      stem: slug
       claim_sections: [summary]
       required_frontmatter: [type, entity_type, status, created, updated]
       sink_exempt: true
   source:
     label: Source
     description: A raw capture that compiled pages cite.
-    attributes: {role: source, required_frontmatter: [type, source_type, captured]}
+    attributes: {role: source, folder: Sources, stem: dated, required_frontmatter: [type, source_type, captured]}
   evidence:
     label: Evidence
     description: A preserved artifact that supports a claim.
-    attributes: {role: evidence}
+    attributes: {role: evidence, folder: Evidence}
   collection:
     label: Collection
     description: A structured collection's manifest page.

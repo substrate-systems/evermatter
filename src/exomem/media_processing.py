@@ -39,7 +39,7 @@ from . import (
 )
 from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, LANGUAGE_MODE_SINGLE
 from .cli_ops import OpError
-from .kbdir import managed_root, managed_root_rel
+from .kbdir import managed_root, managed_root_label, outside_managed_root
 from .vault import (
     MISSING_CONTENT_HASH,
     VAULT_SCAN_SKIP_DIRS,
@@ -435,7 +435,7 @@ def reconcile_media(
     except ValueError as error:
         raise MediaProcessingError(
             "MEDIA_PATH_OUTSIDE_KB",
-            f"media path must resolve inside {managed_root_rel()}: {binary}",
+            f"media path must resolve inside {managed_root_label()}: {binary}",
         ) from error
     if (
         reserved_paths.classify_logical(lexical_relative).disposition
@@ -458,6 +458,8 @@ def reconcile_media(
             if not explicit:
                 return None
             raise MediaProcessingError("MEDIA_PATH_ACCESS_DENIED", "media path is not writable")
+        if _declare_reader(vault, stored.sidecar_path, media_type, rel_binary, commit_guard):
+            stored = originals.original_state(vault, binary)
         if explicit and stored.state == "evicted":
             with media_store.open_original(vault, binary):
                 return reconcile_media(vault, binary, explicit=explicit,
@@ -471,6 +473,8 @@ def reconcile_media(
             text = _read_sidecar_text(vault, stored.sidecar_path)
             if text is not None and has_completed_transcript(text, media_type=media_type):
                 _retire_completed_ocr(vault, binary, stored.sidecar_path, media_type)
+                if request is None:
+                    _undo_supplied_text(vault, stored.sidecar_path)
                 if enqueue_preview:
                     media_previews.enqueue(vault, binary, expected_sha256=stored.binary_sha256)
                 return ReconcileResult(media_type, "completed", stored.sidecar_path, None)
@@ -522,12 +526,13 @@ def reconcile_media(
         retained_identity,
     )
 
-    completed = original is not None and _completed_provenance_state(
-        original, media_type=media_type, provenance=provenance
+    page = None if original is None else _with_reader_declared(original, media_type, provenance.relative_path)
+    completed = page is not None and _completed_provenance_state(
+        page, media_type=media_type, provenance=provenance
     )
     repaired = (
-        _backfill_completed_provenance(original, provenance)
-        if completed == "repairable" and original is not None
+        _backfill_completed_provenance(page, provenance)
+        if completed == "repairable" and page is not None
         else None
     )
     pending = (
@@ -537,7 +542,7 @@ def reconcile_media(
             binary=binary,
             media_type=media_type,
             provenance=provenance,
-            original=original,
+            original=page,
         )
     )
     from . import media_previews
@@ -788,6 +793,8 @@ def reconcile_media(
             media_previews.enqueue(vault, binary, expected_sha256=provenance.sha256)
         elif preview_intent_written:
             result = replace(result, preview_intent_sha256=provenance.sha256)
+    if result is not None and result.state == "completed" and request is None:
+        _undo_supplied_text(vault, sidecar)
     if early:
         return result
 
@@ -797,6 +804,16 @@ def reconcile_media(
 
         media_store.enqueue_offload(vault, binary)
     return result
+
+
+def _undo_supplied_text(vault: Path, sidecar: Path) -> None:
+    """The reconciliation's check for an edit made in the file: a removed link that supplied the text queues
+    the recording's own transcription (`transcript_links.queue_undo`)."""
+    from . import transcript_links
+
+    content = _read_sidecar_text(vault, sidecar)
+    if content is not None:
+        transcript_links.queue_undo(vault, sidecar.relative_to(vault).as_posix(), content)
 
 
 def reconcile_all_media(
@@ -824,7 +841,7 @@ def reconcile_all_media(
     if originals.binding_for(vault) is not None:
         from . import media_store
 
-        media_store.enqueue_offloads(vault)
+        media_store.enqueue_offloads(vault, limit=limit)
     reconcile_one = reconcile_one or (
         lambda binary: reconcile_media(vault, binary, explicit=False, enqueue_preview=False)
     )
@@ -949,7 +966,8 @@ def _iter_governed_media(vault: Path, kb_root: Path):
             continue
         directories: list[Path] = []
         for child in children:
-            if child.name.startswith("."):
+            # The managed root's own listing, in a `root` vault, also holds what sits outside it.
+            if child.name.startswith(".") or (directory == kb_root and outside_managed_root(child.name)):
                 continue
             try:
                 rel = child.relative_to(vault).as_posix()
@@ -1699,7 +1717,7 @@ def _confine_to_knowledge_base(vault: Path, binary: Path) -> Path:
     except (FileNotFoundError, NotADirectoryError, OSError, ValueError) as exc:
         raise MediaProcessingError(
             "MEDIA_PATH_OUTSIDE_KB",
-            f"media path must resolve inside {managed_root_rel()}: {binary}",
+            f"media path must resolve inside {managed_root_label()}: {binary}",
         ) from exc
     if not resolved.is_file():
         raise MediaProcessingError(
@@ -1718,7 +1736,7 @@ def _confine_sidecar(vault: Path, sidecar: Path) -> None:
     except (FileNotFoundError, NotADirectoryError, OSError, ValueError) as exc:
         raise MediaProcessingError(
             "MEDIA_PATH_OUTSIDE_KB",
-            f"media sidecar must resolve inside {managed_root_rel()}: {sidecar}",
+            f"media sidecar must resolve inside {managed_root_label()}: {sidecar}",
         ) from exc
 
 
@@ -1935,6 +1953,9 @@ def _render_pending_sidecar(
         rendered = preserve.set_diarize_pin(rendered, preserve.diarize_pin(original))
         # The tracks are a declaration, not an extraction fact: new bytes keep them, as an upload does.
         rendered = preserve.set_speech_tracks_pin(rendered, preserve.declared_speech_tracks(original))
+        from . import transcript_links
+
+        rendered = transcript_links.with_kept_links(rendered, original)
     rendered = _set_fields(rendered, _pending_fields(provenance))
     if preserved_notes:
         rendered = (
@@ -2066,6 +2087,65 @@ def _has_runtime_unavailable_state(
         and frontmatter.get("processing_retryable") is True
         and frontmatter.get("processing_next_action") == next_action
     )
+
+
+def _with_reader_declared(content: str, media_type: str, relative_path: str) -> str:
+    """`content` as its capture writes it today, when the capture ran before its extension had a reader.
+
+    Such a page declares no `media_type`, and the oldest name no original either. Only the fields
+    that a reader adds change; a page that declares one, or names another file, comes back as it is.
+    """
+    frontmatter, body, raw_frontmatter = parse_frontmatter(content)
+    descriptor = frontmatter.get(originals.GOVERNANCE_COMPANION)
+    names_original = isinstance(descriptor, dict) or any(key in frontmatter for key in originals.SCALAR_POINTERS)
+    if (
+        raw_frontmatter is None
+        or "media_type" in frontmatter
+        or not _capture_owned_shape_is_valid(frontmatter)
+        or (names_original and originals.bound_path(frontmatter) != relative_path)
+    ):
+        return content
+    if isinstance(descriptor, dict):
+        # Access rules accept the original only while its descriptor's class matches its extension.
+        content = _preserve_module()._remove_frontmatter_fields(content, originals.GOVERNANCE_COMPANION.__eq__)
+        content = document_containers.annotate(content, originals.GOVERNANCE_COMPANION, {
+            **descriptor, "artifact_class": "media", "media_type": media_type,
+            "original_filename": Path(relative_path).name,
+        })
+    # Text that the page already holds came with the capture, so the reader does not replace it.
+    supplied = "upload" if _has_nonempty_extracted_text(body) else "pending"
+    return _set_fields(content, (
+        ("media_type", media_type),
+        ("evidence_file", yaml_scalar(relative_path)),
+        ("extracted_by", frontmatter.get("extracted_by", supplied)),
+    ))
+
+
+def _declare_reader(vault: Path, sidecar: Path, media_type: str, relative_path: str, commit_guard) -> bool:
+    """Commit `_with_reader_declared` for an original whose bytes are not here. Whether the page changed."""
+    content = _read_sidecar_text(vault, sidecar)
+    if content is None:
+        return False
+    declared = _with_reader_declared(content, media_type, relative_path)
+    if declared == content:
+        return False
+    from . import deferred_index
+    from .governance import catalog_publication
+
+    def commit() -> list[Path]:
+        try:
+            return _preserve_module().commit_media_sidecar_writes(
+                vault,
+                (PlannedWrite(path=sidecar, content=declared, expected_hash=content_hash(content)),),
+                post_commit_fanout=False,
+                batch_writer=batch_atomic_write,
+            )
+        except catalog_publication.CatalogCommitError as error:
+            raise MediaProcessingError(error.code, error.reason) from error
+
+    written = _committing(vault, commit_guard, "media_reader_declaration", commit)
+    deferred_index.add_full(vault, [path.relative_to(vault).as_posix() for path in written])
+    return True
 
 
 def _is_canonical_pending_shape(

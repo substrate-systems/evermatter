@@ -10,7 +10,7 @@ from dataclasses import dataclass, replace
 from itertools import islice
 from pathlib import Path
 
-from .. import context_refs, mutation_terminal, records
+from .. import mutation_terminal, records
 from . import chain, timeline, tokens, typed_storage, types, version_sources
 
 # A6 fixes the generated history page limits.
@@ -426,7 +426,7 @@ def agent_history(writer, manifest):
                                                      (manifest.collection_id, key)).fetchone()
                 if current is None:
                     # Only unrestricted readers can release an imported event with no current row metadata.
-                    identity = f"{context_refs.SCHEME}://{types.type_for_manifest(manifest).item_type}/{manifest.collection_id}/{key}"
+                    identity = governance.row_prefix(types.type_for_manifest(manifest).item_type, manifest.collection_id) + key
                     permitted = (egress.unrestricted_content_access(writer.root, writer._operation.who)
                                  and governance.content_available(
                                      legacy_event["canonical_path"], identity,
@@ -652,7 +652,11 @@ class _FileInputs:
     @property
     def digest(self):
         """One digest over every input; it moves when any of them does."""
-        return hashlib.sha256(json.dumps([self.policy.fingerprint, *self.key]).encode()).hexdigest()
+        from .. import layout
+
+        digest = hashlib.sha256(json.dumps([self.policy.fingerprint, *self.key]).encode()).hexdigest()
+        # A `root` vault reads a governance path selector through its registered areas, which no policy file holds.
+        return layout.fold_selector_identity(digest)
 
 
 def _file_inputs(root):
@@ -737,7 +741,7 @@ class PageContext:
         if meta["projects"] != self.metadata["projects"]:
             raise ValueError("canonical row project differs from its manifest")
         path = self.path if self.view_mode == "summary" else self.source if self.layout == "markdown-log" else view_path
-        subject = self.make(f"{context_refs.SCHEME}://{self.declared.item_type}/{self.manifest.collection_id}/{key}",
+        subject = self.make(governance.row_prefix(self.declared.item_type, self.manifest.collection_id) + key,
                             row_id, path, self.declared.item_type, raw, version, digest, "row")
         self.subjects[row_id] = subject
         while len(self.subjects) > 128:

@@ -1295,12 +1295,17 @@ def evaluate_local_core_gates(
 
 
 def render_exomem(manifest: dict[str, Any], root: Path) -> RenderedCorpus:
+    from exomem import init
+    from exomem.kbdir import Layout
+
     root = Path(root)
-    shutil.copytree(
-        REPO_ROOT / "src" / "exomem" / "_scaffold",
-        root / "Knowledge Base",
-        dirs_exist_ok=True,
-    )
+    scaffold = REPO_ROOT / "src" / "exomem" / "_scaffold"
+    shutil.copytree(scaffold, root / "Knowledge Base", dirs_exist_ok=True)
+    # The corpus is a `nested` vault, so its scaffold pages hold the links that `init` writes there.
+    for page in scaffold.rglob("*.md"):
+        (root / "Knowledge Base" / page.relative_to(scaffold)).write_text(
+            init.scaffold_markdown(page, Layout.NESTED), encoding="utf-8", newline="\n"
+        )
     notes = {str(note["id"]): note for note in manifest["notes"]}
     id_to_path = {note_id: _exomem_path(note) for note_id, note in notes.items()}
     title_to_id = {str(note["title"]): note_id for note_id, note in notes.items()}
@@ -3832,6 +3837,9 @@ def run_exomem_local_core_fixture(manifest: dict[str, Any], root: Path) -> dict[
         )
 
     def durable_refs() -> tuple[dict[str, bool], dict[str, Any]]:
+        from exomem import context_refs
+
+        prefixes = tuple(f"{scheme}://" for scheme in context_refs.SCHEMES)
         path = base.root / base.id_to_path["structured-active"]
         source = path.read_text(encoding="utf-8")
         parent_ref = memory_refs.ref_from_markdown(source)
@@ -3840,7 +3848,7 @@ def run_exomem_local_core_fixture(manifest: dict[str, Any], root: Path) -> dict[
         context = commands.op_graph_context(base.root, unit_ref=unit.unit_ref, depth=0)
         return (
             {
-                "parent_ref_stable": bool(parent_ref and parent_ref.startswith("exomem://")),
+                "parent_ref_stable": bool(parent_ref and parent_ref.startswith(prefixes)),
                 "unit_ref_stable": bool(unit.unit_ref and "#decision-unit" in unit.unit_ref),
                 "exact_unit_resolves": context.get("unit_status") == "found",
             },
@@ -5259,6 +5267,9 @@ async def run_exomem_direct_probes(
         )
 
     async def durable_refs() -> tuple[dict[str, bool], dict[str, Any]]:
+        from exomem import context_refs
+
+        prefixes = tuple(f"{scheme}://" for scheme in context_refs.SCHEMES)
         payload = await recorder.call(
             "durable-refs",
             "ask_memory",
@@ -5283,8 +5294,8 @@ async def run_exomem_direct_probes(
         )
         return (
             {
-                "parent_ref_stable": parent_ref.startswith("exomem://"),
-                "unit_ref_stable": unit_ref.startswith("exomem://") and "#" in unit_ref,
+                "parent_ref_stable": parent_ref.startswith(prefixes),
+                "unit_ref_stable": unit_ref.startswith(prefixes) and "#" in unit_ref,
                 "exact_unit_resolves": exact.get("status") == "found",
             },
             {"parent_ref": parent_ref or None, "unit_ref": unit_ref},

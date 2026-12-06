@@ -395,12 +395,10 @@ def _transcript(subtitle_path: Path | None) -> tuple[str | None, str | None]:
         for b in webvtt.parse_fragment(subtitle_path.read_bytes())
         if isinstance(b, webvtt.CueBlock)
     ]
-    segments: list[tuple[float, float, str, str | None]] = []
-    for cue in cues:
-        text = " ".join(clean_html(cue.text).split())
-        if text and not (segments and segments[-1][2] == text):
-            segments.append((cue.start / _CUE_CLOCK_HZ, cue.end / _CUE_CLOCK_HZ, text, None))
-    lines = semantic_segments.render_timed_lines(segments)
+    lines = semantic_segments.render_timed_lines(semantic_segments.without_held_lines([
+        (cue.start / _CUE_CLOCK_HZ, cue.end / _CUE_CLOCK_HZ, " ".join(clean_html(cue.text).split()), None)
+        for cue in cues
+    ]))
     if not lines:
         return None, "the caption track holds no text"
     if len(lines) > client_artifacts.MAX_TRANSCRIPTION_CHARS:

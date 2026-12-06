@@ -8,6 +8,7 @@ generated vault in store mode, with the store thread's writer bound.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 import threading
@@ -43,7 +44,7 @@ from exomem import (
 )
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
-from exomem.collection_store import connection, runtime
+from exomem.collection_store import connection, runtime, schema
 from exomem.vault_store import (
     derivation,
     derive,
@@ -1199,7 +1200,8 @@ def test_a_failed_batch_is_not_taken_whole_again_on_each_turn_of_the_store_threa
 def test_a_check_beside_many_failed_pages_parses_each_of_them_once(served, writer, monkeypatch):  # noqa: F811
     """More pages whose derivation used up its attempts than one check reads, which stay queued for
     good while they fail: each check that reads every pending page parsed all of them again. Each
-    parses at most once for as long as the page is unchanged, and a page that changed is read anew."""
+    parses at most once for as long as the page is unchanged, and a page that changed is read anew.
+    A check by id reads only the pages whose commits recorded a claim to it, and these claim none."""
     save(served, HARBOUR, SMALL_TEXT.replace("Small", "Harbour"))
     failed = [f"Knowledge Base/Notes/Stuck {number}.md" for number in range(derivation.UNDERIVED_CAP + 44)]
     commit_pending_pages(served, writer, monkeypatch, len(failed), "Stuck")
@@ -1214,7 +1216,7 @@ def test_a_check_beside_many_failed_pages_parses_each_of_them_once(served, write
         memory_refs.store_owners_by_prefix(served, "a")
 
     assert sorted(links) == sorted(failed), "a check parsed a failed page's links more than once"
-    assert sorted(identities) == sorted(failed), "a check parsed a failed page's identity more than once"
+    assert identities == [], "a check by id parsed failed pages that claim no id"
 
     # A save to one of them changes its bytes: a check that served the old parse would miss its link.
     with monkeypatch.context() as patch:
@@ -1366,7 +1368,8 @@ def test_a_reader_does_not_wait_for_a_write_that_committed_after_it_began(
     def search():
         with read.request_snapshot(served, catch_up=True), read.snapshot(served) as view:
             seen.extend(path for (path,) in view.connection.execute(
-                "SELECT path FROM pages WHERE path IN (?, ?)", (SMALL, later)
+                f"SELECT path FROM {lexstore.lexical_source(view.connection, 'pages')} WHERE path IN (?, ?)",
+                (SMALL, later),
             ))
         answered.set()
 
@@ -1390,3 +1393,41 @@ def test_a_reader_does_not_wait_for_a_write_that_committed_after_it_began(
 
     assert answered_first == [True], "the reader waited for the save that committed after it began"
     assert seen == [SMALL]
+
+
+def test_the_upgrade_records_the_ids_that_the_pages_queued_by_the_earlier_schema_claim(tmp_path, monkeypatch):
+    """Pages that wait for derivation when the store upgrades: the earlier schema recorded no claim
+    for them. A page left with no claim ('') would never show to a read by its id until its rows
+    arrive, so that read could miss it; one left unknown (NULL) makes every such read parse all the
+    waiting pages again. A reader that opens the store before its writer migrates it finds no claims
+    and reads every waiting page, as the earlier release did."""
+    tide = "6f1c8e9a-2b4d-4c3e-9a7f-1d2e3f4a5b6c"
+    pages = {
+        "Knowledge Base/Notes/Tide table.md": f"---\ntitle: Tide table\nexomem_id: {tide}\n---\n# Tide table\n".encode(),
+        "Knowledge Base/Notes/Shopping.md": b"# Shopping\n",
+    }
+    deleted = "Knowledge Base/Notes/Old tide table.md"
+    store = tmp_path / "collections.sqlite"
+    with monkeypatch.context() as earlier:
+        earlier.setattr(schema, "SCHEMA_VERSION", schema.ID_CLAIMS_SCHEMA_VERSION - 1)
+        with connection.open_writer(store, lease_check=lambda: True) as handle, handle.transaction() as tx:
+            for path, body in pages.items():
+                tx.execute(
+                    "INSERT INTO store_pages(path, body, sha256, size, revision) VALUES (?, ?, ?, ?, 1)",
+                    (path, body, hashlib.sha256(body).hexdigest(), len(body)),
+                )
+            tx.executemany(
+                "INSERT INTO store_derivation_queue(path, revision, operation, queued_at) "
+                "VALUES (?, 1, 'derive', '2026-12-05T09:00:00Z')",
+                [(path,) for path in (*pages, deleted)],
+            )
+
+    with closing(sqlite3.connect(store)) as earlier_store:
+        before = derivation.claimants(earlier_store, [tide])
+    with connection.open_writer(store, lease_check=lambda: True) as handle:
+        claims = dict(handle.connection.execute("SELECT path, claim FROM store_derivation_queue"))
+        after = derivation.claimants(handle.connection, [tide])
+
+    assert before is None
+    assert claims == {"Knowledge Base/Notes/Tide table.md": tide, "Knowledge Base/Notes/Shopping.md": "", deleted: ""}
+    assert after == ["Knowledge Base/Notes/Tide table.md"]

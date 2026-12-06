@@ -2,7 +2,7 @@
 
 Symmetric with `create_directory`. Like `delete_file`, this NEVER does
 a permanent delete: the folder is moved to
-`Knowledge Base/_trash/YYYY-MM-DD/HHMMSS-<sanitized-original-path>/`
+`<managed root>/_trash/YYYY-MM-DD/HHMMSS-<sanitized-original-path>/`
 with a `.meta.json` sidecar capturing what was trashed and why.
 
 Refuses Sources/ and Evidence/ outright (append-only). Refuses non-
@@ -834,7 +834,7 @@ def _delete_in_store(
         hashes = {page: hashlib.sha256(body).hexdigest() for page, body in stored.items()}
 
         # The links into the folder from outside it; a link between two of its pages moves with them.
-        checks = store_targets.inbound_links(root, pages)
+        checks = store_targets.inbound_links(root, pages, governed=True)
         counted = store_targets.visible_links(root, checks)
         inbound_total = 0
         inbound_samples: list[str] = []

@@ -103,6 +103,8 @@ from .published_admission import Admission, admission_of, deciding
 if TYPE_CHECKING:
     from . import note_types
     from . import unit_rows as unit_rows_module
+    from .governance.admitted_view import PageCut
+    from .graph_released import Released
     from .name_mentions import ProseRegions
     from .semantic_index import SemanticParentIndexState
 
@@ -1093,19 +1095,33 @@ def _ordered_ranking_page(
     return _OrderedRankingPage(fields, raw, json.loads(status), frontmatter_memo)
 
 
+def lexical_source(conn: sqlite3.Connection, table: str) -> str:
+    """What a statement reads for the lexical catalogue table `table` on `conn`: its trusted view on a store
+    connection, the table itself on a sidecar or a writer (`governance.trusted_views.source`).
+
+    A trusted source reads the table whole. A statement that serves a filtering caller cuts it to the pages that
+    caller is released (`_released_cut`) before any limit, count or ranking statistic, or leaves each path it
+    returns to the terminal postfilter. Writes name the table itself, on a connection that has no views.
+    """
+    from .governance import trusted_views
+
+    return trusted_views.source(conn, table)
+
+
 # Both ranking reads take the requested pages and their emitted parents that the vault holds. A page the
 # catalogue holds with a content hash has a ranking row; one that has no hash has none.
 _WANTED_PAGES_SQL = (
     "WITH requested AS (SELECT value AS path FROM json_each(?)), "
     "wanted AS (SELECT path FROM requested UNION "
-    "SELECT emitted_parent_path FROM pages WHERE path IN (SELECT path FROM requested)) "
-    "SELECT {columns} FROM wanted w CROSS JOIN pages p ON p.path = w.path WHERE p.in_vault = 1"
+    "SELECT emitted_parent_path FROM {pages} WHERE path IN (SELECT path FROM requested)) "
+    "SELECT {columns} FROM wanted w CROSS JOIN {pages} p ON p.path = w.path WHERE p.in_vault = 1"
 )
 
 
 def _wanted_page_rows(conn: sqlite3.Connection, paths: set[str], columns: str) -> list[tuple]:
     return conn.execute(
-        _WANTED_PAGES_SQL.format(columns=columns), (json.dumps(sorted(paths), ensure_ascii=False),)
+        _WANTED_PAGES_SQL.format(columns=columns, pages=lexical_source(conn, "pages")),
+        (json.dumps(sorted(paths), ensure_ascii=False),),
     ).fetchall()
 
 
@@ -1279,7 +1295,7 @@ SelectedAxisLabels = Callable[[str, tuple[str, ...]], tuple[str, list[str]]]
 
 
 def _eligibility_sql(
-    expr: Any, *, unit_missing: bool, labels: SelectedAxisLabels | None = None
+    conn: sqlite3.Connection, expr: Any, *, unit_missing: bool, labels: SelectedAxisLabels | None = None
 ) -> tuple[str, list[object]]:
     """Render one eligibility expression over `pages p` (and `semantic_units u`).
 
@@ -1301,14 +1317,14 @@ def _eligibility_sql(
     if isinstance(expr, sf.EligibilityConst):
         return ("1" if expr.value else "0"), []
     if isinstance(expr, sf.EligibilityNot):
-        sql, params = _eligibility_sql(expr.child, unit_missing=unit_missing, labels=labels)
+        sql, params = _eligibility_sql(conn, expr.child, unit_missing=unit_missing, labels=labels)
         return f"NOT ({sql})", params
     if isinstance(expr, (sf.EligibilityAll, sf.EligibilityAny)):
         joiner = " AND " if isinstance(expr, sf.EligibilityAll) else " OR "
         parts: list[str] = []
         params: list[object] = []
         for child in expr.children:
-            sql, bound = _eligibility_sql(child, unit_missing=unit_missing, labels=labels)
+            sql, bound = _eligibility_sql(conn, child, unit_missing=unit_missing, labels=labels)
             parts.append(sql)
             params.extend(bound)
         return "(" + joiner.join(parts) + ")", params
@@ -1320,7 +1336,7 @@ def _eligibility_sql(
         if axis == "unit.row_keys":
             # Authored presence is uncertain until selected interpretation; NULL survives NOT too.
             return (
-                "(CASE WHEN EXISTS(SELECT 1 FROM unit_row_keys r "
+                f"(CASE WHEN EXISTS(SELECT 1 FROM {lexical_source(conn, 'unit_row_keys')} r "
                 "WHERE r.parent_path = u.parent_path AND r.occurrence_key = u.unit_ref "
                 "AND r.row_key IN (SELECT value FROM json_each(?))) THEN NULL ELSE 0 END)",
                 [json.dumps(expr.values)],
@@ -1351,7 +1367,7 @@ def _scope_term(eligibility: Any, scope_column: str) -> str:
 
 
 def _eligibility_predicate(
-    eligibility: Any, scope_column: str, labels: SelectedAxisLabels | None = None
+    conn: sqlite3.Connection, eligibility: Any, scope_column: str, labels: SelectedAxisLabels | None = None
 ) -> tuple[str, list[object]]:
     """The whole page predicate for one `EligibilityPlan`, over `pages p`.
 
@@ -1362,12 +1378,12 @@ def _eligibility_predicate(
     evaluator short-circuits to `evaluate_filter(plan, page=page)`. A unit
     row counts unless its test is proven false (`IS NOT 0`).
     """
-    sql, params = _eligibility_sql(eligibility.expr, unit_missing=True)
+    sql, params = _eligibility_sql(conn, eligibility.expr, unit_missing=True)
     if not eligibility.has_unit_axis:
         return sql, params
-    unit_sql, unit_params = _eligibility_sql(eligibility.expr, unit_missing=False, labels=labels)
+    unit_sql, unit_params = _eligibility_sql(conn, eligibility.expr, unit_missing=False, labels=labels)
     return (
-        f"({sql}) OR EXISTS(SELECT 1 FROM semantic_units u "
+        f"({sql}) OR EXISTS(SELECT 1 FROM {lexical_source(conn, 'semantic_units')} u "
         f"WHERE u.parent_path = p.path AND u.{scope_column} = 1 AND ({unit_sql}) IS NOT 0)",
         params + unit_params,
     )
@@ -1945,6 +1961,16 @@ def _require_current_parser(conn: sqlite3.Connection) -> None:
         raise CatalogUnavailable(CatalogReadiness("stale", False, backend()))
 
 
+def _released_cut(vault_root: Path, purpose: str | None = None) -> PageCut | None:
+    """The request caller's `released_pages` cut, which serves unit text and ranks units (D9), or None when the
+    reader keeps its own release check: outside a store request, for an unfiltered caller, and while the store's
+    admission rows are behind.
+    """
+    from .vault_store import read as store_read
+
+    return store_read.page_cut(vault_root, "released_pages", purpose=purpose)
+
+
 class _SelectedUnits:
     """One lexical operation's admitted reading of the stored structural occurrences.
 
@@ -1961,34 +1987,47 @@ class _SelectedUnits:
     ) -> None:
         from . import semantic_index
         from .governance import egress
+        from .vault_store import read as store_read
 
         _require_current_parser(conn)
         # Decided on the first parent touched: a query that proposes no row
         # pays no release decision.
-        keep: list[Any] = []
+        decided: dict[str, Any] = {}
 
-        def allowed(path: str) -> bool:
-            if admitted is not None and path not in admitted:
-                return False
+        def check(path: str) -> bool:
+            if "check" not in decided:
+                decided["check"] = egress.page_release_filter(vault_root)
+            return decided["check"] is None or bool(decided["check"](path))
+
+        def allowed_many(paths: list[str]) -> dict[str, bool]:
+            wanted = [path for path in paths if admitted is None or path in admitted]
             if released is not None:
-                return path in released
-            if not keep:
-                keep.append(egress.page_release_filter(vault_root))
-            return keep[0] is None or bool(keep[0](path))
+                kept = released.intersection(wanted)
+            else:
+                if "cut" not in decided:
+                    decided["cut"] = _released_cut(vault_root)
+                # The caller's cut decides each page that the store owns; any other page keeps its check (D9).
+                cut = decided["cut"]
+                kept = (
+                    {path for path in wanted if check(path)} if cut is None
+                    else store_read.cut_admitted(vault_root, cut, wanted, check)
+                )
+            return {path: path in kept for path in paths}
 
         self.conn = conn
         self.filter_plan = filter_plan
         self.page_views: dict[str, dict[str, Any]] = {}
         self.interpretations = semantic_index.Interpretations(vault_root)
         self.parents = semantic_index.AdmittedParents(
-            self._summaries, allowed=allowed, interpretations=self.interpretations,
+            self._summaries, allowed=lambda path: allowed_many([path])[path], allowed_many=allowed_many,
+            interpretations=self.interpretations,
         )
 
     def _summaries(self, paths: list[str]) -> dict[str, Any]:
         result = {}
         view_column = "eligibility_view_json" if self.filter_plan is not None else "NULL"
         for path, raw, payload in self.conn.execute(
-                f"SELECT path, structure_json, {view_column} FROM pages "
+                f"SELECT path, structure_json, {view_column} FROM {lexical_source(self.conn, 'pages')} "
                 "WHERE path IN (SELECT value FROM json_each(?)) AND structure_json IS NOT NULL",
                 (json.dumps(paths, ensure_ascii=False),),
         ):
@@ -2137,7 +2176,7 @@ class _SelectedUnits:
         if not parents:
             return {}, set()
         rows = self.conn.execute(
-            "SELECT u.unit_ref, u.parent_path, unit_fts.stemmed, u.rowid FROM semantic_units u "
+            f"SELECT u.unit_ref, u.parent_path, unit_fts.stemmed, u.rowid FROM {lexical_source(self.conn, 'semantic_units')} u "
             "JOIN unit_fts ON unit_fts.rowid = u.rowid "
             f"WHERE u.{column} = 1 AND u.parent_path IN (SELECT value FROM json_each(?)) "
             "ORDER BY u.parent_path, u.rowid",
@@ -2446,6 +2485,23 @@ def classify_sqlite_error(error: BaseException) -> str:
     if any(fragment in message for fragment in _REBUILDABLE_MESSAGES):
         return "rebuildable"
     return "unknown"
+
+
+def query_defect(error: sqlite3.Error) -> bool:
+    """Whether a failed catalogue read is a defect in the query rather than a catalogue that cannot answer.
+
+    A misused connection, and a generic SQLITE_ERROR that names no missing table or column (an FTS5 MATCH
+    syntax error, a malformed statement), come from the code. A lock, a busy, corrupt or missing file, and a
+    schema that a rebuild restores are a catalogue that cannot answer now.
+    """
+    if isinstance(error, (sqlite3.ProgrammingError, sqlite3.InterfaceError)):
+        return True
+    code = getattr(error, "sqlite_errorcode", None)
+    return (
+        isinstance(code, int)
+        and code & 0xFF == sqlite3.SQLITE_ERROR
+        and classify_sqlite_error(error) != "rebuildable"
+    )
 
 
 def lexical_path(vault_root: Path) -> Path:
@@ -4106,6 +4162,14 @@ def _usable() -> bool:
     return backend() != "python" and fts5_available()
 
 
+def phrase_search_enabled() -> bool:
+    """Whether `phrase_candidates` can ever answer in this process: the build has FTS5 and the switch allows it.
+
+    False means it never will, unlike a None from a catalogue that cannot answer now.
+    """
+    return _usable()
+
+
 def maintained_content_index_enabled() -> bool:
     """Whether ordinary BM25/substring recall is assigned to the sidecar."""
     return _usable()
@@ -4122,14 +4186,6 @@ def _catalog_usable() -> bool:
     rows (``LexicalStore._reads_store``).
     """
     return backend() != "python"
-
-
-def duplicate_index_configured() -> bool:
-    """Whether the configuration keeps the duplicate index at all; False is a final answer and never a reason to retry.
-
-    `payload_candidates` also answers None while the index is rebuilding or failed, which is a temporary state.
-    """
-    return _catalog_usable()
 
 
 def _term_units(units) -> list[list[object]]:
@@ -4811,7 +4867,7 @@ class _PageRow(NamedTuple):
     #: admitted corpus fingerprint hashes it. Both are None for a page with no full-text row.
     identity: bytes | None
     framed: bytes | None
-    #: The row's id, which keys the page's rows in both full-text tables (`_FTS_PAGES`). A write
+    #: The row's id, which keys the page's rows in both full-text tables (`_fts_pages`). A write
     #: that gives a path another row is a page write, which moves the generation and the journal,
     #: so a kept state never holds an old id.
     rowid: int
@@ -4848,8 +4904,9 @@ def _read_catalogue_rows(
     """The page rows and unit revisions of `paths`, or of the whole catalogue when `paths` is None."""
     key, raw_clause, raw_params = context
     wanted = [] if paths is None else [json.dumps(paths, ensure_ascii=False)]
+    pages, unit_revisions = lexical_source(conn, "pages"), lexical_source(conn, "unit_revisions")
     # The wanted paths lead each join and are found by key; a whole read walks the table once.
-    pages_from = "pages p" if paths is None else "json_each(?) AS wanted CROSS JOIN pages p ON p.path = wanted.value"
+    pages_from = f"{pages} p" if paths is None else f"json_each(?) AS wanted CROSS JOIN {pages} p ON p.path = wanted.value"
     # A whole read lists the full-text rowids once; a patch probes the few rows it reads.
     has_text = (
         "0" if not indexed
@@ -4865,20 +4922,20 @@ def _read_catalogue_rows(
     unparsed = [row[0] for row in found if row[6] is None and row[7]]
     texts = dict(conn.execute(
         "SELECT p.path, fts.stemmed FROM json_each(?) AS wanted "
-        "CROSS JOIN pages p ON p.path = wanted.value CROSS JOIN fts ON fts.rowid = p.rowid",
+        f"CROSS JOIN {pages} p ON p.path = wanted.value CROSS JOIN fts ON fts.rowid = p.rowid",
         (json.dumps(unparsed, ensure_ascii=False),),
     )) if unparsed else {}
-    pages: dict[str, _PageRow] = {}
+    rows: dict[str, _PageRow] = {}
     for path, title, parent, in_vault, in_kb, carried, content_hash, has_row, rowid, updated, is_nav in found:
         identity = _page_identity(key, content_hash, texts.get(path)) if has_row else None
-        pages[path] = _PageRow(
+        rows[path] = _PageRow(
             title, parent, in_vault, in_kb, carried, identity,
             _framed(path, identity) if identity is not None else None,
             rowid, updated, is_nav,
         )
     revisions_from = (
-        "unit_revisions" if paths is None
-        else "json_each(?) AS wanted CROSS JOIN unit_revisions ON parent_path = wanted.value"
+        unit_revisions if paths is None
+        else f"json_each(?) AS wanted CROSS JOIN {unit_revisions} ON parent_path = wanted.value"
     )
     revisions = {
         parent_path: (revision, _framed(parent_path, revision.encode()))
@@ -4886,7 +4943,7 @@ def _read_catalogue_rows(
             f"SELECT parent_path, revision FROM {revisions_from}", wanted
         )
     }
-    return pages, revisions
+    return rows, revisions
 
 
 def _patched_rows(
@@ -4964,6 +5021,11 @@ class RequestQueryContext:
     generation: tuple | None = None
     admitted_paths: set[str] | None = None
     complete: bool = False
+    #: Whether `visible` is the request caller's own release check, so that caller's `released_pages` cut may
+    #: decide the pages that the store owns in its place (D9).
+    caller_release: bool = False
+    #: The purpose that the caller's view was built for, when `caller_release` names a view instead of the walk filter.
+    release_purpose: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -5357,8 +5419,12 @@ def term_document_paths(
 #: `fts JOIN pages` from the `in_kb`/`in_vault` index and probes the index once
 #: per page, so the work grows with the corpus. CROSS JOIN fixes the loop order
 #: and never changes the rows.
-_FTS_PAGES = "fts CROSS JOIN pages p ON p.rowid = fts.rowid"
-_UNIT_FTS_UNITS = "unit_fts CROSS JOIN semantic_units u ON u.rowid = unit_fts.rowid"
+def _fts_pages(conn: sqlite3.Connection) -> str:
+    return f"fts CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = fts.rowid"
+
+
+def _unit_fts_units(conn: sqlite3.Connection) -> str:
+    return f"unit_fts CROSS JOIN {lexical_source(conn, 'semantic_units')} u ON u.rowid = unit_fts.rowid"
 
 
 def _group_match(groups: Iterable[Iterable[str]]) -> str:
@@ -6026,10 +6092,11 @@ def _browse_plan_sql(
     if eligibility is None:
         return "1", "0", []
     labels = _selected_axis_labels(vault_root, conn) if eligibility.has_unit_axis else None
-    predicate, params = _eligibility_predicate(eligibility, "in_vault", labels)
-    own = f"EXISTS (SELECT 1 FROM pages p WHERE p.path = r.path AND ({predicate}))"
+    predicate, params = _eligibility_predicate(conn, eligibility, "in_vault", labels)
+    pages = lexical_source(conn, "pages")
+    own = f"EXISTS (SELECT 1 FROM {pages} p WHERE p.path = r.path AND ({predicate}))"
     via = (
-        "EXISTS (SELECT 1 FROM pages p WHERE p.path = r.emitted_parent_path "
+        f"EXISTS (SELECT 1 FROM {pages} p WHERE p.path = r.emitted_parent_path "
         f"AND p.{col} = 1 AND ({predicate}))"
     )
     return own, via, params
@@ -6089,14 +6156,15 @@ def browse_window_result(
             listed = f"AND {own} "
             params.extend(plan_params)
         params.append(size)
+        children = lexical_source(conn, "pages_children")
         return _browse_rows(
             conn.execute(
                 f"SELECT r.path, r.updated, r.emitted_parent_path, r.{col}, "
                 f"r.eligibility_view_json IS NOT NULL, {own}, {via}, "
-                f"EXISTS (SELECT 1 FROM pages c WHERE c.emitted_parent_path = r.path AND c.{col} = 1) "
-                f"FROM pages r WHERE r.in_vault = 1 {keyset}{listed}"
+                f"EXISTS (SELECT 1 FROM {children} c WHERE c.emitted_parent_path = r.path AND c.{col} = 1) "
+                f"FROM {lexical_source(conn, 'pages')} r WHERE r.in_vault = 1 {keyset}{listed}"
                 f"AND (r.{col} = 1 OR (r.eligibility_view_json IS NOT NULL AND EXISTS ("
-                f"SELECT 1 FROM pages c WHERE c.emitted_parent_path = r.path AND c.{col} = 1))) "
+                f"SELECT 1 FROM {children} c WHERE c.emitted_parent_path = r.path AND c.{col} = 1))) "
                 "ORDER BY r.updated DESC, r.path DESC LIMIT ?",
                 params,
             ).fetchall()
@@ -6128,7 +6196,7 @@ def browse_children_result(
         return _browse_rows(
             conn.execute(
                 f"SELECT r.path, r.updated, r.emitted_parent_path, 1, "
-                f"r.eligibility_view_json IS NOT NULL, {own}, {via} FROM pages r "
+                f"r.eligibility_view_json IS NOT NULL, {own}, {via} FROM {lexical_source(conn, 'pages')} r "
                 f"WHERE r.{col} = 1 AND r.emitted_parent_path IN (SELECT value FROM json_each(?))",
                 [*plan_params, *plan_params, json.dumps(sorted(parents), ensure_ascii=False)],
             ).fetchall()
@@ -6160,7 +6228,7 @@ def browse_rows_result(
         return _browse_rows(
             conn.execute(
                 f"SELECT r.path, r.updated, r.emitted_parent_path, r.{col}, "
-                f"r.eligibility_view_json IS NOT NULL, {own}, {via} FROM pages r "
+                f"r.eligibility_view_json IS NOT NULL, {own}, {via} FROM {lexical_source(conn, 'pages')} r "
                 # `+` keeps the planner on the key lookup: the vault flag would pick a scan of the index.
                 "WHERE +r.in_vault = 1 AND r.path IN (SELECT value FROM json_each(?))",
                 [*plan_params, *plan_params, json.dumps(sorted(paths), ensure_ascii=False)],
@@ -6203,7 +6271,7 @@ def parent_children_result(
 
     def query(conn: sqlite3.Connection) -> set[str]:
         rows = conn.execute(
-            f"SELECT path FROM pages WHERE {column} = 1 AND emitted_parent_path "
+            f"SELECT path FROM {lexical_source(conn, 'pages')} WHERE {column} = 1 AND emitted_parent_path "
             "IN (SELECT value FROM json_each(?))",
             (json.dumps(sorted(parents), ensure_ascii=False),),
         ).fetchall()
@@ -6316,7 +6384,7 @@ def _eligibility_metadata_query(
         occurrences: dict[str, list[tuple]] = {}
         if include_units or include_occurrences:
             unit_rows = conn.execute(
-                f"SELECT {_OCCURRENCE_COLUMNS}, u.verdict, u.check_by_day FROM semantic_units u "
+                f"SELECT {_OCCURRENCE_COLUMNS}, u.verdict, u.check_by_day FROM {lexical_source(conn, 'semantic_units')} u "
                 "WHERE u.parent_path IN (SELECT value FROM json_each(?)) "
                 "ORDER BY u.parent_path, u.source_order",
                 (json.dumps(sorted(result), ensure_ascii=False),),
@@ -6516,17 +6584,17 @@ def page_content_hashes(vault_root: Path, rel_paths: Iterable[str]) -> dict[str,
 
 
 #: The two derived-column lookups of the duplicate-handling index, oldest filing first.
-_PAYLOAD_PATHS_SQL = "SELECT path FROM pages WHERE payload_hash = ? ORDER BY mtime_ns, path"
-_SOURCE_URL_PATHS_SQL = "SELECT path FROM pages WHERE source_url = ? ORDER BY mtime_ns, path"
+_PAYLOAD_PATHS_SQL = "SELECT path FROM {pages} WHERE payload_hash = ? ORDER BY mtime_ns, path"
+_SOURCE_URL_PATHS_SQL = "SELECT path FROM {pages} WHERE source_url = ? ORDER BY mtime_ns, path"
 #: The same two columns as groups: every value that more than one page holds, with the pages that hold it.
 _PAYLOAD_GROUPS_SQL = (
-    "SELECT payload_hash, path FROM pages WHERE payload_hash IN "
-    "(SELECT payload_hash FROM pages WHERE payload_hash IS NOT NULL GROUP BY payload_hash HAVING COUNT(*) > 1) "
+    "SELECT payload_hash, path FROM {pages} WHERE payload_hash IN "
+    "(SELECT payload_hash FROM {payload_hashes} GROUP BY payload_hash HAVING COUNT(*) > 1) "
     "ORDER BY payload_hash, mtime_ns, path"
 )
 _SOURCE_URL_GROUPS_SQL = (
-    "SELECT source_url, path FROM pages WHERE source_url IN "
-    "(SELECT source_url FROM pages WHERE source_url IS NOT NULL GROUP BY source_url HAVING COUNT(*) > 1) "
+    "SELECT source_url, path FROM {pages} WHERE source_url IN "
+    "(SELECT source_url FROM {source_urls} GROUP BY source_url HAVING COUNT(*) > 1) "
     "ORDER BY source_url, mtime_ns, path"
 )
 
@@ -6628,7 +6696,8 @@ def page_file_types(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str
     leaves the enrichment out.
     """
     wanted = list(dict.fromkeys(str(rel) for rel in rel_paths))
-    if not wanted or not _page_catalogue_answers(vault_root):
+    # The store chooses its rows or the sidecar file itself (`_sidecar_unreadable`), so only the switch is checked here.
+    if not wanted or not _catalog_usable():
         return {}
     return get_store(vault_root).page_file_types(wanted)
 
@@ -6646,6 +6715,43 @@ def paths_of_file_type(vault_root: Path, file_type: str, *, after: str = "", lim
     return get_store(vault_root).paths_of_file_type(file_type, after=after, limit=limit)
 
 
+def phrase_candidates(
+    vault_root: Path,
+    phrases: Sequence[Sequence[str]],
+    *,
+    file_types: Collection[str] = (),
+    other_than: Collection[str] = (),
+    among: Collection[str] | None = None,
+    sources_only: bool = False,
+    excluded_status: str | None = None,
+    limit: int,
+) -> list[str] | None:
+    """The pages whose text holds the most of `phrases`, best first, at most `limit` of them; None while the catalogue cannot say.
+
+    Each phrase is a run of query-side stems (`bm25.tokenize(query=True)`) that must occur in that order. A hit on a
+    part page or a frame page counts for the page it belongs to. `file_types` keeps the pages of those file types and
+    `other_than` drops those; `among` keeps only the named paths, `sources_only` keeps the pages that declare a source
+    type (Sources, whatever their kind), and `excluded_status` drops the pages with that status.
+    """
+    # The store chooses its rows or the sidecar file itself (`_sidecar_unreadable`), so only the switch is checked here.
+    if not phrases or limit <= 0 or not _catalog_usable():
+        return None
+    return get_store(vault_root).phrase_candidates(
+        phrases, file_types=file_types, other_than=other_than, among=among,
+        sources_only=sources_only, excluded_status=excluded_status, limit=limit,
+    )
+
+
+def pages_of_types(vault_root: Path, file_types: Collection[str], *, after: str = "", limit: int) -> list[str] | None:
+    """Up to `limit` catalogued paths of `file_types` after `after`, in path order; None while the catalogue cannot say.
+
+    The caller pages by keyset, so no one read grows with the library.
+    """
+    if not file_types or not _catalog_usable():  # the store chooses its rows, as in `phrase_candidates`
+        return None
+    return get_store(vault_root).pages_of_types(file_types, after=after, limit=limit)
+
+
 def page_eligibility_rows(
     vault_root: Path, rel_paths: Iterable[str]
 ) -> dict[str, tuple[str | None, ...] | None]:
@@ -6659,15 +6765,13 @@ def page_eligibility_rows(
 
 
 def page_catalogue_kept() -> bool:
-    """Whether the configuration keeps the page catalogue at all. False is final: only a configuration change
-    brings the catalogue back, so a caller that found no row advises no retry."""
+    """Whether the configuration keeps the page catalogue, and with it the duplicate index, at all.
+
+    False is final: only a configuration change brings the catalogue back, so a caller that found no row advises
+    no retry. `payload_candidates` and `page_file_types` also answer nothing while the catalogue is rebuilding
+    or failed, which is a temporary state.
+    """
     return _catalog_usable()
-
-
-def _page_catalogue_answers(vault_root: Path) -> bool:
-    """Whether a page catalogue exists to answer a page lookup: the store's own rows in store mode, the sidecar
-    file otherwise. Store mode never rebuilds the sidecar, so its absence there says nothing about the rows."""
-    return store_rows_serve(vault_root) or _custody_catalogue_live(vault_root)
 
 
 def _custody_catalogue_live(vault_root: Path) -> bool:
@@ -7094,15 +7198,16 @@ def name_mention_candidates(
     if not indexed:
         return conn.execute(
             # The catalogue's (in_kb, mtime_ns) index would sort the whole range.
-            "SELECT rowid, path FROM pages NOT INDEXED WHERE rowid > ? AND in_kb = 1 ORDER BY rowid LIMIT ?",
+            f"SELECT rowid, path FROM {lexical_source(conn, 'pages_by_rowid')} "
+            "WHERE rowid > ? AND in_kb = 1 ORDER BY rowid LIMIT ?",
             (after, limit),
         ).fetchall()
     from .name_mentions import candidate_query
 
     return conn.execute(
-        f"SELECT names.rowid, pages.path FROM {NAME_MENTION_FTS} AS names "
-        "CROSS JOIN pages ON pages.rowid = names.rowid "
-        f"WHERE {NAME_MENTION_FTS} MATCH ? AND names.rowid > ? AND pages.in_kb = 1 "
+        f"SELECT names.rowid, p.path FROM {NAME_MENTION_FTS} AS names "
+        f"CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = names.rowid "
+        f"WHERE {NAME_MENTION_FTS} MATCH ? AND names.rowid > ? AND p.in_kb = 1 "
         "ORDER BY names.rowid LIMIT ?",
         (candidate_query(identity), after, limit),
     ).fetchall()
@@ -7263,7 +7368,7 @@ def _membership_of_parts(rel_parts: tuple[str, ...]) -> tuple[bool, bool]:
         "/".join(dirs)
     )
     below = managed_split_parts(rel_parts)
-    in_kb = bool(below) and not any(d in find_module.EXCLUDED_DIR_NAMES for d in dirs[1:])
+    in_kb = bool(below) and not any(d in find_module.EXCLUDED_DIR_NAMES for d in below[:-1])
     return in_kb, in_vault
 
 
@@ -7375,7 +7480,7 @@ def write_page_rows(conn: sqlite3.Connection, rows: PageRows, *, projections: fr
 def _delete_unit_rows(conn: sqlite3.Connection, parent_path: str, *, projections: frozenset[str] | None = None) -> None:
     if fts5_available():
         rowids = conn.execute(
-            "SELECT rowid FROM semantic_units WHERE parent_path = ?", (parent_path,)
+            f"SELECT rowid FROM {lexical_source(conn, 'semantic_units')} WHERE parent_path = ?", (parent_path,)
         ).fetchall()
         for (rowid,) in rowids:
             conn.execute("DELETE FROM unit_fts WHERE rowid = ?", (rowid,))
@@ -7397,7 +7502,7 @@ def _delete_page_rowid(conn: sqlite3.Connection, rowid: int, *, projections: fro
     parents it admits, a write that inserts rows again stamps a new one, and a derivation from the files makes
     none for a page with no rows. A Source erasure relies on it: no row may name the erased page.
     """
-    row = conn.execute("SELECT path FROM pages WHERE rowid = ?", (rowid,)).fetchone()
+    row = conn.execute(f"SELECT path FROM {lexical_source(conn, 'pages')} WHERE rowid = ?", (rowid,)).fetchone()
     if row is not None:
         _delete_unit_rows(conn, row[0], projections=projections)
         if projections is None or "wikilink_keys" in projections:
@@ -7417,7 +7522,7 @@ def _delete_page_rowid(conn: sqlite3.Connection, rowid: int, *, projections: fro
 def delete_page_rows(conn: sqlite3.Connection, rel: str, *, projections: frozenset[str] | None = None) -> None:
     """Remove one page's rows: page, full-text and unit rows, and its unit revision (the caller owns the
     transaction; see `_delete_page_rowid`)."""
-    for (rowid,) in conn.execute("SELECT rowid FROM pages WHERE path = ?", (rel,)).fetchall():
+    for (rowid,) in conn.execute(f"SELECT rowid FROM {lexical_source(conn, 'pages')} WHERE path = ?", (rel,)).fetchall():
         _delete_page_rowid(conn, rowid, projections=projections)
     # A revision left with no page row to delete through goes too.
     conn.execute("DELETE FROM unit_revisions WHERE parent_path = ?", (rel,))
@@ -7736,12 +7841,19 @@ class LexicalStore:
     def family_target_resolutions(
         self, conn: sqlite3.Connection, targets: Collection[str], *,
         admit: Callable[[Iterable[str]], None], allowed: Callable[[str], bool], proofs: dict,
-        check: Callable[[], None] | None = None,
+        check: Callable[[], None] | None = None, released: Released | None = None,
     ) -> dict:
-        """Resolve one family batch through indexed namespace keys and prepared admission proofs."""
+        """Resolve one family batch through indexed namespace keys and prepared admission proofs.
+
+        `released` is a restricted store caller's graph cut (`graph_released.Released`): each key's
+        candidates are then the pages that caller is released, or no store page's, before a batch
+        counts them. A withheld page then neither spends a witness batch nor ends a key's search.
+        """
         from . import access, vault
 
         _fingerprint, indexable = access.indexable_filter(self.vault_root)
+        key_rows, pages = lexical_source(conn, "wikilink_keys"), lexical_source(conn, "pages")
+        cut = "" if released is None else f" AND {released.page('w.path')}"
 
         def checkpoint() -> None:
             if check is not None:
@@ -7773,10 +7885,10 @@ class LexicalStore:
                         checkpoint()
                         rows = conn.execute(
                             "SELECT json_extract(r.value, '$[0]'), k.path, k.title_key, p.title, p.in_vault "
-                            "FROM json_each(?) r CROSS JOIN wikilink_keys k JOIN pages p ON p.path = k.path "
-                            "WHERE k.path IN (SELECT path FROM wikilink_keys "
-                            f"WHERE {axis}_key = json_extract(r.value, '$[0]') "
-                            "AND path > json_extract(r.value, '$[1]') ORDER BY path LIMIT ?) "
+                            f"FROM json_each(?) r CROSS JOIN {key_rows} k JOIN {pages} p ON p.path = k.path "
+                            f"WHERE k.path IN (SELECT w.path FROM {key_rows} w "
+                            f"WHERE w.{axis}_key = json_extract(r.value, '$[0]') "
+                            f"AND w.path > json_extract(r.value, '$[1]'){cut} ORDER BY w.path LIMIT ?) "
                             "ORDER BY json_extract(r.value, '$[0]'), k.path",
                             (json.dumps(list(active.items())), _OCCURRENCE_TRANSPORT_BATCH),
                         ).fetchall()
@@ -8022,7 +8134,6 @@ class LexicalStore:
             with reserved_paths._identity_coordination_scope(
                 self.vault_root,
                 descriptor_ids=("lexical-store",),
-                identity_may_change=False,
             ):
                 with reserved_paths._sqlite_owner_target_scope(
                     self.vault_root,
@@ -8900,6 +9011,9 @@ class LexicalStore:
             "CREATE INDEX IF NOT EXISTS pages_page_type ON pages(page_type, in_kb, in_vault)"
         )
         conn.execute("CREATE INDEX IF NOT EXISTS pages_status ON pages(status, in_kb, in_vault)")
+        # The pages of one file type in path order (`pages_of_types`): a vault with no page of the type
+        # answers from an empty range instead of a walk of every page.
+        conn.execute("CREATE INDEX IF NOT EXISTS pages_file_type ON pages(file_type, path)")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS pages_updated_day ON pages(updated_day, in_kb, in_vault)"
         )
@@ -9037,7 +9151,7 @@ class LexicalStore:
     def _stored_count_max(self, conn: sqlite3.Connection, scope: str) -> tuple[int, int]:
         col = "in_vault" if scope == "vault" else "in_kb"
         row = conn.execute(
-            f"SELECT count(*), COALESCE(max(mtime_ns), 0) FROM pages WHERE {col} = 1"
+            f"SELECT count(*), COALESCE(max(mtime_ns), 0) FROM {lexical_source(conn, 'pages')} WHERE {col} = 1"
         ).fetchone()
         return int(row[0]), int(row[1])
 
@@ -9463,7 +9577,7 @@ class LexicalStore:
             if flags[idx] and (rel := self._rel(p)) is not None
         }
         col = "in_vault" if scope == "vault" else "in_kb"
-        stored = set(conn.execute(f"SELECT path, mtime_ns FROM pages WHERE {col} = 1").fetchall())
+        stored = set(conn.execute(f"SELECT path, mtime_ns FROM {lexical_source(conn, 'pages')} WHERE {col} = 1").fetchall())
         return walked == stored
 
     def _rebuild_with_work_permit(self, conn: sqlite3.Connection, *, setup: bool = False) -> bool:
@@ -9588,7 +9702,7 @@ class LexicalStore:
         # path(rel) -> (rowid, mtime_ns, in_kb, in_vault), snapshotted before writes.
         stored = {
             row[0]: (int(row[1]), int(row[2]), bool(row[3]), bool(row[4]))
-            for row in conn.execute("SELECT path, rowid, mtime_ns, in_kb, in_vault FROM pages")
+            for row in conn.execute(f"SELECT path, rowid, mtime_ns, in_kb, in_vault FROM {lexical_source(conn, 'pages')}")
         }
         with conn:
             # External owner-row corruption can leave page and semantic-unit
@@ -9680,8 +9794,8 @@ class LexicalStore:
     def _delete_orphan_rows(self, conn: sqlite3.Connection) -> None:
         """Remove side-table rows whose owning record was deleted out-of-band."""
         orphan_parents = conn.execute(
-            "SELECT DISTINCT u.parent_path FROM semantic_units u "
-            "LEFT JOIN pages p ON p.path = u.parent_path WHERE p.path IS NULL"
+            f"SELECT DISTINCT u.parent_path FROM {lexical_source(conn, 'semantic_units')} u "
+            f"LEFT JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path WHERE p.path IS NULL"
         ).fetchall()
         for (parent_path,) in orphan_parents:
             self._delete_semantic_units(conn, str(parent_path))
@@ -10266,20 +10380,20 @@ class LexicalStore:
                 prepared.append((path, rel, signature, in_kb, in_vault))
             with conn:
                 for rel in rel_paths:
-                    row = conn.execute("SELECT rowid FROM pages WHERE path = ?", (rel,)).fetchone()
+                    row = conn.execute(f"SELECT rowid FROM {lexical_source(conn, 'pages')} WHERE path = ?", (rel,)).fetchone()
                     if row is not None:
                         self._delete_rowid(conn, row[0])
                     else:
                         self._delete_semantic_units(conn, rel)
                 for rel in suppressed:
-                    row = conn.execute("SELECT rowid FROM pages WHERE path = ?", (rel,)).fetchone()
+                    row = conn.execute(f"SELECT rowid FROM {lexical_source(conn, 'pages')} WHERE path = ?", (rel,)).fetchone()
                     if row is not None:
                         self._delete_rowid(conn, row[0])
                     else:
                         self._delete_semantic_units(conn, rel)
                 type_basis = catalogue_type_basis(self.vault_root)
                 for path, rel, signature, in_kb, in_vault in prepared:
-                    row = conn.execute("SELECT rowid FROM pages WHERE path = ?", (rel,)).fetchone()
+                    row = conn.execute(f"SELECT rowid FROM {lexical_source(conn, 'pages')} WHERE path = ?", (rel,)).fetchone()
                     if row is not None:
                         self._delete_rowid(conn, row[0])
                     else:
@@ -10392,14 +10506,14 @@ class LexicalStore:
                     with conn:
                         for value in raw_values:
                             row = conn.execute(
-                                "SELECT rowid FROM pages WHERE path = ?", (value,)
+                                f"SELECT rowid FROM {lexical_source(conn, 'pages')} WHERE path = ?", (value,)
                             ).fetchone()
                             if row is not None:
                                 self._delete_rowid(conn, row[0])
                                 removed += 1
                             else:
                                 unit_count = conn.execute(
-                                    "SELECT COUNT(*) FROM semantic_units WHERE parent_path = ?",
+                                    f"SELECT COUNT(*) FROM {lexical_source(conn, 'semantic_units')} WHERE parent_path = ?",
                                     (value,),
                                 ).fetchone()[0]
                                 self._delete_semantic_units(conn, value)
@@ -11552,7 +11666,7 @@ class LexicalStore:
         for index, owner in FULLTEXT_PARENT_TABLES.items():
             if index in tables and (
                 conn.execute(f"SELECT count(*) FROM {index}").fetchone()[0]
-                != conn.execute(f"SELECT count(*) FROM {owner}").fetchone()[0]
+                != conn.execute(f"SELECT count(*) FROM {lexical_source(conn, owner)}").fetchone()[0]
             ):
                 return True
         return False
@@ -11626,7 +11740,7 @@ class LexicalStore:
         stored: dict[str, tuple[int, tuple[int, bool, bool, str] | None]] = {}
         for rel, rowid, mtime_ns, in_kb, in_vault, content_hash, structure_json in conn.execute(
             "SELECT path, rowid, mtime_ns, in_kb, in_vault, content_hash, structure_json "
-            "FROM pages"
+            f"FROM {lexical_source(conn, 'pages')}"
         ):
             inputs = None
             if content_hash is not None and generation_current(
@@ -11770,7 +11884,6 @@ class LexicalStore:
                 reserved_paths._identity_coordination_scope(
                     self.vault_root,
                     descriptor_ids=("lexical-store",),
-                    identity_may_change=False,
                     deadline=deadline,
                 ),
                 reserved_paths._sqlite_owner_target_scope(
@@ -12064,7 +12177,7 @@ class LexicalStore:
                     )
             stored = {
                 str(row[0]): int(row[1])
-                for row in conn.execute("SELECT path, rowid FROM pages")
+                for row in conn.execute(f"SELECT path, rowid FROM {lexical_source(conn, 'pages')}")
             }
             reparsed = 0
             with conn:
@@ -12284,7 +12397,7 @@ class LexicalStore:
             if rel is None:
                 continue
             row = conn.execute(
-                "SELECT in_kb, in_vault FROM pages WHERE path = ?", (rel,)
+                f"SELECT in_kb, in_vault FROM {lexical_source(conn, 'pages')} WHERE path = ?", (rel,)
             ).fetchone()
             if row is not None:
                 held[freshness_module._digest_path(sp)] = (bool(row[0]), bool(row[1]))
@@ -12746,7 +12859,7 @@ class LexicalStore:
             rel = self._rel(Path(sp))
             if rel is None:
                 continue
-            row = conn.execute("SELECT rowid FROM pages WHERE path = ?", (rel,)).fetchone()
+            row = conn.execute(f"SELECT rowid FROM {lexical_source(conn, 'pages')} WHERE path = ?", (rel,)).fetchone()
             if row is not None:
                 self._delete_rowid(conn, row[0])
             else:
@@ -12770,13 +12883,14 @@ class LexicalStore:
 
     # -------------------------------------------------------------- search
 
-    def _note_query_failure(self, error: sqlite3.Error, message: str) -> None:
+    def _note_query_failure(self, error: sqlite3.Error, message: str, *, level: int = logging.INFO) -> None:
         """Decide retirement from a failed query, narrowly.
 
         Only a proven-fatal code (CORRUPT/NOTADB) retires the disposable
         sidecar for the process. A transient lock or an unclassified error
         degrades the current call only — the next request reopens and retries,
-        so a generic error must never set the sticky ``_failed`` flag.
+        so a generic error must never set the sticky ``_failed`` flag. `level`
+        is the log level of a failure that is not fatal.
         """
         if classify_sqlite_error(error) == "fatal":
             # A store-mode read failed on the store, not on this sidecar: nothing here retires.
@@ -12784,7 +12898,7 @@ class LexicalStore:
                 self._failed = True
             log.warning(message, error)
         else:
-            log.info(message, error)
+            log.log(level, message, error)
 
     def _serve_synced_live_catalog(
         self,
@@ -12984,7 +13098,7 @@ class LexicalStore:
             match = " OR ".join(f'"{stem}"' for stem in dict.fromkeys(term[0] for term in terms))
             try:
                 with contextlib.closing(conn.execute(
-                    "SELECT p.path FROM title_fts CROSS JOIN pages p ON p.rowid = title_fts.rowid "
+                    f"SELECT p.path FROM title_fts CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = title_fts.rowid "
                     f"WHERE title_fts MATCH ? AND p.{col} = 1 "
                     "AND p.path IN (SELECT value FROM json_each(?))" + excluded + " "
                     "AND exomem_title_admitted(p.path, json_extract(p.ranking_json, '$.frontmatter_yaml')) "
@@ -13065,7 +13179,7 @@ class LexicalStore:
                 # `limit` and reads `limit + 1` past it, and the paths are
                 # sorted here, where they are at most `limit + 1`.
                 rows = conn.execute(
-                    f"SELECT p.path, p.status FROM {_FTS_PAGES} "
+                    f"SELECT p.path, p.status FROM {_fts_pages(conn)} "
                     "WHERE fts MATCH ? AND p.in_kb = 1" + excluded,
                     (f'"{token}"', *params),
                 )
@@ -13156,7 +13270,7 @@ class LexicalStore:
             out: dict[str, tuple[str, ...]] = {}
             for token in dict.fromkeys(stemmed_tokens):
                 rows = conn.execute(
-                    f"SELECT p.path FROM {_FTS_PAGES} "
+                    f"SELECT p.path FROM {_fts_pages(conn)} "
                     f"WHERE fts MATCH ? AND p.{col} = 1" + clause + " ORDER BY p.path LIMIT ?",
                     (f'"{token}"', *params, limit),
                 ).fetchall()
@@ -13193,7 +13307,9 @@ class LexicalStore:
         )
         if pages_in_scope is None:
             total = conn.execute(
-                f"SELECT COUNT(*) FROM pages p WHERE p.{col} = 1" + raw_clause,
+                # Only a scope count reads the scope's covering index; a raw-material cut reads `path`, so it keeps the rows.
+                f"SELECT COUNT(*) FROM {lexical_source(conn, 'pages' if raw_clause else 'pages_scopes')} p "
+                f"WHERE p.{col} = 1" + raw_clause,
                 raw_params,
             ).fetchone()
             pages_in_scope = int(total[0]) if total else 0
@@ -13207,7 +13323,7 @@ class LexicalStore:
             # Tokens are runs of letters, numbers and marks — no FTS5 syntax
             # can hide in them, but quote anyway, exactly as `_bm25_query` does.
             row = conn.execute(
-                f"SELECT COUNT(*) FROM {_FTS_PAGES} "
+                f"SELECT COUNT(*) FROM {_fts_pages(conn)} "
                 f"WHERE fts MATCH ? AND p.{col} = 1" + excluded_clause,
                 (f'"{token}"', *excluded_params),
             ).fetchone()
@@ -13475,12 +13591,12 @@ class LexicalStore:
         """The stemmed text of each of `paths` in the scope."""
         if not paths:
             return {}
-        # The wanted paths lead the join, each found by its key. Led by the full-text table (`_FTS_PAGES`, which
+        # The wanted paths lead the join, each found by its key. Led by the full-text table (`_fts_pages`, which
         # a MATCH needs), or by `pages`, SQLite read every row of the scope to keep a few: 19 ms for one page of
         # a 15,600-page catalogue (2026-11-24).
         return dict(conn.execute(
             "SELECT p.path, fts.stemmed FROM json_each(?) AS wanted "
-            "CROSS JOIN pages p ON p.path = wanted.value CROSS JOIN fts ON fts.rowid = p.rowid "
+            f"CROSS JOIN {lexical_source(conn, 'pages')} p ON p.path = wanted.value CROSS JOIN fts ON fts.rowid = p.rowid "
             f"WHERE p.{col} = 1",
             (json.dumps(sorted(paths), ensure_ascii=False),),
         ))
@@ -13503,7 +13619,12 @@ class LexicalStore:
             candidates = rows.carry_candidates
             admission = admission_of(context.visible)
             identity = admission.identity() if admission is not None else None
-            if identity is None:
+            cut = _released_cut(self.vault_root, context.release_purpose) if context.caller_release else None
+            if cut is not None:
+                from .vault_store import read as store_read
+
+                context.admitted_paths = store_read.cut_admitted(self.vault_root, cut, candidates, context.visible)
+            elif identity is None:
                 # A collection store decides its pages on one thread: the pages it owns share one store request.
                 with deciding(candidates):
                     context.admitted_paths = {path for path in candidates if context.visible(path)}
@@ -13557,7 +13678,7 @@ class LexicalStore:
                 counted = postings.counted_from_page_terms(missing, document_frequency)
             else:
                 rows = conn.execute(
-                    f"SELECT p.path, fts.stemmed FROM {_FTS_PAGES} WHERE fts MATCH ? AND p.{col} = 1",
+                    f"SELECT p.path, fts.stemmed FROM {_fts_pages(conn)} WHERE fts MATCH ? AND p.{col} = 1",
                     (" OR ".join('"' + word.replace('"', '""') + '"' for word in missing),),
                 )
                 try:
@@ -13571,6 +13692,43 @@ class LexicalStore:
                 return None
             held.update(counted)
         return held
+
+    def _caller_parents(
+        self, conn: sqlite3.Connection, scope: str, admitted: Set[str] | None, released: Set[str] | None,
+    ) -> tuple[Set[str] | None, Set[str] | None]:
+        """The admitted and released parents that a unit query reads: the caller's own when it passes either, else the
+        pages of `scope` that the request's caller is released (`_released_parents`), as both.
+
+        A filtering caller's units are then read only from those pages before any limit, and ranked on statistics
+        over them alone, never on FTS5 `bm25()` (D8).
+        """
+        if admitted is not None or released is not None:
+            return admitted, released
+        parents = self._released_parents(conn, scope)
+        return parents, parents
+
+    def _released_parents(self, conn: sqlite3.Connection, scope: str) -> frozenset[str] | None:
+        """The catalogue pages of `scope` that the request's caller is released, or None when each row keeps its check.
+
+        The caller's `released_pages` cut decides each page that the store owns, and the caller's release check
+        each page that it does not (`vault_store.read.cut_admitted`, D9). None for an unfiltered caller, outside a
+        store request and while admission rows are behind.
+        """
+        cut = _released_cut(self.vault_root)
+        if cut is None:
+            return None
+        from .governance import egress
+        from .vault_store import read as store_read
+
+        rows = self._snapshot_recall_rows(conn, scope, self._snapshot_generation(conn))
+        release: list[Any] = []
+
+        def check(path: str) -> bool:
+            if not release:
+                release.append(egress.page_release_filter(self.vault_root))
+            return release[0] is None or bool(release[0](path))
+
+        return frozenset(store_read.cut_admitted(self.vault_root, cut, rows.paths, check))
 
     def _admitted_unit_statistics(
         self, conn: sqlite3.Connection, scope: str, parents: set[str], view: _SelectedUnits,
@@ -13586,6 +13744,8 @@ class LexicalStore:
         whose winning tokens differ from the base's corpus. A build that the request budget stops
         keeps no figures, but keeps the parents it finished.
         """
+        # One decision for the whole set, not one for each parent.
+        view.parents.admit(parents)
         admitted = {path for path in parents if view.parents.allowed(path)}
         ordered = sorted(admitted)
         digest = hashlib.blake2b(
@@ -13979,7 +14139,7 @@ class LexicalStore:
                 "min_matched_terms": min_matched_terms, "term_units": term_units,
                 "corroboration_tokens": corroboration_tokens, "corroboration_groups": groups,
             }
-            ranked_rows = f"FROM {_FTS_PAGES} WHERE fts MATCH ? AND p.{col} = 1" + ranking_clause
+            ranked_rows = f"FROM {_fts_pages(conn)} WHERE fts MATCH ? AND p.{col} = 1" + ranking_clause
             from .bm25 import query_words as bm25_words
             owns_snapshot = not conn.in_transaction
             if owns_snapshot:
@@ -14040,7 +14200,7 @@ class LexicalStore:
             # left out, so the result is the one-statement query's.
             return self._corroborated_in_rank_order(
                 conn,
-                f"SELECT p.path, fts.rowid, bm25(fts) FROM {_FTS_PAGES} "
+                f"SELECT p.path, fts.rowid, bm25(fts) FROM {_fts_pages(conn)} "
                 f"WHERE fts MATCH ? AND p.{col} = 1" + ranking_clause
                 + excluded_clause + " ORDER BY bm25(fts), p.path",
                 [*params[:corroboration_at], *params[corroboration_end:]],
@@ -14061,7 +14221,7 @@ class LexicalStore:
         params.append(k)
         rows = conn.execute(
             "SELECT p.path, -bm25(fts) AS score "
-            f"FROM {_FTS_PAGES} "
+            f"FROM {_fts_pages(conn)} "
             f"WHERE fts MATCH ? AND p.{col} = 1" + allowed_clause + " "
             "ORDER BY bm25(fts), p.path LIMIT ?",
             params,
@@ -14320,12 +14480,15 @@ class LexicalStore:
 
         eligibility = ", ".join(f"p.{column}" for column in (*_ELIGIBILITY_COLUMNS, "content_hash"))
         title_projection = "(SELECT stemmed FROM title_fts WHERE rowid = p.rowid)" if fts5_available() else "NULL"
-        key_projection = "(SELECT json_array(path_key, stem_key, title_key) FROM wikilink_keys WHERE path = p.path)"
         try:
             conn = self._connect()
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical identity probe declined (%s)")
             return answers
+        key_projection = (
+            f"(SELECT json_array(path_key, stem_key, title_key) FROM {lexical_source(conn, 'wikilink_keys')} "
+            "WHERE path = p.path)"
+        )
         try:
             if not self._schema_is_current(conn):
                 return answers
@@ -14333,7 +14496,7 @@ class LexicalStore:
             for rel, digest in expected.items():
                 row = conn.execute(
                     "SELECT p.rowid, p.title, p.updated, p.emitted_parent_path, "  # noqa: S608 - fixed names
-                    f"{eligibility}, {key_projection}, {title_projection} FROM pages AS p WHERE p.path = ?",
+                    f"{eligibility}, {key_projection}, {title_projection} FROM {lexical_source(conn, 'pages')} AS p WHERE p.path = ?",
                     (rel,),
                 ).fetchone()
                 if digest is None:
@@ -14413,7 +14576,7 @@ class LexicalStore:
                     batch = rel_paths[start : start + _PATH_BATCH]
                     marks = ", ".join("?" for _path in batch)
                     for path, file_type in conn.execute(
-                        f"SELECT path, file_type FROM pages WHERE path IN ({marks})",  # noqa: S608 - placeholders only
+                        f"SELECT path, file_type FROM {lexical_source(conn, 'pages')} WHERE path IN ({marks})",  # noqa: S608 - placeholders only
                         batch,
                     ):
                         if file_type is not None:
@@ -14434,13 +14597,104 @@ class LexicalStore:
                 return [
                     str(path)
                     for (path,) in conn.execute(
-                        "SELECT path FROM pages WHERE path > ? AND file_type = ? ORDER BY path LIMIT ?",
+                        f"SELECT path FROM {lexical_source(conn, 'pages')} WHERE path > ? AND file_type = ? ORDER BY path LIMIT ?",
                         (after, file_type, int(limit)),
                     )
                 ]
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical file-type listing declined (%s)")
             return None
+
+    def phrase_candidates(
+        self,
+        phrases: Sequence[Sequence[str]],
+        *,
+        file_types: Collection[str],
+        other_than: Collection[str],
+        among: Collection[str] | None,
+        sources_only: bool,
+        excluded_status: str | None,
+        limit: int,
+    ) -> list[str] | None:
+        """See the module's `phrase_candidates`; None when this catalogue cannot answer."""
+        if self._sidecar_unreadable():
+            return None
+        from . import bm25 as bm25_module
+
+        # Stems are runs of letters, numbers and marks, so no FTS5 syntax can hide in one; quoting makes each phrase exact.
+        # A phrase spells the index's own stream, where an accented stem stands beside its plain form.
+        match = " OR ".join(
+            '"' + " ".join(form for stem in phrase for form in bm25_module.indexed_forms(stem)) + '"'
+            for phrase in dict.fromkeys(tuple(p) for p in phrases) if phrase
+        )
+        if not match:
+            return []
+        where: list[str] = ["fts MATCH ?"]
+        params: list[object] = [match]
+        if file_types:
+            where.append(f"owner.file_type IN ({', '.join('?' for _ in file_types)})")
+            params.extend(sorted(file_types))
+        if other_than:
+            where.append(f"COALESCE(owner.file_type, '') NOT IN ({', '.join('?' for _ in other_than)})")
+            params.extend(sorted(other_than))
+        if among is not None:
+            where.append("owner.path IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(sorted(among), ensure_ascii=False))
+        if sources_only:
+            where.append("owner.source_kind IS NOT NULL")
+        if excluded_status is not None:
+            where.append("COALESCE(owner.status, '') != ?")
+            params.append(excluded_status)
+        params.append(int(limit))
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return None
+                return [
+                    str(path)
+                    for (path,) in conn.execute(
+                        # A part page or a frame page carries its owner in `emitted_parent_path`; the owner is the candidate.
+                        # Only the media worker asks, for its own transcript matching, so both reads are the trusted ones.
+                        f"SELECT owner.path FROM {_fts_pages(conn)} "  # noqa: S608 - fixed clauses and placeholders only
+                        f"JOIN {lexical_source(conn, 'pages')} owner ON owner.path = COALESCE(p.emitted_parent_path, p.path) "
+                        f"WHERE {' AND '.join(where)} GROUP BY owner.path ORDER BY MIN(fts.rank) LIMIT ?",
+                        params,
+                    )
+                ]
+        except sqlite3.Error as error:
+            if query_defect(error):
+                raise
+            self._note_query_failure(error, "lexical phrase search declined (%s)", level=logging.WARNING)
+            return None
+
+    def pages_of_types(self, file_types: Collection[str], *, after: str, limit: int) -> list[str] | None:
+        """See the module's `pages_of_types`; None when this catalogue cannot answer.
+
+        One read per type walks `pages_file_type` in path order and stops at `limit`, so no read grows with the
+        pages of other types; an `IN` over several types would have the planner walk every page in path order.
+        """
+        if self._sidecar_unreadable():
+            return None
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return None
+                found = [
+                    str(path)
+                    for file_type in sorted(file_types)
+                    for (path,) in conn.execute(
+                        # Only the media worker asks, for its own transcript matching, so the read is the trusted one.
+                        f"SELECT path FROM {lexical_source(conn, 'pages')} "  # noqa: S608 - fixed clauses only
+                        "WHERE file_type = ? AND path > ? ORDER BY path LIMIT ?",
+                        (file_type, after, int(limit)),
+                    )
+                ]
+        except sqlite3.Error as error:
+            if query_defect(error):
+                raise
+            self._note_query_failure(error, "lexical file-type listing declined (%s)", level=logging.WARNING)
+            return None
+        return sorted(found)[: int(limit)]
 
     def page_eligibility_rows(
         self, rel_paths: list[str]
@@ -14462,7 +14716,7 @@ class LexicalStore:
                     return answers
                 for rel in rel_paths:
                     row = conn.execute(
-                        f"SELECT {columns} FROM pages WHERE path = ?",  # noqa: S608 - fixed names
+                        f"SELECT {columns} FROM {lexical_source(conn, 'pages')} WHERE path = ?",  # noqa: S608 - fixed names
                         (rel,),
                     ).fetchone()
                     if row is not None:
@@ -14506,7 +14760,7 @@ class LexicalStore:
             return False
 
     def paths_where(self, sql: str, value: str) -> list[str] | None:
-        """The paths one fixed `SELECT path FROM pages WHERE <derived column> = ?` returns, or None when the catalogue cannot answer.
+        """The paths one fixed `SELECT path FROM {pages} WHERE <derived column> = ?` returns, or None when the catalogue cannot answer.
 
         Read-only and non-walking: one indexed lookup, never a parse. `sql` is one of this module's two
         constants above, so no caller text reaches the statement.
@@ -14517,7 +14771,7 @@ class LexicalStore:
             with self._query_connection() as conn:
                 if not self._schema_is_current(conn):
                     return None
-                return [row[0] for row in conn.execute(sql, (value,))]
+                return [row[0] for row in conn.execute(sql.format(pages=lexical_source(conn, "pages")), (value,))]
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical duplicate-index probe declined (%s)")
             return None
@@ -14534,7 +14788,12 @@ class LexicalStore:
                 if not self._schema_is_current(conn):
                     return None
                 grouped: dict[str, list[str]] = {}
-                for value, path in conn.execute(sql):
+                sources = {
+                    "pages": lexical_source(conn, "pages"),
+                    "payload_hashes": lexical_source(conn, "pages_payload_hashes"),
+                    "source_urls": lexical_source(conn, "pages_source_urls"),
+                }
+                for value, path in conn.execute(sql.format(**sources)):
                     grouped.setdefault(value, []).append(path)
                 return {value: tuple(paths) for value, paths in grouped.items()}
         except sqlite3.Error as error:
@@ -14606,7 +14865,7 @@ class LexicalStore:
                     payload = duplicates.derive_page_payload(rel, data)
                     if payload is None:
                         continue
-                    row = conn.execute("SELECT payload_hash FROM pages WHERE path = ?", (rel,)).fetchone()
+                    row = conn.execute(f"SELECT payload_hash FROM {lexical_source(conn, 'pages')} WHERE path = ?", (rel,)).fetchone()
                     if row is None or row[0] != payload.sha256:
                         stale[rel] = path
         except (sqlite3.Error, OSError) as error:
@@ -14657,7 +14916,7 @@ class LexicalStore:
                 served = [
                     (str(row[1]), str(unit.unit_ref), str(unit.category or ""), str(row[9]))
                     for row, unit in view.served(conn.execute(
-                        f"SELECT {_OCCURRENCE_COLUMNS} FROM semantic_units u "
+                        f"SELECT {_OCCURRENCE_COLUMNS} FROM {lexical_source(conn, 'semantic_units')} u "
                         "WHERE u.parent_path IN (SELECT value FROM json_each(?)) "
                         "ORDER BY u.parent_path, u.source_order",
                         (json.dumps(wanted, ensure_ascii=False),),
@@ -14688,7 +14947,7 @@ class LexicalStore:
                 yield conn
 
     def tag_members_by_page(self) -> list[tuple[str, list[str]]] | None:
-        """Each Knowledge Base page's stored `page.tags` members, by path.
+        """Each managed page's stored `page.tags` members, by path.
 
         Per page rather than aggregated so a caller can drop pages its reader
         may not see, or that another subsystem owns, before it counts. None
@@ -14700,7 +14959,7 @@ class LexicalStore:
                 if conn is None:
                     return None
                 rows = conn.execute(
-                    "SELECT path, tags_json FROM pages "
+                    f"SELECT path, tags_json FROM {lexical_source(conn, 'pages')} "
                     "WHERE in_kb = 1 AND tags_json IS NOT NULL AND tags_json != '[]'"
                 ).fetchall()
         except sqlite3.Error as error:
@@ -14717,7 +14976,7 @@ class LexicalStore:
         return out
 
     def page_axis_counts(self, column: str) -> dict[str, int] | None:
-        """Knowledge Base pages per stored value of one scalar page axis.
+        """Managed pages per stored value of one scalar page axis.
 
         `column` is `source_kind` or `domain`, the canonicalized scalar columns
         a vocabulary registry counts its keys over. None when the catalogue is
@@ -14734,7 +14993,7 @@ class LexicalStore:
 
         def read(conn: sqlite3.Connection) -> dict[str, int]:
             rows = conn.execute(
-                f"SELECT {column}, COUNT(*) FROM pages "  # noqa: S608 — closed column set above
+                f"SELECT {column}, COUNT(*) FROM {lexical_source(conn, 'pages')} "  # noqa: S608 — closed column set above
                 f"WHERE in_kb = 1 AND {column} IS NOT NULL GROUP BY {column}"
             ).fetchall()
             return {str(value): int(count) for value, count in rows}
@@ -14764,13 +15023,13 @@ class LexicalStore:
         if checkpoint is None:
             return None
         encoded = json.dumps(wanted, ensure_ascii=False)
-        selection = (
-            "FROM semantic_units r WHERE r.form = 'rich' AND r.in_vault = 1 "
-            "AND r.kind IN (SELECT value FROM json_each(?)) "
-        )
 
         def read(conn: sqlite3.Connection) -> dict[str, HeadingUnitCount]:
             _require_current_parser(conn)
+            selection = (
+                f"FROM {lexical_source(conn, 'semantic_units')} r WHERE r.form = 'rich' AND r.in_vault = 1 "
+                "AND r.kind IN (SELECT value FROM json_each(?)) "
+            )
             if example_limit:
                 rows = conn.execute(
                     "WITH counted AS (SELECT r.kind, r.parent_path, COUNT(*) AS headings "
@@ -14784,7 +15043,7 @@ class LexicalStore:
             else:
                 rows = conn.execute(
                     "SELECT r.kind, COUNT(*), COUNT(DISTINCT r.parent_path), "
-                    "SUM((SELECT COUNT(*) FROM semantic_units c WHERE c.parent_path = r.parent_path "
+                    f"SUM((SELECT COUNT(*) FROM {lexical_source(conn, 'semantic_units')} c WHERE c.parent_path = r.parent_path "
                     "AND c.form = 'compact' AND c.in_vault = 1 AND c.line > r.line AND c.line <= r.end_line)), "
                     "'[]' " + selection + "GROUP BY r.kind",
                     (encoded,),
@@ -14805,7 +15064,7 @@ class LexicalStore:
     ) -> tuple[dict[str, int], dict[str, int]] | None:
         """Pages per stored `page.tags` member and per written form, in SQL.
 
-        A Knowledge Base page under a directory whose lowercased name is in
+        A managed page under a directory whose lowercased name is in
         `excluded_dirs`, or under any dot directory, is not counted. The
         written form trims `whitespace` from both ends and writes ` ` and `_`
         as `-`, as the tag writers do. None when the catalogue is absent or
@@ -14814,7 +15073,7 @@ class LexicalStore:
         names = sorted({f"/{name.lower()}/" for name in excluded_dirs})
         owned = " OR ".join("instr(lower('/' || path), ?) > 0" for _ in names) or "0"
         sql = (
-            "WITH kept AS (SELECT path, tags_json FROM pages "
+            "WITH kept AS (SELECT path, tags_json FROM {pages} "
             "WHERE in_kb = 1 AND tags_json IS NOT NULL AND tags_json != '[]' "
             f"AND NOT ({owned}) AND NOT (('/' || path) GLOB '*/.*/*')), "
             "members AS (SELECT DISTINCT kept.path AS path, member.value AS value "
@@ -14829,7 +15088,9 @@ class LexicalStore:
             with self._tag_usage_connection() as conn:
                 if conn is None:
                     return None
-                rows = conn.execute(sql, [*names, whitespace, whitespace]).fetchall()
+                rows = conn.execute(
+                    sql.format(pages=lexical_source(conn, "pages")), [*names, whitespace, whitespace],
+                ).fetchall()
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical tag-usage probe declined (%s)")
             return None
@@ -14994,7 +15255,7 @@ class LexicalStore:
         return {
             sys.intern(str(path)): (digest, mtime_ns)
             for path, digest, mtime_ns in conn.execute(
-                f"SELECT path, content_hash, mtime_ns FROM pages WHERE {col} = 1"
+                f"SELECT path, content_hash, mtime_ns FROM {lexical_source(conn, 'pages')} WHERE {col} = 1"
             )
             if digest is not None
         }
@@ -15551,17 +15812,17 @@ class LexicalStore:
             if scan_stopped is not None:
                 # A retried read reports only its own stop.
                 scan_stopped.clear()
+            admitted, released = self._caller_parents(conn, scope, admitted_parent_paths, released_parent_paths)
             view = _SelectedUnits(
-                self.vault_root, conn, admitted=admitted_parent_paths, released=released_parent_paths,
-                filter_plan=filter_plan,
+                self.vault_root, conn, admitted=admitted, released=released, filter_plan=filter_plan,
             )
             statistics = None
             if query_units is not None and term_budget is not None:
                 measured = [stem for unit in query_units for stem in unit.stems]
-                if admitted_parent_paths is None:
+                if admitted is None:
                     frequencies, pages = self._catalogue_term_frequencies(conn, measured, scope)
                 else:
-                    statistics = self._admitted_unit_statistics(conn, scope, admitted_parent_paths, view)
+                    statistics = self._admitted_unit_statistics(conn, scope, admitted, view)
                     frequencies = {
                         token: statistics.statistics.document_frequency.get(token, 0) for token in measured
                     }
@@ -15577,8 +15838,8 @@ class LexicalStore:
             return self._semantic_unit_query(
                 conn, tokens, k, categories, kinds, scope, allowed_unit_refs,
                 literal_tokens, dnf_clauses=clauses,
-                allowed_parent_paths=allowed_parent_paths, admitted_parent_paths=admitted_parent_paths,
-                released_parent_paths=released_parent_paths,
+                allowed_parent_paths=allowed_parent_paths, admitted_parent_paths=admitted,
+                released_parent_paths=released,
                 excluded_categories_by_parent=excluded_categories_by_parent,
                 registry_scope=registry_scope,
                 selected_units=view, statistics=statistics, parents_first=parents_first,
@@ -15633,6 +15894,10 @@ class LexicalStore:
         if not conn.in_transaction:
             conn.execute("BEGIN")
         col = "in_vault" if scope == "vault" else "in_kb"
+        if selected_units is None:
+            admitted_parent_paths, released_parent_paths = self._caller_parents(
+                conn, scope, admitted_parent_paths, released_parent_paths,
+            )
         view = selected_units or _SelectedUnits(
             self.vault_root, conn, admitted=admitted_parent_paths, released=released_parent_paths,
             filter_plan=filter_plan,
@@ -15650,15 +15915,20 @@ class LexicalStore:
             eligibility = structured_filters.plan_index_eligibility(filter_plan)
             self._require_row_key_projection(conn, eligibility)
             proposal, proposed_params = _eligibility_sql(
-                eligibility.expr, unit_missing=False, labels=_selected_axis_labels(self.vault_root, conn),
+                conn, eligibility.expr, unit_missing=False, labels=_selected_axis_labels(self.vault_root, conn),
             )
             clauses.append(f"({proposal}) IS NOT 0")
             params.extend(proposed_params)
-            page_join = " JOIN pages p ON p.path = u.parent_path"
-        for paths in (allowed_parent_paths, admitted_parent_paths):
-            if paths is not None:
-                clauses.append("u.parent_path IN (SELECT value FROM json_each(?))")
-                params.append(json.dumps(sorted(paths), ensure_ascii=False))
+            page_join = f" JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path"
+        # Both sets bound the parents, so one list of the pages in both reaches SQL.
+        parents = (
+            admitted_parent_paths if allowed_parent_paths is None
+            else allowed_parent_paths if admitted_parent_paths is None
+            else set(allowed_parent_paths).intersection(admitted_parent_paths)
+        )
+        if parents is not None:
+            clauses.append("u.parent_path IN (SELECT value FROM json_each(?))")
+            params.append(json.dumps(sorted(parents), ensure_ascii=False))
         clauses.extend("instr(lower(u.content), ?) > 0" for _ in literal_tokens)
         params.extend(literal_tokens)
         where = " AND ".join(clauses)
@@ -15721,7 +15991,8 @@ class LexicalStore:
             if plans is not None and refs_by_rowid is not None and matched > _OCCURRENCE_TRANSPORT_BATCH:
                 bound = matched * corpus.pages // (corpus.pages + matched)
                 candidates_first = conn.execute(
-                    f"SELECT u.rowid FROM semantic_units u{page_join} WHERE {where} LIMIT ?", [*params, bound + 1],
+                    f"SELECT u.rowid FROM {lexical_source(conn, 'semantic_units')} u{page_join} WHERE {where} LIMIT ?",
+                    [*params, bound + 1],
                 ).fetchall()
                 if len(candidates_first) <= bound:
                     proposed_refs = {
@@ -15741,7 +16012,7 @@ class LexicalStore:
                           and (allowed_unit_refs is None or ref in allowed_unit_refs)
                           for rowid, _path, _key in occurrences[ref]]
                 rows = conn.execute(
-                    f"SELECT {_OCCURRENCE_COLUMNS} FROM semantic_units u{page_join} "
+                    f"SELECT {_OCCURRENCE_COLUMNS} FROM {lexical_source(conn, 'semantic_units')} u{page_join} "
                     f"WHERE u.rowid IN (SELECT value FROM json_each(?)) AND {where}",
                     [json.dumps(rowids), *params],
                 )
@@ -15771,7 +16042,7 @@ class LexicalStore:
                 # This compatibility fallback still scans candidate content; its bound remains unmet.
                 keys = {(path, key) for ref in ambiguous for _rowid, path, key in occurrences[ref]}
                 rows = conn.execute(
-                    f"SELECT {_OCCURRENCE_COLUMNS} FROM semantic_units u{page_join} WHERE {where}", params,
+                    f"SELECT {_OCCURRENCE_COLUMNS} FROM {lexical_source(conn, 'semantic_units')} u{page_join} WHERE {where}", params,
                 )
                 for row, unit in view.candidates(row for row in rows if (str(row[1]), str(row[0])) in keys):
                     if wanted(row, unit) and str(unit.unit_ref) in ambiguous:
@@ -15800,15 +16071,15 @@ class LexicalStore:
                 match = " OR ".join(f'"{token}"' for token in tokens)
                 rows = conn.execute(
                     f"SELECT {_OCCURRENCE_COLUMNS}, -bm25(unit_fts) AS lexical_score "
-                    f"FROM {_UNIT_FTS_UNITS}{page_join} "
+                    f"FROM {_unit_fts_units(conn)}{page_join} "
                     f"WHERE unit_fts MATCH ? AND {where} "
                     "ORDER BY bm25(unit_fts), u.parent_path, u.source_order",
                     [match, *params],
                 )
             else:
-                driver = " INDEXED BY semantic_units_parent" if parents_first and allowed_parent_paths is not None else ""
+                units = "semantic_units_by_parent" if parents_first and allowed_parent_paths is not None else "semantic_units"
                 rows = conn.execute(
-                    f"SELECT {_OCCURRENCE_COLUMNS}, NULL AS lexical_score FROM semantic_units u{driver}{page_join} "
+                    f"SELECT {_OCCURRENCE_COLUMNS}, NULL AS lexical_score FROM {lexical_source(conn, units)} u{page_join} "
                     f"WHERE {where} ORDER BY u.updated DESC, u.parent_path DESC, u.source_order",
                     params,
                 )
@@ -15887,7 +16158,7 @@ class LexicalStore:
         plans = view.plans(categories=None, kinds=None, clauses=clauses, registry_scope=registry_scope)
         predicate, params = view.predicate(plans)
         rows = conn.execute(
-            f"SELECT {_OCCURRENCE_COLUMNS} FROM semantic_units u WHERE u.{col} = 1 AND {predicate}",
+            f"SELECT {_OCCURRENCE_COLUMNS} FROM {lexical_source(conn, 'semantic_units')} u WHERE u.{col} = 1 AND {predicate}",
             params,
         )
         matched = sorted({
@@ -15895,7 +16166,7 @@ class LexicalStore:
         })
         view.require_complete()
         children = conn.execute(
-            f"SELECT p.path FROM pages p WHERE p.{col} = 1 "
+            f"SELECT p.path FROM {lexical_source(conn, 'pages')} p WHERE p.{col} = 1 "
             "AND p.emitted_parent_path IN (SELECT value FROM json_each(?))",
             (json.dumps(matched, ensure_ascii=False),),
         ).fetchall()
@@ -15948,15 +16219,15 @@ class LexicalStore:
             _require_current_parser(conn)
         col = "in_vault" if scope == "vault" else "in_kb"
         predicate, params = _eligibility_predicate(
-            eligibility, col, _selected_axis_labels(self.vault_root, conn)
+            conn, eligibility, col, _selected_axis_labels(self.vault_root, conn)
         )
         rows = conn.execute(
             "WITH matched AS ("
-            f" SELECT p.path AS parent_path FROM pages p WHERE {_scope_term(eligibility, col)} AND (" + predicate + ")"
+            f" SELECT p.path AS parent_path FROM {lexical_source(conn, 'pages')} p WHERE {_scope_term(eligibility, col)} AND (" + predicate + ")"
             ") "
             "SELECT parent_path FROM matched "
             "UNION "
-            f"SELECT p.path FROM pages p WHERE p.{col} = 1 "
+            f"SELECT p.path FROM {lexical_source(conn, 'pages')} p WHERE p.{col} = 1 "
             "AND p.emitted_parent_path IN (SELECT parent_path FROM matched)",
             params,
         ).fetchall()
@@ -16009,13 +16280,13 @@ class LexicalStore:
             _require_current_parser(conn)
         col = "in_vault" if scope == "vault" else "in_kb"
         predicate, params = _eligibility_predicate(
-            eligibility, col, _selected_axis_labels(self.vault_root, conn)
+            conn, eligibility, col, _selected_axis_labels(self.vault_root, conn)
         )
         rows = conn.execute(
             "WITH matched AS ("
-            f" SELECT p.path AS parent_path FROM pages p WHERE {_scope_term(eligibility, col)} AND (" + predicate + ")"
+            f" SELECT p.path AS parent_path FROM {lexical_source(conn, 'pages')} p WHERE {_scope_term(eligibility, col)} AND (" + predicate + ")"
             ") "
-            f"SELECT p.path, p.updated, p.emitted_parent_path FROM pages p WHERE p.{col} = 1 "
+            f"SELECT p.path, p.updated, p.emitted_parent_path FROM {lexical_source(conn, 'pages')} p WHERE p.{col} = 1 "
             "AND (p.path IN (SELECT parent_path FROM matched)"
             " OR p.emitted_parent_path IN (SELECT parent_path FROM matched))",
             params,
@@ -16077,7 +16348,7 @@ class LexicalStore:
             }
         rows = conn.execute(
             "SELECT p.path, p.emitted_parent_path FROM json_each(?) requested "
-            "CROSS JOIN pages p ON p.path = requested.value "
+            f"CROSS JOIN {lexical_source(conn, 'pages')} p ON p.path = requested.value "
             f"WHERE p.{col} = 1",
             (json.dumps(sorted(paths), ensure_ascii=False),),
         ).fetchall()
@@ -16283,7 +16554,7 @@ class LexicalStore:
     ) -> list[str]:
         """Read exact matches in batches without a SQLite sort."""
         clauses, params = self._substring_predicate(tokens, scope)
-        sql = "SELECT p.path FROM tri CROSS JOIN pages p ON p.rowid = tri.rowid WHERE "
+        sql = f"SELECT p.path FROM tri CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid WHERE "
         sql += " AND ".join(clauses)
         if limit is not None:
             sql += " LIMIT ?"
@@ -16308,11 +16579,11 @@ class LexicalStore:
             return self._pool_substring_query(conn, tokens, scope, k, allowed_paths, pages)
         if allowed_paths is None:
             clauses, params = self._substring_predicate(tokens, scope)
-            source = "FROM tri JOIN pages p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
+            source = f"FROM tri JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid WHERE " + " AND ".join(clauses)
         else:
             # The surrounding catalogue callback pins both statements to one proven snapshot.
             matched = self._matched_substring_paths(conn, tokens, scope, allowed_paths)
-            source = "FROM json_each(?) matched CROSS JOIN pages p ON p.path = matched.value"
+            source = f"FROM json_each(?) matched CROSS JOIN {lexical_source(conn, 'pages')} p ON p.path = matched.value"
             params = [json.dumps(matched, ensure_ascii=False)]
         limit = ""
         if k is not None:
@@ -16366,10 +16637,10 @@ class LexicalStore:
         """Merge every frozen pending parent before grouping and capping matching sources."""
         if allowed_paths is None:
             clauses, params = self._substring_predicate(tokens, scope)
-            source = "FROM tri CROSS JOIN pages p ON p.rowid = tri.rowid"
+            source = f"FROM tri CROSS JOIN {lexical_source(conn, 'pages')} p ON p.rowid = tri.rowid"
         else:
             matched = self._matched_substring_paths(conn, tokens, scope, allowed_paths)
-            source = "FROM json_each(?) matched CROSS JOIN pages p ON p.path = matched.value"
+            source = f"FROM json_each(?) matched CROSS JOIN {lexical_source(conn, 'pages')} p ON p.path = matched.value"
             clauses = []
             params = [json.dumps(matched, ensure_ascii=False)]
         clauses.extend((
@@ -16396,7 +16667,7 @@ class LexicalStore:
             "CASE WHEN overlay.path IS NOT NULL THEN overlay.updated ELSE parent.updated END AS parent_updated, "
             "CASE WHEN overlay.path IS NOT NULL THEN overlay.hash ELSE parent.content_hash END AS parent_hash "
             "FROM matched m LEFT JOIN pending overlay ON overlay.path = m.parent "
-            "LEFT JOIN pages parent ON parent.path = m.parent AND overlay.path IS NULL), "
+            f"LEFT JOIN {lexical_source(conn, 'pages')} parent ON parent.path = m.parent AND overlay.path IS NULL), "
             "emitted AS (SELECT path, hash, media_file, priority, ordinal, updated, "
             "CASE WHEN parent_valid THEN parent ELSE path END AS emitted_path, "
             "CASE WHEN parent_valid THEN parent_updated ELSE updated END AS emitted_updated, "

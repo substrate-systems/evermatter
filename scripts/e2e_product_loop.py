@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from exomem import recall_summary
+from exomem import context_refs, recall_summary
 from exomem.env_compat import SETTING_PREFIXES
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -2586,7 +2586,8 @@ def _studio_and_review_checks(base_url: str, *, token: str, timeout: float) -> N
     missing = required_sections - set(context)
     if missing:
         raise RuntimeError(f"review_item_context omitted sections: {sorted(missing)}")
-    if not str(context["target"].get("ref", "")).startswith(("exomem://", "vault://")):
+    schemes = tuple(f"{scheme}://" for scheme in context_refs.SCHEMES)
+    if not str(context["target"].get("ref", "")).startswith((*schemes, "vault://")):
         raise RuntimeError("review_item_context target lost its canonical reference")
     if not isinstance(context["truncation"], list):
         raise RuntimeError("review_item_context truncation is not an explicit list")
@@ -3479,11 +3480,34 @@ def _orchestrate(args: argparse.Namespace) -> int:
         )
         run_phase(
             "vault initialization",
-            [str(executable), "init", "--vault", str(vault)],
+            # Nested: the journeys name the wrapper; the older reader reads only nested vaults.
+            [str(executable), "init", "--vault", str(vault), "--layout", "nested"],
             env=env,
             cwd=work,
             timeout=30,
         )
+        # The product default: `init` with no layout flag makes a root vault,
+        # which the nested journeys above never reach.
+        root_vault = tmp / "root-vault"
+        run_phase(
+            "default layout initialization",
+            [str(executable), "init", "--vault", str(root_vault)],
+            env=env,
+            cwd=work,
+            timeout=30,
+        )
+        record = (root_vault / "_Schema" / "vault-layout.yaml").read_text(encoding="utf-8")
+        if record.splitlines()[0] != "layout: root" or (root_vault / "Knowledge Base").exists():
+            raise RuntimeError(f"installed init made no root vault by default: {record!r}")
+        reported = run_phase(
+            "default layout status",
+            [str(executable), "status", "--vault", str(root_vault), "--json"],
+            env=env,
+            cwd=work,
+            timeout=30,
+        )
+        if json.loads(reported.stdout.strip().splitlines()[-1])["layout"]["layout"] != "root":
+            raise RuntimeError(f"installed status did not report root: {reported.stdout[-1000:]}")
         initially_enabled = _installed_records_summary_enabled(python, env=env, cwd=work)
         print(
             f"product-e2e: installed wheel={wheels[-1].name} "

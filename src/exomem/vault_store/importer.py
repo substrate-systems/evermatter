@@ -52,6 +52,7 @@ from .. import (
     media_capacity,
     memory_refs,
     private_state,
+    recall_policy,
     state_paths,
     unit_references,
     vault,
@@ -92,13 +93,13 @@ _RENAME_COLUMNS = "id, source, destination, revision, sha256, version"
 #: The hash of the bytes that each unowned file's rows were derived from: its lexical row's, or, for
 #: a page that recall policy keeps out of the lexical rows (a raw Records item), its identity row's.
 _RECORDED_HASHES = (
-    "SELECT path, content_hash FROM pages WHERE content_hash IS NOT NULL "
+    "SELECT path, content_hash FROM {pages} WHERE content_hash IS NOT NULL "
     "UNION ALL SELECT path, source_hash FROM identities "
-    "WHERE path NOT IN (SELECT path FROM pages WHERE content_hash IS NOT NULL)"
+    "WHERE path NOT IN (SELECT path FROM {pages} WHERE content_hash IS NOT NULL)"
 )
 #: ``_RECORDED_HASHES`` for one path: one row, whose value is None when no row describes the file.
 _RECORDED_HASH = (
-    "SELECT COALESCE((SELECT content_hash FROM pages WHERE path = ?1), "
+    "SELECT COALESCE((SELECT content_hash FROM {pages} WHERE path = ?1), "
     "(SELECT source_hash FROM identities WHERE path = ?1))"
 )
 
@@ -1157,7 +1158,8 @@ class Importer:
             rowed = {
                 rel
                 for (rel,) in view.connection.execute(
-                    f"SELECT path FROM pages WHERE content_hash IS NOT NULL AND path IN ({marks}) "
+                    f"SELECT path FROM {lexstore.lexical_source(view.connection, 'pages')} "
+                    f"WHERE content_hash IS NOT NULL AND path IN ({marks}) "
                     f"UNION SELECT path FROM identities WHERE path IN ({marks})",
                     [*rels, *rels],
                 )
@@ -1176,7 +1178,7 @@ class Importer:
 
         The store does not hold such a file's bytes, so nothing is imported: ``_refresh_noted``
         rederives the page's rows from the file. A file with no row is noted only when a walk that
-        gives it rows reaches it: the Knowledge Base or vault corpus walk, as the sweep's corpus is
+        gives it rows reaches it: the managed root or vault corpus walk, as the sweep's corpus is
         both, or the reference scan, which gives a raw Records item its identity row.
         """
         if not ownership.is_markdown(rel):
@@ -1185,7 +1187,9 @@ class Importer:
         if rel in report.unjudged:
             return
         with read.snapshot(self._root) as view:
-            (recorded,) = view.connection.execute(_RECORDED_HASH, (rel,)).fetchone()
+            (recorded,) = view.connection.execute(
+                _RECORDED_HASH.format(pages=lexstore.lexical_source(view.connection, "pages")), (rel,)
+            ).fetchone()
         if recorded is None and not (
             memory_refs.is_scanned_page(rel)
             or any(read.corpus_member(rel, scope) for scope in ("kb", "vault"))
@@ -1203,7 +1207,9 @@ class Importer:
         so the report carries what it cost (``corpus_files``, ``corpus_seconds``).
         """
         with read.snapshot(self._root) as view:
-            rows = view.connection.execute(_RECORDED_HASHES).fetchall()
+            rows = view.connection.execute(
+                _RECORDED_HASHES.format(pages=lexstore.lexical_source(view.connection, "pages"))
+            ).fetchall()
             held = frozenset(
                 row[0] for row in view.connection.execute("SELECT path FROM store_pages")
             )
@@ -1217,7 +1223,10 @@ class Importer:
                 continue
             self._check_unowned(rel, disk, content_hash, report)
         started = time.monotonic()
-        corpus = lexstore.corpus_paths(self._root)
+        # One read of the pages that the store holds decides the whole walk; without it, each stored
+        # page that the walk reaches opens a store reader of its own.
+        with recall_policy.held_pass(self._root):
+            corpus = lexstore.corpus_paths(self._root)
         report.corpus_seconds = time.monotonic() - started
         report.corpus_files = len(corpus)
         walked = [vault.relative_posix(path, self._root) for path in corpus]

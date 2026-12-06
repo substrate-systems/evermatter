@@ -1571,6 +1571,10 @@ def _withhold_governed_page(root: Path) -> None:
 def _logical_corpus_hash(root: Path, key_to_path: dict[str, str]) -> str:
     """Digest the corpus with the product writers' own write receipts removed."""
 
+    from exomem import memory_refs
+
+    # Either identity key holds a page's id, so the digest drops whichever line the page carries.
+    identity_keys = "|".join(map(re.escape, memory_refs.IDENTITY_KEYS))
     pages: list[tuple[str, str]] = []
     for path in sorted((root / "Knowledge Base").rglob("*")):
         relative = path.relative_to(root).as_posix()
@@ -1582,7 +1586,7 @@ def _logical_corpus_hash(root: Path, key_to_path: dict[str, str]) -> str:
         ):
             continue
         text = path.read_text(encoding="utf-8")
-        text = re.sub(r"(?m)^exomem_id:\s*[^\n]+\n", "", text)
+        text = re.sub(rf"(?m)^(?:{identity_keys}):\s*[^\n]+\n", "", text)
         text = re.sub(r"(?m)^(?:created|updated):\s*[^\n]+\n", "", text)
         text = re.sub(r"(?m)^(?:plan|record)_audit:\s*[^\n]+\n", "", text)
         text = re.sub(r"(?m)^# exomem-(?:plan|record)-audit:\s*[^\n]+\n", "", text)
@@ -1603,7 +1607,7 @@ def _build_corpus_in_process(root: Path) -> ConversationCorpusManifest:
     from exomem.init import init_vault
 
     root = Path(root)
-    init_vault(root)
+    init_vault(root, vault_layout="nested")
     # The v1 corpus pins product-written fixture input; live scaffold instructions can evolve.
     # Source: 93e9722882ca8c75f1c60745bd8f7a32d35d437c:src/exomem/_scaffold/_Governance/README.md
     # SHA-256: 6a3e49996135d42f481f616449bc41d9da1d5b4e94276704235e432a5b3215fd

@@ -74,16 +74,20 @@ class Register:
     available: bool = True
 
 
-def _tied(entry: registry.Entry) -> tuple[str, str]:
-    """The `(registry, key)` a tie names, checked for shape."""
+def _tieable() -> frozenset[str]:
+    """The registries a tie may name: every registered subject except this one."""
     from .vocabulary import registry_specs
 
+    return frozenset(registry_specs()) - {NAME}
+
+
+def _tied(entry: registry.Entry) -> tuple[str, str]:
+    """The `(registry, key)` a tie names, checked for shape."""
     name, key = entry.attributes.get("registry"), entry.attributes.get("key")
-    # The tied registry is any registered subject except this one, read from the specs.
-    if not isinstance(name, str) or name == NAME or name not in registry_specs():
+    if not isinstance(name, str) or name not in _tieable():
         raise registry.RegistryError(
-            f"INVALID_TIE_REGISTRY: {entry.key} registry must name a vocabulary registry other "
-            f"than {NAME}, one of: {', '.join(sorted(set(registry_specs()) - {NAME}))}"
+            f"INVALID_TIE_REGISTRY: {entry.key} registry must name a tieable vocabulary registry, "
+            f"one of: {', '.join(sorted(_tieable()))}"
         )
     if not isinstance(key, str) or not key or key != key.strip() or len(key) > MAX_KEY_CHARS:
         raise registry.RegistryError(
@@ -276,9 +280,10 @@ def _view(
         if registries is not None and name not in registries:
             continue
         topics = vocabulary_resolution.resolve_topics(taxonomy, _topics(entry))
-        if topics.unresolved and (admitted_domains is None or (inspecting and not raw())):
+        if topics.unresolved and inspecting and not raw():
             # An unresolved topic may name a domain this caller cannot read, so only a caller who may read
-            # the raw ties is shown such a tie's row. Registers and menus rank by its resolved topics alone.
+            # the raw ties is shown such a tie's row. Registers and menus rank by its resolved topics alone,
+            # also for a caller who cannot admit the domain overlay and so resolves fewer topics.
             continue
         grouped.setdefault(name, []).append((entry, frozenset(topics.resolved)))
     specs = registry_specs()
@@ -365,11 +370,12 @@ def tie_offer(spec: registry.RegistrySpec, added: Sequence[str]) -> str | None:
     """The next step that names the call tying a save's new keys to a domain.
 
     An agent that promotes a term rarely ties it unprompted, and the save's response is the one
-    place every promotion reads. The domain registry and this registry hold no tieable terms.
+    place every promotion reads. The domain registry holds the domains a tie names, so its saves
+    carry no step.
     """
     from . import capabilities, source_taxonomy
 
-    if not added or spec.name == NAME or spec.name == source_taxonomy.DOMAIN_SPEC.name:
+    if not added or spec.name not in _tieable() or spec.name == source_taxonomy.DOMAIN_SPEC.name:
         return None
     scope = {} if spec.instance_id == registry.PUBLIC_INSTANCE else {"registry_scope": spec.instance_id}
     key = added[0] if len(added) == 1 else "<key>"
@@ -463,7 +469,7 @@ def _menu_metadata(root: Path, overlays: Iterable[str]) -> Mapping[str, PageMeta
     from . import document_containers, project_keys
     from .vault_store import read
 
-    paths = (*overlays, project_keys.registry_relpath())
+    paths = (*overlays, project_keys.registry_relpath(root))
     candidates = (*paths, *(document_containers.claim_page_path(path) for path in paths))
     owned = read.owned_as_pages(root, candidates)
     with read.snapshot(root) as view:
@@ -574,7 +580,7 @@ class PageTieSelection:
 
         visible = egress.restricted_release_filter(self._root)
         if project_keys.registry_admitted(self._root, unrestricted=visible is None):
-            return project_keys.registry_relpath()
+            return project_keys.registry_relpath(self._root)
         return None
 
     @cached_property

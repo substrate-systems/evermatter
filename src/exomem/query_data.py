@@ -254,9 +254,12 @@ def load_generic_rows(
 
 def load_rows_bytes(
     data: bytes, suffix: str, record_path: str | None = None,
-    *, provenance: dict[str, Any] | None = None,
+    *, provenance: dict[str, Any] | None = None, document: list | None = None,
 ) -> tuple[str, list[dict], list[str], list[str]]:
-    """Parse one already-read canonical dataset snapshot without a second file read."""
+    """Parse one already-read canonical dataset snapshot without a second file read.
+
+    `document` receives a JSON file's parsed document before its rows are located and bounded.
+    """
     suffix = suffix.lower()
     if len(data) > MAX_FILE_BYTES:
         raise QueryDataError("TOO_LARGE", "dataset exceeds the byte limit")
@@ -280,6 +283,8 @@ def load_rows_bytes(
             payload = json.loads(data.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as e:
             raise QueryDataError("BAD_JSON", f"could not parse JSON: {e}") from None
+        if document is not None:
+            document.append(payload)
         arr, record_kind, resolved_path = _locate_array(payload, record_path, warnings)
         if len(arr) > MAX_PARSED_ROWS:
             raise QueryDataError("TOO_MANY_ROWS", "dataset exceeds the parsed row limit")
@@ -621,11 +626,13 @@ def evaluate_rows(
     provenance: dict[str, Any] | None = None,
     string_columns: frozenset[str] = frozenset(),
     project_values: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+    bound_response: bool = True,
 ) -> QueryDataResult:
     """Apply the dataset query contract to already-loaded adapter rows.
 
     `string_columns` names the columns a manifest declares strings; their filters compare as strings.
     `project_values` is a trusted field-independent projector. Its caller proves selection is invariant.
+    `bound_response` is False only for a caller that bounds the page itself, by the bytes of its final reply.
     """
     cols = list(columns_available or _infer_columns(rows, project_values))
     warnings = list(warnings or ())
@@ -685,7 +692,7 @@ def evaluate_rows(
         matched[offset : offset + limit], path=path, format=format, total_rows=total_rows,
         total_matched=total_matched, offset=offset, columns=columns, available=cols, warnings=warnings,
         provenance=provenance, overhead=overhead, provenance_truncated=provenance_truncated,
-        project_values=project_values,
+        project_values=project_values, bound_response=bound_response,
     )
 
 
@@ -740,8 +747,12 @@ def present_rows(
     overhead: int = 0,
     provenance_truncated: bool = False,
     project_values: Callable[[Mapping[str, Any]], dict[str, Any]] | None = None,
+    bound_response: bool = True,
 ) -> QueryDataResult:
-    """The bounded result of one page: ``window`` holds its ``(row index, row)`` pairs in answer order."""
+    """The bounded result of one page: ``window`` holds its ``(row index, row)`` pairs in answer order.
+
+    `bound_response` is False only for a caller that bounds the page itself, by the bytes of its final reply.
+    """
     truncated = (offset + len(window)) < total_matched
 
     if columns:
@@ -759,9 +770,11 @@ def present_rows(
         out_rows = [r for _, r in window]
         out_cols = available
     row_indices = [i for i, _ in window] if provenance is not None else None
-    out_rows, response_truncated = _bounded_response_rows(
-        out_rows, overhead=overhead, row_indices=row_indices,
-    )
+    response_truncated = False
+    if bound_response:
+        out_rows, response_truncated = _bounded_response_rows(
+            out_rows, overhead=overhead, row_indices=row_indices,
+        )
     if provenance is not None:
         provenance["row_indices"] = row_indices[:len(out_rows)]
     if response_truncated:

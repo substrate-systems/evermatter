@@ -1,4 +1,4 @@
-"""Read-only audit of the Knowledge Base. Returns structured findings.
+"""Read-only audit of the managed root. Returns structured findings.
 
 Checks (all read-only; no writes ever):
 - `broken_wikilink`: `[[...]]` with a definite resolution error.
@@ -8,7 +8,7 @@ Checks (all read-only; no writes ever):
   against filename stems AND frontmatter `title:` (so date-prefixed
   sources with a title match are not flagged).
 - `orphan_entity`: file under `Entities/` with no inbound wikilinks from
-  anywhere in `Knowledge Base/`
+  anywhere in the managed root
 - `unprocessed_source`: `type: source` page that no live note compiles: no page
   its `ingested_into:` names is live and cites it in its own `sources:`
 - `custody_source`: the same uncompiled condition on a Source whose frontmatter
@@ -173,7 +173,6 @@ from .kbdir import (
     managed_join,
     managed_relative,
     managed_root,
-    managed_root_rel,
     managed_split,
 )
 from .owner_relation_review import CATEGORY as OWNER_RELATION_MISSING
@@ -1218,6 +1217,15 @@ def _check_bridge_review(
     )
 
 
+def _compiled_area_prefixes(vault_root: Path) -> tuple[str, ...]:
+    """The vault-relative prefix of each compiled area, for `str.startswith`.
+
+    The areas come from the registry (`indexes.compiled_area_folders`), so the prefixes hold in both
+    layouts: below the `Notes/` parent in `nested`, at the managed root in `root`.
+    """
+    return tuple(managed_join(f"{area}/") for area in indexes.compiled_area_folders(vault_root))
+
+
 @call_spans.timed("audit.path_variants")
 def _check_path_variants(vault_root: Path) -> list[AuditFinding]:
     """Report sibling names that one portable filesystem would hold as a single entry.
@@ -1906,7 +1914,7 @@ def _sidecar_rows(
 ) -> tuple[list[tuple[object, ...]], int, str | None, str | None]:
     """Read at most one bounded census page without creating a sidecar.
 
-    A query that reads a graph table of the store names it `{source}` and passes it as `trusted_table`: the census
+    A query that reads a protected table of the store names it `{source}` and passes it as `trusted_table`: the census
     inventories suppressed rows that no request's visibility may cut, so it reads the table's trusted source.
     """
     import sqlite3
@@ -2049,14 +2057,14 @@ def semantic_recall_isolation_census(
         (
             "lexical",
             lexstore.lexical_path(vault_root),
-            "SELECT DISTINCT path FROM pages WHERE path > ? ORDER BY path",
-            None,
+            "SELECT DISTINCT path FROM {source} WHERE path > ? ORDER BY path",
+            "pages",
         ),
         (
             "lexical_units",
             lexstore.lexical_path(vault_root),
-            "SELECT DISTINCT parent_path FROM semantic_units WHERE parent_path > ? ORDER BY parent_path",
-            None,
+            "SELECT DISTINCT parent_path FROM {source} WHERE parent_path > ? ORDER BY parent_path",
+            "semantic_units",
         ),
         (
             "vector",
@@ -3172,14 +3180,13 @@ def _check_unmapped_relationship_roles(
     from .working_set_index import is_entity_page, normalize
 
     roles = relationship_roles_module.load(vault_root)
-    kb = managed_root_rel()
     held: dict[str, tuple[str, list[str]]] = {}
     for page in pages:
         request_budget.checkpoint()
         value = page.frontmatter.get("relationship")
         # The index records `relationship` for the same pages, through the same predicate.
         if (
-            not is_entity_page(page.rel_path, page.frontmatter, kb=kb)
+            not is_entity_page(page.rel_path, page.frontmatter)
             or not isinstance(value, str)
             or not value.strip()
             or roles.role_of(value) is not None
@@ -3242,7 +3249,7 @@ def _check_wikilinks(
     findings: list[AuditFinding] = []
 
     # Wikilinks in compiled KB notes may legitimately target curated sibling
-    # folders outside Knowledge Base/ (read-only material), plus `_Schema/`.
+    # folders outside the managed root (read-only material), plus `_Schema/`.
     # SKILL.md rule 1 explicitly calls these out as link targets. Build the
     # existence set from the full vault so those don't false-positive.
     full_paths: set[str] = set()          # vault-relative, no .md, e.g. "Reference/Strategy"
@@ -3512,7 +3519,7 @@ def _walk_vault_md(vault_root: Path):
     """Yield every .md path under the full vault, skipping config/cruft dirs.
 
     Used for wikilink resolution — broader than find._walk_md which scopes to
-    Knowledge Base/ only. Compiled notes can link to curated parent trees
+    the managed root only. Compiled notes can link to curated parent trees
     (per SKILL.md rule 1), so we need a full-vault existence set.
     """
     from . import find_corpus
@@ -3864,11 +3871,11 @@ def _check_index_drift(vault_root: Path) -> list[AuditFinding]:
         declared[key] = count
 
     # Actual counts.
-    sources = indexes._count_sources(kb / "Sources")
+    sources = indexes._count_sources(kb / "Sources", vault_root=vault_root)
     notes = indexes._count_notes(
-        kb / "Notes", home_set=homes.load(vault_root), vault_root=vault_root
+        kb.joinpath(*note_types.compiled_parent()), home_set=homes.load(vault_root), vault_root=vault_root
     )
-    entities = indexes._count_entities(kb / "Entities")
+    entities = indexes._count_entities(kb / "Entities", vault_root=vault_root)
     actual: dict[str, int] = {
         "sources": sum(sources.values()),
         "notes": sum(notes.values()),
@@ -4279,14 +4286,14 @@ def _check_reference_identity(vault_root: Path) -> list[AuditFinding]:
             detail=(
                 f"the note holds two different identities, so it resolves under neither: {value}"
                 if conflict
-                else f"{kind} exomem_id: {value}"
+                else f"{kind} identity: {value}"
             ),
             proposed_fix=(
                 f"Keep one value: delete {' or '.join(f'`{key}`' for key in memory_refs.IDENTITY_KEYS)} "
                 "from the note, so one identity remains."
                 if conflict
-                else "Assign a unique UUID in `exomem_id` and run `maintain_memory` "
-                "with mode `reconcile`."
+                else f"Give the note one identity key, `{memory_refs.ID_FIELD}`, with a unique "
+                "UUID, then run `maintain_memory` with mode `reconcile`."
             ),
             meta=item,
             )
@@ -4341,7 +4348,7 @@ def _prior_path_findings(vault_root: Path) -> list[AuditFinding]:
             fix = "Repoint the links to the page they mean, then move or correct the other claimant."
         elif item["kind"] == "reserved_path_identified":
             detail = (
-                f"reserved_path_identified: {item['path']} holds its own exomem_id and sits where "
+                f"reserved_path_identified: {item['path']} holds its own identity and sits where "
                 f"{', '.join(paths)} moved from; links written before that move now resolve to it"
             )
             fix = (
@@ -4350,7 +4357,7 @@ def _prior_path_findings(vault_root: Path) -> list[AuditFinding]:
             )
         else:
             detail = (
-                f"reserved_path_occupied: {item['path']} has no exomem_id and sits where "
+                f"reserved_path_occupied: {item['path']} has no identity and sits where "
                 f"{', '.join(paths)} moved from; links to it resolve to the moved page"
             )
             fix = "Move or remove the file at the reserved path, or give it its own name."
@@ -6028,7 +6035,14 @@ def unreflected_observation_component(
 
     signal_version = hashlib.sha256(
         json.dumps(
-            [collection_id, observation_ref, terms, *([predicates] if predicates else [])],
+            # The ref hashes in its stored spelling, so a decision about an observation holds
+            # when the emitted scheme changes.
+            [
+                collection_id,
+                context_refs.stored(observation_ref),
+                terms,
+                *([predicates] if predicates else []),
+            ],
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode("utf-8")
@@ -6302,8 +6316,9 @@ def _link_targets_observation(
     observation_aliases: Iterable[str] = (),
 ) -> bool:
     values = value if isinstance(value, (list, tuple)) else [value]
+    # A record may hold a reference written under the earlier scheme, so references compare stored.
     aliases = {
-        text
+        context_refs.stored(text)
         for raw in (page_path, observation_ref, *observation_aliases)
         if (text := str(raw or "").strip())
     }
@@ -6316,7 +6331,7 @@ def _link_targets_observation(
         text = str(raw or "").strip()
         if not text:
             continue
-        if text in aliases or _relevance_canon(text) in path_keys:
+        if context_refs.stored(text) in aliases or _relevance_canon(text) in path_keys:
             return True
         wikilinks = WIKILINK_PATTERN.findall(text)
         if any(_relevance_canon(target) in path_keys for target in wikilinks):
@@ -6403,7 +6418,10 @@ def _check_unreflected_observations(
         for entry in due_state._unbucket(bucket)
         if isinstance((component := entry.get("component")), Mapping)
     ]
-    tracked = {str(component.get("observation_ref") or "") for component in stored_components}
+    tracked = {
+        context_refs.stored(str(component.get("observation_ref") or ""))
+        for component in stored_components
+    }
     collection_cache: dict[str, tuple[Any, Any]] = {}
 
     def collection_state(collection: str) -> tuple[Any, Any] | None:
@@ -6456,10 +6474,11 @@ def _check_unreflected_observations(
     prefilter_targets = [
         (target, collection_claims.normalize_terms(target.claims)) for target in targets
     ]
+    compiled_prefixes = _compiled_area_prefixes(root)
     for page in sorted(pages, key=lambda page: page.rel_path):
         request_budget.checkpoint()
         if not (
-            page.rel_path.startswith(managed_join("Notes/"))
+            page.rel_path.startswith(compiled_prefixes)
             or page.rel_path.startswith(managed_join("Evidence/"))
         ):
             continue
@@ -6480,7 +6499,7 @@ def _check_unreflected_observations(
             continue
         historical = (
             age > dt.timedelta(days=due_state.OBSERVATION_LOOKBACK_DAYS)
-            and observation_ref not in tracked
+            and context_refs.stored(observation_ref) not in tracked
         )
         charged: set[str] = set()
         if historical:
@@ -6595,7 +6614,9 @@ def _check_unreflected_observations(
                 if scan["start"] < path and (end is None or path <= end):
                     continue  # re-scanned this time; the fresh answer stands
                 known = historical_pages.get(path)
-                if known is None or known[0] != row.get("ref"):
+                if known is None or context_refs.stored(known[0]) != context_refs.stored(
+                    row.get("ref")
+                ):
                     continue
                 cached = collection_state(collection)
                 if cached is None:
@@ -6732,11 +6753,10 @@ def _check_collection_candidate(
     language = semantic_language_registry.load_registry(root)
     relations = relation_registry.load_registry(root)
     rows: list[dict[str, Any]] = []
+    compiled_prefixes = _compiled_area_prefixes(root)
     for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
-        if not page.rel_path.startswith(managed_join("Notes/")) or not authorize(
-            page.rel_path
-        ):
+        if not page.rel_path.startswith(compiled_prefixes) or not authorize(page.rel_path):
             continue
         if not status_basis.classify(page.frontmatter.get("status"), path=page.rel_path, frontmatter=page.frontmatter).live:
             continue
@@ -8601,7 +8621,7 @@ def _entity_recurrence_resolution_entries(
     and the resolver derive a title through the same `resolve_display_title`, so
     the title edges are the ones a full build would have produced); the walk adds
     PATHS ONLY, opening no file, so links into curated sibling trees outside the
-    Knowledge Base resolve instead of reading as unwritten identities.
+    managed root resolve instead of reading as unwritten identities.
 
     The residual gap is recorded rather than hidden: a page OUTSIDE the Knowledge
     Base that is reachable only by its frontmatter title contributes no title
@@ -9121,7 +9141,7 @@ def _proximity_contradictions(
 def _rel_kb_path_no_ext(absolute: Path, vault_root: Path) -> str:
     """Return KB-rooted path with .md stripped, e.g. 'Sources/Articles/foo'.
 
-    Matches the form wikilinks use after the leading 'Knowledge Base/' is stripped.
+    Matches the form wikilinks use after the leading '<managed root>/' is stripped.
     """
     from . import find_corpus
 

@@ -19,7 +19,7 @@ from test_cloud_upload_bridge import cell as cell
 from test_connector_boundary import configured_boundary as configured_boundary
 from test_governance_egress import _reset_governance_caches, write_rule, write_scope
 
-from exomem import held_fs, originals, reserved_paths
+from exomem import held_fs, memory_refs, originals, reserved_paths
 from exomem.governance.principal import library_scope
 
 
@@ -117,6 +117,34 @@ def test_real_age_offload_and_verified_hydration_preserve_the_sidecar(vault: Pat
         assert original.stream.read() == source
         assert not media_store.evict(vault, path)
     assert media_processing.reconcile_media(vault, path).state == "completed"
+    assert sidecar.read_bytes() == published
+    assert not media_jobs.MediaJobStore(vault).has_binary(path)
+
+
+def test_an_offloaded_original_captured_before_its_extension_had_a_reader_is_read_once(
+    vault: Path, selected_store, monkeypatch,
+):
+    from exomem import media_jobs, media_processing, media_store, media_types, preserve
+    from exomem.governance import companions
+
+    with monkeypatch.context() as earlier, library_scope():
+        earlier.delitem(media_types._KIND_BY_EXT, ".srt")
+        captured = preserve.preserve(vault, scope="Test", category="samples", filename="walk.srt",
+                                     content="1\n00:00:01,000 --> 00:00:02,000\nWater the beans\n",
+                                     description="A walk around the beds")
+        path, sidecar = vault / captured.path, vault / captured.sidecar_path
+        _offload(vault, path)
+        assert media_store.evict(vault, path)
+
+    assert media_processing.reconcile_media(vault, path, explicit=False).state == "pending"
+
+    assert companions.classify(vault, captured.path).stored_originals
+    with library_scope():
+        preserve.update_sidecar_extraction(vault, sidecar, text="[0:01] Water the beans", engine="subtitles")
+    media_jobs.MediaJobStore(vault).retire_ocr(path, "subtitles")
+    published = sidecar.read_bytes()
+    assert b"A walk around the beds" in published
+    assert media_processing.reconcile_media(vault, path, explicit=False).state == "completed"
     assert sidecar.read_bytes() == published
     assert not media_jobs.MediaJobStore(vault).has_binary(path)
 
@@ -514,8 +542,8 @@ def test_a_write_takes_the_boundary_while_the_offload_scan_walks_the_vault(
             probe["waited"] = time.monotonic() - started
             entered.set()
 
-    def walk_with_a_write_waiting(root: Path):
-        candidates = walk(root)
+    def walk_with_a_write_waiting(root: Path, **options):
+        candidates = walk(root, **options)
         first = next(candidates, None)
         writer = threading.Thread(target=write_meanwhile)
         writer.start()
@@ -603,16 +631,16 @@ def test_an_allowance_refusal_recorded_during_the_offload_scan_takes_no_census_u
         censuses.append("census")
         return real_census(*args, **kwargs)
 
-    def walk_with_a_refusal_ahead_of_it(root: Path):
-        for index, path in enumerate(walk(root)):
+    def walk_with_a_refusal_ahead_of_it(root: Path, **options):
+        for index, candidate in enumerate(walk(root, **options)):
             if index == 0:  # the worker refuses the original that the walk has not reached yet
-                later = second if Path(path).resolve() == first.resolve() else first
+                later = second if candidate.path.resolve() == first.resolve() else first
                 with pytest.raises(media_store.MediaStoreError):  # it records the refusal, then raises it
                     media_store._require_allowance(
                         ledger, originals.original_state(vault, later),
                         sorted(media_allowance.ALLOWANCE_REFUSAL_CODES)[0],
                     )
-            yield path
+            yield candidate
 
     monkeypatch.setattr(media_store, "_offload_candidates", walk_with_a_refusal_ahead_of_it)
     monkeypatch.setattr(media_allowance, "reference_usage", counted_census)
@@ -2163,7 +2191,8 @@ def test_captured_source_original_reconciles_and_recovers_without_metadata_rewri
     elif layout == "opaque":
         assert path.name.endswith(".md.txt")
     metadata, _, _ = vault_module.parse_frontmatter(page.read_text())
-    assert metadata["exomem_id"] != raw_identity
+    identity = memory_refs.read_identity(metadata).id
+    assert identity and identity != memory_refs.normalize_id(raw_identity)
     assert metadata["original_filename"] == filename and metadata["original_content_type"] == mime
     classified = source_capture.canonical_pages(vault)
     assert page.relative_to(vault).as_posix() in classified.canonical
@@ -2172,7 +2201,7 @@ def test_captured_source_original_reconciles_and_recovers_without_metadata_rewri
         assert path.name != filename
         media_processing.reconcile_media(vault, path, explicit=False)
         pending, _, _ = vault_module.parse_frontmatter(page.read_text())
-        assert pending["exomem_id"] == metadata["exomem_id"]
+        assert memory_refs.read_identity(pending).id == identity
         assert pending["original_filename"] == filename and pending["original_content_type"] == mime
         preserve.update_sidecar_extraction(vault, page, text="Completed original text.", engine="text")
         media_jobs.MediaJobStore(vault).retire_ocr(path, "text")

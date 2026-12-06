@@ -543,7 +543,7 @@ def _sole_owner(tx: Connection, root: Path, rel: str, identity: str) -> bool:
     from .read import DERIVED_BEHIND
 
     try:
-        claimants = memory_refs._underived_identities(tx, root)  # noqa: SLF001 - the resolver's bounded census
+        claimants = memory_refs._pending_claimants(tx, root, [identity])  # noqa: SLF001 - the resolver's bounded census
         return memory_refs._owners_at(tx, root, [identity], claimants).get(identity) == (rel,)  # noqa: SLF001
     except OpError as error:
         if error.code != DERIVED_BEHIND:

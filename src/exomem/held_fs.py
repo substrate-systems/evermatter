@@ -26,6 +26,8 @@ PUBLISH_TEMP_PREFIX = ".exomem-held-publish-"
 FILE_ACCESS_MODES = frozenset({"read", "write", "mutate", "identity"})
 # The name format that publish_temporary_name creates: the prefix and 32 hexadecimal digits.
 _PUBLISH_TEMP_RE = re.compile(rf"{re.escape(PUBLISH_TEMP_PREFIX)}[0-9a-f]{{32}}", re.ASCII)
+#: What `HeldFilesystem.parent` takes for the root anchor itself: both backends read exactly this name.
+ROOT_RELATIVE = "."
 _CAPABILITY_CACHE: dict[tuple[int, str, int, int], Capabilities] = {}
 _CAPABILITY_CACHE_LOCK = threading.Lock()
 _INSTALLATION_SEAL = object()
@@ -250,6 +252,7 @@ class HeldDirectory:
     """A retained directory handle.  Instances are created by ``parent`` only."""
 
     identity: StableIdentity
+    parent_identity: StableIdentity | None
 
     def __enter__(self) -> HeldDirectory:
         return self
@@ -433,9 +436,13 @@ class HeldFilesystem:
         """The held directory's identity and change times, which move when its entries change."""
         return HeldResult(error=HeldFsError("UNSUPPORTED", "held directory versions are unavailable"))
 
-    def iter_names(self, parent: HeldDirectory) -> Iterator[str]:
+    def iter_names(
+        self, parent: HeldDirectory, *, keep_file: Callable[[str], bool] | None = None,
+    ) -> Iterator[str]:
         """Stream unsorted immediate names, including aliases for caller checking.
 
+        Backends with directory-entry type information can skip files that fail
+        ``keep_file``. Directories are always included for traversal.
         This read-only iterator raises HeldFsError on acquisition/iteration
         failure. Close it before releasing its retained directory.
         """
@@ -498,7 +505,7 @@ def platform_support() -> PlatformSupport:
 PROBE_ENTRY_PREFIX = ".exomem-held-probe-"
 #: The probe's own entry names: the prefix, its 32-hex token and an optional role suffix such
 #: as `-alias`. The probe briefly leaves symlink aliases in its root, which can lie inside the
-#: Knowledge Base, so vault scans skip these names and `reserved_paths` refuses writes under them.
+#: managed root, so vault scans skip these names and `reserved_paths` refuses writes under them.
 PROBE_ENTRY_RE = re.compile(rf"{re.escape(PROBE_ENTRY_PREFIX)}[0-9a-f]{{32}}(?:-[a-z]+)*", re.ASCII)
 
 

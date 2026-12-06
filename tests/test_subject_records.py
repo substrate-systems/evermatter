@@ -23,6 +23,7 @@ from test_working_set_index import _seed_structure
 from exomem import (
     commands,
     lexstore,
+    memory_refs,
     page_citations,
     read_next_action,
     record_governance,
@@ -44,7 +45,9 @@ QUIN = "f6f6f6f6-0000-4000-8000-00000000f6f6"
 # Two ids for a second collection: one sorts before the ledger's, one after.
 VISITS = "09090909-0000-4000-8000-000000000909"
 LATE_VISITS = "f9f9f9f9-0000-4000-8000-00000000f9f9"
-MARA_REF, IVEL_REF, PELL_REF = f"exomem://memory/{MARA}", f"exomem://memory/{IVEL}", f"exomem://memory/{PELL}"
+# Refs in the emitted spelling, as recall serves them; rows that spell a link `exomem://` stand
+# for legacy rows.
+MARA_REF, IVEL_REF, PELL_REF = map(memory_refs.memory_ref, (MARA, IVEL, PELL))
 TURN = "what does Mara owe me"
 AMOUNT_MEANS = "Positive: they owe me. Negative: I owe them."
 FIELDS = ("    label: {type: string, required: true}\n"
@@ -146,8 +149,9 @@ def test_a_turn_naming_a_person_and_the_ledger_gets_their_sums_unknowns_and_newe
     packet = _activate(store.root, turn=TURN)
     [entry] = blocks(packet)
     assert entry["anchor"]["ref"] == MARA_REF and entry["anchor"]["title"] == "Mara Quillon"
-    assert entry["collection"] == {"ref": f"exomem://memory/{LEDGER}", "title": "Tab"}
-    assert entry["method"] == {"title": "Keeping the tab", "read_ref": f"exomem://memory/{METHOD}"}
+    assert entry["collection"] == {"ref": memory_refs.memory_ref(LEDGER), "title": "Tab"}
+    method_ref = memory_refs.memory_ref(METHOD)
+    assert entry["method"] == {"title": "Keeping the tab", "read_ref": method_ref}
     assert entry["measure"] == {"field": "amount", "description": AMOUNT_MEANS}
     assert entry["state"] == "ready"
     assert list(entry)[0] == "summary"
@@ -612,7 +616,8 @@ def test_a_collection_that_cannot_be_admitted_leaves_the_other_ledgers_served(wo
     with request_scope(owner_principal()):
         block = subject_records.summaries(world.root, [(MARA_REF, "Mara Quillon")], TURN)
     [entry] = block.entries
-    assert entry["collection"]["ref"] == f"exomem://memory/{LEDGER}" and entry["state"] == "ready"
+    assert entry["collection"]["ref"] == memory_refs.memory_ref(LEDGER)
+    assert entry["state"] == "ready"
     assert entry["total"] == {"sum": 80, "rows": 4}
     assert block.state == {}
 

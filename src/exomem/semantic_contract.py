@@ -22,7 +22,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import (
     access,
@@ -30,6 +30,7 @@ from . import (
     activation_manifest,
     call_spans,
     capabilities,
+    context_refs,
     find_corpus,
     foreground_priority,
     freshness,
@@ -38,6 +39,7 @@ from . import (
     memory_schema,
     metrics,
     note_types,
+    obsidian_links,
     page_fields,
     relation_endpoints,
     relation_registry,
@@ -49,12 +51,23 @@ from . import (
 )
 from . import find as find_module
 from .cli_ops import OpError, relation_review_stable_id_remediation
-from .kbdir import managed_join, managed_split_parts
+from .kbdir import (
+    Layout,
+    is_in_managed_root,
+    managed_join,
+    managed_split_parts,
+    managed_splitter,
+    managed_state,
+    outside_managed_root,
+)
 from .memory_refs import normalize_id, read_identity
 from .semantic_units import SemanticUnitDocument, SourceSpan
 from .structure_promotion import BREADTH_SLUG_SUFFIXES, BREADTH_TAGS
 from .vocabulary import instances
 from .vocabulary import registry as vocabulary_registry
+
+if TYPE_CHECKING:
+    from .layout import Managed
 
 _REVIEW_KINDS = frozenset({"reviewed_none", "bootstrap"})
 _DISPOSITION_KINDS = frozenset(
@@ -110,13 +123,14 @@ def _prune_identity_census_directory(kb: Path, directory: Path, name: str) -> bo
 
 
 def _prune_identity_census_name(name: str, *, at_kb_root: bool) -> bool:
-    """``_prune_identity_census_directory`` for an entry of the Knowledge Base folder itself, or of
+    """``_prune_identity_census_directory`` for an entry of the managed root folder itself, or of
     a folder below it."""
     if vault.is_scan_skipped_runtime_name(name):
         return True
     if not at_kb_root:
         return False
-    if name in _IDENTITY_CENSUS_RESERVED_KB_DIRS:
+    # In a `root` vault the managed root's own listing also holds the entries that sit outside it.
+    if outside_managed_root(name) or name in _IDENTITY_CENSUS_RESERVED_KB_DIRS:
         return True
     if name.startswith(".graph-reset-"):
         return vault.is_graph_reset_runtime_dir_name(name)
@@ -128,7 +142,7 @@ def _prune_identity_census_name(name: str, *, at_kb_root: bool) -> bool:
 
 
 def _reference_only_directory_names() -> tuple[str, ...]:
-    """Reserved Knowledge Base directories that the census prunes but the reference scan reads.
+    """Reserved managed root directories that the census prunes but the reference scan reads.
 
     `trash/` is the one such name today: the identity census never admits a
     page there, while `vault.in_excluded_scan_dir` keeps it, so the memory
@@ -163,10 +177,9 @@ def _reference_only_entries(root: Path) -> tuple[StableIdentityEntry, ...]:
     if _store_census_owns(root) is not None:
         from .vault_store import read
 
-        kb_prefix = kb.relative_to(root).as_posix() + "/"
         with read.snapshot(root) as view:
             for name in _reference_only_directory_names():
-                rels = [meta.path for meta in view.pages(f"{kb_prefix}{name}/")]
+                rels = [meta.path for meta in view.pages(managed_join(f"{name}/"))]
                 for start in range(0, len(rels), read.KEYS_PER_QUERY):
                     chunk = rels[start : start + read.KEYS_PER_QUERY]
                     bodies = view.bodies(chunk)
@@ -1006,18 +1019,46 @@ def _path_excluded_from_semantic_minimum(path: str) -> bool:
     return any(stem.endswith(suffix) for suffix in BREADTH_SLUG_SUFFIXES)
 
 
-def _route_name(path: str) -> str | None:
-    """The casefolded `Notes/<Name>` folder a compiled route would select, if any.
+def _managed(basis: note_types.Basis | None) -> Managed | None:
+    """The layout and unmanaged entries of the vault that `basis` reads, or None for a basis bound to no vault."""
+    return basis.managed() if basis is not None else None
 
+
+def _route_name(path: str, basis: note_types.Basis | None = None) -> str | None:
+    """The casefolded folder name a compiled route would select, if any.
+
+    A `nested` vault routes `Notes/<Name>/<file>`, and a basis bound to no vault reads it so too.
     Minimum-unit-only exemptions do not apply here.
+
+    In a `root` vault the areas sit at the vault root, so two rules replace the `Notes/` marker:
+    - `<Name>/<file>` routes unless a source, evidence or entity area or a collection layer holds
+      `<Name>`. A `nested` vault refuses a compiled page outside `Notes/` because every folder
+      there belongs to another role. The root layout has the same owners and no marker, and a
+      home or a new folder is as free as a folder below `Notes/`.
+    - `Notes/<X>/<file>` keeps today's meaning, because a leftover folder of that name is unregistered
+      and left as it is, and a folder that names a registered area reads as that area (design L9).
     """
     if _path_excluded_from_compiled_destination(path):
         return None
+    from . import layout  # imported here: `layout` reads registries that import this module
+
     parts = _path_parts(path)
-    below = managed_split_parts(parts, key=str.casefold)
-    if below is None or len(below) < 3 or below[0] != note_types.NOTES_FOLDER.casefold():
+    managed = _managed(basis)
+    if managed is None or managed.layout is not Layout.ROOT:
+        below = managed_split_parts(parts, key=str.casefold)
+        if below is None or len(below) < 3 or below[0] != note_types.NOTES_FOLDER.casefold():
+            return None
+        return below[1]
+    below = managed_split_parts(
+        parts, key=str.casefold, layout=managed.layout, unmanaged=managed.unmanaged
+    )
+    if below is None:
         return None
-    return below[1]
+    if below[0] == note_types.NOTES_FOLDER.casefold():
+        return below[1] if len(below) >= 3 else None
+    if len(below) < 2 or basis.holds_area(below[0]) or layout.in_collection_layer("/".join(below)):
+        return None
+    return below[0]
 
 
 def _type_basis(page: SemanticPageState) -> note_types.Basis:
@@ -1039,8 +1080,9 @@ def _route(page: SemanticPageState) -> note_types.NoteType | None:
     Raises `NOTE_TYPE_DEFINITION_UNAVAILABLE` when the folder needs a definition
     from an admitted overlay that is invalid.
     """
-    name = _route_name(page.path)
-    return _type_basis(page).route(name).require() if name is not None else None
+    basis = _type_basis(page)
+    name = _route_name(page.path, basis)
+    return basis.route(name).require() if name is not None else None
 
 
 def _compiled_type(page: SemanticPageState) -> note_types.NoteType | None:
@@ -1127,7 +1169,20 @@ def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | Non
             governed_element_identity=("compiled_intent", "type"),
             resolved_rule=("semantic_authoring", "compiled_intent", "structure"),
         )
-    if compiled_type is not None and _route_name(page.path) is None:
+    basis = _type_basis(page)
+    if compiled_type is not None and _route_name(page.path, basis) is None:
+        managed = _managed(basis)
+        in_root = managed is not None and managed.layout is Layout.ROOT
+        place = (
+            "the folders of compiled notes (an area or a home)"
+            if in_root
+            else f"a {managed_join(f'{note_types.NOTES_FOLDER}/')}<Folder> destination"
+        )
+        move = (
+            "into the area of a compiled type or into a home"
+            if in_root
+            else f"under `{note_types.NOTES_FOLDER}/<Folder>`"
+        )
         return ContractFinding(
             code="COMPILED_DESTINATION_MISMATCH",
             severity="error",
@@ -1135,10 +1190,10 @@ def compiled_structure_finding(page: SemanticPageState) -> ContractFinding | Non
             span=None,
             detail=(
                 f"compiled frontmatter type {normalized_compiled_type(page.page_type)!r} "
-                f"sits outside a {managed_join(f'{note_types.NOTES_FOLDER}/')}<Folder> destination"
+                f"sits outside {place}"
             ),
             remediation=(
-                f"Move the document under `{note_types.NOTES_FOLDER}/<Folder>` or use "
+                f"Move the document {move} or use "
                 "a non-compiled type appropriate to this destination. "
                 + _RETYPE_ACROSS_FOLDERS
             ),
@@ -1252,6 +1307,12 @@ class SemanticCorpusContext:
     identity_census: StableIdentityCensus
     registry: relation_registry.RelationRegistry = field(repr=False, compare=False)
     writer_visibility: Any = field(default=_DECIDE, repr=False, compare=False)
+    #: Obsidian's link index of this snapshot's pages (`WikilinkResolver.link_index`), carried from the resolver
+    #: that the snapshot was built or patched from, as the other resolver maps are. None for a snapshot built
+    #: without it: the rule then reads the pages' paths.
+    resolver_link_index: Mapping[str, tuple[str, ...]] | None = field(default=None, repr=False, compare=False)
+    #: Obsidian's rule over this snapshot's pages, made on the first link that no earlier step resolves.
+    obsidian_rule: list = field(default_factory=list, init=False, repr=False, compare=False)
     #: The prior-path claims its links resolved against when those are not the index's current
     #: ones: a move's after corpus binds the claims its commit leaves (`PriorClaims.with_pages`).
     prior_claims: Any = field(default=None, repr=False, compare=False)
@@ -1279,6 +1340,8 @@ class SemanticCorpusContext:
         object.__setattr__(self, "resolver_kb_stripped", frozenset(self.resolver_kb_stripped))
         object.__setattr__(self, "resolver_stems", _frozen_buckets(self.resolver_stems))
         object.__setattr__(self, "resolver_titles", _frozen_buckets(self.resolver_titles))
+        if self.resolver_link_index is not None:
+            object.__setattr__(self, "resolver_link_index", _frozen_buckets(self.resolver_link_index))
         object.__setattr__(
             self,
             "raw_target_dependencies",
@@ -1343,6 +1406,8 @@ class SemanticCorpusContext:
             stems=self.resolver_stems,
             titles=self.resolver_titles,
             candidates_by_key=self.resolver_candidates_by_key,
+            link_index=self.resolver_link_index,
+            rule_cache=self.obsidian_rule,
             bound_claims=self.prior_claims,
         )
 
@@ -1703,6 +1768,7 @@ def enrich_page_state(
     re-parse only when both hashes are this enrichment's.
     """
     type_basis = type_basis or note_types.Basis(root)
+    type_basis.managed()  # the gate reads the layout from the basis; read it here, where reading is allowed
     definitions = page_definitions or (state.definitions if state.definitions_explicit else None)
     definitions_explicit = definitions is not None
     unavailable = False
@@ -2330,6 +2396,7 @@ def current_store_writer_resolver(vault_root: Path) -> vault.WikilinkResolver | 
         stems=context.resolver_stems,
         titles=context.resolver_titles,
         candidates_by_key=context.resolver_candidates_by_key,
+        link_index=context.resolver_link_index,
     )
     resolver.on_entries_changed(context.unparsed_titles.items(), ())
     return resolver
@@ -2463,7 +2530,7 @@ def _resolve_reference_wikilink_from_context(
         # by `managed_join(cleaned)` in `full_paths`, which the second candidate above
         # already tried. Testing `kb_stripped` instead would let a hidden vault-root page
         # with the same name decide the result.
-        return ReferenceWikilinkResolution("unresolved")
+        return _obsidian_reference(context, cleaned, visible)
 
     matches = {
         candidate.path for candidate in vault.wikilink_candidates(
@@ -2481,8 +2548,25 @@ def _resolve_reference_wikilink_from_context(
     if len(matches) > 1:
         return ReferenceWikilinkResolution("ambiguous")
     if not matches:
-        return ReferenceWikilinkResolution("unresolved")
+        return _obsidian_reference(context, cleaned, visible)
     return ReferenceWikilinkResolution("resolved", next(iter(matches)))
+
+
+def _obsidian_reference(
+    context: SemanticCorpusContext, cleaned: str, visible: Callable[[str], bool] | None
+) -> ReferenceWikilinkResolution:
+    """Step 6 of the resolver's order for a link that no earlier step resolved: the writer's last step."""
+    found = vault.obsidian_candidate(
+        _obsidian_rule(
+            context.obsidian_rule, context.resolver_candidates_by_key, context.resolver_link_index
+        ),
+        context.resolver_candidates_by_key,
+        cleaned,
+        visible=visible,
+    )
+    if found is None:
+        return ReferenceWikilinkResolution("unresolved")
+    return ReferenceWikilinkResolution("resolved", found.path)
 
 
 def resolve_reference_wikilink(
@@ -2805,7 +2889,8 @@ def borrow_link_snapshot(
         # proves the stored pages. The files that the store does not own are lent as of the last
         # build, like the pending outside edits that the file-mode borrow tolerates: the watcher's
         # importer commits each outside change to one (`StoreChange.refresh`), and that commit moves
-        # this corpus (`advance_corpus_for_store_commit`); every corpus build proves them by a walk.
+        # this corpus (`advance_corpus_for_store_commit`, or `advance_corpus_to_audit_point` on the
+        # S1 arm); every corpus build proves them by a walk.
         published = borrow_published_corpus(root)
         if published is None:
             decline(CORPUS_ABSENT)
@@ -2839,6 +2924,8 @@ def _link_snapshot(
             stems=context.resolver_stems,
             titles=context.resolver_titles,
             candidates_by_key=context.resolver_candidates_by_key,
+            link_index=context.resolver_link_index,
+            rule_cache=context.obsidian_rule,
         ),
         reference_owners,
     )
@@ -3072,7 +3159,7 @@ def _disk_page_census(root: Path) -> frozenset[_FileEntry] | None:
             is_directory = child.is_dir(follow_symlinks=False)
             # Filter BEFORE the stat -- the half of #528 that fixed
             # `_build_identity_census` but never reached this mirror. The
-            # Knowledge Base root also holds SQLite's transient sidecars
+            # managed root also holds SQLite's transient sidecars
             # (`.embeddings.sqlite-wal`, `-shm`), created and dropped as
             # connections open and close. They are not census input, so
             # statting them bought nothing and cost a race: one vanishing
@@ -3387,23 +3474,27 @@ def _without_commit_point(entries: tuple) -> tuple:
                  for entry in entries)
 
 
-def _stored_identity_member(kb_prefix: str, rel: str) -> bool:
-    """Whether the identity census admits the stored page at ``rel``: a Knowledge Base Markdown page
-    that the walk's name rules, applied to each of its folder and file names, do not prune."""
-    if not rel.startswith(kb_prefix) or PurePosixPath(rel).suffix.casefold() != ".md":
+def _stored_identity_member(split: Callable[[str], str | None], rel: str) -> bool:
+    """Whether the identity census admits the stored page at ``rel``: a managed root Markdown page
+    that the walk's name rules, applied to each of its folder and file names, do not prune.
+
+    ``split`` is ``managed_splitter()``, read once by a caller that judges many pages.
+    """
+    below = split(rel)
+    if below is None or PurePosixPath(rel).suffix.casefold() != ".md":
         return False
-    folder, _, name = rel[len(kb_prefix):].rpartition("/")
-    return not _pruned_identity_folder(folder) and not _prune_identity_census_name(
+    folder, _, name = below.rpartition("/")
+    return not _pruned_identity_folder(folder, managed_state()) and not _prune_identity_census_name(
         name, at_kb_root=not folder
     )
 
 
 @functools.lru_cache(maxsize=4096)
-def _pruned_identity_folder(folder: str) -> bool:
-    """Whether the identity census prunes a folder of the Knowledge Base ("" is the folder itself).
+def _pruned_identity_folder(folder: str, _managed: tuple[str, tuple[str, ...]]) -> bool:
+    """Whether the identity census prunes a folder of the managed root ("" is the folder itself).
 
-    A census judges each stored page by its folder, and many pages share one; the name rules are
-    fixed, so the answer for a folder never changes.
+    A census judges each stored page by its folder, and many pages share a folder. The answer depends
+    only on the folder and on the managed root's state, which the key carries (`kbdir.managed_state`).
     """
     return bool(folder) and any(
         _prune_identity_census_name(name, at_kb_root=depth == 0)
@@ -3411,10 +3502,10 @@ def _pruned_identity_folder(folder: str) -> bool:
     )
 
 
-def _stored_page_is_input(kb_prefix: str, rel: str) -> bool:
+def _stored_page_is_input(split: Callable[[str], str | None], rel: str) -> bool:
     """Whether a cold build reads the stored page at ``rel``: as an identity, as a page of the vault
     corpus, or as the owner of a reference."""
-    if _stored_identity_member(kb_prefix, rel) or _is_reference_only_path(rel):
+    if _stored_identity_member(split, rel) or _is_reference_only_path(rel):
         return True
     from .vault_store import read
 
@@ -3429,14 +3520,14 @@ def _decode_stored_identity_source(root: Path, rel: str, body: bytes) -> str:
 
 
 def _stored_corpus_source(
-    root: Path, kb_prefix: str, rel: str, body: bytes,
+    root: Path, split: Callable[[str], str | None], rel: str, body: bytes,
 ) -> tuple[str | None, bool]:
     """Return the identity source and whether the resolver also indexes this stored page."""
     from .vault_store import read
 
     source = (
         _decode_stored_identity_source(root, rel, body)
-        if _stored_identity_member(kb_prefix, rel)
+        if _stored_identity_member(split, rel)
         else None
     )
     return source, read.corpus_member(rel, "vault")
@@ -3448,11 +3539,11 @@ def _stored_page_entry(meta: Any) -> tuple[str, str, int, int]:
 
 def _stored_page_census(root: Path, view: Any) -> list[tuple[str, str, int, int]]:
     """The census entry of each stored page that a cold build reads, from one store snapshot."""
-    kb_prefix = vault.kb_root(root).relative_to(root).as_posix() + "/"
+    split = managed_splitter()
     entries = []
     for meta in view.pages():
         request_budget.checkpoint()
-        if _stored_page_is_input(kb_prefix, meta.path):
+        if _stored_page_is_input(split, meta.path):
             entries.append(_stored_page_entry(meta))
     return entries
 
@@ -3607,12 +3698,12 @@ def _patch_markdown_census(
 
         # The store's row, as the walk gives it; the revision entry stays, because these events
         # name only some of the commits that may have moved it.
-        kb_prefix = vault.kb_root(root).relative_to(root).as_posix() + "/"
+        split = managed_splitter()
         with read.snapshot(root) as view:
             metas = view.page_metas(stored)
         for rel_path in stored:
             meta = metas.get(rel_path)
-            if meta is None or not _stored_page_is_input(kb_prefix, rel_path):
+            if meta is None or not _stored_page_is_input(split, rel_path):
                 entries.pop(rel_path, None)
             else:
                 entries[rel_path] = _stored_page_entry(meta)
@@ -3696,7 +3787,7 @@ def _identity_guarded_delta_source(root: Path, rel_path: str) -> str | None:
     except OSError as error:
         raise activation_manifest.ActivationManifestError(
             "IDENTITY_CENSUS_ROOT_UNREADABLE",
-            "Knowledge Base root is unavailable for identity census",
+            "managed root is unavailable for identity census",
         ) from error
     if (
         not stat.S_ISDIR(kb_info.st_mode)
@@ -3705,7 +3796,7 @@ def _identity_guarded_delta_source(root: Path, rel_path: str) -> str | None:
     ):
         raise activation_manifest.ActivationManifestError(
             "IDENTITY_CENSUS_UNSAFE_ROOT",
-            "Knowledge Base root is unsafe for identity census",
+            "managed root is unsafe for identity census",
         )
 
     source_path = root / rel_path
@@ -3811,7 +3902,7 @@ def _reconcile_markdown_delta(
         entry.path: entry for entry in context.identity_census.reference_only_entries
     }
     reference_only = dict(previous_reference_only)
-    kb_rel = vault.kb_root(root).relative_to(root).as_posix().rstrip("/")
+    split = managed_splitter()
     owned = _store_census_owns(root)
     stored = tuple(rel for rel in changed_paths if owned is not None and owned(rel))
     unparsed = None if context.unparsed_titles is None else dict(context.unparsed_titles)
@@ -3842,11 +3933,11 @@ def _reconcile_markdown_delta(
             else:
                 reference_only[rel_path] = StableIdentityEntry(rel_path, owner)
         source_path = root / rel_path
-        in_kb = rel_path == kb_rel or rel_path.startswith(kb_rel + "/")
+        in_kb = is_in_managed_root(rel_path)
         if rel_path in stored:
             body = stored_bodies.get(rel_path)
             source, included = (
-                _stored_corpus_source(root, kb_rel + "/", rel_path, body)
+                _stored_corpus_source(root, split, rel_path, body)
                 if body is not None else (None, False)
             )
             identity_member = source is not None
@@ -4339,7 +4430,7 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
         return None
 
     root = Path(vault_root)
-    kb_prefix = vault.kb_root(root).relative_to(root).as_posix() + "/"
+    split = managed_splitter()
     owned = ownership.page_classifier()
     relation_definitions = relation_registry.core_registry()
     language = semantic_language_registry.core_registry()
@@ -4364,17 +4455,17 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
             )
 
     def include_stored(rel: str) -> bool:
-        return _stored_page_is_input(kb_prefix, rel) or capture_inventory.raw_path(root, rel)
+        return _stored_page_is_input(split, rel) or capture_inventory.raw_path(root, rel)
 
     def consume_stored(page: read.StoredPage) -> None:
         rel = page.meta.path
-        if _stored_page_is_input(kb_prefix, rel):
+        if _stored_page_is_input(split, rel):
             stored_entries[rel] = _stored_page_entry(page.meta)
         if _is_reference_only_path(rel):
             owner = memory_refs.reference_owner_from_bytes(root, rel, page.body)
             if owner is not None:
                 reference_only[rel] = StableIdentityEntry(rel, owner)
-        source, member = _stored_corpus_source(root, kb_prefix, rel, page.body)
+        source, member = _stored_corpus_source(root, split, rel, page.body)
         if source is not None:
             consume(rel, source, identity=True, member=member)
         elif member:
@@ -4449,14 +4540,14 @@ def collect_store_corpus(vault_root: Path) -> StoreCorpusBuild | None:
                 foreground_priority.check_cancelled()
                 path = root / rel
                 member = vault.walk_vault_md_admits(root, path, listings)
-                identity = _stored_identity_member(kb_prefix, rel)
+                identity = _stored_identity_member(split, rel)
                 if identity:
                     source = _identity_guarded_delta_source(root, rel)
                     if source is None:
                         # Deleted since the walk: the census still names it, so no proof passes.
                         continue
                 elif member:
-                    if rel.startswith(kb_prefix):
+                    if is_in_managed_root(rel):
                         unparsed[rel] = vault.WikilinkResolver.read_title(path)
                         continue
                     source = _read_loose_page(root, rel, path)
@@ -4631,11 +4722,15 @@ def advance_corpus_for_store_commit(
     return True
 
 
-def advance_corpus_to_audit_point(vault_root: Path, *, for_reader: bool = False) -> bool:
+def advance_corpus_to_audit_point(
+    vault_root: Path, *, for_reader: bool = False, named: Iterable[str] = ()
+) -> bool:
     """Advance the resident corpus to a pinned audit point by the pages the log names since its own.
 
-    The S1 arm's advance. A commit's hook reads the latest point and leaves the files that the
-    store does not own to the next reader. A reader whose store-hit missed (``for_reader``) advances
+    The S1 arm's advance. A commit's hook reads the latest point, and also patches each Markdown
+    path that its commit ``named``, as the switch-off advance does. Those include the files that the
+    store does not own which the commit refreshed (``StoreChange.refresh``), which the link snapshot
+    lends without a walk. It leaves other such files to the next reader. A reader whose store-hit missed (``for_reader``) advances
     to its own pin, never past it, and also patches each of those files that its walk finds
     changed, so that it pays a page delta where it would otherwise reconcile every stored page
     (task 2.4). The log names a commit by any writer of this store, this release or another. Any
@@ -4649,14 +4744,14 @@ def advance_corpus_to_audit_point(vault_root: Path, *, for_reader: bool = False)
         return False
     root = Path(vault_root)
     cache_key = _corpus_cache_key(root)
-    moved: tuple[str, ...] = ()
+    moved = tuple(rel for rel in named if PurePosixPath(rel).suffix.casefold() == ".md")
     if for_reader:
         # The walk runs before the update lock, so that a commit's hook never waits for it.
         with _CORPUS_CONTEXT_CACHE_LOCK:
             walked = _CORPUS_CONTEXT_CACHE.get(cache_key)
         if walked is None or (found := _moved_unowned_pages(root, walked[0])) is None:
             return False
-        moved = found
+        moved = (*moved, *found)
     with request_budget.locked(_CORPUS_CONTEXT_UPDATE_LOCK):
         with _CORPUS_CONTEXT_CACHE_LOCK:
             entry = _CORPUS_CONTEXT_CACHE.get(cache_key)
@@ -5287,6 +5382,8 @@ def build_corpus_context_with_census(
             stems=context.resolver_stems,
             titles=context.resolver_titles,
             candidates_by_key=context.resolver_candidates_by_key,
+            link_index=context.resolver_link_index,
+            rule_cache=context.obsidian_rule,
         )
         facts = _derive_relation_facts(root, page_states, resolver, corpus_registry)  # type: ignore[arg-type]
         return _context_from_resolved_state(
@@ -5814,10 +5911,10 @@ def _build_corpus_context_uncached(
             )
 
     identity_census, _ = _build_identity_census(root, consume=consume)
-    kb_prefix = vault.kb_root(root).relative_to(root).as_posix() + "/"
+    split = managed_splitter()
     for rel_path, disk_path in eligible.items():
         request_budget.checkpoint()
-        if rel_path.startswith(kb_prefix):
+        if split(rel_path) is not None:
             continue
         source = _read_loose_page(root, rel_path, disk_path)
         if source is not None:
@@ -5981,7 +6078,7 @@ def _build_identity_census(
                     "IDENTITY_CENSUS_ENTRY_UNREADABLE",
                     "could not inspect a stable-identity census entry",
                 ) from error
-            # Filter BEFORE the stat. The Knowledge Base root also holds
+            # Filter BEFORE the stat. The managed root also holds
             # SQLite's transient sidecars (`.embeddings.sqlite-shm`, `-wal`),
             # created and dropped as embedding connections open and close.
             # They are not census input, so statting them bought nothing and
@@ -6047,10 +6144,10 @@ def _build_identity_census(
         # The walk's name rules, applied to each folder and file name of a stored page's path.
         from .vault_store import read
 
-        prefix = kb.relative_to(root).as_posix() + "/"
+        split = managed_splitter()
         with read.snapshot(root) as view:
             members = [
-                meta.path for meta in view.pages(prefix) if _stored_identity_member(prefix, meta.path)
+                meta.path for meta in view.pages(managed_join("")) if _stored_identity_member(split, meta.path)
             ]
             for start in range(0, len(members), read.KEYS_PER_QUERY):
                 request_budget.checkpoint()
@@ -6071,7 +6168,7 @@ def _build_identity_census(
     except OSError as error:
         raise activation_manifest.ActivationManifestError(
             "IDENTITY_CENSUS_ROOT_UNREADABLE",
-            "Knowledge Base root is unavailable for identity census",
+            "managed root is unavailable for identity census",
         ) from error
     if (
         not stat.S_ISDIR(root_info.st_mode)
@@ -6080,7 +6177,7 @@ def _build_identity_census(
     ):
         raise activation_manifest.ActivationManifestError(
             "IDENTITY_CENSUS_UNSAFE_ROOT",
-            "Knowledge Base root is unsafe for identity census",
+            "managed root is unsafe for identity census",
         )
     walk(kb)
     return (
@@ -6183,11 +6280,15 @@ def _resolver_dependency_keys(root: Path, path: str, title: str) -> set[str]:
     uses, in the spelling `_dependency_fold` gives every link key.
     """
     resolver = vault.WikilinkResolver.from_entries(root, ((path, title),))
-    return {
+    keys = {
         _dependency_fold(key)
         for keys in (resolver.full_paths, resolver.kb_stripped, resolver.stems, resolver.titles)
         for key in keys
     }
+    # Step 6 reaches a page through its basename under Obsidian's name key, which differs from a casefold when
+    # the two spellings normalise differently.
+    keys.add(obsidian_links.basename_key(path))
+    return keys
 
 
 def _patched_resolver_entries(
@@ -6257,6 +6358,8 @@ def _context_with_page_delta(
             stems=resolver_source.resolver_stems,
             titles=resolver_source.resolver_titles,
             candidates_by_key=resolver_source.resolver_candidates_by_key,
+            link_index=resolver_source.resolver_link_index,
+            rule_cache=resolver_source.obsidian_rule,
             bound_claims=prior_claims,
         )
     elif any(
@@ -6274,6 +6377,7 @@ def _context_with_page_delta(
             stems=base.resolver_stems,
             titles=base.resolver_titles,
             candidates_by_key=base.resolver_candidates_by_key,
+            link_index=base.resolver_link_index,
         )
         resolver.on_entries_changed(updated.items(), removed)
         resolver.bound_claims = prior_claims
@@ -6285,6 +6389,8 @@ def _context_with_page_delta(
             stems=base.resolver_stems,
             titles=base.resolver_titles,
             candidates_by_key=base.resolver_candidates_by_key,
+            link_index=base.resolver_link_index,
+            rule_cache=base.obsidian_rule,
             bound_claims=prior_claims,
         )
 
@@ -6394,7 +6500,8 @@ def _context_from_resolved_state(
     outbound: dict[str, list[RelationFact]] = {}
     dependencies: dict[str, list[str]] = {}
     for fact in foreground_priority.yielding_in_bulk(facts):
-        dependencies.setdefault(_dependency_key(fact.raw_target), []).append(fact.identity)
+        for key in _dependency_keys(fact.raw_target):
+            dependencies.setdefault(key, []).append(fact.identity)
         if fact.logical_source_path in ordered_pages:
             outbound.setdefault(fact.logical_source_path, []).append(fact)
         if fact.logical_target_path in ordered_pages:
@@ -6417,6 +6524,7 @@ def _context_from_resolved_state(
         resolver_stems=resolver.stems,
         resolver_titles=resolver.titles,
         resolver_candidates_by_key=resolver.candidates_by_key,
+        resolver_link_index=resolver.link_index,
         raw_target_dependencies=_mapping_of_tuples(
             {key: tuple(sorted(values)) for key, values in dependencies.items()}
         ),
@@ -6802,7 +6910,7 @@ def _relation_facts_from_rows(
             "relation": relation_registry.normalize_relation(raw["raw_relation"]),
             "raw_target": raw["raw_target"],
             "authored_anchor": raw["anchor"],
-            "authored_element_identity": raw["element_identity"],
+            "authored_element_identity": context_refs.stored(raw["element_identity"]),
             "source_kind": raw["source_kind"],
             "reverse": raw["reverse"],
             "occurrence": occurrences[occurrence_key],
@@ -6858,6 +6966,15 @@ def _dependency_fold(key: str) -> str:
 def _dependency_key(raw_target: str) -> str:
     path, _, _ = _target_parts(raw_target)
     return _dependency_fold(vault.wikilink_page_key(path))
+
+
+def _dependency_keys(raw_target: str) -> tuple[str, ...]:
+    """The keys under which a page change can alter what a link resolves to.
+
+    Step 6 resolves a link through the page's basename alone, so a link also depends on its own basename key.
+    """
+    path, _, _ = _target_parts(raw_target)
+    return tuple(dict.fromkeys((_dependency_key(raw_target), obsidian_links.basename_key(path))))
 
 
 def require_page_status(page: SemanticPageState | None) -> None:
@@ -7029,8 +7146,43 @@ class _WikilinkResolverView:
     stems: Mapping[str, tuple[str, ...]]
     titles: Mapping[str, tuple[str, ...]]
     candidates_by_key: Mapping[str, tuple[vault.WikilinkCandidate, ...]]
+    #: The snapshot's link index (`SemanticCorpusContext.resolver_link_index`), or None when it holds none.
+    link_index: Mapping[str, tuple[str, ...]] | None = None
+    #: The snapshot's `obsidian_rule`, shared by every view of that snapshot so its rule is made once.
+    rule_cache: list = field(default_factory=list, repr=False, compare=False)
     #: The corpus's own prior-path claims, when it binds any (`SemanticCorpusContext.prior_claims`).
     bound_claims: Any = None
+
+    def obsidian_match(
+        self, page: str, *, visible: Callable[[str], bool] | None = None
+    ) -> vault.WikilinkCandidate | None:
+        """Step 6 of the resolver chain, over the pages this snapshot holds: what a writer resolves, the guard does too."""
+        return vault.obsidian_candidate(
+            _obsidian_rule(self.rule_cache, self.candidates_by_key, self.link_index),
+            self.candidates_by_key,
+            page,
+            visible=visible,
+        )
+
+
+def _obsidian_rule(
+    cache: list,
+    candidates_by_key: Mapping[str, tuple[vault.WikilinkCandidate, ...]],
+    link_index: Mapping[str, tuple[str, ...]] | None,
+) -> obsidian_links.IndexResolver:
+    """Obsidian's rule over every page of a snapshot, made the first time it is asked.
+
+    The rule reads the snapshot's `link_index`, which the resolver keeps in step with its pages. A snapshot
+    built with none reads every page's path instead. Callers that race to make it each make the same rule,
+    and every caller then reads the first entry.
+    """
+    if not cache:
+        index = link_index
+        if index is None:
+            paths = (candidate.path for group in candidates_by_key.values() for candidate in group)
+            index = obsidian_links.build_index(paths)
+        cache.append(obsidian_links.IndexResolver(index))
+    return cache[0]
 
 
 def _qualifying_body_wikilink_targets(

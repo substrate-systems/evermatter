@@ -6,7 +6,9 @@ from dataclasses import FrozenInstanceError, replace
 import pytest
 
 from exomem import (
+    context_refs,
     markdown_relations,
+    memory_refs,
     relation_registry,
     semantic_language_registry,
     semantic_units,
@@ -14,7 +16,10 @@ from exomem import (
 from exomem.semantic_blocks import parse_semantic_blocks
 from exomem.semantic_units import canonicalize_category, parse_semantic_units
 
-STABLE_PARENT_REF = "exomem://memory/12345678-1234-5678-1234-567812345678"
+# The parser names units in the emitted spelling, whichever spelling its parent ref arrives in.
+STABLE_PARENT_REF = memory_refs.memory_ref("12345678-1234-5678-1234-567812345678")
+# Vault refs pin their percent-encoding; only the scheme follows the emitter.
+VAULT = f"{context_refs.SCHEME}://vault/"
 
 
 def test_rich_block_names_leave_content_and_fingerprint_unchanged() -> None:
@@ -699,7 +704,7 @@ def test_legacy_compact_anchor_binds_to_percent_encoded_path_reference() -> None
     )
 
     assert document.units[0].to_dict().get("unit_ref") == (
-        "exomem://vault/Knowledge%20Base/Notes/%C3%9Cnicode%20page.md#session-ttl"
+        f"{VAULT}Knowledge%20Base/Notes/%C3%9Cnicode%20page.md#session-ttl"
     )
 
 
@@ -732,7 +737,7 @@ Rich.
     document = parse_semantic_units(
         markdown,
         path="Knowledge Base/Notes/current.md",
-        parent_ref=STABLE_PARENT_REF,
+        parent_ref=context_refs.stored(STABLE_PARENT_REF),
     )
 
     assert document.parent_ref == STABLE_PARENT_REF
@@ -771,8 +776,8 @@ def test_identity_legacy_parent_path_move_changes_refs_but_not_authored_fingerpr
     before = parse_semantic_units(markdown, path="Knowledge Base/Notes/before.md")
     after = parse_semantic_units(markdown, path="Knowledge Base/Notes/after.md")
 
-    assert before.parent_ref == "exomem://vault/Knowledge%20Base/Notes/before.md"
-    assert after.parent_ref == "exomem://vault/Knowledge%20Base/Notes/after.md"
+    assert before.parent_ref == f"{VAULT}Knowledge%20Base/Notes/before.md"
+    assert after.parent_ref == f"{VAULT}Knowledge%20Base/Notes/after.md"
     assert [unit.unit_ref for unit in before.units] != [
         unit.unit_ref for unit in after.units
     ]
@@ -1272,7 +1277,7 @@ Body.
     )
 
     assert first.units[0].unit_ref == (
-        "exomem://vault/Knowledge%20Base/Notes/%C3%9Cnicode%20page.md"
+        f"{VAULT}Knowledge%20Base/Notes/%C3%9Cnicode%20page.md"
         "#r%C3%A9sum%C3%A9s%2F%E7%AC%AC%E4%B8%80%3F%23%20anchor"
     )
     assert json.dumps(first.to_dict(), ensure_ascii=False, sort_keys=True) == json.dumps(

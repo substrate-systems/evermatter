@@ -364,7 +364,10 @@ def test_restart_after_commit_reuses_receipt_without_executing_again(vault: Path
 
     path = vault / "Knowledge Base/Sources/legacy-episode-input.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    reference = memory_refs.memory_ref("12345678-1234-5678-1234-567812345678")
+    # A record that an earlier release wrote holds the stored spelling and hashes it.
+    reference = memory_refs.canonical_memory_ref(
+        memory_refs.memory_ref("12345678-1234-5678-1234-567812345678")
+    )
     source = "---\ntype: source\nexomem_id: 12345678-1234-5678-1234-567812345678\ningested_into: []\n---\n\nKeep the supported result.\n"
     path.write_text(source, encoding="utf-8")
     legacy = {

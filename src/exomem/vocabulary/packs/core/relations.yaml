@@ -10,6 +10,9 @@ relations:
   supersedes: {description: Replaces as the current view, family: supersession, direction: directed, origins: [semantic_relation], presentation_role: replacement, behaviours: [replaces, corrects], frontmatter_fields: {supersedes: forward, superseded_by: reverse}, teach: "edge to the unit or page whose current view this replaces"}
   derived_from: {description: Is derived from, family: derivation, direction: directed, origins: [semantic_relation, semantic_block, semantic_unit, collection_link], behaviours: [sources, associative], frontmatter_fields: {sources: forward}}
   evidenced_by: {description: Is evidenced by, family: evidence, direction: directed, origins: [semantic_relation, collection_link], behaviours: [lifts, bears_on, sources, associative], frontmatter_fields: {evidence: forward, evidences: forward, evidence_paths: forward}}
+  # A transcript that arrived as its own file, to the recording of its speech. The recording's page holds
+  # the link in `transcripts`, so the transcript's page never changes (`transcript_links`).
+  transcript_of: {description: Is a transcript of, family: transcription, direction: directed, origins: [semantic_relation], frontmatter_fields: {transcripts: reverse}}
   depends_on: {description: Depends on, family: dependency, direction: directed, origins: [semantic_relation]}
   implements: {description: Implements, family: implementation, direction: directed, origins: [semantic_relation]}
   mitigates: {description: Reduces a risk or effect of, family: mitigation, direction: directed, origins: [semantic_relation]}

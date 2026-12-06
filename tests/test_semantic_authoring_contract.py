@@ -46,7 +46,7 @@ COMPILED_DESTINATIONS = {
 }
 EXPECTED_NORMATIVE_IDENTITY = (
     12,
-    "sha256:6febf32f356b61fd0532c092a8d6f5e6cd474267f5b7191c61a889c0477b1638",
+    "sha256:982661221e4d00ca6f29fdfc598c364d58db5dd9c186dc56765e9a14b365c8f4",
 )
 PORTABLE_CORE_KEYS = [
     "action",
@@ -328,7 +328,7 @@ def test_contract_pins_exact_language_applicability_and_findings() -> None:
                 "- id: commit-to-morning-training\n"
                 "- tags: health\n"
                 "- relations: supports: "
-                "[[Knowledge Base/Notes/Health/Morning training]]\n"
+                "[[Notes/Health/Morning training]]\n"
                 "\n"
                 "Commit to a fixed 6am training block on weekdays so consistency "
                 "compounds and health stays the durable lens for this decision.\n"

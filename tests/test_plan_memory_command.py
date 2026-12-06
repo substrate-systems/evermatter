@@ -132,7 +132,7 @@ def test_plan_memory_create_uses_shared_preflight_for_planning(tmp_path: Path) -
 
 def test_a_planning_manifest_without_an_id_creates_with_an_assigned_id(tmp_path: Path) -> None:
     """A client with no shell cannot mint a UUID, so create assigns the Planning collection's id."""
-    from exomem import vault
+    from exomem import memory_refs, vault
     from exomem.plan_memory import plan_memory
 
     (tmp_path / "Knowledge Base").mkdir()
@@ -143,8 +143,9 @@ def test_a_planning_manifest_without_an_id_creates_with_an_assigned_id(tmp_path:
     created = plan_memory(tmp_path, "create", manifest_path=manifest_path, manifest_text=manifest_text, why="new plan")
 
     written, _body, _raw = vault.parse_frontmatter((tmp_path / manifest_path).read_text(encoding="utf-8"))
-    assert written["exomem_id"] not in (None, "2db90f18-70df-4e41-986e-2d7d7db1caca")
-    assert created["collection_id"] == written["exomem_id"]
+    assigned = memory_refs.read_identity(written).id
+    assert assigned not in (None, "2db90f18-70df-4e41-986e-2d7d7db1caca")
+    assert created["collection_id"] == assigned
 
 
 @pytest.mark.parametrize(

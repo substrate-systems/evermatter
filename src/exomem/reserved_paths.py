@@ -19,20 +19,36 @@ import time
 import unicodedata
 from collections import ChainMap, OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
+from contextlib import AbstractContextManager, ExitStack, closing, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass, field, fields
 from dataclasses import replace as dataclass_replace
 from enum import StrEnum
+from itertools import islice
 from pathlib import Path
 from types import MappingProxyType
 from typing import IO, TYPE_CHECKING
 
 from rpds import HashTrieMap, HashTrieSet
 
-from . import build_record, call_spans, foreground_priority, held_fs, request_budget
+from . import (
+    build_record,
+    call_spans,
+    foreground_priority,
+    held_fs,
+    identity_change_log,
+    request_budget,
+)
 from .cli_ops import OpError
-from .kbdir import managed_join, managed_root_rel, managed_split_parts
+from .kbdir import (
+    Layout,
+    managed_join,
+    managed_root_parts,
+    managed_root_rel,
+    managed_split_parts,
+    managed_state,
+    outside_managed_root,
+)
 
 if TYPE_CHECKING:
     from .vault_store import read
@@ -55,6 +71,7 @@ CONNECTOR_BOUNDARY_REQUIREMENT_NAME = ".connector-boundary.json"
 # Fixed suffix for the owner's portable relationship files.
 RELATIONS_FILE_DESCRIPTOR_ID = "store-relationships"
 RELATIONS_FILE_SUFFIX = ".evermatter-relations.jsonl"
+REPLICA_DESCRIPTOR_ID = "collection-replica"
 # Face search keeps two databases in one owner-only store: the index is rebuilt by a re-scan, the people store
 # holds the owner's names and corrections, which nothing else records.
 FACES_DIRNAME = "faces"
@@ -62,6 +79,15 @@ FACE_INDEX_PATH = f"{FACES_DIRNAME}/index.sqlite"
 FACE_PEOPLE_PATH = f"{FACES_DIRNAME}/people.sqlite"
 # The receipt of the last face store delete: its time and counts, no face data. It outlives the face store.
 FACE_DELETION_DIRNAME = "face-deletion"
+# The vault's layout record decides which folder holds every page, so only `layout.write_record` and the relayout
+# write it. `layout.RECORD_NAME` reads the file name from here. The schema folder's name is the casefolded
+# `vault.SCHEMA_OVERLAY_DIRNAME`, which this module cannot import; a test keeps the two in step.
+LAYOUT_RECORD_DESCRIPTOR_ID = "layout-record"
+LAYOUT_RECORD_NAME = "vault-layout.yaml"
+LAYOUT_RECORD_PATH = f"_schema/{LAYOUT_RECORD_NAME}"
+# The wrapper's record, as a `root` vault's managed root (the vault root) spells it: with no vault-root record it
+# decides the layout, so a generic write must not create it either. Read once, at import, like the registry below.
+LAYOUT_WRAPPER_RECORD_PATH = managed_join(LAYOUT_RECORD_PATH, layout=Layout.NESTED).casefold()
 
 _SQLITE_SUFFIXES = ("", "-wal", "-shm", "-journal")
 #: A recall sidecar named for the vector space it holds (`index_paths.space_sidecar_name`).
@@ -367,9 +393,39 @@ class _OwnerAuthority:
 _ACTIVE_OWNER_AUTHORITY: ContextVar[_OwnerAuthority | None] = ContextVar(
     "exomem_reserved_owner_authority", default=None
 )
-_ACTIVE_IDENTITY_COORDINATION: ContextVar[
-    tuple[tuple[str, frozenset[str]], ...]
-] = ContextVar(
+
+
+@dataclass(slots=True)
+class _IdentityChanges:
+    """The private names one advancing scope changed, which it logs under its token when it ends.
+
+    The scope logs them however it ends, as this process keeps its own inventory after a scope that
+    raised. Only an owner that may have changed a name it could not register, which drops this
+    process's inventory too, leaves the advance unexplained.
+    """
+
+    token: str
+    names: set[tuple[str, str]] = field(default_factory=set)
+    #: Owners that replaced their whole family, so a replay rereads every name it carries for them.
+    families: set[str] = field(default_factory=set)
+    overflow: bool = False
+    unexplained: bool = False
+
+
+#: More changed names than this, in one scope or since a carried inventory's stamp, mean a walk.
+_IDENTITY_REPLAY_NAME_LIMIT = 4096
+
+
+@dataclass(frozen=True, slots=True)
+class _IdentityScope:
+    key: str
+    domains: frozenset[str]
+    advancing: bool
+    exclusive: bool
+    changes: _IdentityChanges | None = field(default=None, compare=False)
+
+
+_ACTIVE_IDENTITY_COORDINATION: ContextVar[tuple[_IdentityScope, ...]] = ContextVar(
     "exomem_reserved_identity_coordination", default=()
 )
 
@@ -422,9 +478,8 @@ def _identity_coordination_active(
 
     key = _vault_identity_key(vault_root)
     return any(
-        active_key == key
-        and (descriptor_id is None or descriptor_id in active_domains)
-        for active_key, active_domains in _ACTIVE_IDENTITY_COORDINATION.get()
+        scope.key == key and (descriptor_id is None or descriptor_id in scope.domains)
+        for scope in _ACTIVE_IDENTITY_COORDINATION.get()
     )
 
 
@@ -442,20 +497,43 @@ def _identity_coordination_scope(
     domains, exclusive = _identity_coordination_domains(descriptor_ids)
     if not domains:
         raise RuntimeError("private identity coordination has no registered domain")
+    # Advancing the shared token for an external store would make every other process, and a
+    # standby's promotion, discard an inventory that the write left exact.
+    identity_may_change = identity_may_change and not domains <= _EXTERNAL_DESCRIPTOR_IDS
+    from .writer_lease import active_manager
+
     active = _ACTIVE_IDENTITY_COORDINATION.get()
     held_domains = frozenset(
         domain
-        for active_key, active_set in active
-        if active_key == key
-        for domain in active_set
+        for scope in active if scope.key == key
+        for domain in scope.domains
     )
+    advancing = identity_may_change and not exclusive
     if domains <= held_domains:
+        if advancing and not any(
+            scope.key == key and domains <= scope.domains and scope.advancing for scope in active
+        ):
+            if not any(scope.key == key and scope.exclusive for scope in active):
+                raise RuntimeError("private identity coordination cannot advance while held for reading")
+            # The exclusive scope already holds the generation gate and every domain.
+            from .writer_lease import _bump_reserved_identity_generation
+
+            changes = _IdentityChanges(
+                _bump_reserved_identity_generation(active_manager().config.state_dir, vault_root)
+            )
+            token = _ACTIVE_IDENTITY_COORDINATION.set((*active, _IdentityScope(key, domains, True, False, changes)))
+            try:
+                yield None
+            finally:
+                try:
+                    _log_identity_changes(vault_root, changes)
+                finally:
+                    _ACTIVE_IDENTITY_COORDINATION.reset(token)
+            return
         yield None
         return
     if held_domains:
         raise RuntimeError("private identity coordination cannot widen while held")
-
-    from .writer_lease import active_manager
 
     with active_manager().reserved_identity_guard(
         vault_root,
@@ -466,11 +544,139 @@ def _identity_coordination_scope(
         holder_kind="reserved-state",
         deadline=deadline,
     ) as generation:
-        token = _ACTIVE_IDENTITY_COORDINATION.set((*active, (key, domains)))
+        changes = _IdentityChanges(generation) if advancing and generation is not None else None
+        token = _ACTIVE_IDENTITY_COORDINATION.set(
+            (*active, _IdentityScope(key, domains, advancing, exclusive, changes))
+        )
         try:
             yield generation
         finally:
-            _ACTIVE_IDENTITY_COORDINATION.reset(token)
+            try:
+                if changes is not None:
+                    _log_identity_changes(vault_root, changes)
+            finally:
+                _ACTIVE_IDENTITY_COORDINATION.reset(token)
+
+
+def _note_identity_changes(
+    vault_root: Path, descriptor_id: str, names: Iterable[str], *, family: bool = False,
+) -> None:
+    """Add published names to the advancing scope that holds their owner's domain."""
+
+    key = _vault_identity_key(vault_root)
+    for scope in reversed(_ACTIVE_IDENTITY_COORDINATION.get()):
+        if scope.key == key and scope.changes is not None and descriptor_id in scope.domains:
+            changes = scope.changes
+            break
+    else:
+        return  # No advance covers this publication, so no promotion has to follow it.
+    if changes.overflow:
+        return
+    if family:
+        changes.families.add(descriptor_id)
+    changes.names.update((descriptor_id, name) for name in names)
+    if len(changes.names) > _IDENTITY_REPLAY_NAME_LIMIT:
+        changes.overflow = True
+        changes.names.clear()
+
+
+def _identity_token_path(vault_root: Path) -> Path:
+    from .writer_lease import _reserved_identity_generation_path, active_manager
+
+    return _reserved_identity_generation_path(active_manager().config.state_dir, vault_root)
+
+
+def _log_identity_changes(vault_root: Path, changes: _IdentityChanges) -> None:
+    if changes.unexplained:
+        return  # The gap in the chain makes a promotion walk again.
+    identity_change_log.append_done(
+        _identity_token_path(vault_root), changes.token,
+        names=changes.names, families=changes.families, overflow=changes.overflow,
+    )
+
+
+def forget_identity_changes(vault_root: Path) -> bool:
+    """Empty the change log, which can name a retired note's own files; False when it cannot be emptied.
+
+    The gate keeps a trim from writing back what this drops. Raises MUTATION_BUSY while owners hold it.
+    """
+    if not _identity_coordination_domains(None)[1]:
+        # Under an owner's authority the scope would skip the gate, so a trim could restore the records.
+        raise RuntimeError("the identity change log empties only outside an owner's authority")
+    with _identity_coordination_scope(vault_root, identity_may_change=False):
+        return identity_change_log.forget(_identity_token_path(vault_root))
+
+
+@contextmanager
+def _owner_name_change(
+    vault_root: Path,
+    descriptor_id: str,
+    unchanged: Callable[[], bool],
+    *,
+    identity_may_change: bool = True,
+    deadline: float | None = None,
+) -> Iterator[str | None]:
+    """Hold one owner's identity domain across a private name change and its registration.
+
+    A failure inside drops the warm inventory, which would miss a name that the effect changed
+    but did not register, unless ``unchanged`` shows under the held domain that every name the
+    effect could change still holds what the owner registered. A refused effect thus keeps the
+    inventory, and a lasting refusal does not send every retry through a whole-vault walk.
+    """
+    with _identity_coordination_scope(
+        vault_root, descriptor_ids=(descriptor_id,), identity_may_change=identity_may_change,
+        deadline=deadline,
+    ) as generation:
+        try:
+            yield generation
+        except BaseException:
+            kept = not identity_may_change or descriptor_id in _EXTERNAL_DESCRIPTOR_IDS
+            try:
+                kept = kept or unchanged()
+            except Exception:  # noqa: BLE001 - a name that cannot be observed counts as changed
+                kept = False
+            finally:
+                if not kept:
+                    invalidate_identity_catalogue(vault_root)
+            raise
+
+
+class _FileEffect:
+    """Whether a held file effect has happened inside an owner scope."""
+
+    __slots__ = ("done",)
+
+    def __init__(self) -> None:
+        self.done = False
+
+
+@contextmanager
+def _effect_registered_or_dropped(vault_root: Path, *, applies: bool) -> Iterator[_FileEffect]:
+    """Drop the warm inventory when a scope raises after its file effect and before registration.
+
+    A check after the effect, or the registration itself, can still raise. The new name then holds
+    a private file that the inventory lacks, so the inventory and the scope's logged names cannot
+    be trusted. External-state names never enter the inventory.
+    """
+    effect = _FileEffect()
+    try:
+        yield effect
+    except BaseException:
+        if applies and effect.done:
+            invalidate_identity_catalogue(vault_root)
+        raise
+
+
+def _name_holds(
+    filesystem: held_fs.HeldFilesystem, parent: held_fs.HeldDirectory, leaf: str,
+    identity: held_fs.StableIdentity | None,
+) -> bool:
+    """Whether ``leaf`` holds the file ``identity`` names, or no entry when ``identity`` is None."""
+    found = filesystem.file(parent, leaf, access="identity")
+    if not found.ok and found.error is not None and found.error.code == "MISSING":
+        return identity is None
+    with found.require() as held:
+        return identity is not None and held_fs._same_file_identity(held.identity, identity)
 
 
 def owner_authorized(descriptor_id: str) -> bool:
@@ -494,6 +700,10 @@ CATALOGUE_BACKUP_EXCLUDE_NAMES = (
     *_sqlite_family(f"{_LEXICAL_REBUILD_PREFIX}*{_LEXICAL_REBUILD_SUFFIX}"),
 )
 FACE_INDEX_NAMES = _sqlite_family(FACE_INDEX_PATH)
+# A pending kept copy of fixity (an operator's offer or a failed repair) holds an original's full bytes, which the backup
+# already holds in their place. The folder and suffix are `original_fixity.STORE_DIRNAME` and its kept-copy suffix;
+# tests/test_cell_original_offer.py pins both. cellctl keeps a mirror, as it does for the face index.
+ORIGINAL_KEPT_COPY_NAMES = ("original-fixity/*.kept",)
 
 
 _REGISTRY = (
@@ -563,6 +773,12 @@ _REGISTRY = (
     InternalStateDescriptor(
         RELATIONS_FILE_DESCRIPTOR_ID, "vault_store.relationships", StatePlacement.VAULT_CANONICAL,
         leaf_patterns=(re.compile(r".+\.md" + re.escape(RELATIONS_FILE_SUFFIX)),),
+    ),
+    InternalStateDescriptor(
+        LAYOUT_RECORD_DESCRIPTOR_ID, "layout", StatePlacement.VAULT_CANONICAL,
+        # Store mode holds the record as a page, so the store keeps owning it.
+        vault_store=True,
+        exact=(LAYOUT_RECORD_PATH, LAYOUT_WRAPPER_RECORD_PATH),
     ),
     InternalStateDescriptor(
         CONNECTOR_BOUNDARY_DESCRIPTOR_ID,
@@ -882,7 +1098,7 @@ _REGISTRY = (
         rebuildable=False,
     ),
     InternalStateDescriptor(
-        "collection-replica",
+        REPLICA_DESCRIPTOR_ID,
         "collection_store.replica",
         StatePlacement.VAULT_CANONICAL,
         trees=("_collections",),
@@ -937,7 +1153,7 @@ _REGISTRY = (
         "held_fs",
         StatePlacement.TARGET_ADJACENT,
         # A capability probe's scratch in the root it tests, which can lie inside the
-        # Knowledge Base; it exists only while the probe runs. Every vault scan skips these
+        # managed root; it exists only while the probe runs. Every vault scan skips these
         # names, so they are reserved at any depth and no write can place content there.
         component_tree_patterns=(held_fs.PROBE_ENTRY_RE,),
     ),
@@ -970,6 +1186,13 @@ _REGISTRY = (
 )
 
 _DESCRIPTOR_BY_ID = MappingProxyType({descriptor.id: descriptor for descriptor in _REGISTRY})
+#: Families whose files live under the external state root. Owner I/O refuses an in-vault target for one
+#: (`_require_owner_placement`) and the inventory walks only the KB, so their writes change no KB name.
+_EXTERNAL_DESCRIPTOR_IDS = frozenset(
+    descriptor.id
+    for descriptor in _REGISTRY
+    if descriptor.placement in (StatePlacement.EXTERNAL_STATE, StatePlacement.EXTERNAL_CANONICAL)
+)
 
 
 def _roles(*values: tuple[str, str, str]) -> tuple[PathRole, ...]:
@@ -2284,6 +2507,13 @@ def _note_census(
     artifact_census.note_touched(vault_root, removed)
 
 
+def _note_machinery(vault_root: Path, rels: Iterable[str]) -> None:
+    """Tell the link writers' machinery listing about files this writer placed or removed, before it returns."""
+    from . import vault
+
+    vault.machinery_changed(vault_root, rels)
+
+
 def _refuse_stored_pages(
     vault_root: Path, operation: str, *values: object, folder: bool = False
 ) -> None:
@@ -2409,7 +2639,9 @@ def publish_generic_bytes(
                 identity = published.require()
                 _refuse_private_identity(identity, current)
                 _require_current_generic_directory(filesystem, parent)
-                _note_census(vault_root, [leaf if parent_path == "." else f"{parent_path}/{leaf}"])
+                published_rel = leaf if parent_path == "." else f"{parent_path}/{leaf}"
+                _note_census(vault_root, [published_rel])
+                _note_machinery(vault_root, [published_rel])
                 return identity
 
 
@@ -2578,6 +2810,7 @@ def move_generic_path(
             rollback=rollback,
         )
     _note_census(vault_root, arrived, removed=[os.fspath(source)])
+    _note_machinery(vault_root, [*arrived, os.fspath(source)])
 
 
 def _move_generic_path_held(
@@ -3509,14 +3742,16 @@ def classify_logical(value: object) -> PathClassification:
     """Classify one KB-relative or vault-prefixed spelling without touching disk."""
 
     if type(value) is str:
-        return _classify_logical_text(value, managed_root_rel(), id(_REGISTRY))
+        return _classify_logical_text(value, managed_state(), id(_REGISTRY))
     return _classify_logical(value)
 
 
 # A whole-vault walk classifies every entry, and the answer depends only on the
-# spelling, the KB folder name and the registry, which the key carries.
+# spelling, the managed root's name and unmanaged entries and the registry, which the key carries.
 @functools.lru_cache(maxsize=65_536)
-def _classify_logical_text(value: str, _kb: str, _registry_id: int) -> PathClassification:
+def _classify_logical_text(
+    value: str, _managed: tuple[str, tuple[str, ...]], _registry_id: int
+) -> PathClassification:
     return _classify_logical(value)
 
 
@@ -3599,7 +3834,7 @@ def _classify_parts(parts: tuple[str, ...]) -> PathClassification:
     canonical = managed_root_rel() if not parts else managed_join("/".join(parts))
     if not _prefilter().may_match(parts):
         return PathClassification(PathDisposition.ORDINARY, canonical=canonical)
-    replica = _DESCRIPTOR_BY_ID["collection-replica"]
+    replica = _DESCRIPTOR_BY_ID[REPLICA_DESCRIPTOR_ID]
     if replica.matches(parts):
         return PathClassification(
             PathDisposition.RESERVED,
@@ -3649,7 +3884,10 @@ class IdentityCatalogue:
     _conflicts: HashTrieSet[_IdentityKey] | None = None
 
     @classmethod
-    def from_vault(cls, vault_root: Path) -> IdentityCatalogue:
+    def from_vault(
+        cls, vault_root: Path, *, checkpoint: Callable[[], None] | None = None,
+        after_walk: Callable[[], None] | None = None,
+    ) -> IdentityCatalogue:
         """Acquire current private identities through the no-follow substrate.
 
         This constructor is for startup/recovery and tests.  Live owners publish
@@ -3683,50 +3921,54 @@ class IdentityCatalogue:
             prefix: str,
             seen_directories: set[_IdentityKey],
         ) -> None:
-            children = filesystem.children(directory)
-            if not children.ok:
-                raise RuntimeError(
-                    "reserved identity catalogue could not enumerate the KB"
-                )
-            # A bulk pass waits for a request between entries. It holds no lock here: the single-flight
-            # build is waited on inside `awaiting_bulk`, and the locked fail-safe scan runs under a boundary.
-            for record in foreground_priority.yielding_in_bulk(children.require()):
-                relative = (
-                    f"{prefix}/{record.relative_path}"
-                    if prefix
-                    else record.relative_path
-                )
-                logical = classify_logical(relative)
-                if logical.disposition is PathDisposition.RESERVED:
-                    descriptor_id = logical.descriptor_id
-                    assert descriptor_id is not None
-                    add(
-                        record.identity,
-                        descriptor_id,
-                        managed_join(relative),
+            with closing(_identity_scan_children(filesystem, directory, prefix, checkpoint)) as records:
+                entries = foreground_priority.yielding_in_bulk(records) if checkpoint is None else records
+                for record in entries:
+                    relative = (
+                        f"{prefix}/{record.relative_path}"
+                        if prefix
+                        else record.relative_path
                     )
-                if record.identity.kind != "directory":
-                    continue
-                key = _identity_key(record.identity)
-                if key in seen_directories:
-                    raise RuntimeError(
-                        "reserved identity catalogue encountered a directory cycle"
-                    )
-                child = filesystem.parent(managed_join(relative))
-                if not child.ok:
-                    raise RuntimeError(
-                        "reserved identity catalogue could not retain a KB directory"
-                    )
-                with child.require() as retained:
-                    if retained.identity != record.identity:
-                        raise RuntimeError(
-                            "reserved identity catalogue observed directory drift"
+                    logical = classify_logical(relative)
+                    if logical.disposition is PathDisposition.RESERVED:
+                        descriptor_id = logical.descriptor_id
+                        assert descriptor_id is not None
+                        add(
+                            record.identity,
+                            descriptor_id,
+                            managed_join(relative),
                         )
-                    seen_directories.add(key)
-                    try:
-                        walk(filesystem, retained, relative, seen_directories)
-                    finally:
-                        seen_directories.remove(key)
+                    if record.identity.kind != "directory":
+                        continue
+                    if (
+                        not prefix
+                        and outside_managed_root(record.relative_path)
+                        and logical.disposition is not PathDisposition.RESERVED
+                    ):
+                        # An entry outside a root vault's managed root holds no private state unless the
+                        # registry reserves it, and an unreadable folder in it (a repository's, an
+                        # editor's) must not fail the whole catalogue.
+                        continue
+                    key = _identity_key(record.identity)
+                    if key in seen_directories:
+                        raise RuntimeError(
+                            "reserved identity catalogue encountered a directory cycle"
+                        )
+                    child = filesystem.parent(managed_join(relative))
+                    if not child.ok:
+                        raise RuntimeError(
+                            "reserved identity catalogue could not retain a KB directory"
+                        )
+                    with child.require() as retained:
+                        if retained.identity != record.identity:
+                            raise RuntimeError(
+                                "reserved identity catalogue observed directory drift"
+                            )
+                        seen_directories.add(key)
+                        try:
+                            walk(filesystem, retained, relative, seen_directories)
+                        finally:
+                            seen_directories.remove(key)
 
         with acquired.require() as filesystem:
             kb_parent = filesystem.parent(managed_root_rel())
@@ -3745,6 +3987,8 @@ class IdentityCatalogue:
                     "",
                     {_identity_key(knowledge_base.identity)},
                 )
+        if after_walk is not None:
+            after_walk()
         return cls(
             MappingProxyType(published),
             MappingProxyType(
@@ -3783,6 +4027,51 @@ class IdentityCatalogue:
         return next(iter(reachable), None)
 
 
+_IDENTITY_SCAN_BATCH = 32
+
+
+def _identity_scan_children(
+    filesystem: held_fs.HeldFilesystem,
+    directory: held_fs.HeldDirectory,
+    prefix: str,
+    checkpoint: Callable[[], None] | None,
+) -> Iterator[held_fs.SagaRecord]:
+    """Reach a checkpoint before taking the identities of each batch in a large directory."""
+    if checkpoint is None:
+        children = filesystem.children(directory)
+        if not children.ok:
+            raise RuntimeError("reserved identity catalogue could not enumerate the KB")
+        yield from children.require()
+        return
+
+    filtered = 0
+
+    def reserved_leaf(name: str) -> bool:
+        nonlocal filtered
+        filtered += 1
+        if filtered == _IDENTITY_SCAN_BATCH:
+            filtered = 0
+            checkpoint()
+        relative = f"{prefix}/{name}" if prefix else name
+        return classify_logical(relative).disposition is PathDisposition.RESERVED
+
+    # Directory hints only prune leaves that the registry cannot own. Every
+    # retained candidate still passes the no-follow identity check in children().
+    with closing(filesystem.iter_names(directory, keep_file=reserved_leaf)) as names:
+        while True:
+            checkpoint()
+            try:
+                batch = tuple(islice(names, _IDENTITY_SCAN_BATCH))
+            except held_fs.HeldFsError as error:
+                raise RuntimeError("reserved identity catalogue could not enumerate the KB") from error
+            if not batch:
+                return
+            children = filesystem.children(directory, names=batch)
+            if not children.ok:
+                raise RuntimeError("reserved identity catalogue could not enumerate the KB")
+            yield from children.require()
+
+
 _PUBLISHED_IDENTITY_LOCK = threading.RLock()
 
 
@@ -3799,6 +4088,25 @@ class _PublicationIndex:
 
 _PUBLISHED_OWNER_IDENTITIES: dict[str, _PublicationIndex] = {}
 _BASELINE_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
+_SCHEDULED_IDENTITY_WARMS: set[str] = set()
+_PROMOTION_IDENTITY_PROOFS: dict[str, object] = {}
+#: A standby's inventory that serves after promotion until the promoted worker's own proof replaces it.
+_CARRIED_IDENTITY_CATALOGUES: dict[str, IdentityCatalogue] = {}
+_SKIP_IDENTITY_CATALOGUE_WAIT: ContextVar[bool] = ContextVar("skip_identity_catalogue_wait", default=False)
+
+
+@contextmanager
+def without_identity_catalogue_wait() -> Iterator[None]:
+    """Keep the typed warming outcome when a read can serve other evidence."""
+    token = _SKIP_IDENTITY_CATALOGUE_WAIT.set(True)
+    try:
+        yield
+    finally:
+        _SKIP_IDENTITY_CATALOGUE_WAIT.reset(token)
+
+
+class _IdentityBuildDeferred(foreground_priority.BulkCancelled):
+    """The scan lost its generation or started before the promotion it must prove."""
 
 
 @dataclass(slots=True)
@@ -3901,6 +4209,34 @@ def identity_catalogue_ready(vault_root: Path) -> bool:
     return _warm_baseline_identity_catalogue(vault_root) is not None
 
 
+def invalidate_identity_catalogue(vault_root: Path) -> None:
+    """Discard a warm inventory when an owner cannot register a completed file effect.
+
+    The advancing scopes that hold it log no names, so a standby's inventory is discarded as well.
+    """
+    key = _vault_identity_key(vault_root)
+    for scope in _ACTIVE_IDENTITY_COORDINATION.get():
+        if scope.key == key and scope.changes is not None:
+            scope.changes.unexplained = True
+    with _PUBLISHED_IDENTITY_LOCK:
+        _drop_identity_catalogue(key)
+
+
+def _drop_identity_catalogue(vault_key: str) -> None:
+    """Forget the installed inventory and its promotion state. Hold the lock."""
+    _BASELINE_IDENTITY_CATALOGUES.pop(vault_key, None)
+    _CARRIED_IDENTITY_CATALOGUES.pop(vault_key, None)
+
+
+def _proved_identity_catalogue(vault_key: str) -> IdentityCatalogue | None:
+    """The installed inventory, unless it is a carried one that awaits this worker's proof.
+
+    The caller holds ``_PUBLISHED_IDENTITY_LOCK``. Readers use a carried inventory; the proof build does not.
+    """
+    cached = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
+    return None if cached is not None and _CARRIED_IDENTITY_CATALOGUES.get(vault_key) is cached else cached
+
+
 def identity_catalogue_warm_state(vault_root: Path) -> dict[str, object]:
     """The inventory build's state for a warming diagnostic (`build_record.BuildRecord.state`)."""
 
@@ -3909,6 +4245,8 @@ def identity_catalogue_warm_state(vault_root: Path) -> dict[str, object]:
 
 #: How often a reader looks for the background build before that build has registered its flight.
 _WARM_FLIGHT_POLL_SECONDS = 0.05
+_WARM_FAILURE_RETRY_SECONDS = 1.0
+_WARM_FAILURE_MAX_RETRY_SECONDS = 30.0
 
 
 @call_spans.timed("reserved.identity.warm_wait")
@@ -3937,10 +4275,11 @@ def await_identity_catalogue_warm(vault_root: Path, timeout: float) -> bool:
                 return False
             with _PUBLISHED_IDENTITY_LOCK:
                 flight = _BASELINE_IDENTITY_FLIGHTS.get(vault_key)
+                scheduled = vault_key in _SCHEDULED_IDENTITY_WARMS
             if flight is not None:
                 followed = True
                 flight.done.wait(left)
-            elif followed:
+            elif followed and not scheduled:
                 # The build ended without an inventory (it failed or was stopped): nothing more is coming.
                 return False
             else:
@@ -3955,9 +4294,10 @@ def revalidate_identity_catalogue_generation(vault_root: Path) -> bool:
     standby that warmed caches and was then promoted -- carries a snapshot the
     outgoing worker may have invalidated.  Publications made in another process
     are invisible here, so the shared generation is the only evidence that the
-    carried inventory still covers the vault.  A mismatch, or an inventory that
-    was never bound to a generation at all, drops it: the next caller rebuilds
-    rather than reusing a snapshot proved under an older token.
+    carried inventory still covers the vault.  A mismatch that the token's change
+    log cannot explain, or an inventory that was never bound to a generation at
+    all, drops it: the next caller rebuilds rather than reusing a snapshot proved
+    under an older token.
 
     This is deliberately a *promotion-time* check, not a per-reuse one, and that
     scoping is unreviewed judgment rather than a derived requirement.  The
@@ -3993,7 +4333,11 @@ def identity_catalogue_refusal(vault_root: Path) -> str | None:
     ``token-unreadable``  the shared token could not be read or parsed.
     ``gate-busy``         the coordination boundary refused admission.
     ``unproved``          the inventory was never bound to a generation.
-    ``generation-moved``  the vault's token advanced under the inventory.
+    ``generation-moved``  the vault's token advanced under the inventory, and the
+                          change log does not name every private name changed since.
+
+    When the change log names them, the carried inventory comes forward over
+    them, stamped with the current token, and carries.
     """
 
     vault_key = _vault_identity_key(vault_root)
@@ -4004,14 +4348,16 @@ def identity_catalogue_refusal(vault_root: Path) -> str | None:
 
     cause: str | None = None
     current: str | None = None
+    replayed: IdentityCatalogue | None = None
     try:
         # Read the token under the exclusive, non-advancing boundary so the
-        # comparison cannot race a bump.  One gate round trip, held across the
-        # read and nothing else, and only at promotion.
+        # comparison cannot race a bump.  One gate round trip, only at promotion.
         with _identity_coordination_scope(
             vault_root, identity_may_change=False
         ) as token:
             current = token
+            if current is not None and cached.generation not in (None, current):
+                replayed = _replay_identity_changes(vault_root, cached, current)
     except (RuntimeError, OSError):
         # A token that cannot be read is not evidence of currency; it is a
         # mismatch.  Raising here would escape into promotion after the writer
@@ -4025,31 +4371,117 @@ def identity_catalogue_refusal(vault_root: Path) -> str | None:
         cause = "gate-busy"
 
     if cause is None:
-        if cached.generation is None:
+        generation = cached.generation
+        if generation is None:
             cause = "unproved"
-        elif current is None or cached.generation != current:
+        elif generation == current:
+            return None
+        elif replayed is None:
             cause = "generation-moved"
         else:
-            return None
+            with _PUBLISHED_IDENTITY_LOCK:
+                if _BASELINE_IDENTITY_CATALOGUES.get(vault_key) is cached:
+                    _BASELINE_IDENTITY_CATALOGUES[vault_key] = replayed
+                    return None
+            cause = "generation-moved"
 
     with _PUBLISHED_IDENTITY_LOCK:
         if _BASELINE_IDENTITY_CATALOGUES.get(vault_key) is cached:
-            del _BASELINE_IDENTITY_CATALOGUES[vault_key]
+            _drop_identity_catalogue(vault_key)
     return cause
 
 
-def warm_identity_catalogue_before_boundary(vault_root: Path) -> None:
-    """Build a cold inventory now, on the caller's thread, before it takes the
-    mutation boundary.
+def _replay_identity_changes(
+    vault_root: Path, cached: IdentityCatalogue, current: str,
+) -> IdentityCatalogue | None:
+    """Bring a carried inventory forward over the logged name changes since its stamp, or None.
 
-    The walk is whole-vault ("tens of seconds on a mature vault"). A write that
-    met it cold inside its boundary built it inline and held every other writer
-    stopped for that long, so a capture write calls this first: single-flighted,
-    a no-op when warm, and never refusing a write on an ordinary error -- a
-    failure here only means the write pays for the walk where it always did.
+    Each advance links the token it replaced, and each advancing scope that ended normally logs the
+    names it published. An advance without both, such as one by a previous release or by a scope
+    that failed or crashed, breaks the chain. The caller holds the gate and every owner domain, so
+    no name changes while this rereads the logged names.
     """
+    if cached.published_paths is None or cached.generation is None:
+        return None
+    changed = identity_change_log.changes_since(_identity_token_path(vault_root), cached.generation, current)
+    if changed is None:
+        return None
+    names, families = changed
 
+    identities = dict(cached.identities)
+    paths = {key: list(entries) for key, entries in cached.published_paths.items()}
+    targets = set(names)
+    for entries in paths.values():
+        targets.update(entry for entry in entries if entry[0] in families)
+    if len(targets) > _IDENTITY_REPLAY_NAME_LIMIT:
+        return None
+    for key, entries in list(paths.items()):
+        kept = [entry for entry in entries if entry not in targets]
+        if len(kept) == len(entries):
+            continue
+        if kept:
+            paths[key] = kept
+        else:
+            del paths[key]
+            identities.pop(key, None)
+    root = Path(os.path.abspath(vault_root))
+    for descriptor_id, logical_name in sorted(targets):
+        classification = classify_logical(logical_name)
+        if classification.disposition is not PathDisposition.RESERVED or classification.descriptor_id != descriptor_id:
+            return None
+        try:
+            observed = _lstat_identity(root / logical_name)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return None
+        key = _identity_key(observed)
+        if identities.setdefault(key, descriptor_id) != descriptor_id:
+            return None  # Two owners claim one file; the walk decides.
+        paths.setdefault(key, []).append((descriptor_id, logical_name))
+    log.info("carried identity inventory brought forward over %d private names", len(targets))
+    return IdentityCatalogue(
+        MappingProxyType(identities),
+        MappingProxyType({key: tuple(entries) for key, entries in paths.items()}),
+        cached.vault_root,
+        generation=current,
+    )
+
+
+#: The warming component a write or read names while the private-identity inventory is cold here.
+IDENTITY_WARMING_COMPONENT = "reserved_identity"
+IDENTITY_WARMING_MESSAGE = "the private path check is still running"
+
+
+def _builds_in_background_only(vault_key: str) -> bool:
+    """A managed or promoting process builds the inventory on its warm thread only, never inline."""
+    from . import readiness
+
+    with _PUBLISHED_IDENTITY_LOCK:
+        promotion_pending = vault_key in _PROMOTION_IDENTITY_PROOFS
+    return promotion_pending or readiness.runtime_managed()
+
+
+def identity_inventory_warming(vault_root: Path) -> bool:
+    """Whether a generic read inside a mutation boundary would answer MUTATION_WARMING here.
+
+    A write admits only once this is False. Admitted earlier, it would change the vault and then
+    meet the refusal in its own reply, which cannot say whether the change landed. A caller that
+    already holds a boundary or identity coordination is inside an admitted write.
+    """
+    if (identity_catalogue_ready(vault_root) or foreground_priority._holds_a_boundary()
+            or _identity_coordination_active(vault_root)):
+        return False
+    return _builds_in_background_only(_vault_identity_key(vault_root))
+
+
+def warm_identity_catalogue_before_boundary(vault_root: Path) -> None:
+    """Start a managed warm or build an offline catalogue before mutation."""
     if identity_catalogue_ready(vault_root) or _identity_coordination_active(vault_root):
+        return
+    if _builds_in_background_only(_vault_identity_key(vault_root)):
+        # The write's admission gate waits for this warm under the write's own wait rules.
+        schedule_identity_catalogue_warm(vault_root)
         return
     try:
         _baseline_identity_catalogue(vault_root)
@@ -4061,61 +4493,188 @@ def warm_identity_catalogue_before_boundary(vault_root: Path) -> None:
         )
 
 
-def schedule_identity_catalogue_warm(vault_root: Path) -> None:
-    """Single-flight a cold inventory build away from the request thread.
-
-    Promotion usually refuses the carried inventory, because a busy vault bumps
-    the shared token on every owner publish.  Without this the first interactive
-    caller after promotion pays the whole-vault walk, which is the stall this
-    lane exists to remove.  Starts nothing when an inventory is already warm or
-    a build is already running, and a caller that loses the race to either one
-    still cannot start a second walk: the flight registry, not this check, is
-    what makes construction single-flighted.
-    """
-
+def identity_projection_wait(vault_root: Path) -> float:
+    """Return an open-ended wait until the promoted process publishes a proved inventory."""
+    if not _PROMOTION_IDENTITY_PROOFS:
+        return 0.0
     vault_key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
-        if (
-            vault_key in _BASELINE_IDENTITY_CATALOGUES
-            or vault_key in _BASELINE_IDENTITY_FLIGHTS
-        ):
+        return float("inf") if vault_key in _PROMOTION_IDENTITY_PROOFS else 0.0
+
+
+#: A promoted worker serves the standby's inventory while its own walk proves it again.
+IDENTITY_PROOF_CARRIED = "carried-unproved"
+#: A promoted worker holds no inventory until its walk finishes, so its writes answer warming.
+IDENTITY_PROOF_REBUILDING = "rebuilding"
+#: Doctor fails a proof that has found the identity gate busy this long. An owner's name change holds
+#: the gate for well under a second; only another process's fenced fallback walk holds it for minutes.
+IDENTITY_PROOF_BUSY_FAIL_SECONDS = 300.0
+#: Per vault: busy attempts in a row and when the first began (monotonic), while the gate stays busy.
+_IDENTITY_PROOF_BUSY: dict[str, tuple[int, float]] = {}
+
+
+def identity_proof_state(vault_root: Path) -> dict[str, object] | None:
+    """The promoted worker's owed inventory proof, or None when this process owes none.
+
+    While a proof is owed, Markdown projection, bulk view publication and replica staging wait. ``walk``
+    is the build record: whether the walk runs and how often it failed since its last success.
+    ``busy``, while present, counts the attempts in a row that found the identity gate busy and how
+    long ago the first began.
+    """
+    vault_key = _vault_identity_key(vault_root)
+    with _PUBLISHED_IDENTITY_LOCK:
+        if vault_key not in _PROMOTION_IDENTITY_PROOFS:
+            return None
+        carried = vault_key in _CARRIED_IDENTITY_CATALOGUES
+        busy = _IDENTITY_PROOF_BUSY.get(vault_key)
+    state: dict[str, object] = {
+        "state": IDENTITY_PROOF_CARRIED if carried else IDENTITY_PROOF_REBUILDING,
+        "walk": _IDENTITY_BUILDS.state(vault_key, ready=False),
+    }
+    if busy is not None:
+        state["busy"] = {"attempts": busy[0], "seconds": round(time.monotonic() - busy[1], 1)}
+    return state
+
+
+def schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bool = False) -> None:
+    """Single-flight a cold inventory build away from the request thread.
+
+    Promotion arms the pause and drops the carried inventory under the same lock.
+    When a build is in flight, the scheduled warm follows it before taking a fresh sample.
+    The flight registry allows only one walk at a time.
+    """
+    _schedule_identity_catalogue_warm(vault_root, defer_projections=defer_projections, keep_carried=False)
+
+
+def prove_carried_identity_catalogue(vault_root: Path) -> None:
+    """Arm the promotion pause and prove the carried inventory again, which serves meanwhile.
+
+    A previous release can change a private name without advancing the token, so an equal
+    generation does not prove the inventory. The proof replaces it once a sample taken after
+    arming installs.
+    """
+    _schedule_identity_catalogue_warm(vault_root, defer_projections=True, keep_carried=True)
+
+
+def _schedule_identity_catalogue_warm(vault_root: Path, *, defer_projections: bool, keep_carried: bool) -> None:
+    vault_key = _vault_identity_key(vault_root)
+    with _PUBLISHED_IDENTITY_LOCK:
+        if defer_projections:
+            _PROMOTION_IDENTITY_PROOFS[vault_key] = object()
+            carried = _BASELINE_IDENTITY_CATALOGUES.get(vault_key) if keep_carried else None
+            if carried is None:
+                _drop_identity_catalogue(vault_key)
+            else:
+                _CARRIED_IDENTITY_CATALOGUES[vault_key] = carried
+        if _proved_identity_catalogue(vault_key) is not None:
             return
+        if vault_key in _SCHEDULED_IDENTITY_WARMS:
+            return
+        if vault_key in _BASELINE_IDENTITY_FLIGHTS and vault_key not in _PROMOTION_IDENTITY_PROOFS:
+            return
+        _SCHEDULED_IDENTITY_WARMS.add(vault_key)
+
+    def proof_owed() -> bool:
+        # Only this thread ends a promotion's pause: no reader reschedules while a carried
+        # inventory serves, and a dropped one would leave every write warming.
+        with _PUBLISHED_IDENTITY_LOCK:
+            return vault_key in _PROMOTION_IDENTITY_PROOFS
 
     def _warm() -> None:
+        released = False
+        last_failure = None
+        retry = _WARM_FAILURE_RETRY_SECONDS
         try:
             with foreground_priority.bulk():
-                _baseline_identity_catalogue(vault_root)
+                while True:
+                    failure = None
+                    try:
+                        _baseline_identity_catalogue(vault_root, background=True)
+                    except _IdentityBuildDeferred:
+                        foreground_priority.wait_for_retry(_WARM_FLIGHT_POLL_SECONDS)
+                        continue
+                    except OpError as error:
+                        if _gate_busy(error):
+                            # Not a failure, but doctor must see a gate that stays busy.
+                            with _PUBLISHED_IDENTITY_LOCK:
+                                attempts, since = _IDENTITY_PROOF_BUSY.get(vault_key, (0, time.monotonic()))
+                                _IDENTITY_PROOF_BUSY[vault_key] = (attempts + 1, since)
+                            foreground_priority.wait_for_retry(_WARM_FLIGHT_POLL_SECONDS)
+                            continue
+                        if error.code != "MUTATION_LOCK_UNAVAILABLE" and not proof_owed():
+                            raise
+                        failure = error.code
+                    except (OSError, RuntimeError) as error:
+                        # The held filesystem and generation reads can recover on another attempt.
+                        failure = type(error).__name__
+                    except Exception as error:
+                        if not proof_owed():
+                            raise
+                        failure = type(error).__name__
+                    with _PUBLISHED_IDENTITY_LOCK:
+                        _IDENTITY_PROOF_BUSY.pop(vault_key, None)
+                        # Promotion can arm after a standby flight publishes and before it returns.
+                        released = vault_key not in _PROMOTION_IDENTITY_PROOFS
+                        if released:
+                            _SCHEDULED_IDENTITY_WARMS.discard(vault_key)
+                    if failure is not None and failure != last_failure:
+                        # The error message can name a private reserved path.
+                        log.warning("identity catalogue background warm failed: %s", failure)
+                    if released:
+                        return
+                    if failure is not None:
+                        foreground_priority.wait_for_retry(retry)
+                        retry = min(retry * 2, _WARM_FAILURE_MAX_RETRY_SECONDS)
+                    last_failure = failure
         except BaseException as error:  # noqa: BLE001 - a background warm never raises
-            # Class only: a failure message can name a private reserved path,
-            # and this log is not inside the leaf boundary that hides them.
-            log.warning(
-                "identity catalogue background warm failed: %s",
-                type(error).__name__,
-            )
+            log.warning("identity catalogue background warm stopped: %s", type(error).__name__)
+        finally:
+            with _PUBLISHED_IDENTITY_LOCK:
+                _IDENTITY_PROOF_BUSY.pop(vault_key, None)
+                if not released:
+                    _SCHEDULED_IDENTITY_WARMS.discard(vault_key)
 
-    thread = threading.Thread(
-        target=_warm,
-        name="exomem-identity-catalogue-warm",
-        daemon=True,
-    )
     try:
-        thread.start()
+        threading.Thread(
+            target=_warm,
+            name="exomem-identity-catalogue-warm",
+            daemon=True,
+        ).start()
     except Exception:  # noqa: BLE001 - a thread-start failure cannot fail a caller
+        with _PUBLISHED_IDENTITY_LOCK:
+            _SCHEDULED_IDENTITY_WARMS.discard(vault_key)
         log.warning("identity catalogue background warm could not start")
 
 
 def _install_baseline_identity_catalogue(
     vault_key: str,
     candidate: IdentityCatalogue,
+    *,
+    promotion: object | None,
 ) -> IdentityCatalogue:
-    """Publish one built inventory, keeping whatever a racing build installed."""
+    """Publish one built inventory, keeping whatever a racing build installed.
+
+    Only the promoted worker's proof replaces a carried inventory. A proof stamped with the token
+    trims the change log to what follows that token. Every caller holds the gate and has drained
+    the owner domains, so no record is appended meanwhile.
+    """
 
     with _PUBLISHED_IDENTITY_LOCK:
-        existing = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
+        existing = _proved_identity_catalogue(vault_key)
         if existing is not None:
             return existing
+        required = _PROMOTION_IDENTITY_PROOFS.get(vault_key)
+        if required is not None and (promotion is not required or candidate.generation is None):
+            raise _IdentityBuildDeferred()
+        _drop_identity_catalogue(vault_key)
         _BASELINE_IDENTITY_CATALOGUES[vault_key] = candidate
-        return candidate
+        if required is not None:
+            del _PROMOTION_IDENTITY_PROOFS[vault_key]
+    if candidate.generation is not None and candidate.vault_root is not None:
+        # Older records serve only carries stamped before this proof; dropping them bounds how long the
+        # log keeps private names that no longer exist.
+        identity_change_log.trim(_identity_token_path(candidate.vault_root), candidate.generation)
+    return candidate
 
 
 def _stamp_identity_generation(
@@ -4134,7 +4693,12 @@ def _stamp_identity_generation(
     return dataclass_replace(candidate, generation=generation)
 
 
-def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
+def _gate_busy(error: BaseException) -> bool:
+    """Another owner held the gate or a domain past the deadline; the inventory build never ran."""
+    return isinstance(error, OpError) and error.code == "MUTATION_BUSY"
+
+
+def _baseline_identity_catalogue(vault_root: Path, *, background: bool = False) -> IdentityCatalogue:
     """Return one coordinated inventory of private identities per vault/process.
 
     Cold construction is single-flighted.  Concurrent startup readers used to
@@ -4145,23 +4709,43 @@ def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
     starting a scan of their own.
     """
 
-    cached = _warm_baseline_identity_catalogue(vault_root)
+    vault_key = _vault_identity_key(vault_root)
+    with _PUBLISHED_IDENTITY_LOCK:
+        # The background build proves a carried inventory; every other caller reads it.
+        cached = _proved_identity_catalogue(vault_key) if background else _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
     if cached is not None:
         return cached
 
-    vault_key = _vault_identity_key(vault_root)
+    if not background and _builds_in_background_only(vault_key):
+        schedule_identity_catalogue_warm(vault_root)
+        # A caller holding either boundary would delay the background build by waiting. One with no
+        # request budget, such as a REST route or a reconcile, waits up to the follower ceiling.
+        if (not _SKIP_IDENTITY_CATALOGUE_WAIT.get() and not foreground_priority._holds_a_boundary()
+                and not _identity_coordination_active(vault_root)):
+            if await_identity_catalogue_warm(vault_root, _flight_wait_seconds()):
+                cached = _warm_baseline_identity_catalogue(vault_root)
+        if cached is None:
+            raise OpError(
+                "MUTATION_WARMING", IDENTITY_WARMING_MESSAGE,
+                "Retry the same request after the private path check finishes.",
+                details={"warming_component": IDENTITY_WARMING_COMPONENT},
+            )
+        return cached
+
     if _identity_coordination_active(vault_root):
         # This task already holds identity coordination, so it cannot wait on
         # another task's build: the leader needs the same boundary to prove its
         # snapshot.  Build inline under the boundary already held instead.
         try:
             built = _build_baseline_identity_catalogue(vault_root)
+        except _IdentityBuildDeferred as error:
+            raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE") from error
         except BaseException as error:
-            if not isinstance(error, foreground_priority.BulkCancelled):
+            if not isinstance(error, foreground_priority.BulkCancelled) and not _gate_busy(error):
                 _IDENTITY_BUILDS.failed(vault_key, error)
             raise
         _IDENTITY_BUILDS.succeeded(vault_key)
-        return _install_baseline_identity_catalogue(vault_key, built)
+        return built
 
     # A follower's budget is one deadline across its waits, set when it first follows. When the leader's
     # own stop ended the build, a follower with no request budget (a background caller) claims the
@@ -4178,7 +4762,8 @@ def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
         leading = False
         try:
             with _PUBLISHED_IDENTITY_LOCK:
-                cached = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
+                cached = (_proved_identity_catalogue(vault_key) if background
+                          else _BASELINE_IDENTITY_CATALOGUES.get(vault_key))
                 if cached is not None:
                     return cached
                 running = _BASELINE_IDENTITY_FLIGHTS.get(vault_key)
@@ -4200,9 +4785,7 @@ def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
                 may_lead = request_budget.current() is None
                 continue
 
-            flight.catalogue = _install_baseline_identity_catalogue(
-                vault_key, _build_baseline_identity_catalogue(vault_root)
-            )
+            flight.catalogue = _build_baseline_identity_catalogue(vault_root, background=background)
             _IDENTITY_BUILDS.succeeded(vault_key)
         except BaseException as error:
             # A leader's stop is its own: it is a BaseException that a follower's caller may not
@@ -4212,8 +4795,14 @@ def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
                     flight.cancelled = True
                     _IDENTITY_BUILDS.ended(vault_key)
                 else:
+                    # Followers get the busy answer too, but the build did not fail: it never ran.
                     flight.error = error
-                    _IDENTITY_BUILDS.failed(vault_key, error)
+                    if _gate_busy(error):
+                        _IDENTITY_BUILDS.ended(vault_key)
+                    else:
+                        _IDENTITY_BUILDS.failed(vault_key, error)
+            if not background and isinstance(error, _IdentityBuildDeferred):
+                raise ReservedPathLeafError("CAPABILITY_UNAVAILABLE") from error
             raise
         finally:
             if leading:
@@ -4227,7 +4816,7 @@ def _baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
         return flight.catalogue
 
 
-def _build_baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
+def _build_baseline_identity_catalogue(vault_root: Path, *, background: bool = False) -> IdentityCatalogue:
     """Walk one vault's private identities and stamp the generation that proved it."""
 
     fields: dict[str, int] = {}
@@ -4236,24 +4825,29 @@ def _build_baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
         call_spans.span("reserved.identity.baseline_build", fields),
         foreground_priority.recording_waits(fields),
     ):
-        return _walk_baseline_identity_catalogue(vault_root)
+        return _walk_baseline_identity_catalogue(vault_root, background=background)
 
 
-def _walk_baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
+def _walk_baseline_identity_catalogue(vault_root: Path, *, background: bool = False) -> IdentityCatalogue:
     vault_key = _vault_identity_key(vault_root)
+    with _PUBLISHED_IDENTITY_LOCK:
+        # A flight can satisfy only a promotion that armed before its first sample.
+        promotion = _PROMOTION_IDENTITY_PROOFS.get(vault_key) if background else None
 
     # Walking the whole KB can take tens of seconds on a mature vault. Take two
     # short all-domain snapshots around the unlocked walk instead of holding
     # every owner stopped for that duration. Exact owners advance the shared
     # token before their domain is released from the gate, so equal snapshots
     # prove that no cooperative private identity publication crossed the walk.
-    # A busy startup gets two optimistic attempts, then the old locked scan as a
-    # bounded fail-safe: safety and eventual progress both survive contention.
+    # A busy startup gets two optimistic attempts before a coordinated scan.
     for _attempt in range(2):
         with _identity_coordination_scope(vault_root) as before:
             pass
         try:
-            candidate = IdentityCatalogue.from_vault(vault_root)
+            candidate = (
+                IdentityCatalogue.from_vault(vault_root, checkpoint=foreground_priority.yield_in_bulk)
+                if background else IdentityCatalogue.from_vault(vault_root)
+            )
         except RuntimeError:
             # An owner can retire a listed name during the unlocked scan.
             # Retry only when its publication invalidated this attempt.
@@ -4263,11 +4857,20 @@ def _walk_baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
             continue
         with _identity_coordination_scope(vault_root) as after:
             with _PUBLISHED_IDENTITY_LOCK:
-                cached = _BASELINE_IDENTITY_CATALOGUES.get(vault_key)
+                cached = (_proved_identity_catalogue(vault_key) if background
+                          else _BASELINE_IDENTITY_CATALOGUES.get(vault_key))
             if cached is not None:
                 return cached
             if before == after:
-                return _stamp_identity_generation(candidate, after)
+                return _install_baseline_identity_catalogue(
+                    vault_key, _stamp_identity_generation(candidate, after), promotion=promotion,
+                )
+
+    if background:
+        try:
+            return _walk_resumable_identity_fallback(vault_root, vault_key, promotion=promotion)
+        except _IdentityBuildDeferred:
+            return _walk_identity_fallback_with_readers(vault_root, vault_key, promotion=promotion)
 
     with _identity_coordination_scope(vault_root) as generation:
         with _PUBLISHED_IDENTITY_LOCK:
@@ -4275,7 +4878,57 @@ def _walk_baseline_identity_catalogue(vault_root: Path) -> IdentityCatalogue:
         if cached is not None:
             return cached
         candidate = IdentityCatalogue.from_vault(vault_root)
-        return _stamp_identity_generation(candidate, generation)
+        return _install_baseline_identity_catalogue(
+            vault_key, _stamp_identity_generation(candidate, generation), promotion=None,
+        )
+
+
+# Only a short slice of the serving read budget is available to each locked scan batch.
+_IDENTITY_FALLBACK_HOLD_SECONDS = 0.05
+
+
+def _walk_resumable_identity_fallback(
+    vault_root: Path, vault_key: str, *, promotion: object | None = None,
+) -> IdentityCatalogue:
+    """Release all domains between scan slices and keep only generation-proved progress."""
+    with ExitStack() as proof:
+        generation = proof.enter_context(_identity_coordination_scope(vault_root))
+        held_since = time.monotonic()
+
+        def checkpoint() -> None:
+            nonlocal held_since
+            foreground_priority.check_cancelled()
+            if time.monotonic() - held_since < _IDENTITY_FALLBACK_HOLD_SECONDS:
+                return
+            proof.close()
+            foreground_priority.yield_in_bulk()
+            if proof.enter_context(_identity_coordination_scope(vault_root)) != generation:
+                raise _IdentityBuildDeferred()
+            held_since = time.monotonic()
+
+        candidate = IdentityCatalogue.from_vault(vault_root, checkpoint=checkpoint, after_walk=proof.close)
+        proof.close()  # The no-KB case returns without running the walk.
+        if proof.enter_context(_identity_coordination_scope(vault_root)) != generation:
+            raise _IdentityBuildDeferred()
+        return _install_baseline_identity_catalogue(
+            vault_key, _stamp_identity_generation(candidate, generation), promotion=promotion,
+        )
+
+
+def _walk_identity_fallback_with_readers(
+    vault_root: Path, vault_key: str, *, promotion: object | None,
+) -> IdentityCatalogue:
+    """Finish under a name-change fence after a sliced scan loses its generation."""
+    from .writer_lease import active_manager
+
+    with active_manager().reserved_identity_guard(
+        vault_root, domains=_DESCRIPTOR_BY_ID, exclusive=True, advance_generation=False,
+        allow_domain_reads=True, operation="reserved_identity_fallback",
+    ) as generation:
+        candidate = IdentityCatalogue.from_vault(vault_root, checkpoint=foreground_priority.check_cancelled)
+        return _install_baseline_identity_catalogue(
+            vault_key, _stamp_identity_generation(candidate, generation), promotion=promotion,
+        )
 
 
 def _validate_owner_publication(descriptor_id: str, logical_name: str, identity: held_fs.StableIdentity) -> None:
@@ -4355,6 +5008,7 @@ def _publish_owner_identity_delta(
         raise RuntimeError("private identity publication lacks coordination")
     for name, identity in put.items():
         _validate_owner_publication(descriptor_id, name, identity)
+    _note_identity_changes(vault_root, descriptor_id, (*put, *remove))
     key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
         index = _PUBLISHED_OWNER_IDENTITIES.setdefault(key, _PublicationIndex())
@@ -4379,6 +5033,7 @@ def _publish_owner_identities(
         if key in seen:
             raise RuntimeError("private identity publication is ambiguous")
         seen.add(key)
+    _note_identity_changes(vault_root, descriptor_id, identities, family=True)
     vault_key = _vault_identity_key(vault_root)
     with _PUBLISHED_IDENTITY_LOCK:
         index = _PUBLISHED_OWNER_IDENTITIES.setdefault(vault_key, _PublicationIndex())
@@ -4502,18 +5157,16 @@ def _generic_identity_catalogue_scope(
     """
 
     needs_fresh = _needs_fresh_physical_catalogue(values)
-    if identities is None and not needs_fresh:
-        yield _merge_identity_catalogues(
-            _baseline_identity_catalogue(vault_root),
-            _published_identity_catalogue(vault_root),
-        )
+    baseline = _baseline_identity_catalogue(vault_root) if identities is None else None
+    if baseline is not None and not needs_fresh:
+        yield _merge_identity_catalogues(baseline, _published_identity_catalogue(vault_root))
         return
 
     with _identity_coordination_scope(vault_root):
-        current = identities or _merge_identity_catalogues(
-            _baseline_identity_catalogue(vault_root),
-            _published_identity_catalogue(vault_root),
-        )
+        current = identities
+        if baseline is not None:
+            current = _merge_identity_catalogues(baseline, _published_identity_catalogue(vault_root))
+        assert current is not None
         if needs_fresh:
             current = _merge_identity_catalogues(
                 current,
@@ -4697,7 +5350,8 @@ def _publish_owner_bytes(
     with _identity_coordination_scope(
         root,
         descriptor_ids=(descriptor_id,),
-    ):
+        identity_may_change=not route.external,
+    ), _effect_registered_or_dropped(root, applies=not route.external) as effect:
         acquired = held_fs.acquire(route.trust_root)
         if not acquired.ok:
             raise RuntimeError("private byte publication cannot acquire the vault")
@@ -4734,6 +5388,7 @@ def _publish_owner_bytes(
                 )
                 if not result.ok:
                     raise RuntimeError("private byte publication was refused")
+                effect.done = True
                 identity = result.require()
                 if not _owner_directory_is_current(filesystem, parent):
                     raise RuntimeError("private byte publication parent changed")
@@ -4965,28 +5620,33 @@ def _stage_owner_chunks(
     with ExitStack() as stack:
         identity = None
         try:
-            with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)):
+            with _identity_coordination_scope(
+                root, descriptor_ids=(descriptor_id,),
+            ), _effect_registered_or_dropped(root, applies=not route.external) as effect:
                 filesystem = stack.enter_context(held_fs.acquire(route.trust_root).require())
                 parent = stack.enter_context(filesystem.parent(
                     route.held_relative.parent.as_posix(), create=True, access="flush").require())
                 _require_owner_parent(filesystem, route, parent)
                 writable = stack.enter_context(filesystem.file(
                     parent, temporary, access="write", create=True, exclusive=True).require())
+                effect.done = True
                 identity = writable.identity
-            # Cleanup takes the ledger before owner coordination. Persist custody
-            # outside coordination, before opening the plaintext source, to keep that order.
-            if on_created is not None:
-                on_created(identity)
-            temporary_relative = route.logical_relative.with_name(temporary).as_posix()
-            with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)):
-                _require_owner_parent(filesystem, route, parent)
+                # Published in the scope that created it, so the change log names it even when this
+                # process dies before the next step.
                 if not route.external:
+                    temporary_relative = route.logical_relative.with_name(temporary).as_posix()
                     published = {temporary_relative: identity}
                     for directory in route.logical_relative.parents:
                         if classify_logical(directory.as_posix()).descriptor_id == descriptor_id:
                             with filesystem.parent(directory.as_posix()).require() as ancestor:
                                 published[directory.as_posix()] = ancestor.identity
                     _publish_owner_identity_delta(root, descriptor_id, put=published, remove={})
+            # Cleanup takes the ledger before owner coordination. Persist custody
+            # outside coordination, before opening the plaintext source, to keep that order.
+            if on_created is not None:
+                on_created(identity)
+            with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,), identity_may_change=False):
+                _require_owner_parent(filesystem, route, parent)
             digest, size = hashlib.sha256(), 0
 
             def chunks() -> Iterator[bytes]:
@@ -5102,6 +5762,7 @@ def _sqlite_owner_target_scope(
 
     if not _identity_coordination_active(vault_root, descriptor_id):
         raise RuntimeError("private SQLite target lacks coordination")
+    # No effect guard: every SQLite owner family is external state, whose names never enter the inventory.
     route = _owner_relative_path(
         vault_root,
         database,
@@ -5251,7 +5912,8 @@ def _move_owner_file(
     with _identity_coordination_scope(
         root,
         descriptor_ids=(source_descriptor_id, destination_descriptor_id),
-    ):
+        identity_may_change=not source_route.external,
+    ), _effect_registered_or_dropped(root, applies=not source_route.external) as effect:
         acquired = held_fs.acquire(source_route.trust_root)
         if not acquired.ok:
             raise OSError("private move cannot acquire the vault")
@@ -5326,6 +5988,7 @@ def _move_owner_file(
                         )
                         if not moved.ok:
                             raise OSError("private move was refused")
+                        effect.done = True
                         expected = source_file.identity
 
                     if not _owner_directory_is_current(
@@ -5398,7 +6061,9 @@ def _remove_owner_file(
             else:
                 _replace_published_owner_path(root, descriptor_id, route.logical_relative, None)
 
-    with _identity_coordination_scope(root, descriptor_ids=(descriptor_id,)):
+    with _identity_coordination_scope(
+        root, descriptor_ids=(descriptor_id,), identity_may_change=not route.external,
+    ):
         acquired = held_fs.acquire(route.trust_root)
         if not acquired.ok:
             if expected is not None:
@@ -5508,7 +6173,7 @@ def classify_physical(
     physical_text = unicodedata.normalize("NFKC", os.fspath(value)).replace("\\", "/")
     physical_parts = tuple(physical_text.split("/"))
     below = managed_split_parts(physical_parts, key=_fold)
-    physical_parts = (managed_root_rel(), *(physical_parts if below is None else below))
+    physical_parts = (*managed_root_parts(), *(physical_parts if below is None else below))
     candidate = root.joinpath(*physical_parts)
 
     try:

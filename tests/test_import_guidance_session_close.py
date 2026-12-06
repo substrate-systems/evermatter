@@ -15,6 +15,8 @@ from _public_call import public_call
 from import_guidance import checks, session_close, session_score
 from import_guidance.session_close import Case
 
+from exomem import memory_refs
+
 SEED = session_close.suite_dir() / "seeds" / "c01"
 PERSON = "Entities/People/Tavi Brennock.md"
 OTHER = "Entities/People/Corin Haldane.md"
@@ -336,6 +338,9 @@ def test_diff_reports_changed_pages_and_which_recaps_a_compiled_page_cites_and_t
     # An entity page is not of a compiled type, and a ref names the recap as a wikilink to its path does.
     assert seen["pages"] == {PERSON: {"compiled": False, "cites": []}, ROUTINE: {"compiled": True, "cites": [RECAP]}}
     after[ROUTINE] = page(routine("['[[Sources/Episodes/2026-11-03-recap]]']"), 6)
+    assert session_close.diff_vault(before, after)["pages"][ROUTINE]["cites"] == [RECAP]
+    # A ref in the spelling the release emits names the recap as the stored spelling does.
+    after[ROUTINE] = page(routine(f"[{memory_refs.memory_ref(RECAP_ID)}]"), 6)
     assert session_close.diff_vault(before, after)["pages"][ROUTINE]["cites"] == [RECAP]
     assert seen["order"] == "before"
     # The same edit after the recap is reported as after, not as before.
@@ -827,8 +832,17 @@ def test_the_method_activation_seed_takes_a_records_write_and_a_plan_write_throu
         transport = StdioTransport(command=entry["command"], args=entry["args"], env=entry["env"], cwd=str(tmp_path))
         calls = (("add_record", {"collection": signals, "item": signal, "why": "seed check"}),
                  ("add_plan_item", {"collection": experiments, "item": {"title": "Try the cache on CI"}, "why": "seed check"}))
+        async def call(client: Client, tool: str, arguments: dict) -> dict:
+            # A fresh server refuses a write with MUTATION_WARMING until its semantic corpus is warm, and says to retry the same call.
+            for _ in range(60):
+                reply = json.loads((await client.call_tool(tool, arguments, raise_on_error=False)).content[0].text)
+                if (reply.get("error") or {}).get("code") != "MUTATION_WARMING":
+                    return reply
+                await asyncio.sleep(1)
+            return reply
+
         async with Client(transport, timeout=120) as client:
-            return [json.loads((await client.call_tool(tool, arguments, raise_on_error=False)).content[0].text) for tool, arguments in calls]
+            return [await call(client, tool, arguments) for tool, arguments in calls]
 
     with session_close.collection_store(case, arm, tmp_path, env) as (served, seed_env):
         session_close.seed_vault(case, arm, tmp_path, seed_env, ready_graph=True)

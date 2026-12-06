@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import logging
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -137,6 +138,30 @@ def list_directory(
     says whether that pass is owed.
     """
     from .governance import egress
+    from .vault_store import mode
+    from .vault_store import read as store_read
+
+    # A restricted caller's listing and its page cut read one store snapshot, which the cut needs (D9).
+    restricted = mode.store_mode_for_reads(vault_root) and egress.caller_restricted(vault_root)
+    with store_read.request_snapshot(vault_root) if restricted else nullcontext():
+        return _list_directory(
+            vault_root, path=path, recursive=recursive, include_hidden=include_hidden, limit=limit, after=after,
+            exclude=exclude,
+        )
+
+
+def _list_directory(
+    vault_root: Path,
+    *,
+    path: str,
+    recursive: bool,
+    include_hidden: bool,
+    limit: int | None,
+    after: tuple[int, str, str] | None,
+    exclude: Callable[[str], bool] | None,
+) -> ListDirectoryResult:
+    """`list_directory`'s listing, read in the snapshot that `list_directory` holds."""
+    from .governance import egress
 
     # A caller other than the owner lists what it may see: a withheld file is
     # not an entry, and a folder holding only withheld files reads as a folder
@@ -165,7 +190,7 @@ def list_directory(
     if any(ownership.relevant("" if relative == "." else relative, ancestors=True)
            for relative in (rel_path, resolved_path)):
         ownership.current(vault_root)
-    keep = egress.restricted_release_filter(vault_root)
+    keep = egress.cut_release_filter(vault_root, egress.restricted_release_filter(vault_root))
     if rel_path:
         if keep is not None and _withheld_target(vault_root, rel_path, keep, include_hidden, collapsed):
             raise ListDirectoryError(

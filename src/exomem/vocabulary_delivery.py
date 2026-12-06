@@ -8,6 +8,7 @@ mutation, changes its identity, or treats unavailable evidence as an empty KB.
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -119,13 +120,28 @@ def _with_carrier_advisory(vault_root: Path, result: dict[str, Any], path: str) 
     because taking a notice reserves it for the conversation.
     Optional guidance: a failure here cannot change the committed outcome.
     """
+    return _with_carrier_notice(vault_root, result, _carrier_work(vault_root, result, path))
+
+
+def _carrier_work(vault_root: Path, result: Mapping[str, Any], path: str) -> Any:
+    """The written page's carrier consideration while the one slot is free, or None. Reads only."""
     if "vocabulary_advisory" in result:
-        return result
+        return None
     try:
         if envelope.resolved()["classes"]["structural_suggestions"]["disposition"] == "off":
-            return result
-        work = topic_carrier_considerations.after_write(vault_root, path)
-        notice = vocabulary_notifications.take_advisory(vault_root, [work]) if work is not None else None
+            return None
+        return topic_carrier_considerations.after_write(vault_root, path)
+    except Exception as exc:  # noqa: BLE001 - optional guidance cannot change a committed outcome
+        _log_unavailable("carrier advisory", exc)
+        return None
+
+
+def _with_carrier_notice(vault_root: Path, result: Any, work: Any) -> Any:
+    """Reserve the carrier's notice for this conversation and carry it. Writes review state."""
+    if work is None:
+        return result
+    try:
+        notice = vocabulary_notifications.take_advisory(vault_root, [work])
     except Exception as exc:  # noqa: BLE001 - optional guidance cannot change a committed outcome
         _log_unavailable("carrier advisory", exc)
         return result
@@ -169,7 +185,8 @@ def after_commit(vault_root: Path, result: Any) -> Any:
     return guided
 
 
-def _after_commit(vault_root: Path, result: Any, deadline: float) -> Any:
+def committed_page(result: Any) -> str | None:
+    """The page of a committed terminal that the vocabulary advice is about, or None."""
     if (
         not isinstance(result, Mapping)
         or result.get("_terminal") != mutation_terminal._TERMINAL_MARKER
@@ -177,13 +194,17 @@ def _after_commit(vault_root: Path, result: Any, deadline: float) -> Any:
         or result.get("state") != "committed"
         or result.get("ok") is not True
     ):
-        return result
+        return None
     leaf = result.get("leaf_result")
-    path = (
+    return (
         deferred_index._safe_markdown_rel_path(leaf.get("path"))
         if isinstance(leaf, Mapping)
         else None
     )
+
+
+def _after_commit(vault_root: Path, result: Any, deadline: float) -> Any:
+    path = committed_page(result)
     if path is None:
         return result
     try:
@@ -237,6 +258,44 @@ def _deliver(vault_root: Path, result: Mapping[str, Any], job: vocabulary_recove
             vault_root, job, continuation=projected["continuation"]
         )
     return {**result, **guidance}
+
+
+class WorkerDelivery:
+    """The vocabulary advice of one store-mode save, on its request worker (`write_advice.Run`).
+
+    The steps of `after_commit`, split where the served snapshot starts and ends: the notice needs
+    no snapshot; the tag notice and the carrier's read decide what this caller may see; reserving
+    the carrier's notice writes review state. The carrier probes each hold once and never waits.
+    """
+
+    def __init__(self, vault_root: Path, result: Any) -> None:
+        self.vault_root = Path(vault_root)
+        self.result = result
+        self.deadline = mutation_lock.optional_wait_deadline()
+        self._path: str | None = None
+        self._carrier: Any = None
+
+    def notice(self) -> None:
+        guided = _after_commit(self.vault_root, self.result, self.deadline)
+        if guided is not self.result:
+            # Early exits carry no tag or carrier guidance either, as in `after_commit`.
+            self._path = committed_page(self.result)
+            self.result = guided
+
+    def carrier_work(self) -> None:
+        if self._path is None:
+            return
+        with mutation_lock.waiting_until(self.deadline):
+            advisory = _tag_advisory(self.vault_root, self._path)
+            self.result = _with_tag_advisory(self.result, advisory)
+        with mutation_lock.waiting_until(time.monotonic()):
+            self._carrier = _carrier_work(self.vault_root, self.result, self._path)
+
+    def take_carrier(self) -> None:
+        if self._carrier is None:
+            return
+        with mutation_lock.waiting_until(time.monotonic()):
+            self.result = _with_carrier_notice(self.vault_root, self.result, self._carrier)
 
 
 def recover(vault_root: Path, *, limit: int = 4) -> dict[str, Any]:

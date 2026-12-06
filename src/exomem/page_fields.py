@@ -60,8 +60,11 @@ WRITERS = frozenset({WRITER_RECLASSIFY, WRITER_CUSTODY, WRITER_CLOSURE, WRITER_C
 #: The closed `carries` value of a field whose values are project keys: a value it gains registers
 #: that key, and a relocation rewrites it.
 CARRIES_PROJECT_KEY = "project-key"
+#: The closed `carries` value of a field whose values are links to other pages. Disclosure removes a
+#: link from it for a reader who may not see the page it names (`governance.egress`).
+CARRIES_PAGE_LINK = "page-link"
 # nosemgrep: ep-word-set -- The closed attribute values that the registry schema fixes, not vocabulary.
-CARRIES = frozenset({CARRIES_PROJECT_KEY})
+CARRIES = frozenset({CARRIES_PROJECT_KEY, CARRIES_PAGE_LINK})
 #: The closed `shape` value of a field whose value is a list. A field without `shape` holds one
 #: value, so a write that gives it a key gives a plain string.
 SHAPE_LIST = "list"

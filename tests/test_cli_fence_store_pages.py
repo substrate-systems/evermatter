@@ -8,18 +8,33 @@ file itself: the store holds those pages and its projector writes their files.
 from __future__ import annotations
 
 import json
+import shutil
 import zipfile
 
+import pytest
+import test_vault_store_migration as migration_suite
 import test_vault_store_read_write as read_write
+from test_collection_store_cutover import (
+    LEDGER_COLLECTION_PATH,
+    WORK,
+    contents,
+    item_files,
+    settled,
+)
+from test_collection_store_migration import LEDGER_ID, X3, start_service
+from test_collection_store_s1_gate import _until
+from test_collection_store_writer import CID, OTHER, manifest_path, manifest_text
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_availability import _entry_arguments
 from test_vault_store_marker import as_root, refused, service_migrated_and_other_root_released
-from test_vault_store_migration import OPERATOR, OPERATOR_SECRET, vault  # noqa: F401
+from test_vault_store_migration import OPERATOR, OPERATOR_SECRET, migrate_apply, vault  # noqa: F401
 from test_vault_store_write_path import store_rows, tree
 
 from exomem import __main__ as cli
 from exomem import init as init_module
-from exomem.collection_store import connection
+from exomem import record_formats
+from exomem import structured_collections as collections
+from exomem.collection_store import capability, connection
 from exomem.collection_store.writer import CollectionWriter
 from exomem.vault_store import cli_fence, ownership, write
 
@@ -204,12 +219,16 @@ def test_a_store_command_refuses_a_root_whose_store_claim_was_displaced_in_one_l
 def test_a_command_that_reads_collection_ownership_names_the_lease_environment_that_a_terminal_lacks(
     stored, tmp_path, monkeypatch, capsys
 ):
-    """Defect: personalize or relations on a store-mode vault, run from a shell without the service's lease
-    environment, crash with an unavailable error that tells the owner to retry, while import still runs."""
+    """Defect: personalize, relations or a cutover on a store-mode vault, run from a shell without the service's
+    lease environment, crash with an unavailable error that tells the owner to retry, while import still runs."""
     for name in ("EXOMEM_WRITER_LEASE_URL", "EXOMEM_WRITER_LEASE_TOPOLOGY"):
         monkeypatch.delenv(name, raising=False)
 
-    for argv in (["personalize", "--vault", str(stored), "--dry-run"], ["relations", "census", "--vault", str(stored)]):
+    for argv in (
+        ["personalize", "--vault", str(stored), "--dry-run"],
+        ["relations", "census", "--vault", str(stored)],
+        ["collections", "cutover", "--dry-run", "--vault", str(stored)],
+    ):
         status, out, err = run(capsys, *argv)
 
         assert status == 1, argv
@@ -218,3 +237,118 @@ def test_a_command_that_reads_collection_ownership_names_the_lease_environment_t
     (tmp_path / "folder").mkdir()
     (tmp_path / "folder" / "a.txt").write_text("hello\n")
     assert run(capsys, "import", str(tmp_path / "folder"), "--vault", str(stored))[0] == 0
+
+
+def change_legacy_vault(monkeypatch, change):
+    """Make the migration suite's ``vault`` fixture apply ``change`` to its legacy vault before it migrates and indexes it."""
+    build = migration_suite.legacy_vault
+
+    def changed(root, **keywords):
+        built = build(root, **keywords)
+        change(built)
+        return built
+
+    monkeypatch.setattr(migration_suite, "legacy_vault", changed)
+
+
+@pytest.fixture
+def vault_without_log(monkeypatch):
+    """The vault without its markdown-log collection, which a cutover cannot convert. Request it before ``vault``."""
+    change_legacy_vault(monkeypatch, lambda built: shutil.rmtree((built / X3).parent))
+
+
+@pytest.fixture
+def convertible(vault_without_log, vault, monkeypatch):  # noqa: F811, ARG001
+    """The vault after `store-mode migrate`, under a release that serves summary collections."""
+    assert migrate_apply(vault) == 0
+    released = {capability.RECORDS_SUMMARY_V1, capability.COLLECTION_VIEWS_V1}
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | released)
+    return vault
+
+
+def test_a_cutover_that_only_converts_runs_on_a_store_mode_vault_and_leaves_every_stored_page_alone(
+    convertible, monkeypatch, capsys, tmp_path
+):
+    """Defect: the fence keeps the owner of a store-mode vault from converting its collections, or the
+    conversion changes a page that the store owns, or a converted collection stops answering."""
+    root = convertible
+    collections_converted = (WORK, LEDGER_COLLECTION_PATH)
+    # The service publishes each collection's views, which a conversion needs settled; the cutover runs with it stopped.
+    service = start_service(root)
+    try:
+        _until(lambda: all(settled(root, cid) for cid in (CID, OTHER, LEDGER_ID)), 30)
+        answers = {path: contents(root, path) for path in collections_converted}
+    finally:
+        service.stop()
+    assert all(item_files(root, path) for path in collections_converted)
+    before = tree(root)
+    pages = stored_pages(root)
+
+    status, out, err = run(capsys, "collections", "cutover", "--dry-run", "--vault", str(root))
+    assert status == 0, err
+    plan = json.loads(out)
+    assert plan["blockers"] == []
+    steps = {row["path"]: row["steps"] for row in plan["collections"]}
+    assert all(steps[path] == ["convert"] for path in collections_converted)
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    status, out, err = run(
+        capsys, "collections", "cutover", "--plan-id", plan["plan_id"], "--why", "drill",
+        "--backup-to", str(tmp_path / "before-cutover.sqlite"), "--vault", str(root),
+    )
+
+    assert status == 0, err
+    receipt = json.loads(out)
+    assert receipt["phase"] == "complete"
+    assert {row["path"] for row in receipt["collections"] if row["parity"]["status"] == "held"} >= set(
+        collections_converted
+    )
+    assert all(item_files(root, path) == {} for path in collections_converted)
+    changed = changed_files(before, root)
+    assert changed and all(ownership.classify(rel) is not ownership.Ownership.PAGE for rel in changed)
+    assert stored_pages(root) == pages
+    monkeypatch.delenv(OPERATOR)
+    service = start_service(root)
+    try:
+        assert {path: contents(root, path) for path in collections_converted} == answers
+    finally:
+        service.stop()
+
+
+def test_a_cutover_plan_that_needs_the_migration_step_refuses_a_store_mode_vault_before_it_changes_anything(
+    convertible, monkeypatch, capsys, tmp_path
+):
+    """Defect: the plan names a file collection convertible, and its apply takes the backup and records a run
+    before the migration step refuses on the store that holds the pages."""
+    root = convertible
+    kept_id = "4e4e4e4e-4e4e-4e4e-8e4e-4e4e4e4e4e4e"
+    kept_path = manifest_path().replace("Work", "Kept")
+    kept = root / kept_path
+    kept.parent.mkdir(parents=True)
+    kept.write_text(manifest_text().replace(CID, kept_id).replace("title: Work", "title: Kept"))
+    (kept.parent / "Items").mkdir()
+    (kept.parent / "Items/One.md").write_text(
+        record_formats.render_markdown_item(
+            collections.load_manifest(root, kept), {"title": "Left in files", "count": 1}, kept_id, "Body\n"
+        )
+    )
+    before = tree(root)
+
+    status, out, err = run(capsys, "collections", "cutover", "--dry-run", "--vault", str(root))
+    assert status == 1, err
+    plan = json.loads(out)
+    [blocker] = [found for found in plan["blockers"] if found["path"] == kept_path]
+    assert blocker["code"] == "COLLECTIONS_CUTOVER_STORE_MODE_MIGRATE"
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    backup = tmp_path / "before-cutover.sqlite"
+    status, out, err = run(
+        capsys, "collections", "cutover", "--plan-id", plan["plan_id"], "--why", "drill",
+        "--backup-to", str(backup), "--vault", str(root),
+    )
+
+    assert status == 1
+    assert len(err.strip().splitlines()) == 1
+    assert kept_path in err
+    assert "`evermatter store-mode rollback`, then `evermatter collections migrate`" in err
+    assert not backup.exists()
+    assert tree(root) == before
+

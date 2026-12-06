@@ -25,7 +25,7 @@ from types import MappingProxyType
 from typing import Any, Final, NoReturn
 
 from . import capabilities, context_refs, held_fs, note_types, trash_metadata, vault
-from .collection_profiles import PLANNING_PROFILE
+from .collection_profiles import PLANNING_PROFILE, RECORDS_PROFILE
 from .kbdir import managed_root, managed_split
 from .vault import (
     BatchWriteError,
@@ -724,7 +724,7 @@ def _require_string(value: Any, field: str, *, max_chars: int = MAX_PLAN_BYTES) 
     return value
 
 
-#: Casefolded top-level Knowledge Base trees another typed owner governs.
+#: Casefolded top-level managed root trees another typed owner governs.
 #: Curation cannot target them and tag maintenance never rewrites them.
 PROTECTED_TREES: Final = frozenset(
     {
@@ -773,7 +773,9 @@ def normalize_target_path(
     if _planning_identity is not None:
         from . import structured_collections
 
-        if path != structured_collections.plan_ref(*_planning_identity):
+        # A sealed plan holds the stored spelling; an earlier release may have sealed either one.
+        expected = structured_collections.plan_ref(*_planning_identity)
+        if context_refs.stored(path) != context_refs.stored(expected):
             raise _error("CURATION_TARGET_PROTECTED", "Planning store identity changed")
         return path
     raw = _confined_path(path, field)
@@ -795,7 +797,7 @@ def normalize_target_path(
     if allow_records:
         # The exact layer `structured_collections._require_profile_layer` places
         # Records collections under; no folded spelling stands in for it.
-        if parts[0] != "Records" or len(parts) < 2:
+        if parts[0] != RECORDS_PROFILE.placement_layer or len(parts) < 2:
             raise _error("CURATION_TARGET_PROTECTED", f"{field} must stay inside Records")
         return raw
     if (
@@ -2464,7 +2466,9 @@ def _prepare_step(
                 if error.code == "COLLECTION_STORE_UNAVAILABLE":
                     raise _records_store_unsupported(kind) from error
                 raise
-            manifest = record_governance.require_records_profile(resolved)
+            manifest = record_governance.require_records_profile(
+                resolved, "append" if kind == RECORDS_STEP_KIND else "update"
+            )
             if kind == RECORDS_STEP_KIND:
                 appended = records_module.prepare_append(
                     vault_root,
@@ -4344,7 +4348,8 @@ def _dispatch_step(
             )
             return {**result, "path": prepared["destination"]}
         manifest = record_governance.require_records_profile(
-            record_governance.resolve_collection_for_mutation(vault_root, args["collection"])
+            record_governance.resolve_collection_for_mutation(vault_root, args["collection"]),
+            "append" if kind == RECORDS_STEP_KIND else "update",
         )
         if (manifest.collection_id, manifest.path) != (
             prepared["collection_id"],

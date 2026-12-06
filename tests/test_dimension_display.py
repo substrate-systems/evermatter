@@ -23,6 +23,7 @@ from exomem import (
     epistemic_dimensions,
     epistemic_graph,
     freshness,
+    memory_refs,
     memory_schema,
     relation_registry,
 )
@@ -363,7 +364,8 @@ def test_a_unit_the_pack_serves_as_a_correction_keeps_its_marks(tmp_path: Path) 
     doubt = next(hit for hit in reply["hits"] if hit["excerpt"] == "Demand stays flat next year.")
     assert doubt["display"] == {"open": True}
     packed = _packed(reply)[doubt["unit_ref"]]
-    assert packed["corrects"] == "exomem://memory/44444444-4444-4444-8444-444444444444#demand"
+    forecast = memory_refs.memory_ref("44444444-4444-4444-8444-444444444444")
+    assert packed["corrects"] == f"{forecast}#demand"
     assert packed["display"] == {"open": True}
 
 

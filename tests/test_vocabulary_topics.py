@@ -119,6 +119,42 @@ def test_a_promotion_names_the_tie_as_its_next_step_and_a_tie_save_does_not(worl
     assert "next_action" not in renamed, renamed
 
 
+def test_a_relation_registered_by_an_infer_save_carries_the_receipt_and_the_tie_step(world: Path) -> None:
+    """The infer route committed a new relation with no receipt, so its agent was never offered the tie."""
+    current = relation_registry.load_registry(world)
+    extensions = {
+        "x.prescribes": {"parent": "relates_to", "description": "Orders a treatment for"},
+        "x.soothes": {"parent": "relates_to", "description": "Eases a symptom."},
+    }
+
+    with library_scope():
+        saved = commands.op_schema_memory(
+            world, operation="infer", subject="relations", save=True, expected_hash=current.extension_hash,
+            proposal={"schema_version": 1, "extensions": extensions}, why="A relation the health notes use.",
+        )
+
+    assert [line.split(" (")[0] for line in saved["vocabulary_receipt"]] == ["relations: registered x.soothes"]
+    assert "'key': 'x.soothes'" in saved["next_action"]
+    assert "x.prescribes" not in saved["next_action"]
+
+
+def test_a_kind_registered_by_a_categories_infer_save_carries_the_receipt_and_the_tie_step(world: Path) -> None:
+    """The categories route registers keys in the kinds registry, which the save's own registry does not hold."""
+    created = semantic_language_registry.save_registry(world, {"schema_version": 1, "categories": {}, "kinds": {}})
+    arguments = {
+        "operation": "infer", "subject": "categories", "save": True, "expected_hash": created["content_hash"],
+        "proposal": {"schema_version": 1, "categories": {}, "kinds": {"protocol": {"description": "A fixed procedure"}}},
+        "why": "A kind the clinical notes use.",
+    }
+
+    with library_scope():
+        preview = commands.op_schema_memory(world, **arguments)
+        saved = commands.op_schema_memory(world, **arguments, review=preview["review_token"])
+
+    assert [line.split(" (")[0] for line in saved["vocabulary_receipt"]] == ["kinds: registered protocol"]
+    assert "'registry': 'kinds'" in saved["next_action"] and "'key': 'protocol'" in saved["next_action"]
+
+
 def test_a_child_domain_lists_its_parents_ties_marked_inherited(world: Path) -> None:
     """A register that read only the domain's own ties would leave `dentistry` empty."""
     _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))
@@ -345,6 +381,25 @@ def test_a_hidden_topic_cannot_change_visible_register_availability(world: Path)
         assert register.available and not register.ties
 
 
+def test_a_tie_with_one_hidden_topic_still_ranks_its_readable_domain_for_a_limited_caller(world: Path) -> None:
+    """A tie dropped whole for one hidden topic left the readable domain's register and menu without it."""
+    from test_governance_egress import write_rule, write_scope
+
+    from exomem.governance.principal import RequestPrincipal
+
+    assert _save_tie(world, "prescribes-both", _tie("relations", "x.prescribes", ["health", "dentistry"]))["valid"]
+    write_scope(world, paths="_Schema/source-taxonomy.yaml", name="Controlled taxonomy")
+    write_rule(world, ceiling=0, audience="owner")
+
+    with request_scope(RequestPrincipal(audience_id="owner", surface="cli")):
+        register = vocabulary_topics.registers(world, ["health"])["health"]
+        inspected = commands.op_schema_memory(world, "inspect", subject=vocabulary_topics.NAME)
+
+    assert [tie.key for tie in register.ties] == ["x.prescribes"]
+    assert inspected.get("entries", []) == []
+    assert "dentistry" not in str(inspected)
+
+
 def test_a_hand_edited_public_tie_to_a_private_key_shows_the_key_to_no_limited_caller(
     private_instances: Any, vault: Path,
 ) -> None:
@@ -385,7 +440,7 @@ def test_a_register_with_a_dangling_tie_never_asks_for_raw_registry_access(
     from exomem.vocabulary import contract
 
     assert _save_tie(world, "prescribes-health", _tie("relations", "x.prescribes", ["health"]))["valid"]
-    assert _save_tie(world, "gone-health", _tie("relations", "x.gone", ["health"]))["valid"] is not None
+    assert _save_tie(world, "gone-health", _tie("relations", "x.gone", ["health"]))["valid"]
 
     def refuse(*_args: Any, **_kwargs: Any) -> None:
         raise AssertionError("a register asked for raw registry access")
@@ -658,4 +713,6 @@ def test_domain_ties_add_no_store_statement_to_the_relation_menu(
                     assert {"x.prescribes", "mentions"} <= menu.ties(project)
 
                 mixed_baseline = measure(relation_only)
-                assert measure(read_changed_project) <= mixed_baseline
+                # After a commit, the first schema path a request names checks the vault's layout record:
+                # one point read that the registry-only baseline does not make.
+                assert measure(read_changed_project) <= mixed_baseline + 1

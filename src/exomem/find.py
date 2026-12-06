@@ -1,6 +1,6 @@
-"""Read-only search across the Knowledge Base.
+"""Read-only search across the managed root.
 
-Scans every `.md` under `Knowledge Base/`, parses YAML frontmatter, filters by
+Scans every `.md` under the managed root, parses YAML frontmatter, filters by
 structured fields, then does case-insensitive substring matching on
 title + body. A typical vault is hundreds of pages — full-scan is fast enough.
 
@@ -65,6 +65,7 @@ from .find_types import (
 )
 from .governance import policy as governance_policy
 from .kbdir import managed_root, managed_split, managed_splitter
+from .published_admission import AdmittedPredicate
 
 if TYPE_CHECKING:
     from .vault import WikilinkResolver
@@ -769,10 +770,13 @@ class FreshnessSnapshot:
 
         Decided once per request and scope. The lanes, the lexical corpus
         statistics, the unit lanes and the outside-KB reserve all read this one
-        set. The set is kept across requests only through the catalogue's
-        published verdicts, and only for a predicate that offers an `Admission`
-        (`published_admission`): it decides the pages whose row changed, and one
-        that reads a live authorization session offers none.
+        set. For the caller's own admission (`caller_admission`) in a store
+        request, the named pages of the caller's view decide each page that the
+        store owns (`_named_cut`). Otherwise the set is kept across requests
+        only through the catalogue's published verdicts, and only for a
+        predicate that offers an `Admission` (`published_admission`): it decides
+        the pages whose row changed, and one that reads a live authorization
+        session offers none.
         """
         key = (scope, admit_path)
         admitted = self._admitted.get(key)
@@ -791,7 +795,11 @@ class FreshnessSnapshot:
             path for path in self.recall_paths(scope)
             if scope == "vault" or split(path) is not None
         }
-        paths = self._published_admitted_paths(scope, admit_path, candidates)
+        named = self._named_cut(admit_path)
+        paths = (
+            named(candidates) if named is not None
+            else self._published_admitted_paths(scope, admit_path, candidates)
+        )
         if paths is None:
             paths = {path for path in candidates if admit_path(path)}
         if not paths:
@@ -843,10 +851,30 @@ class FreshnessSnapshot:
             }
         # Parent authority does not depend on existence: an ordinary orphan stays
         # visible, while a missing protected parent cannot authorize its child.
+        admits_parent = admit_path if named is None else named({
+            parent for path in paths if (parent := parents.get(path)) is not None
+        }).__contains__
         return {
             path for path in paths if path in parents
-            and ((parent := parents[path]) is None or admit_path(parent))
+            and ((parent := parents[path]) is None or admits_parent(parent))
         }
+
+    def _named_cut(self, admit_path: Callable[[str], bool]) -> Callable[[Iterable[str]], set[str]] | None:
+        """How the caller's named pages decide a set of paths, or None to decide by `admit_path`.
+
+        Only the caller's own admission (`CallerAdmission`) takes the cut, and only in a store request that
+        gives one (`vault_store.read.page_cut`): a restricted `find` then ranks and counts as if the pages
+        withheld from its caller were absent (OpenSpec join-page-visibility-in-the-store, D8). A path that
+        the store does not own keeps `admit_path`.
+        """
+        if not isinstance(admit_path, CallerAdmission):
+            return None
+        from .vault_store import read as store_read
+
+        cut = store_read.page_cut(self._root, "named_pages")
+        if cut is None:
+            return None
+        return partial(store_read.cut_admitted, self._root, cut, check=admit_path)
 
     def _published_admitted_paths(
         self, scope: str, admit_path: Callable[[str], bool], candidates: set[str],
@@ -1160,7 +1188,7 @@ def _corpus_walk(vault_root: Path, scope: str) -> Iterable[Path]:
 
 
 def _kb_missing(vault_root: Path) -> bool:
-    """Whether the Knowledge Base folder is missing: a store-mode vault holds its pages in the
+    """Whether the managed root folder is missing: a store-mode vault holds its pages in the
     store, so it needs no folder.
     """
     return not managed_root(vault_root).is_dir() and not find_corpus.store_serves(vault_root)
@@ -1635,6 +1663,17 @@ def _with_catalog_scope(function):
     return scoped
 
 
+class CallerAdmission(AdmittedPredicate):
+    """`caller_admission`'s predicate: the current caller's content floors, marked as the caller's own.
+
+    As a predicate it decides each path as the content floors do. `FreshnessSnapshot.admitted_paths`
+    recognizes it, and in a store request admits the pages that the store owns from the caller's named
+    pages instead (`FreshnessSnapshot._named_cut`).
+    """
+
+    __slots__ = ()
+
+
 def caller_admission(vault_root: Path) -> Callable[[str], bool] | None:
     """The content floors of the current caller, or None when it may see every page.
 
@@ -1647,7 +1686,7 @@ def caller_admission(vault_root: Path) -> Callable[[str], bool] | None:
     who = effective_principal()
     if egress.unrestricted_content_access(vault_root, who):
         return None
-    return egress.content_admission(vault_root, who)
+    return CallerAdmission(egress.content_admission(vault_root, who).admission)
 
 
 def settle_partial_coverage(partial_coverage: list[str], released: list[Any], *, limit: int) -> None:
@@ -1757,9 +1796,9 @@ def find(
     selected units, which `dimension_display.group_hits` turns into the groups.
 
     `scope` controls the walk root:
-    - "kb" (default): only `Knowledge Base/`. Compiled material + sources.
+    - "kb" (default): only the managed root. Compiled material + sources.
     - "vault": full vault, including sibling folders outside
-      `Knowledge Base/` (e.g. curated, read-only material kept in its own
+      the managed root (e.g. curated, read-only material kept in its own
       top-level folders). Use when you need to discover content outside the
       KB. Existing filters still apply — such pages typically lack structured
       frontmatter so `types`/`projects`/`tags` filters won't match many of
@@ -1839,7 +1878,7 @@ def find(
     `EXOMEM_DISABLE_USAGE_BOOST`. Bypasses the hot find cache.
 
     `widen_outside_kb`: when True (OFF by default), `scope="kb"` reserves up
-    to `limit - 1` slots for pages OUTSIDE `Knowledge Base/` (see the reserve
+    to `limit - 1` slots for pages OUTSIDE the managed root (see the reserve
     note at the widening call site). Off, `scope="kb"` serves the knowledge
     base and nothing else. The reserve used to run on every default recall and
     cost the reader a whole-corpus lexical pass, so it is now something a
@@ -3059,7 +3098,7 @@ def find(
 
         # Requested widening: reach into the wider vault (sibling folders like
         # Tracking/, Reference/, plus curated trees) so content outside
-        # Knowledge Base/ isn't silently invisible. Only for scope="kb" (not
+        # the managed root isn't silently invisible. Only for scope="kb" (not
         # "kb-only"/"vault"), non-empty queries (an empty query has no signal to
         # widen on), and only when the caller asked for it.
         #
@@ -4185,6 +4224,26 @@ def _search_semantic_units_ending_at_deadline(vault_root: Path, query: str, **kw
         _raise_catalog_outcome(unavailable.readiness, "semantic_units")
 
 
+def _released_parents(
+    vault_root: Path, snapshot: FreshnessSnapshot, scope: str, keep: Callable[[str], bool] | None, parents: set[str],
+) -> set[str] | None:
+    """The parents that the caller's release admits for unit ranking, or None to decide each one.
+
+    Units serve text, so the caller's `released_pages` cut decides each parent that the store owns, in one
+    statement, and `keep` only a parent that it does not own (OpenSpec join-page-visibility-in-the-store, D9). With no
+    cut (an unfiltered caller, no store request, admission rows behind) the checkpoint's published verdicts decide:
+    ranking reuses checkpoint-proved release, while selected hydration decides afresh.
+    """
+    if keep is None:
+        return parents
+    from .vault_store import read as store_read
+
+    cut = store_read.page_cut(vault_root, "released_pages")
+    if cut is None:
+        return snapshot._published_admitted_paths(scope, keep, parents)
+    return store_read.cut_admitted(vault_root, cut, parents, keep)
+
+
 def _find_semantic_units(
     vault_root: Path,
     *,
@@ -4338,10 +4397,7 @@ def _find_semantic_units(
     if allowed_parent_paths is not None:
         parents.intersection_update(allowed_parent_paths)
     keep = egress.page_release_filter(vault_root, pages=parents)
-    # Ranking reuses checkpoint-proved release, while selected hydration decides afresh.
-    released_parent_paths = (
-        parents if keep is None else snapshot._published_admitted_paths(scope, keep, parents)
-    )
+    released_parent_paths = _released_parents(vault_root, snapshot, scope, keep, parents)
     indexed_dimensions = bool(plan.index_dimensions)
     dnf_clauses = algebra.clauses if algebra.status == "complete" else None
     requested_limit = 20 if limit is None else max(1, limit)
@@ -7173,11 +7229,10 @@ def _transcript_match(
 
 def _cites_source(vault_root: Path, page: ParsedPage, source_path: str) -> bool:
     from . import epistemic_graph, transcript_passages
-    from .vault import kb_root
 
     targets = epistemic_graph._frontmatter_links(page.frontmatter.get("sources"))
     targets.extend(find_results.wikilink_targets(page.search_body))
-    return transcript_passages.cites_path(targets, source_path, kb_name=kb_root(vault_root).name)
+    return transcript_passages.cites_path(targets, source_path)
 
 
 def _part_match(
@@ -8482,7 +8537,7 @@ def _find_outside_kb(
     type_basis: note_types.Basis | None = None,
 ) -> list[Hit] | _OutsideSelection:
     """BM25/keyword recall over the vault, RESTRICTED to paths outside
-    `Knowledge Base/`. Powers the requested `scope="kb"` widening.
+    the managed root. Powers the requested `scope="kb"` widening.
 
     Recall here is BM25-only (the vector lane already searches the WHOLE sidecar,
     so under `EXOMEM_INDEX_SCOPE=vault` out-of-KB notes surface semantically via
@@ -8857,7 +8912,7 @@ def _stem_word_coverage(
 
 
 def _outside_kb_keyword_paths(vault_root: Path, query_norm: str) -> list[str]:
-    """BM25-unavailable fallback: walk vault .md outside Knowledge Base/, keep
+    """BM25-unavailable fallback: walk vault .md outside the managed root, keep
     files where >=1 query stem is present, ordered most-recent first."""
     vault_resolved = vault_root.resolve()
     matches: list[tuple[str, str]] = []
@@ -10155,10 +10210,14 @@ def on_resolver_files_changed(
     event-index kill switch is set (reverts to pure digest-keyed
     rebuild-on-change, matching freshness/inbound rollback).
     """
-    if not freshness.event_indexes_enabled():
-        return
     changed_list = list(changed_rels)
     deleted_list = list(deleted_rels)
+    from . import vault as vault_module
+
+    # A writer's own batch may place a file below a machinery folder, whatever the kill switch says.
+    vault_module.machinery_changed(vault_root, [*changed_list, *deleted_list])
+    if not freshness.event_indexes_enabled():
+        return
     if not (changed_list or deleted_list):
         return
     root = Path(vault_root)
@@ -10173,8 +10232,6 @@ def on_resolver_files_changed(
 
     if projected_cached is None:
         return
-    from . import vault as vault_module
-
     cached_identity, projected, _publication = projected_cached
     checkpoint = _RECALL_RESOLVER_CHECKPOINTS.get(root)
 
@@ -10315,7 +10372,7 @@ def on_store_commit(
             semantic_contract.advance_corpus_for_store_commit(
                 root, before[1], after[1], list(paths)
             )
-        elif not semantic_contract.advance_corpus_to_audit_point(root):
+        elif not semantic_contract.advance_corpus_to_audit_point(root, named=paths):
             runtime.request_corpus_warm(root)
     except Exception:  # noqa: BLE001 - the commit has landed; a context left behind is reconciled by its next reader.
         log.debug("corpus context left behind by a store commit", exc_info=True)
@@ -10428,9 +10485,12 @@ def unload_ram_caches(
         page_admission.forget_scopes()
         admission_memo.forget()
         # The next store commit builds the catalogue resolver again from the rows (about 0.1 s at 20,000 pages).
+        from .governance import admitted_view
         from .vault_store import resident_catalogue
 
         resident_catalogue.forget()
+        # Each kept page cut holds a path set the size of the vault; the next restricted request reads its own.
+        admitted_view.forget_cuts()
     if not keep_recall_resolver:
         from . import epistemic_graph, graph_read_publication
 
@@ -10486,8 +10546,10 @@ def evict_resolver_caches(vault_root: Path) -> int:
     """Withdraw both resolver projections for one vault after an event gap."""
     root = Path(vault_root)
     from . import graph_read_publication
+    from . import vault as vault_module
 
     graph_read_publication.forget(root)
+    vault_module.machinery_changed(root)
     with _RESOLVER_LOCK:
         removed = int(root in _RESOLVER_CACHE) + int(root in _RECALL_RESOLVER_CACHE)
         _evict_resolver(root)

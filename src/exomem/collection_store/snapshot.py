@@ -8,14 +8,17 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 
 from .. import held_fs, reserved_paths
+from ..cli_ops import OpError
 from . import authority, connection, legacy_originals, schema, tokens
 
 _PREFIX = ".exomem-collection-snapshot-"
@@ -292,6 +295,88 @@ class SnapshotArtifact:
     lineage_json: str
     lease_epoch: str | None
     pending_create_raw: str | None
+    file_identity: held_fs.StableIdentity | None = None
+
+
+def _unlink_proven_stage(filesystem, parent, leaf, identity, version, recheck) -> bool:
+    """Unlink ``leaf`` only while it names the proven file, unchanged since ``version``; return whether it did."""
+    result = filesystem.file(parent, leaf, access="mutate")
+    if result.error is not None:
+        return False
+    with result.require() as named:
+        if named.identity != identity or identity.link_count != 1:
+            return False
+        for suffix in _COMPANIONS:
+            companion = filesystem.file(parent, leaf + suffix, access="identity")
+            if companion.ok:
+                companion.require().close()
+                return False
+            if companion.error.code != "MISSING":
+                return False
+        recheck()
+        if named.version() != version:
+            return False
+        filesystem.unlink(named).require()
+    return True
+
+
+class _LeaseLost(Exception):
+    """The caller's lease check refused a stage retirement."""
+
+
+class _HeldStage:
+    """A stage allocation that this process could not retire yet.
+
+    The open duplicate descriptor keeps the file's identity from naming a new allocation, so a
+    later step in this process still proves the stage by identity and version.
+    """
+
+    def __init__(self, leaf, file, version):
+        self.leaf, self.identity, self.version = leaf, file.identity, version
+        self.pin = os.dup(file.descriptor)
+
+    def close(self):
+        if self.pin is not None:
+            os.close(self.pin)
+            self.pin = None
+
+
+# One slot per vault: a vault has at most one staging intent, and a newer stage replaces an older pin.
+_HELD_STAGES: dict[str, _HeldStage] = {}
+_HELD_STAGES_GUARD = threading.Lock()
+
+
+def _hold_stage(vault_root, stage) -> None:
+    with _HELD_STAGES_GUARD:
+        previous = _HELD_STAGES.get(key := reserved_paths._vault_identity_key(vault_root))
+        _HELD_STAGES[key] = stage
+    if previous is not None:
+        previous.close()
+
+
+def retire_held_stage(vault_root, filesystem, parent, leaf, recheck) -> bool:
+    """Unlink a stage that this process allocated and still holds open; return whether it did.
+
+    The caller holds the name-change gate and records the removal. A failed proof or filesystem
+    error drops the hold, so the stage stays for its owner and never stalls recovery. Any other
+    exception from ``recheck`` keeps the hold for the next attempt.
+    """
+    key = reserved_paths._vault_identity_key(vault_root)
+    with _HELD_STAGES_GUARD:
+        stage = _HELD_STAGES.get(key)
+    if stage is None:
+        return False
+    try:
+        retired = stage.leaf == leaf and _unlink_proven_stage(
+            filesystem, parent, leaf, stage.identity, stage.version, recheck
+        )
+    except (held_fs.HeldFsError, OSError):
+        retired = False
+    with _HELD_STAGES_GUARD:
+        if _HELD_STAGES.get(key) is stage:
+            del _HELD_STAGES[key]
+    stage.close()
+    return retired
 
 
 @contextmanager
@@ -340,6 +425,9 @@ def staged_collection_snapshot(
     cancelled: Callable[[], bool] | None = None,
     scratch_token: str | None = None,
     cleanup: bool = True,
+    workspace_identity: held_fs.StableIdentity | None = None,
+    claimed: Callable[[], bool] | None = None,
+    lease: Callable[[], None] | None = None,
 ) -> Iterator[SnapshotArtifact]:
     """Stage the live vault store as the collection replica: its collection data without store mode's tables.
 
@@ -350,6 +438,7 @@ def staged_collection_snapshot(
     with _staged_copy(
         _collection_fill(connection.store_path(vault_root)), directory=directory, deadline=deadline,
         cancelled=cancelled, scratch_token=scratch_token, cleanup=cleanup, attaches_source=True,
+        vault_root=vault_root, workspace_identity=workspace_identity, claimed=claimed, lease=lease,
     ) as artifact:
         yield artifact
 
@@ -365,6 +454,10 @@ def _staged_copy(
     preserve_schema: bool = False,
     cleanup: bool = True,
     attaches_source: bool = False,
+    vault_root: Path | None = None,
+    workspace_identity: held_fs.StableIdentity | None = None,
+    claimed: Callable[[], bool] | None = None,
+    lease: Callable[[], None] | None = None,
 ) -> Iterator[SnapshotArtifact]:
     """Yield a closed, fsynced copy in the caller's existing private directory.
 
@@ -379,8 +472,11 @@ def _staged_copy(
     ``fill`` opens and closes whatever it reads the live store through: a reader for the backup, an attached
     database for the collection copy. This function owns only the scratch database's connection.
     ``attaches_source`` opens the scratch database as a URI, so that the fill can attach the source read-only.
-    Publication passes ``cleanup=False`` because its durable intent owns scratch;
-    context exit then closes handles and leaves retirement to witnessed recovery.
+    Publication supplies the identity of its exclusive workspace and passes ``cleanup=False``.
+    ``claimed`` returns True once publication has durably recorded the stage's digest. Until then,
+    this context retires its still-held allocation when it exits. After the claim, publication
+    recovery owns retirement. ``lease`` asks the coordinator just before that unlink and raises once
+    the lease is lost; the stage then stays for the next owner's recovery.
     """
     checked_at = 0.0
 
@@ -406,22 +502,94 @@ def _staged_copy(
         not isinstance(scratch_token, str) or not _TOKEN.fullmatch(scratch_token)
     ):
         raise ValueError("invalid snapshot scratch token")
-    directory = Path(directory).resolve(strict=True)
+    directory = Path(directory) if workspace_identity is not None else Path(directory).resolve(strict=True)
     path = directory / f"{_PREFIX}{scratch_token or secrets.token_hex(16)}.sqlite"
+    descriptor_id = reserved_paths.REPLICA_DESCRIPTOR_ID
+    route = None
+    if workspace_identity is not None:
+        assert vault_root is not None
+        with reserved_paths._subsystem_authority_scope("collection_store.replica"):
+            route = reserved_paths._owner_relative_path(vault_root, path, descriptor_id, operation="replica stage")
+        path = route.target
+    root = route.trust_root if route is not None else directory
+    parent_relative = route.held_relative.parent.as_posix() if route is not None else "."
     owned_file = None
     owns_companions = False
     cleanup_digest = None
-    with held_fs.acquire(directory).require() as filesystem:
-        with filesystem.parent(".").require() as parent:
+    artifact = None
+    validated = settled = None
+    with held_fs.acquire(root).require() as filesystem:
+        with filesystem.parent(parent_relative).require() as parent:
+            if workspace_identity is not None and not held_fs._same_file_identity(parent.identity, workspace_identity):
+                raise held_fs.HeldFsError("IDENTITY_CHANGED", "publication workspace identity changed")
+
+            def require_workspace() -> None:
+                # Reopen the named vault with its already-probed capabilities, without writing a probe there.
+                with held_fs._backend().acquire(root, capability=filesystem.capabilities).require() as named:
+                    if not held_fs._same_file_identity(named.root_identity, filesystem.root_identity):
+                        raise held_fs.HeldFsError("IDENTITY_CHANGED", "publication vault identity changed")
+                    reserved_paths._require_owner_parent(named, route, parent)
+
+            def require_stage() -> None:
+                require_workspace()
+                with filesystem.file(parent, path.name, access="identity").require() as named:
+                    if named.identity != identity or identity.link_count != 1:
+                        raise held_fs.HeldFsError("IDENTITY_CHANGED", "publication stage identity changed")
+
+            def stage_version():
+                verified = settled if settled is not None else validated
+                # Before validation, the open allocation's current version is the only witness.
+                return verified if verified is not None else owned_file.version()
+
+            def custody() -> None:
+                require_workspace()
+                if lease is None:
+                    return
+                try:
+                    lease()
+                except AssertionError:
+                    raise
+                except Exception as error:  # noqa: BLE001 - the caller's check names its own refusal types
+                    raise _LeaseLost from error
+
+            def retire_partial_stage(version) -> None:
+                nonlocal owned_file
+                # The open allocation proves custody only in this process. A failed
+                # proof leaves the stage to its owner. The caller handles a busy gate.
+                with (
+                    reserved_paths._subsystem_authority_scope("collection_store.replica"),
+                    reserved_paths._identity_coordination_scope(
+                        root, descriptor_ids=(descriptor_id,), deadline=time.monotonic(),
+                    ),
+                ):
+                    require_workspace()
+                    if not _unlink_proven_stage(filesystem, parent, path.name, identity, version, custody):
+                        return
+                    # Windows finishes deletion when the last handle closes.
+                    owned_file.close()
+                    owned_file = None
+                    reserved_paths._publish_owner_identity_delta(
+                        root, descriptor_id, put={}, remove={route.logical_relative.as_posix(): identity},
+                    )
+
             try:
                 check()
-                with reserved_paths._subsystem_authority_scope("collection_store.replica"):
-                    # Retain the original inode so an unlinked name cannot reuse it.
-                    # Read access permits SQLite's separate writer on Windows.
+                coordination = (nullcontext() if route is None else reserved_paths._owner_name_change(
+                    root, descriptor_id, partial(reserved_paths._name_holds, filesystem, parent, path.name, None),
+                    deadline=deadline,
+                ))
+                with reserved_paths._subsystem_authority_scope("collection_store.replica"), coordination:
+                    if route is not None:
+                        require_workspace()
+                    # Keep the original allocation open across SQLite's separate writer.
                     owned_file = filesystem.file(
                         parent, path.name, create=True, exclusive=True
                     ).require()
                     identity = owned_file.identity
+                    if route is not None:
+                        reserved_paths._publish_owner_identity_delta(
+                            root, descriptor_id, put={route.logical_relative.as_posix(): identity}, remove={},
+                        )
                 for suffix in _COMPANIONS:
                     existing = filesystem.file(parent, path.name + suffix)
                     if existing.ok:
@@ -431,19 +599,60 @@ def _staged_copy(
                         )
                     if existing.error.code != "MISSING":
                         raise existing.error
-                owns_companions = True
+                owns_companions = route is None
                 check()
-                with closing(sqlite3.connect(
-                    path.as_uri() if attaches_source else path, uri=attaches_source,
-                    isolation_level=None, timeout=_BUSY_TIMEOUT_MS / 1000,
-                )) as destination:
-                    check()
-                    fill(destination, check, paced_check)
-                    check()
-                    with connection.checked_sql(destination, paced_check):
-                        version = schema.schema_version(destination) if preserve_schema else None
-                        metadata = _validate(destination, check, version=version)
+                validated_digest = None
+                with ExitStack() as sql:
+                    if route is not None:
+                        if os.name == "nt":
+                            from .. import _held_fs_windows, mutation_lock
+
+                            # Deny leaf replacement during the pathname-based open and copy.
+                            pin = mutation_lock._windows_open_path(
+                                path, directory=False,
+                                access=_held_fs_windows.FILE_READ_DATA | _held_fs_windows.FILE_READ_ATTRIBUTES,
+                                share=_held_fs_windows.FILE_SHARE_READ | _held_fs_windows.FILE_SHARE_WRITE,
+                            )
+                            sql.callback(mutation_lock._windows_close_handle, pin)
+                            if _held_fs_windows._identity(pin) != identity:
+                                raise held_fs.HeldFsError("IDENTITY_CHANGED", "publication stage identity changed")
+                        require_stage()
+                    target = path.as_uri() if attaches_source else path
+                    if route is not None:
+                        target = f"{target}?mode=rw"
+                    with closing(sqlite3.connect(
+                        target, uri=attaches_source, isolation_level=None, timeout=_BUSY_TIMEOUT_MS / 1000,
+                    )) as destination:
+                        check()
+                        if route is not None:
+                            require_stage()
+                            # Rollback stays in memory so allocation introduces only one private name.
+                            if destination.execute("PRAGMA main.journal_mode=MEMORY").fetchone() != ("memory",):
+                                raise connection.CollectionStoreError(
+                                    "COLLECTION_SNAPSHOT_INVALID", "replica staging requires a companion-free copy",
+                                )
+                        fill(destination, check, paced_check)
+                        check()
+                        if route is not None:
+                            # Restore the portable on-disk mode before sampling the bytes to validate.
+                            if destination.execute("PRAGMA main.journal_mode=DELETE").fetchone() != ("delete",):
+                                raise connection.CollectionStoreError(
+                                    "COLLECTION_SNAPSHOT_INVALID", "standalone journaling unavailable",
+                                )
+                            validated = owned_file.version()
+                            if validated.size == 0:
+                                raise held_fs.HeldFsError("IDENTITY_CHANGED", "replica stage is empty")
+                        with connection.checked_sql(destination, paced_check):
+                            version = schema.schema_version(destination) if preserve_schema else None
+                            metadata = _validate(destination, check, version=version)
+                        if validated is not None:
+                            require_stage()
+                            validated_digest = _file_sha256(owned_file.descriptor, paced_check)
+                            if owned_file.version() != validated:
+                                raise held_fs.HeldFsError("IDENTITY_CHANGED", "replica stage changed during validation")
                 check()
+                if route is not None:
+                    require_stage()
                 if any(path.with_name(path.name + suffix).exists() for suffix in _COMPANIONS):
                     raise connection.CollectionStoreError(
                         "COLLECTION_SNAPSHOT_INVALID", "snapshot requires SQLite companions"
@@ -455,14 +664,27 @@ def _staged_copy(
                             "COLLECTION_SNAPSHOT_INVALID", "snapshot file identity changed"
                         )
                     descriptor = file.descriptor
-                    digest = _file_sha256(descriptor, paced_check)
+                    settled = file.version() if validated is not None else None
+                    if settled is None:
+                        digest = _file_sha256(descriptor, paced_check)
+                    else:
+                        assert validated_digest is not None
+                        digest = validated_digest
+                        # The SQLite writer can update timestamps when it closes on Windows.
+                        if settled != validated and _file_sha256(descriptor, paced_check) != digest:
+                            raise held_fs.HeldFsError("IDENTITY_CHANGED", "validated replica stage changed")
                     size = os.fstat(descriptor).st_size
                     check()
                     os.fsync(descriptor)
                 check()
+                if route is not None:
+                    require_stage()
+                    if owned_file.version() != settled:
+                        raise held_fs.HeldFsError("IDENTITY_CHANGED", "validated replica stage changed")
                 cleanup_digest = digest
-                yield SnapshotArtifact(
+                artifact = SnapshotArtifact(
                     path=path,
+                    file_identity=identity if route is not None else None,
                     size_bytes=size,
                     file_sha256=digest,
                     schema_version=int(metadata[schema.META_SCHEMA_VERSION]),
@@ -474,9 +696,25 @@ def _staged_copy(
                     lease_epoch=metadata.get(schema.META_LEASE_EPOCH),
                     pending_create_raw=metadata.get(authority.PENDING_CREATE),
                 )
+                yield artifact
             finally:
                 try:
-                    if owned_file is not None and cleanup:
+                    if owned_file is not None and route is not None:
+                        if artifact is None or claimed is None or not claimed():
+                            version = None
+                            try:
+                                version = stage_version()
+                                retire_partial_stage(version)
+                            except OpError as error:
+                                if error.code == "MUTATION_BUSY" and owned_file is not None and version is not None:
+                                    # Keep the allocation open so this process can retire it once the gate frees.
+                                    with suppress(OSError):
+                                        _hold_stage(vault_root, _HeldStage(path.name, owned_file, version))
+                            except (held_fs.HeldFsError, OSError):
+                                pass
+                            except _LeaseLost:
+                                pass  # the stage stays for the next owner's recovery; the original outcome stands
+                    elif owned_file is not None and cleanup:
                         for suffix in ("", *(_COMPANIONS if owns_companions else ())):
                             current = filesystem.file(parent, path.name + suffix, access="mutate")
                             if current.error is not None and current.error.code == "MISSING":

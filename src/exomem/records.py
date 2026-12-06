@@ -647,10 +647,9 @@ def append_record(
     )
     sweep = _capture_sweep_carrier(root, after_manifest, key=key)
     committed = {"due_state": advisory, **committed} if advisory else committed
-    recurrence = _recurrence_carrier(
-        root, after_manifest, path=committed_path, key=key, values=values
-    )
-    committed = {**committed, "recurrence": recurrence} if recurrence else committed
+    recurring = RecurrenceCarrier(root, after_manifest)
+    recurring.add(path=committed_path, key=key, values=values)
+    committed = recurring.carry(committed)
     committed = _with_row_sensitivity(root, after_manifest, values, committed, rel_path=committed_path)
     committed = with_coerced(committed, coerced)
     return {"capture_sweep": sweep, **committed} if sweep else committed
@@ -1226,14 +1225,16 @@ def _bulk_sources_field(manifest: collections.CollectionManifest) -> bool:
 
 
 def _bulk_row_values(
-    manifest: collections.CollectionManifest, item: Mapping[str, Any], source_rel: str, *, root: Path | None
+    manifest: collections.CollectionManifest, item: Mapping[str, Any], source_rel: str, *, root: Path | None,
+    kept: Collection[str] = (),
 ) -> dict[str, Any]:
     """A bulk row's validated values: its item plus, where declared, a link to its source.
 
     The row's own `sensitivity` classes take the registry check, so the file bulk path, the store bulk path, an
     import batch and its preview refuse the same rows. A derived collection skips it: its rows keep no governance
     metadata, and a rebuild replays the import log, which a class retired since the import must not refuse. Its
-    rebuild has no vault ``root`` to pass, so ``root`` may be ``None`` only for a derived manifest.
+    rebuild has no vault ``root`` to pass, so ``root`` may be ``None`` only for a derived manifest. An import job
+    passes the fields its mapping does not name as ``kept`` (``_validate_values``).
     """
     values = dict(item)
     if _bulk_sources_field(manifest):
@@ -1243,7 +1244,7 @@ def _bulk_row_values(
             values["sources"] = [link]
         elif isinstance(listed, list) and link not in listed:
             values["sources"] = [*listed, link]
-    validated = _validate_values(manifest, values)
+    validated = _validate_values(manifest, values, kept=kept)
     return validated if manifest.derived else dict(_registered_classes(root, manifest, validated))
 
 
@@ -1853,7 +1854,7 @@ def bulk_upsert_records(
         )
         if log_plan.warning is not None:
             raise collections.CollectionError(
-                "RECORD_AUDIT_UNAVAILABLE", "Knowledge Base/log.md is required"
+                "RECORD_AUDIT_UNAVAILABLE", f"{managed_join('log.md')} is required"
             )
         writes = [
             *(
@@ -2313,10 +2314,9 @@ def update_record(
     )
     sweep = _capture_sweep_carrier(root, after_manifest, key=item_key)
     committed = {"due_state": advisory, **committed} if advisory else committed
-    recurrence = _recurrence_carrier(
-        root, after_manifest, path=committed_path, key=item_key, values=values
-    )
-    committed = {**committed, "recurrence": recurrence} if recurrence else committed
+    recurring = RecurrenceCarrier(root, after_manifest)
+    recurring.add(path=committed_path, key=item_key, values=values)
+    committed = recurring.carry(committed)
     committed = with_coerced(committed, coerced)
     return {"capture_sweep": sweep, **committed} if sweep else committed
 
@@ -2610,7 +2610,7 @@ def _validate_collection_create_for_profile(
             "RECORDS_PROFILE_REQUIRED"
             if semantic_profile == "records"
             else "PLANNING_PROFILE_REQUIRED",
-            f"{semantic_profile.title()} collection is required",
+            collections.profile_route_reason(manifest, semantic_profile, "validate", authoring=True),
         )
     (require or _refuse_store_only_features)(manifest)
     _require_activity_log(root)
@@ -2698,7 +2698,7 @@ def _validate_collection_revision_for_profile(
             "RECORDS_PROFILE_REQUIRED"
             if semantic_profile == "records"
             else "PLANNING_PROFILE_REQUIRED",
-            f"{semantic_profile.title()} collection is required",
+            collections.profile_route_reason(current, semantic_profile, "validate"),
         )
     record_governance.require_mutation_visibility(root, current)
     snapshot = record_formats.load_adapter(root, current).read()
@@ -3007,7 +3007,7 @@ def _lifecycle_mutation(
                 "RECORDS_PROFILE_REQUIRED"
                 if semantic_profile == "records"
                 else "PLANNING_PROFILE_REQUIRED",
-                f"{semantic_profile.title()} collection is required",
+                collections.profile_route_reason(current, semantic_profile, action),
             )
         record_governance.require_mutation_visibility(root, current)
         snapshot = record_formats.load_adapter(root, current).read()
@@ -4706,6 +4706,7 @@ def _validate_values(
     item: Mapping[str, Any],
     *,
     written: Collection[str] | None = None,
+    kept: Collection[str] = (),
 ) -> dict[str, Any]:
     """Validate one candidate, reporting every failing field in one refusal.
 
@@ -4716,6 +4717,8 @@ def _validate_values(
     ``written`` names the fields whose values this write supplies; ``None`` is a whole new row.
     A required value it supplies must be non-null. Any other is checked as it was stored, so a
     required field must be present and may hold the ``null`` an earlier release admitted.
+    ``kept`` names fields that a stored row supplies later, as an import keeps the fields its mapping
+    does not name: a required one may be absent here, and the merged row takes that check.
     """
     if not isinstance(item, Mapping):
         raise collections.CollectionError("INVALID_ITEM", "item must be an object")
@@ -4740,7 +4743,7 @@ def _validate_values(
             )
         )
     schema_values = {name: value for name, value in item.items() if name in manifest.schema.fields}
-    value = _collect_schema_issues(manifest.schema, schema_values, issues, written)
+    value = _collect_schema_issues(manifest.schema, schema_values, issues, written, kept=kept)
     if representational:
         note = item.get(representational)
         if note is not None and type(note) is not str:
@@ -4752,7 +4755,8 @@ def _validate_values(
                     received=_value_class(note),
                 )
             )
-        value[representational] = note
+        if representational in item or representational not in kept:
+            value[representational] = note
     _collect_representation_issues(manifest, value, issues)
     # A derived collection's rows never render as Markdown items, so they need no round-trip proof.
     if not issues and manifest.storage.strategy == "markdown-items" and not manifest.derived:
@@ -4921,6 +4925,7 @@ def _collect_schema_issues(
     *,
     check_required: bool = True,
     coerced: list[dict[str, Any]] | None = None,
+    kept: Collection[str] = (),
 ) -> dict[str, Any]:
     """Run the shipped per-field schema rules field by field, in declared order.
 
@@ -4933,7 +4938,8 @@ def _collect_schema_issues(
         supplied = written is None or name in written
         if coerced is not None and supplied and name in value:
             value[name] = _exactly_converted(name, value[name], spec, coerced)
-        if check_required and spec.required and (name not in value or (supplied and value[name] is None)):
+        absent = name not in value and name not in kept
+        if check_required and spec.required and (absent or (name in value and supplied and value[name] is None)):
             gap = "missing" if name not in value else "null"
             issues.append(
                 _Issue(
@@ -6144,7 +6150,7 @@ def _require_activity_log(root: Path) -> None:
 
     if not store_read.holds_file(root, managed_join("log.md")):
         raise collections.CollectionError(
-            "RECORD_AUDIT_UNAVAILABLE", "Knowledge Base/log.md is required"
+            "RECORD_AUDIT_UNAVAILABLE", f"{managed_join('log.md')} is required"
         )
 
 
@@ -6168,7 +6174,7 @@ def _plan_required_audit(
     )
     if plan.warning is not None:
         raise collections.CollectionError(
-            "RECORD_AUDIT_UNAVAILABLE", "Knowledge Base/log.md is required"
+            "RECORD_AUDIT_UNAVAILABLE", f"{managed_join('log.md')} is required"
         )
     return plan
 
@@ -6192,7 +6198,7 @@ def _collection_archive_token(
         log_bytes, _guard = vault.read_guarded_bytes(root, vault.kb_root(root) / "log.md")
     except FileNotFoundError as error:
         raise collections.CollectionError(
-            "RECORD_AUDIT_UNAVAILABLE", "Knowledge Base/log.md is required"
+            "RECORD_AUDIT_UNAVAILABLE", f"{managed_join('log.md')} is required"
         ) from error
     return hashlib.sha256(
         _canonical_json(
@@ -6501,6 +6507,82 @@ def _recurrence_carrier(
     except Exception:  # noqa: BLE001 -- a recurrence advisory never breaks a commit
         log.debug("structured recurrence advisory failed (non-fatal)", exc_info=True)
         return None
+
+
+class RecurrenceCarrier:
+    """The recurrence advisory of a mutation's Records writes, after their deltas (`_recurrence_carrier`).
+
+    Off the S1 arm each write's advisory is read after its own delta, and the last one found is
+    carried. On the S1 arm the drainer applies the deltas after the commit, so the request worker
+    reads the advisory once they apply (`write_advice`). A command that no request worker serves
+    cannot wait for its deltas there, so its terminal marks the advisory instead.
+    """
+
+    def __init__(self, root: Path, manifest: collections.CollectionManifest) -> None:
+        from . import due_state_queue
+
+        self.root = root
+        self.manifest = manifest
+        self.deferred = due_state_queue.serves(root)
+        self.writes: list[tuple[str, str, Mapping[str, Any]]] = []
+        self.recurrence: dict[str, Any] | None = None
+
+    def add(self, *, path: str, key: str, values: Mapping[str, Any]) -> None:
+        """Note one committed write, after its due-state carrier."""
+        if self.deferred:
+            # A write without values, such as a removal, gets no advisory inline either.
+            if isinstance(values, Mapping):
+                self.writes.append((path, key, values))
+            return
+        self.recurrence = _recurrence_carrier(
+            self.root, self.manifest, path=path, key=key, values=values
+        ) or self.recurrence
+
+    def carry(self, result: dict[str, Any]) -> dict[str, Any]:
+        """``result`` with the advisory, or with the slot where the request worker puts it."""
+        from . import due_state_queue, write_advice
+        from . import recurrence as recurrence_module
+
+        if not self.deferred:
+            return {**result, "recurrence": self.recurrence} if self.recurrence else result
+        if not self.writes or not isinstance(
+            recurrence_module.parse_binding(self.manifest), recurrence_module.Binding
+        ):
+            return result
+        collector = write_advice.current(self.root, in_batch=True)
+        if collector is None:
+            # No step after this leaf waits for the deltas, so the advisory is behind the commit.
+            write_advice.mark_unserved(due_state_queue.BEHIND)
+            return result
+        return {**result, write_advice.SLOT_KEY: collector.defer(_RecurrenceAdvice(self))}
+
+
+class _RecurrenceAdvice:
+    """A `RecurrenceCarrier`'s advisory, on the request worker after the writes' deltas apply."""
+
+    #: The manifest has a recurrence binding, so a reply whose items missed their wait is marked.
+    owes_due = True
+
+    def __init__(self, carrier: RecurrenceCarrier) -> None:
+        self.carrier = carrier
+
+    def before(self) -> None:
+        return None
+
+    def inside(self) -> Mapping[str, Any]:
+        return {}
+
+    def due(self) -> Mapping[str, Any]:
+        from . import due_state
+
+        carrier = self.carrier
+        recurrence = None
+        for path, key, values in carrier.writes:
+            # Unguarded: a fault marks the reply's advice, where the inline carrier stays quiet.
+            recurrence = due_state.recurrence_advisory(
+                carrier.root, carrier.manifest, path=path, key=key, values=values
+            ) or recurrence
+        return {"recurrence": recurrence} if recurrence else {}
 
 
 def _capture_sweep_carrier(
