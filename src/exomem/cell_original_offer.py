@@ -171,12 +171,17 @@ def offer(request: dict[str, str], vault: Path, *, seconds: float = OFFER_SECOND
         if staged is not None:
             try:
                 os.replace(staged, kept)
-                private_state.sync_directory(kept.parent)
             except FileNotFoundError as error:
                 raise _Refused(INTERRUPTED) from error
             except OSError as error:
                 staged.unlink(missing_ok=True)
                 raise _Refused(STAGE_FAILED) from error
+            try:
+                private_state.sync_directory(kept.parent)
+            except OSError:
+                # The copy is in place and the server reads it, so the offer is ready. Only its survival of a node
+                # crash is unsure, and the runbook's next reading would show the row still missing.
+                pass
             return
     raise _Refused(NO_MATCH)
 
