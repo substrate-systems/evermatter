@@ -464,9 +464,10 @@ def _prefix_range(parts: list[Any]) -> tuple[str, str]:
     return prefix[:-1] + ",", prefix[:-1] + "-"
 
 
-#: The scope list's leading parts that name one client registration: the audience, the issuer family,
-#: the client's issuer and its client id. Later parts are the generation, the session audience and the login.
-_REGISTRATION_PARTS = 4
+#: The scope list's leading parts that name one client registration: the binding fields before the first
+#: origin-session field (the audience, the issuer family, the client's issuer and its client id). Later parts are
+#: the generation, the session audience and the login.
+_REGISTRATION_PARTS = next(i for i, field in enumerate(_BINDING_FIELDS) if field.startswith("origin_session."))
 
 
 def registration_range(scope: str) -> tuple[str, str] | None:
