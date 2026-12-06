@@ -227,6 +227,9 @@ _SERVICE_UNAVAILABLE_CODES = frozenset(
         # client-fault 400.
         "RETRIEVAL_INDEX_WARMING",
         SEARCH_DEADLINE_REACHED,
+        # A read-only result the request's deadline stopped before the terminal filter finished; the retry runs
+        # against the census that the first attempt woke the publisher for.
+        "RELEASE_BUDGET_EXHAUSTED",
         "RECLASSIFICATION_PREVIEW_WARMING",
         "RECLASSIFICATION_PREVIEW_UNAVAILABLE",
         # A name-linked retained input the lookup could not yet check; the refusal
@@ -358,6 +361,24 @@ class _AuditBudgetExhausted(OpError):
             "AUDIT_BUDGET_EXHAUSTED",
             "The audit could not finish fresh authorization within its request budget.",
             "Retry the audit with fewer categories.",
+        )
+
+
+class _ReleaseBudgetExhausted(OpError):
+    """A read-only call that the request's deadline reached before its result passed the terminal filter.
+
+    The result is dropped whole, never released late, so the message and details are fixed text with no vault
+    content in them (``OpError.fixed_terminal``) and no census walk precedes the refusal.
+    """
+
+    fixed_terminal = True
+    CODE = "RELEASE_BUDGET_EXHAUSTED"
+
+    def __init__(self):
+        super().__init__(
+            self.CODE,
+            "This request ran out of time before its result could be checked for release, so none of it is shown.",
+            "Retry the same request shortly. If it ends the same way, ask for less at once: a narrower scope or fewer items.",
         )
 
 

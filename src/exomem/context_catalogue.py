@@ -1466,6 +1466,10 @@ def _collections(vault_root: Path, token: tuple[int, int, int]) -> dict[str, tup
 
     try:
         manifests = working_set_index.collection_manifests(vault_root, token[1], token=token)
+    except working_set_index.ManifestReadBudgetExhausted:
+        # The fold removes every stored collection that this set lacks, and commits. A set that the budget cut off
+        # is unknown, not empty, so the fold stops here, before it opens a transaction.
+        raise
     except Exception:  # noqa: BLE001 - an unreadable manifest costs its collection entry, not the fold
         log.debug("context catalogue: collection discovery failed", exc_info=True)
         return {}

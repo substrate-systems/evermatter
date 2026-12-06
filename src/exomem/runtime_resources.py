@@ -658,6 +658,8 @@ def semantic_preparation(
     if check is not None:
         check()
     with read.request_snapshot(vault_root):
+        if check is not None:
+            check()  # the snapshot may have waited on the store
         rel = path.relative_to(vault_root).as_posix()
         stored = read.owned_meta(vault_root, rel)
         signature = None if stored is not None else freshness.stat_signature(path)
@@ -665,6 +667,8 @@ def semantic_preparation(
         source_bytes = stored.size if stored is not None else info.st_size
         with parser_preparation(source_bytes, limit_bytes=limit_bytes, check=check) as preparation:
             preparation.reserve_source(source_bytes, source_limit=source_limit)
+            if check is not None:
+                check()
             source, preparation.guard = vault.read_bounded_guarded_bytes(
                 vault_root, rel, limit=source_bytes,
                 **({"expected_hash": expected_hash} if expected_hash is not None else {}),

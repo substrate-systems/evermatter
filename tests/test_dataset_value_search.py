@@ -9,8 +9,9 @@ import time
 from pathlib import Path
 
 import pytest
+from test_context_task_context import _clock_at
 
-from exomem import commands, dataset_values, find, preserve
+from exomem import commands, dataset_values, find, lexstore, preserve, request_budget
 from exomem.governance import egress, membership, policy
 from exomem.governance.principal import RequestPrincipal, local_owner_principal, request_scope
 
@@ -689,3 +690,121 @@ def test_a_card_that_failed_to_read_once_is_found_after_the_next_write(vault, mo
     _note(vault, "Notes/Insights/unrelated.md", "An unrelated insight.", updated="2026-11-23", number=8)
     freshness.on_files_changed(vault, changed=[vault / "Knowledge Base" / "Notes/Insights/unrelated.md"])
     assert result.path in _paths(_find(vault, ACCOUNT))
+
+
+LANE_QUERY = "Brightwater Haulage IBAN"
+
+
+def _bound(budget: request_budget.RequestBudget | None):
+    token = request_budget.set_current(budget)
+    return lambda: request_budget.reset_current(token)
+
+
+def test_a_value_search_stops_inside_its_match_when_the_deadline_arrives(vault, monkeypatch):
+    """Matching ran every query and every candidate whole once started, so a loaded host spent seconds past the
+    deadline here. The lane keeps what it matched, the budget names it, and nothing raises."""
+    _preserve(vault, "supplier-profile.json", NATURAL_PROFILE)
+    assert _find(vault, LANE_QUERY)  # builds the rows the next searches read
+    queries: list[tuple] = []
+    real = dataset_values._group_expression
+
+    def counting(*args, **kwargs):
+        queries.append(args)
+        return real(*args, **kwargs)
+
+    def search() -> dataset_values.Lane:
+        return dataset_values.search(vault, query=LANE_QUERY, scope="kb", admit_path=None, limit=3)
+
+    monkeypatch.setattr(dataset_values, "_group_expression", counting)
+    search()
+    assert len(queries) > 2, "with time left the lane runs several queries, so the cut below is measured against them"
+
+    queries.clear()
+    clock = _clock_at(monkeypatch)
+    budget = request_budget.RequestBudget(seconds=50)
+
+    def deadline_during_the_first_query(*args, **kwargs):
+        clock[0] = budget.deadline + 1.0
+        return counting(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_values, "_group_expression", deadline_during_the_first_query)
+    unbind = _bound(budget)
+    try:
+        lane = search()
+    finally:
+        unbind()
+
+    assert len(queries) == 1
+    assert dataset_values.LANE in budget.truncated
+    assert lane.failed == ()
+
+
+def _find_that_leaves_the_budget(monkeypatch, remaining: float):
+    """A budget whose clock the test holds, and a `find` that leaves `remaining` seconds when it returns."""
+    clock = _clock_at(monkeypatch)
+    budget = request_budget.RequestBudget(seconds=50)
+    real_find = find.find
+
+    def find_then_run_down_the_clock(*args, **kwargs):
+        found = real_find(*args, **kwargs)
+        clock[0] = budget.deadline - remaining
+        return found
+
+    monkeypatch.setattr(find, "find", find_then_run_down_the_clock)
+    return budget
+
+
+def test_a_value_lane_does_not_start_with_less_than_the_stage_reserve_left(vault, monkeypatch):
+    """The lane started whenever any time was left, and a lane that starts with milliseconds left cannot end inside them."""
+    result = _preserve(vault, "supplier-profile.json", NATURAL_PROFILE)
+    assert result.path in _paths(_find(vault, LANE_QUERY))
+    started: list[str] = []
+    real = dataset_values.search
+
+    def watching(*args, **kwargs):
+        started.append("search")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(dataset_values, "search", watching)
+    budget = _find_that_leaves_the_budget(monkeypatch, remaining=0.5)
+    unbind = _bound(budget)
+    try:
+        hits = _find(vault, LANE_QUERY)
+    finally:
+        unbind()
+
+    assert started == []
+    assert dataset_values.LANE in budget.skipped
+    assert result.path not in _paths(hits), "only the value lane finds this dataset"
+
+
+def test_a_catalogue_read_the_deadline_stops_cuts_the_value_lane_and_raises_nothing(vault, monkeypatch):
+    """The lane reads inside the search's budget scope, where a stopped catalogue read is signalled as an error."""
+    result = _preserve(vault, "supplier-profile.json", NATURAL_PROFILE)
+    assert result.path in _paths(_find(vault, LANE_QUERY))
+    budget = request_budget.RequestBudget(seconds=50)
+    armed = []
+    real_find = find.find
+
+    def arm_after_find(*args, **kwargs):
+        found = real_find(*args, **kwargs)
+        armed.append(True)
+        return found
+
+    monkeypatch.setattr(find, "find", arm_after_find)
+
+    def deadline_stopped_read(self, scope):
+        if armed:
+            raise lexstore.CatalogUnavailable(lexstore.CatalogReadiness(lexstore.DEADLINE_STATUS, False, "sqlite"))
+        return real_paths(self, scope)
+
+    real_paths = find.FreshnessSnapshot.recall_paths
+    monkeypatch.setattr(find.FreshnessSnapshot, "recall_paths", deadline_stopped_read)
+    unbind = _bound(budget)
+    try:
+        hits = _find(vault, LANE_QUERY)
+    finally:
+        unbind()
+
+    assert dataset_values.LANE in budget.truncated
+    assert result.path not in _paths(hits), "only the value lane finds this dataset"

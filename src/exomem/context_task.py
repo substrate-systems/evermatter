@@ -203,6 +203,7 @@ def _method_refs(
         return ()
     candidates, category_by_ref = _unit_candidates(page, selected)
     if admitted is None:
+        (check or _deadline_check)()  # the verdicts below are a store decision per unit
         verdicts = egress.classify_units(root, [working_set._served_unit(item) for item in candidates], purpose=caller.purpose)
         admitted = tuple(item for item, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT)
     current = working_set_currency.annotate(admitted, status_basis=basis, visible=caller.visible)
@@ -219,6 +220,7 @@ def _current_methods(
     current = False
     basis = lifecycle_statuses.Basis(root)
     try:
+        (check or _deadline_check)()
         current = working_set._is_current_page(root, page.rel_path, status_basis=basis, page=page)
         methods = _method_refs(root, page, caller, basis=basis, selected=selected, admitted=admitted,
                                check=check) if current else ()
@@ -335,6 +337,7 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
                 root, source_ref, limit=runtime_resources.SEMANTIC_SOURCE_MAX_BYTES, expected_hash=expected_hash,
             )
             guard.recheck(root)
+            check()
         page = _source(root, source_ref, caller)
         if page is None:
             return None
@@ -353,6 +356,9 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
             page = find_corpus.parse_page(path, prepared.mtime, root, content=raw)
             if page is None:
                 raise ValueError("task source is unavailable")
+            # Each step below can wait on the store thread for seconds, and none checks the deadline itself:
+            # a check between them keeps one projection from ending past it.
+            check()
             who = principal.effective_principal().with_purpose(caller.purpose)
             views = [(who, caller)]
             if provider is not None:
@@ -367,12 +373,14 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
                 if cache is not None and provider is None:
                     cache[source_ref] = None
                 return None
+            check()
             selected = semantic_index.selected_parent_index_state(root, source_ref, source=prepared.source)
             if selected.parent_source_hash != page.snapshot_hash:
                 raise ValueError("task source changed during selection")
             units, _categories = _unit_candidates(page, selected)
             kept = [True] * len(units)
             for actor, view in views:
+                check()
                 reader = egress.reader_view(root, principal=actor, purpose=caller.purpose, keep=view.visible)
                 verdicts = (reader.verdicts([working_set._served_unit(item) for item in units]) if reader is not None
                             else egress.classify_units(root, [working_set._served_unit(item) for item in units], principal=actor, purpose=caller.purpose))
@@ -391,6 +399,7 @@ def project_source(root: Path, source_ref: str, caller: Any, *, cache=None, expe
             if reference is not None:
                 released["ref"] = reference
             for actor, _view in views:
+                check()
                 with principal.request_scope(actor):
                     released = egress.annotate_page(root, released, principal=actor, purpose=caller.purpose)
                     if released is None or released.get("release_level", egress.LEVEL_FULL) != egress.LEVEL_FULL:

@@ -992,6 +992,8 @@ def _register_self_write_and_close(
 #: inner locks (`_CORPUS_CONTEXT_UPDATE_LOCK`, `_INBOUND_*`, `_RESOLVER_LOCK`)
 #: can sit behind another long hold; the boundary's tail must stay bounded.
 _IN_BOUNDARY_PUBLICATION_WAIT_SECONDS = 3.0
+#: How often the census publisher looks for the end of startup, which comes after the thread starts.
+_CENSUS_STARTUP_CHECK_SECONDS = 5.0
 
 
 class _PublicationHandedOff:
@@ -1404,6 +1406,7 @@ class FileWatcher:
         self._reconcile_stopped_cleanly = False
         self._census_thread: threading.Thread | None = None
         self._census_wake: threading.Event | None = None
+        self._census_startup_settled = False
         self._seed_published = threading.Event()
         self._seed_complete = threading.Event()
         self._seed_succeeded = False
@@ -2164,10 +2167,9 @@ class FileWatcher:
         self._rebuild_census(self._stop)
 
     def _rebuild_census(self, stop: threading.Event) -> None:
-        from . import readiness
         from .governance import artifact_census
 
-        eager = self._optional_recovery_armed and not readiness.is_warming() and mode.preload_cpu_caches()
+        eager = self._census_startup_due()
         try:
             with foreground_priority.bulk(stop=stop):
                 artifact_census.rebuild_published(
@@ -2180,6 +2182,16 @@ class FileWatcher:
             return
         except Exception:  # noqa: BLE001 - requests keep walking the vault
             log.exception("file watcher: free-text census rebuild failed")
+
+    def _census_startup_due(self) -> bool:
+        """Whether the census is built before any request asks for it, which is once startup has finished.
+
+        Quiet mode builds it only for a request that needs it. Every other mode builds it here, so the first
+        request after a restart reads a published census instead of walking the vault on its own thread.
+        """
+        from . import readiness
+
+        return self._optional_recovery_armed and not readiness.is_warming() and not mode.defer_expensive_indexes()
 
     def start_census_publisher(self) -> None:
         """Start the observing store publisher after runtime admission."""
@@ -2221,10 +2233,18 @@ class FileWatcher:
         try:
             with library_scope():
                 while not stop.is_set():
-                    wake.wait(self._reconcile_interval_seconds())
+                    # Until startup's pass has run, look again every few seconds: arming and the end of warm-up
+                    # come after this thread starts, and a wait of a whole interval would leave the first request the walk.
+                    settled = self._census_startup_settled or mode.defer_expensive_indexes()
+                    woken = wake.wait(self._reconcile_interval_seconds() if settled else _CENSUS_STARTUP_CHECK_SECONDS)
                     wake.clear()
                     if stop.is_set() or not self._census_observer_live():
                         return
+                    due = self._census_startup_due()
+                    if not (woken or settled or due):
+                        continue
+                    if due:
+                        self._census_startup_settled = True
                     self._rebuild_census(stop)
         finally:
             artifact_census.unregister_demand_wake(self._vault_root, wake)

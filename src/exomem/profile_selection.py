@@ -16,13 +16,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import lexstore, working_set_runtime
+from . import lexstore, request_budget, working_set_runtime
 
 log = logging.getLogger(__name__)
 
 SEMANTIC = "semantic"
 LEXICAL = "lexical"
 NONE = "none"
+#: The stage the request budget names when this selection stops at the deadline: the activation's own profiles stage.
+BUDGET_STAGE = "working_set.profiles"
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,7 +64,15 @@ def select(
     if not pages or not turn.strip():
         return Selection((), NONE)
     semantic = _semantic_scores(root, pages, turn_vector)
-    keywords = _lexical_scores(root, pages, turn, restricted=restricted, basis=lexical)
+    # The keyword reading is a catalogue query, the one read here that can wait on a lock or a cold disk. With less
+    # than a stage reserve left it does not start: the selection then stands on the vector reading alone, as it does
+    # when the catalogue is not ready, and the budget names the stage.
+    budget = request_budget.current()
+    if budget is not None and not budget.can_afford(request_budget.ACTIVATION_STAGE_RESERVE_SECONDS):
+        budget.note_truncated(BUDGET_STAGE)
+        keywords = None
+    else:
+        keywords = _lexical_scores(root, pages, turn, restricted=restricted, basis=lexical)
     if semantic is None and keywords is None:
         return Selection((), NONE)
     by_meaning, by_words = semantic or {}, keywords or {}
@@ -122,15 +132,20 @@ def _lexical_scores(
     if not words:
         return {}
     try:
-        result = lexstore.search_bm25_result(
-            root, words, len(pages), scope="kb", freshness=basis.freshness, recall_checkpoint=basis.checkpoint,
-            allowed_paths=pages, allow_delta=False,
-            # A restricted caller's statistics cover the pages it may read only, so a hidden page moves no score.
-            admitted_paths=pages if restricted else None,
-        )
+        # Stopped at the request's deadline like the activation's other catalogue queries: outside a scope the
+        # budget interrupt does nothing, and this query ran to the end on a starved host.
+        with lexstore.stopping_at_budget():
+            result = lexstore.search_bm25_result(
+                root, words, len(pages), scope="kb", freshness=basis.freshness, recall_checkpoint=basis.checkpoint,
+                allowed_paths=pages, allow_delta=False,
+                # A restricted caller's statistics cover the pages it may read only, so a hidden page moves no score.
+                admitted_paths=pages if restricted else None,
+            )
     except Exception:  # noqa: BLE001 - a failed query leaves the vector reading standing, and the evidence says so
         log.debug("profile lexical reading unavailable", exc_info=True)
         return None
+    if result.readiness.status == lexstore.DEADLINE_STATUS:
+        request_budget.note_truncated(BUDGET_STAGE)
     if not result.readiness.complete or result.value is None:
         return None
     return {path: float(score) for path, score in result.value}

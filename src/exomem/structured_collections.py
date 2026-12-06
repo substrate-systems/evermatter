@@ -1837,7 +1837,11 @@ def discover_file_manifests(
                 "COLLECTION_DISCOVERY_LIMIT", "too many collection manifests to inspect"
             )
     manifests: list[CollectionManifest] = []
+    from . import request_budget
+
     for candidate in candidates:
+        # Checked before each manifest read, so a call whose allowance is spent stops at the next one.
+        request_budget.checkpoint()
         safe = _safe_candidate_rel(root, candidate)
         if safe is None:
             continue
