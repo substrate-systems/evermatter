@@ -337,3 +337,23 @@ def test_a_door_insert_at_a_position_is_told_it_has_no_preview_instead_of_a_retr
     )["error"]
 
     assert "retry" not in refused and "unit_ref" in refused["message"]
+
+
+def test_a_review_sent_to_edit_note_for_an_observation_without_the_reason_is_refused_with_a_retry_that_saves(
+    pages: Path, mcp, unlinked_profile: str
+) -> None:
+    # A unit edit spells its retry through a field map, so a call that carries a review token must be in it.
+    (unit,) = _public(mcp, "read_page", page=unlinked_profile, part="units")["units"]
+    edit = {
+        "note": unlinked_profile, "why": "change a rule", "action": "edit_observation",
+        "observation": unit["id"], "category": "rule", "text": "Slow cooperative play only.",
+    }
+    review = _public(mcp, "edit_note", **edit, preview=True)["semantic"]["review_token"]
+    call = {**edit, "review": review}
+    refusal = _public(mcp, "edit_note", **call)["error"]
+    assert refusal["code"] == "RELATION_DISPOSITION_MISSING"
+
+    saved = _follow(mcp, "edit_note", call, refusal)
+
+    assert "error" not in saved
+    assert b"Slow cooperative play only." in _bytes(pages, unlinked_profile)

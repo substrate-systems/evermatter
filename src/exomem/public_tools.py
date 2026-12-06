@@ -735,6 +735,8 @@ def _spell_edit(arguments: Mapping[str, Any]) -> dict[str, Any] | None:
         wire["preview"] = True
     if operation.get("relation_disposition") == "reviewed_none":
         wire["unlinked_reason"] = operation.get("relation_review_reason")
+    if operation.get("transition_token") is not None:
+        wire["review"] = operation["transition_token"]
     if kind == "replace_string":
         wire.update(_given({"old_text": operation.get("old_string"), "new_text": operation.get("new_string"),
                             "replace_all": operation.get("replace_all")}))
@@ -1343,7 +1345,7 @@ _NOTE_INVERSE = {"validate_only": "preview", "response_detail": "detail"}
 # The closed field spellings shared by existing-unit edits and their previews.
 _OBSERVATION_EDIT_INVERSE = {
     "path": "note", "unit": "observation", "unit_ref": "observation",
-    "content": "text", "reason": "why", **_NOTE_INVERSE,
+    "content": "text", "reason": "why", "transition_token": "review", **_NOTE_INVERSE,
 }
 
 TOOLS: dict[str, WireTool] = {t.name: t for t in (  # nosemgrep: ep-word-dict -- the closed set of typed tool names the surface lists.
