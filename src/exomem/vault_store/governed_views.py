@@ -33,13 +33,13 @@ if TYPE_CHECKING:
 META_COLUMNS = "path, revision, sha256, size, mtime_ns, frontmatter_json"
 #: The covering index that serves them without reading the body.
 META_INDEX = "store_pages_meta"
-#: The public views: each one's columns and its cut by level (`{named}`, `{released}`, `{full}` are the level floors).
-#: A public view reads only the connection's inner view, never a table: the store guard relies on that.
 #: The floors a page cut is read at (D9), each with the level its view starts at: `find` admission and its ranking
 #: lanes take the named pages, and a reader that serves text or ranks passages takes the released ones. A floor's view
 #: keeps the pages at or above its level, and `page_cut` keeps the same pages in one read.
 _CUT_FLOORS = {"named_pages": "named", "released_pages": "released"}
 CUT_FLOORS = frozenset(_CUT_FLOORS)
+#: The public views: each one's columns and its cut by level (`{named}`, `{released}`, `{full}` are the level floors).
+#: A public view reads only the connection's inner view, never a table: the store guard relies on that.
 _PUBLIC = {
     "named_pages": ("path, level", f"level >= {{{_CUT_FLOORS['named_pages']}}}"),
     "released_pages": (META_COLUMNS, f"level >= {{{_CUT_FLOORS['released_pages']}}}"),

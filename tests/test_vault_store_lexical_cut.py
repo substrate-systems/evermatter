@@ -493,3 +493,15 @@ def test_a_plan_anchor_whose_row_the_store_withholds_stays_withheld_behind_the_p
         current = context_views.CallerView.current(vault)
         assert getattr(current.visible, "plan_rows", None) is not None
         assert working_set._task_entries(vault, catalogue, current) == []
+
+
+def test_the_media_worker_catalogue_reads_answer_in_store_mode(vault):
+    """Defect: a catalogue read that named the lexical page table itself was refused by the store guard, so transcript
+    matching found no subtitles page and no phrase hit in store mode."""
+    rel = "Knowledge Base/Notes/Talk subtitles.md"
+    store_vault(vault, {rel: unit_page("Talk subtitles", "the keeper trims the lantern wick")}, {})
+    kind = lexstore.page_file_types(vault, [rel])[rel]
+
+    phrase = tuple(bm25.tokenize("keeper trims the lantern", query=True))
+    assert rel in lexstore.pages_of_types(vault, {kind}, limit=50)
+    assert lexstore.phrase_candidates(vault, [phrase], file_types={kind}, limit=5) == [rel]
