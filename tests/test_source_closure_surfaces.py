@@ -137,6 +137,23 @@ def test_mcp_rest_and_cli_json_share_source_closure_envelope(
     assert _shared_block(cli) == _shared_block(mcp)
 
 
+def test_cli_human_output_names_where_a_refused_save_is_kept(
+    vault: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Defect (2026-12-06): a refused CLI save kept its input, but only `--json` named the reference, so a person
+    running the command could not find or resend the kept save."""
+    monkeypatch.setenv("EXOMEM_VAULT_PATH", str(vault))
+    code = cli_main([
+        "remember", "--content", BODY["content"], "--title", BODY["title"],
+        "--field", "note_type=insight", "--field", "status=draft", "--field", f"sources={MISSING}",
+    ])
+
+    assert code == 1
+    assert "Your input is kept as exomem://queued-write/" in capsys.readouterr().err
+
+
 def test_openapi_documents_bounded_source_closure_fields(
     vault: Path,
     monkeypatch: pytest.MonkeyPatch,

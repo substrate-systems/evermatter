@@ -42,10 +42,12 @@ class BackendError(Exception):
     @classmethod
     def from_exception(cls, exc: Exception) -> BackendError:
         err = cli_ops.error_dict(exc)
+        # A refused save's `fate` names where its input is kept; without it a person cannot find the save.
+        guidance = " ".join(str(part) for part in (err.get("fate"), err.get("remediation")) if part)
         return cls(
             str(err.get("code") or "INTERNAL"),
             str(err.get("message") or exc),
-            err.get("remediation"),
+            guidance or None,
         )
 
 
