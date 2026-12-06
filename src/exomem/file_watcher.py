@@ -2082,14 +2082,13 @@ class FileWatcher:
         A later sweep is bulk work, as the file-mode walk is: hashing every owned file is CPU-bound
         Python, and without yields it slowed every request in the process (GIL contention). The
         first pass never yields, as the seed never does. No request waits on what a parked sweep
-        holds: only this thread takes the importer's lock, and the held filesystem is no lock.
+        holds: only the watcher's own threads take the importer's lock (an event import waits
+        behind the sweep, within the progress floor), and the held filesystem is no lock.
         """
         importer = self._importer
         assert importer is not None
         try:
-            with contextlib.nullcontext() if seed else foreground_priority.bulk(
-                budget=foreground_priority.PassBudget()
-            ):
+            with contextlib.nullcontext() if seed else foreground_priority.bulk():
                 report = importer.sweep()
             self._after_import(report)
         except Exception:  # noqa: BLE001 - a failed sweep is retried at the next interval
