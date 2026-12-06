@@ -107,9 +107,11 @@ def _matches(labels: dict[str, str], selector: str | None) -> bool:
 
 
 def _job(*, succeeded: bool = False, failed: bool = False, active: bool = False, created: datetime | None = None,
-         failed_reason: str | None = None):
+         failed_reason: str | None = None, retention: str = "daily"):
     conditions = [NS(type="Failed", status="True", reason=failed_reason)] if failed_reason else None
+    command = NS(command=["exomem", "cell-backup", "--retention", retention, "--captured-at", "x"], args=None)
     return NS(metadata=NS(creation_timestamp=created),
+              spec=NS(template=NS(spec=NS(containers=[command]))),
               status=NS(succeeded=1 if succeeded else None, failed=1 if failed else None,
                         active=1 if active else None, start_time=None, conditions=conditions))
 
@@ -673,6 +675,14 @@ def test_the_current_holds_failed_backup_is_observed() -> None:
     observation = _client(hold_started_at=CURRENT_HOLD, jobs=jobs, pods=[]).observe(CELL_ID, NAMESPACE)
     assert observation.backup_job_failed
     assert not observation.backup_job_succeeded
+
+
+def test_the_backup_job_reports_the_retention_it_was_created_with() -> None:
+    # The next pass of the hold renders this retention again: the Job's template is immutable.
+    jobs = {hold_job_name("cell-backup", CURRENT_HOLD): _job(active=True, retention="hourly")}
+    observation = _client(hold_started_at=CURRENT_HOLD, jobs=jobs, pods=[]).observe(CELL_ID, NAMESPACE)
+    assert observation.backup_job_retention == "hourly"
+    assert _client(hold_started_at=CURRENT_HOLD, jobs={}, pods=[]).observe(CELL_ID, NAMESPACE).backup_job_retention is None
 
 
 def test_no_job_state_is_read_outside_a_hold() -> None:

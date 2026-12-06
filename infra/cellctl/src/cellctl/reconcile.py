@@ -3194,7 +3194,7 @@ async def _reconcile_row(
     export_slots: ExportSlots | None = None,
     crossing: bool = False,
     canary: bool = False,
-    default_backup_retention: Callable[[], BackupRetention] = lambda: "daily",
+    default_backup_retention: DefaultBackupRetention,
 ) -> bool:
     """Returns whether the row's observation changed (and was written)."""
 
@@ -3930,13 +3930,16 @@ async def _reconcile_row(
                 _run_cell_job(cluster, row.cell_id, render_clone_claim(
                     spec, snapshot_name=snapshot_name, clone_name=clone_name, clone_class=local.clone_class), job_refused)
             if decision.run_backup_job:
+                # One retention for the whole hold: this hold's Job keeps the retention it started with, because its
+                # template is immutable and a different read on a later pass would fail the re-apply as a refusal.
+                retention = observation.backup_job_retention or await default_backup_retention()
                 _run_cell_job(
                     cluster,
                     row.cell_id,
                     render_backup_job(
                         spec,
                         **backup_job_store(cluster_config, stored_key=bool(spec.b2_key_id)),
-                        **_backup_source(decision, spec, default_backup_retention),
+                        **_backup_source(decision, spec, retention),
                     ),
                     job_refused,
                 )
@@ -4277,24 +4280,25 @@ def _note_growth(memory: LoopMemory, row: CellRow, observation: ClusterObservati
 class DefaultBackupRetention:
     """The retention of a backup that keeps its claim and prunes, for one pass. It renders `daily` until the
     operator sets the record's backupRetentionFloor, then `hourly`. Only qualified mode reads the record: the
-    floor lives beside the qualified-image record, and admission applies it only there. The read happens on the
-    first backup that needs it, so a pass with no such backup makes none, and the answer holds for the pass."""
+    floor lives beside the qualified-image record, and admission applies it only there. The read happens when a
+    backup Job is first rendered, so a pass that renders none makes no read, and the answer holds for the pass.
+    The retention of a hold that already has its Job comes from that Job, never from this read."""
 
     def __init__(self, cluster: ClusterGateway, *, qualified: bool) -> None:
         self._cluster = cluster
         self._qualified = qualified
         self._retention: BackupRetention | None = None
 
-    def __call__(self) -> BackupRetention:
+    async def __call__(self) -> BackupRetention:
         if self._retention is None:
-            self._retention = self._read()
+            self._retention = await self._read()
         return self._retention
 
-    def _read(self) -> BackupRetention:
+    async def _read(self) -> BackupRetention:
         if not self._qualified:
             return "daily"
         try:
-            floor = self._cluster.backup_retention_floor()
+            floor = await asyncio.to_thread(self._cluster.backup_retention_floor)
         except Exception as error:  # noqa: BLE001 - `hourly` keeps every point `daily` keeps and passes admission either way.
             logger.error("cellctl could not read the backup retention floor, so backups render hourly: %s",
                          _describe_error(error))
@@ -4302,15 +4306,13 @@ class DefaultBackupRetention:
         return "daily" if floor is None else "hourly"
 
 
-def _backup_source(
-    decision, spec: CellManifestSpec, default_retention: Callable[[], BackupRetention] = lambda: "daily"
-) -> dict[str, object]:
+def _backup_source(decision, spec: CellManifestSpec, default_retention: BackupRetention) -> dict[str, object]:
     """D3: the hourly hold reads its clone and prunes only on its first run
     after 02:00 UTC. No pre-upgrade backup prunes: on a cell without
     snapshot support the prune would hold restic's exclusive lock inside
     the stop (automate-cloud-releases D6). A planned move's stopped backup
     never prunes either. Every other backup keeps its claim and the nightly
-    prune, with the retention that `default_retention` gives."""
+    prune, with `default_retention`."""
 
     if decision.hold_kind == SNAPSHOT_BACKUP:
         return {
@@ -4326,7 +4328,7 @@ def _backup_source(
         return {"retention": "none"}
     if decision.hold_kind == MOVE:
         return {"retention": "none"}
-    return {"retention": default_retention()}
+    return {"retention": default_retention}
 
 
 def _touch_heartbeat(path: str) -> None:
