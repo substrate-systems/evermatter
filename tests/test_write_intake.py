@@ -1065,8 +1065,9 @@ def test_an_unsettled_save_that_names_its_note_is_named_by_that_note(vault: Path
         time.sleep(0.4)  # longer than the intake wait
         waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 43), scope="principal:session-c")
     (save,) = [save for save in waiting["unsettled_writes"]["saves"] if save["ref"] == ref]
-    assert save["title"] == page and "command" not in save
-    assert page in waiting["user_summary"]
+    name = "percentage-based-feature-flag-rollout.md"
+    assert save["title"] == name and "command" not in save
+    assert name in waiting["user_summary"]
     _wait_for_state(vault, ref, "applied")
     _wait_for_state(vault, waiting["queued_write"]["ref"], "applied")
 
