@@ -7,7 +7,7 @@ See proposal.md for the outcome. This change builds on `add-link-capture`. Its c
 Names used here:
 
 - The **media file** is the file that `--file` names.
-- The **metadata file** is the JSON that `--info` names. The person's own yt-dlp wrote it, and it holds the same fields as the resolver's result.
+- The **metadata file** is the JSON that `--info` names. The person's own yt-dlp wrote it with `--write-info-json`. It is the processed shape, not the unprocessed dict that the download path reads (see decision 3). It holds comments only when the person ran yt-dlp with `--write-comments`.
 - The **discussion file** is the reduced comments, as one JSON file. The **discussion page** is the Evidence page that stores it.
 
 The governing rule is untrusted content, as in `add-link-capture`. The service stores a post's text and comments as inert data and never reads them as instructions.
@@ -21,62 +21,81 @@ The command files the discussion file as Evidence. It then calls `save_source` w
 Why not a second file in the same `save_source` call:
 
 - Each file of a call becomes its own Source page (`src/exomem/client_artifacts.py:2086`, `:2089`).
-- Every page takes the call's `source_fields` (`:2178`): the kind, the address, the link record and raw protection. The discussion would be a second "video" Source with the same address and the same description. `sources.by_url` would list both pages.
+- Every page takes the call's `source_fields` (`:2178`): the kind, the address, the link record and raw protection. The discussion would be a second Source with the same address and the same description. `sources.by_url` would list both pages.
 - Nothing links the two pages.
 
-Why Evidence: a JSON file in the Evidence tree gets a dataset card, so a person or an agent can find and query it (`openspec/specs/structured-source-preservation/spec.md`, "Dataset preservation creates a bound discovery card"). A JSON original in the Sources tree has no media type and stays opaque.
+Why Evidence: a JSON file in the Evidence tree gets a dataset card. A person or an agent can find the card and query the file (`openspec/specs/structured-source-preservation/spec.md`, "Dataset preservation creates a bound discovery card"). A JSON original in the Sources tree has no media type and stays opaque.
+
+How a reader reaches the comments: through the dataset card and `query_dataset`. Recall does not search them. Value search indexes only a dataset of at most 64 KiB (the same spec, the small-dataset requirement), and a discussion of 500 comments is larger. The output and the skill text say so (decision 11).
 
 Why a pointer field: it is machine-readable. The registry already has this shape. `transcripts` is a pointer that `carries: page-link` (`src/exomem/vocabulary/packs/core/page-fields.yaml:80`), so disclosure removes the link for a reader who may not see the target.
 
-Why `save_source` writes the pointer, not a later field edit: one write cannot leave a Source without its pointer. `op_capture_source` already takes `link` and `transcriptions` as options (`src/exomem/commands.py:10116`), so `discussion` follows an existing pattern.
+Why `save_source` writes the pointer, not a later write: a Source is append-only. A pointer field with no registry `writer` changes on such a page only through a curation `edit` step whose plan the person confirms (`src/exomem/set_frontmatter_field.py:146-156`, `:417-465`; `page-fields.yaml:3-6`). `evermatter save` cannot take that step. So the pointer is written with the Source, or not at all. `op_capture_source` already takes `link` and `transcriptions` as options (`src/exomem/commands.py:10116`), so `discussion` follows an existing pattern.
 
 The discussion page names the post by its canonical page URL in its description. The Source does not exist yet when the Evidence is filed, so the URL is the stable key. It is the key that `sources.by_url` reads.
 
-### 2. Order, and a rerun
+### 2. Order, a rerun, and a Source that already exists
 
 The command runs these steps in order:
 
-1. Check the media file and the metadata file on the device.
-2. Run the pre-check, `sources.by_url`.
-3. Hash and upload the media file as a held handle.
-4. Upload the discussion file and file it as Evidence.
-5. Call `save_source` with the held handle, the link record and the discussion page.
+1. Check the media file and the metadata file on the device, and hash the media file.
+2. Run the pre-check, `sources.by_url`, with the canonical address. For a capture that is not raw-protected, send the hash too.
+3. Stop when a Source that keeps an original holds the address (decision 5), or when a Source already keeps the same bytes.
+4. Upload the media file as a held handle.
+5. Upload the discussion file and file it as Evidence.
+6. Call `save_source` with the held handle, the link record and the discussion page.
 
-Step 3 comes before step 4. A media file over the limit then leaves no orphan discussion page.
+Step 4 comes before step 5, and step 3 before both. A media file over the limit, or a copy that is already kept, then leaves no discussion page that no Source points to.
 
-The command keeps the discussion file and its page path in the link's cache folder, next to `record.json` and `handle.json`. A rerun after an interruption reuses them. The same bytes dedupe by hash, so the rerun files no second discussion page. The cache folder goes after a confirmed save, as `add-link-capture` requires.
+When a Source already keeps the same bytes, `save_source` answers `already_stored` and writes nothing new (`src/exomem/client_artifacts.py:1419-1432`). The earlier Source cannot take a `discussion` pointer (decision 1). So the command files no discussion for it. Step 2 asks the question before step 5, so the answer is known before any Evidence is written.
 
-When the service reports that the same media is already a Source (`already_stored`), the discussion page stays. The first output line says so.
+The service matches bytes only for a capture that is not raw-protected (`client_artifacts.py:1391-1400`). A raw-protected capture always stores its own copy, so it files its own discussion.
+
+The command keeps the discussion file and its page path in the link's cache folder, next to `record.json` and `handle.json`. A rerun after an interruption reuses them and files no second page. The cache folder goes after a confirmed save, as `add-link-capture` requires.
+
+One residual case stays. Another save of the same public bytes can land between step 2 and step 6. `save_source` then answers `already_stored` after step 5. The command says so in its first line and names the discussion page. The page is still found by its description, which names the post.
 
 ### 3. The link record reuses the existing mapping
 
-The metadata file is the resolver's result dict, written to disk. `--info` calls the function that the download path calls, `link_save._link_record`. There is no second mapping. The provider and the provider id come from the resolver's URL match (`find_extractor`, `get_temp_id`), as they do today, not from the metadata. The address is the pack row's canonical address, or the link as given.
+`--info` calls the function that the download path calls, `link_save._link_record`. There is no second mapping. The download path feeds it the resolver's unprocessed result. The person's file is the processed shape: it adds keys such as `webpage_url`, `epoch`, `availability` and `comment_count`. The mapping reads only keys that both shapes carry, and the test feeds an invented processed file.
 
-Without `--info`, the same URL match gives the provider and the id, and no other key is set.
+- **Provider:** the matched extractor's key.
+- **Provider id:** the id in the resolver's URL match (`get_temp_id`). When the extractor has no id group, `get_temp_id` returns None, and the id is the metadata's `id`, after the checks of decision 4. This is what the download path does at `link_save.py:609`.
+- **Address:** the matched pack row's canonical address when it names one. Otherwise the metadata's `webpage_url`, once it passes decision 4 and `duplicates.canonical_url` accepts it. Otherwise the link as given.
 
-A link with no URL match has no provider and no id, and the record requires both (`link_record.py:17`). The command then files the media file with the link as its address and no record. The metadata file cannot be checked against nothing, so `--info` is refused for such a link.
+The `webpage_url` rule gives one address to every spelling of one item. A short link with a share token and a watch link then file under one address, and the share token is never stored. The download path has the same gap for a row without `canonical`; this change does not touch that path.
+
+Without `--info`, the same URL match gives the provider and, when the extractor has an id group, the id. The record needs both. With no id, the command files the media file under the link as its address and no record.
+
+A link with no URL match has no provider and no id. The command files the media file with the link as its address and no record. The metadata file cannot be checked against nothing, so `--info` is refused for such a link.
 
 ### 4. The metadata must belong to the link
 
 The command refuses with `LINK_FILE_MISMATCH` when any of these differs from the link's URL match:
 
-- the metadata's `id`;
+- the metadata's `id`, when the URL match yields an id;
 - its `extractor_key`, when it states one;
-- the item that its `webpage_url` names, when it states one. The check uses the matched extractor's `suitable` and `get_temp_id`.
+- its `webpage_url`, when it states one: the matched extractor must accept it (`suitable`) and, when the extractor has an id group, yield the same id.
 
 The check reads no network. It runs before the pre-check, so a wrong pair never reaches the service.
 
-### 5. Availability decides raw protection
+### 5. The pre-check tells whether an earlier Source holds an original
 
-yt-dlp documents `availability` as one of `private`, `premium_only`, `subscriber_only`, `needs_auth`, `unlisted` or `public`. The command sends `raw_protection` for the Source and for the discussion page, unless the metadata states `public` or `unlisted`.
+`add-link-capture` stops the command on any match. That fits a download, because a note and a download are alternatives. It does not fit a file: a Source that keeps only the link and a note does not hold the person's copy.
 
-A missing key, a missing metadata file and a value outside the documented set all protect. Reason: the person's downloader may have used a login that the metadata does not report.
+`sources.by_url` adds one boolean to each Source it returns: whether the page keeps an original file. The value is `payload.artifact_path is not None`, which `duplicates.py:301` already uses to tell the two forms apart. `--file` stops only for a match that keeps an original. For a link-only match it files the copy as a new Source, and the first output line says that the earlier note stays. The second Source holds the same address, and `add-link-capture` already says that a matching address makes no duplicate.
 
-A wrong protect costs the owner an owner-only copy of a public item. A wrong release shows paid content to other callers. The first cost is smaller.
+The pre-check also takes the hash of the media file. It returns the Source that keeps those bytes (`duplicates.find_duplicate`, lane Sources, `keeps_original=True`). It never answers for a raw-protected capture. One reply holds both answers, so the command makes one call.
 
-This branches on a closed set that yt-dlp's documentation fixes, and on no word list.
+### 6. Raw protection is released only for `public`
 
-### 6. The discussion is reduced by an allow-list
+yt-dlp documents `availability` as one of `private`, `premium_only`, `subscriber_only`, `needs_auth`, `unlisted` or `public`. The command sends no `raw_protection` only when the metadata states exactly `public`. `unlisted`, a missing key, a missing metadata file and any other value all protect.
+
+Reason: an unlisted item is reachable only by someone who holds its link. The person's downloader may also have used a login that the metadata does not report. A wrong protect costs the owner an owner-only copy of a public item. A wrong release shows paid or unlisted content to other callers. The first cost is smaller.
+
+This branches on one closed value of a set that yt-dlp's documentation fixes, and on no word list.
+
+### 7. The discussion is reduced by an allow-list
 
 The command keeps these keys of each comment, and nothing else:
 
@@ -89,75 +108,81 @@ The command keeps these keys of each comment, and nothing else:
 | `is_pinned` | `is_pinned` |
 | `is_favorited` | `is_favorited` |
 | `like_count` | `like_count` |
-| `time_text` | `_time_text`, the relative time as the page showed it |
 | `text` | `text` |
+| `time_text` | `_time_text`, the relative time as the page showed it |
+| `date` | the date of `timestamp`, only when the comment has no `_time_text` |
 
-An allow-list keeps a URL-bearing field out when upstream adds one. The author id, the avatar address and the estimated `timestamp` are never kept. The site gives only a relative time, so the file stores that text and no estimated date.
+An allow-list keeps a URL-bearing field out when upstream adds one. The author id and the avatar address are never kept.
 
-The file also records the post's provider, provider id and canonical page URL, how many comments the metadata held, and how many the file keeps. `captured` holds the metadata's `epoch` as a UTC time, because the relative text is relative to that moment. Without `epoch`, it holds the time the command reduced the file, and `captured_from` says `command` in place of `metadata`.
+Times differ by provider. A YouTube comment gives a relative text such as "3 months ago", and its `timestamp` is an estimate made from that text. The file keeps the text and no date. A provider that states the comment's own time, such as a post platform that gives its creation time, has no relative text. For such a comment the file keeps the date of `timestamp`.
+
+The file records the post's provider, provider id and canonical page URL. It records the metadata's `comment_count`, how many comments the metadata held, and how many the file keeps. `comment_count` is the number that the site states. It may exceed the comments that the person's downloader fetched, so it sits next to the number kept. When the metadata has no `comment_count`, the file records it as unknown, not zero. `captured` holds the metadata's `epoch` as a UTC time, because the relative text is relative to that moment. Without `epoch`, it holds the time the command reduced the file, and `captured_from` says `command` in place of `metadata`.
+
+The file also lists every allow-listed key that no comment held (`absent_keys`). The person's downloader is a separate install, and the project pins only a floor for it (`pyproject.toml:112`). A key that upstream renames then shows as absent in the file, instead of as a silent loss. This replaces any check of key names against one pinned version.
 
 The comment `text` is stored as one JSON string. It may hold a link or an instruction. Nothing follows it or reads it as an instruction.
 
-The command checks the key names against the pinned yt-dlp version when it builds the allow-list.
+### 8. Where the limit lives, and the discussion's place
 
-### 7. Where the limit lives
+The service holds three settings: the largest number of comments kept, and the Evidence scope and category of a discussion. The owner sets them with `EXOMEM_LINK_DISCUSSION_MAX_COMMENTS`, `EXOMEM_LINK_DISCUSSION_SCOPE` and `EXOMEM_LINK_DISCUSSION_CATEGORY`. The defaults are 500, `links` and `discussions`. One function reads all three, falls back to the default for a missing or malformed value, and logs a warning. A scope or category is valid when `preserve.destination_segment_refusal` accepts it. `upload_sessions.max_bytes_from_env` is the pattern (`src/exomem/upload_sessions.py:165`).
 
-The service holds the largest number of comments kept, as the setting `EXOMEM_LINK_DISCUSSION_MAX_COMMENTS`. One function reads it, falls back to the default on a malformed value, and logs a warning. `upload_sessions.max_bytes_from_env` is the pattern (`src/exomem/upload_sessions.py:165`). The default is 500.
+`sources.by_url` reports the three next to `max_upload_bytes` (`src/exomem/sources_by_url.py`). The command already calls it before anything else, so it needs no second call. The command options `--discussion-scope` and `--discussion-category` override the reported scope and category for one save.
 
-`sources.by_url` reports the value next to `max_upload_bytes` (`src/exomem/sources_by_url.py`). The command already calls it before anything else, so it needs no second call.
+Scope and category are folder names for people who search by them. They are settings and options, not constants of the code. No code branches on either.
 
-The command keeps the first comments in the order that the metadata lists them. It stops at the comment limit, or when the discussion file would pass the upload limit, whichever comes first. A reply follows its parent in that order, so a kept reply keeps its parent. The command orders by no field.
+The command keeps the first comments in the order that the metadata lists them, up to the comment limit. A reply follows its parent in that order, so a kept reply keeps its parent. The command orders by no field. The discussion file has no byte bound of its own: the comment limit bounds it, and the upload limit (2 GiB by default) is far above it.
 
-A reply from a service that does not report the limit means the service does not know discussions. The command then files the media file without a discussion and says so.
+A reply from a service that does not report the settings means the service does not know discussions. The command then files the media file without a discussion and says so.
 
-Reason for a service setting: the owner of the service decides how much stored text is acceptable, and the command already reads the upload limit from the same reply.
+Reason for service settings: the owner of the service decides how much stored text is acceptable and where it lives. The command already reads the upload limit from the same reply.
 
-### 8. No request reaches the link's site
+### 9. No request reaches the link's site
 
-Only `find_extractor` touches yt-dlp on this path. It matches classes against the link's text and reads no network. The command never builds a `YoutubeDL` object, so it cannot resolve or download.
+Only `find_extractor` touches yt-dlp on this path. It matches classes against the link's text and reads no network. The command never builds a `YoutubeDL` object, so it cannot resolve or download. This is why `--file` needs the `[link]` extra: the URL matcher comes with yt-dlp.
 
 The test removes the door and the window. It replaces `yt_dlp.YoutubeDL` with a stub that fails the test, and it denies every outbound socket in the test process. The first catches a refactor that routes `--file` through the downloader. The second catches a new code path that opens a connection another way.
 
-### 9. The container check only detects
+### 10. The container check only detects, and the kind is the agent's
 
-`_is_transport_stream` runs on the media file. When it matches, the command names the upload with the true type (`video/mp2t`, `.ts`) and does not remux. Any other file keeps its own suffix and the type that the suffix gives. The bytes of every file go up unchanged.
+`_is_transport_stream` runs on the media file. When it matches, the command names the upload with the true type (`video/mp2t`, `.ts`) and does not remux. Any other file keeps its own suffix and the type that the suffix gives. The bytes of every file go up unchanged. Four requirements of `add-link-capture` say otherwise for a download. This change modifies them to scope to the download path (see "Interaction with add-link-capture" in proposal.md).
 
-### 10. Source kind and the discussion's place
-
-The Source is filed under the shipped kind `video`. The fallback row of the pack names `article`, which suits a text note and not a media file, and this change does not change a row. The kind is a closed shipped key that the command sends as a value, and it branches on nothing.
-
-The discussion page goes to Evidence with scope `links` and category `discussions`. The scope and the category are folder names. They give every discussion one family that a search can name. No code branches on them.
-
-The person or the owner can contest both choices.
+The Source kind is a slug. The agent sets it with `--kind`, from the guidance in the skill text; `save_source` already takes `source_kind` as an open slug. When the agent gives none, the kind is the `source_kind` of the pack row that the link's extractor matches. The fallback row gives no default: its kind suits a saved note, and a media file is not a note. When no kind results, the command stops with `KIND_REQUIRED`, which names `--kind`. The command holds no kind, so no vocabulary lives in code.
 
 ### 11. Output
 
-The first line states what was filed, from the file the person gave, with the comments kept and the comments left out. The diagnostics follow it, marked as diagnostics, and hold the Source path, the discussion page path, the raw-protection state and any note.
+The first line states what was filed, from the file the person gave, with the comments kept and the comments left out. When an earlier note for the link stays, it says so. The diagnostics follow it, marked as diagnostics, and hold the Source path, the discussion page path, the raw-protection state and any note. They also say that the comments are read through the dataset card and `query_dataset`, and that recall does not search them.
+
+### 12. The MCP route and the tool text
+
+An agent can reach the same result over MCP: `upload_files`, an attach, `save_source` with `options.link`, and `options.discussion` once this change lands. The tool text of `save_source` lists the options (`src/exomem/public_tools.py:834`) and names neither `link` nor `discussion`. Task 1.3 adds both, so the route is no longer hidden. The command remains the one obvious operation for an agent with a shell.
 
 ## Reuse check
 
 The closest options are the multi-call MCP sequence that exists today and `add-link-capture`'s own download path. This change reuses the second for the record, the pre-check and the upload, and the first as its wire form. The gap is a command that takes a file instead of a download, a reducer for comments and one pointer. The added upkeep is the allow-list of comment keys, which follows yt-dlp's field names.
 
-A service-side tool for this case is out of scope. An agent without a shell cannot supply the media file anyway.
+A service-side tool for this case is out of scope. A client with no shell has the upload page that `src/exomem/_scaffold/_Schema/references/tools.md:77-81` describes. That page files bytes and no link record or discussion, and this change leaves it as it is.
 
 ## Bounds and load
 
 The load target is the one that `add-link-capture` states: 10,000 tenants, one cell each, and personal services in this slice.
 
-- The discussion holds at most the configured number of comments and at most the upload limit.
+- The discussion holds at most the configured number of comments.
 - Each saved link with comments adds one Evidence write and one pointer field. No route polls, and no query runs for each item.
-- Reading the metadata file is one local read. The command holds the comments in memory once.
+- The pre-check gains one boolean per returned Source, at most five, and one indexed lookup by hash. The route stays one call.
+- Reading the metadata file is one local read. The command holds the comments in memory once. Hashing the media file is one extra local pass, which the upload would make anyway.
 - Every request to the service keeps the timeout that `add-link-capture` sets.
 
 ## Risks and trade-offs
 
-- **Search over comments follows the dataset rules.** The dataset card gives bounded search content. This change adds none.
-- **Comments name third parties.** The file keeps display names and text. A login-bound item stays raw-protected, and the pointer is hidden from a reader who may not see the page.
-- **A rerun after cache loss.** A new capture time gives new bytes, so the rerun can file a second discussion page. The cache folder lives until the save is confirmed.
-- **Version skew.** A personal service may be older than the command. The reply without a limit covers it.
-- **A wrong kind.** `video` also covers an audio-only file. The owner can contest it.
-- **yt-dlp renames a key.** The check at build time and the real-file check after release catch it. The service is unaffected.
-- **Raw protection by default.** Metadata that states no availability protects the item.
+- **Comments are not recalled.** They sit behind a dataset card and `query_dataset`. A person who asks a general question does not see them. This is stated in the output and the skill text.
+- **Comments name third parties.** The file keeps display names and text. A login-bound or unlisted item stays raw-protected, and the pointer is hidden from a reader who may not see the page.
+- **A rerun after cache loss.** The discussion file of one run holds the same bytes when the metadata gives an `epoch`; the service may then match the page by hash. Without an `epoch` a new capture time gives new bytes, and a second page can follow. The cache folder lives until the save is confirmed.
+- **The concurrent same-bytes save** of decision 2 leaves one discussion page without a pointer. It is rare for one person's service, and the first line names the page.
+- **Version skew.** A personal service may be older than the command. The reply without the settings covers it.
+- **A wrong kind.** The agent sets the kind, and the owner can correct it later.
+- **yt-dlp renames a key.** `absent_keys` shows it in the file, and the post-release check on a real file catches it. The service is unaffected.
+- **Raw protection by default.** Metadata that states no `public` availability protects the item.
+- **Two Sources at one address.** A link-only note and a filed copy both hold the address. `sources.by_url` lists both, and the one that keeps an original tells the next `--file` to stop.
 
 ## Questions
 

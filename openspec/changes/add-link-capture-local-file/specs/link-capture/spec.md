@@ -4,34 +4,64 @@
 
 Let a person file a copy of the media behind a link that the person already holds, with the link record and the post's comments. The command makes no request to the link's site.
 
+All fixtures named in the scenarios are invented. The repository holds no real comment.
+
 ## ADDED Requirements
 
 ### Requirement: A file the person holds is filed with its link
 
-`evermatter save <link> --file <path>` SHALL file the given media file as a Source for the link. It SHALL make no request to the link's site and SHALL download nothing. It SHALL upload the bytes unchanged through the held resumable upload of "Every step is bounded and a rerun resumes". It SHALL work for any link, whatever the pack keeps for it, because the pack governs only what the command downloads. It SHALL file the Source under the shipped source kind `video`.
+`evermatter save <link> --file <path>` SHALL file the given media file as a Source for the link. It SHALL make no request to the link's site and SHALL download nothing. It SHALL upload the bytes unchanged through the held resumable upload. It SHALL work for any link, whatever the pack keeps for it, because the pack governs only what the command downloads. It SHALL need the `[link]` extra for the URL matcher, and without it SHALL stop with `EXTRA_MISSING`.
 
 #### Scenario: A link whose row keeps only the link
-- **WHEN** a person runs `evermatter save https://video.example/watch?v=abc123 --file clip.mp4` and the pack keeps only the link for that provider
+- **WHEN** a person runs `evermatter save https://video.example/watch?v=abc123 --file clip.mp4 --kind video` and the pack keeps only the link for that provider
 - **THEN** the service stores `clip.mp4` as a Source with the link as its address
 - **AND** the command makes no request to `video.example`
-
-#### Scenario: A transport stream carries an MP4 name
-- **WHEN** the media file is an MPEG transport stream named `.mp4`
-- **THEN** the command uploads the same bytes under the transport stream's type and name
-- **AND** it does not remux them, as "The command checks the container of the file" would for a download
 
 #### Scenario: The media file cannot be read
 - **WHEN** the path names no regular file that the person can read
 - **THEN** the command stops with the closed code `FILE_UNREADABLE` before any request to the service
 
+#### Scenario: The media file is over the upload limit
+- **WHEN** the media file is larger than the limit that the pre-check reports
+- **THEN** the command stops with `TOO_LARGE` before it uploads a byte, and files no discussion
+
+#### Scenario: The link extra is missing
+- **WHEN** the `[link]` extra is not installed
+- **THEN** the command stops with `EXTRA_MISSING` and names the install
+
+### Requirement: The source kind comes from the agent or the matched row
+
+`--file` SHALL accept `--kind <slug>` and SHALL file the Source under it. Without `--kind`, the kind SHALL be the `source_kind` of the pack row that the link's extractor matches. The fallback row SHALL give no default, because its kind suits a saved note. When no kind results, the command SHALL stop with `KIND_REQUIRED`, which names `--kind`, before any request. The command SHALL hold no kind of its own.
+
+#### Scenario: The matched row names a kind
+- **WHEN** the link matches a row that names a `source_kind` and the person gives no `--kind`
+- **THEN** the Source is filed under that kind
+
+#### Scenario: The agent names the kind
+- **WHEN** the person gives `--kind video` for a link that matches a row with another kind
+- **THEN** the Source is filed under `video`
+
+#### Scenario: No row names a kind
+- **WHEN** the link matches no row or only the fallback row, and the person gives no `--kind`
+- **THEN** the command stops with `KIND_REQUIRED` and names `--kind`
+- **AND** it sends nothing to the service
+
 ### Requirement: Metadata becomes the link record with the existing mapping
 
-With `--info <path>`, the command SHALL build the link record from the metadata file, with the mapping that the download path uses. The provider and its id SHALL come from the resolver's URL match, and the address SHALL be the pack row's canonical address or the link as given. Without `--info`, the command SHALL set only those three keys. A link with no URL match SHALL file with the link as its address and no record. The record is the one that "A link record sets the Source fields" accepts.
+With `--info <path>`, the command SHALL build the link record from the metadata file, with the mapping that the download path uses. The provider SHALL be the matched extractor's key. The provider id SHALL be the id in the resolver's URL match, else the metadata's `id`. The address SHALL be the matched row's canonical address, else the checked `webpage_url` of the metadata, else the link as given. Without `--info`, it SHALL set only those three keys.
 
 #### Scenario: Metadata fills the record
-- **WHEN** the metadata file states a publish date, an uploader, a title and a description for the matched item
+- **WHEN** an invented processed metadata file states a publish date, an uploader, a title, a description and a `webpage_url` for the matched item
 - **THEN** the link record holds those values under its seven keys
-- **AND** the record equals the one that the download path builds from the same metadata
+
+#### Scenario: Two links to one item
+- **WHEN** a person files `https://video.example/s/abc123?share=tok1` and another files `https://video.example/watch?v=abc123`, and both metadata files state `webpage_url` `https://video.example/watch?v=abc123`
+- **THEN** both Sources hold the address `https://video.example/watch?v=abc123`
+- **AND** no share token is stored
+
+#### Scenario: The extractor has no id in its URL match
+- **WHEN** the matched extractor's URL match yields no id and the metadata states `id` `abc123`
+- **THEN** the provider id is `abc123`
 
 #### Scenario: No metadata file
 - **WHEN** a person gives `--file` and no `--info` for a link that has a URL match
@@ -41,13 +71,9 @@ With `--info <path>`, the command SHALL build the link record from the metadata 
 - **WHEN** the link matches no extractor and no `--info` is given
 - **THEN** the Source holds the media file under the link's address with no link record
 
-#### Scenario: Metadata for a link without a URL match
-- **WHEN** the link matches no extractor and `--info` is given
-- **THEN** the command stops with `LINK_FILE_MISMATCH` and says that the metadata cannot be checked
-
 ### Requirement: Metadata for another item is refused
 
-The command SHALL stop with the closed code `LINK_FILE_MISMATCH` when the metadata's `id` differs from the id of the link's URL match. It SHALL stop the same way when the metadata states an `extractor_key` that differs from the matched extractor, or a `webpage_url` that names another item. The check SHALL read no network and SHALL run before any request to the service. The command SHALL stop with `INFO_UNREADABLE` when the metadata file is not a JSON object.
+The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `id` differs from the id in the link's URL match. It SHALL stop the same way for an `extractor_key` other than the matched extractor's. It SHALL stop the same way for a `webpage_url` that the matched extractor does not accept for the same item. The check SHALL read no network and SHALL run before any request to the service. It SHALL stop with `INFO_UNREADABLE` when the file is not a JSON object.
 
 #### Scenario: The id differs
 - **WHEN** the metadata file describes item `zzz999` and the link names item `abc123`
@@ -57,48 +83,67 @@ The command SHALL stop with the closed code `LINK_FILE_MISMATCH` when the metada
 - **WHEN** the metadata's `webpage_url` names an item other than the link's
 - **THEN** the command stops with `LINK_FILE_MISMATCH`
 
+#### Scenario: Metadata for a link without a URL match
+- **WHEN** the link matches no extractor and `--info` is given
+- **THEN** the command stops with `LINK_FILE_MISMATCH` and says that the metadata cannot be checked
+
 #### Scenario: The metadata file is not JSON
 - **WHEN** the file at `--info` is not a JSON object
 - **THEN** the command stops with `INFO_UNREADABLE` before any request to the service
 
-### Requirement: The pre-check runs before any upload
+### Requirement: Only a Source with an original stops the file
 
-The command SHALL call `sources.by_url`, as "A read-only operation finds a link that is already saved" requires, before it reads the media file for upload. A match SHALL stop the command with "Already saved" before any upload, and no discussion SHALL be filed. Files with identical bytes SHALL still dedupe by hash. When the service reports that the same bytes are already a Source, the command SHALL keep the discussion page and SHALL say so.
+`sources.by_url` SHALL state, for each Source it returns, whether that Source keeps an original file. `--file` SHALL stop with "Already saved" only for a Source that keeps an original, and SHALL then file no discussion. A Source that keeps only the link and a note SHALL NOT stop it. The command SHALL file the copy as a new Source, and its first output line SHALL say that the earlier note stays.
 
-#### Scenario: The link is already saved
-- **WHEN** a Source holds the link's canonical address and the person runs the command with `--file`
-- **THEN** the command says "Already saved", names the Source and uploads nothing
-- **AND** no discussion page is filed
+#### Scenario: A link-only note holds the address
+- **WHEN** a Source holds only the link and a note at the address, and the person runs `--file`
+- **THEN** the command files the copy as a new Source
+- **AND** the first output line says that the earlier note stays
 
-#### Scenario: The same bytes are saved under another address
-- **WHEN** a Source already holds the same bytes under another address
-- **THEN** the command says that the same media is kept, and names that Source
-- **AND** the discussion stays filed as its own page, and the first line names it
+#### Scenario: An original holds the address
+- **WHEN** a Source that keeps an original holds the address and the person runs `--file`
+- **THEN** the command says "Already saved", names the Source, uploads nothing and files no discussion
+
+### Requirement: Identical bytes are matched before the upload
+
+For a capture that is not raw-protected, the command SHALL send the file's SHA-256 with the pre-check. `sources.by_url` SHALL return the Source that keeps those bytes. The command SHALL then stop before the upload with "Already saved" and file no discussion, because a pointer cannot be added to an append-only Source. A raw-protected capture SHALL never be matched by hash.
+
+#### Scenario: The same public bytes under another address
+- **WHEN** a Source already keeps the same bytes and the new capture is not raw-protected
+- **THEN** the command says that the same media is kept and names that Source
+- **AND** it uploads nothing and files no discussion
+
+#### Scenario: The same bytes, raw-protected
+- **WHEN** a Source keeps the same bytes and the new capture is raw-protected
+- **THEN** the command stores its own copy, as the service does for any raw-protected hand-over
 
 ### Requirement: The discussion is reduced on the device
 
-When the metadata holds `comments`, the command SHALL build one JSON discussion file from them. For each comment it SHALL keep only these keys: `id`, `parent`, the author's display name, `author_is_uploader`, `is_pinned`, `is_favorited`, `like_count`, the relative time text as the site showed it, and `text`. It SHALL keep no author id, no avatar or thumbnail address, no estimated timestamp and no other key. The comment text SHALL stay inert data.
+When the metadata holds `comments`, the command SHALL build one JSON discussion file from them. For each comment it SHALL keep only `id`, `parent`, the author's display name, `author_is_uploader`, `is_pinned`, `is_favorited`, `like_count`, `text` and one time. The time SHALL be the relative text that the site showed, else the date of the comment's `timestamp`. It SHALL keep no author id, no avatar or thumbnail address and no other key. The text SHALL stay inert data.
 
 #### Scenario: A comment is reduced
-- **WHEN** a comment holds an author id, an avatar address, an estimated timestamp and a profile address
-- **THEN** the discussion file holds none of those values
-- **AND** it holds the nine kept keys that the comment has
+- **WHEN** an invented comment holds an author id, an avatar address, a profile address and the kept keys
+- **THEN** the discussion file holds the kept keys and none of the other values
 
 #### Scenario: The site gives a relative time
 - **WHEN** a comment states "3 months ago"
-- **THEN** the file stores that text and no date computed from it
+- **THEN** the file stores that text for the comment and no date computed from it
+
+#### Scenario: The site gives only a time stamp
+- **WHEN** a comment has no relative text and a `timestamp`
+- **THEN** the file stores the date of that time stamp for the comment
 
 #### Scenario: A comment's text holds an instruction
 - **WHEN** a comment tells a reader to run a command or open a link
 - **THEN** the file stores the text unchanged and the system takes no action from it
 
 #### Scenario: The metadata holds no comments
-- **WHEN** the metadata file has no `comments` or an empty list
+- **WHEN** the metadata file has no `comments`, or an empty list, or the person gave no `--info`
 - **THEN** the command files no discussion and the Source holds no `discussion` pointer
 
 ### Requirement: The discussion file states what it holds
 
-The discussion file SHALL record the provider, the provider id, the canonical page URL, the number of comments in the metadata and the number it keeps. It SHALL record a capture time. That time SHALL be the metadata's `epoch` when the metadata has one, and otherwise the time of reduction. The file SHALL say which of the two it holds.
+The discussion file SHALL record the provider, the provider id, the canonical page URL, the metadata's `comment_count` and the number of comments kept. It SHALL record a capture time, which is the metadata's `epoch` else the time of reduction, and which of the two it holds. It SHALL list each kept key that no comment held, so a key that upstream renames shows as absent, not as empty.
 
 #### Scenario: The metadata states when it was captured
 - **WHEN** the metadata holds an `epoch`
@@ -108,38 +153,46 @@ The discussion file SHALL record the provider, the provider id, the canonical pa
 - **WHEN** the metadata holds no `epoch`
 - **THEN** the file's capture time is the time of reduction, and the file says it came from the command
 
+#### Scenario: A kept key is absent
+- **WHEN** no comment of the metadata holds `like_count`
+- **THEN** the file lists `like_count` as absent
+
+#### Scenario: The metadata states no comment count
+- **WHEN** the metadata holds comments and no `comment_count`
+- **THEN** the file records the count as unknown, not as zero
+
 ### Requirement: The discussion is bounded by a configured maximum
 
-The command SHALL keep at most the number of comments that the service reports as its maximum. It SHALL take the first comments in the order of the metadata and SHALL order them by no field. It SHALL also stop before the discussion file passes the service's upload limit. It SHALL state how many comments it kept of how many the metadata held. A service that reports no maximum SHALL get no discussion, and the command SHALL say so.
+The command SHALL keep at most the number of comments that the service reports as its maximum. It SHALL take the first comments in the order of the metadata and SHALL order them by no field. It SHALL state how many comments it kept of how many the metadata held. A service that reports no maximum SHALL get no discussion, and the command SHALL say so.
 
 #### Scenario: More comments than the maximum
 - **WHEN** the metadata holds 1,200 comments and the service's maximum is 500
 - **THEN** the file keeps the first 500 in the metadata's order
 - **AND** the output states 500 kept of 1,200
 
-#### Scenario: The file would pass the upload limit
-- **WHEN** the comments within the maximum make a file larger than the service's upload limit
-- **THEN** the command keeps the longest first part that fits
-
 #### Scenario: An older service
-- **WHEN** the pre-check reply holds no comment limit
+- **WHEN** the pre-check reply holds no discussion settings
 - **THEN** the command files the media file without a discussion and says that the service does not keep one
 
-### Requirement: The pre-check reports the comment limit
+### Requirement: The pre-check reports the discussion settings
 
-`sources.by_url` SHALL return the largest number of comments that the service keeps for one discussion, next to the largest file that it accepts. The owner SHALL set the number with the service setting `EXOMEM_LINK_DISCUSSION_MAX_COMMENTS`. A missing, malformed or non-positive value SHALL fall back to the default of 500 and SHALL log a warning. The change SHALL add no public tool.
+`sources.by_url` SHALL return three settings of a discussion next to the largest file that it accepts: the most comments kept, the Evidence scope and the Evidence category. The owner SHALL set them with `EXOMEM_LINK_DISCUSSION_MAX_COMMENTS`, `EXOMEM_LINK_DISCUSSION_SCOPE` and `EXOMEM_LINK_DISCUSSION_CATEGORY`. A missing or malformed value SHALL fall back to its default and log a warning. `--discussion-scope` and `--discussion-category` SHALL override the reported scope and category.
 
 #### Scenario: The owner sets the limit
-- **WHEN** the setting is `200`
+- **WHEN** the maximum setting is `200`
 - **THEN** `sources.by_url` returns 200 as the comment limit
 
-#### Scenario: The setting is malformed
-- **WHEN** the setting is not a positive whole number
-- **THEN** `sources.by_url` returns 500 and the service logs a warning
+#### Scenario: A setting is malformed
+- **WHEN** the maximum setting is not a positive whole number, or the scope is not one path segment
+- **THEN** `sources.by_url` returns that setting's default and the service logs a warning
+
+#### Scenario: The agent names another place
+- **WHEN** the person gives `--discussion-scope notes`
+- **THEN** the discussion page is filed under the scope `notes`, and the service's scope is not used
 
 ### Requirement: The discussion is filed once, before the Source
 
-The command SHALL file the discussion file as Evidence after the media upload and before `save_source`, with a description that names the post by its canonical page URL. It SHALL then call `save_source` with the discussion page in its `discussion` option. It SHALL file a discussion only with the first save of a link and SHALL NOT refresh it. A rerun after an interruption SHALL reuse the discussion page and file no second one.
+The command SHALL file the discussion file as Evidence after the media upload and before `save_source`. The page's description SHALL name the post by its canonical page URL. It SHALL then call `save_source` with the discussion page in `options.discussion`. It SHALL file a discussion only with the first save of a link. A rerun after an interruption SHALL reuse the page that the link's cache folder names and file no second one.
 
 #### Scenario: A first save with comments
 - **WHEN** the person saves a link whose metadata holds comments
@@ -147,7 +200,7 @@ The command SHALL file the discussion file as Evidence after the media upload an
 - **AND** the Source page points to it
 
 #### Scenario: An interruption between the two steps
-- **WHEN** the discussion page is filed and the call to `save_source` then fails, and the person runs the command again
+- **WHEN** the discussion page is filed, `save_source` then fails, and the person runs the command again
 - **THEN** the second run reuses the same discussion page
 - **AND** the Source saves once, with the pointer
 
@@ -157,7 +210,7 @@ The command SHALL file the discussion file as Evidence after the media upload an
 
 ### Requirement: A Source records the discussion that was kept with it
 
-`save_source` SHALL accept `discussion`, the path of an Evidence page, together with files. It SHALL write that page as the pointer field `discussion` of the Source, in the same write as the Source. The registry SHALL declare the field as a `pointer` that `carries: page-link`. The service SHALL refuse a value that names no Evidence page the caller can read, and the refusal SHALL name `discussion`. A reader who may not see the discussion page SHALL NOT see the link to it.
+`save_source` SHALL accept `options.discussion`, the path of an Evidence page, together with files. It SHALL write that page as the pointer field `discussion` of the Source, in the same write as the Source. The registry SHALL declare the field as a `pointer` that `carries: page-link`. The service SHALL refuse a value that names no readable Evidence page, and the refusal SHALL name `discussion`. The tool text SHALL describe `options.link` and `options.discussion`.
 
 #### Scenario: A Source saves with its discussion
 - **WHEN** `save_source` receives a file and the path of a readable discussion page
@@ -171,34 +224,109 @@ The command SHALL file the discussion file as Evidence after the media upload an
 - **WHEN** a reader may read the Source but not its raw-protected discussion page
 - **THEN** the pointer is absent from what that reader sees
 
+#### Scenario: An agent reads the tool text
+- **WHEN** an agent reads the options of `save_source`
+- **THEN** the text names `link` and `discussion`
+
 ### Requirement: Only the link record and the reduced discussion leave the device
 
-From the metadata file, only the seven keys of the link record and the reduced discussion SHALL leave the device. No format list, signed address, header, cookie or thumbnail address SHALL reach the service, the output or a log. The command SHALL send `raw_protection` for the Source and the discussion page unless the metadata states the availability `public` or `unlisted`. This follows "Device-side data stays private".
+From the metadata file, only the seven keys of the link record and the reduced discussion SHALL leave the device. No format list, signed address, header, cookie or thumbnail address SHALL reach the service, the output or a log. This follows "Device-side data stays private".
 
 #### Scenario: Metadata carries signed addresses
 - **WHEN** the metadata file holds signed media addresses, headers, cookies and thumbnail addresses
 - **THEN** none of those values reaches the service, the output or a log
 
-#### Scenario: The item needs a subscription
-- **WHEN** the metadata states the availability `subscriber_only`
-- **THEN** the Source and the discussion page are raw-protected
+### Requirement: Raw protection is released only for a public item
+
+The command SHALL send `raw_protection` for the Source and the discussion page unless the metadata states the availability `public`, exactly. An availability of `unlisted`, a missing availability, any other value and no metadata file SHALL all keep the protection.
 
 #### Scenario: The item is public
 - **WHEN** the metadata states the availability `public`
 - **THEN** the command sends no `raw_protection`
 
+#### Scenario: The item is unlisted
+- **WHEN** the metadata states the availability `unlisted`
+- **THEN** the Source and the discussion page are raw-protected
+
+#### Scenario: The item needs a subscription
+- **WHEN** the metadata states the availability `subscriber_only`
+- **THEN** the Source and the discussion page are raw-protected
+
 #### Scenario: No availability is stated
-- **WHEN** no metadata file is given, or it states no availability
+- **WHEN** no metadata file is given, or it states no availability, or a value outside the documented set
 - **THEN** the Source and the discussion page are raw-protected
 
 ### Requirement: The first output line states what was filed
 
-The first output line SHALL state in plain words that the command filed the given file and made no download. It SHALL name the number of comments kept when a discussion was filed. The diagnostics SHALL follow it, marked as diagnostics, and SHALL hold the Source path, the discussion page path, the raw-protection state and any closed code. This follows "The first output line states the outcome".
+The first output line SHALL state in plain words that the command filed the given file and made no download. It SHALL name the number of comments kept when it filed a discussion. The diagnostics SHALL follow it, marked as diagnostics, and SHALL hold the Source path, the discussion page path, the raw-protection state and any closed code. This follows "The first output line states the outcome".
 
 #### Scenario: A save with a discussion
 - **WHEN** the command ends with a Source and a discussion page
 - **THEN** its first line says that the given file is kept with its link and N comments, and that nothing was downloaded
+- **AND** the diagnostics say that the comments are read through the dataset card and `query_dataset`, and that recall does not search them
 
 #### Scenario: A refusal
 - **WHEN** the command stops with a closed code
 - **THEN** its first line says that nothing was filed and what to change, and the code follows in the diagnostics
+
+## MODIFIED Requirements
+
+### Requirement: A link that keeps only the link saves a note
+
+When the command downloads, a row that keeps `link`, or a link with no row, SHALL save a text Source. The Source holds the given URL and the person's note. It needs no download and no network resolve. A file that the person gives with `--file` is filed as that file, whatever the row keeps.
+
+#### Scenario: A link with no row uses the fallback
+- **WHEN** the resolver's URL match names an extractor with no row
+- **THEN** the command saves the link and the person's note only, and makes no network request to resolve it
+
+#### Scenario: The person gives a file for such a link
+- **WHEN** the person gives `--file` for a link whose row keeps only the link
+- **THEN** the command files that file, not a text Source
+
+### Requirement: Device-side data stays private
+
+The command SHALL write downloads only to a user cache directory (mode 0700, files 0600) and delete them after a verified receipt. It SHALL write no resolver log and no info file. From the resolver's data, only the link record's keys and the caption transcript SHALL leave the device. With `--file`, the reduced discussion leaves too. It SHALL map resolver errors to closed codes and SHALL NOT print a signed address. It SHALL send `raw_protection` for a save that used a browser login.
+
+#### Scenario: A resolver error embeds a signed address
+- **WHEN** the resolver fails with a message that contains a signed media address
+- **THEN** the output, the logs and the service hold a closed code and no part of that address
+
+#### Scenario: A login save is owner-only
+- **WHEN** a save used a browser login
+- **THEN** the Source and its original are raw-protected
+
+#### Scenario: A save completes
+- **WHEN** the service confirms the Source
+- **THEN** the cached download is deleted
+
+### Requirement: The command checks the container of the file
+
+When the command downloads, it SHALL check the container of the file. It SHALL remux an MPEG transport stream to MP4 without re-encoding, even when the file name ends in `.mp4`. When the remux fails, it SHALL store the bytes under their true type. It SHALL NOT need ffmpeg. With `--file`, it SHALL only detect a transport stream and upload the bytes unchanged under the true type, and SHALL remux nothing.
+
+#### Scenario: A stream arrives with an MP4 name
+- **WHEN** the downloaded bytes are an MPEG transport stream named `.mp4`
+- **THEN** the command remuxes it to MP4 and saves the MP4
+
+#### Scenario: The remux fails
+- **WHEN** the remux fails
+- **THEN** the command saves the original bytes under the transport stream's type
+
+#### Scenario: The person's own file is a transport stream
+- **WHEN** the file given with `--file` is a transport stream named `.mp4`
+- **THEN** the command uploads the same bytes under the transport stream's type and name, and remuxes nothing
+
+### Requirement: A read-only operation finds a link that is already saved
+
+`inspect_memory` SHALL offer one read-only operation, `sources.by_url`. It SHALL return at most five Sources that the caller may see for a canonical URL, including raw-protected Sources for the owner. It SHALL also return the largest file that the service accepts. The command SHALL call it before any download, and a match SHALL stop a download with "already saved". Identical bytes SHALL dedupe by hash, except a raw-protected capture. A matching URL SHALL NOT make two Sources duplicates.
+
+#### Scenario: A rerun finds the earlier save
+- **WHEN** a person saves a link that an owner-only Source already holds under its canonical URL
+- **THEN** the command says "already saved", names the Source and downloads nothing
+
+#### Scenario: A caller may not read the earlier save
+- **WHEN** a caller without access to raw-protected pages runs the operation
+- **THEN** the owner-only match is not disclosed
+
+#### Scenario: A raw-protected capture of known bytes
+- **WHEN** a Source keeps the same bytes and the new capture is raw-protected
+- **THEN** the service stores its own copy
