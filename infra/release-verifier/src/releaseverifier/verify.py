@@ -1,8 +1,10 @@
 """One candidate image: fetch its family bundle, check it with gh, and report one of three outcomes.
 
 Verified: the signed proof holds, so the image may join the record. Pending: the proof or the image is not
-there yet, or a read failed, so the next run tries again and nothing is said. Refused: a proof is there and does
-not hold, so the run names the image and ends non-zero. A missing proof is never a refusal, because every tag
+there yet, or a registry or tag read failed, so the next run tries again and nothing is said. Refused: a proof is
+there and any part of its check failed, so the run names the image and ends non-zero. That includes a `gh`
+failure of any cause, such as an outage of Sigstore, because `gh`'s error text is never read to tell causes
+apart; the logged reason carries it for the operator. A missing proof is never a refusal, because every tag
 exists before its image and attestation are published.
 """
 

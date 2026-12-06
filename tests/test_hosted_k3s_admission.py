@@ -2277,21 +2277,27 @@ def test_image_admission_runtime_release_verifier_refuses_a_proof_signed_for_ano
 def test_image_admission_runtime_release_verifier_appends_a_verified_release_and_nothing_else(
     release_verifier: ReleaseVerifierProof,
 ) -> None:
-    """Task 4.2a: the CronJob's own Job verifies the published release with real gh and appends its digest."""
-    cron_job = release_verifier.cron_job([{"repository": RELEASE_CLOUD_IMAGE.split("@")[0], "builder": RELEASE_BUILDER}])
+    """Task 4.2a: the CronJob's own Job verifies the published release with real gh and appends its digest, and
+    writes no entry that is not a release of the listed repository at or above the floor."""
+    repository = RELEASE_CLOUD_IMAGE.split("@")[0]
+    cron_job = release_verifier.cron_job([{"repository": repository, "builder": RELEASE_BUILDER}])
     release_verifier.start(cron_job, "release-217")
 
-    # Candidates run oldest first and each append is its own patch, so a later release cannot hide this one.
-    deadline = time.monotonic() + 330
-    images = release_verifier.record()["images"]
-    while RELEASE_CLOUD_IMAGE not in images and time.monotonic() < deadline:
-        time.sleep(3)
-        images = release_verifier.record()["images"]
+    # The Job ends inside its own deadline, so the record is final when it does. Newer releases join the
+    # candidates over time, so the test judges the shape of every new entry, not a fixed list.
+    release_verifier.outcome("release-217", seconds=330)
     release_verifier.log("release-217")
-
     record = release_verifier.record()
+
     assert record["images"].get(RELEASE_CLOUD_IMAGE) == RELEASE_VERSION
     assert record["images"][SEED_IMAGE] == SEED_VERSION and record["floor"] == RELEASE_VERSION
+    added = {key: version for key, version in record["images"].items() if key != SEED_IMAGE}
+    floor = tuple(int(part) for part in RELEASE_VERSION.split("."))
+    assert all(key.startswith(f"{repository}@") for key in added), added
+    assert all(tuple(int(part) for part in version.split(".")) >= floor for version in added.values()), added
+    # A release below the floor is signed too, and the verifier must not look at it.
+    assert PREVIOUS_CLOUD_IMAGE not in added
+    assert len(set(added.values())) == len(added), "two entries for one release"
 
 
 @requires_admission_runtime
@@ -2351,7 +2357,7 @@ def test_image_admission_runtime_release_verifier_may_append_only_from_a_listed_
 
 @requires_admission_runtime
 @pytest.mark.timeout(900)
-def test_image_admission_runtime_cellctl_cannot_run_as_the_verifier_or_widen_what_it_may_append(
+def test_image_admission_runtime_release_verifier_is_out_of_cellctls_reach(
     release_verifier: ReleaseVerifierProof,
 ) -> None:
     """Task 4.2a: cellctl's own rights give it no Pod, token or CronJob in the verifier's namespace, and no write to

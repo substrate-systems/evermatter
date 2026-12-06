@@ -286,7 +286,7 @@ Keep the image qualification record and admission bindings outside the Helm rele
 5. Account for live Pods, older revisions and pending Jobs. Drain any unqualified workload before enabling closed workload enforcement.
 6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources. It also waits until no Kyverno webhook rule selects a cell Pod, StatefulSet or Job. If a rule stays, the command stops: wait until `deployment/kyverno-admission-controller` is Ready, then rerun it. Start no cell create or upgrade while a rule stays on a Ready Kyverno.
 
-The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. While the backup retention floor is set, the upgrade command also refuses any render that lacks `CELLCTL_ENFORCE_POD_TEMPLATES=true`, because the floor alone does not close the Pod template, and the chart's closed templates (`cellOperations.enforcePodTemplates`, off by default) keep injected code out of the containers that hold a repository credential. A manual `helm rollback` skips that check, so roll back by hand only to a revision with `cellOperations.enforcePodTemplates` on. The CI job "Scoped image admission runtime" proves that cell creation, Pod replacement, an upgrade, a rollback, a backup and a scratch restore are admitted while Kyverno is down. It does not prove image pulls or serving. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
+The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. While the backup retention floor is set, the upgrade command also refuses any render that lacks `CELLCTL_ENFORCE_POD_TEMPLATES=true`, because the floor alone does not close the Pod template, and the chart's closed templates (`cellOperations.enforcePodTemplates`, off by default) keep injected code out of the containers that hold a repository credential. A manual `helm rollback` skips that check, so roll back by hand only to a revision with `cellOperations.enforcePodTemplates` on. The CI job "Scoped image admission runtime" checks that cell creation, Pod replacement, an upgrade, a cell rollback, a backup and a scratch restore are admitted while Kyverno is down. It does not check image pulls, serving, a platform rollback or a failed platform upgrade with Kyverno down. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
 
 The release verifier adds an image only after its published proof qualifies. The signed family proof must name the release tag, the tag's commit, the release workflow and the builder of the configured repository pair. A desired image awaiting qualification leaves the current cell serving.
 
@@ -333,7 +333,15 @@ The release verifier is a CronJob in `exomem-release-policy` that runs every fiv
 
 A failed Job alerts nobody. The one alert is the cloud-deploy canary: a release whose image the verifier never records fails the canary when `CLOUD_DEPLOY_POLL_TIMEOUT_SECONDS` ends (3600 seconds by default). When that happens, read the newest failed Job's log.
 
-- A line that starts `refused` names an image whose proof does not hold, and why. Do not add that image to the record by hand until you know the cause.
+- A line that starts `refused` names an image and the reason that its check failed. Any `gh` failure counts as a refusal, including a failed read of Sigstore's trusted root or log, so the cause can be an outage and not a forged proof. Check the Sigstore status, then run the check again: delete the last retry Job, if one exists, and create a new one. A refusal that repeats with the same reason on a healthy Sigstore is a proof that does not hold: do not add that image to the record by hand until you know the cause.
+
+  ```bash
+  kubectl -n exomem-release-policy delete job release-verifier-retry --ignore-not-found
+  ```
+
+  ```bash
+  kubectl -n exomem-release-policy create job --from=cronjob/release-verifier release-verifier-retry
+  ```
 - A line that starts `failed` names an entry that the API server refused. A full record (1024 entries) refuses every entry. Raise the floor to drop the old ones, as the next section says. The same line also appears when the repository list or the policy refuses the entry.
 - A line that starts `pending` is normal. A release's tag exists before its image and proof, and the next run tries again.
 

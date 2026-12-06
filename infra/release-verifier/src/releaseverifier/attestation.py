@@ -79,6 +79,7 @@ def verify_bundle(gh: str, claim: Claim, bundle: bytes) -> None:
         except OSError as error:
             raise BundleRefused(f"gh could not run: {error}") from error
     if result.returncode != 0:
+        # Every non-zero exit is a refusal: telling an outage from a forgery would mean matching gh's error text.
         raise BundleRefused(f"gh refused the bundle: {result.stderr.strip()[-_REASON_TAIL:]}")
     _check_statements(claim, result.stdout)
 
