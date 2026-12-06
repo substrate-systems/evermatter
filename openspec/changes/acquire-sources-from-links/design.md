@@ -172,6 +172,8 @@ Retries:
 - The service retries only after a connection reset, or after a 429 or 503 whose `Retry-After` is at most 30 seconds.
 - It retries at most 3 times.
 - It never retries any other failure.
+- On a personal server, the acquisition thread runs the retries.
+- On Cloud, the broker runs the retries inside the single use of one grant, and all of them before the grant's window ends. The cell presents each grant once and never retries with it.
 
 ### D9. Where the fetch runs
 
@@ -197,7 +199,7 @@ The `acquire` grant has these claims:
 | `issued_ms` | the issue time, as in today's grants |
 | `exp` | 15 minutes after `issued_ms` |
 
-Each grant is single-use, keyed on `jti`, as today. The broker keeps its check that refuses a grant issued before the broker started. After a broker restart, a queued job whose grant predates the restart ends `failed` "the service restarted; call again", with a retry hint.
+Each grant is single-use, keyed on `jti`, as today. The broker runs the narrow retries of D8 inside that one use, so the cell never presents a grant twice. The broker keeps its check that refuses a grant issued before the broker started. After a broker restart, a queued job whose grant predates the restart ends `failed` "the service restarted; call again", with a retry hint.
 
 The broker checks `exp` only when it starts the fetch, so a job may wait in the cell's lane inside that window. The grant carries no other URL. The broker derives and fetches `robots.txt` and `/.well-known/tdmrep.json` itself, for the URL's origin and for the final origin after redirects. The cell sends its row's `max_bytes`, which is smaller. The broker enforces the smaller of the two values while it streams and aborts the fetch over it.
 

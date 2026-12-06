@@ -200,7 +200,7 @@ The service SHALL map the fetcher's errors as follows. Over the size cap SHALL b
 
 ### Requirement: Retries are narrow
 
-The service SHALL retry a fetch only after a connection reset, or after a 429 or 503 whose `Retry-After` is at most 30 seconds. It SHALL retry at most three times. It SHALL NOT retry any other failure.
+The service SHALL retry a fetch only after a connection reset, or after a 429 or 503 whose `Retry-After` is at most 30 seconds. It SHALL retry at most three times. It SHALL NOT retry any other failure. On a personal server, the acquisition thread SHALL run the retries. On Cloud, the broker SHALL run them, as the single-use grant requires.
 
 #### Scenario: A short throttle
 - **WHEN** a site answers 503 with `Retry-After: 5`
@@ -278,7 +278,11 @@ On Cloud, the gateway SHALL sign an `acquire` grant under the same trigger as th
 
 ### Requirement: An acquire grant is single-use
 
-Each `acquire` grant SHALL be single-use, keyed on its `jti`, as today's grants are. The broker SHALL keep refusing a grant issued before the broker started. After a broker restart, a queued job whose grant predates the restart SHALL end `failed` with "the service restarted; call again" and a retry hint.
+Each `acquire` grant SHALL be single-use, keyed on its `jti`, as today's grants are. The cell SHALL present each grant once and SHALL NOT retry with it. The broker SHALL run the narrow retries inside that one use, before the grant's window ends. The broker SHALL keep refusing a grant issued before the broker started. After a broker restart, a queued job whose grant predates the restart SHALL end `failed` with "the service restarted; call again" and a retry hint.
+
+#### Scenario: A connection reset under one grant use
+- **WHEN** the origin resets the connection during a broker fetch for an `acquire` grant
+- **THEN** the broker fetches again under the same grant use, and the cell presents no grant a second time
 
 #### Scenario: A replayed grant
 - **WHEN** a cell presents an `acquire` grant whose `jti` the broker has already used
