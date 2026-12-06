@@ -1050,6 +1050,11 @@ def test_the_floor_raise_refuses_a_needed_image_and_confirms_enforcement_after_t
 
         _wait_for_admission_policy(k3s, IMAGE_POLICY, ["create", "-f", "-"], documents=[
             _statefulset("probe", managed, f"ghcr.io/fixture/cell@sha256:{'9' * 64}")])
+        # The census reads every admitted namespace, and a rerun at the held floor counts any image that no record
+        # holds as removed. Earlier cases in this module leave workloads in such namespaces, so start from none.
+        for label in ("exomem.io/cloud-cell", "exomem.io/scratch-of"):
+            for namespace in _kubectl(k3s, ["get", "namespaces", "-l", label, "-o", "name"]).stdout.split():
+                _kubectl(k3s, ["delete", "statefulsets,jobs", "--all", "-n", namespace.split("/")[1], "--wait=false"], check=False)
         # Everything below is created while the old image is still qualified. A stopped cell, a suspended scratch Job
         # and a cell on a kept image whose upgrade hold names the old one as its rollback image each still need it.
         annotated = _statefulset("annotated", managed, kept)
@@ -1099,10 +1104,13 @@ def test_the_floor_raise_refuses_a_needed_image_and_confirms_enforcement_after_t
         bare = {**old_pod, "spec": {"containers": [{"name": "cell", "image": kept}]}}
         bare_result = _kubectl(k3s, ["create", "-f", "-", "--dry-run=server"], documents=[bare], check=False)
         assert bare_result.returncode and "violates PodSecurity" in bare_result.stderr, _errors(bare_result)
-        # A rerun at the held floor still proves admission before it exits 0: nothing was removed this time, so it
-        # probes with an image that the record does not hold.
+        # A rerun at the held floor proves admission only with a removed image. Nothing names one now, so it claims
+        # nothing and asks for --probe; with the old image, the real policy refuses it and the rerun exits 0.
         rerun_code, rerun = tool.raise_floor(["0.224.0"], runner)
-        assert rerun_code == 0 and rerun[0].startswith("The floor is already 0.224.0. Admission refuses"), rerun
+        assert rerun_code == 2 and rerun[0].startswith("Record raised, enforcement of the removed set unconfirmed"), rerun
+        probe_code, probed = tool.raise_floor(["0.224.0", "--probe", old], runner)
+        assert probe_code == 0 and probed[0] == ("The floor is 0.224.0. Admission refuses the removed images and admits the "
+                                                 "kept ones. No workload or recovery names a removed image."), probed
     finally:
         _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", IMAGE_POLICY, "exomem-qualify-scratch-cell-images",
                        "--ignore-not-found"], check=False)

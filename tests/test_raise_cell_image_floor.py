@@ -26,6 +26,11 @@ OLD = "ghcr.io/example/cell@sha256:" + "1" * 64  # version 1.2.0
 MID = "ghcr.io/example/cell@sha256:" + "2" * 64  # version 1.3.0
 NEW = "ghcr.io/example/cell@sha256:" + "3" * 64  # version 1.4.0
 FOREIGN = "ghcr.io/example/other@sha256:" + "9" * 64  # not in the record
+
+
+def tagged(image: str, release: str) -> dict[str, str]:
+    """The image history's row for an image: its digest and its release tag."""
+    return {image.rsplit("@", 1)[1]: release}
 MANIFEST = """\
 apiVersion: apps/v1
 kind: Deployment
@@ -94,8 +99,12 @@ class Cluster:
         self.statefulsets: list[dict] = []
         self.jobs: list[dict] = []
         # What the control database holds; a string is the error that a failed read returns.
-        self.targets: dict | str = {"cell_image": None, "desired_images": [], "observed_images": {}, "last_good_image": None}
-        self.removed_admitted_for = 0  # dry-run creates of a removed image that the API server still admits
+        self.targets: dict | str = {"cell_image": None, "desired_images": [], "observed_images": {}, "last_good_image": None,
+                                    "image_releases": {}}
+        # The API server reads a raised record late. For this many dry-run creates it still judges by the record from
+        # before the patch, and an image outside that record is refused as it always is.
+        self.stale_for = 0
+        self.stale_images: set[str] = set()
         self.after_patch = lambda: None
         self.calls: list[list[str]] = []
         self.patches: list[dict] = []
@@ -141,6 +150,7 @@ class Cluster:
         if "patch" in argv:
             self.patches.append(json.loads(stdin))
             if self.patch_error is None or self.patch_applies:
+                self.stale_images = set(self.record["spec"]["images"])
                 change = self.patches[-1]["spec"]
                 self.record["spec"]["floor"] = change["floor"]
                 for image in change["images"]:  # the command deletes each removed image with a null
@@ -179,8 +189,8 @@ class Cluster:
                 return Completed(1, "", f"unable to create new content in namespace {namespace} because it is being terminated")
             if image in self.record["spec"]["images"]:
                 return ok("pod/cell-image-floor-probe")
-            if self.removed_admitted_for > 0:
-                self.removed_admitted_for -= 1
+            if self.stale_for > 0 and image in self.stale_images:
+                self.stale_for -= 1
                 return ok("pod/cell-image-floor-probe")
             return Completed(1, "", DENIAL)
         raise AssertionError(f"the fake cluster does not answer {argv}")
@@ -251,7 +261,7 @@ def test_a_workload_in_a_namespace_that_no_binding_admits_is_ignored(cluster: Cl
 
 
 def test_enforcement_unconfirmed_when_admission_keeps_admitting_a_removed_image(cluster: Cluster) -> None:
-    cluster.removed_admitted_for = 10**6
+    cluster.stale_for = 10**6
     clock = Clock()
     code, lines = raise_to(cluster, clock=clock)
     assert code == 2
@@ -261,12 +271,12 @@ def test_enforcement_unconfirmed_when_admission_keeps_admitting_a_removed_image(
 
 
 def test_a_probe_after_an_unconfirmed_raise_polls_again_and_changes_nothing(cluster: Cluster) -> None:
-    cluster.removed_admitted_for = 10**6
+    cluster.stale_for = 10**6
     code, lines = raise_to(cluster)
     assert code == 2
     retry = next(line for line in lines if line.startswith("Probe again with: "))
     assert retry.endswith(f"raise_cell_image_floor.py 1.3.0 --probe {OLD}")
-    cluster.removed_admitted_for = 0
+    cluster.stale_for = 0
     code, lines = raise_to(cluster, "1.3.0", probe=OLD)
     assert code == 0 and lines[0].startswith("The floor is 1.3.0")
     assert len(cluster.patches) == 1, "a probe must not patch the record again"
@@ -350,19 +360,46 @@ def test_the_database_is_read_by_a_one_off_pod_built_from_the_live_deployment(cl
 @pytest.mark.parametrize("probe", [None, OLD])
 def test_a_rerun_and_a_probe_warn_about_a_database_image_that_the_record_does_not_hold(cluster: Cluster, probe: str | None) -> None:
     assert raise_to(cluster)[0] == 0
-    cluster.targets.update(cell_image=MID, last_good_image=OLD)
+    cluster.targets.update(cell_image=MID, last_good_image=OLD, image_releases=tagged(OLD, "v1.2.0"))
     code, lines = raise_to(cluster, probe=probe)
     assert code == 0
     (warning,) = [line for line in lines if line.startswith("warning:")]
-    assert "last good image" in warning and OLD in warning and "not in the record" in warning
+    assert "last good image" in warning and OLD in warning and "not in the record" in warning and "1.2.0" in warning
 
 
-def test_a_rerun_lists_an_image_the_record_never_held_as_a_note_not_a_blocker(cluster: Cluster) -> None:
+def test_a_rerun_at_the_held_floor_lists_a_recent_unrecorded_image_as_a_note_not_a_blocker(cluster: Cluster) -> None:
     assert raise_to(cluster)[0] == 0
     cluster.statefulsets = [statefulset("cell-a", FOREIGN)]
-    code, lines = raise_to(cluster)
-    assert code == 0 and lines[0].startswith("The floor is already 1.3.0")
+    cluster.targets.update(cell_image=FOREIGN, image_releases=tagged(FOREIGN, "v1.4.0"))
+    # A release at or above the floor that the verifier has not recorded yet waits for qualification.
+    code, lines = raise_to(cluster, probe=OLD)
+    assert code == 0 and lines[0].startswith("The floor is 1.3.0")
+    assert not any(line.startswith("warning:") for line in lines)
     assert any(line.startswith("note:") and "cell-a" in line and FOREIGN in line for line in lines)
+    (waiting,) = [line for line in lines if line.startswith("note: the fleet cell image")]
+    assert "release verifier" in waiting and "kept image" not in waiting
+
+
+def test_a_rerun_at_the_held_floor_refuses_a_workload_on_an_image_below_the_floor(cluster: Cluster) -> None:
+    assert raise_to(cluster)[0] == 0
+    cluster.statefulsets = [statefulset("cell-a", OLD)]
+    cluster.targets.update(image_releases=tagged(OLD, "v1.2.0"))
+    code, lines = raise_to(cluster)
+    assert code == 2 and lines[0].startswith("Record raised, but workloads or recoveries still name a removed image")
+    assert "cell-a" in lines[1] and OLD in lines[1] and "version 1.2.0" in lines[1]
+
+
+@pytest.mark.parametrize("history", ["no release", "unreadable"])
+def test_a_rerun_counts_an_image_of_unknown_release_as_removed_and_says_so(cluster: Cluster, history: str) -> None:
+    assert raise_to(cluster)[0] == 0
+    cluster.statefulsets = [statefulset("cell-a", FOREIGN)]
+    if history == "unreadable":
+        cluster.targets = "asyncpg.exceptions.ConnectionDoesNotExistError"
+    code, lines = raise_to(cluster)
+    assert code == 2 and lines[0].startswith("Record raised, but workloads or recoveries still name a removed image")
+    assert "release unknown, treated as removed" in lines[1]
+    if history == "unreadable":
+        assert any("counts as removed" in line and "unknown" in line for line in lines)
 
 
 def test_a_raise_that_removes_every_image_refuses_and_names_the_wait(cluster: Cluster) -> None:
@@ -450,14 +487,19 @@ def test_a_rerun_after_an_unknown_patch_outcome_confirms_admission_before_it_exi
     code, lines = raise_to(cluster)
     assert code == 2 and "unknown" in lines[0]
     assert not any("Nothing changed" in line for line in lines)
-    # The server applied the patch, so the rerun finds the floor already raised. It must still confirm admission.
+    assert any(f"--probe {OLD}" in line for line in lines), "the rerun needs a removed image, and this run names one"
+    # The server applied the patch but still judges by the old record. No workload or database row names a removed
+    # image, and an image that no record holds is refused by every record, so the rerun has nothing to prove with.
     cluster.record_unreadable_after_patch = False
-    cluster.removed_admitted_for = 10**6
+    cluster.stale_for = 10**6
     code, lines = raise_to(cluster)
+    assert code == 2 and lines[0].startswith("Record raised, enforcement of the removed set unconfirmed")
+    assert "--probe IMAGE" in lines[1] and not cluster.created_in, "nothing was probed, so nothing is claimed"
+    code, lines = raise_to(cluster, probe=OLD)
     assert code == 2 and lines[0].startswith("Record raised, enforcement unconfirmed")
-    cluster.removed_admitted_for = 0
-    code, lines = raise_to(cluster)
-    assert code == 0 and lines[0].startswith("The floor is already 1.3.0")
+    cluster.stale_for = 0
+    code, lines = raise_to(cluster, probe=OLD)
+    assert code == 0 and lines[0].startswith("The floor is 1.3.0")
     assert len(cluster.patches) == 1, "the rerun must not patch again"
 
 

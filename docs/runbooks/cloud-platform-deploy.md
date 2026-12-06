@@ -314,10 +314,10 @@ The command reads the database through a one-off Pod that copies the live `cellc
 read works while `cellctl` is scaled to 0. It reads before the patch and again for the report, and it deletes the Pod each
 time. To check the four images by hand, when the targets are unknown:
 
-1. Run the query that lists every image that can start a cell.
+1. Run the query that lists every image that can start a cell, with its release from the image history.
 
    ```bash
-   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT 'fleet cell_image' AS source, value AS image FROM exomem_cloud_settings WHERE key = 'cell_image' UNION SELECT 'last_good_image', last_good_image FROM exomem_cloud_rollout WHERE id = 1 UNION SELECT 'desired_image', desired_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted' UNION SELECT 'observed_image', observed_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted' ORDER BY 1, 2"
+   psql "$EXOMEM_CELLCTL_DSN" --command "WITH images AS (SELECT 'fleet cell_image' AS source, value #>> '{}' AS image FROM exomem_cloud_settings WHERE key = 'cell_image' UNION SELECT 'last_good_image', last_good_image FROM exomem_cloud_rollout WHERE id = 1 UNION SELECT 'desired_image', desired_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted' UNION SELECT 'observed_image', observed_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted') SELECT images.source, images.image, history.release_tag FROM images LEFT JOIN exomem_cloud_image_history history ON regexp_replace(history.image, '^.*@', '') = regexp_replace(images.image, '^.*@', '') ORDER BY 1, 2"
    ```
 
 2. List the images that the record keeps.
@@ -326,9 +326,13 @@ time. To check the four images by hand, when the targets are unknown:
    kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'
    ```
 
-3. Move each image of step 1 that step 2 does not list onto a kept image, as step 1 of the raise says.
+3. Move each image of step 1 that step 2 does not list onto a kept image, as step 1 of the raise says, when its
+   `release_tag` is empty or below the floor. Before you change a StatefulSet's image by hand, confirm a current backup of
+   that cell: a change by hand gets no pre-upgrade backup or barrier check. Leave an image at or above the floor that
+   step 2 does not list. It waits for the release verifier to record it.
 
-Expected result: every image of step 1 appears in the record, or the row that holds it is empty.
+Expected result: every image of step 1 appears in the record, has a `release_tag` at or above the floor, or sits in an
+empty row.
 
 When the first line starts with `Refused`, the command changed nothing in this run. Each listed item names its next action.
 
@@ -343,12 +347,22 @@ Expected result: the command raises the floor, and `cellctl` runs at its noted r
 
 When the first line starts with `The patch call failed`, the command could not read the record afterwards, so it does
 not know whether the floor was raised. A line that says the record still holds the old floor means it was not raised.
+The output also names one image that the raise removes.
 
 1. Run the command again with the same floor. It reads the record first.
 2. Read the first line. `The floor is already X.Y.Z` means the earlier patch took effect.
+3. If the first line starts with `Record raised, enforcement of the removed set unconfirmed`, nothing names a removed image, so nothing was probed. Run the command again with `--probe IMAGE`, using the image that the first run named.
+4. If no earlier output names one, list the image history and pick an image whose release is below the floor and that `kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'` no longer lists.
 
-Expected result: the second run probes admission with an image that the record does not hold, then prints
-`The floor is already X.Y.Z. Admission refuses images that the record does not hold and admits the kept ones.`
+   ```bash
+   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT image, release_tag FROM exomem_cloud_image_history WHERE release_tag IS NOT NULL ORDER BY release_tag"
+   ```
+
+Expected result: the run probes admission with a removed image, then prints
+`The floor is already X.Y.Z. Admission refuses the removed images and admits the kept ones.`, or `The floor is X.Y.Z.` after a
+`--probe`. At the held floor, an image that the record does not hold counts as removed when its release in the image
+history is below the floor or unknown. A workload that names one makes the command exit 2 with its next action.
+An image at or above the floor that the verifier has not recorded yet only appears as a `note:` line.
 
 When the first line starts with `Record raised, but workloads or recoveries still name a removed image`, the floor is
 raised and admission refuses each listed item. A compromised `cellctl` that moved a cell onto a removed image during
