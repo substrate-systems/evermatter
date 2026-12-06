@@ -40,6 +40,13 @@ _EDITIONS = {
 # the marketplace, and it keeps the release placeholder in its skills and manifest so a
 # release cut does not change it; the installed server fills in its own release.
 _PACKAGED_SOURCE = Path("src/exomem/_plugins")
+# Gemini CLI's gallery lists a repository whose root holds `gemini-extension.json`, and it
+# loads an extension's skills only from the `skills/` folder beside that manifest, so the
+# extension is generated at the repository root. It keeps the release placeholder in its
+# skill text: the only per-release value is the manifest's `version`, which release-please
+# bumps like `server.json`, so a release cut regenerates nothing else.
+GEMINI_MANIFEST = "gemini-extension.json"
+GEMINI_SKILLS = "skills"
 PACKAGED_EDITION_DIR = Path(__file__).parent / "_plugins"
 # Claude's directory policy fixes this closed set of admitted file types; a licence,
 # readme and .gitignore are admitted by name. ICO is omitted: the published checklist
@@ -229,8 +236,38 @@ def _claude_hooks(root: Path, target: Path) -> None:
     )
 
 
+def _build_gemini_extension(definition: dict, version: str, target: Path) -> None:
+    """Write the Gemini CLI extension: the Cloud server and the core skill, one source each."""
+    target.mkdir(parents=True, exist_ok=True)
+    skills = target / GEMINI_SKILLS
+    if skills.exists():
+        shutil.rmtree(skills)
+    manifest = {
+        "name": definition["name"],
+        "version": version,
+        "description": definition["claude_summary"],
+        # `type: "http"` selects streamable HTTP; Gemini CLI's validator marks the older
+        # `httpUrl` spelling deprecated. Gemini CLI discovers OAuth and registers itself
+        # dynamically on the server's first 401, so the entry names no client or scope.
+        "mcpServers": {
+            definition["server_key"]: {"type": "http", "url": definition["resource"]}
+        },
+    }
+    (target / GEMINI_MANIFEST).write_bytes(_json_bytes(manifest))
+    payload = package_skills.skill_payload(
+        workflow_skills.CORE_SKILL_NAME, release=package_skills.RELEASE_PLACEHOLDER
+    )
+    for relative, content in payload.items():
+        path = skills / workflow_skills.CORE_SKILL_NAME / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8", newline="\n")
+
+
 def build_packages(
-    root: Path, output: Path | None = None, package_output: Path | None = None
+    root: Path,
+    output: Path | None = None,
+    package_output: Path | None = None,
+    extension_output: Path | None = None,
 ) -> dict:
     root = Path(root)
     definition = _definition(root)
@@ -242,6 +279,9 @@ def build_packages(
         package_output = root / _PACKAGED_SOURCE if output is None else destination / "package"
     package_output = Path(package_output)
     package_output.mkdir(parents=True, exist_ok=True)
+    if extension_output is None:
+        extension_output = root if output is None else destination / "gemini-extension"
+    _build_gemini_extension(definition, identity["version"], Path(extension_output))
     staging = tempfile.TemporaryDirectory(prefix="exomem-packaged-edition-")
     repository = definition["repository"].removeprefix("https://github.com/")
     marketplace = definition["claude_code_marketplace"]
@@ -494,6 +534,29 @@ def build_packages(
     return release
 
 
+def _gemini_extension_issues(root: Path, expected: Path) -> list[str]:
+    """Drift between the repository's Gemini CLI extension and a fresh build of it."""
+    actual_files = {
+        path.relative_to(root).as_posix(): path
+        for path in (root / GEMINI_MANIFEST, *(root / GEMINI_SKILLS).rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+    expected_files = {
+        path.relative_to(expected).as_posix(): path
+        for path in expected.rglob("*")
+        if path.is_file()
+    }
+    issues = []
+    for name in sorted(actual_files.keys() | expected_files.keys()):
+        if name not in actual_files:
+            issues.append(f"missing: {name}")
+        elif name not in expected_files:
+            issues.append(f"extra: {name}")
+        elif actual_files[name].read_bytes() != expected_files[name].read_bytes():
+            issues.append(f"drift: {name}")
+    return issues
+
+
 def check_packages(root: Path, output: Path | None = None) -> dict:
     root = Path(root)
     actual = Path(output) if output is not None else root / "plugins/cloud/generated"
@@ -504,8 +567,14 @@ def check_packages(root: Path, output: Path | None = None) -> dict:
     with tempfile.TemporaryDirectory(prefix="exomem-cloud-check-") as temporary:
         expected = Path(temporary) / "generated"
         expected_package = Path(temporary) / "package"
+        expected_extension = Path(temporary) / "gemini-extension"
         try:
-            build_packages(root, expected, expected_package if actual_package else None)
+            build_packages(
+                root,
+                expected,
+                expected_package if actual_package else None,
+                expected_extension if actual_package else None,
+            )
         except FileNotFoundError as error:
             name = Path(error.filename).name if error.filename else "build resource"
             return {"ok": False, "issues": [f"missing input: {name}"]}
@@ -547,6 +616,8 @@ def check_packages(root: Path, output: Path | None = None) -> dict:
                 issues.append(f"missing: {built.relative_to(root).as_posix()}")
             elif built.read_bytes() != (expected_package / f"{edition}.zip").read_bytes():
                 issues.append(f"drift: {built.relative_to(root).as_posix()}")
+        if actual_package:
+            issues.extend(_gemini_extension_issues(root, expected_extension))
         # Release recovery uploads each named archive; a name for a file the build does
         # not make would fail only when a release is cut.
         definition = _definition(root)

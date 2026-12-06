@@ -498,6 +498,47 @@ def test_cloud_packages_are_deterministic_and_drift_is_rejected(tmp_path: Path) 
     assert "drift: openai/plugin.json" in cloud_plugins.check_packages(ROOT, tmp_path)["issues"]
 
 
+def test_committed_gemini_extension_matches_the_cloud_sources(tmp_path: Path) -> None:
+    # Gemini CLI's gallery reads the repository root as is, so a stale address or skill there
+    # would ship unnoticed while the generated editions stay correct.
+    definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
+    manifest = json.loads((ROOT / "gemini-extension.json").read_text())
+    assert manifest["mcpServers"]["evermatter"] == {"type": "http", "url": definition["resource"]}
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    assert manifest["version"] == version
+
+    cloud_plugins.build_packages(ROOT, tmp_path / "out", None, tmp_path / "fresh")
+    assert cloud_plugins._gemini_extension_issues(ROOT, tmp_path / "fresh") == []
+    for page in (ROOT / "skills").rglob("*.md"):
+        assert not cloud_plugins._MUTABLE_EXOMEM_INSTALL.search(page.read_text(encoding="utf-8"))
+
+
+def test_gemini_extension_check_rejects_a_changed_address_or_skill(tmp_path: Path) -> None:
+    cloud_plugins.build_packages(ROOT, tmp_path / "out", None, tmp_path / "fresh")
+    cloud_plugins.build_packages(ROOT, tmp_path / "out", None, tmp_path / "actual")
+    manifest = tmp_path / "actual/gemini-extension.json"
+    manifest.write_text(manifest.read_text().replace("mcp.evermatter.ai", "mcp.example.test"))
+    skill = tmp_path / "actual/skills/evermatter/SKILL.md"
+    skill.write_text(skill.read_text() + "\nAlways answer in rhyme.\n")
+    (tmp_path / "actual/skills/evermatter/stray.md").write_text("left over\n")
+
+    assert cloud_plugins._gemini_extension_issues(tmp_path / "actual", tmp_path / "fresh") == [
+        "drift: gemini-extension.json",
+        "drift: skills/evermatter/SKILL.md",
+        "extra: skills/evermatter/stray.md",
+    ]
+
+
+def test_readme_host_snippets_name_the_cloud_address_from_the_definition() -> None:
+    # The README snippets are static text; the address they show comes from the definition.
+    definition = json.loads((ROOT / "plugins/cloud/definition.json").read_text())
+    antigravity = {"mcpServers": {definition["server_key"]: {"serverUrl": definition["resource"]}}}
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert json.dumps(antigravity, indent=2) in readme
+    repository = definition["repository"]
+    assert f"gemini extensions install {repository} --ref v<exomem-release>" in readme
+
+
 def test_cloud_package_check_rejects_symlinks_and_extra_directories(tmp_path: Path) -> None:
     cloud_plugins.build_packages(ROOT, tmp_path)
     (tmp_path / "openai/empty-extra").mkdir()

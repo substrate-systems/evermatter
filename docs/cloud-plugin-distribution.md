@@ -65,6 +65,17 @@ The template keeps the release placeholder in its skills and manifest, and the
 server fills in its installed release, so a release cut leaves it unchanged.
 `scripts/cloud-plugin.py check` compares the packaged template with a fresh build.
 
+The Gemini CLI extension is generated at the repository root, because Gemini CLI's
+gallery lists a public repository whose root holds `gemini-extension.json` and loads an
+extension's skills only from the `skills/` folder beside it. `scripts/cloud-plugin.py build`
+writes both from `definition.json` (the server address) and the core skill in the scaffold.
+It keeps the release placeholder in the skill text, so only the manifest's `version` changes at
+a release, and release-please bumps that like `server.json`. `check` regenerates the pair and
+rejects drift, missing files and extra files under `skills/`. Gemini CLI finds the extension
+through the `gemini-cli-extension` repository topic, which a maintainer sets in the repository's
+About section; the build cannot set it. Gemini CLI installs from a release tag
+(`gemini extensions install <repository> --ref v<release>`).
+
 The hooked and connector editions name themselves in `plugins/cloud/definition.json`
 under `edition_identities`. The hooked edition shows as "Evermatter" and the
 connector edition as "Evermatter (self-hosted)". Each description opens with the
