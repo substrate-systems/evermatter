@@ -371,11 +371,15 @@ With the generic-relation scope and exemptions, governed live writes SHALL refus
 - **THEN** the barrier does not refuse the write
 
 #### Scenario: A plain link between two people is refused
-- **WHEN** a create or an edit adds `- links_to [[Other Person]]` under `## Relations` of a person entity, and the target is a person entity
+- **WHEN** an edit adds `- links_to [[Other Person]]` under `## Relations` of a person entity, and the target is a person entity
 - **THEN** the write is refused with `UNTYPED_ENTITY_RELATION_REFUSED` and the page is unchanged
 
+#### Scenario: Entity creation leaves the plain link out
+- **WHEN** an entity is created with a `links_to` relation item that names another person entity
+- **THEN** the entity exists without that edge, as markdown-relations "Entity creation leaves out a refused edge" requires
+
 #### Scenario: A plain link between any two entities is refused
-- **WHEN** a write adds a plain link from a person entity to an organization entity, or between two concept entities
+- **WHEN** an edit adds a plain link from a person entity to an organization entity, or between two concept entities
 - **THEN** the write is refused with `UNTYPED_ENTITY_RELATION_REFUSED`, its routes are the specific and propose routes, and its remediation says to leave the edge out when the evidence does not say how the two relate
 
 #### Scenario: A draft and a bulk import stay writable
@@ -406,24 +410,6 @@ The refusal SHALL carry the menu and the specific, propose and preview routes.
 - **WHEN** a write adds a vault extension whose parent is `knows`
 - **THEN** the write commits without review, because the extension names a more specific meaning
 
-### Requirement: Writers without review route a weak relation through a reviewed edit
-
-A writer that takes no `review` (`supersede_note`, the entity writer, and file create, overwrite and append) SHALL refuse a write that adds a fallback relation, naming the route: write without the weak edge, then add it through a reviewed `edit_note`.
-Accepting a queue candidate SHALL review the accepted edge only, through an internal flag that no tool parameter carries.
-The generic and plain-link checks SHALL still apply to it.
-
-#### Scenario: An entity with a weak relation is refused with the edit route
-- **WHEN** an entity is created with a `knows` relation item
-- **THEN** the creation is refused with `FALLBACK_RELATION_NEEDS_REVIEW` and the reviewed `edit_note` route, and no entity page is written
-
-#### Scenario: Accepting a weak candidate from the queue commits
-- **WHEN** an agent accepts a relation candidate with `knows` as the requested relation
-- **THEN** the page holds the `knows` bullet
-
-#### Scenario: A direct edit cannot claim the queue's review
-- **WHEN** a direct edit call carries a parameter that names the queue's review
-- **THEN** the call is refused as an invalid argument and the page is unchanged
-
 ### Requirement: A revert may deprecate a root vault relation without a replacement
 
 A promotion revert SHALL deprecate a used vault relation that has no parent with no `replaced_by`.
@@ -440,3 +426,24 @@ Every other deprecation SHALL keep the rule of "Deprecation and replacement prov
 
 - **WHEN** an agent deprecates the root vault relation `mentors` with the `deprecate` verb and names no replacement
 - **THEN** the save is refused and names the missing replacement
+
+### Requirement: Writers without review keep a weak edge out of the write
+
+A writer that takes no `review` SHALL NOT commit a fallback relation. `supersede_note` and file create, overwrite and append SHALL refuse the write and name the route: write without the weak edge, then add it through a reviewed `edit_note`. The entity writer SHALL leave the weak edge out and create the entity.
+Accepting a queue candidate SHALL review the accepted edge only, through an internal flag that no tool parameter carries; the generic and plain-link checks SHALL still apply to it.
+
+#### Scenario: An entity with a weak relation is created without it
+- **WHEN** an entity is created with a `knows` relation item
+- **THEN** the entity exists without that edge, and `next_action` names the reviewed `edit_note` route
+
+#### Scenario: A supersede with a weak relation is refused with the edit route
+- **WHEN** a successor note is written with a `knows` relation
+- **THEN** the write is refused with `FALLBACK_RELATION_NEEDS_REVIEW` and the reviewed `edit_note` route
+
+#### Scenario: Accepting a weak candidate from the queue commits
+- **WHEN** an agent accepts a relation candidate with `knows` as the requested relation
+- **THEN** the page holds the `knows` bullet
+
+#### Scenario: A direct edit cannot claim the queue's review
+- **WHEN** a direct edit call carries a parameter that names the queue's review
+- **THEN** the call is refused as an invalid argument and the page is unchanged
