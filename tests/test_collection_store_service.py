@@ -4257,6 +4257,38 @@ def test_a_busy_record_with_a_stale_guard_queues_for_the_same_first_refusal(serv
         write_intake.stop(root)
 
 
+@pytest.mark.parametrize("value", ["invalid", "x" * (records._MAX_HELD_BYTES + 1)], ids=["held", "too-large-to-hold"])
+def test_a_queued_add_the_schema_refuses_ends_as_that_refusal_not_an_unknown_outcome(service, monkeypatch, value):
+    """Defect: a queued add whose value the schema refuses ended its replay as MUTATION_OUTCOME_UNKNOWN, although
+    the refusal, and what became of its held copy, were known when the store committed."""
+    from exomem import write_intake
+
+    root = service.root
+    # Stands in for the declared check answering "unknown": production does so when an earlier queued save
+    # changes the declaration, or when the check runs out of its time budget. The add then queues.
+    monkeypatch.setattr(commands, "declared_refusal_before_queueing", lambda *_args, **_kwargs: None)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "record_memory")
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), request_scope(OWNER):
+            receipt = writer_lease.invoke_command(
+                command, root, implicit_idempotency_scope="principal:session-b", action="append", collection=CID,
+                item={"title": "Held queued", "count": value}, why="keep it")
+        assert receipt["state"] == "queued"
+        ref = receipt["queued_write"]["ref"]
+        _until(lambda: write_intake.read(root, ref=ref)["queued_write"]["state"] == "failed")
+        error = write_intake.read(root, ref=ref)["queued_write"]["error"]
+        with closing(connection.open_reader(connection.store_path(root))) as reader:
+            held = [row[0] for row in reader.execute("SELECT held_id FROM held_candidates")]
+    finally:
+        write_intake.stop(root)
+    assert error["code"] == "SCHEMA_FIELD_TYPE"
+    if value == "invalid":
+        assert [error["held"]["held_id"]] == held == [error["retry_with"]["held"]]
+    else:
+        assert held == [] and error["warnings"] == [records._HOLD_FAILED_WARNING]
+    assert titles(root, CID) == ["Canonical"]
+
+
 RELEASE_PLAN = "Release Plan"
 RELEASE_PLAN_ID = "77777777-7777-4777-8777-777777777777"
 
