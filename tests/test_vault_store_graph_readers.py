@@ -2622,9 +2622,10 @@ def store_load_verdicts(report):
             and caller in scopes[bar.id]["callers"] and state in scopes[bar.id]["states"]
         ]
         assert len(covering) <= 1, f"{caller}/{tool}/{state} has two bars: {[bar.id for bar in covering]}"
+        spread = {"min_ms": min(millis), "max_ms": max(millis)}
         if not covering:
             return {"bar": None, "verdict": "unbudgeted", "samples": len(millis),
-                    "p50_ms": statistics.median(millis), "ceiling_ms": None}
+                    "p50_ms": statistics.median(millis), "ceiling_ms": None, **spread}
         [bar] = covering
         samples = [
             latency_watch.make_sample(
@@ -2635,7 +2636,7 @@ def store_load_verdicts(report):
         ]
         [row] = latency_watch.summarize(samples, now=now, contract=contract)
         return {"bar": bar.id, "verdict": row["verdict"], "samples": row["samples"],
-                "p50_ms": row["p50_ms"], "ceiling_ms": row["ceiling_ms"]}
+                "p50_ms": row["p50_ms"], "ceiling_ms": row["ceiling_ms"], **spread}
 
     def worse(row, other):
         return (row["verdict"] != "observed-within-bar", row["p50_ms"]) > (
@@ -2670,9 +2671,9 @@ def assert_store_load_budgets(budgets):
     assert budgets["target_reached"], "the vault is below the load target, so these verdicts do not speak for it"
 
 
-# Assumed, not measured: a p50 of three sequential samples on one runner moves a few percent between runs, so a cell
-# fails only when it is both more than 10% and more than 25 ms slower than main. The floor keeps a cell of a few
-# milliseconds from tripping the ratio on a one-millisecond move.
+# A cell fails only when its p50 is both more than 10% and more than 25 ms slower than main's and its samples do not
+# overlap main's (its fastest is slower than main's slowest). The ratio and the floor are assumed; the overlap test
+# uses the two runs' own spread, so a cell whose samples vary as much as the difference is not called a regression.
 REGRESSION_RATIO = 1.10
 REGRESSION_FLOOR_MS = 25
 
@@ -2692,7 +2693,10 @@ def judge_against_base(budgets, base_budgets):
     for name, row in budgets["cells"].items():
         base = base_budgets["cells"].get(name)
         slower_by = row["p50_ms"] - base["p50_ms"] if base else 0
-        regressed = bool(base) and row["p50_ms"] > base["p50_ms"] * REGRESSION_RATIO and slower_by > REGRESSION_FLOOR_MS
+        regressed = (
+            bool(base) and row["p50_ms"] > base["p50_ms"] * REGRESSION_RATIO and slower_by > REGRESSION_FLOOR_MS
+            and row.get("min_ms", row["p50_ms"]) > base.get("max_ms", base["p50_ms"])
+        )
         if regressed:
             acceptance = "regression"
         elif not row["bar"]:
@@ -2771,6 +2775,7 @@ def test_the_store_load_budgets_fail_a_slow_cell_and_never_pass_a_cell_without_a
     # The decision sets no budget for an owner's later request, so it is reported and never judged.
     assert verdicts["owner/find/warm"] == {
         "bar": None, "verdict": "unbudgeted", "samples": 3, "p50_ms": owner_first * 100, "ceiling_ms": None,
+        "min_ms": owner_first * 100, "max_ms": owner_first * 100,
     }
     # recall_context is judged by its own activation bars, not by the store-load read bars, so here it is only reported.
     assert verdicts["owner/recall_context/cold service"]["verdict"] == "unbudgeted"
@@ -2857,6 +2862,21 @@ def test_noise_inside_the_tolerance_passes():
         base = drill_budgets(declared_within_bar() | {cell: drill_series(base_ms)})
         assert judge_against_base(budgets, base)[cell]["acceptance"] == "within-bar", cell
         assert_no_regression(budgets, base)
+
+
+def test_a_slower_median_whose_samples_overlap_main_is_not_a_regression():
+    """A cold first sample, slow on both sides, leaves medians that differ by more than the ratio while the runs'
+    samples overlap: the difference is inside the cell's own spread."""
+    cell = "owner/recall_context/first after commit"
+    base = drill_budgets(
+        declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (9000, 4400, 4450)]}
+    )
+    budgets = drill_budgets(
+        declared_within_bar() | {cell: [{"ms": ms, "warm_up_seconds": 1.0} for ms in (9500, 4500, 4950)]}
+    )
+
+    assert judge_against_base(budgets, base)[cell]["acceptance"] == "unbudgeted"
+    assert_no_regression(budgets, base)
 
 
 def test_a_cell_that_main_lacks_fails_when_it_is_over_its_bar():
