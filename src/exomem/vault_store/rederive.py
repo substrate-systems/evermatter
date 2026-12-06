@@ -43,9 +43,6 @@ REGISTRY_REVISION = "vault_store_registry_revision"
 PASS = "vault_store_registry_pass"
 #: The scope-set pass's own cursor (``scope_pass``): its epoch, phase and watermark. Rollback clears it with the rest.
 SCOPE_PASS = "vault_store_scope_pass"
-#: How many batches the scope-set pass has run. A batch writes scope-set rows and moves no revision, so a memo of what
-#: the page views read keys on this count beside the revision (``governed_views.page_cut``).
-SCOPE_ROWS = "vault_store_scope_rows"
 #: The version of the owners' objects (tables and indexes outside the collection schema) whose rows
 #: the store holds, and this build's version. A store that an older build set up lacks an object
 #: that this build derives; its pass creates the objects and derives every page, and only then
@@ -78,7 +75,7 @@ OWNER_SCHEMA_VERSION = NAME_MENTIONS_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 KEYS = (
-    OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, SCOPE_ROWS, OWNER_SCHEMA, PARSER_VERSION,
+    OVERLAY_REVISION, REGISTRY_REVISION, PASS, SCOPE_PASS, OWNER_SCHEMA, PARSER_VERSION,
     name_mention_pass.ENTITY_NAMES,
 )
 
@@ -401,7 +398,7 @@ def settle(root: Path, writer) -> str:
             for row in tx.execute(
                 # Published unowned rows need the same generation; the importer still discovers unseen files.
                 "SELECT path FROM store_pages WHERE path > ?1 "
-                f"UNION SELECT path FROM {lexstore.lexical_source(tx, 'pages')} WHERE path > ?1 "
+                "UNION SELECT path FROM pages WHERE path > ?1 "
                 "UNION SELECT path FROM identities WHERE path > ?1 ORDER BY path LIMIT ?2",
                 (found, BATCH_PAGES),
             )

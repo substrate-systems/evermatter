@@ -67,6 +67,8 @@ RECOVERY_NOT_EXACT = (
 class LifecycleError(Exception):
     code: str
     reason: str
+    # What a busy identity domain says to retry with; a caller that answers a client keeps it. Empty otherwise.
+    details: dict[str, Any] = field(default_factory=dict)
 
     def __str__(self) -> str:
         return f"{self.code}: {self.reason}"
@@ -674,7 +676,7 @@ def _write_durable_json(vault_root: Path, path: Path, payload: Mapping[str, Any]
                 filesystem.flush_directory(parent).require()
     except OpError as exc:
         # A busy identity domain refuses like any other marker failure, so callers still roll back.
-        raise LifecycleError(exc.code, exc.message) from exc
+        raise LifecycleError(exc.code, exc.message, exc.details) from exc
     except (OSError, held_fs.HeldFsError, RuntimeError) as exc:
         raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker could not be installed safely") from exc
 
@@ -689,7 +691,7 @@ def _unlink_durable(vault_root: Path, path: Path) -> None:
             with directory.require() as parent:
                 _unlink_lifecycle_name(vault_root, filesystem, route, parent, route.held_relative.name)
     except OpError as exc:
-        raise LifecycleError(exc.code, exc.message) from exc
+        raise LifecycleError(exc.code, exc.message, exc.details) from exc
     except (OSError, held_fs.HeldFsError, RuntimeError) as exc:
         raise LifecycleError("LIFECYCLE_PATH_UNSAFE", "lifecycle marker could not be removed safely") from exc
 
@@ -967,7 +969,7 @@ def atomic_rename(
             rollback=rollback,
         )
     except OpError as error:
-        raise LifecycleError(error.code, error.message) from error
+        raise LifecycleError(error.code, error.message, error.details) from error
     except (ValueError, reserved_paths.ReservedPathLeafError) as error:
         code = getattr(error, "code", "IO_REFUSED")
         if code == "CROSS_DEVICE":
@@ -990,7 +992,7 @@ def atomic_rename(
             _fsync_directory(destination.parent)
         _checkpoint("recovery_moved" if recovery else "deletion_moved")
     except LifecycleError as exc:
-        raise _PostRenameDurabilityError(exc.code, exc.reason) from exc
+        raise _PostRenameDurabilityError(exc.code, exc.reason, exc.details) from exc
     except OSError as exc:
         raise _PostRenameDurabilityError(
             "LIFECYCLE_PATH_UNSAFE", "lifecycle durable directory fsync failed"
@@ -1303,12 +1305,8 @@ def direct_residue(
         lexical = _query_path(
             tables.lexical,
             (
-                (f"SELECT 1 FROM {trusted_views.source(tables.lexical, 'pages')} WHERE path = ? LIMIT 1", rels),
-                (
-                    f"SELECT 1 FROM {trusted_views.source(tables.lexical, 'semantic_units')} "
-                    "WHERE parent_path = ? LIMIT 1",
-                    rels,
-                ),
+                ("SELECT 1 FROM pages WHERE path = ? LIMIT 1", rels),
+                ("SELECT 1 FROM semantic_units WHERE parent_path = ? LIMIT 1", rels),
             ),
         )
         refs = _query_path(
@@ -1758,11 +1756,7 @@ def _restored_derivatives_exact(operation: LifecycleOperation) -> bool:
             lexical_exists = tables.view is not None or Path(tables.lexical).exists()
             if lexical_exists:
                 checks.append(
-                    _all_rows(
-                        tables.lexical,
-                        f"SELECT 1 FROM {trusted_views.source(tables.lexical, 'pages')} WHERE path = ? LIMIT 1",
-                        markdown,
-                    )
+                    _all_rows(tables.lexical, "SELECT 1 FROM pages WHERE path = ? LIMIT 1", markdown)
                 )
             if graph_enabled:
                 checks.append(

@@ -1,9 +1,10 @@
 """A plain link between two entity pages is refused (`type-relations-between-entities`).
 
 A write that adds `links_to` as a relation between two entities stops before it commits and gets
-a ranked menu and no plain link. A plain link stays writable from a note, in prose, and on a page
-that already held one. Cases go through the public tools over an initialized vault; the
-restricted-writer and registry cases call the same code in process.
+a ranked menu and no plain link. Entity creation, which takes no review, saves the entity without
+the edge and hands the agent the same menu as its next action. A plain link stays writable from a
+note, in prose, and on a page that already held one. Cases go through the public tools over an
+initialized vault; the restricted-writer and registry cases call the same code in process.
 """
 
 from __future__ import annotations
@@ -16,8 +17,10 @@ from test_relation_endpoints import _entity, _page_path, _save_extension, _serve
 from test_relation_generator_options import _accept_requesting, _rebuild
 
 from exomem import (
+    curation,
     entity_types,
     epistemic_graph,
+    link,
     relation_barrier,
     relation_endpoints,
     relation_options,
@@ -49,51 +52,58 @@ def _page(vault: Path, path: str) -> str:
     return (vault / path).read_text(encoding="utf-8")
 
 
-def _edit(call, path: str, old: str, new: str) -> dict:
+def _edit(call, path: str, old: str, new: str, **extra) -> dict:
     return call(
         "edit_note",
         {
             "path": path,
             "why": "record how the two relate",
             "operation": {"kind": "replace_string", "old_string": old, "new_string": new},
+            **extra,
         },
     )
 
 
-def test_a_connection_between_two_people_is_refused_when_obsidian_opens_the_knowledge_base(
+def test_a_connection_between_two_people_is_left_out_when_obsidian_opens_the_knowledge_base(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Catches judging entity pages on rendered targets, which this layout makes KB-relative."""
+    """Catches judging entity pages on rendered targets, which this layout makes KB-relative: the
+    connection would be written as a prose link to the other person."""
     vault, call = _served(tmp_path, monkeypatch)
     (vault / "Knowledge Base" / ".obsidian").mkdir(exist_ok=True)
     ben = _target(_entity(call, "person", "Ben Quay"))
 
-    refused = _entity(call, "person", "Cy Dock", connections=[f"[[{ben}]]"])
+    saved = _entity(call, "person", "Cy Dock", connections=[f"[[{ben}]]"])
 
-    assert refused["error"]["code"] == CODE, refused
-    assert not (vault / "Knowledge Base/Entities/People/Cy Dock.md").exists()
+    assert "error" not in saved, saved
+    assert "Ben Quay" not in _page(vault, _page_path(saved))
+    assert [edge["relation"] for edge in saved["diagnostics"]["relations_left_out"]] == ["links_to"]
 
 
-def test_a_plain_link_between_two_people_is_refused_with_person_relations_and_no_plain_link(
+def test_a_bare_connection_between_two_people_is_left_out_with_the_person_relations_as_next_action(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, call = _served(tmp_path, monkeypatch)
     ben = _target(_entity(call, "person", "Ben Quay"))
 
-    refused = _entity(call, "person", "Cy Dock", connections=[f"[[{ben}]]"])
+    saved = _entity(call, "person", "Cy Dock", connections=[f"[[{ben}]]"])
 
-    assert refused["error"]["code"] == CODE, refused
-    assert "links_to" not in refused["error"]["candidates"]
-    error = refused["diagnostics"]["error"]
-    assert "plain link" not in error["remediation"].replace("A plain link between two entities", "")
-    assert [option["key"] for option in error["options"]] == PERSON_RELATIONS
-    assert set(error["routes"]) == {"specific", "propose"}
-    # The retry names no default relation, so a lazy writer has no claim to copy.
-    assert '"kind": "<key>"' in error["routes"]["specific"]["do"]
-    assert "kin_of" not in error["routes"]["specific"]["do"]
-    assert not (vault / "Knowledge Base/Entities/People/Cy Dock.md").exists()
+    assert "error" not in saved, saved
+    page = _page(vault, _page_path(saved))
+    assert "Ben Quay" not in page
+    assert "saved without its link to Ben Quay" in saved["user_summary"]
+    [edge] = saved["diagnostics"]["relations_left_out"]
+    assert edge["options"] == PERSON_RELATIONS
+    next_action = saved["next_action"]
+    assert "edit_note on Cy Dock" in next_action
+    assert f"For [[{ben}]]: {', '.join(PERSON_RELATIONS)}." in next_action
+    assert "`owner_page`" in next_action
+    # The full list holds the weak `knows`, which an edit adds only from a reviewed preview.
+    assert "knows" in next_action and "`review_token`" in next_action
+    assert "links_to" not in next_action
+    assert "prose link" not in next_action
 
-    committed = _entity(call, "person", "Cy Dock", relations=[{"kind": "friend_of", "target": ben}])
+    committed = _entity(call, "person", "Dee Rook", relations=[{"kind": "friend_of", "target": ben}])
 
     assert "error" not in committed, committed
     page = _page(vault, _page_path(committed))
@@ -120,11 +130,77 @@ def test_an_edit_that_adds_a_plain_link_between_two_people_is_refused_and_leaves
     assert _page(vault, cy) == before
 
 
-def test_a_plain_link_between_two_entities_of_any_type_is_refused(
+def test_a_preview_of_the_creation_writes_nothing_and_names_the_edge_a_save_leaves_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, call = _served(tmp_path, monkeypatch)
-    # Few relations are made for two concepts, and the plain link is still refused there: the
+    ben = _target(_entity(call, "person", "Ben Quay"))
+
+    preview = link.link(
+        vault,
+        entity_type="person",
+        name="Cy Dock",
+        summary="Cy Dock is an invented entity for the preview check.",
+        connections=[f"[[{ben}]]"],
+        validate_only=True,
+    ).as_dict()
+
+    assert not (vault / "Knowledge Base/Entities/People/Cy Dock.md").exists()
+    assert preview["outcome"] == "A save would leave out its link to Ben Quay"
+    assert [(edge["relation"], edge["title"]) for edge in preview["relations_left_out"]] == [
+        ("links_to", "Ben Quay")
+    ]
+
+
+def test_a_curation_step_shows_the_left_out_edge_and_applies_the_entity_without_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    ben = _target(_entity(call, "person", "Ben Quay"))
+    plan = {
+        "version": 1,
+        "title": "Entity with a refused edge",
+        "steps": [
+            {
+                "step_id": "entity",
+                "kind": "create-entity",
+                "args": {
+                    "entity_type": "person",
+                    "name": "Cy Dock",
+                    "summary": "Cy Dock is an invented entity for the plan check.",
+                    "relations": [{"kind": "relates_to", "target": ben}],
+                },
+            }
+        ],
+    }
+
+    proposed = curation.propose(vault, plan)
+    preview = curation.preview(vault, run_id=proposed["run_id"])
+
+    warning = "Step entity: A save would leave out its link to Ben Quay."
+    assert proposed["warnings"] == preview["warnings"] == [warning]
+    [binding] = preview["binding_manifest"]
+    [edge] = binding["prepared"]["relations_left_out"]
+    assert edge["relation"] == "relates_to"
+    assert edge["options"] == PERSON_RELATIONS
+    assert not (vault / "Knowledge Base/Entities/People/Cy Dock.md").exists()
+
+    applied = curation.apply(
+        vault,
+        run_id=proposed["run_id"],
+        plan_id=proposed["plan_id"],
+        expected_plan_fingerprint=proposed["plan_fingerprint"],
+        why="Approved exact plan.",
+    )
+
+    assert "Ben Quay" not in _page(vault, applied["step"]["path"])
+
+
+def test_a_bare_connection_between_two_entities_of_any_type_is_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    # Few relations are made for two concepts, and the plain link is still left out there: the
     # writer names a relation, proposes one, or leaves the edge out.
     ledger = _target(_entity(call, "concept", "Tidal Ledger"))
     works = _target(_entity(call, "organization", "Quay Works"))
@@ -132,10 +208,39 @@ def test_a_plain_link_between_two_entities_of_any_type_is_refused(
     concepts = _entity(call, "concept", "Ebb Register", connections=[f"[[{ledger}]]"])
     employment = _entity(call, "person", "Cy Dock", connections=[f"[[{works}]]"])
 
-    assert concepts["error"]["code"] == CODE, concepts
-    assert employment["error"]["code"] == CODE, employment
-    assert "works_at" in employment["error"]["candidates"]
-    assert "links_to" not in employment["error"]["candidates"]
+    assert "Tidal Ledger" not in _page(vault, _page_path(concepts))
+    assert "Quay Works" not in _page(vault, _page_path(employment))
+    [edge] = employment["diagnostics"]["relations_left_out"]
+    assert "works_at" in edge["options"]
+    assert "links_to" not in edge["options"]
+
+    # A page that keeps a typed edge to the target is not left without a link to it: the
+    # outcome names the relations left out, and the next action names the target once.
+    typed = _entity(
+        call,
+        "person",
+        "Dee Dock",
+        relations=[{"kind": "works_at", "target": works}, {"kind": "relates_to", "target": works}],
+        connections=[f"[[{works}]]"],
+    )
+
+    assert f"- works_at [[{works}]]" in _page(vault, _page_path(typed))
+    assert "relates_to and links_to relations to Quay Works" in typed["user_summary"]
+    assert "link to Quay Works" not in typed["user_summary"]
+    assert typed["next_action"].count(f"For [[{works}]]") == 1
+
+
+def test_entity_creation_leaves_a_plain_link_item_between_two_people_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vault, call = _served(tmp_path, monkeypatch)
+    ben = _target(_entity(call, "person", "Ben Quay"))
+
+    saved = _entity(call, "person", "Cy Dock", relations=[{"kind": "links_to", "target": ben}])
+
+    assert "error" not in saved, saved
+    assert "Ben Quay" not in _page(vault, _page_path(saved))
+    assert "saved without its link to Ben Quay" in saved["user_summary"]
 
 
 def test_a_prose_link_from_a_note_to_a_person_and_between_people_commits(
@@ -191,18 +296,18 @@ def test_an_edit_that_leaves_a_legacy_plain_link_between_people_alone_commits(
     assert f"- links_to [[{ben}]]" in _page(vault, cy)
 
 
-def test_a_generic_relation_between_two_people_offers_no_plain_link(
+def test_a_generic_relation_between_two_people_is_left_out_with_no_plain_link_offered(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     vault, call = _served(tmp_path, monkeypatch)
     ben = _target(_entity(call, "person", "Ben Quay"))
 
-    refused = _entity(call, "person", "Cy Dock", relations=[{"kind": "relates_to", "target": ben}])
+    saved = _entity(call, "person", "Cy Dock", relations=[{"kind": "relates_to", "target": ben}])
 
-    assert refused["error"]["code"] == "GENERIC_RELATION_REFUSED", refused
-    assert set(refused["diagnostics"]["error"]["routes"]) == {"specific", "propose"}
-    assert "links_to" not in refused["error"]["candidates"]
-    assert "plain link" not in refused["error"]["message"]
+    assert "Ben Quay" not in _page(vault, _page_path(saved))
+    [edge] = saved["diagnostics"]["relations_left_out"]
+    assert "links_to" not in edge["options"]
+    assert "prose link" not in saved["next_action"]
 
 
 @pytest.mark.parametrize(
@@ -217,13 +322,17 @@ def test_a_refusal_on_a_person_page_sends_the_owner_relation_to_the_owner_page(
 ) -> None:
     """Catches the old remediation, which told a writer to keep how a person relates to the user only
     in `relationship`: no typed edge reached the graph, so "my friends" found nobody."""
-    _vault, call = _served(tmp_path, monkeypatch)
+    vault, call = _served(tmp_path, monkeypatch)
     ben = _target(_entity(call, "person", "Ben Quay"))
-    edge = {"kind": relation, "target": ben}
-    refused = (
-        _entity(call, "person", "Cy Dock", connections=[f"[[{ben}]]"])
-        if relation == "links_to"
-        else _entity(call, "person", "Cy Dock", relations=[edge])
+    cy = _page_path(_entity(call, "person", "Cy Dock"))
+    summary = "Cy Dock is an invented entity for the endpoint check."
+
+    refused = _edit(
+        call,
+        cy,
+        summary,
+        f"{summary}\n\n## Relations\n\n- {relation} [[{ben}]]",
+        response_detail="full",
     )
 
     assert refused["error"]["code"] == code, refused
@@ -418,10 +527,8 @@ def test_two_things_get_a_relation_for_things_first_and_no_default_claim(
     assert saved["diagnostics"]["operational"]["state"] == "committed", saved
     lens = _target(_entity(call, "gear", "Wide Lens"))
 
-    refused = _entity(call, "gear", "Field Recorder", connections=[f"[[{lens}]]"])
+    saved = _entity(call, "gear", "Field Recorder", connections=[f"[[{lens}]]"])
 
-    assert refused["error"]["code"] == CODE, refused
-    assert refused["error"]["candidates"][0] == "compatible_with"
-    specific = refused["diagnostics"]["error"]["routes"]["specific"]["do"]
-    assert "<key>" in specific
-    assert "supports" not in specific
+    [edge] = saved["diagnostics"]["relations_left_out"]
+    assert edge["options"][0] == "compatible_with"
+    assert "`- <key> [[<target>]]`" in saved["next_action"]

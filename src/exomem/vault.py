@@ -8646,6 +8646,19 @@ def resolve_under_vault(
     return (resolved, resolved_rel) if stored else (candidate, rel)
 
 
+def names_markdown_file(root: Path, key: str) -> bool:
+    """Whether the explicit link key `key` names a Markdown file under the vault.
+
+    A path-shaped link resolves without the search index, so a page saved a moment ago, or a moved
+    page's prior path that its lineage records, still names its file.
+    """
+    try:
+        resolve_under_vault(root, f"{key}.md", must_exist=True, must_be_file=True)
+    except VaultPathError:
+        return False
+    return True
+
+
 def in_curated_tree(rel_path: str) -> str | None:
     """Return the curated-tree name if `rel_path` is inside one, else None.
 

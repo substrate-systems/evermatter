@@ -5,7 +5,7 @@
 - [x] 1.1 Score two samples against one transcript, with the word minimum, the share and the offset check. Verify on real speech in several languages, one without spaces between words: the right recording matches; the same intro with another episode, a same-length other recording, the same text read at another pace against timed subtitles, and a translation do not. Set the constants on one half of the cases and confirm them on the other half. Evidence: a private run record, noted in the PR.
 - [x] 1.2 Find candidates by quoted triples. Verify that the right transcript ranks first beside an excerpt of the same talk, a recording page with the same words and ten unrelated transcripts.
 - [x] 1.3 Decode two bounded windows from a held original and transcribe them with the active engine. Verify with an audio file, a video and an unreadable file, and on real speech with the personal engine and the Cloud engine's model, run locally. Evidence: a private run record, noted in the PR.
-- [ ] 1.4 Verify that the right page is among the eight in a vault of 20,000 pages with many long transcripts, and keep the run file.
+- [x] 1.4 Verify that the right page is among the eight in a generated vault of the store target that the Scale section names, with many long transcripts, and keep the run file. Evidence: a private run record, noted in the PR.
 
 ## 2. Link and text
 

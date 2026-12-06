@@ -262,24 +262,6 @@ def _resolve(
         _remember(root, header, touched, fresh)
 
 
-#: What `kept_scopes` answers for a subject that the process map holds no scope set for.
-UNKNOWN = object()
-
-
-def kept_scopes(root: Path, header: tuple, path: str, text: str) -> frozenset[str] | None | object:
-    """The scope set that the process map holds for one stored subject under `header`, or `UNKNOWN`.
-
-    It evaluates nothing and reads no lookup, so a caller that answers many pages takes each hit at the cost of one
-    dictionary read and pays a lookup scope only for a miss (`subject_scopes`).
-    """
-    held = _SCOPE_MEMOS.get(str(root))
-    if held is not None and held.header == header:
-        entry = held.entries.get(text)
-        if entry is not None and entry[0] == path:  # a row that names another page is no hit
-            return entry[1]
-    return UNKNOWN
-
-
 def subject_scopes(root: Path, policy: Policy, header: tuple, path: str, text: str) -> frozenset[str] | None:
     """The scope set of one stored subject, from the process map under `header` or evaluated and kept on a miss.
 
@@ -287,9 +269,11 @@ def subject_scopes(root: Path, policy: Policy, header: tuple, path: str, text: s
     None when the subject text is malformed or its membership is unresolved: the caller treats the page as
     one that no scope set describes.
     """
-    kept = kept_scopes(root, header, path, text)
-    if kept is not UNKNOWN:
-        return kept  # type: ignore[return-value] - `UNKNOWN` is the only other answer
+    held = _SCOPE_MEMOS.get(str(root))
+    if held is not None and held.header == header:
+        entry = held.entries.get(text)
+        if entry is not None and entry[0] == path:  # a row that names another page is no hit
+            return entry[1]
     try:
         subject = _subject(text, path)
     except (TypeError, ValueError):

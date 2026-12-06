@@ -209,15 +209,23 @@ def test_changed_case_truth_invalidates_a_prior_success(installed):
     assert monitor.status(unit_dir=installed.units, now=110)["state"] == "stale"
 
 
-def test_missing_environment_file_is_unconfigured(installed):
+def test_missing_environment_file_is_unconfigured_and_the_doctor_names_why(installed, monkeypatch):
+    """An unconfigured observer once gave the operator nothing to fix; the refusal is named, not its path."""
     installed.configuration["environment_file"].unlink()
-    assert monitor.status(unit_dir=installed.units, now=110)["state"] == "unconfigured"
+    observed = monitor.status(unit_dir=installed.units, now=110)
+    assert observed["state"] == "unconfigured"
+    assert observed["refusal"] == "No such file or directory"
+    assert str(installed.configuration["environment_file"]) not in json.dumps(observed)
+
+    monkeypatch.setattr(monitor, "status", lambda: observed)
+    assert "unconfigured (No such file or directory)" in doctor._check_recall_canary().message
 
 
 def test_last_execution_with_missing_credential_remains_unconfigured(installed):
     installed.configuration["report_file"].write_text(json.dumps({"failure": "missing-token"}))
     installed.properties[(monitor.SERVICE, "Service")]["Result"] = "exit-code"
-    assert monitor.status(unit_dir=installed.units, now=110)["state"] == "unconfigured"
+    observed = monitor.status(unit_dir=installed.units, now=110)
+    assert (observed["state"], observed["refusal"]) == ("unconfigured", "the observer has no token")
 
 
 def test_an_installed_canary_whose_cases_name_retired_tools_fails_the_doctor_and_names_the_tools(
@@ -525,7 +533,7 @@ def test_upgrade_builds_this_release_beside_the_installed_environment_and_moves_
 
 def test_failed_moves_leave_no_environment_behind(installed, tmp_path, monkeypatch):
     """A refresh that kept failing once left one full observer environment per release."""
-    refused = {"state": "unconfigured", "failure": "invalid-configuration"}
+    refused = {"state": "unconfigured", "failure": "invalid-configuration", "refusal": "stub refusal"}
     refusing = tmp_path / "refusing-python"
     refusing.write_text(f"#!/bin/sh\necho '{json.dumps(refused)}'\nexit 1\n")
     refusing.chmod(0o755)
@@ -560,6 +568,7 @@ def test_failed_moves_leave_no_environment_behind(installed, tmp_path, monkeypat
     assert monitor.upgrade(unit_dir=installed.units) == {
         "state": "unchanged",
         "failure": "move-failed",
+        "refusal": "uv exited 1",
         "new_environment": "removed",
     }
     # The environment the unit runs from stays, even when a move to its own release fails.

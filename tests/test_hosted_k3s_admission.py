@@ -633,6 +633,12 @@ def test_current_qualification_controls_native_cell_and_scratch_starts(k3s: str)
     ):
         result = _kubectl(k3s, [*publisher, "-p", json.dumps({"spec": {"images": images}})], check=False)
         assert result.returncode and reason in result.stderr, result.stderr
+    # A raised floor passes the other two rules only when every recorded image meets it, so an operator first
+    # records the current image at 0.224.0. Then only the verifier rule can refuse the verifier's floor patch.
+    _kubectl(k3s, ["-n", "exomem-release-policy", "patch", "cellimagequalification/current", "--type=merge",
+                   "-p", json.dumps({"spec": {"images": {current: "0.224.0"}}})])
+    result = _kubectl(k3s, [*publisher, "-p", json.dumps({"spec": {"floor": "0.224.0"}})], check=False)
+    assert result.returncode and "can append images" in result.stderr, result.stderr
     _kubectl(k3s, [*publisher, "-p", json.dumps({"spec": {"images": {updated: "0.224.0"}}})])
     remaining = {f"ghcr.io/fixture/cell@sha256:{index:064x}": "0.224.0" for index in range(1022)}
     _kubectl(k3s, [*publisher, "-p", json.dumps({"spec": {"images": remaining}})])

@@ -134,6 +134,48 @@ def test_publication_holds_while_two_kept_workspaces_stay_and_resumes_once_they_
     assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
 
 
+def test_empty_prefixed_folders_and_stray_files_do_not_hold_publication(store):
+    """A copy that died before it staged anything leaves an empty folder. Counting it, or a file that
+    only shares the prefix, held publication at two folders that hold no store copy."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    empty = [collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in empty:
+        workspace.mkdir()
+    stray = collections / f"{replica.WORKSPACE_PREFIX}{'c' * 32}"
+    stray.write_bytes(b"not a workspace")
+    expected = _commit(writer)
+
+    resumed = _publish(root, writer)
+
+    assert (resumed.status, resumed.commit_seq, resumed.head_hash) == ("published", *expected)
+    assert not any(workspace.exists() for workspace in empty)
+    assert stray.read_bytes() == b"not a workspace"
+    assert schema.META_REPLICA_PUBLICATION_HELD not in _metadata(writer)
+
+
+def test_publication_resumes_once_an_owner_empties_a_held_folder(store):
+    """The held retry compared folder names only, so a folder whose owner deleted its files but kept
+    the folder held publication until the replica itself changed."""
+    root, writer = store
+    assert _publish(root, writer).status == "published"
+    collections = replica.replica_path(root).parent
+    held = [collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}" for letter in "ab"]
+    for workspace in held:
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
+    _commit(writer)
+    assert _publish(root, writer).status == "held"
+    (held[0] / "stage.sqlite").unlink()
+    expected = _commit(writer)
+
+    resumed = _publish(root, writer)
+
+    assert (resumed.status, resumed.commit_seq, resumed.head_hash) == ("published", *expected)
+    assert not held[0].exists()
+
+
 def test_a_held_retry_skips_the_replica_hash_until_the_replica_changes(store, monkeypatch):
     """A held publication retries each minute for as long as the entries stay. Hashing the whole replica
     each time reads it end to end every minute; skipping the hash after the replica changed would hide
@@ -142,7 +184,9 @@ def test_a_held_retry_skips_the_replica_hash_until_the_replica_changes(store, mo
     assert _publish(root, writer).status == "published"
     collections = replica.replica_path(root).parent
     for letter in "ab":
-        (collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}").mkdir()
+        workspace = collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}"
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
     _commit(writer)
     assert _publish(root, writer).status == "held"
     hashed = []
@@ -157,8 +201,8 @@ def test_a_held_retry_skips_the_replica_hash_until_the_replica_changes(store, mo
 
 
 def test_doctor_reports_the_hold_that_publication_recorded(store):
-    """Doctor listed only folders that nothing touched for an hour, so it passed while a fresh folder
-    or a stray file held publication."""
+    """Doctor listed only folders that nothing touched for an hour, so it passed while fresh folders
+    held publication."""
     from exomem import doctor
 
     root, writer = store
@@ -166,8 +210,10 @@ def test_doctor_reports_the_hold_that_publication_recorded(store):
     collections = replica.replica_path(root).parent
     folder = collections / f"{replica.WORKSPACE_PREFIX}{'a' * 32}"
     folder.mkdir()
-    stray = collections / f"{replica.WORKSPACE_PREFIX}{'b' * 32}"
-    stray.write_bytes(b"x" * 10)
+    (folder / "stage.sqlite").write_bytes(b"y" * 3)
+    other = collections / f"{replica.WORKSPACE_PREFIX}{'b' * 32}"
+    other.mkdir()
+    (other / "stage.sqlite").write_bytes(b"x" * 10)
     _commit(writer)
     assert _publish(root, writer).status == "held"
 
@@ -176,10 +222,10 @@ def test_doctor_reports_the_hold_that_publication_recorded(store):
     assert check is not None and check.status == "warn", check
     assert check.message.startswith("Collection replica publication is held")
     assert check.details["held"]["entries"] == [
-        {"path": folder.relative_to(root).as_posix(), "bytes": 0},
-        {"path": stray.relative_to(root).as_posix(), "bytes": 10},
+        {"path": folder.relative_to(root).as_posix(), "bytes": 3},
+        {"path": other.relative_to(root).as_posix(), "bytes": 10},
     ]
-    stray.unlink()
+    shutil.rmtree(other)
     assert doctor._check_kept_replica_workspaces(root).status == "pass"
 
 

@@ -329,14 +329,16 @@ def reply(
     code = str(refusal.get("code") or "OP_ERROR")
     message = _located(_sentence(refusal.get("message")), refusal)
     patch, call = _mapping(refusal.get("retry_with")), _mapping(refusal.get("retry_call"))
+    fix = _sentence(refusal.get("remediation"))
     if code == _UMBRELLA_CODE and (finding := _blocking_finding(error)) is not None:
         code = str(finding.code)
         message = _sentence(finding.detail) or message
+        # The finding names what to change when the refusing layer did not.
+        fix = fix or _sentence(getattr(finding, "remediation", None))
         if code in _RELATION_DECISION_MESSAGES:
             message = _RELATION_DECISION_MESSAGES[code]
             patch = _relation_decision(parameters, called)
     fate = _sentence(refusal.get("fate")) or _fate(refusal, write=write)
-    fix = _sentence(refusal.get("remediation"))
     kept_diagnostics = _mapping(refusal.get("kept_diagnostics")) or {}
     partly_saved = "files_saved" in kept_diagnostics
     producer_message = None

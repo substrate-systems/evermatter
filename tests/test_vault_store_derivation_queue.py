@@ -1368,8 +1368,7 @@ def test_a_reader_does_not_wait_for_a_write_that_committed_after_it_began(
     def search():
         with read.request_snapshot(served, catch_up=True), read.snapshot(served) as view:
             seen.extend(path for (path,) in view.connection.execute(
-                f"SELECT path FROM {lexstore.lexical_source(view.connection, 'pages')} WHERE path IN (?, ?)",
-                (SMALL, later),
+                "SELECT path FROM pages WHERE path IN (?, ?)", (SMALL, later)
             ))
         answered.set()
 
