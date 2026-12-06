@@ -5880,7 +5880,7 @@ def test_a_serving_pod_reaches_registration_and_unverifiable_storage_never_regis
     before = _registration_outcomes(k3s.name)
     spec = CellManifestSpec(
         cell_id=_cell_id(), image=env.storage["image"], replicas=1, read_only=False,
-        bearer_current="k3s-test-bearer", backup_password="k3s-test-password", volume_passphrase="k3s-test-passphrase",
+        bearer_current="k3s-test-serving-bearer-of-32-characters", backup_password="k3s-test-password", volume_passphrase="k3s-test-passphrase",
         enforce_pod_templates=True, import_registration_url=env.executor_url + REGISTRATION_PATH,
         protected_executor_namespace=EXECUTOR_NAMESPACE, model_env={"EXOMEM_DISABLE_CLIP": "1"},
     )
