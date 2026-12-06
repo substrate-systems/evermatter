@@ -169,12 +169,28 @@ First, as soon as the API answers, re-issue the routine reader, as in [cloud-ope
       ```
 
    3. Leave the row's `volume_id` as it is. After cellctl resumes, it relocates the cell from its backup.
-6. While cellctl is paused, run the raise for the floor of your last raise, as in
-   [Raise the cell image floor](cloud-platform-deploy.md#raise-the-cell-image-floor). The snapshot holds the record as it
-   stood then. It can hold a lower floor and images that a later raise removed.
+6. While cellctl is paused, restore what the snapshot can lack from the qualification record. The snapshot holds the
+   record as it stood then. It can hold a lower floor, images that a later raise removed, and no backup retention floor.
+   1. If you had set the backup retention floor before the loss, read it.
 
-   Expect `The floor is already X.Y.Z.` when the snapshot held that floor, or `Raised the cell image floor`
-   when it did not. A `Refused` line lists the restored workloads that still name a removed image. Clear them as that section says.
+      ```bash
+      kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.backupRetentionFloor}'
+      ```
+
+      A snapshot from before you set it prints nothing. Set it again before cellctl resumes, then read it back.
+
+      ```bash
+      kubectl -n exomem-release-policy patch cellimagequalification/current --type=merge -p '{"spec":{"backupRetentionFloor":"hourly"}}'
+      ```
+
+   2. Run the raise for the floor of your last raise, as in
+      [Raise the cell image floor](cloud-platform-deploy.md#raise-the-cell-image-floor). It reads the control database
+      through a one-off Pod, so the paused cellctl does not block it.
+
+   Expect `hourly` from the read of step 6.1 after the patch. Expect `The floor is already X.Y.Z.` when the snapshot held
+   that floor, or `Raised the cell image floor` when it did not. A `Refused` line lists the restored workloads that
+   still name a removed image. Clear them as that section says. A `warning:` line that says the targets are unknown means
+   the Pod could not read the database. Run the manual check in that section before step 7.
 
 7. Resume cellctl:
 

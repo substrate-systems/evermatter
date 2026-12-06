@@ -41,6 +41,17 @@ spec:
             - name: CELLCTL_MINIMUM_QUALIFIED_RELEASE
               value: "1.2.0"
 """
+# The live cellctl Deployment, scaled to 0 as the runbook's escalation leaves it.
+DEPLOYMENT = {"spec": {"replicas": 0, "template": {
+    "metadata": {"labels": {"app.kubernetes.io/name": "cellctl", "app.kubernetes.io/part-of": "exomem-cloud"}},
+    "spec": {"serviceAccountName": "cellctl", "terminationGracePeriodSeconds": 30,
+             "securityContext": {"runAsNonRoot": True, "runAsUser": 1000},
+             "containers": [{"name": "cellctl", "image": "ghcr.io/example/cellctl@sha256:" + "c" * 64, "args": ["serve"],
+                             "env": [{"name": "CELLCTL_DATABASE_DSN",
+                                      "valueFrom": {"secretKeyRef": {"name": "cellctl-db", "key": "dsn"}}}],
+                             "ports": [{"name": "http", "containerPort": 8080}],
+                             "readinessProbe": {"httpGet": {"path": "/ready", "port": "http"}},
+                             "securityContext": {"allowPrivilegeEscalation": False}}]}}}}
 DENIAL = (
     'The Pod "cell-image-floor-probe" is invalid: : ValidatingAdmissionPolicy \'exomem-qualified-cell-image\' '
     "with binding 'exomem-qualified-cell-image' denied request: The workload needs an image qualified by the "
@@ -89,6 +100,8 @@ class Cluster:
         self.calls: list[list[str]] = []
         self.patches: list[dict] = []
         self.created_in: list[str] = []  # the namespace of each dry-run create
+        self.read_pods: list[dict] = []  # each one-off Pod that read the control database
+        self.deleted: list[str] = []  # each Pod the command deleted
         self.ended: dict[str, str] = {}  # namespace -> "gone" or "terminating", as the API server shows it now
         self.patch_error: str | None = None  # the patch call fails with this; the record changes only if patch_applies
         self.patch_applies = False
@@ -136,6 +149,24 @@ class Cluster:
             if self.patch_error is not None:
                 return Completed(1, "", self.patch_error)
             return ok("cellimagequalification.release.exomem.io/current patched")
+        if "deployment" in argv:
+            return ok(json.dumps(DEPLOYMENT))
+        if "create" in argv and "--dry-run=server" not in argv:
+            assert argv[argv.index("--namespace") + 1] == "exomem-cloud", "a one-off Pod belongs in the platform namespace"
+            self.read_pods.append(json.loads(stdin))
+            return ok("pod/cell-image-floor-read-x1")
+        if "pod" in argv and "get" in argv:
+            return ok("Failed" if isinstance(self.targets, str) else "Succeeded")
+        if "logs" in argv:
+            if isinstance(self.targets, str):
+                return ok(self.targets)
+            # The Pod's bootstrap lists only the cells that run an image outside the kept ones in its arguments.
+            kept = set(self.read_pods[-1]["spec"]["containers"][0]["command"][3:])
+            observed = {cell: image for cell, image in self.targets["observed_images"].items() if image not in kept}
+            return ok(json.dumps({**self.targets, "observed_images": observed}))
+        if "delete" in argv:
+            self.deleted.append(argv[argv.index("delete") + 2])
+            return ok()
         if "create" in argv:
             # A create without the server-side dry run would start a Pod in a tenant namespace.
             assert "--dry-run=server" in argv, argv
@@ -152,13 +183,6 @@ class Cluster:
                 self.removed_admitted_for -= 1
                 return ok("pod/cell-image-floor-probe")
             return Completed(1, "", DENIAL)
-        if "exec" in argv:
-            if isinstance(self.targets, str):
-                return Completed(1, "", self.targets)
-            # The database read returns only the cells that run an image named after the bootstrap code.
-            asked = argv[argv.index("-c") + 2:]
-            observed = {cell: image for cell, image in self.targets["observed_images"].items() if image in asked}
-            return Completed(0, json.dumps({**self.targets, "observed_images": observed}))
         raise AssertionError(f"the fake cluster does not answer {argv}")
 
 
@@ -295,11 +319,50 @@ def test_the_database_warnings_stay_in_the_report_when_the_raise_ends_with_work_
     assert any(line.startswith("warning:") and "last good image" in line for line in lines)
 
 
-def test_targets_that_cannot_be_read_are_reported_as_unknown(cluster: Cluster) -> None:
-    cluster.targets = "error: unable to upgrade connection"
+def test_targets_that_cannot_be_read_are_reported_as_unknown_with_the_manual_check(cluster: Cluster) -> None:
+    cluster.targets = "asyncpg.exceptions.ConnectionDoesNotExistError"
     code, lines = raise_to(cluster)
     assert code == 0
-    assert any(line.startswith("warning:") and "unknown" in line for line in lines)
+    (warning,) = [line for line in lines if line.startswith("warning:")]
+    assert "unknown" in warning and "ConnectionDoesNotExistError" in warning
+    assert "docs/runbooks/cloud-platform-deploy.md" in warning, "the warning names the manual check"
+    assert len(cluster.deleted) == len(cluster.read_pods) > 0, "a failed read still deletes its Pod"
+
+
+def test_the_database_is_read_by_a_one_off_pod_built_from_the_live_deployment(cluster: Cluster) -> None:
+    cluster.targets.update(last_good_image=OLD)
+    code, lines = raise_to(cluster)
+    assert code == 0
+    pod, template = cluster.read_pods[0], DEPLOYMENT["spec"]["template"]
+    container, declared = pod["spec"]["containers"][0], template["spec"]["containers"][0]
+    # The NetworkPolicy that lets cellctl reach the database selects these labels and this identity.
+    assert pod["metadata"]["labels"] == template["metadata"]["labels"]
+    assert pod["spec"]["serviceAccountName"] == "cellctl" and pod["spec"]["securityContext"] == template["spec"]["securityContext"]
+    assert (container["image"], container["env"], container["securityContext"]) == (
+        declared["image"], declared["env"], declared["securityContext"])
+    assert pod["spec"]["restartPolicy"] == "Never" and not {"args", "ports", "readinessProbe"} & set(container)
+    assert container["command"][3:] == sorted([MID, NEW]), "the Pod receives the images that the record keeps"
+    assert len(cluster.read_pods) == len(cluster.deleted) == 2, "one read before the patch and one for the report, each deleted"
+    assert not any("exec" in call or "scale" in call for call in cluster.calls), "the read needs no cellctl replica"
+    assert len([line for line in lines if line.startswith("warning:")]) == 1, "the second read adds only what is new"
+
+
+@pytest.mark.parametrize("probe", [None, OLD])
+def test_a_rerun_and_a_probe_warn_about_a_database_image_that_the_record_does_not_hold(cluster: Cluster, probe: str | None) -> None:
+    assert raise_to(cluster)[0] == 0
+    cluster.targets.update(cell_image=MID, last_good_image=OLD)
+    code, lines = raise_to(cluster, probe=probe)
+    assert code == 0
+    (warning,) = [line for line in lines if line.startswith("warning:")]
+    assert "last good image" in warning and OLD in warning and "not in the record" in warning
+
+
+def test_a_rerun_lists_an_image_the_record_never_held_as_a_note_not_a_blocker(cluster: Cluster) -> None:
+    assert raise_to(cluster)[0] == 0
+    cluster.statefulsets = [statefulset("cell-a", FOREIGN)]
+    code, lines = raise_to(cluster)
+    assert code == 0 and lines[0].startswith("The floor is already 1.3.0")
+    assert any(line.startswith("note:") and "cell-a" in line and FOREIGN in line for line in lines)
 
 
 def test_a_raise_that_removes_every_image_refuses_and_names_the_wait(cluster: Cluster) -> None:

@@ -1024,6 +1024,30 @@ def test_the_floor_raise_refuses_a_needed_image_and_confirms_enforcement_after_t
     apply("workload-qualification.yaml")
     apply("workload-qualification-bindings.yaml")
     try:
+        # The Pod that reads the control database copies the live cellctl Deployment's pod template. The API server
+        # must accept the Pod built from a Deployment as the server stores it, under Pod Security restricted. It runs
+        # at replicas 0 here, as in the runbook's escalation. The Deployment goes before the raise, which would
+        # otherwise wait on a Pod whose image this node cannot pull.
+        platform = "exomem-cloud"
+        _kubectl(k3s, ["apply", "-f", "-"], documents=[
+            {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": platform, "labels": {
+                "pod-security.kubernetes.io/enforce": "restricted",
+                "pod-security.kubernetes.io/enforce-version": cellctl_manifests.POD_SECURITY_VERSION}}},
+            {"apiVersion": "v1", "kind": "ServiceAccount", "metadata": {"name": "cellctl", "namespace": platform}},
+            {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "cellctl", "namespace": platform},
+             "spec": {"replicas": 0, "selector": {"matchLabels": {"app.kubernetes.io/name": "cellctl"}}, "template": {
+                 "metadata": {"labels": {"app.kubernetes.io/name": "cellctl"}},
+                 "spec": {**cellctl_manifests._pod_security_fields(), "serviceAccountName": "cellctl", "containers": [{
+                     "name": "cellctl", "image": kept, "args": ["serve"],
+                     "env": [{"name": "CELLCTL_DATABASE_DSN", "valueFrom": {"secretKeyRef": {"name": "cellctl-db", "key": "dsn"}}}],
+                     "ports": [{"name": "http", "containerPort": 8080}],
+                     "readinessProbe": {"httpGet": {"path": "/ready", "port": "http"}},
+                     "securityContext": cellctl_manifests._container_security_context()}]}}}}])
+        stored = json.loads(_kubectl(k3s, ["-n", platform, "get", "deployment", "cellctl", "-o", "json"]).stdout)
+        reader = _kubectl(k3s, ["create", "--dry-run=server", "-f", "-"], documents=[tool.targets_pod(stored, [kept])], check=False)
+        assert reader.returncode == 0, _errors(reader)
+        _kubectl(k3s, ["-n", platform, "delete", "deployment/cellctl"])
+
         _wait_for_admission_policy(k3s, IMAGE_POLICY, ["create", "-f", "-"], documents=[
             _statefulset("probe", managed, f"ghcr.io/fixture/cell@sha256:{'9' * 64}")])
         # Everything below is created while the old image is still qualified. A stopped cell, a suspended scratch Job
@@ -1083,7 +1107,7 @@ def test_the_floor_raise_refuses_a_needed_image_and_confirms_enforcement_after_t
         _kubectl(k3s, ["delete", "validatingadmissionpolicybinding", IMAGE_POLICY, "exomem-qualify-scratch-cell-images",
                        "--ignore-not-found"], check=False)
         _kubectl(k3s, ["delete", "cellimagequalification/current", "-n", RELEASE_POLICY, "--ignore-not-found"], check=False)
-        _kubectl(k3s, ["delete", "namespace", managed, scratch, "--wait=false", "--ignore-not-found"], check=False)
+        _kubectl(k3s, ["delete", "namespace", managed, scratch, "exomem-cloud", "--wait=false", "--ignore-not-found"], check=False)
 
 
 # Task 4.10: the deploy tier on a cluster of its own, with a verifier that reaches real registries.

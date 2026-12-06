@@ -280,7 +280,7 @@ Keep the image qualification record and admission bindings outside the Helm rele
 5. Account for live Pods, older revisions and pending Jobs. Drain any unqualified workload before enabling closed workload enforcement.
 6. Set `operatorDeploy.minimumRelease` to the verified floor and use the platform upgrade command. It checks the independent admission resources.
 
-The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. While the backup retention floor is set, also require a revision with `cellOperations.enforcePodTemplates` on: the floor alone does not close the Pod template, and the chart's closed templates keep injected code out of the containers that hold a repository credential. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
+The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. While the backup retention floor is set, the upgrade command also refuses any render that lacks `CELLCTL_ENFORCE_POD_TEMPLATES=true`, because the floor alone does not close the Pod template, and the chart's closed templates (`cellOperations.enforcePodTemplates`, off by default) keep injected code out of the containers that hold a repository credential. A manual `helm rollback` skips that check, so roll back by hand only to a revision with `cellOperations.enforcePodTemplates` on. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
 
 The verifier adds an image only after its published proof qualifies. A desired image awaiting qualification leaves the current cell serving.
 
@@ -307,8 +307,28 @@ Expected result: the first line reads `Raised the cell image floor from A to X.Y
 removed images and admits the kept ones`. A `warning:` line names an image below the new floor that the control
 database can start a cell on: the fleet `cell_image`, a desired image, the rollout's last good image, or the last
 image of a cell that has no StatefulSet. Repeat step 1 for it. A `warning:` line that says the targets are unknown
-means the database read failed, so none of those images was checked. A `warning:` line that says the floor stays below the configured minimum means the next platform upgrade stops until you raise the floor again. A `note:` line names an image that the record
+means the read failed, so none of those images was checked. Check them by hand with the steps below. A `warning:` line that says the floor stays below the configured minimum means the next platform upgrade stops until you raise the floor again. A `note:` line names an image that the record
 never held, which admission already refuses.
+
+The command reads the database through a one-off Pod that copies the live `cellctl` Deployment's pod template, so the
+read works while `cellctl` is scaled to 0. It reads before the patch and again for the report, and it deletes the Pod each
+time. To check the four images by hand, when the targets are unknown:
+
+1. Run the query that lists every image that can start a cell.
+
+   ```bash
+   psql "$EXOMEM_CELLCTL_DSN" --command "SELECT 'fleet cell_image' AS source, value AS image FROM exomem_cloud_settings WHERE key = 'cell_image' UNION SELECT 'last_good_image', last_good_image FROM exomem_cloud_rollout WHERE id = 1 UNION SELECT 'desired_image', desired_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted' UNION SELECT 'observed_image', observed_image FROM exomem_cloud_cells WHERE desired_state <> 'deleted' ORDER BY 1, 2"
+   ```
+
+2. List the images that the record keeps.
+
+   ```bash
+   kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.images}'
+   ```
+
+3. Move each image of step 1 that step 2 does not list onto a kept image, as step 1 of the raise says.
+
+Expected result: every image of step 1 appears in the record, or the row that holds it is empty.
 
 When the first line starts with `Refused`, the command changed nothing in this run. Each listed item names its next action.
 
@@ -399,12 +419,13 @@ upgrade command compares the live policies with this checkout and stops when the
 
 Never delete or recreate the record. A new record has no floor, and a deleted record denies every cell start until you restore it.
 The floor binds every Job and Pod that holds a cell's repository credential, stored-key cells included. It cannot stop cellctl:
-cellctl holds a stored-key cell's backup password and key, so it can prune that cell's repository without a Job.
+cellctl holds a stored-key cell's backup password and key, so it can prune that cell's repository without a Job. Until
+D5 and D9 of the design move stored-key cells onto the custodian's keys, only Object Lock limits cellctl there.
 
 The floor alone fixes the retention token and the command. It does not pin environment names or mounts, so
 containment of injected code under the floor relies on the chart's closed templates (`cellOperations.enforcePodTemplates`,
-step 2). While the floor is set, roll the platform back only to a revision with that setting on, as
-"Prepare the cell image floor" says.
+step 2). While the record holds the floor, the upgrade command refuses a render with that setting off. Step 2 and a
+manual `helm rollback` are not checked: confirm the setting yourself, and roll back by hand only to a revision with it on.
 
 ### Enable the protected executor
 

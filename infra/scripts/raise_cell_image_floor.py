@@ -15,6 +15,10 @@ record undoes it. The command therefore proves first that nothing still needs a 
    kept one, in a namespace of each binding;
 5. take the census again as a report.
 
+The census cannot see the control database, so a one-off Pod with the identity of the live cellctl
+Deployment reads it, before the patch and again for the report, at any cellctl replica count. A target that
+admission would refuse is a warning, and a failed read is reported as unknown.
+
 The first output line is the outcome. Diagnostics follow it. Exit code 0 means the floor is raised and
 enforced, 1 means the command refused and changed nothing, and 2 means the record changed but the
 output names what remains.
@@ -65,14 +69,17 @@ IMAGE_POLICY = "exomem-qualified-cell-image"
 LIST_ARGS = ("-o", "json", "--chunk-size=500", "--request-timeout=60s")
 ADMISSION_DEADLINE_SECONDS = 120
 POLL_SECONDS = 5
+READ_DEADLINE_SECONDS = 90
+READ_POLL_SECONDS = 2
+TARGETS_UNKNOWN = "warning: the configured targets are unknown"
 PROBE_CANDIDATES = 5
 REPORT_LINES = 50
 # The record schema's floor format: stable SemVer with no tag prefix and no leading zeros.
 FLOOR_RE = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 
-# Configured targets live in the control database, which only the cellctl pod reaches. The pod runs cellctl's own
-# readers, so this holds no copy of their queries. The removed images arrive as arguments, so the output lists
-# only the cells that run one, never the whole fleet.
+# Configured targets live in the control database, which only a pod of cellctl's identity reaches. The pod runs
+# cellctl's own readers, so this holds no copy of their queries. The kept images arrive as arguments, so the output
+# lists only the cells that run another image, never the whole fleet.
 TARGETS_BOOTSTRAP = """\
 import asyncio, json, os, sys
 from cellctl import db
@@ -84,18 +91,26 @@ async def main():
         rollout = await db.read_rollout(connection)
     finally:
         await connection.close()
-    removed = set(sys.argv[1:])
+    kept = set(sys.argv[1:])
     print(json.dumps({"cell_image": cell_image,
                       "desired_images": sorted({row.desired_image for row in rows if row.desired_image}),
-                      "observed_images": {row.cell_id: row.observed_image for row in rows if row.observed_image in removed},
+                      "observed_images": {row.cell_id: row.observed_image for row in rows
+                                          if row.observed_image and row.observed_image not in kept},
                       "last_good_image": rollout.last_good_image}))
 asyncio.run(main())
 """
 
+# cellctl upgrades only a running cell, and only while the record admits its image, so a stopped cell and a cell
+# that the raise stranded move by hand (design: the window between census and patch).
+MOVE_TO_KEPT_IMAGE = (
+    "move the cell onto a kept image. cellctl does this for a running cell before the raise. For a stopped cell, or after "
+    "the raise, change the StatefulSet's image by hand or follow break-glass"
+)
+
 # Each reference's source reads as the output names it, and maps to the action that clears it.
 NEXT_ACTION = {
-    "container image": "move the cell onto a kept image",
-    "init container image": "move the cell onto a kept image",
+    "container image": MOVE_TO_KEPT_IMAGE,
+    "init container image": MOVE_TO_KEPT_IMAGE,
     "unfinished Job container image": "let the Job finish or delete it",
     "unfinished Job init container image": "let the Job finish or delete it",
     "previous-image annotation": "let the upgrade or recovery that holds this rollback image finish",
@@ -326,25 +341,84 @@ def confirm_admission(runner: Runner, groups: list[list[str]], removed_image: st
         sleep(POLL_SECONDS)
 
 
-def target_warnings(runner: Runner, images: dict[str, str], removed: frozenset[str], census: Census) -> list[str]:
-    """Warn about each image that the control database would start a cell on and the raise removes.
+def targets_pod(deployment: dict, kept: list[str]) -> dict:
+    """A one-off Pod that runs the bootstrap with the identity of the live cellctl Deployment.
 
-    The census cannot see the database. A warning stays a warning because the read can fail, and a failed
-    read is reported as unknown, never as clean.
+    It takes the Deployment's own pod template, so it has the same image, environment, service account, security
+    context and labels (the NetworkPolicy that lets cellctl reach the database selects those labels). It needs no
+    cellctl replica. The template's labels lack the pod-template-hash that the ReplicaSet selects on, so the
+    ReplicaSet never adopts this Pod.
     """
-    if not removed:
-        return []
-    result = runner(["kubectl", "--namespace", CLOUD_NAMESPACE, "exec", "deploy/cellctl", "--",
-                     "/opt/cellctl/bin/python", "-c", TARGETS_BOOTSTRAP, *sorted(removed)], None, None)
+    template = deployment["spec"]["template"]
+    spec = template["spec"]
+    container = next(item for item in spec["containers"] if item["name"] == "cellctl")
+    reader = {key: value for key, value in container.items()
+              if key not in ("args", "ports", "lifecycle", "livenessProbe", "readinessProbe", "startupProbe")}
+    reader["command"] = ["/opt/cellctl/bin/python", "-c", TARGETS_BOOTSTRAP, *kept]
+    return {"apiVersion": "v1", "kind": "Pod",
+            "metadata": {"generateName": "cell-image-floor-read-", "namespace": CLOUD_NAMESPACE,
+                         "labels": dict(template["metadata"]["labels"])},
+            "spec": {**spec, "containers": [reader], "restartPolicy": "Never", "terminationGracePeriodSeconds": 5,
+                     "activeDeadlineSeconds": READ_DEADLINE_SECONDS}}
+
+
+def read_targets(runner: Runner, kept: list[str], sleep: Callable[[float], None],
+                 monotonic: Callable[[], float]) -> dict:
+    """The bootstrap's output, read through a one-off Pod that this function always deletes. Raises Stop when the read fails."""
+    step, namespace = "targets", ["kubectl", "--namespace", CLOUD_NAMESPACE]
+    deployment = read_json(runner, step, [*namespace, "get", "deployment", "cellctl", "-o", "json", "--request-timeout=10s"])
+    created = run(runner, step, [*namespace, "create", "-f", "-", "-o", "name", "--request-timeout=10s"],
+                  stdin=json.dumps(targets_pod(deployment, kept))).stdout.strip()
+    name = created.rsplit("/", 1)[-1]
     try:
-        if result.returncode != 0:
-            raise ValueError(result.stderr.strip() or result.stdout.strip())
-        read = json.loads(result.stdout)
+        deadline = monotonic() + READ_DEADLINE_SECONDS
+        while True:
+            phase = run(runner, step, [*namespace, "get", "pod", name, "-o", "jsonpath={.status.phase}",
+                                       "--request-timeout=10s"]).stdout.strip()
+            if phase in ("Succeeded", "Failed"):
+                break
+            if monotonic() >= deadline:
+                raise Stop(step, f"the read Pod {name} did not finish within {READ_DEADLINE_SECONDS} s (phase {phase or 'unknown'})")
+            sleep(READ_POLL_SECONDS)
+        # The logs hold the JSON when the Pod succeeded and the traceback when it failed.
+        logs = run(runner, step, [*namespace, "logs", name, "--request-timeout=10s"]).stdout
+        if phase == "Failed":
+            raise Stop(step, f"the read Pod {name} failed: {logs.strip()[-300:]}")
+        return json.loads(logs)
+    finally:
+        runner([*namespace, "delete", "pod", name, "--wait=false", "--ignore-not-found", "--request-timeout=10s"], None, None)
+
+
+def target_warnings(runner: Runner, images: dict[str, str], removed: frozenset[str], census: Census,
+                    sleep: Callable[[float], None], monotonic: Callable[[], float], *,
+                    by_record: bool = False) -> list[str]:
+    """Warn about each image that the control database would start a cell on and admission refuses.
+
+    A raise judges by the images it removes. A rerun at the held floor and a probe know no removed image, so they
+    judge by the record: admission refuses every image that the record does not hold. The census cannot see the
+    database. A warning stays a warning because the read can fail, and a failed read is reported as unknown, never
+    as clean.
+    """
+    if not removed and not by_record:
+        return []
+    kept = sorted(set(images) - removed)
+    refused = (lambda image: bool(image) and image not in kept) if by_record else (lambda image: image in removed)
+    try:
+        read = read_targets(runner, kept, sleep, monotonic)
         targets = {"the fleet cell image": [read["cell_image"]], "a cell's desired image": read["desired_images"],
                    "the rollout's last good image": [read["last_good_image"]]}
         observed = read["observed_images"]
-    except (ValueError, KeyError) as error:
-        return [f"warning: the configured targets are unknown, so none was checked against the new floor: {error}"]
+    except (Stop, ValueError, KeyError) as error:
+        message = error.message if isinstance(error, Stop) else str(error)
+        return [f"{TARGETS_UNKNOWN}, so none was checked against the new floor: {message}. Check the four columns by hand "
+                "with the SQL in docs/runbooks/cloud-platform-deploy.md, section Prepare the cell image floor."]
+    # A recorded image here is below the floor. Any other image is one that no record holds.
+    def tag(image: str) -> str:
+        return f" (version {images[image]})" if image in images else ""
+
+    def standing(image: str) -> str:
+        return "is below the new floor" if image in images else "is not in the record"
+
     never_served = ("A cell that has never served starts on its target, and admission would refuse it. "
                     "Move the target to a kept image first.")
     explain = {
@@ -354,12 +428,12 @@ def target_warnings(runner: Runner, images: dict[str, str], removed: frozenset[s
                                          "admission would refuse it. Move the fleet cell image to a kept image, and let "
                                          "one cell become ready on it, first.",
     }
-    warnings = [f"warning: {label} {image} (version {images[image]}) is below the new floor. {explain[label]}"
-                for label, found in targets.items() for image in found if image in removed]
+    warnings = [f"warning: {label} {image}{tag(image)} {standing(image)}. {explain[label]}"
+                for label, found in targets.items() for image in found if refused(image)]
     # A cell whose StatefulSet is gone restarts on the image it last ran, so a removed image there strands it.
     stranded = [(cell_id, image) for cell_id, image in sorted(observed.items())
-                if image in removed and namespace_name(cell_id) not in census.statefulset_namespaces]
-    warnings += [f"warning: cell {cell_id} last ran {image} (version {images[image]}), which is below the new floor, and "
+                if refused(image) and namespace_name(cell_id) not in census.statefulset_namespaces]
+    warnings += [f"warning: cell {cell_id} last ran {image}{tag(image)}, which {standing(image)}, and "
                  "no StatefulSet of it is in the census. cellctl restarts it on that image, and admission would refuse "
                  "it. Let cellctl recreate the StatefulSet and move the cell onto a kept image first."
                  for cell_id, image in stranded[:REPORT_LINES]]
@@ -378,27 +452,38 @@ def unrecorded_notes(census: Census) -> list[str]:
 
 def confirm_and_report(runner: Runner, floor: str, census: Census, images: dict[str, str], removed: frozenset[str],
                        headline: str, diagnostics: list[str], sleep: Callable[[float], None],
-                       monotonic: Callable[[], float], refused: str = "the removed images") -> tuple[int, list[str]]:
-    """Steps 4 and 5. The record has changed or was raised earlier, so no failure here claims that nothing changed."""
+                       monotonic: Callable[[], float], refused: str = "the removed images",
+                       probe_image: str | None = None, by_record: bool = False) -> tuple[int, list[str]]:
+    """Steps 4 and 5. The record has changed or was raised earlier, so no failure here claims that nothing changed.
+
+    `removed` decides which references block. `probe_image` is the image that admission must refuse, and defaults
+    to a removed one. `by_record` judges the database's images by the record, for a run that removed none.
+    """
     kept = sorted(set(images) - removed)
+    probe_image = probe_image or (sorted(removed)[0] if removed else None)
     unconfirmed: list[str] = []
-    if removed:
-        unconfirmed, probed = (confirm_admission(runner, census.probe_groups, sorted(removed)[0], kept[0], sleep, monotonic)
+    if probe_image:
+        unconfirmed, probed = (confirm_admission(runner, census.probe_groups, probe_image, kept[0], sleep, monotonic)
                                if census.probe_groups else (["no namespace is admitted, so nothing could be probed"], []))
         diagnostics.append(f"probed with dry-run Pods in: {', '.join(probed) or 'no namespace'}")
+    # The database can change during the raise, as the census can: read it again, and add only what is new.
+    for warning in target_warnings(runner, images, removed, census, sleep, monotonic, by_record=by_record):
+        if warning not in diagnostics and not (warning.startswith(TARGETS_UNKNOWN)
+                                               and any(line.startswith(TARGETS_UNKNOWN) for line in diagnostics)):
+            diagnostics.append(warning)
     try:
         report = take_census(runner, images, removed)
     except Stop as stop:
         return 2, [f"Record raised, but the final census failed at {stop.step}: {stop.message}", *diagnostics]
     if unconfirmed:
-        retry = f"uv run --frozen python infra/scripts/raise_cell_image_floor.py {floor} --probe {sorted(removed)[0]}"
+        retry = f"uv run --frozen python infra/scripts/raise_cell_image_floor.py {floor} --probe {probe_image}"
         return 2, [f"Record raised, enforcement unconfirmed: admission did not confirm the new record within "
                    f"{ADMISSION_DEADLINE_SECONDS} s.", *(f"  {line}" for line in unconfirmed), f"Probe again with: {retry}",
                    *listing(report.blockers, images), *diagnostics]
     if report.blockers:
         return 2, [f"Record raised, but workloads or recoveries still name a removed image (references: {len(report.blockers)}), "
                    "and admission will refuse them.", *listing(report.blockers, images), *diagnostics]
-    enforced = f"Admission refuses {refused} and admits the kept ones." if removed else "The record held no image below it."
+    enforced = f"Admission refuses {refused} and admits the kept ones." if probe_image else "The record held no image below it."
     return 0, [f"{headline} {enforced} No workload or recovery names a removed image.", *diagnostics]
 
 
@@ -437,26 +522,24 @@ def raise_floor(argv: list[str], runner: Runner, *, sleep: Callable[[float], Non
                                    "record no longer holds")
         probed = frozenset({args.probe})
         return confirm_and_report(runner, args.floor, take_census(runner, images, probed), images, probed,
-                                  f"The floor is {args.floor}.", diagnostics, sleep, monotonic)
+                                  f"The floor is {args.floor}.", diagnostics, sleep, monotonic, by_record=True)
     if new_floor < release(old_floor):
         raise Stop("settings", f"the floor is {old_floor}, and the record cannot lower it")
     if new_floor == release(old_floor):
-        # A rerun after a patch call that failed lands here with the record already raised. This run removes
-        # nothing, so the images that the record does not hold stand in for the removed ones: admission must refuse
-        # each of them, and the report names each workload that still names one.
+        # A rerun after a patch call that failed lands here with the record already raised. The record no longer
+        # holds a removed image, so no reference blocks: an image that the record does not hold is a note, as it
+        # is in a fresh raise. The probe uses an image that no record can hold, because admission must refuse it.
         census = take_census(runner, images, frozenset())
-        stand_in = frozenset(reference.image for reference in census.unrecorded) | {image_outside_the_record(images)}
-        diagnostics.append("this run removed no image, so it probed admission with images that the record does not hold. "
-                           "To prove that admission reads the raised record, run the command with --probe and an image "
-                           "that the raise removed.")
-        return confirm_and_report(runner, args.floor, census, images, stand_in, f"The floor is already {args.floor}.",
-                                  diagnostics, sleep, monotonic, refused="images that the record does not hold")
+        diagnostics += unrecorded_notes(census)
+        return confirm_and_report(runner, args.floor, census, images, frozenset(), f"The floor is already {args.floor}.",
+                                  diagnostics, sleep, monotonic, refused="images that the record does not hold",
+                                  probe_image=image_outside_the_record(images), by_record=True)
     removed = frozenset(image for image, version in images.items() if release(version) < new_floor)
     if set(images) <= removed:
         raise Stop("record", f"every recorded image is below {args.floor}, and the record needs one at or above the floor: "
                              "wait for the release verifier to append one, then run the command again")
     census = take_census(runner, images, removed)
-    diagnostics += unrecorded_notes(census) + target_warnings(runner, images, removed, census)
+    diagnostics += unrecorded_notes(census) + target_warnings(runner, images, removed, census, sleep, monotonic)
     if census.blockers:
         raise Refused("census", f"the raise to {args.floor} would remove images that workloads or recoveries still need "
                                 f"(references: {len(census.blockers)}).", [
