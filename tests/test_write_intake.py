@@ -4651,7 +4651,7 @@ def test_a_busy_hosts_slow_login_check_queues_the_save_instead_of_refusing_it(
         answer = _send(_command("remember"), vault, _remember_kwargs(vault, 961), principal=sender)
     assert checks, "the save never checked its login"
     assert answer["queued_write"]["status"] == "accepted"
-    assert answer["queued_write"]["ref"].startswith("exomem://queued-write/")
+    assert answer["queued_write"]["ref"].startswith(write_intake.REF_PREFIX)
 
 
 def test_legacy_alias_backfill_skips_logins_without_rotating_access_ids(vault: Path) -> None:
