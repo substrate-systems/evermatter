@@ -9,10 +9,11 @@
 #
 # Environment (defaults in brackets):
 #   WORKTREE   checkout under test                          [this script's repository]
-#   CASE_SET   hints-dev | hints-timing                     (required)
-#   ENGINE     faster-whisper | onnx                        (required for hints-dev; hints.py checks the name)
+#   CASE_SET   hints-members | hints-dev | hints-timing     (required)
+#   ENGINE     faster-whisper | onnx                        (required for hints-members and hints-dev; hints.py checks the name)
 #   ONLY       space-separated case ids or call ids; builds and decodes only those. Shard by whole
 #              calls: the catalogue layer reads a call's earlier excerpts from the same run.
+#   SEED_DIR   folders of members-stage run files (hints-dev reuses their decodes) [$ROOT/seed]
 #   THREADS    fixed CPU thread count                       [4]
 #   MODEL      faster-whisper model name                    [large-v3]
 #   DECODE_MINUTES  stop decoding after this long, then score what ran [320]
@@ -20,8 +21,12 @@
 #   PY         python with the media extra                  [$WORKTREE/.venv/bin/python]
 #   XDG_STATE_HOME                                          [$RUNS_DIR/xdg-state]
 #
+# hints-members builds the cases of the calls named in ONLY (development calls and the channel members),
+# decodes only their no-hints arm on the chosen engine, and writes no score. Its run files seed the hints-dev
+# shards: a channel's prior reads what a no-hints decode of each member spelled right, so run it first.
 # hints-dev builds the development cases of hints-dev.json (never the held-out list), writes the
-# packing report (no decode), decodes every arm of every case on the chosen engine, and scores.
+# packing report (no decode), decodes every arm of every case on the chosen engine, and scores. It refuses to
+# start decoding when a channel's member decodes are not in SEED_DIR.
 # hints-timing times the catalogue's full build and one incremental update at the load target
 # (scripts/measure-speech-hints-catalogue.py); it needs no engine and no audio.
 set -euo pipefail
@@ -36,6 +41,7 @@ MODEL=${MODEL:-large-v3}
 DECODE_MINUTES=${DECODE_MINUTES:-320}
 ROOT=${ROOT:-/tmp/speech-hints}
 PY=${PY:-"$WORKTREE/.venv/bin/python"}
+SEED_DIR=${SEED_DIR:-"$ROOT/seed"}
 export XDG_STATE_HOME=${XDG_STATE_HOME:-$RUNS/xdg-state}
 BENCH="$WORKTREE/benchmarks/speech_languages"
 
@@ -62,32 +68,46 @@ case "$CASE_SET" in
         write_suite
         log "timing under $RUNS"
         exit 0 ;;
-    hints-dev) ;;
+    hints-dev|hints-members) ;;
     *) die "unknown CASE_SET $CASE_SET" ;;
 esac
 
-[ -n "$ENGINE" ] || die "set ENGINE for hints-dev"
+[ -n "$ENGINE" ] || die "set ENGINE for $CASE_SET"
 read -r -a ONLY_IDS <<< "$ONLY"
-CASES="$ROOT/cases/hints-dev"
+CASES="$ROOT/cases/$CASE_SET"
 SHARD=$(echo -n "$ONLY" | sha256sum | cut -c1-8)
 
 if [ ! -f "$CASES/manifest.json" ]; then
-    log "build the development cases"
+    log "build the $CASE_SET cases"
     "$PY" -I "$BENCH/hints.py" build --out "$CASES" --cache "$ROOT/cache" --fleurs-root "$ROOT/fleurs" ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"}
 fi
 
-log "packing report for $ENGINE"
-"$PY" -I "$BENCH/hints.py" pack --cases "$CASES" --engine "$ENGINE" --model "$MODEL" --threads "$THREADS" \
-    --out "$RUNS/pack-$ENGINE-$SHARD.json" ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"}
+STAGE=()
+if [ "$CASE_SET" = hints-members ]; then
+    STAGE=(--members)
+else
+    log "packing report for $ENGINE"
+    "$PY" -I "$BENCH/hints.py" pack --cases "$CASES" --engine "$ENGINE" --model "$MODEL" --threads "$THREADS" \
+        --out "$RUNS/pack-$ENGINE-$SHARD.json" ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"}
+    if [ -d "$SEED_DIR" ]; then STAGE=(--seed "$SEED_DIR"); fi
+fi
 
 # A shard that overruns still ships and scores what it decoded: the run file is appended per decode.
+# Any other failure, such as a refusal for missing member decodes, scores what ran and then fails the job.
 log "decode on $ENGINE (stops after $DECODE_MINUTES minutes)"
+status=0
 timeout "${DECODE_MINUTES}m" "$PY" -I "$BENCH/hints.py" run --cases "$CASES" --engine "$ENGINE" --model "$MODEL" \
-    --threads "$THREADS" --out "$RUNS/hints-$ENGINE-$SHARD.jsonl" ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"} \
-    || log "the decode ended early (status $?); the score below covers what ran"
+    --threads "$THREADS" --out "$RUNS/hints-$ENGINE-$SHARD.jsonl" ${STAGE[@]:+"${STAGE[@]}"} ${ONLY_IDS[@]:+--only "${ONLY_IDS[@]}"} \
+    || status=$?
+[ "$status" -eq 0 ] || log "the decode ended early (status $status); the score below covers what ran"
 
 [ -f "$RUNS/hints-$ENGINE-$SHARD.jsonl" ] || die "no run file was written"
-"$PY" -I "$BENCH/hints.py" score --cases "$CASES" --runs "$RUNS/hints-$ENGINE-$SHARD.jsonl" \
-    --out "$RUNS/score-$ENGINE-$SHARD.json" || log "the score step failed; the run file is the evidence"
+# The members stage has no score: its development cases would pool twice with the hints-dev score of the same cases.
+if [ "$CASE_SET" = hints-dev ]; then
+    "$PY" -I "$BENCH/hints.py" score --cases "$CASES" --runs "$RUNS/hints-$ENGINE-$SHARD.jsonl" \
+        --out "$RUNS/score-$ENGINE-$SHARD.json" || log "the score step failed; the run file is the evidence"
+fi
 write_suite
 log "runs and score under $RUNS"
+# 124 is `timeout` stopping a long shard, which is evidence; any other status is a failure the job must show.
+[ "$status" -eq 0 ] || [ "$status" -eq 124 ] || die "the decode failed with status $status"

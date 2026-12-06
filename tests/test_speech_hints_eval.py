@@ -85,16 +85,17 @@ def test_development_and_held_out_never_share_a_call() -> None:
     def excerpt(call: str, turn: int) -> hints_corpus.Excerpt:
         return hints_corpus.Excerpt(call, turn, 0.0, 30.0, "x", ({"term": "n", "category": "person"},), ())
 
-    # Seven calls of 60 s: development fills with four, held-out is left three calls short of its target.
-    eligible = {f"c{i:02d}": [excerpt(f"c{i:02d}", t) for t in range(4)] for i in range(7)}
+    # Ten calls of 60 s: development and held-out take four each; the two left over are channel members.
+    eligible = {f"c{i:02d}": [excerpt(f"c{i:02d}", t) for t in range(4)] for i in range(10)}
     selection = {"seed": 1, "target_seconds": 240, "per_call_seconds": 60}
 
     plan = hints_corpus.plan_split(eligible, [*eligible, "unmapped"], selection)
 
     assert not set(plan["dev"]) & set(plan["heldout"])
-    assert not (set(plan["dev"]) | set(plan["heldout"])) & set(plan["pool"])
-    assert plan["seconds"] == {"dev": 240.0, "heldout": 180.0}
-    assert "unmapped" in plan["pool"]
+    assert not (set(plan["dev"]) | set(plan["heldout"])) & (set(plan["pool"]) | set(plan["members"]))
+    assert plan["seconds"] == {"dev": 240.0, "heldout": 240.0}
+    assert len(plan["members"]) == 2, "a mapped call that is neither side is decodable, so it is a member, not pool"
+    assert plan["pool"] == ["unmapped"]
     assert plan == hints_corpus.plan_split(eligible, [*eligible, "unmapped"], selection)
 
 
@@ -118,12 +119,15 @@ def test_language_terms_are_the_longest_distinct_words_in_order_of_first_mention
 
 
 class StandInEngine:
-    """Packs with the real `pack_terms` under a word-count encoder; counts decodes instead of running a model."""
+    """Packs with the real `pack_terms` under a word-count encoder; counts decodes instead of running a model.
+
+    `heard` maps a case id to the words its no-hints decode writes; a case not in it decodes to nothing.
+    """
 
     name = "stand-in"
 
-    def __init__(self, budget: int) -> None:
-        self.budget, self.decodes = budget, []
+    def __init__(self, budget: int, heard: dict[str, str] | None = None) -> None:
+        self.budget, self.heard, self.decodes = budget, heard or {}, []
 
     def pack(self, terms):
         from exomem import speech_hints
@@ -132,18 +136,32 @@ class StandInEngine:
 
     def decode(self, case, applied, label):
         self.decodes.append((case.case_id, label))
-        return {"record": "case", "case_id": case.case_id, "status": "ok", "wall_seconds": 0.0, "segments": []}
+        text = self.heard.get(case.case_id, "")
+        segments = [{"start": 0.0, "end": 1.0, "text": text}] if text else []
+        return {"record": "case", "case_id": case.case_id, "status": "ok", "wall_seconds": 0.0, "segments": segments}
+
+
+def term_case(directory: Path, call: str, turn: int, half: str | None, text: str, terms: list[str]) -> run.Case:
+    """A name-holding excerpt: `text` is the reference, `terms` the names it speaks."""
+    case_id = hints.case_id_of(call, turn)
+    entries = [{"term": term, "category": "organisation"} for term in terms]
+    mentions = hints.mentions_of(run.normalise(text).split(), entries)
+    block = hints.hints_block("member" if half is None else "term", "en", entries, mentions, ["Zeta Co"], call, turn, half)
+    wav = directory / f"{case_id}.wav"
+    wav.write_bytes(case_id.encode())
+    truth = {"regions": [{"kind": "speech", "language": "en", "reference_text": text}], "hints": block}
+    return run.Case(case_id, "terms", wav, truth)
 
 
 def test_arms_that_pack_the_same_prompt_share_one_decode(tmp_path: Path) -> None:
-    truth = {"hints": {"kind": "term", "terms": [{"term": "Alpha Corp"}], "distractors": ["Beta", "Gamma", "Delta"]}}
-    case = run.Case("case-1", "terms", tmp_path / "case-1.wav", truth)
+    case = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp", ["Alpha Corp"])
+    case.truth["hints"]["distractors"] = ["Beta", "Gamma", "Delta"]
     # Budget 2 words: the true term fills it, so "true" and "true+distractors" send the same prompt.
     engine, out = StandInEngine(budget=2), hints.RunFile(tmp_path / "run.jsonl", resume=False)
 
     plans = hints.run_term_layer(engine, out, [case])
 
-    arms = plans["case-1"]
+    arms = plans[case.case_id]
     assert arms["true"]["key"] == arms["true+distractors"]["key"]
     assert len({a["key"] for a in arms.values()}) == 3  # none, true, distractors
     assert len(engine.decodes) == 3
@@ -151,37 +169,114 @@ def test_arms_that_pack_the_same_prompt_share_one_decode(tmp_path: Path) -> None
     assert len(engine.decodes) == 3, "a resumed run repeats no decode"
 
 
-def test_prior_holds_only_names_a_decode_spelled_right() -> None:
-    names = {
+# Two development turns of call-a (the earlier one teaches, the later one tests), one member call.
+NAMES = {
+    "calls": {
         "call-a": [{"term": "Alpha Corp", "category": "organisation"}, {"term": "Beta Labs", "category": "organisation"}],
-        "call-b": [{"term": "Gamma Works", "category": "organisation"}],
-    }
+        "call-b": [{"term": "Gamma Works", "category": "organisation"}, {"term": "Delta Inc", "category": "organisation"}],
+    },
+    "dev_calls": ["call-a"], "member_calls": ["call-b"], "pool_calls": [],
+    "turns": {"call-a": [0, 1], "call-b": [0]},
+    "channels": {"seed": 1, "sizes": [1, 5], "vault_pages": [100]},
+}
+HEADER = {"engine": "stand-in", "model": "tiny"}
+
+
+def members_stage_run(directory: Path, right: list[str], wav_sha: str = "x") -> Path:
+    """What a members-stage dispatch leaves for call-b's one turn: a run file whose no-hints decode names what it got right."""
+    directory.mkdir()
+    records = [
+        {"record": "run", **HEADER, "repo_head": "abc"},
+        {"record": "decode", "case_id": "hints-call-b-t000", "key": "none", "status": "ok", "engine": "stand-in",
+         "wav_sha256": wav_sha, "right": right, "segments": []},
+    ]
+    (directory / "hints-stand-in-x.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    return directory
+
+
+def test_prior_holds_only_names_a_decode_spelled_right() -> None:
     before = dict(os.environ)
 
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
-        prior = hints.prior_for_call(Path(tmp), "call-a", {"alpha corp"}, names, ["call-a", "call-b"], [1, 5], pages=100)
+        right = {"call-a": {"alpha corp"}, "call-b": {"gamma works"}}
+        prior = hints.prior_for_call(Path(tmp), ["call-a", "call-b"], right, NAMES["calls"], [1, 5], pages=100)
 
     assert [t.term for t in prior["terms"][1]] == ["Alpha Corp"]
-    assert {t.term for t in prior["terms"][5]} == {"Alpha Corp", "Gamma Works"}
-    assert "Beta Labs" not in prior["titles"]
+    assert {t.term for t in prior["terms"][5]} == {"Alpha Corp", "Gamma Works"}, "Delta Inc was misspelled in call-b's decode"
+    assert not {"Beta Labs", "Delta Inc"} & set(prior["titles"]), "a name no decode spelled right has no page either"
+    assert prior["members"] == {1: 1, 5: 2}
     assert dict(os.environ) == before, "the vault's isolation must not leak into the engine's settings"
 
 
 def test_vault_pages_cap_what_the_catalogue_can_offer() -> None:
-    names = {
-        "call-a": [{"term": "Alpha Corp", "category": "organisation"}],
-        "call-b": [{"term": "Gamma Works", "category": "organisation"}, {"term": "Delta Inc", "category": "organisation"}],
-    }
+    right = {"call-a": {"alpha corp"}, "call-b": {"gamma works", "delta inc"}}
 
     import tempfile
 
     with tempfile.TemporaryDirectory() as tmp:
-        prior = hints.prior_for_call(Path(tmp), "call-a", {"alpha corp"}, names, ["call-a", "call-b"], [5], pages=2)
+        prior = hints.prior_for_call(Path(tmp), ["call-a", "call-b"], right, NAMES["calls"], [5], pages=2)
 
     assert prior["pages"] == 2
     assert len(prior["titles"]) == 2
+
+
+def test_channel_prior_reads_members_from_seeded_decodes_and_the_test_call_from_its_own(tmp_path: Path) -> None:
+    earlier = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp and beta labs", ["Alpha Corp", "Beta Labs"])
+    later = term_case(tmp_path, "call-a", 1, "later", "alpha corp again", ["Alpha Corp"])
+    # The earlier excerpt's decode got Alpha Corp right and Beta Labs wrong.
+    engine = StandInEngine(budget=50, heard={earlier.case_id: "we met alpha corp and beta lab"})
+    out = hints.RunFile(tmp_path / "run.jsonl", resume=False)
+    out.seed(members_stage_run(tmp_path / "members", ["gamma works"]), HEADER)
+
+    plans = hints.run_term_layer(engine, out, [earlier, later])
+    hints.run_catalogue_layer(engine, out, [earlier, later], plans, NAMES)
+
+    vault = next(r for r in map(json.loads, out.path.read_text(encoding="utf-8").splitlines()) if r["record"] == "vault")
+    assert sorted(vault["titles"]) == ["Alpha Corp", "Gamma Works"]
+    assert vault["members"] == {"1": 1, "5": 2}
+    offered = {e["term"] for e in plans[later.case_id]["catalogue-c5-v100"]["applied"]}
+    assert offered == {"Alpha Corp", "Gamma Works"}
+
+
+def test_a_channel_with_undecoded_members_gets_no_prior_and_names_them(tmp_path: Path) -> None:
+    earlier = term_case(tmp_path, "call-a", 0, "earlier", "we met alpha corp", ["Alpha Corp"])
+    later = term_case(tmp_path, "call-a", 1, "later", "alpha corp again", ["Alpha Corp"])
+    engine, out = StandInEngine(budget=50), hints.RunFile(tmp_path / "run.jsonl", resume=False)
+
+    with pytest.raises(SystemExit, match=r"call-b \(1 of 1 turns\).*never falls back to true names"):
+        hints.refuse_unfinished_channels(out, NAMES, [earlier, later])
+
+    with pytest.raises(SystemExit, match="call-b"):
+        hints.run_catalogue_layer(engine, out, [earlier, later], {}, NAMES)
+    assert engine.decodes == [], "nothing was decoded for a prior that cannot be built"
+
+
+def test_a_seeded_no_hints_decode_is_reused_not_repeated(tmp_path: Path) -> None:
+    case = term_case(tmp_path, "call-b", 0, None, "we met gamma works", ["Gamma Works"])
+    engine, out = StandInEngine(budget=50), hints.RunFile(tmp_path / "run.jsonl", resume=False)
+    sha = run.sha256_file(case.wav)
+    out.seed(members_stage_run(tmp_path / "members", ["gamma works"], wav_sha=sha), HEADER)
+
+    hints.run_term_layer(engine, out, [case])
+
+    assert engine.decodes == [], "the member case has only the no-hints arm, and it was decoded in the members stage"
+    assert out.none_decode(case.case_id)["right"] == ["gamma works"]
+    written = [json.loads(line) for line in out.path.read_text(encoding="utf-8").splitlines()]
+    assert [r["reused"] for r in written if r["record"] == "decode"] == [True]
+
+
+def test_a_seed_of_other_audio_or_another_engine_is_refused(tmp_path: Path) -> None:
+    case = term_case(tmp_path, "call-b", 0, None, "we met gamma works", ["Gamma Works"])
+    engine, out = StandInEngine(budget=50), hints.RunFile(tmp_path / "run.jsonl", resume=False)
+    out.seed(members_stage_run(tmp_path / "members", ["gamma works"], wav_sha="not-this-audio"), HEADER)
+
+    with pytest.raises(SystemExit, match="other audio"):
+        hints.run_term_layer(engine, out, [case])
+
+    with pytest.raises(SystemExit, match="same engine and model"):
+        hints.RunFile(tmp_path / "other.jsonl", resume=False).seed(tmp_path / "members", {**HEADER, "engine": "onnx"})
 
 
 def test_term_error_counts_only_mentions_and_other_error_leaves_them_out() -> None:

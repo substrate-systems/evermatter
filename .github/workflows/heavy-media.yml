@@ -19,9 +19,11 @@ on:
           speech-cpu case set: dev-smoke (two short dev cases, always under the
           job timeout), dev-cpu (the development counterparts of amendments 14-15),
           or heldout (for the section 8 driver's dispatch only — it builds the
-          held-out set). speech-hints case set: hints-dev (the hints development
-          cases on `engine`) or hints-timing (the catalogue's build and update timing
-          at the load target; ignores `engine` and `only`)
+          held-out set). speech-hints case set: hints-members (the no-hints decode of
+          the named calls' turns on `engine`: run it first, it feeds each channel's
+          prior), hints-dev (the hints development cases on `engine`, which reads the
+          members decodes named in `seed_runs`) or hints-timing (the catalogue's build
+          and update timing at the load target; ignores `engine` and `only`)
         required: false
         type: choice
         default: dev-smoke
@@ -29,10 +31,11 @@ on:
           - dev-smoke
           - dev-cpu
           - heldout
+          - hints-members
           - hints-dev
           - hints-timing
       engine:
-        description: "speech-hints, hints-dev: the engine that decodes (faster-whisper uses the product's CPU configuration, onnx its pinned artifact)"
+        description: "speech-hints, hints-members and hints-dev: the engine that decodes (faster-whisper uses the product's CPU configuration, onnx its pinned artifact)"
         required: false
         type: choice
         default: faster-whisper
@@ -44,6 +47,13 @@ on:
           speech-cpu: restrict every arm to these space-separated case ids; splits a
           case set over several dispatches, which `decide` merges into one draw.
           speech-hints: case ids or call ids; shard by whole calls
+        required: false
+        default: ""
+      seed_runs:
+        description: >-
+          speech-hints, hints-dev: space-separated run ids of the hints-members dispatches on the same
+          `engine`; their run files seed this run's channel priors. hints-dev refuses to decode while a channel's
+          members have no decode in them
         required: false
         default: ""
       threads:
@@ -157,6 +167,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read # `gh run download` of the members stage's artifacts
     concurrency:
       group: speech-hints
       cancel-in-progress: false
@@ -183,6 +194,16 @@ jobs:
           restore-keys: speech-hints-
       - name: Install the media extra
         run: uv sync --frozen --extra media
+      - name: Fetch the members stage decodes
+        if: inputs.cases == 'hints-dev' && inputs.seed_runs != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED_RUNS: ${{ inputs.seed_runs }}
+          ENGINE: ${{ inputs.engine }}
+        run: |
+          for id in $SEED_RUNS; do
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --name "speech-hints-runs-hints-members-$ENGINE" --dir "/tmp/speech-hints/seed/$id"
+          done
       - name: Run the hints evaluation or the catalogue timing
         env:
           CASE_SET: ${{ inputs.cases }}

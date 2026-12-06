@@ -280,34 +280,41 @@ def corpus_calls(corpus: dict, cache: Path) -> list[str]:
 
 
 def plan_split(eligible: dict[str, list[Excerpt]], every_call: list[str], selection: dict) -> dict:
-    """Development and held-out calls, by call, about `target_seconds` of audio each.
+    """Development and held-out calls, by call, about `target_seconds` of audio each, and the channel members.
 
     Calls are shuffled with the fixed seed. Development fills first, then held-out, each from the next calls
     in that order, so no call sits in both and one company's names stay on one side. A call contributes its
-    first excerpts, in turn order, up to `per_call_seconds`. Every other call is the pool: its names feed the
-    vaults and the distractors, and its audio is never used.
+    first excerpts, in turn order, up to `per_call_seconds`. Every mapped call that is on neither side is a
+    member: its turns are decoded without hints, so a channel's notes link what a decode got right. Every
+    other call is the pool: its names feed the vaults and the distractors, and its audio is never used.
     """
     usable = sorted(call for call, excerpts in eligible.items() if excerpts)
     random.Random(selection["seed"]).shuffle(usable)
-    chosen: dict[str, dict[str, list[int]]] = {"dev": {}, "heldout": {}}
-    totals = {"dev": 0.0, "heldout": 0.0}
-    for call in usable:
-        side = "dev" if totals["dev"] < selection["target_seconds"] else "heldout"
-        if totals[side] >= selection["target_seconds"]:
-            break
+
+    def first_turns(call: str) -> tuple[list[int], float]:
         taken, seconds = [], 0.0
         for excerpt in eligible[call]:
             if taken and seconds + excerpt.seconds > selection["per_call_seconds"]:
                 break
             taken.append(excerpt.turn)
             seconds += excerpt.seconds
-        chosen[side][call] = taken
+        return taken, seconds
+
+    chosen: dict[str, dict[str, list[int]]] = {"dev": {}, "heldout": {}}
+    totals = {"dev": 0.0, "heldout": 0.0}
+    for call in usable:
+        side = "dev" if totals["dev"] < selection["target_seconds"] else "heldout"
+        if totals[side] >= selection["target_seconds"]:
+            break
+        chosen[side][call], seconds = first_turns(call)
         totals[side] += seconds
     used = set(chosen["dev"]) | set(chosen["heldout"])
+    members = {call: first_turns(call)[0] for call in usable if call not in used}
     return {
         "dev": chosen["dev"],
         "heldout": chosen["heldout"],
-        "pool": sorted(set(every_call) - used),
+        "members": members,
+        "pool": sorted(set(every_call) - used - set(members)),
         "seconds": {side: round(total, 1) for side, total in totals.items()},
     }
 
@@ -329,6 +336,7 @@ def cmd_plan(args: argparse.Namespace) -> None:
             eligible[call] = excerpts
     split = plan_split(eligible, calls, dev["selection"])
     dev["calls"] = {call: turns for call, turns in sorted(split["dev"].items())}
+    dev["member_calls"] = {call: turns for call, turns in sorted(split["members"].items())}
     dev["pool_calls"] = split["pool"]
     # Written, never read: nothing in these tools opens the held-out list, so a development run cannot see it.
     heldout = {
@@ -344,7 +352,7 @@ def cmd_plan(args: argparse.Namespace) -> None:
         path.write_text(json.dumps(value, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"calls {len(calls)}, mapped {len(eligible)}, unmapped {len(unmapped)}", file=sys.stderr)
     print(f"dev {len(split['dev'])} calls {split['seconds']['dev']} s; held-out {len(split['heldout'])} calls "
-          f"{split['seconds']['heldout']} s; pool {len(split['pool'])} calls")
+          f"{split['seconds']['heldout']} s; members {len(split['members'])} calls; pool {len(split['pool'])} calls")
 
 
 # ------------------------------------------------------------------------------------------ cutting
