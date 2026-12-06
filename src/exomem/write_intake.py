@@ -4406,8 +4406,9 @@ def _forget_unverified(vault_root: Path, login: str) -> None:
     try:
         with _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
             write_intake_capacity.forget_unverified(conn, login)
-    except (OSError, sqlite3.Error, OpError):
-        # The marks stay until this login's next verified save clears them; until then they count against its bound.
+    except Exception:  # noqa: BLE001 - best effort, as below
+        # Best effort for a save already stored: no failure here may fail its reply. The marks stay until this
+        # login's next verified save clears them; until then they count against its bound.
         log.info("write intake could not clear a verified login's unverified saves", exc_info=True)
 
 
