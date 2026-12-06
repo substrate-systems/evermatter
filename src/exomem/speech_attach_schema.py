@@ -8,12 +8,13 @@ It also holds the schema of a track declaration, which `media.process` and `medi
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NotRequired
 
 from pydantic import ConfigDict, Field, StringConstraints
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 from .speaker_names import MAX_NAME_CHARS
+from .speech_hints import hints_policy as _hints_policy
 from .speech_tracks import MAX_TRACKS
 
 #: The two `process_media` operations that carry a speech result; the door, the commands and the reply view share them.
@@ -116,6 +117,15 @@ Names = Annotated[
 Tracks = Annotated[
     list[DeclaredTrack],
     Field(max_length=MAX_TRACKS, description="Audio streams or channels that are separate microphones; [] on reprocess clears them."),
+]
+#: Hint terms a `process` or `reprocess` declares; the term and count bounds come from the speech
+#: policy's hints block, which `speech_hints.declaration` applies again on the way in.
+Hints = Annotated[
+    list[Annotated[str, StringConstraints(min_length=1, max_length=_hints_policy().term_max_characters)]],
+    Field(
+        max_length=_hints_policy().max_terms,
+        description="Terms the speech engine should expect, such as names it could mishear; [] on reprocess clears them.",
+    ),
 ]
 Renames = Annotated[
     dict[_Label, Annotated[str, StringConstraints(min_length=1, max_length=MAX_NAME_CHARS)]],

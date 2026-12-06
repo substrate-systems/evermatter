@@ -234,6 +234,8 @@ class SourceArtifact:
     diarize: bool | None = None
     #: A declaration of the recording's separate microphones, read by `speech_tracks.declaration`.
     tracks: tuple[Track, ...] | None = None
+    #: The recording's hint terms, read by `speech_hints.declaration`.
+    hints: tuple[str, ...] | None = None
 
 
 def source_artifact_name(filename: str) -> str:
@@ -688,6 +690,14 @@ def add(
                     code="TRACKS_NOT_APPLICABLE", missing=["tracks"],
                     reason="a declaration of tracks applies to audio and video only",
                 )
+        if artifact.hints is not None:
+            from . import media_engines, media_types
+
+            if media_engines.engine_for(media_types.media_type_for(safe_name)) != media_engines.SPEECH:
+                raise AddError(
+                    code="HINTS_NOT_APPLICABLE", missing=["hints"],
+                    reason="hint terms apply to media with speech (audio and video); this file has none",
+                )
         if artifact.staged is not None:
             # Hashed as it was staged, before the boundary: reading the file again here is what the stage removes.
             artifact_digest, artifact_size = artifact.staged.sha256, artifact.staged.size
@@ -973,9 +983,12 @@ def add(
             + f"\n\n{SIDECAR_PRESERVED_NOTES_SENTINEL}\n## Preserved notes\n\n{capture_content.strip()}\n"
         )
     if artifact is not None:
-        from .preserve import set_diarize_pin, set_speech_tracks_pin
+        from .preserve import set_diarize_pin, set_speech_hints_pin, set_speech_tracks_pin
 
-        source_md = set_speech_tracks_pin(set_diarize_pin(source_md, artifact.diarize), artifact.tracks)
+        source_md = set_speech_hints_pin(
+            set_speech_tracks_pin(set_diarize_pin(source_md, artifact.diarize), artifact.tracks),
+            artifact.hints,
+        )
     if raw_protection:
         source_md = raw_guard.protect(
             source_md, artifact_path=artifact_path.relative_to(vault_root).as_posix(),

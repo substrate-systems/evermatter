@@ -2979,6 +2979,14 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
             if store_writer is not None and id(store_writer) not in store_automatic:
                 store_automatic[id(store_writer)] = store_writer.automatic_collection_ids()
 
+    def _inventory_speech_hints(manifest: collections.CollectionManifest) -> dict[str, Any]:
+        declared = manifest.speech_hints
+        assert declared is not None
+        out: dict[str, Any] = {"term": declared.term}
+        if declared.match is not None:
+            out["match"] = {key: list(values) for key, values in declared.match.items()}
+        return out
+
     def created_automatically(manifest: Any, store_writer: Any) -> bool | None:
         """True or False when the create record answers; None when the log could not be read in full."""
         if store_writer is not None:
@@ -3007,6 +3015,7 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
             "lifecycle": manifest.lifecycle,
             "storage_strategy": manifest.storage.strategy,
             "natural_key": list(manifest.schema.natural_key),
+            **({"speech_hints": _inventory_speech_hints(manifest)} if manifest.speech_hints is not None else {}),
             # Planning has no automatic create. None is unknown, never False.
             **({"created_automatically": created_automatically(manifest, store_writer)} if semantic_profile == "records" else {}),
             **coverage,

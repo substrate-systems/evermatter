@@ -621,6 +621,7 @@ def preserve(
     media_pending: bool = False,
     diarize: bool | None = None,
     tracks: Sequence[Track] | None = None,
+    hints: Sequence[str] | None = None,
     defer_fanout_to_terminal: bool = False,
     sensitivity: Sequence[str] | None = None,
     _allocation: Mapping[str, str | None] | None = None,
@@ -639,6 +640,7 @@ def preserve(
 
     `diarize` records an explicit speaker-label choice on an audio or video sidecar, and
     `tracks` a declaration of its separate microphones that `speech_tracks.declaration` has read.
+    `hints` is the same kind of declaration of hint terms, read by `speech_hints.declaration`.
 
     `sensitivity` is the caller's list of sensitivity classes for the page (`sensitivity_classes`). A caller that
     gives none gets the default of the sidecar's source kind. The bytes are kept in full either way.
@@ -707,6 +709,11 @@ def preserve(
 
         if media_engines.engine_for(media_type) != media_engines.SPEECH:
             return _raise("TRACKS_NOT_APPLICABLE", ["tracks"], "a declaration of tracks applies to audio and video only")
+    if hints is not None:
+        from . import media_engines
+
+        if media_engines.engine_for(media_type) != media_engines.SPEECH:
+            return _raise("HINTS_NOT_APPLICABLE", ["hints"], "speech hints apply to audio and video only; this file has no speech")
 
     now = today or temporal.now()
     date_iso = temporal.render_date(now)
@@ -971,6 +978,7 @@ def preserve(
                 )
             sidecar_md = set_diarize_pin(sidecar_md, diarize)
             sidecar_md = set_speech_tracks_pin(sidecar_md, tracks)
+            sidecar_md = set_speech_hints_pin(sidecar_md, hints)
             sidecar_md = media_previews.stamp_intent(sidecar_md, rel_artifact, artifact_hash)
             if document_containers.is_container(filename_safe):
                 container_plan = container_stack.enter_context(document_containers.plan(
@@ -1217,6 +1225,7 @@ def preserve_stream(
     media_pending: bool = False,
     diarize: bool | None = None,
     tracks: Sequence[Track] | None = None,
+    hints: Sequence[str] | None = None,
     defer_fanout_to_terminal: bool = False,
     sensitivity: Sequence[str] | None = None,
 ) -> PreserveResult:
@@ -1252,6 +1261,7 @@ def preserve_stream(
         media_pending=media_pending,
         diarize=diarize,
         tracks=tracks,
+        hints=hints,
         defer_fanout_to_terminal=defer_fanout_to_terminal,
         sensitivity=sensitivity,
     )
@@ -2192,6 +2202,42 @@ def set_speech_tracks_pin(content: str, tracks: Sequence[Track] | None) -> str:
     return _set_frontmatter_field(content, _SPEECH_TRACKS_FIELD, json.dumps(as_data(tracks), ensure_ascii=False))
 
 
+#: The hint terms an owner or an agent declared for this recording. A declaration, not an
+#: extraction fact, so a new extraction keeps it (`is_extraction_field` does not list it).
+_SPEECH_HINTS_FIELD = "speech_hints"
+
+
+def speech_hints_pin(content: str) -> object | None:
+    """The hint terms declared on this sidecar, as written: a list of term strings."""
+    return parse_frontmatter(content)[0].get(_SPEECH_HINTS_FIELD)
+
+
+def declared_speech_hints(content: str) -> tuple[str, ...] | None:
+    """The declaration of hints this sidecar records, read (`speech_hints.declaration`); None when it holds none it can read."""
+    from .speech_hints import HintDeclarationError, declaration
+
+    pinned = speech_hints_pin(content)
+    try:
+        return None if pinned is None else declaration(pinned)
+    except HintDeclarationError:  # a hand-edited pin: the next extraction says what is wrong with it
+        return None
+
+
+def set_speech_hints_pin(content: str, hints: Sequence[str] | None) -> str:
+    """Record a declaration of hint terms that `speech_hints.declaration` has read; None keeps the one the sidecar holds.
+
+    An empty declaration removes the field, so the Source records no declaration. Every path that writes the
+    declaration writes it here. JSON is a YAML flow sequence, and quotes every term.
+    """
+    if hints is None:
+        return content
+    if not hints:
+        return _remove_frontmatter_fields(content, lambda key: key == _SPEECH_HINTS_FIELD)
+    from .speech_hints import as_data
+
+    return _set_frontmatter_field(content, _SPEECH_HINTS_FIELD, json.dumps(as_data(tuple(hints)), ensure_ascii=False))
+
+
 def set_diarize_pin(content: str, diarize: bool | None) -> str:
     """Save an explicit preference and keep an existing preference when omitted."""
     if diarize is None:
@@ -2199,8 +2245,10 @@ def set_diarize_pin(content: str, diarize: bool | None) -> str:
     return _set_frontmatter_field(content, _DIARIZE_REQUESTED_FIELD, "true" if diarize else "false")
 
 
-def disclose_retained_speaker_choice(receipt: dict, requested: bool | None, tracks: object = None) -> None:
-    """Tell a caller that reuse of stored bytes kept the existing choice and declaration of tracks."""
+def disclose_retained_speaker_choice(
+    receipt: dict, requested: bool | None, tracks: object = None, hints: object = None
+) -> None:
+    """Tell a caller that reuse of stored bytes kept the existing choice and declarations."""
     if requested is not None:
         receipt.setdefault("warnings", []).append(
             "The stored recording keeps its speaker-label choice. To change it, use process_media with reprocess."
@@ -2208,6 +2256,10 @@ def disclose_retained_speaker_choice(receipt: dict, requested: bool | None, trac
     if tracks is not None:
         receipt.setdefault("warnings", []).append(
             "The stored recording keeps its declaration of tracks. To change it, use process_media with reprocess and tracks."
+        )
+    if hints is not None:
+        receipt.setdefault("warnings", []).append(
+            "The stored recording keeps its declared hint terms. To change them, use process_media with reprocess and hints."
         )
 
 
@@ -2232,6 +2284,7 @@ def render_sidecar_extraction(
     names_not_carried: list[str] | None = None,
     attached_digest: str | None = None,
     speech_tracks: Sequence[Track] | None = None,
+    speech_hints: Sequence[str] | None = None,
     extraction_replaced_at: str | None = None,
 ) -> str:
     """Render an extraction sidecar without touching canonical or derived state.
@@ -2254,6 +2307,7 @@ def render_sidecar_extraction(
     `attached_digest` marks an extraction attached from the owner's machine: the cell did not run
     its engine, so the page says where it came from and never claims the engine was checked.
     `speech_tracks` is the declaration of tracks that this extraction read; None keeps the page's own.
+    `speech_hints` is the declaration of hint terms that this extraction read; None keeps the page's own.
     `extraction_replaced_at` is the local date-time at which this text replaced a completed one;
     the caller supplies it on a reprocess or on supplied text over a completed extraction, and a
     write that did not replace text leaves any earlier stamp as it is.
@@ -2273,6 +2327,7 @@ def render_sidecar_extraction(
     content = _remove_frontmatter_fields(content, lambda key: key in _ORIGIN_FIELDS)
     content = set_diarize_pin(content, diarize)
     content = set_speech_tracks_pin(content, speech_tracks)
+    content = set_speech_hints_pin(content, speech_hints)
     if diarize is False or (diarize is None and diarize_pin(before) is False):
         speaker_verification = "not-requested"
     content = _set_frontmatter_field(content, "extracted_by", engine_with_ocr_text(engine, ocr))

@@ -550,6 +550,9 @@ class TranscriptionBackend(Protocol):
         only to those (or to any backend when the caller declared the mode — a backend that
         cannot decode per window raises `MultilingualUnsupported` there).
 
+        A backend that packs hint terms into its decode declares ``supports_hints = True``;
+        without it the claim records `asr_hints_state: unsupported`.
+
         ``segments`` yields objects exposing ``.text`` / ``.start`` / ``.end``;
         ``engine_label`` is the provenance string stored on the sidecar (e.g.
         ``faster-whisper:large-v3``).
@@ -983,6 +986,8 @@ class FasterWhisperBackend:
     live in `_get_whisper`; this wrapper keeps the loader seam that tests patch."""
 
     supports_per_window = True
+    #: faster-whisper takes initial_prompt / hotwords: it packs hint terms.
+    supports_hints = True
     family = ENGINE_FASTER_WHISPER
 
     def transcribe(
@@ -1112,6 +1117,8 @@ class MlxWhisperBackend:
     to mlx-whisper's own loader. MLX caches the model in memory after the first load."""
 
     supports_per_window = False
+    #: mlx-whisper's transcribe takes no prompt or hotword argument.
+    supports_hints = False
     family = ENGINE_MLX
 
     @staticmethod

@@ -41,6 +41,7 @@ from .command_surface import canonical_request_id, compact_input_schema
 from .governance import authorization_request, authorization_transport, projection_timing
 from .governance.egress import ReceiptUnavailableError
 from .server_transfer import TransferConfig
+from .speech_hints import hints_policy as _hints_policy
 from .speech_tracks import MAX_TRACKS
 
 _log = logging.getLogger(__name__)
@@ -124,6 +125,11 @@ _OPENAPI_TYPES = {
                 "file_name": {"type": "string"},
                 "diarize": {"type": "boolean"},
                 "tracks": {"type": "array", "maxItems": MAX_TRACKS, "items": {"type": "object"}},
+                "hints": {
+                    "type": "array",
+                    "maxItems": _hints_policy().max_terms,
+                    "items": {"type": "string"},
+                },
             },
             "required": ["download_url", "file_id"],
         },

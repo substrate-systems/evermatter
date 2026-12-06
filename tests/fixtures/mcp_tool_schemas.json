@@ -153,6 +153,10 @@
               },
               "minItems": 1,
               "type": "array"
+            },
+            "speech_hints": {
+              "type": "object",
+              "description": "Declare a speech vocabulary: {\"term\": <term field>, \"match\"?: <claims.match predicate>}."
             }
           },
           "required": [
@@ -1483,6 +1487,14 @@
                 "maxItems": 16,
                 "type": "array",
                 "description": "Separate microphones, as media.process takes `tracks`: [{name, stream, channel}]."
+              },
+              "hints": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array",
+                "description": "Terms the speech engine should expect, as media.process takes `hints`: [term]."
               }
             },
             "required": [
@@ -1571,6 +1583,14 @@
                 "maxItems": 16,
                 "type": "array",
                 "description": "Separate microphones, as media.process takes `tracks`: [{name, stream, channel}]."
+              },
+              "hints": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array",
+                "description": "Terms the speech engine should expect, as media.process takes `hints`: [term]."
               }
             },
             "required": [
@@ -1866,6 +1886,14 @@
                 "maxItems": 16,
                 "type": "array",
                 "description": "Separate microphones, as media.process takes `tracks`: [{name, stream, channel}]."
+              },
+              "hints": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 32,
+                "type": "array",
+                "description": "Terms the speech engine should expect, as media.process takes `hints`: [term]."
               }
             },
             "required": [

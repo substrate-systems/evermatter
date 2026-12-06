@@ -200,6 +200,7 @@ def _field_spec(field_type: str | Mapping[str, Any], required: bool) -> dict[str
 def _minimal_front(
     title: str, collection_id: str, storage: str, natural_key: Sequence[str],
     fields: Mapping[str, str | Mapping[str, Any]], imports: Mapping[str, Any] | None = None,
+    speech_hints: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The frontmatter of a minimal collection: the only structure an automatic create may declare."""
     return {
@@ -216,12 +217,13 @@ def _minimal_front(
             "fields": {name: _field_spec(field_type, name in natural_key) for name, field_type in fields.items()},
         },
         **({IMPORTS_KEY: dict(imports)} if imports is not None else {}),
+        **({"speech_hints": dict(speech_hints)} if speech_hints is not None else {}),
     }
 
 
 #: The manifest keys, and the `item_schema` keys, that an automatic create may declare: read from the draft itself,
 #: so the allowlist and what `minimal_manifest` writes cannot drift apart.
-_DRAFT_SHAPE = _minimal_front("", "", "", (), {}, imports={})
+_DRAFT_SHAPE = _minimal_front("", "", "", (), {}, imports={}, speech_hints={})
 _MANIFEST_KEYS = frozenset(_DRAFT_SHAPE) | set(memory_refs.IDENTITY_KEYS)
 _ITEM_SCHEMA_KEYS = frozenset(_DRAFT_SHAPE["item_schema"])
 
@@ -239,7 +241,8 @@ def creates_from_row(action: Any, collection: Any, new_collection: Any) -> bool:
 
 
 def minimal_manifest(
-    vault_root: Path, title: str, item: Mapping[str, Any], natural_key: Sequence[str]
+    vault_root: Path, title: str, item: Mapping[str, Any], natural_key: Sequence[str],
+    speech_hints: Mapping[str, Any] | None = None,
 ) -> MinimalCollection:
     """The minimal Records collection that holds `item` as its first row.
 
@@ -266,7 +269,10 @@ def minimal_manifest(
         fields[name] = field_type or "string"
     for name in natural_key:
         fields.setdefault(name, "string")
-    manifest = _minimal_front(title, memory_refs.new_id(), create_storage(vault_root), natural_key, fields)
+    manifest = _minimal_front(
+        title, memory_refs.new_id(), create_storage(vault_root), natural_key, fields,
+        speech_hints=speech_hints,
+    )
     return MinimalCollection(
         manifest_path(vault.sanitize_title_filename(title)), manifest_text(manifest), tuple(natural_key), fields
     )

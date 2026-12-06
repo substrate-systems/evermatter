@@ -64,6 +64,7 @@ from . import (
     runtime_resources,
     scene_frames,
     semantic_segments,
+    speech_hints_catalogue,
     speech_tracks,
     temporal,
     transcript_links,
@@ -122,6 +123,9 @@ _EVIDENCE_FILE_RE = re.compile(r"(?m)^evidence_file:\s*(.+?)\s*$")
 _PENDING_MARKER = "extracted_by: pending"
 _PARENT_MEDIA_MARKER = "\nparent_media:"
 _MAX_IDENTITY_HASH_BYTES = 8 * 1024 * 1024
+
+#: This worker's held name catalogue, re-read only when the published file's identity changes.
+_speech_hints_cache = speech_hints_catalogue.SnapshotCache()
 
 
 def _is_canonical_sidecar(sidecar: Path, binary: Path) -> bool:
@@ -1041,6 +1045,33 @@ class MediaWorker:
             with contextlib.suppress(OSError):
                 onnx_asr_runtime.discard_progress(self._vault_root, rel)
 
+    def _resolve_speech_hints(self, job: _Job, claimed_content: str) -> speech_hints_catalogue.ResolvedHints | None:
+        """The ranked hint-term candidates this claim decodes with.
+
+        Resolution happens at claim: the snapshot is re-read when its file identity changed,
+        and the disclosure key of the claimed sidecar decides which catalogue names its
+        readers may see. Engines consume the list in packet H2; an unreadable snapshot is the
+        `vocabulary_unreadable` state and never stops transcription.
+        """
+        if job.media_type not in {"audio", "video"}:
+            return None
+        try:
+            frontmatter, _body, _block = parse_frontmatter(claimed_content)
+        except Exception:  # noqa: BLE001 - a sidecar the parser cannot read offers no declaration
+            frontmatter = {}
+        recording_key = speech_hints_catalogue.disclosure_key(
+            self._vault_root, self._rel(job.sidecar_path)
+        )
+        resolved = speech_hints_catalogue.resolve(
+            _speech_hints_cache.current(self._vault_root), frontmatter or {}, recording_key
+        )
+        if resolved.state != "ok" or resolved.withheld or resolved.terms:
+            log.info(
+                "speech hints for %s: %d terms, %d withheld, state %s",
+                job.binary_path.name, len(resolved.terms), resolved.withheld, resolved.state,
+            )
+        return resolved
+
     def _run_extraction(self, job: _Job) -> _ProcessOutcome:
         # A startup/watcher race may complete the transcript after this job was
         # queued or even claimed. Re-read before ASR; the final commit repeats
@@ -1103,6 +1134,7 @@ class MediaWorker:
             return self._publication_outcome(committed, FAILED, unreadable)
         # A request's declaration wins over the one the sidecar records; the commit then records it.
         tracks = speech_tracks.as_data(job.tracks) if job.tracks is not None else preserve.speech_tracks_pin(claimed_content)
+        self._resolve_speech_hints(job, claimed_content)
         if job.check_languages and reprocessing:
             outcome = self._checked_language_reprocess(
                 job,

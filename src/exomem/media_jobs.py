@@ -4030,6 +4030,7 @@ def tool_status(vault_root: Path | None, *, path: str | None = None) -> dict[str
             result["offload_refusals"], refusal_coverage = media_store.offload_refusals(vault_root, path=path)
             result["media_inventory"] = {"stored_originals": stored_coverage, "offload_refusals": refusal_coverage}
             _add_replica_status(vault_root, result, path)
+        result["speech_hints"] = _speech_hints_status(vault_root)
     if vault_root is not None and path is not None:
         from . import media_store, originals
 
@@ -4066,6 +4067,16 @@ def tool_status(vault_root: Path | None, *, path: str | None = None) -> dict[str
             result["counts"] = None
             result["reconciliation_required_count"] = None
     return result
+
+
+def _speech_hints_status(vault_root: Path) -> dict[str, Any]:
+    """The published speech-hint catalogue's health, with each vocabulary's skipped-term count."""
+    from . import speech_hints_catalogue
+
+    try:
+        return speech_hints_catalogue.status_section(speech_hints_catalogue.load(vault_root))
+    except Exception:  # noqa: BLE001 - status reporting never fails on catalogue state
+        return {"state": "unknown"}
 
 
 def _add_replica_status(vault_root: Path, result: dict[str, Any], path: str | None) -> None:

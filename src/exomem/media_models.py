@@ -30,6 +30,29 @@ def check_entry(kind: str, spec: dict[str, Any]) -> None:
         raise ValueError(f"{kind}: the media model manifest entry names no licence source")
     if "recognisers" in spec:
         _check_recognisers(kind, spec)
+    if kind == "speech":
+        _check_hints(spec)
+
+
+def _check_hints(spec: dict[str, Any]) -> None:
+    """Refuse a hints budget that leaves the decoder fewer generation tokens than the policy's own allowance.
+
+    Prompt tokens and generated tokens share one context (`hints.context_tokens`); a budget that
+    crowds the generation allowance out produces decodes nothing asked for, so the data refuses at load.
+    """
+    hints = spec.get("hints")
+    if hints is None:
+        return
+    budget = hints.get("max_tokens")
+    generation = spec.get("decoding", {}).get("max_new_tokens")
+    context = hints.get("context_tokens")
+    if not all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in (budget, generation, context)):
+        raise ValueError("speech: hints needs integer max_tokens, context_tokens and decoding.max_new_tokens")
+    if context - budget < generation:
+        raise ValueError(
+            f"speech: hints.max_tokens {budget} leaves {context - budget} tokens to generate, "
+            f"fewer than the {generation} the decoding policy allows"
+        )
 
 
 #: The keys each node of a recogniser group must hold. The reader reads them on a picture's path, so a

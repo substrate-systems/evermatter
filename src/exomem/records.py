@@ -27,6 +27,7 @@ from . import (
     automatic_collection,
     record_formats,
     record_governance,
+    speech_hints,
     state_paths,
     vault,
     writer_lease,
@@ -4744,6 +4745,7 @@ def _validate_values(
         )
     schema_values = {name: value for name, value in item.items() if name in manifest.schema.fields}
     value = _collect_schema_issues(manifest.schema, schema_values, issues, written, kept=kept)
+    _collect_speech_hint_issues(manifest, value, issues)
     if representational:
         note = item.get(representational)
         if note is not None and type(note) is not str:
@@ -4895,7 +4897,32 @@ def supplied_value_refusal(
     # The write converts an exact mismatch, so it is no refusal here either.
     _collect_schema_issues(
         manifest.schema, supplied, issues, supplied, check_required=False, coerced=[])
+    _collect_speech_hint_issues(manifest, supplied, issues)
     return _issue_refusal(issues) if issues else None
+
+
+def _collect_speech_hint_issues(
+    manifest: collections.CollectionManifest,
+    values: Mapping[str, Any],
+    issues: list[_Issue],
+) -> None:
+    """A declared vocabulary's term field holds only hint terms; anything else is a field issue."""
+    declared = manifest.speech_hints
+    if declared is None:
+        return
+    term = values.get(declared.term)
+    # A non-string already fails the schema's type rule; an absent or null one its required rule.
+    if type(term) is not str:
+        return
+    if (error := speech_hints.term_error(term)) is not None:
+        issues.append(
+            _Issue(
+                field=declared.term,
+                code="INVALID_SPEECH_HINT_TERM",
+                reason=error,
+                received=_value_class(term),
+            )
+        )
 
 
 def _value_class(value: Any) -> str:

@@ -607,18 +607,27 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     for name in ("held", "expected_container_hash", "delivery", "item_key"):
         if values[name] is not None:
             _invalid_arguments(f"new_collection starts the collection with this row, so it takes no {name}")
-    natural_key = declared["natural_key"] if isinstance(declared, Mapping) and set(declared) == {"natural_key"} else None
+    natural_key = (
+        declared["natural_key"]
+        if isinstance(declared, Mapping) and set(declared) <= {"natural_key", "speech_hints"}
+        else None
+    )
     if not (
         isinstance(natural_key, list) and natural_key and len(set(natural_key)) == len(natural_key)
         and all(isinstance(name, str) and name for name in natural_key)
     ):
-        _invalid_arguments('new_collection is {"natural_key": [one or more distinct fields of item]}')
+        _invalid_arguments('new_collection is {"natural_key": [one or more distinct fields of item], "speech_hints"?: {...}}')
     root = Path(vault_root)
     title = str(values["collection"]).strip()
     item, body = values["item"], values["body"]
     if not isinstance(item, Mapping):
         raise CollectionError("INVALID_ITEM", "item must be an object")
-    draft = automatic_collection.minimal_manifest(root, title, item, natural_key)
+    hints = declared.get("speech_hints")
+    if hints is not None and not isinstance(hints, Mapping):
+        _invalid_arguments('new_collection "speech_hints" is an object such as {"term": <item field>}')
+    draft = automatic_collection.minimal_manifest(
+        root, title, item, natural_key, speech_hints=hints
+    )
     manifest = structured_collections.parse_manifest_bytes(
         root, root / draft.manifest_path, draft.manifest_text.encode("utf-8")
     )

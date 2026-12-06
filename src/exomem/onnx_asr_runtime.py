@@ -386,6 +386,8 @@ class _SeekBuffer:
 
 class OnnxWhisperBackend:
     family = ENGINE_ONNX
+    #: The ONNX decode takes prompt tokens: it packs hint terms.
+    supports_hints = True
 
     def __init__(self) -> None:
         self.spec = media_models.model_spec("speech")

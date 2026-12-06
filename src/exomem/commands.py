@@ -567,6 +567,7 @@ class ClientArtifactFile(TypedDict):
     file_name: NotRequired[str]
     diarize: NotRequired[Annotated[bool, Field(strict=True, description="Request or skip speaker labels for this audio or video file.")]]
     tracks: NotRequired[speech_attach_schema_module.Tracks]
+    hints: NotRequired[speech_attach_schema_module.Hints]
 
 
 _OptionalArtifactAdoption = Annotated[
@@ -11128,6 +11129,7 @@ def op_process_media(
     replace_labelled: bool = False,
     renames: speech_attach_schema_module.Renames | None = None,
     tracks: speech_attach_schema_module.Tracks | None = None,
+    hints: speech_attach_schema_module.Hints | None = None,
 ) -> dict:
     """Check governed media; retry after remediation; extract again; replicate originals; attach speech.
 
@@ -11142,6 +11144,8 @@ def op_process_media(
     changes the speaker labels of one recording to the names a person gave; it keeps no voice.
     Process or reprocess with `tracks` declares which audio streams or channels of one recording are
     separate microphones; the recording keeps the declaration, and each line of its transcript names its track.
+    Process or reprocess with `hints` declares terms the speech engine should expect in one recording;
+    the recording keeps the declaration on its sidecar, and an empty list clears it.
 
     Args:
         path: Governed KB media path; omit for bounded all-media work. Attach-speech and rename-speakers take one recording.
@@ -11161,6 +11165,7 @@ def op_process_media(
         replace_labelled: Attach-speech: replace a result that has speaker labels or names; the old one stays on a prior page.
         renames: Rename-speakers: each label as the page shows it, mapped to a person's name.
         tracks: Process or reprocess one recording: its separate microphones, each with a name and its audio stream or channel.
+        hints: Process or reprocess one recording: terms the speech engine should expect, such as names it could mishear.
     """
     from . import due_state as due_state_module
     from . import media_processing
@@ -11169,7 +11174,7 @@ def op_process_media(
 
     validate_process_media_operation(operation)
     if operation in {"attach-speech", "rename-speakers"}:
-        if any(value is not None for value in (paths, language, store, diarize, tracks, check_languages)) or multilingual is not None:
+        if any(value is not None for value in (paths, language, store, diarize, tracks, hints, check_languages)) or multilingual is not None:
             raise OpError("MEDIA_SPEECH_ARGUMENTS", f"{operation} takes one path and its own fields only")
         return _speech_media(
             vault_root, operation, path=path, binary_sha256=binary_sha256, binary_size=binary_size,
@@ -11179,6 +11184,7 @@ def op_process_media(
     if path is not None and paths is not None:
         raise OpError("MEDIA_PATH_SELECTOR_CONFLICT", "use either path or paths, not both")
     declared = _declared_tracks(operation, path, tracks)
+    declared_hints = _declared_hints(operation, path, hints)
     if diarize is not None:
         if operation not in {"process", "reprocess"}:
             raise OpError("DIARIZE_NOT_APPLICABLE", "speaker labels apply to process and reprocess only")
@@ -11228,12 +11234,38 @@ def op_process_media(
             multilingual=multilingual,
             diarize=diarize,
             tracks=declared,
+            hints=declared_hints,
             check_languages=bool(check_languages),
         )
     # `retry` re-enqueues in the machine-local job store and commits nothing, so
     # the commit gate inside the carrier keeps it silent — that is the contract,
     # not an omission.
     return _carrying_batch_advisories(vault_root, result)
+
+
+def _declared_hints(operation: str, path: str | None, hints: object) -> tuple[str, ...] | None:
+    """The hint terms a process or reprocess request gives, read before anything is written."""
+    from . import speech_hints
+    from .cli_ops import OpError
+
+    if hints is None:
+        return None
+    if operation not in {"process", "reprocess"}:
+        raise OpError("HINTS_NOT_APPLICABLE", "hint terms apply to process and reprocess only")
+    if path is None:
+        raise OpError("MEDIA_PATH_REQUIRED", "hint terms name what one recording holds; give its path")
+    try:
+        declared = speech_hints.declaration(hints)
+    except speech_hints.HintDeclarationError as error:
+        raise OpError("INVALID_HINTS", str(error)) from error
+    if not declared and operation != "reprocess":
+        raise OpError(
+            "INVALID_HINTS",
+            "declare at least one term, or omit hints to keep the recording's own; "
+            "to clear the declared terms, reprocess it with hints: []",
+        )
+    # An empty declaration on reprocess clears the recorded one (`preserve.set_speech_hints_pin`).
+    return declared
 
 
 def _declared_tracks(operation: str, path: str | None, tracks: object) -> tuple[Any, ...] | None:
@@ -11375,6 +11407,7 @@ def _process_media(
     multilingual: bool | None = None,
     diarize: bool | None = None,
     tracks: tuple[Any, ...] | None = None,
+    hints: tuple[str, ...] | None = None,
     check_languages: bool = False,
 ) -> dict:
     from . import index_sync, media_jobs
@@ -11588,13 +11621,13 @@ def _process_media(
 
     if media_processing.classify_media(binary) is None and not document_containers.is_container(binary):
         raise OpError("UNSUPPORTED_MEDIA", f"unsupported media type for {binary.name!r}")
-    if tracks is not None:
+    if tracks is not None or hints is not None:
         _require_source_write(vault_root, binary)
 
     try:
         result = _run_media_operation(
             vault_root, binary, operation, language, multilingual, _commit_guard, diarize=diarize,
-            tracks=tracks, check_languages=check_languages,
+            tracks=tracks, hints=hints, check_languages=check_languages,
         )
     except media_processing.MediaProcessingError as exc:
         raise OpError(exc.code, exc.reason) from exc
@@ -11613,6 +11646,11 @@ def _process_media(
         payload["document_container"] = result.document_container
     if operation in mutation_terminal_module.MEDIA_REQUEUE_OPERATIONS:
         payload["requeued"] = result.requeued
+    if hints is not None:
+        from . import speech_hints
+
+        if (note := speech_hints.hints_off_note()) is not None:
+            payload.setdefault("warnings", []).append(note)
     payload["index_refreshed"] = 0
     payload["index_refresh_remaining"] = _index_refresh_remaining()
     return payload
@@ -11620,12 +11658,13 @@ def _process_media(
 
 def _run_media_operation(
     vault_root: Path, binary: Path, operation: str, language, multilingual: bool | None, commit_guard,
-    *, queue_guard=None, diarize: bool | None = None, tracks=None, check_languages: bool = False,
+    *, queue_guard=None, diarize: bool | None = None, tracks=None, hints=None, check_languages: bool = False,
 ):
     """Run one explicit media operation on one governed binary.
 
     `queue_guard` (reprocess only) is the hold for queueing that commits no sidecar; see `reconcile_media`.
-    `tracks` is a declaration that `speech_tracks.declaration` has read; one the Source already records asks for nothing.
+    `tracks` is a declaration that `speech_tracks.declaration` has read, and `hints` one that
+    `speech_hints.declaration` has read; one the Source already records asks for nothing.
     """
     from . import document_containers, media_processing
 
@@ -11636,6 +11675,10 @@ def _run_media_operation(
             raise media_processing.MediaProcessingError(
                 "TRACKS_NOT_APPLICABLE", "a declaration of tracks applies to audio and video only"
             )
+        if hints is not None:
+            raise media_processing.MediaProcessingError(
+                "HINTS_NOT_APPLICABLE", "hint terms apply to media with speech (audio and video); this file has none"
+            )
         if check_languages:
             raise media_processing.MediaProcessingError(
                 "CHECK_LANGUAGES_NOT_APPLICABLE", "a language check applies to audio and video only"
@@ -11644,10 +11687,14 @@ def _run_media_operation(
             raise media_processing.MediaProcessingError("UNSUPPORTED_MEDIA", "process or retry the container; reprocess individual document payloads without a language option")
         return media_processing.process_container(vault_root, binary, retry=operation == "retry", commit_guard=commit_guard)
     tracks = media_processing.unapplied_tracks(vault_root, binary, tracks)
-    if operation == "process" and (language is not None or multilingual is not None or diarize is not None or tracks is not None):
+    hints = media_processing.unapplied_hints(vault_root, binary, hints)
+    if operation == "process" and (
+        language is not None or multilingual is not None or diarize is not None
+        or tracks is not None or hints is not None
+    ):
         return media_processing.process_declared_media(
             vault_root, binary, language=language, multilingual=multilingual,
-            commit_guard=commit_guard, diarize=diarize, tracks=tracks,
+            commit_guard=commit_guard, diarize=diarize, tracks=tracks, hints=hints,
         )
     if operation == "process":
         return media_processing.reconcile_media(
@@ -11658,6 +11705,7 @@ def _run_media_operation(
             vault_root, binary, language=language, multilingual=multilingual,
             check_languages=check_languages,
             commit_guard=commit_guard, queue_guard=queue_guard, diarize=diarize, tracks=tracks,
+            hints=hints,
         )
     return media_processing.retry_media(vault_root, binary, commit_guard=commit_guard)
 

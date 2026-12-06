@@ -1356,6 +1356,15 @@ class TitleLookup:
 
 
 @dataclass(frozen=True, slots=True)
+class SpeechHintsDeclaration:
+    """A manifest's `speech_hints` block: the item field that holds each row's hint term, and
+    an optional `claims.match` predicate the recording's sidecar must satisfy."""
+
+    term: str
+    match: Mapping[str, tuple[str, ...]] | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class CollectionManifest:
     collection_id: str
     title: str
@@ -1383,6 +1392,8 @@ class CollectionManifest:
     claims: Mapping[str, tuple[str, ...]] | None = None
     #: `claims.match`: frontmatter predicates that declare membership outright.
     claim_match: Mapping[str, tuple[str, ...]] | None = None
+    #: `speech_hints`: this collection is a speech vocabulary; its rows are hint terms.
+    speech_hints: SpeechHintsDeclaration | None = None
     #: `capture.method`: the wiki link or ref of the one vault page that holds how to capture here, as authored.
     capture_method: str | None = None
     #: `recurrence`: the authored binding that groups rows by the pages they link, raw as declared.
@@ -2522,6 +2533,7 @@ def _manifest_from_frontmatter(
         item_presentation=item_presentation,
         claims=claims,
         claim_match=claim_match,
+        speech_hints=_parse_speech_hints(frontmatter.get("speech_hints"), schema),
         capture_method=capture_method,
         recurrence=(
             _freeze_mapping(raw_recurrence, "recurrence")
@@ -3935,16 +3947,20 @@ def _parse_claim_match(value: object) -> Mapping[str, tuple[str, ...]] | None:
     """Parse `claims.match`: every key must hold, any listed value may match."""
     if not isinstance(value, Mapping) or "match" not in value:
         return None
-    raw = value["match"]
+    return _parse_match_predicates(value["match"], context="claims.match")
+
+
+def _parse_match_predicates(raw: object, *, context: str) -> Mapping[str, tuple[str, ...]]:
+    """The `match` predicate mapping `claims.match` and `speech_hints.match` share, with `context` naming it."""
     if not isinstance(raw, Mapping) or not raw:
         raise CollectionError(
             "INVALID_COLLECTION_CLAIMS",
-            f"claims.match must be a mapping of {', '.join(_CLAIM_MATCH_KEYS)}; offending entry: {raw!r}",
+            f"{context} must be a mapping of {', '.join(_CLAIM_MATCH_KEYS)}; offending entry: {raw!r}",
         )
     unknown = sorted(str(key) for key in raw if key not in _CLAIM_MATCH_KEYS)
     if unknown:
         raise CollectionError(
-            "INVALID_COLLECTION_CLAIMS", f"claims.match has unknown key: {unknown[0]}"
+            "INVALID_COLLECTION_CLAIMS", f"{context} has unknown key: {unknown[0]}"
         )
     match: dict[str, tuple[str, ...]] = {}
     for key in _CLAIM_MATCH_KEYS:
@@ -3954,17 +3970,44 @@ def _parse_claim_match(value: object) -> Mapping[str, tuple[str, ...]] | None:
         if not isinstance(entries, list) or not entries or len(entries) > _MAX_CLAIM_MATCH_VALUES:
             raise CollectionError(
                 "INVALID_COLLECTION_CLAIMS",
-                f"claims.match.{key} must be a list of 1 to {_MAX_CLAIM_MATCH_VALUES} strings; "
+                f"{context}.{key} must be a list of 1 to {_MAX_CLAIM_MATCH_VALUES} strings; "
                 f"offending entry: {entries!r}",
             )
         for entry in entries:
             if type(entry) is not str or not entry.strip():
                 raise CollectionError(
                     "INVALID_COLLECTION_CLAIMS",
-                    f"claims.match.{key} requires strings; offending entry: {entry!r}",
+                    f"{context}.{key} requires strings; offending entry: {entry!r}",
                 )
         match[key] = tuple(entries)
     return MappingProxyType(match)
+
+
+def _parse_speech_hints(value: object, schema: ItemSchema) -> SpeechHintsDeclaration | None:
+    """`speech_hints`: the field whose row values are hint terms, and an optional `match`.
+
+    `match` takes the `claims.match` predicate keys, parsed by the same code; the catalogue
+    evaluates it against a recording's sidecar facets.
+    """
+    if value is None:
+        return None
+    raw = _mapping(value, "speech_hints")
+    unknown = sorted(str(key) for key in raw if key not in ("term", "match"))
+    if unknown:
+        raise CollectionError(
+            "INVALID_SPEECH_HINTS", f"speech_hints has unknown key: {unknown[0]}"
+        )
+    term = raw.get("term")
+    if type(term) is not str or term not in schema.fields or schema.fields[term].type != "string":
+        raise CollectionError(
+            "INVALID_SPEECH_HINTS",
+            f"speech_hints.term must name a string field of the item schema; offending entry: {term!r}",
+        )
+    match = (
+        _parse_match_predicates(raw["match"], context="speech_hints.match")
+        if "match" in raw else None
+    )
+    return SpeechHintsDeclaration(term=term, match=match)
 
 
 def parse_capture(value: object) -> str | None:

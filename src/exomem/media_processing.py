@@ -156,6 +156,8 @@ class ExtractionRequest:
     reprocess: bool
     diarize: bool | None = None
     tracks: tuple[speech_tracks.Track, ...] | None = None
+    #: Declared hint terms `speech_hints.declaration` read; the sidecar pins them, never the job row.
+    hints: tuple[str, ...] | None = None
     # The worker first detects each window's language and decodes only where another
     # language holds the policy's minimum; it cannot stand with a forced language or mode.
     check_languages: bool = False
@@ -490,6 +492,8 @@ def reconcile_media(
                 if enqueue_preview:
                     media_previews.enqueue(vault, binary, expected_sha256=stored.binary_sha256)
                 return ReconcileResult(media_type, "completed", stored.sidecar_path, None)
+            if request is not None and request.hints is not None:
+                _pin_declared_hints(vault, stored.sidecar_path, request.hints, commit_guard)
             store = media_jobs.MediaJobStore(vault)
             job = store.get_by_binary(binary)
             attached = False
@@ -555,8 +559,16 @@ def reconcile_media(
             media_type=media_type,
             provenance=provenance,
             original=page,
+            hints=None if request is None else request.hints,
         )
     )
+    if request is not None and request.hints is not None and request.reprocess:
+        # A reprocess records its terms on the finished sidecar at request time, so a
+        # claim never precedes the pin; a refused `process` on a complete transcript
+        # pins nothing, as a refused declaration of tracks records nothing.
+        pinned_from = repaired if repaired is not None else original
+        if pinned_from is not None and _preserve_module().declared_speech_hints(pinned_from) != tuple(request.hints):
+            repaired = _preserve_module().set_speech_hints_pin(pinned_from, request.hints)
     from . import media_previews
 
     preview_intent_written = False
@@ -1680,6 +1692,7 @@ def reprocess_media(
     multilingual: bool | None = None,
     diarize: bool | None = None,
     tracks: tuple[speech_tracks.Track, ...] | None = None,
+    hints: tuple[str, ...] | None = None,
     check_languages: bool = False,
     commit_guard: Callable[[], AbstractContextManager[object]] | None = None,
     queue_guard: Callable[[], AbstractContextManager[object]] | None = None,
@@ -1695,7 +1708,8 @@ def reprocess_media(
     """
     return _queue_extraction(
         vault_root, binary_path, language, multilingual, commit_guard, reprocess=True,
-        queue_guard=queue_guard, diarize=diarize, tracks=tracks, check_languages=check_languages,
+        queue_guard=queue_guard, diarize=diarize, tracks=tracks, hints=hints,
+        check_languages=check_languages,
     )
 
 
@@ -1707,6 +1721,7 @@ def process_declared_media(
     multilingual: bool | None = None,
     diarize: bool | None = None,
     tracks: tuple[speech_tracks.Track, ...] | None = None,
+    hints: tuple[str, ...] | None = None,
     commit_guard: Callable[[], AbstractContextManager[object]] | None = None,
 ) -> ReconcileResult:
     """Process a media file with declared extraction preferences before its transcript completes.
@@ -1715,7 +1730,8 @@ def process_declared_media(
     and a declaration that was ignored would read as one that was applied.
     """
     return _queue_extraction(
-        vault_root, binary_path, language, multilingual, commit_guard, reprocess=False, diarize=diarize, tracks=tracks
+        vault_root, binary_path, language, multilingual, commit_guard, reprocess=False,
+        diarize=diarize, tracks=tracks, hints=hints,
     )
 
 
@@ -1733,6 +1749,21 @@ def unapplied_tracks(
     return None if held == tracks else tracks
 
 
+def unapplied_hints(
+    vault_root: Path, binary: Path, hints: tuple[str, ...] | None
+) -> tuple[str, ...] | None:
+    """A request's declaration of hint terms, or None when the recording's Source records it already.
+
+    As with the tracks a request declares, a repeat asks for nothing new: an empty declaration and no
+    recorded declaration are the same "no terms", so one clears only a recorded one.
+    """
+    if hints is None:
+        return None
+    content = _read_sidecar_text(Path(vault_root).resolve(), originals.sidecar_path(binary))
+    held = None if content is None else _preserve_module().declared_speech_hints(content)
+    return None if (held or ()) == tuple(hints) else tuple(hints)
+
+
 def _queue_extraction(
     vault_root: Path,
     binary_path: str | Path,
@@ -1743,6 +1774,7 @@ def _queue_extraction(
     reprocess: bool,
     diarize: bool | None = None,
     tracks: tuple[speech_tracks.Track, ...] | None = None,
+    hints: tuple[str, ...] | None = None,
     queue_guard: Callable[[], AbstractContextManager[object]] | None = None,
     check_languages: bool = False,
 ) -> ReconcileResult:
@@ -1772,6 +1804,10 @@ def _queue_extraction(
             raise MediaProcessingError("DIARIZE_NOT_APPLICABLE", "speaker labels apply to audio and video only")
         if tracks is not None:
             raise MediaProcessingError("TRACKS_NOT_APPLICABLE", "a declaration of tracks applies to audio and video only")
+        if hints is not None:
+            raise MediaProcessingError(
+                "HINTS_NOT_APPLICABLE", "hint terms apply to media with speech (audio and video); this file has none"
+            )
     if media_type is not None and not media_engines.stage_enabled(media_type):
         raise MediaProcessingError(
             "MEDIA_ENGINE_DISABLED",
@@ -1780,7 +1816,9 @@ def _queue_extraction(
     unavailable = _runtime_unavailable(vault)
     if unavailable is not None:  # retry_media queues nothing in this state either
         raise MediaProcessingError("MEDIA_RUNTIME_UNAVAILABLE", f"{unavailable[0]}; {unavailable[1]}")
-    request = ExtractionRequest(hint, mode, reprocess, diarize, tracks, check_languages)
+    request = ExtractionRequest(
+        hint, mode, reprocess, diarize, tracks, hints=hints, check_languages=check_languages
+    )
     result = reconcile_media(
         vault, binary, commit_guard=commit_guard, request=request, queue_guard=queue_guard
     )
@@ -2051,6 +2089,7 @@ def _render_pending_sidecar(
     media_type: str,
     provenance: _BinaryProvenance,
     original: str | None,
+    hints: tuple[str, ...] | None = None,
 ) -> str:
     preserve = _preserve_module()
     existing_id: str | None = None
@@ -2080,9 +2119,10 @@ def _render_pending_sidecar(
                 # is: its hints are not identity (`_TIMESTAMP_FIELDS`), and a second commit
                 # for them is what that page exists to avoid. Changed bytes are not current.
                 unread = render(replace(provenance, mtime_ns=None, ctime_ns=None))
+                unread = preserve.set_speech_hints_pin(unread, hints)
                 if unread == original:
                     return unread
-            return render(provenance)
+            return preserve.set_speech_hints_pin(render(provenance), hints)
         preserved_notes = _preservable_notes(
             body if raw_frontmatter is not None else original
         )
@@ -2111,9 +2151,13 @@ def _render_pending_sidecar(
         rendered = preserve.set_diarize_pin(rendered, preserve.diarize_pin(original))
         # The tracks are a declaration, not an extraction fact: new bytes keep them, as an upload does.
         rendered = preserve.set_speech_tracks_pin(rendered, preserve.declared_speech_tracks(original))
+        # Hint terms are the same kind of declaration: new bytes keep them too.
+        rendered = preserve.set_speech_hints_pin(rendered, preserve.declared_speech_hints(original))
         from . import transcript_links
 
         rendered = transcript_links.with_kept_links(rendered, original)
+    # A request's own declaration of terms replaces the carried one (None keeps it) and pins a fresh sidecar.
+    rendered = preserve.set_speech_hints_pin(rendered, hints)
     rendered = _set_fields(rendered, _pending_fields(provenance))
     if preserved_notes:
         rendered = (
@@ -2302,6 +2346,36 @@ def _declare_reader(vault: Path, sidecar: Path, media_type: str, relative_path: 
             raise MediaProcessingError(error.code, error.reason) from error
 
     written = _committing(vault, commit_guard, "media_reader_declaration", commit)
+    deferred_index.add_full(vault, [path.relative_to(vault).as_posix() for path in written])
+    return True
+
+
+def _pin_declared_hints(
+    vault: Path, sidecar: Path, hints: tuple[str, ...], commit_guard
+) -> bool:
+    """Commit a request's declaration of hint terms onto the sidecar now, as `_declare_reader` commits
+    a media type. Whether the page changed: a repeat of the recorded declaration writes nothing."""
+    content = _read_sidecar_text(vault, sidecar)
+    if content is None or _preserve_module().declared_speech_hints(content) == tuple(hints):
+        return False
+    pinned = _preserve_module().set_speech_hints_pin(content, hints)
+    if pinned == content:
+        return False
+    from . import deferred_index
+    from .governance import catalog_publication
+
+    def commit() -> list[Path]:
+        try:
+            return _preserve_module().commit_media_sidecar_writes(
+                vault,
+                (PlannedWrite(path=sidecar, content=pinned, expected_hash=content_hash(content)),),
+                post_commit_fanout=False,
+                batch_writer=batch_atomic_write,
+            )
+        except catalog_publication.CatalogCommitError as error:
+            raise MediaProcessingError(error.code, error.reason) from error
+
+    written = _committing(vault, commit_guard, "media_speech_hints_declaration", commit)
     deferred_index.add_full(vault, [path.relative_to(vault).as_posix() for path in written])
     return True
 

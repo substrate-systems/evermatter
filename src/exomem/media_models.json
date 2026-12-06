@@ -206,6 +206,14 @@
         {"key": "container-timecode", "kind": "timecode_tag", "tag": "timecode"}
       ]
     },
+    "hints": {
+      "revision": "hints-policy-1",
+      "source": "openai/whisper v20250625 decoding.py: prompt tokens and generated tokens share one context window, so a hints budget must leave the decoder the whole generation allowance; the term bound and the per-recording list bound are this deployment's choice",
+      "context_tokens": 448,
+      "max_tokens": 224,
+      "term_max_characters": 64,
+      "max_terms": 32
+    },
     "metadata_files": [
       "config.json",
       "vocab.json",

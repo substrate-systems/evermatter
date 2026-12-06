@@ -378,6 +378,8 @@ class LocalRuntimeActivation:
             ("review pass", self._start_review_pass),
             ("vault backup", self._start_vault_backup),
             ("import filer", self._start_import_filer),
+            # The name catalogue speech jobs resolve against; rebuilt behind all serving work.
+            ("speech hints catalogue", self._start_speech_hints_catalogue),
             # Last: upkeep is the least important background work and must
             # never contend with admission, the watcher or graph convergence.
             ("dreamer", self._start_dreamer),
@@ -715,6 +717,19 @@ class LocalRuntimeActivation:
         from . import media_replicas
 
         self.media_replicas = media_replicas.start(vault_root)
+
+    def _start_speech_hints_catalogue(self, vault_root: Path) -> None:
+        """Keep the speech-hint name catalogue current, in the serving HTTP runtime only.
+
+        A stdio server serves one client for a short session, so its workers resolve against
+        the last published snapshot or an empty catalogue. `serves_upload_sessions` is the
+        flag that marks the HTTP runtime.
+        """
+        if not self.serves_upload_sessions:
+            return
+        from . import speech_hints_catalogue
+
+        self.speech_hints_catalogue = speech_hints_catalogue.start(vault_root)
 
     def _start_review_pass(self, vault_root: Path) -> None:
         """Keep the owner's review passes current, in the serving HTTP runtime only.

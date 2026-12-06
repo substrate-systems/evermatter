@@ -186,6 +186,8 @@ class StagedArtifact:
     diarize: bool | None = None
     #: The declaration of tracks the file handle gave, read before anything is written (`speech_tracks.declaration`).
     tracks: tuple[Track, ...] | None = None
+    #: The hint terms the file handle gave, read before anything is written (`speech_hints.declaration`).
+    hints: tuple[str, ...] | None = None
     #: The file handle's `download_url` as the call sent it, which a kept save's stored call names.
     reference: str = ""
     #: The pinned file of a kept save that a redeem staged: its row owns the bytes.
@@ -569,6 +571,7 @@ def stage_artifact(
     if diarize is not None and not isinstance(diarize, bool):
         raise SafeFetchError("INVALID_FILE", "diarize must be true or false")
     tracks = _declared_tracks(file.get("tracks"))
+    hints = _declared_hints(file.get("hints"))
     pinned_input = write_intake_pins.is_handle(file.get("download_url"))
     held_input = is_held_reference(file.get("download_url"))
     cloud = not (held_input or pinned_input) and cloud_mode_enabled()
@@ -595,7 +598,11 @@ def stage_artifact(
         artifact = replace(artifact, diarize=diarize)
     if isinstance(file.get("download_url"), str):
         artifact = replace(artifact, reference=file["download_url"])
-    return artifact if tracks is None else replace(artifact, tracks=tracks)
+    if tracks is not None:
+        artifact = replace(artifact, tracks=tracks)
+    if hints is not None:
+        artifact = replace(artifact, hints=hints)
+    return artifact
 
 
 def _declared_tracks(value: object) -> tuple[Track, ...] | None:
@@ -611,6 +618,23 @@ def _declared_tracks(value: object) -> tuple[Track, ...] | None:
             "INVALID_FILE", "declare at least one track, or omit tracks; to clear a declaration, reprocess with tracks: []"
         )
     return tracks
+
+
+def _declared_hints(value: object) -> tuple[str, ...] | None:
+    """A file handle's hint terms, read; a refusal names what to change."""
+    if value is None:
+        return None
+    from . import speech_hints
+
+    try:
+        hints = speech_hints.declaration(value)
+    except speech_hints.HintDeclarationError as error:
+        raise SafeFetchError("INVALID_FILE", str(error)) from error
+    if not hints:
+        raise SafeFetchError(
+            "INVALID_FILE", "declare at least one term, or omit hints; to clear a declaration, reprocess with hints: []"
+        )
+    return hints
 
 
 def stage_direct_artifact(
@@ -1428,7 +1452,7 @@ def _already_stored_outcome(
         # A stored row names its page as `page`; the earlier copy's page answers the same question.
         "page": duplicate.sidecar_path,
     }
-    disclose_retained_speaker_choice(out, artifact.diarize, artifact.tracks)
+    disclose_retained_speaker_choice(out, artifact.diarize, artifact.tracks, artifact.hints)
     return source_result_attribution.bind(out, (duplicate.ref,)) if lane == "source" else out
 
 
@@ -1482,7 +1506,7 @@ def _assert_replay_identity(
 
 def _replayed_outcome(
     receipt: Mapping[str, object], *, diarize: bool | None, tracks: object = None,
-    source_refs: tuple[str, ...] | None = None,
+    hints: object = None, source_refs: tuple[str, ...] | None = None,
 ) -> dict[str, object]:
     out = {
         "file_id": receipt["selected_file_id"],
@@ -1498,7 +1522,7 @@ def _replayed_outcome(
         "warnings": [],
         "adoption": dict(receipt),
     }
-    disclose_retained_speaker_choice(out, diarize, tracks)
+    disclose_retained_speaker_choice(out, diarize, tracks, hints)
     return source_result_attribution.bind(out, source_refs) if source_refs is not None else out
 
 
@@ -1534,6 +1558,11 @@ def _stored_outcome(
             }
         )
         source_result_attribution.bind(outcome, (payload.get("ref"),))
+    if artifact.hints is not None:
+        from . import speech_hints
+
+        if (note := speech_hints.hints_off_note()) is not None:
+            outcome.setdefault("warnings", []).append(note)
     return outcome
 
 
@@ -1670,6 +1699,7 @@ def _capture_source_adoption(
                                 content_type=artifact.content_type,
                                 diarize=artifact.diarize,
                                 tracks=artifact.tracks,
+                                hints=artifact.hints,
                             ),
                             adoption_seed=envelope.seed(
                                 lane="source", destination=destination
@@ -1679,7 +1709,8 @@ def _capture_source_adoption(
                         payload = _with_unavailable_warning(result.as_dict(), available, "this file")
             if raced is not None:
                 outcomes[selected_index] = _replayed_outcome(
-                    raced.receipt, diarize=artifact.diarize, tracks=artifact.tracks, source_refs=(raced.source_ref,)
+                    raced.receipt, diarize=artifact.diarize, tracks=artifact.tracks,
+                    hints=artifact.hints, source_refs=(raced.source_ref,),
                 )
             elif duplicate is not None:
                 # Nothing is written: the earlier copy answers, and the call settles without a commit.
@@ -1788,7 +1819,9 @@ def _preserve_evidence_adoption(
             except SafeFetchError as error:
                 outcomes[selected_index] = _failed(artifact.file_id, error)
                 return _finish_adoption(outcomes)
-            outcomes[selected_index] = _replayed_outcome(receipt.receipt, diarize=artifact.diarize, tracks=artifact.tracks)
+            outcomes[selected_index] = _replayed_outcome(
+                receipt.receipt, diarize=artifact.diarize, tracks=artifact.tracks, hints=artifact.hints
+            )
             return _finish_adoption(outcomes)
 
         manager = active_manager()
@@ -1834,11 +1867,14 @@ def _preserve_evidence_adoption(
                                 media_pending=True,
                                 diarize=artifact.diarize,
                                 tracks=artifact.tracks,
+                                hints=artifact.hints,
                                 sensitivity=sensitivity,
                             )
                         payload = _with_unavailable_warning(result.as_dict(), held.available, "this file")
             if raced is not None:
-                outcomes[selected_index] = _replayed_outcome(raced.receipt, diarize=artifact.diarize, tracks=artifact.tracks)
+                outcomes[selected_index] = _replayed_outcome(
+                    raced.receipt, diarize=artifact.diarize, tracks=artifact.tracks, hints=artifact.hints
+                )
                 return _finish_adoption(outcomes)
 
             if _wrote(duplicate):
@@ -2170,6 +2206,7 @@ def _commit_staged_sources(
                                 content_type=artifact.content_type,
                                 diarize=diarize,
                                 tracks=tracks,
+                                hints=artifact.hints,
                             ),
                             identity_check=identity.frontmatter() if identity is not None else None,
                             import_capture=import_capture,
@@ -2302,7 +2339,14 @@ def capture_source_correction(
     applies: the historical page hash, one successor per predecessor, canonical identity, authority and egress.
     """
     from . import add as add_module
-    from . import media_engines, media_store, media_types, reserved_paths, source_capture, source_corrections
+    from . import (
+        media_engines,
+        media_store,
+        media_types,
+        reserved_paths,
+        source_capture,
+        source_corrections,
+    )
     from .governance import raw_protection as raw_guard
 
     plan = source_corrections.prepare_correction(vault_root, correction)
@@ -2570,6 +2614,7 @@ def preserve_artifacts(
                                 media_pending=True,
                                 diarize=artifact.diarize,
                                 tracks=artifact.tracks,
+                                hints=artifact.hints,
                                 description=description,
                                 sensitivity=declared_sensitivity,
                                 **(
@@ -2589,7 +2634,9 @@ def preserve_artifacts(
                         "file_id": artifact.file_id,
                         **held.duplicate.receipt(size=artifact.size, content_type=artifact.content_type),
                     }
-                    disclose_retained_speaker_choice(outcomes[index], artifact.diarize, artifact.tracks)
+                    disclose_retained_speaker_choice(
+                        outcomes[index], artifact.diarize, artifact.tracks, artifact.hints
+                    )
                     if index in transcribed:
                         outcomes[index]["transcription"] = {
                             "state": "not_recorded",

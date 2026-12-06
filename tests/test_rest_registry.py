@@ -208,6 +208,7 @@ def test_preserve_artifacts_rest_schema_and_malformed_file_error(vault, monkeypa
         "file_name",
         "diarize",
         "tracks",
+        "hints",
     ]
     assert schema["items"]["required"] == ["download_url", "file_id"]
     assert "additionalProperties" not in schema["items"]
@@ -1219,7 +1220,7 @@ def test_process_media_has_one_generated_registry_rest_and_openapi_contract(
     assert set(schema["properties"]) == {
         "path", "paths", "operation", "language", "multilingual", "check_languages", "store",
         "response_detail", "diarize", "binary_sha256", "binary_size", "segments", "turns", "engine", "asr", "names",
-        "replace_labelled", "renames", "tracks",
+        "replace_labelled", "renames", "tracks", "hints",
     }
     assert schema["properties"]["diarize"]["type"] == "boolean"
     assert schema["properties"]["response_detail"]["enum"] == [

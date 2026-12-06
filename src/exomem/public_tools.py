@@ -26,6 +26,7 @@ from . import prominence
 from .context_refs import parse_ref
 from .held_uploads import HOLD_MAX_COUNT
 from .query_compat import public_filter_annotation
+from .speech_hints import hints_policy as _hints_policy
 from .speech_tracks import MAX_TRACKS
 
 
@@ -274,6 +275,10 @@ class FileHandle(Wire):
     # The shape lives once, on media.process (`speech_attach_schema.Tracks`); the server reads both with `speech_tracks.declaration`.
     tracks: Annotated[list[dict[str, Any]], Field(max_length=MAX_TRACKS)] | None = Field(
         default=None, description="Separate microphones, as media.process takes `tracks`: [{name, stream, channel}]."
+    )
+    # The bounds live once, on media.process (`speech_attach_schema.Hints`); the server reads both with `speech_hints.declaration`.
+    hints: Annotated[list[str], Field(max_length=_hints_policy().max_terms)] | None = Field(
+        default=None, description="Terms the speech engine should expect, as media.process takes `hints`: [term]."
     )
 
 
@@ -1091,9 +1096,13 @@ _EFFECTIVE_AT = "When the values took effect: a date or a dated time, not after 
 
 
 class NewCollection(Wire):
-    """The collection `add_record` creates from the row: the leaf takes exactly `natural_key`."""
+    """The collection `add_record` creates from the row: `natural_key`, and `speech_hints` to declare a vocabulary."""
 
     natural_key: list[str] = Field(min_length=1, description="The fields that tell two rows apart, such as item and date.")
+    speech_hints: dict[str, Any] | None = Field(
+        default=None,
+        description="Declare a speech vocabulary: {\"term\": <term field>, \"match\"?: <claims.match predicate>}.",
+    )
 
 
 class AddRecord(Wire):
