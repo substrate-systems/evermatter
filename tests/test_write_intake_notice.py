@@ -132,7 +132,7 @@ def test_a_kept_row_joins_the_notice_when_its_grace_ends_with_no_store_change(
     notice = _search(mcp)["save_notice"]
 
     assert _counts(notice) == "1 save failed; see review."
-    assert 'Planning/Roadmap' in notice
+    assert 'Not saved: "Roadmap".' in notice
 
 
 def test_a_full_kept_cap_shows_its_line_alone(vault: Path, managers, drainer, monkeypatch) -> None:
@@ -262,7 +262,7 @@ def test_a_failed_save_is_named_with_its_reason_on_every_reply_until_it_is_dismi
 
     assert first == second
     named = first.splitlines()[1]
-    assert named.startswith('Not saved: "Planning/Roadmap".')
+    assert named.startswith('Not saved: "Roadmap".')
     # The line is plain words; the tool's name and the refusal's own words are in the diagnostics.
     assert "add_plan_item" not in named and "plan_memory" not in named and "`item`" not in named
     assert first.splitlines()[-1].startswith(f"Diagnostics: {ref} INVALID_ARGUMENT")
@@ -609,6 +609,22 @@ def _queue_a_save_that_fails_because_its_page_went_missing(
 _EDIT_THE_OTHER_PAGE = {
     "path": _OTHER_PAGE, "why": "a source corrected the threshold",
     "operation": {"kind": "replace_string", "old_string": "autovacuum", "new_string": "auto-vacuum"}}
+
+
+def test_a_save_with_no_title_is_named_by_its_notes_file_name(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: a save that named no title was labelled with the note's full vault path, which reads as a folder
+    listing; the line names the note by its file name."""
+    sender = _login("login-a")
+    _, holder = managers
+    _queue_a_save_that_fails_because_its_page_went_missing(
+        vault, holder, monkeypatch, test_write_intake._command("edit_memory"), _EDIT_THE_OTHER_PAGE, sender)
+
+    named = next(line for line in _notice_for(vault, sender).splitlines() if line.startswith("Not saved"))
+
+    assert named.startswith('Not saved: "autovacuum-thresholds-prevent-table-bloat.md".')
+    assert "Knowledge Base" not in named
 
 
 def test_a_queued_save_whose_outcome_is_not_known_offers_no_settle_and_its_dismissal_says_so(

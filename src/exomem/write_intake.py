@@ -41,7 +41,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic_core import to_jsonable_python
@@ -449,7 +449,7 @@ _TITLE_CHARS = 200
 
 
 def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
-    """The save's title, else the first place its custody declares as its target: the note or collection."""
+    """The save's title, else the file name of the first place its custody declares as its target."""
     title = arguments.get("title")
     if isinstance(title, str) and title.strip():
         return title.strip()[:_TITLE_CHARS]
@@ -461,7 +461,9 @@ def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
     except Exception:  # noqa: BLE001 - a save that names no target stays untitled and still queues
         log.debug("write intake could not read the target of a %s save", command.name, exc_info=True)
         return None
-    return target.strip()[:_TITLE_CHARS] if isinstance(target, str) and target.strip() else None
+    # The target is a vault path; the person knows the note by its file name, not by the folders above it.
+    name = PurePosixPath(target.strip()).name if isinstance(target, str) else ""
+    return name[:_TITLE_CHARS] or None
 
 
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:
