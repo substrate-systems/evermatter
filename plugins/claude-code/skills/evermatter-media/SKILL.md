@@ -2,7 +2,7 @@
 name: evermatter-media
 description: 'Find, view, cite and keep media in Evermatter: PDFs, images, audio and video, with their transcripts, pages and frames. Use when the user asks about a recording, photo, scan or video, wants to look inside one, or shares media to keep.'
 metadata:
-  skill_contract: cc230de140c29657260895a7ba71fc84033678e2860dcb3e319d48e49908f1de
+  skill_contract: c90c0ecb5536c6357638dea01d2ffe14c3e5d53eac201db05684162555fd6558
   version: "0.2.0"
 ---
 
@@ -40,6 +40,18 @@ When each audio stream or channel of a recording holds one microphone, as in man
 Read the sidecar's `asr_languages` (each detected language's share of the speech), `asr_language_spans` (where each language was heard) and `asr_flags` (passages to doubt: a repeated line, an uncertain language, a window that mixes two) before trusting a transcript. `asr_language_spans_truncated` and `asr_flags_truncated` say a list was cut. A transcript in the wrong language, or one that repeats a line, is a processing fault, not content: fix it with `manage_memory(operation="media.reprocess", arguments={"path": ..., "language": <code>})` when the user names the one language, or without `language` to detect each window. The old extraction stays on a linked prior page.
 
 A transcript made under the one-language rule, which detects one language for the whole recording, may hold silent translation. `inspect_memory(operation="maintenance.audit", arguments={"categories": ["single_language_transcript"]})` lists these transcripts; the default audit leaves the family out, so name it. Fix one with `manage_memory(operation="media.reprocess", arguments={"path": ..., "check_languages": true})`. The check detects each window's language, keeps the transcript and records the check when no other language holds enough speech, and otherwise decodes each window in its own language. Notes compiled from a replaced transcript show up as outdated on the Source's `unprocessed_source` finding: revise each in place with a governed edit, and never write a new note for it.
+## Misheard names
+Evermatter gives the speech engine names it already knows, so the user never lists them: the terms of each vocabulary whose `match` fits the recording, and the names that notes compiled from earlier recordings of the same family tag or project link to. Read the sidecar's `asr_hints` for the terms a decode used and where each came from. `asr_hints_withheld` counts names left out because their page, vocabulary row or linking note has other readers than the recording.
+
+When the user corrects a misheard name, or you find one while compiling:
+1. Write the right name in the note and link its Entity page. Later recordings of the same family tag or project then get it without a vocabulary.
+2. Find a vocabulary with `inspect_memory(operation="records.inspect")`, which shows each collection's `speech_hints` declaration and its `match`. Add the name as a row: `add_record(collection=<title>, item={<term field>: <name>}, why=...)`.
+3. With no fitting vocabulary, create one with its first row: `add_record(collection=<title>, item={"term": <name>}, new_collection={"natural_key": ["term"], "speech_hints": {"term": "term", "match": {"tags": [<family tag>]}}}, why=...)`. Give `match` when the names belong to one family of recordings, and leave it out for names that fit every recording. Add many names at once with `manage_memory(operation="records.bulk_upsert", ...)`.
+4. For one recording only, give its own terms: `manage_memory(operation="media.reprocess", arguments={"path": ..., "hints": [<name>, ...]})`. A file handle for `save_source` or `save_evidence` takes the same `hints`. Reprocess with `"hints": []` to clear them.
+5. Find other transcripts that hold the misheard form with `search_memory(query=<misheard form>, options={"mode": "keyword"})`, and reprocess each with `media.reprocess`. Revise each note compiled from a replaced transcript in place.
+
+When a reply says that hint terms are off on the configured speech engine, tell the user: the vocabulary keeps the name, and the engine decodes without it.
+
 ## Speech results from the owner's machine
 An owner's agent that transcribed or diarised a recording on its own machine attaches the result with `manage_memory(operation="media.attach_speech", arguments={"path": ..., "binary_sha256": ..., "binary_size": ..., "segments": [...], "turns": [...], "engine": ...})`. The call binds to the original by SHA-256 and size, fills a pending or failed Source, and replaces an unlabelled result while it keeps the old one on a linked prior page. A labelled or named result is replaced only with `"replace_labelled": true`, which the person asks for. A repeat writes nothing. Rename the labels afterwards with `manage_memory(operation="media.rename_speakers", arguments={"path": ..., "renames": {"Speaker A": ...}})`; it enrols no voice, which is the owner's `enroll-speaker` action. Process a page whose turns are merged, with no timestamps, again with speaker labels before an attach, because names carry only by timed lines.
 
