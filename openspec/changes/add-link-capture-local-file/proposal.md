@@ -36,7 +36,7 @@ Four requirements of `add-link-capture` say things that are wrong for a file tha
 - "The command checks the container of the file": with `--file`, the command detects a transport stream and remuxes nothing.
 - "A read-only operation finds a link that is already saved": a match stops a download. For `--file`, only a match that keeps an original stops it. Bytes dedupe by hash, except a raw-protected capture.
 
-The modified blocks hold the full text of each requirement as `add-link-capture` writes it today. The strict gate accepts them while `add-link-capture` is unarchived, and notes that `openspec archive` would refuse them until the canonical `link-capture` spec exists. So `add-link-capture` archives first, and this change archives after it, with its delta refreshed against the canonical text. The open task 6.1 of `add-link-capture`, a real-video acceptance, blocks that archive today (see task 4.2). With that order, the canonical text is consistent: the four requirements read as scoped, and the added requirements follow them.
+The modified blocks hold the full text of each requirement in the canonical `link-capture` spec, which `add-link-capture` created when it archived, plus only the scoping above. The 500-character limit on a requirement leaves no room for the raw-protected exception in the last block, so its scenario and the added requirement on identical bytes carry it.
 
 This change also references five requirements of `add-link-capture` and changes none of them:
 

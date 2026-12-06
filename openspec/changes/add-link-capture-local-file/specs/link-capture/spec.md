@@ -327,7 +327,7 @@ Without `--file`, the command SHALL check the container of the downloaded file. 
 
 ### Requirement: A read-only operation finds a link that is already saved
 
-`inspect_memory` SHALL offer one read-only operation, `sources.by_url`. It SHALL return the Sources that the caller may see for a canonical URL, at most five, including raw-protected Sources for the owner. It SHALL also return the largest file that the service accepts. It SHALL add no public tool. The command SHALL call it before any download, and without `--file`, a match SHALL stop the command with "already saved". Identical bytes SHALL still dedupe by hash, except a raw-protected capture. A matching URL SHALL NOT make two Sources duplicates.
+`inspect_memory` SHALL offer one read-only operation, `sources.by_url`. It SHALL return the Sources that the caller may see for a canonical URL, at most five, including raw-protected Sources for the owner, and the largest file that the service accepts. It SHALL add no public tool. The command SHALL call it before any download. Without `--file`, a match SHALL stop the command with "already saved". Identical bytes SHALL still dedupe by hash. A matching URL SHALL NOT make two Sources duplicates.
 
 #### Scenario: A rerun finds the earlier save
 - **WHEN** a person saves a link that an owner-only Source already holds under its canonical URL
@@ -339,4 +339,4 @@ Without `--file`, the command SHALL check the container of the downloaded file. 
 
 #### Scenario: A raw-protected capture of known bytes
 - **WHEN** a Source keeps the same bytes and the new capture is raw-protected
-- **THEN** the service stores its own copy
+- **THEN** the service does not dedupe it by hash and stores its own copy
