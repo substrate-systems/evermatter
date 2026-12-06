@@ -283,7 +283,46 @@ Keep the image qualification record and admission bindings outside the Helm rele
 The platform upgrade command omits `--atomic` when the independent floor is selected. If an upgrade fails, correct the cause and rerun it. Use a manual platform rollback only with a revision that preserves the independent admission mode and the controller's qualification check. Before activation, rehearse a failed upgrade and a supported rollback with the registry unavailable.
 
 The verifier adds an image only after its published proof qualifies. A desired image awaiting qualification leaves the current cell serving.
-To raise the floor, hold new upgrades and restores until existing attempts finish. Check their recovery images before changing the record.
+
+### Raise the cell image floor
+
+A raise narrows the images that a compromised `cellctl` can choose. It deletes every recorded image below the new
+floor, so no cell can start, restore or roll back onto one. The command refuses the raise while a workload or
+recovery in an admitted namespace still needs a removed image, and it names each one. Run it from a checkout of the
+release that the platform runs, in an admin session.
+
+Treat a raise as irreversible. Only a cluster-admin can undo it, by deleting the record and creating it again with a
+lower floor. While the record is missing, admission refuses every cell start. Never delete the record for another reason.
+
+1. Move the fleet `cell_image` and every cell's desired image to an image at or above the new floor.
+2. Wait until the release verifier has recorded an image at or above the new floor.
+3. Run `uv run --frozen python infra/scripts/raise_cell_image_floor.py X.Y.Z`, with the floor written without a `v`.
+4. Read the first output line.
+
+Expected result: the first line reads `Raised the cell image floor from A to X.Y.Z`, followed by `Admission refuses the
+removed images and admits the kept ones`. A `warning:` line names a configured target below the new floor: repeat
+step 1 for it. A `note:` line names an image that the record never held, which admission already refuses.
+
+When the first line starts with `Refused`, the command changed nothing. Each listed item names its next action.
+
+1. Clear each listed item, or wait for it to finish.
+2. Run the command again.
+3. If the list keeps changing or an item has no explanation, note the replica count of `cellctl`.
+4. Run `kubectl -n exomem-cloud scale deployment/cellctl --replicas=0`. Cells keep serving, but no backup, upgrade or relocation starts.
+5. Clear or wait out each listed item, then run the command again.
+6. When the command raises the floor, scale `cellctl` back to the noted replica count.
+
+Expected result: the command raises the floor, and `cellctl` runs at its noted replica count.
+
+When the first line starts with `Record raised, enforcement unconfirmed`, no probe has shown that admission refuses a
+removed image. Treat the removed images as still admitted, and keep `cellctl` at 0 if you paused it.
+
+1. Read the lines under the first line. Each names a namespace and what its probe saw.
+2. Run the command on the `Probe again with:` line.
+3. If it still fails after five minutes, run `kubectl get validatingadmissionpolicy exomem-qualified-cell-image -o jsonpath='{.status.typeChecking}'`.
+4. Fix the cause that the probe lines or the type-checking output name, then run step 2 again.
+
+Expected result: the probe command prints `The floor is X.Y.Z. Admission refuses the removed images and admits the kept ones.`
 
 ### Turn on the hourly retention floor
 
