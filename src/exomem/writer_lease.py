@@ -37,7 +37,7 @@ from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field, replace
 from enum import Enum, auto
-from functools import cache, cached_property, partial, wraps
+from functools import cached_property, partial, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
 
@@ -11487,13 +11487,18 @@ def rerun_safe(command: Any, kwargs: Mapping[str, Any]) -> bool:
     return not narrow
 
 
-@cache
+# Read once, at import, from the dispatcher defined above. A lazy read took the signature of whatever held the
+# module's `invoke_command` at the first call, so a wrapper installed before it (a benchmark fault hook) emptied
+# the set, and queued saves stored these names and could never replay.
+_INVOKE_CONTROL_ARGUMENTS = frozenset(
+    parameter.name for parameter in inspect.signature(invoke_command).parameters.values()
+    if parameter.kind is inspect.Parameter.KEYWORD_ONLY
+)
+
+
 def invoke_control_arguments() -> frozenset[str]:
     """The keyword arguments `invoke_command` takes for itself; a command leaf never receives them."""
-    parameters = inspect.signature(invoke_command).parameters.values()
-    return frozenset(
-        parameter.name for parameter in parameters if parameter.kind is inspect.Parameter.KEYWORD_ONLY
-    )
+    return _INVOKE_CONTROL_ARGUMENTS
 
 
 def _coordination_readiness_status(

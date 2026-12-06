@@ -1848,6 +1848,24 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
     _wait_for_state(vault, first, "applied")
 
 
+def test_a_save_queued_through_a_wrapper_over_the_dispatcher_still_applies(vault, managers, drainer, monkeypatch):
+    """Defect (2026-12-06): a benchmark hook replaced `invoke_command` before its first call. The dispatcher's
+    control names were then read from the wrapper, came out empty, and every queued save stored names that its
+    replay passed twice, so it failed instead of applying."""
+    _, holder = managers
+    real = writer_lease.invoke_command
+    monkeypatch.setattr(writer_lease, "invoke_command",
+                        lambda command, *injected, **kwargs: real(command, *injected, **kwargs))
+    # A lazily cached set would be read on the next call, from the wrapper.
+    getattr(writer_lease.invoke_control_arguments, "cache_clear", lambda: None)()
+    with _Hold(holder, vault):
+        # The served route gives each call its request id, as the dispatcher's own argument.
+        call = {**_remember_kwargs(vault, 47), "mutation_request_id": "request-1"}
+        ref = _send(_command("remember"), vault, call)["queued_write"]["ref"]
+
+    _wait_for_state(vault, ref, "applied")
+
+
 def test_a_note_without_the_project_its_type_files_by_is_refused_before_it_queues(
     vault, managers, drainer, monkeypatch,
 ):
