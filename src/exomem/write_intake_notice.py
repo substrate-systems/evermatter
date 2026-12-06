@@ -79,6 +79,8 @@ class Named:
     held: str | None
     #: When a kept save was told to its sender; the notice names it once its grace has ended.
     told_at: float | None
+    #: True for a queued save, which holds no input: the review dismisses it but cannot settle or redeem it.
+    queued: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,9 +99,11 @@ def _clip(text: str | None) -> str:
 
 def _named_line(save: Named) -> str:
     """One named save as the agent repeats it to the person: plain words, with no code, reference or tool name."""
-    from .write_intake_settle import DISMISSAL_OFFER
+    from .write_intake_settle import DISMISSAL_OFFER, UNCONFIRMED_NEXT_STEP
 
     what = f'"{save.label}"' if save.label else "a save with no title"
+    if save.outcome == NOT_CONFIRMED and save.queued:
+        return f"Not confirmed: {what}. It may have landed. {UNCONFIRMED_NEXT_STEP}"
     if save.outcome == NOT_CONFIRMED:
         return (f"Not confirmed: {what}. It may have landed. Read its target to check whether it did before you "
                 "send anything again, then tell the person; they settle it in review.")
@@ -398,6 +402,7 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
                      f"AS {field}" for field, path in (("code", "code"), ("message", "message"),
                                                         ("remediation", "remediation"), ("held", "held.held_id")))
     columns = ("intake.id, intake.seq, intake.command, intake.state, intake.error_code, intake.told_at, "
+               "intake.kept_custody AS holds_input, "
                f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
                f"{'title_row.title' if titled else 'NULL'} AS title{reason}")
     rows = []
@@ -421,6 +426,7 @@ def _named(conn: sqlite3.Connection, scope: str, *, failed: bool, kept: bool, in
         held=row["held"] if isinstance(row["held"], str) and row["held"] else None,
         # A kept row with no recorded telling is past its grace, as the counts read it.
         told_at=row["told_at"] if row["state"] == write_intake_kept.KEPT and row["told_at"] else None,
+        queued=not row["holds_input"],
     ) for row in rows]
 
 

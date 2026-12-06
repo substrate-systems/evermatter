@@ -47,6 +47,10 @@ _VERSION_COLUMNS = (
 #: reply that lists unsettled saves both carry, addressed to the agent. A corrected save does not clear the failed one.
 DISMISSAL_OFFER = ("Once the corrected save has landed, or if the person no longer wants the failed one, prepare "
                    "its dismissal for the person to confirm.")
+#: The same for a queued save whose outcome is not known: it takes no settlement, so the agent reads its target and
+#: either dismisses it once it landed or sends it again.
+UNCONFIRMED_NEXT_STEP = ("Read its target to check whether it landed before you send anything. If it landed, prepare "
+                         "its dismissal for the person to confirm; if it did not, send it again.")
 
 
 def input_not_kept(targeted: bool) -> str:
@@ -116,7 +120,7 @@ def prepare(vault_root: Path, ref: Any, decision: Any, outcome: Any, why: Any) -
     except FileNotFoundError:
         raise write_intake.reference_unavailable(caller.started_at, lookup=False) from None
     link = f"{base}{CONFIRM_PATH}?link={quote(f'{intake_id}.{secret}', safe='')}"
-    asked = _asked(decision, outcome, row["title"], row["kept_custody"])
+    asked = _asked(decision, outcome, row["title"], row["kept_custody"], row["unresolved"])
     return {
         "user_summary": "Prepared: nothing changes until the person confirms it at the link.",
         "for_the_person": (
@@ -414,11 +418,14 @@ def _service_base() -> str | None:
     return base
 
 
-def _asked(decision: str, outcome: Any, title: Any, kept: Any = True) -> str:
+def _asked(decision: str, outcome: Any, title: Any, kept: Any = True, unresolved: Any = False) -> str:
     """The sentence that tells the person what they confirm; `kept` is false for a failed queued save."""
     named = f'"{title.strip()}"' if isinstance(title, str) and title.strip() else "a save"
     if decision == DISMISS:
-        return f"Your assistant asks you to remove {named}, {'which Evermatter kept' if kept else 'which did not save'}."
+        # Only a definite refusal did not save; a save with an unknown outcome may have landed.
+        why = ("whose outcome is not known" if unresolved
+               else "which Evermatter kept" if kept else "which did not save")
+        return f"Your assistant asks you to remove {named}, {why}."
     if outcome == LANDED:
         return f"Your assistant found that {named} was saved, and asks you to confirm it."
     return (
@@ -432,6 +439,7 @@ def _command_reply(intake_id: str, decision: str, outcome: Any, row: Any) -> dic
     from . import write_intake
 
     ref = write_intake.ref_for(intake_id)
+    asked = _asked(decision, outcome, row["title"], row["kept_custody"], row["unresolved"])
     if decision == DISMISS:
         checked = " --effect-checked" if row["unresolved"] else ""
         command = f"evermatter intake dismiss {ref}{checked}"
@@ -439,8 +447,7 @@ def _command_reply(intake_id: str, decision: str, outcome: Any, row: Any) -> dic
         command = f"evermatter intake settle {ref} --{str(outcome).replace('_', '-')}"
     return {
         "user_summary": "Not changed: only the person can decide this, with the command below.",
-        "for_the_person": f"{_asked(decision, outcome, row['title'], row['kept_custody'])} On the machine that runs "
-        "Evermatter, "
+        "for_the_person": f"{asked} On the machine that runs Evermatter, "
         f"run: {command}",
         "prepared": {
             "ref": ref,

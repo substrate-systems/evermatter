@@ -606,6 +606,38 @@ def _queue_a_save_that_fails_because_its_page_went_missing(
     return failed
 
 
+_EDIT_THE_OTHER_PAGE = {
+    "path": _OTHER_PAGE, "why": "a source corrected the threshold",
+    "operation": {"kind": "replace_string", "old_string": "autovacuum", "new_string": "auto-vacuum"}}
+
+
+def test_a_queued_save_whose_outcome_is_not_known_offers_no_settle_and_its_dismissal_says_so(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the line for an outcome-unknown queued save said that the person settles it in review, and a queued
+    save takes no settlement, so the agent could not follow it; the dismissal also said the save did not save."""
+    monkeypatch.setenv("EXOMEM_BASE_URL", _SERVICE)
+    sender = _login("login-a")
+    _, holder = managers
+    failed = _queue_a_save_that_fails_because_its_page_went_missing(
+        vault, holder, monkeypatch, test_write_intake._command("edit_memory"), _EDIT_THE_OTHER_PAGE, sender)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        conn.execute("UPDATE intake SET error_code = ? WHERE id = ?", (
+            kept.OUTCOME_UNKNOWN, failed["ref"].removeprefix(write_intake.REF_PREFIX)))
+
+    named = next(line for line in _notice_for(vault, sender).splitlines() if line.startswith("Not confirmed"))
+    with request_scope(sender):
+        prepared = write_intake_settle.prepare(vault, failed["ref"], "dismiss", None, "the save landed")
+        with pytest.raises(OpError) as settle_refused:
+            write_intake_settle.prepare(vault, failed["ref"], "settle", "landed", "the save landed")
+
+    assert "settle" not in named
+    assert write_intake_settle.UNCONFIRMED_NEXT_STEP in named
+    assert settle_refused.value.code == "QUEUED_WRITE_NOT_FOUND"
+    assert "whose outcome is not known" in prepared["for_the_person"]
+    assert "did not save" not in prepared["for_the_person"]
+
+
 def test_a_queued_observation_that_failed_is_cleared_when_the_same_call_is_sent_again_and_lands(
     vault: Path, managers, drainer, signed_logins, monkeypatch,
 ) -> None:
