@@ -852,8 +852,10 @@ def _delete_in_store(
         today = today or now.date()
         trash_abs = _free_trash_folder(
             root / planned_trash_path(root, rel_path, now),
+            # A name that differs only by case from a stored folder or file is taken: the commit refuses its twin.
             lambda slot: store_targets.holds(root, slot.relative_to(root).as_posix())
-            or store_read.holds_folder(root, slot.relative_to(root).as_posix()),
+            or store_read.holds_folder(root, slot.relative_to(root).as_posix())
+            or store_read.holds_case_key(root, slot.relative_to(root).as_posix()),
         )
         trash_rel = trash_abs.relative_to(root).as_posix()
 

@@ -1222,9 +1222,11 @@ def _stored_folder_names(vault_root: Path, directory: Path, name: str) -> frozen
 
     A stored page may have no file yet, so the disk listing would call its name free. The store lists
     the pages, the binaries and the folders that hold either, under every spelling of the folder: its
-    commit refuses a name that matches another spelling's by key. A file that the store does not own
-    takes the disk listing, which has it. The names come back unkeyed: the caller keys them with its own
-    function, which must be at least as coarse as the store's (``held_fs.vault_name_key``).
+    commit refuses a name that matches another spelling's by key. A binary's bytes land on disk before
+    the importer records them, so a binary's name also takes the disk listing's names, as
+    ``targets.holds`` does. A file that the store does not own takes the disk listing alone. The names come
+    back unkeyed: the caller keys them with its own function, which must be at least as coarse as the
+    store's (``held_fs.vault_name_key``).
     """
     from .vault_store import mode, ownership, read
 
@@ -1235,7 +1237,13 @@ def _stored_folder_names(vault_root: Path, directory: Path, name: str) -> frozen
     if owned not in (ownership.Ownership.PAGE, ownership.Ownership.BINARY) or not mode.store_mode_for_reads(root):
         return None
     with read.snapshot(root) as view:
-        return view.child_names(folder)
+        names = view.child_names(folder)
+    if owned is ownership.Ownership.PAGE:
+        return names
+    try:
+        return names | {entry.name for entry in directory.iterdir()}
+    except OSError:
+        return names
 
 
 @dataclass

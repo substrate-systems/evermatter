@@ -448,6 +448,19 @@ class StoreSnapshot:
 
         return case_check.twin_of(self.connection, rel, vacated) if self._keyed() else None
 
+    def holds_case_key(self, rel: str) -> bool:
+        """Whether the store holds ``rel`` in any spelling, as a page, a binary or a folder that holds one.
+
+        False before the store has keys. Two key seeks: one for a file, one for a folder's key range.
+        """
+        if not self._keyed():
+            return False
+        key = path_keys.key(rel)
+        return self.connection.execute(
+            "SELECT 1 FROM store_path_keys WHERE path_key = ? OR (path_key >= ? AND path_key < ?) LIMIT 1",
+            (key, f"{key}/", f"{key}/{AFTER}"),
+        ).fetchone() is not None
+
     def file_twins(self, rels: Iterable[str]) -> dict[str, str]:
         """The stored spelling of each path of ``rels`` that the store holds another spelling of, by key.
 
@@ -1531,6 +1544,19 @@ def stored_case_twin(vault_root: Path, rel: str, vacated: str | None = None) -> 
         return None
     with snapshot(vault_root) as view:
         return view.case_twin(rel, vacated)
+
+
+def holds_case_key(vault_root: Path, rel: str) -> bool:
+    """Whether the store holds ``rel`` in any spelling: a name that differs only by case counts as taken.
+
+    A name allocator such as the trash's asks it, because the commit refuses a case twin of a stored path or
+    folder, and the allocator's next numbered name passes. False in file mode.
+    """
+    root = _as_path(vault_root)
+    if not mode.store_mode_for_reads(root):
+        return False
+    with snapshot(root) as view:
+        return view.holds_case_key(rel)
 
 
 def case_refusal(vault_root: Path, rel: str, vacated: str | None = None) -> OpError | None:

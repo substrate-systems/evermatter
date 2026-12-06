@@ -1,4 +1,4 @@
 ---
-title: Notes stay in one folder spelling
+title: Each name keeps one spelling
 ---
-A new note whose folder differs from an existing one only by capital letters now joins that folder, and a name that clashes that way gets a number, so your notes stay in one spelling.
+Saving a note or file under a name or folder that differs from an existing one only in capital letters now stops and names the existing one, so each name keeps one spelling.

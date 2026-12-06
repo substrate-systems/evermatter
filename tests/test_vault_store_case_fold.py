@@ -8,6 +8,7 @@ The cost test reads the check's own queries on keyed tables of two sizes.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import os
 import sqlite3
@@ -19,7 +20,15 @@ from test_vault_store_migration import ALPHA, BETA, DIAGRAM, DIAGRAM_BYTES, stor
 from test_vault_store_read_write import put, rows, stored, writer  # noqa: F401
 from test_vault_store_write_path import served  # noqa: F401
 
-from exomem import create_file, doctor, move_file, preserve
+from exomem import (
+    create_file,
+    delete_directory,
+    delete_file,
+    doctor,
+    move_file,
+    preserve,
+    recover_from_trash,
+)
 from exomem import vault as vault_module
 from exomem.cli_ops import OpError
 from exomem.collection_store import connection, schema
@@ -126,6 +135,20 @@ def test_two_new_paths_of_one_commit_that_twin_each_other_are_refused(stored, wr
     assert rows(stored, "SELECT COUNT(*) FROM store_pages WHERE path GLOB ? OR path GLOB ?", f"{NOTES}/[Xx].md", f"{NOTES}/[Nn]ew/*") == [(0,)]
 
 
+def test_a_commit_that_moves_one_page_of_each_spelling_of_a_split_folder_is_refused(stored, writer):  # noqa: F811
+    """A pair that the moves copy but do not leave: the old split stays and the commit adds another."""
+    held = (f"{NOTES}/Garden/a.md", f"{NOTES}/Garden/c.md", f"{NOTES}/garden/b.md", f"{NOTES}/garden/d.md")
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "split", puts=tuple(write.PagePut(rel, BODY) for rel in held),
+    ))
+
+    message = refused(writer, write.StoreChange(write.Origin.GOVERNED, "t", moves=(
+        write.PageMove(held[0], f"{NOTES}/Moved/Garden/a.md"), write.PageMove(held[2], f"{NOTES}/Moved/garden/b.md"),
+    )))
+
+    assert f"`{NOTES}/Moved/Garden/`" in message and f"`{NOTES}/Moved/garden/`" in message
+
+
 def test_a_case_only_rename_of_a_page_and_of_a_folder_succeed_in_one_commit_each(stored, writer):  # noqa: F811
     """A check that reads the rows before the commit's own statements would refuse the rename of a name to itself."""
     page = f"{NOTES}/alpha.md"
@@ -201,6 +224,44 @@ def test_a_path_variants_move_and_a_delete_resolve_the_pairs_the_count_names(sto
     assert figures["case_twins"]["count"] == 0
 
 
+TWINS = (f"{NOTES}/Twins/X.md", f"{NOTES}/Twins/x.md")
+
+
+def test_a_folder_that_holds_twins_goes_to_the_trash_and_comes_back_with_both_spellings(served, writer):  # noqa: F811
+    """A pair or a split folder that a commit carries counted as a new twin: the folder's trash or recovery is refused."""
+    held = (*TWINS, f"{NOTES}/Twins/Garden/a.md", f"{NOTES}/Twins/garden/b.md")
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "twins", puts=tuple(write.PagePut(rel, BODY) for rel in held),
+    ))
+
+    trashed = delete_directory.delete_directory(
+        served, path=f"{NOTES}/Twins", confirm=True, recursive=True, force_orphan=True
+    )
+    in_trash = [rel.replace(f"{NOTES}/Twins", trashed.trash_path, 1) for rel in held]
+    with read.snapshot(served) as view:
+        assert view.held_pages(in_trash) == frozenset(in_trash)
+    recovered = recover_from_trash.recover_from_trash(served, trash_path=trashed.trash_path)
+
+    assert (recovered.kind, recovered.restored_path) == ("directory", f"{NOTES}/Twins")
+    with read.snapshot(served) as view:
+        assert view.held_pages(held) == frozenset(held)
+
+
+def test_two_twins_trashed_in_one_second_take_trash_names_that_differ_by_more_than_case(served, writer):  # noqa: F811
+    """A trash name that another spelling holds read as free: the second delete is refused for a twin."""
+    write.commit(writer, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "twins", puts=tuple(write.PagePut(rel, BODY) for rel in TWINS),
+    ))
+    now = dt.datetime(2026, 1, 2, 3, 4, 5)
+
+    first = delete_file.delete_file(served, path=TWINS[0], confirm=True, force_orphan=True, now=now)
+    second = delete_file.delete_file(served, path=TWINS[1], confirm=True, force_orphan=True, now=now)
+
+    assert case_twins([first.trash_path, second.trash_path]) == []
+    with read.snapshot(served) as view:
+        assert view.held_pages([first.trash_path, second.trash_path]) == frozenset({first.trash_path, second.trash_path})
+
+
 def test_a_store_without_case_keys_is_not_counted_yet_and_the_doctor_calls_that_no_failure(stored):  # noqa: F811
     """A store that no build with the keys has opened: the count is unknown, and the fix is a restart."""
     with connection.open_writer(connection.store_path(stored), lease_check=lambda: True) as handle:
@@ -262,6 +323,17 @@ def test_a_new_name_is_numbered_when_another_spelling_of_the_folder_holds_it(ser
     ))
 
     named = vault_module.unique_path(served / NOTES.replace("Notes", "notes"), "chart", ".png", vault_root=served)
+
+    assert named.name == "chart-2.png"
+
+
+def test_a_new_name_is_numbered_when_a_binary_that_nothing_recorded_yet_holds_it(served):  # noqa: F811
+    """A binary's bytes land on disk before the importer records them: a store-only listing reads the name as free."""
+    folder = served / NOTES
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "chart.png").write_bytes(b"x")
+
+    named = vault_module.unique_path(folder, "chart", ".png", vault_root=served)
 
     assert named.name == "chart-2.png"
 

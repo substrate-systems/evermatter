@@ -526,7 +526,8 @@ def refuse_case_twins(paths: Iterable[str]) -> None:
     The store keeps one spelling for each case key on every platform, so a vault that holds two
     spellings of one key cannot enter store mode. The names that two spellings share are the whole
     reason: ``Straße.md`` and ``STRASSE.md`` fold to one key although they are two names, and the
-    store refuses them as it would ``a.md`` and ``A.md``.
+    store refuses them as it would ``a.md`` and ``A.md``. A pair in the trash counts too: the store
+    holds trashed pages as pages, projects them, and recovers them to their old paths.
     """
     from ..vault_portability import case_twins
 
@@ -542,8 +543,9 @@ def refuse_case_twins(paths: Iterable[str]) -> None:
         "CASE_COLLISION",
         f"this vault holds {len(twins)} case twins that store mode cannot keep apart ({shown}{more})",
         "Merge each pair of folders with the path-variants preview and apply, and rename each pair of "
-        "files by hand, since path-variants merges folders only. Then run the migration again. "
-        "The vault stays in file mode.",
+        "files by hand, since path-variants merges folders only. A pair under `_trash/` counts too: "
+        "recover the entry you still need and rename it, or remove by hand the trash entry you no longer "
+        "need. Then run the migration again. The vault stays in file mode.",
     )
 
 
