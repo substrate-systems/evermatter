@@ -60,10 +60,14 @@ The service SHALL report each fetch as one of `saved`, `saved_link_only`, `alrea
 
 ### Requirement: A page marked as paid is saved as a link
 
-A page whose schema.org JSON-LD sets `isAccessibleForFree` to `false` SHALL be filed as `saved_link_only` with the reason "behind a paywall". The service SHALL parse the JSON-LD as JSON and SHALL NOT read page words to decide.
+A page SHALL be filed as `saved_link_only` with the reason "behind a paywall" when its schema.org JSON-LD marks it as not free. That mark is `isAccessibleForFree` set to the JSON boolean `false` or to the string "false" in any letter case. The service SHALL read the property from top-level JSON-LD objects, from `@graph` arrays and from `hasPart` entries. It SHALL parse the JSON-LD as JSON and SHALL NOT read page words to decide.
 
-#### Scenario: A soft paywall
-- **WHEN** a fetched page carries JSON-LD with `"isAccessibleForFree": false`
+#### Scenario: A soft paywall as a boolean
+- **WHEN** a fetched page carries a top-level JSON-LD object with `"isAccessibleForFree": false`
+- **THEN** the service files nothing from the page and reports `saved_link_only` with the reason "behind a paywall"
+
+#### Scenario: A soft paywall as a string inside a graph
+- **WHEN** a fetched page carries JSON-LD whose `@graph` array holds an object with `"isAccessibleForFree": "False"`
 - **THEN** the service files nothing from the page and reports `saved_link_only` with the reason "behind a paywall"
 
 ### Requirement: An acquisition ref belongs to its caller
@@ -92,22 +96,30 @@ The service SHALL check the canonical URL with `sources.by_url` before it fetche
 
 ### Requirement: The URL lookup reports whether a Source holds the content
 
-`sources.by_url` SHALL report `holds_content` beside `keeps_original` for each Source. `holds_content` SHALL be true when the Source keeps an original file, or when it is a text Source whose `document_form` is not `citation-record`.
+`sources.by_url` SHALL report `holds_content` beside `keeps_original` for each Source. `holds_content` SHALL be true when the Source keeps an original file, or when its `document_form` has `holds_work_text` set to true. A Source with no form SHALL NOT hold the content.
 
 #### Scenario: A text Source that holds the content
 - **WHEN** a URL has a text Source whose `document_form` is `full-text`
 - **THEN** `sources.by_url` reports `holds_content: true` for it, and a fetch call answers `already_saved`
 
+#### Scenario: An abstract does not stop a PDF fetch
+- **WHEN** a URL has only a text Source whose `document_form` is `abstract`, and an agent saves the PDF at that URL
+- **THEN** `sources.by_url` reports `holds_content: false`, and the service fetches the PDF
+
+### Requirement: A document form declares whether it holds the work's text
+
+The `document-forms` pack SHALL declare the closed boolean attribute `holds_work_text`. It SHALL be true for `full-text` and false for every other shipped form. The attribute SHALL be pack-only, so a form that a vault adds SHALL hold no work text. Code SHALL read the attribute and SHALL NOT branch on a form key.
+
+#### Scenario: A form that a vault adds
+- **WHEN** a URL has only a text Source whose `document_form` a vault added
+- **THEN** `sources.by_url` reports `holds_content: false`, and the service fetches the link
+
 ### Requirement: A link-only save files a citation record
 
-Every link-only save SHALL file with the `document_form` `citation-record`. This SHALL hold for this capability and for the link-only path of `evermatter save`.
+Every link-only save that this capability files SHALL carry the `document_form` `citation-record`.
 
 #### Scenario: A host row that is link-only
-- **WHEN** a link-only save files a Source for a link
-- **THEN** the Source has the `document_form` `citation-record`
-
-#### Scenario: The device command saves a link only
-- **WHEN** `evermatter save` saves a link whose provider row keeps only the link
+- **WHEN** the service files a link-only Source for a link
 - **THEN** the Source has the `document_form` `citation-record`
 
 ### Requirement: The provider pack selects the route
@@ -196,19 +208,28 @@ The service SHALL retry a fetch only after a connection reset, or after a 429 or
 
 ### Requirement: Each route keeps a defined original
 
-A `page-capture` route SHALL keep the raw HTML as the original and file its main text as the supplied text. Main text over 100,000 characters SHALL NOT be supplied; the original SHALL be filed alone with text `pending`, and the `documents` engine SHALL extract it. A `direct-http` route SHALL keep the file when its MIME type and magic bytes agree. The general HTML extractor SHALL stay unchanged.
+A `page-capture` route SHALL keep the raw HTML as the original and file its main text as the supplied text. A `direct-http` route SHALL keep the file when its MIME type and magic bytes agree. The general HTML extractor SHALL stay unchanged.
 
 #### Scenario: A PDF address that serves HTML
 - **WHEN** a document link answers 200 with an HTML page
 - **THEN** the service reports `failed` because the content is not the expected document
 
-#### Scenario: A very long page
-- **WHEN** a fetched page's main text exceeds 100,000 characters
-- **THEN** the service files the HTML without supplied text and reports `saved` with `text: pending`
-
 #### Scenario: Existing HTML Sources keep their text
 - **WHEN** this change is installed on a vault that holds HTML Sources
 - **THEN** each existing HTML Source keeps its derived text unchanged
+
+### Requirement: A very long page is filed without supplied text
+
+When a page's main text exceeds 100,000 characters, the service SHALL file the HTML original without supplied text. Where the `documents` engine runs, the text SHALL be `pending`, and the stored text SHALL be MarkItDown's conversion of the whole body, navigation included. Where the engine does not run, the text SHALL be `none`.
+
+#### Scenario: A very long page where the documents engine runs
+- **WHEN** a personal server fetches a page whose main text exceeds 100,000 characters
+- **THEN** the service reports `saved` with `text: pending`
+- **AND** the stored text is later MarkItDown's conversion of the whole body, navigation included
+
+#### Scenario: A very long page where the documents engine does not run
+- **WHEN** a Cloud cell without the `documents` engine fetches a page whose main text exceeds 100,000 characters
+- **THEN** the service reports `saved` with `text: none`
 
 ### Requirement: Each route has a default source kind
 
@@ -249,11 +270,23 @@ Each vault SHALL have a small lane for pages and documents up to 25 MiB and a la
 
 ### Requirement: The gateway signs an acquire grant for each Cloud fetch
 
-On Cloud, the gateway SHALL sign an `acquire` grant under the same trigger as the fetch call. The grant SHALL carry the claims `op` (`acquire`), `sub` (the cell), `url` (the exact string), `max_bytes` (200 MiB), `issued_ms` and `exp`, with `exp` 15 minutes after `issued_ms`, using the claim names of today's grants. The broker SHALL check `exp` only when it starts the fetch. It SHALL refuse a fetch of any other URL with that grant.
+On Cloud, the gateway SHALL sign an `acquire` grant under the same trigger as the fetch call. The grant SHALL carry the claims `v`, `aud` (`GRANT_AUDIENCE`), `jti`, `op` (`acquire`), `sub` (the cell), `url` (the exact string), `max_bytes` (200 MiB), `issued_ms` and `exp`, 15 minutes after `issued_ms`. The broker SHALL check `exp` only when it starts the fetch. It SHALL refuse a fetch of any other URL with that grant.
 
 #### Scenario: A grant for another address
 - **WHEN** the cell presents an `acquire` grant for a URL other than the one it fetches
 - **THEN** the broker refuses the fetch
+
+### Requirement: An acquire grant is single-use
+
+Each `acquire` grant SHALL be single-use, keyed on its `jti`, as today's grants are. The broker SHALL keep refusing a grant issued before the broker started. After a broker restart, a queued job whose grant predates the restart SHALL end `failed` with "the service restarted; call again" and a retry hint.
+
+#### Scenario: A replayed grant
+- **WHEN** a cell presents an `acquire` grant whose `jti` the broker has already used
+- **THEN** the broker refuses the fetch
+
+#### Scenario: The broker restarts while a job waits
+- **WHEN** the broker restarts while a cell's job waits with a grant issued before the restart
+- **THEN** the job ends `failed` with "the service restarted; call again" and a retry hint
 
 ### Requirement: A cell without a grant refuses the fetch
 
@@ -281,7 +314,7 @@ The broker SHALL accept `acquire` in `GRANT_OPERATIONS`. Only an `acquire` grant
 
 ### Requirement: The broker runs acquisitions apart from attachment fetches
 
-The broker SHALL run small and large acquisitions in two pools, apart from attachment fetches, with configured sizes. It SHALL export a saturation metric for each pool, with an alert. When no slot frees before the grant's 15-minute window ends, the job SHALL end `failed` with "the service is busy; call again" and a retry hint.
+The broker SHALL run small and large acquisitions in two pools, apart from attachment fetches, with configured sizes. The starting sizes SHALL be 8 small and 4 large slots, fleet-wide. It SHALL export a saturation metric for each pool, with an alert. When no slot frees before the grant's 15-minute window ends, the job SHALL end `failed` with "the service is busy; call again" and a retry hint.
 
 #### Scenario: An attachment save while a podcast downloads
 - **WHEN** one cell's acquisition streams a large episode through the broker

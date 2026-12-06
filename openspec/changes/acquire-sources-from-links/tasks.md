@@ -11,8 +11,9 @@
 - [ ] 1.3 Add host-suffix and content-type rows with `route`, `max_bytes`, `source_kind` and the `personal`, `hosted` and `business` columns to `link-providers`; change `link_providers.parse` to accept them; keep `keeps()` on extractor rows.
 - [ ] 1.4 Add the deployment setting: the column plus route and host-suffix overrides of `off` or `link-only`.
 - [ ] 1.5 Add the `audio` source kind.
-- [ ] 1.6 Add `holds_content` to `sources.by_url` beside `keeps_original`.
-- [ ] 1.7 Set the `document_form` `citation-record` on the link-only path of `link_save.py`.
+- [ ] 1.6 Add the pack-only boolean attribute `holds_work_text` to the `document-forms` registry in `document_forms.py` and to `document-forms.yaml`: true for `full-text`, false for every other form.
+- [ ] 1.7 Add `holds_content` to `sources.by_url` beside `keeps_original`, true for an original file or a form with `holds_work_text`.
+- [ ] 1.8 Set the `document_form` `citation-record` on the link-only path of `link_save.py`.
 
 ## 2. Fetching
 
@@ -24,9 +25,9 @@
 
 ## 3. Cloud
 
-- [ ] 3.1 Add `acquire` to `GRANT_OPERATIONS` with its claims, the 15-minute expiry checked at fetch start, and the 200 MiB cap for `acquire` only.
+- [ ] 3.1 Add `acquire` to `GRANT_OPERATIONS` with the claims `v`, `aud`, `jti`, `op`, `sub`, `url`, `max_bytes`, `issued_ms` and `exp`; keep grants single-use by `jti`; check the 15-minute expiry at fetch start; allow the 200 MiB cap for `acquire` only; end a job whose grant predates a broker restart with the restart failure.
 - [ ] 3.2 Make the broker derive and fetch `robots.txt` and `tdmrep.json` for the first and final origins, and enforce the smaller of the row's and the grant's `max_bytes` while streaming.
-- [ ] 3.3 Add the small and large broker pools with configured sizes, a saturation metric and alert, and the busy failure at window end; pass through the status and allow-listed headers.
+- [ ] 3.3 Add the small and large broker pools with configured sizes (starting at 8 and 4 slots, 1 GiB scratch), a saturation metric and alert, and the busy failure at window end; pass through the status and allow-listed headers.
 - [ ] 3.4 Make a cell without a grant refuse the fetch with the next step.
 - [ ] 3.5 Render the deployment setting through cellctl, per cell and fleet-wide.
 - [ ] 3.6 Roll out in order: the Substrate gateway change that signs `acquire` grants, then the broker chart, then the cells.
@@ -34,6 +35,6 @@
 ## 4. Guidance and proof
 
 - [ ] 4.1 Add the one-call text to the shipped ingest skill and the `save_source` description; keep the `evermatter save --browser` text.
-- [ ] 4.2 MCP-level tests against a local TLS server: saved page with text and link record; `already_saved`; link-only does not block; 403 with `cf-mitigated`; JSON-LD paywall; resume after restart; feed list, then an episode as audio; hosted TDM header reservation; `robots.txt` disallow. Broker tests for the grant, the pools and header pass-through.
+- [ ] 4.2 MCP-level tests against a local TLS server: saved page with text and link record; `already_saved`; link-only does not block; 403 with `cf-mitigated`; JSON-LD paywall as a boolean and as a string in `@graph`; an abstract that does not stop a PDF fetch; resume after restart; feed list, then an episode as audio; hosted TDM header reservation; `robots.txt` disallow. Broker tests for the grant, the pools and header pass-through.
 - [ ] 4.3 Real-model check on the subscription: agents call `save_source(url)` instead of retyping, follow `still_working` with `read_page` later rather than in a loop, and relay `refused`, `saved_link_only` and the `text` state honestly. Evidence: a private run record, noted in the PR.
 - [ ] 4.4 Live acceptance after release: a web article, a PDF and a podcast episode saved through a hosted chat app on a personal server, then on a canary cell. Evidence: a private run record, noted in the PR.
