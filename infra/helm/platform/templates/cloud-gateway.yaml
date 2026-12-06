@@ -135,8 +135,10 @@ spec:
             - name: EXOMEM_GATEWAY_INTERNAL_ORIGIN
               value: {{ printf "http://exomem-cloud-gateway.%s.svc.cluster.local:8080" .Values.cellctl.namespace | quote }}
             # D11: the Cloud ingress sets this header on every request it
-            # forwards (cloud-ingress.yaml), which is what makes the gateway
-            # apply its per-IP bucket to X-Real-Ip.
+            # forwards (cloud-ingress.yaml), so a request that carries the
+            # configured value came through that route. The gateway still
+            # requires both variables at startup but no longer acts on them:
+            # its per-address throttle was removed upstream on 2026-12-05.
             - name: EXOMEM_GATEWAY_TRUSTED_INGRESS_SOURCE_HEADER
               value: {{ .Values.cloudGateway.trustedIngressSourceHeader | quote }}
             - name: EXOMEM_GATEWAY_TRUSTED_INGRESS_SOURCE_VALUE

@@ -286,6 +286,7 @@ uv run evermatter demo
 | Claude Code | `evermatter setup` registers it for you (see above) |
 | Codex CLI | `codex mcp add` plus optional `evermatter install-hook --client codex` - see [docs/ai-assistant-guide.md#codex-cli](docs/ai-assistant-guide.md#codex-cli) |
 | claude.ai or hosted chat | Remote MCP/connector - see [docs/remote-quickstart.md](docs/remote-quickstart.md) and [docs/ai-assistant-guide.md#hosted-chat-clients](docs/ai-assistant-guide.md#hosted-chat-clients) |
+| Gemini CLI or Google Antigravity (Evermatter Cloud) | Extension or remote MCP address - see "Evermatter Cloud in Gemini CLI and Antigravity" below |
 | Any MCP client | Generic stdio config - see below and [docs/ai-assistant-guide.md#generic-stdio-mcp-clients](docs/ai-assistant-guide.md#generic-stdio-mcp-clients); call `read_instructions()` first |
 | Docker (no Python) | One `docker run` line — see below and [docs/docker.md](docs/docker.md) |
 
@@ -319,6 +320,35 @@ command = "exomem"
 args = ["--transport", "stdio"]
 env = { EVERMATTER_VAULT_PATH = "/path/to/vault" }
 ```
+
+</details>
+
+<details>
+<summary>Evermatter Cloud in Gemini CLI and Antigravity</summary>
+
+Both clients sign you in to your Evermatter account in a browser. Neither needs a key.
+
+Gemini CLI installs the Evermatter extension, which adds the Cloud MCP server and the Evermatter skills. It installs the latest release and updates with later ones:
+
+```bash
+gemini extensions install https://github.com/substrate-systems/evermatter
+```
+
+Then start `gemini` and run `/mcp auth evermatter` once to sign in.
+
+Antigravity has no extension step. Open its MCP server settings and its raw config file, `mcp_config.json`, then add this entry. This entry and the sign-in behaviour below are not yet checked against Antigravity's documentation:
+
+```json
+{
+  "mcpServers": {
+    "evermatter": {
+      "serverUrl": "https://mcp.evermatter.ai/mcp"
+    }
+  }
+}
+```
+
+Antigravity then opens the sign-in page when it first connects. This entry adds the Evermatter tools without the Evermatter skills, so ask your assistant to call `read_instructions(profile="compact")` at the start of a session.
 
 </details>
 

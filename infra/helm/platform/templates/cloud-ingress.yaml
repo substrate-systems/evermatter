@@ -107,10 +107,13 @@ spec:
 # Cloudflare, so the ACME DNS-01 challenge and the direct TLS connection
 # both reach this cluster's own certificate, not a third party's (D11, the
 # "Vault traffic is TLS-terminated only on our own servers" requirement).
-# The gateway applies its per-IP bucket only to requests carrying the
-# trusted-ingress header with the configured value. Traefik overwrites any
-# copy a client sends, and the gateway's NetworkPolicy admits only Traefik
-# pods, so the header proves the request came through this route.
+# Traefik sets the trusted-ingress header on every request it forwards and
+# overwrites any copy a client sends. The gateway's NetworkPolicy admits only
+# Traefik pods, so a request that carries the configured value came through
+# this route. The gateway gets the same header name and value
+# (cloud-gateway.yaml). Nothing here limits the request rate per client
+# address: the gateway's per-address throttle was removed upstream on
+# 2026-12-05, and this route sets none.
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
