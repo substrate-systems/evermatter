@@ -122,8 +122,10 @@ def lookup(vault_root: Path, url: str, sha256: str | None = None) -> dict[str, A
 
 def _same_bytes(vault_root: Path, sha256: str) -> dict[str, Any]:
     """The unprotected Source that keeps a file with these bytes. A raw-protected Source is never named or reused."""
+    # The indexed hash and a fresh read of each candidate page answer this advisory read; a stale index entry then
+    # reads as absent. The original is not re-hashed: that would read up to the upload limit on every call of a read route.
     found = duplicates.find_duplicate(
-        vault_root, sha256=sha256, lane=duplicates.SOURCES, protected=False, keeps_original=True
+        vault_root, sha256=sha256, lane=duplicates.SOURCES, protected=False, keeps_original=True, rehash=False
     )
     if not found.available:
         # Not `none`: an earlier save of the same bytes may exist.

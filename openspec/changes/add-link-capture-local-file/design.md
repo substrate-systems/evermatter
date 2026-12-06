@@ -61,25 +61,28 @@ One residual case stays. Another save of the same public bytes can land between 
 
 - **Provider:** the matched extractor's key.
 - **Provider id:** the id in the resolver's URL match (`get_temp_id`). When the extractor has no id group, `get_temp_id` returns None. The id is then the metadata's `id`, but only if the canonical `webpage_url` equals the canonical link. No id check can tie the file to the link there, so the page address does. When they differ, the command ignores the whole metadata file (decision 4), files under the link as given with no record, stops for neither case, and says so in the first line. The download path takes the metadata's `id` at `link_save.py:609` without this test, because it resolved the link itself.
-- **Address:** the matched pack row's canonical address when it names one. Otherwise the metadata's `webpage_url`, once it passes decision 4 (and, without an id group, the equality of this decision) and `duplicates.canonical_url` accepts it. Otherwise the link as given.
+- **Address:** the matched pack row's canonical address when it names one. Otherwise the metadata's `webpage_url` when that address ties the file to the link (decision 4, or, without an id group, the equality of this decision) and `duplicates.canonical_url` accepts it. Otherwise the link as given.
 
 One address for every spelling of one item holds in exactly two cases: the matched row names a canonical address, or each spelling comes with metadata whose checked `webpage_url` names the item. A short link with a share token and a watch link, each with such metadata, then file under one address, and the share token is never stored. A link filed with no metadata and no row address is stored as given, token included. The download path has the same gap for a row without `canonical`; this change does not touch that path.
 
 Without `--info`, the same URL match gives the provider and, when the extractor has an id group, the id. The record needs both. With no id, the command files the media file under the link as its address and no record.
 
+A link that shows one item inside a playlist carries the playlist's id in its URL match, and that id must never be recorded as the item's. The resolver's own semantics decide, with no list of parameter names. When the matched extractor does not declare the link a single item (`is_single_video`), the command tries the link without each of its query parameters in turn. When an extractor declares one of those addresses a single item, the command refuses with `PLAYLIST_REFUSED` and names that address as the link to give. It does not file under that address by itself, so the person sees which item is filed. An extractor that declares the link a playlist is refused with the same code. An extractor whose return type is unknown keeps its id: many post platforms return several media for one post, and the id is then the post's.
+
 A link with no URL match has no provider and no id. The command files the media file with the link as its address and no record. The metadata file cannot be checked against nothing, so `--info` is refused for such a link.
 
 ### 4. The metadata must belong to the link
 
-The command refuses with `LINK_FILE_MISMATCH` when any of these differs from the link's URL match:
+`--info` reads the `.info.json` that yt-dlp writes, and defines no other format. When the extractor has an id group, the command ties the file to the link in this order. Without an id group, decision 3 applies.
 
-- the metadata's `id`, when the URL match yields an id;
-- its `extractor_key`, when it states one;
-- its `webpage_url`, when it states one and the extractor has an id group: the matched extractor must accept it (`suitable`) and yield the same id. Without an id group, decision 3 applies.
+1. The page first. When the metadata's `webpage_url` is an address that the matched extractor accepts (`suitable`) and that yields the link's id, the file ties. The command then compares neither `id` nor `extractor_key`. Many providers state the media's own id in `id` and keep the post's id in `display_id` and the page address. A post that embeds another site's player states that player's id and extractor key, while its `webpage_url` stays the post's.
+2. When that page yields another id, the file names another item, and the command refuses with `LINK_FILE_MISMATCH`.
+3. Otherwise the ids. When the metadata's `id` or `display_id` equals the link's id, and its `extractor_key` is the matched extractor's or absent, the file ties. Another provider's item may carry the same id, so another stated `extractor_key` does not tie.
+4. When the file states an `id` or a `display_id` and nothing ties, the command refuses with `LINK_FILE_MISMATCH`.
 
 A short share link has an id that may be a token naming no item, so the check refuses it. The fix is two steps: run the command again with the post's full address as the link, and keep the same metadata file. The metadata's `original_url` cannot tie a share link instead: yt-dlp's default `clean_infojson` removes that key from the file it writes, so real files rarely carry it.
 
-When the link has an id, the file must also state something that agrees: an `id` or a `webpage_url`. A file that states neither, such as any other JSON object, ties to nothing. The `extractor_key` alone does not tie it, because every file for that provider carries it. `--info` reads the `.info.json` that yt-dlp writes, and defines no other format.
+A file that states no `id`, no `display_id` and no page that the extractor accepts, such as any other JSON object, ties to nothing. The `extractor_key` alone does not tie it, because every file for that provider carries it.
 
 When nothing ties the file, the command ignores the whole file: no comments, no title, and raw protection stays on (decision 6). The record holds only what the link gives: the provider and id from the URL match, with no id and so no record when the extractor has no id group. A metadata file that states `public` for another item must not release protection for this one.
 
@@ -94,6 +97,8 @@ The check reads no network. It runs before the pre-check, so a wrong pair never 
 `sources.by_url` adds one boolean to each Source it returns: whether the page keeps an original file. The value is `payload.artifact_path is not None`, which `duplicates.py:301` already uses to tell the two forms apart. `--file` stops only for a match that keeps an original. For a link-only match it files the copy as a new Source, and the first output line says that the earlier note stays. The second Source holds the same address, and `add-link-capture` already says that a matching address makes no duplicate.
 
 The pre-check also takes the hash of the media file. It returns the Source that keeps those bytes (`duplicates.find_duplicate`, lane Sources, `keeps_original=True`). It never answers for a raw-protected capture. One reply holds both answers, so the command makes one call.
+
+The answer comes from the indexed hash and a fresh read of each candidate page, so a stale index entry reads as absent. It checks that the original is present and that its binding records the same hash, and it does not re-hash the original. The reply is advisory: `save_source` matches the bytes again when it files. A re-hash would read up to the upload limit on every call of a read route.
 
 ### 6. Raw protection is released only for `public`
 
@@ -138,11 +143,11 @@ The service holds three settings: the largest number of comments kept, and the E
 
 Scope and category are folder names for people who search by them. They are settings and options, not constants of the code. No code branches on either.
 
-The command keeps the first comments in the order that the metadata lists them, up to the comment limit. A reply follows its parent in that order, so a kept reply keeps its parent. The command orders by no field. The discussion file goes up in one upload, because the service gives an Evidence upload no resumable ticket, so the one-upload limit (100 MiB by default) bounds it, not the 2 GiB session limit. The comment limit has a ceiling of 10,000, and a service value above it falls back to the default. A comment's text has no length bound, so the limit on comments does not bound the bytes. When the reduced file is over the one-upload limit, the command files the media without it, says in its first line that the comments were not kept and why, and caches nothing of the file, so a rerun after a lower limit reduces again. A rerun of the same file cannot add the comments to a Source that is already saved.
+The command keeps the first comments in the order that the metadata lists them, up to the comment limit. A reply follows its parent in that order, so a kept reply keeps its parent. The command orders by no field. The discussion file goes up in one upload, because the service gives an Evidence upload no resumable ticket, so the one-upload limit (100 MiB by default) bounds it, not the 2 GiB session limit. The comment limit has a ceiling of 10,000, and a service value above it falls back to the default. A comment's text has no length bound, so the limit on comments does not bound the bytes. The one-upload limit is the lower of the command's own bound and the owner's `EXOMEM_UPLOAD_MAX_BYTES`. The command checks its own bound before the upload, and the service refuses a file over the owner's with `TOO_LARGE`. In both cases the command files the media without the discussion, says in its first line that the comments were not kept and why, and caches nothing of the file, so a rerun after either limit changes reduces again. A rerun of the same file cannot add the comments to a Source that is already saved.
 
 A reply from a service that does not report the settings means the service does not know discussions. The command then files the media file without a discussion and says so.
 
-A service that predates the `sha256` argument refuses the whole `sources.by_url` call. The dispatcher answers with a reply body, `INVALID_OPERATION_ARGUMENTS`, that names `sha256`, not with a protocol error. The command then asks again without `sha256`, which loses the byte check against files kept under another address, and says so. The retry's reply has no discussion settings, so that file goes up with no discussion, as above. Any other error body stops the command with `SAVE_REFUSED`: a reply that holds no answer must not read as "not saved yet", because the next step could file a second Source for a saved link.
+A service that predates the `sha256` argument refuses the whole `sources.by_url` call. The dispatcher answers with a reply body, `INVALID_OPERATION_ARGUMENTS`, not with a protocol error. The body carries no structured list of the arguments, only its text, so the command reads the text's "unexpected for" clause and asks again only when that clause names `sha256`. A current service names `sha256` among the allowed arguments of every refusal, so a match anywhere in the text would misread one. The command then asks again without `sha256`, which loses the byte check against files kept under another address, and says so. The retry's reply has no discussion settings, so that file goes up with no discussion, as above. Any other error body stops the command with `SAVE_REFUSED`: a reply that holds no answer must not read as "not saved yet", because the next step could file a second Source for a saved link. The download path's pre-check goes through the same function, without the hash, so an error body stops a download the same way.
 
 Reason for service settings: the owner of the service decides how much stored text is acceptable and where it lives. The command already reads the upload limit from the same reply.
 
@@ -164,7 +169,7 @@ The first line states what was filed, from the file the person gave, with the co
 
 ### 12. The MCP route and the tool text
 
-An agent can reach the same result over MCP: `upload_files`, an attach, `save_source` with `options.link`, and `options.discussion` once this change lands. The tool text of `save_source` lists the options (`src/exomem/public_tools.py:834`) and names neither `link` nor `discussion`. Task 1.3 adds both, and says that `discussion` takes the reduced discussion that `evermatter save` builds. The route is then no longer hidden, and an agent does not build that file by hand. The command remains the one obvious operation for an agent with a shell.
+An agent can reach the same result over MCP: `upload_files`, an attach, `save_source` with `options.link`, and `options.discussion` once this change lands. The tool text of `save_source` lists the options (`src/exomem/public_tools.py:834`) and names neither `link` nor `discussion`. Task 1.3 adds `link`, so the route for a link record is no longer hidden. The text does not name `discussion`: its value is a page that only `evermatter save` builds, and naming it would invite an agent to build that file by hand. The service still validates the option. The command remains the one obvious operation for an agent with a shell.
 
 ## Reuse check
 
@@ -178,7 +183,7 @@ The load target is the one that `add-link-capture` states: 10,000 tenants, one c
 
 - The discussion holds at most the configured number of comments.
 - Each saved link with comments adds one Evidence write and one pointer field. No route polls, and no query runs for each item.
-- The pre-check gains one boolean per returned Source, at most five, and one indexed lookup by hash. The route stays one call.
+- The pre-check gains one boolean per returned Source, at most five, and one indexed lookup by hash with a read of each candidate page. It reads no stored original (decision 5). The route stays one call.
 - Reading the metadata file is one local read. The command holds the comments in memory once. Hashing the media file is one extra local pass, which the upload would make anyway.
 - Every request to the service keeps the timeout that `add-link-capture` sets.
 

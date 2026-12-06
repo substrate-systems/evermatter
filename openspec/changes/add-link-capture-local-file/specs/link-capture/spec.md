@@ -62,6 +62,15 @@ With `--info <path>`, the command SHALL build the link record from the metadata 
 - **WHEN** the link matches no extractor and no `--info` is given
 - **THEN** the Source holds the media file under the link's address with no link record
 
+### Requirement: A link to one item inside a playlist is refused with the item's own address
+
+The command SHALL never record a playlist's id as the item's. When the matched extractor does not declare the link a single item, and the link without one of its query parameters is an address that an extractor declares a single item, the command SHALL stop with `PLAYLIST_REFUSED` before any request to the service and name that address as the link to give. A link that the matched extractor declares a playlist SHALL stop with `PLAYLIST_REFUSED`.
+
+#### Scenario: One clip inside a playlist
+- **WHEN** the link is `https://video.example/watch?v=abc123&list=PL1` and the extractor that matches it may return a playlist
+- **THEN** the command stops with `PLAYLIST_REFUSED` and makes no request to the service
+- **AND** the message names `https://video.example/watch?v=abc123` as the link to give
+
 ### Requirement: Spellings of one item share an address only with a row address or checked metadata
 
 Two links to one item SHALL file under one address when the matched row names a canonical address, or when each comes with metadata whose checked `webpage_url` names the item. A link that comes with neither SHALL be stored as given, with any share token in it.
@@ -75,12 +84,25 @@ Two links to one item SHALL file under one address when the matched row names a 
 - **WHEN** a person files `https://video.example/s/abc123?share=tok1` with no `--info` and the matched row names no canonical address
 - **THEN** the Source holds that link as given
 
+### Requirement: Metadata ties to the link by its page address first
+
+When the link's URL match yields an id, the metadata SHALL tie to the link when its `webpage_url` is an address that the matched extractor accepts and that yields the link's id. The command SHALL then compare neither its `id` nor its `extractor_key`. Otherwise the metadata SHALL tie when its `id` or `display_id` equals the link's id and its `extractor_key` is the matched extractor's or absent.
+
+#### Scenario: The id names the media and the page names the post
+- **WHEN** the link is `https://posts.example/p/100000000000000001`, and the metadata states `id` `100000000000000002` and that link as its `webpage_url`
+- **THEN** the file ties to the link, whatever `extractor_key` it states
+- **AND** the record's provider id is `100000000000000001`
+
+#### Scenario: The display id names the post
+- **WHEN** the link is `https://posts.example/p/100000000000000001`, and the metadata states `id` `100000000000000002`, `display_id` `100000000000000001`, the matched extractor's key and no `webpage_url`
+- **THEN** the file ties to the link, and the record's provider id is `100000000000000001`
+
 ### Requirement: Metadata for another item is refused
 
-The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `id`, `extractor_key` or `webpage_url` names another item than the link's URL match does. The check SHALL read no network and run before any request to the service. The message SHALL name the fix: the metadata file written for this link, or the post's full address. It SHALL stop with `INFO_UNREADABLE` when the file is not a JSON object.
+The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `webpage_url` yields another id of the matched extractor, or when the file states an `id` or `display_id` and nothing ties it to the link. The check SHALL read no network and run before any request to the service. The message SHALL name the fix: the metadata file written for this link, or the post's full address. It SHALL stop with `INFO_UNREADABLE` when the file is not a JSON object.
 
 #### Scenario: The id differs
-- **WHEN** the metadata file describes item `zzz999` and the link names item `abc123`
+- **WHEN** the metadata file states `id` `zzz999` and no `webpage_url`, and the link names item `abc123`
 - **THEN** the command stops with `LINK_FILE_MISMATCH` and sends nothing to the service
 - **AND** the message names the metadata file written for this link, or the post's full address, as the fix
 
@@ -91,6 +113,10 @@ The command SHALL stop with `LINK_FILE_MISMATCH` when the metadata's `id`, `extr
 
 #### Scenario: The page URL names another item
 - **WHEN** the metadata's `webpage_url` names an item other than the link's
+- **THEN** the command stops with `LINK_FILE_MISMATCH`
+
+#### Scenario: The same id at another provider
+- **WHEN** the metadata states the link's id with another `extractor_key` and no page address of the link's provider
 - **THEN** the command stops with `LINK_FILE_MISMATCH`
 
 #### Scenario: Metadata for a link without a URL match
@@ -117,21 +143,25 @@ When the matched extractor's URL match yields no id, the command SHALL take the 
 
 ### Requirement: Only the downloader's own metadata ties to the link
 
-`--info` SHALL read the `.info.json` that yt-dlp writes, and no other format. When the link's URL match yields an id, the command SHALL use the metadata only if it states an `id` or a `webpage_url` that names that item. Any other JSON object SHALL tie to nothing: no comments, no title, raw protection on, and the first output line says that none of it was used. The record then holds only what the link gives.
+`--info` SHALL read the `.info.json` that yt-dlp writes, and no other format. When the link's URL match yields an id, a file that states no `id`, no `display_id` and no page address that the matched extractor accepts, such as any other JSON object, SHALL tie to nothing: no comments, no title, raw protection on, and the first output line says that none of it was used. The record then holds only what the link gives.
 
 #### Scenario: A file that states neither an id nor a page address
-- **WHEN** the link is `https://video.example/watch?v=abc123` and the metadata states `availability` `public`, a title and comments, and no `id` and no `webpage_url`
+- **WHEN** the link is `https://video.example/watch?v=abc123` and the metadata states `availability` `public`, a title and comments, and no `id`, no `display_id` and no `webpage_url`
 - **THEN** the Source is raw-protected and its title is the media file's name
 - **AND** no discussion page is filed
 - **AND** the first output line says that none of the metadata was used
 
 ### Requirement: A value the link record refuses stops the command first
 
-The command SHALL build the link record before its first request to the service. When the record refuses a value, the command SHALL stop with `LINK_RECORD_INVALID` and name the value to change. It SHALL file nothing and upload nothing before that stop.
+The command SHALL build the link record before its first request to the service. When the record refuses a value, the command SHALL stop with `LINK_RECORD_INVALID` and name the value to change: the link, when the record's id and address come from the link, else the metadata's value. It SHALL file nothing and upload nothing before that stop.
 
 #### Scenario: An id with a line break
 - **WHEN** the extractor has no id group, the page address equals the link, and the metadata's `id` holds a line break
 - **THEN** the command stops with `LINK_RECORD_INVALID`, names `provider_id`, and makes no request to the service
+
+#### Scenario: A link longer than the record takes
+- **WHEN** no `--info` is given and the link is longer than the 2,048 characters that the record's `url` takes
+- **THEN** the command stops with `LINK_RECORD_INVALID`, names the link as the value to change, and makes no request to the service
 
 ### Requirement: Only a Source with an original stops the file
 
@@ -148,7 +178,7 @@ The command SHALL build the link record before its first request to the service.
 
 ### Requirement: Identical bytes are matched before the upload
 
-For a capture that is not raw-protected, the command SHALL send the file's SHA-256 with the pre-check. `sources.by_url` SHALL return the Source that keeps those bytes. The command SHALL then stop before the upload with "Already saved" and file no discussion. A raw-protected capture SHALL never be matched by hash. A service that refuses the `sha256` argument SHALL get the pre-check again without it, and the command SHALL say that the byte check was lost. Any other refusal SHALL stop the command.
+For a capture that is not raw-protected, the command SHALL send the file's SHA-256 with the pre-check. `sources.by_url` SHALL return the Source that keeps those bytes, and read no stored original. The command SHALL then stop before the upload with "Already saved". A raw-protected capture SHALL never be matched by hash. A refusal that names `sha256` as unexpected SHALL get the pre-check again without it, and the command SHALL say so. Any other refusal SHALL stop the command.
 
 #### Scenario: The same public bytes under another address
 - **WHEN** a Source already keeps the same bytes and the new capture is not raw-protected
@@ -243,11 +273,16 @@ The command SHALL keep at most the number of comments that the service reports a
 
 ### Requirement: A discussion over one upload is left out
 
-The discussion file goes up in one upload, because Evidence has no resumable ticket. The comment maximum SHALL be at most 10,000; a larger value SHALL fall back to the default with a warning. When the reduced file is still over the one-upload limit, the command SHALL file the media without it and say in its first line that the comments were not kept and why. It SHALL cache nothing of that file, so a rerun after a lower maximum reduces again.
+The discussion file goes up in one upload, because Evidence has no resumable ticket. The comment maximum SHALL be at most 10,000; a larger value SHALL fall back to the default with a warning. When the reduced file is over the one-upload limit, the command's own or the service's `EXOMEM_UPLOAD_MAX_BYTES`, the command SHALL file the media without it and say in its first line that the comments were not kept and why. It SHALL cache nothing of that file.
 
 #### Scenario: The reduced comments are too large
 - **WHEN** the reduced discussion file is larger than one upload takes
 - **THEN** the media is filed and the first output line says that the comments were not kept, with the file's size and the limit
+- **AND** no discussion page is filed
+
+#### Scenario: The owner's upload limit is lower
+- **WHEN** the service refuses the discussion upload as larger than its `EXOMEM_UPLOAD_MAX_BYTES`
+- **THEN** the media is filed and the first output line says that the comments were not kept and names that setting
 - **AND** no discussion page is filed
 
 #### Scenario: The maximum is over the ceiling
@@ -274,7 +309,7 @@ The command SHALL file the discussion file as Evidence before the media upload a
 
 ### Requirement: A Source records the discussion that was kept with it
 
-`save_source` SHALL accept `options.discussion`, the path of an Evidence page, with files. It SHALL write that page as the pointer field `discussion` of the Source, in the same write. The registry SHALL declare the field a `pointer` that `carries: page-link`. The service SHALL refuse a value that names no readable Evidence page, and the refusal SHALL name `discussion`. The tool text SHALL describe `options.link`, and `options.discussion` as the discussion that `evermatter save` builds.
+`save_source` SHALL accept `options.discussion`, the path of an Evidence page, with files. It SHALL write that page as the pointer field `discussion` of the Source, in the same write. The registry SHALL declare the field a `pointer` that `carries: page-link`. The service SHALL refuse a value that names no readable Evidence page, and the refusal SHALL name `discussion`. The tool text SHALL describe `options.link` and SHALL NOT name `options.discussion`, whose page only `evermatter save` builds.
 
 #### Scenario: A Source saves with its discussion
 - **WHEN** `save_source` receives a file and the path of a readable discussion page
@@ -290,8 +325,8 @@ The command SHALL file the discussion file as Evidence before the media upload a
 
 #### Scenario: An agent reads the tool text
 - **WHEN** an agent reads the options of `save_source`
-- **THEN** the text names `link` and `discussion`
-- **AND** it says that `discussion` takes the reduced discussion that `evermatter save` builds
+- **THEN** the text names `link`
+- **AND** it does not name `discussion`
 
 ### Requirement: Only the link record and the reduced discussion leave the device
 

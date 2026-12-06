@@ -1,6 +1,6 @@
 """`evermatter save <link> --file`: a media file the person holds, filed for a link, against a real service surface.
 
-No site is served here: the command must not need one. Three invented extractors stand in for providers, and
+No site is served here: the command must not need one. Invented extractors stand in for providers, and
 invented rows give them a kind or none. Everything else is the shipped code, and the held uploads, the Evidence
 filing and `save_source` run in process, as in `test_link_save`.
 """
@@ -36,10 +36,16 @@ NO_ID_LINK = "https://pages.example/read/a-page"
 
 @pytest.fixture(autouse=True)
 def providers(monkeypatch):
-    """Three invented providers: an id and no address in its row, an id and a row address, and no id at all."""
+    """Invented providers: an id and no address in its row, an id and a row address, no id at all, and a playlist."""
+
+    class ListHostIE(InfoExtractor):
+        # One clip inside a playlist: the match's id is the playlist's, and the extractor may return either.
+        _VALID_URL = r"https://video\.example/watch\?v=[a-z0-9]+&list=(?P<id>[A-Za-z0-9]+)"
+        _RETURN_TYPE = "any"
 
     class VideoHostIE(InfoExtractor):
         _VALID_URL = r"https://video\.example/(?:s/|watch\?v=)(?P<id>[a-z0-9]+)"
+        _RETURN_TYPE = "video"
 
     class PostHostIE(InfoExtractor):
         _VALID_URL = r"https://posts\.example/p/(?:[\w-]+-)?(?P<id>\d+)"
@@ -50,7 +56,13 @@ def providers(monkeypatch):
     class ShortHostIE(InfoExtractor):
         _VALID_URL = r"https://short\.example/(?P<id>[A-Za-z0-9]+)"
 
-    classes = {"VideoHostIE": VideoHostIE, "PostHostIE": PostHostIE, "PageHostIE": PageHostIE, "ShortHostIE": ShortHostIE}
+    classes = {
+        "ListHostIE": ListHostIE,  # first: the clip's own pattern also matches the start of a playlist link
+        "VideoHostIE": VideoHostIE,
+        "PostHostIE": PostHostIE,
+        "PageHostIE": PageHostIE,
+        "ShortHostIE": ShortHostIE,
+    }
     monkeypatch.setattr(extractors, "value", {**classes, **extractors.value})
     monkeypatch.setattr(
         link_providers,
@@ -73,6 +85,10 @@ def _comment(number: int, **extra) -> dict:
         "_time_text": "3 months ago",
         **extra,
     }
+
+
+def _comments(count: int = 3) -> list[dict]:
+    return [_comment(number) for number in range(1, count + 1)]
 
 
 def _info(**overrides) -> dict:
@@ -229,9 +245,9 @@ def test_a_short_share_link_whose_id_is_a_token_is_refused_and_the_message_names
 @pytest.mark.parametrize(
     ("link", "info"),
     [
-        (LINK, _info(id="zzz999", webpage_url=LINK)),
+        (LINK, _info(id="zzz999", webpage_url=None)),
         (LINK, _info(webpage_url="https://video.example/watch?v=zzz999")),
-        (LINK, _info(extractor_key="OtherHost")),
+        (LINK, _info(extractor_key="OtherHost", webpage_url=None)),  # the same id at another provider
         ("https://unknown.example/clip", _info(extractor_key=None)),  # nothing but the link says whose item this is
     ],
     ids=["another-id", "another-page-address", "another-provider", "link-with-no-provider"],
@@ -244,6 +260,45 @@ def test_metadata_for_another_item_stops_before_any_request_to_the_service(servi
 
     assert code == 1 and "code: LINK_FILE_MISMATCH" in err and out == ""
     assert not calls.entered and calls.calls == []
+
+
+@pytest.mark.parametrize(
+    "info",
+    [
+        _info(
+            id="100000000000000002", display_id="100000000000000001", extractor_key="PostHost",
+            webpage_url="https://posts.example/p/100000000000000001",
+        ),
+        _info(id="100000000000000002", extractor_key="VideoHost", webpage_url="https://posts.example/p/100000000000000001"),
+        _info(id="100000000000000002", display_id="100000000000000001", extractor_key="PostHost", webpage_url=None),
+    ],
+    ids=["the-page-ties-and-the-id-is-the-medias", "the-page-ties-and-an-embedded-player-states-its-own", "the-display-id-ties"],
+)
+def test_metadata_whose_id_is_the_medias_ties_to_the_post_by_its_page_or_display_id(service, capsys, tmp_path, info):
+    # Failure caught: a refusal of the downloader's own file for a post whose `id` names the media, not the post.
+    vault = service[0]
+    index(vault)
+    link = "https://posts.example/p/100000000000000001"
+
+    code, out, err = _save(service, capsys, link, *_device(tmp_path, info=info), "--kind", "video")
+
+    assert code == 0, err
+    assert "not tied" not in out.splitlines()[0]
+    front = _front(vault, out)
+    assert (front["link_provider"], front["provider_id"], front["url"]) == ("PostHost", "100000000000000001", link)
+    assert front["title"] == "A short clip"
+
+
+def test_one_clip_inside_a_playlist_link_is_refused_and_the_message_names_the_clips_own_address(service, capsys, tmp_path):
+    # Failure caught: a Source whose record names the playlist's id as the clip's.
+    calls = _Calls(service[1])
+
+    code, out, err = _save(
+        service, capsys, "https://video.example/watch?v=abc123&list=PL1", *_device(tmp_path), "--kind", "video", client=calls
+    )
+
+    assert code == 1 and out == "" and "code: PLAYLIST_REFUSED" in err
+    assert "https://video.example/watch?v=abc123 as the link" in err and not calls.entered
 
 
 def test_an_extractor_with_no_id_takes_the_metadata_id_only_when_its_page_address_is_the_link(service, capsys, tmp_path):
@@ -293,14 +348,25 @@ def test_metadata_that_names_neither_an_id_nor_a_page_ties_to_nothing_and_keeps_
     assert out.count("raw protected: yes") == 1 and _evidence_pages(vault) == []
 
 
-def test_a_metadata_value_the_link_record_refuses_stops_before_any_request_and_names_the_fix(service, capsys, tmp_path):
-    # Failure caught: a refusal found only after the comments were filed, reported as an unreachable service.
+@pytest.mark.parametrize(
+    ("link", "info", "fix"),
+    [
+        (NO_ID_LINK, _info(extractor_key="PageHost", webpage_url=NO_ID_LINK, id="ab\ncd", comments=_comments()), "metadata file"),
+        (f"{LINK}&from={'x' * 2100}", None, "as the link"),
+    ],
+    ids=["a-metadata-value", "a-link-over-the-records-length"],
+)
+def test_a_value_the_link_record_refuses_stops_before_any_request_and_names_what_to_change(
+    service, capsys, tmp_path, link, info, fix
+):
+    # Failure caught: a refusal found only after the comments were filed, or one that sends the person to fix a
+    # metadata file they never passed.
     calls = _Calls(service[1])
-    info = _info(extractor_key="PageHost", webpage_url=NO_ID_LINK, id="ab\ncd", comments=_comments())
 
-    code, out, err = _save(service, capsys, NO_ID_LINK, *_device(tmp_path, info=info), "--kind", "video", client=calls)
+    code, out, err = _save(service, capsys, link, *_device(tmp_path, info=info), "--kind", "video", client=calls)
 
-    assert code == 1 and out == "" and "code: LINK_RECORD_INVALID" in err and "`provider_id`" in err
+    assert code == 1 and out == "" and "code: LINK_RECORD_INVALID" in err and fix in err
+    assert ("metadata" in err) == (info is not None)
     assert not calls.entered and calls.calls == []
 
 
@@ -386,10 +452,6 @@ def test_a_link_only_note_does_not_stop_the_copy_and_the_first_line_says_the_not
     assert code == 0, err
     assert out.splitlines()[0].startswith("Saved:") and "The earlier note on this link stays." in out.splitlines()[0]
     assert len(_sources(vault)) == already + 2
-
-
-def _comments(count: int = 3) -> list[dict]:
-    return [_comment(number) for number in range(1, count + 1)]
 
 
 def test_an_original_at_the_address_stops_before_any_ticket_and_files_no_discussion(service, capsys, tmp_path):
@@ -586,6 +648,24 @@ def test_comments_over_what_one_upload_takes_are_not_kept_and_the_media_is_filed
     assert "over the 2,000 bytes that one upload takes" in first
     assert _evidence_pages(vault) == [] and "discussion" not in _front(vault, out)
     assert [arguments["lane"] for name, arguments in calls.calls if name == "upload_files"] == ["source"]
+
+
+def test_comments_over_the_services_own_upload_limit_are_not_kept_and_the_media_is_filed_and_the_line_says_so(
+    service, capsys, tmp_path, monkeypatch
+):
+    # Failure caught: an owner's lower upload limit that fails the whole save on every rerun, as an unreachable service.
+    vault = service[0]
+    index(vault)
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 1_000_000)
+    monkeypatch.setenv("EXOMEM_UPLOAD_MAX_BYTES", "2000")
+
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=_info(comments=_comments(40))))
+
+    assert code == 0, err
+    first = out.splitlines()[0]
+    assert first.startswith("Saved: clip.mp4 is kept with its link;") and "The comments were not kept:" in first
+    assert "EXOMEM_UPLOAD_MAX_BYTES" in first
+    assert _evidence_pages(vault) == [] and "discussion" not in _front(vault, out)
 
 
 def test_the_comments_are_read_back_from_the_discussion_file_with_the_record_path_the_guidance_names(

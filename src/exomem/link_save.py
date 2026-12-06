@@ -26,7 +26,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import av
 import yt_dlp
@@ -532,12 +532,8 @@ async def run(
         ) from None
     factory = client_factory or (lambda url: Client(url, auth=cli_sign_in.oauth(url), timeout=120))
     async with factory(mcp_url) as client:
-        found = await _call(
-            client,
-            "inspect_memory",
-            {"operation": "sources.by_url", "arguments": {"url": canonical}},
-        )
         notes: list[str] = []
+        found = await _pre_check(client, canonical, None, notes)
         if found.get("state") == "found" and found.get("sources"):
             first = found["sources"][0]
             _discard_cache(
@@ -819,8 +815,10 @@ class _FileTie:
     #: None when no id ties the file to the link; the Source then keeps no link record.
     provider_id: str | None
     address: str
-    #: The extractor has no id group and the metadata's page address is not the link's, so nothing ties them.
+    #: The metadata states nothing that names the link's item, so none of it is used.
     untied: bool = False
+    #: The record's id and address come from the link alone, so a value the record refuses is the link's.
+    from_link: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -863,11 +861,47 @@ def _read_info(text: str) -> dict[str, Any]:
     return parsed
 
 
+def _plain_item_address(link: str) -> str | None:
+    """The address of the one item that `link` shows inside a playlist or collection, else None. Reads no network.
+
+    The resolver's own semantics decide: the link without one of its query parameters is an address that an extractor
+    declares a single item (`is_single_video`), so the id in the link itself is the collection's.
+    """
+    parts = urlsplit(link)
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    for skipped in range(len(pairs)):
+        plain = urlunsplit(parts._replace(query=urlencode(pairs[:skipped] + pairs[skipped + 1 :])))
+        extractor = find_extractor(plain)
+        if extractor is not None and extractor.is_single_video(plain):
+            return plain
+    return None
+
+
+def _stated_ids(info: dict[str, Any]) -> set[str]:
+    """The item ids that the metadata states: its `id`, and its `display_id`, which some providers keep for the post."""
+    return {
+        str(value)
+        for value in (info.get("id"), info.get("display_id"))
+        if isinstance(value, str | int) and not isinstance(value, bool) and str(value).strip()
+    }
+
+
 def _tie_to_link(link: str, info: dict[str, Any] | None) -> _FileTie:
     """Check that the metadata describes the link's item, and settle the provider, the id and the address. Reads no network."""
     extractor = find_extractor(link)
     key = extractor.ie_key() if extractor else None
     link_id = extractor.get_temp_id(link) if extractor else None
+    if extractor is not None and not (single := extractor.is_single_video(link)):
+        # A link that may name a collection carries the collection's id, which must never be recorded as the item's.
+        plain = _plain_item_address(link)
+        if plain is not None:
+            raise LinkSaveError(
+                "PLAYLIST_REFUSED",
+                "the link names one item inside a playlist or collection, so its id is the collection's; "
+                f"run the command again with {plain} as the link",
+            )
+        if single is False:  # None is unknown: many providers' posts may hold several items, and their id is the post's
+            raise LinkSaveError("PLAYLIST_REFUSED")
     if info is None:
         return _FileTie(key, link_id, link_providers.canonical_url(key, link_id) or link)
     if extractor is None:
@@ -878,28 +912,30 @@ def _tie_to_link(link: str, info: dict[str, Any] | None) -> _FileTie:
         )
     stated_page = info.get("webpage_url")
     page = duplicates.canonical_url(stated_page) if isinstance(stated_page, str) else None
-    stated_id = info.get("id")
-    other_item = info.get("extractor_key") not in (None, key) or (
-        link_id is not None
-        and (
-            (stated_id is not None and str(stated_id) != link_id)
-            or (page is not None and not (extractor.suitable(page) and extractor.get_temp_id(page) == link_id))
-        )
-    )
-    if other_item:
-        raise LinkSaveError("LINK_FILE_MISMATCH")
-    if link_id is not None:
-        address = link_providers.canonical_url(key, link_id)
-        # The link names an item, so the file must state the same one by `id` or `webpage_url`: a file that states
-        # neither (any other JSON object) ties to nothing, and its `availability` must not release raw protection.
-        if stated_id is None and page is None:
-            return _FileTie(key, link_id, address or link, untied=True)
-        return _FileTie(key, link_id, address or page or link)
-    # No id in the link's match: only the page address can tie the file to the link.
-    if page is None or page != duplicates.canonical_url(link):
-        return _FileTie(key, None, link, untied=True)
-    usable = isinstance(stated_id, str | int) and not isinstance(stated_id, bool) and str(stated_id).strip()
-    return _FileTie(key, str(stated_id) if usable else None, page)
+    if link_id is None:
+        # No id in the link's match: only the page address can tie the file to the link.
+        if page is None or page != duplicates.canonical_url(link):
+            return _FileTie(key, None, link, untied=True)
+        stated_id = info.get("id")
+        usable = isinstance(stated_id, str | int) and not isinstance(stated_id, bool) and str(stated_id).strip()
+        return _FileTie(key, str(stated_id) if usable else None, page, from_link=False)
+    address = link_providers.canonical_url(key, link_id)
+    page_id = extractor.get_temp_id(page) if page is not None and extractor.suitable(page) else None
+    if page_id == link_id:
+        # The page ties first, and the file's `id` and `extractor_key` are not compared: many providers state the
+        # media's own id there, not the post's, and a post that embeds another site's player states that player's.
+        return _FileTie(key, link_id, address or page, from_link=address is not None)
+    if page_id is not None:
+        raise LinkSaveError("LINK_FILE_MISMATCH")  # the page names another item of the link's provider
+    stated = _stated_ids(info)
+    if not stated:
+        # No page of the link's provider and no id: any other JSON object ties to nothing, and its `availability`
+        # must not release raw protection.
+        return _FileTie(key, link_id, address or link, untied=True)
+    # An id ties only with the link's provider: another provider's item may carry the same id.
+    if link_id in stated and info.get("extractor_key") in (None, key):
+        return _FileTie(key, link_id, address or link)
+    raise LinkSaveError("LINK_FILE_MISMATCH")
 
 
 def _file_name(path: Path) -> str:
@@ -950,10 +986,22 @@ async def _file_discussion(
     name = _discussion_name(tie)
     digest = await asyncio.to_thread(_digest, path)
     # The reduced comments are small, so their ticket is one-shot; the file is read under the cache folder.
+    size = path.stat().st_size
     descriptor = await _call(
         client, "upload_files",
-        {"lane": "evidence", "hold": True, "expected_sha256": digest, "size_bytes": path.stat().st_size, "filename": name},
+        {"lane": "evidence", "hold": True, "expected_sha256": digest, "size_bytes": size, "filename": name},
     )
+    refusal = descriptor.get("error")
+    if isinstance(refusal, dict) and refusal.get("code") == "TOO_LARGE":
+        # The owner's own upload limit is lower than the file: a rerun cannot change that either, so the save goes on
+        # without the comments, and nothing is cached, so a rerun after either limit changes reduces afresh.
+        path.unlink(missing_ok=True)
+        raise _DiscussionTooLarge(
+            f"their file is {size:,} bytes, over the one-upload limit that the service sets (EXOMEM_UPLOAD_MAX_BYTES)"
+        )
+    if refusal is not None:
+        detail = refusal.get("message") if isinstance(refusal, dict) else refusal
+        raise LinkSaveError("SAVE_REFUSED", f"the service refused the upload of the comments: {str(detail)[:400]}")
     held = await _attach(descriptor, directory, path, directory, name, upload_transport)
     if held is None:
         raise LinkSaveError("UPLOAD_FAILED")
@@ -974,6 +1022,20 @@ async def _file_discussion(
     return filed
 
 
+def _unexpected_arguments(message: str) -> set[str]:
+    """The arguments that an operation refusal says it did not expect, from its "unexpected for <action>: a, b" clause.
+
+    The refusal carries no structured list, only this text, which `cli_ops.argument_misfit_text` writes in clauses
+    split by "; ". Every by_url refusal of a current service also names `sha256` in its "allowed:" clause, so only
+    the unexpected clause may decide that the service predates the argument.
+    """
+    for clause in message.split(";"):
+        head, _, names = clause.partition(":")
+        if head.strip().lower().startswith("unexpected for "):
+            return {name.strip().rstrip(".") for name in names.split(",")}
+    return set()
+
+
 async def _pre_check(client, address: str, sha256: str | None, notes: list[str]) -> dict[str, Any]:
     """`sources.by_url` for the address, and for the bytes when `sha256` is given.
 
@@ -987,7 +1049,12 @@ async def _pre_check(client, address: str, sha256: str | None, notes: list[str])
     if refusal is None:
         return reply
     message = str(refusal.get("message") if isinstance(refusal, dict) else refusal)
-    if sha256 and isinstance(refusal, dict) and refusal.get("code") == "INVALID_OPERATION_ARGUMENTS" and "sha256" in message:
+    if (
+        sha256
+        and isinstance(refusal, dict)
+        and refusal.get("code") == "INVALID_OPERATION_ARGUMENTS"
+        and "sha256" in _unexpected_arguments(message)
+    ):
         notes.append(
             "the service is older than this command, so it could not check whether these bytes are already kept under "
             "another address; upgrade Evermatter where the service runs to get that check"
@@ -1085,6 +1152,13 @@ def _file_link_record(metadata: dict[str, Any] | None, tie: _FileTie, notes: lis
         return _link_record(metadata or {}, tie.key, tie.provider_id, tie.address, notes)
     except ValueError as error:
         detail = str(error).removeprefix("INVALID_LINK_RECORD: ")
+        # The metadata's other values are cleaned to what the record takes, so only the id or the address can be
+        # refused; when both come from the link, the link is the value to change.
+        if tie.from_link:
+            raise LinkSaveError(
+                "LINK_RECORD_INVALID",
+                f"the link holds a value that the link record refuses; give the post's own shorter address as the link ({detail})",
+            ) from None
         raise LinkSaveError("LINK_RECORD_INVALID", f"{_FIXES['LINK_RECORD_INVALID']} ({detail})") from None
 
 

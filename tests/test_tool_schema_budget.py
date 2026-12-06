@@ -122,10 +122,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Each fragment reply explains how to reassemble the row.
 # `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers): the wire
 # measures 36,307 B and the total rounds it up to 10.
-# `save_source.options` names `link` and `discussion` (add-link-capture-local-file), so an agent that holds the
-# person's own media file and its discussion can attach both; with the held-id wording above the wire measures
-# 36,431 B and save_source 1,964 B, and the total and that ceiling round up to 10.
-TOTAL_BUDGET = 36_440
+# `save_source.options` names `link` (add-link-capture-local-file), so an agent that holds the person's own media
+# file can attach its provider record; with the held-id wording above the wire measures 36,341 B and save_source
+# 1,868 B, and the total and that ceiling round up to 10.
+TOTAL_BUDGET = 36_350
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -163,7 +163,7 @@ TOOL_CEILINGS: dict[str, int] = {
     # description (rename-stored-identifiers-to-evermatter): 1,601 B.
     "save_episode": 1610,
     "save_evidence": 1650,
-    "save_source": 1970,
+    "save_source": 1870,
     # `people`, the restriction to pictures of named people, took it to 1,401 B on 2026-11-27 (add-face-search).
     "search_memory": 1450,
     # A pointer to edit_note's supersede_observation joined 2026-11-24

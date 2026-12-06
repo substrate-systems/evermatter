@@ -112,8 +112,8 @@ downloads only what the provider rows allow, and you download nothing here.
    use `evermatter save <link>` as above: it saves the link and the person's note when the provider row
    keeps only the link.
 2. If the person also holds the metadata file that their own downloader wrote for that post, pass it with
-   `--info`. It reads the `.info.json` format of yt-dlp; any other JSON does not tie to the link, so none of it
-   is used. Never write one yourself. It may hold the post's comments.
+   `--info`. Any other JSON does not tie to the link, so none of it is used. Never write one yourself. It may
+   hold the post's comments.
 3. Pick `<slug>`, the source kind, from what the material is, such as `video` for a video. The kind is an
    open slug; a provider row may name one when you pass none.
 4. Run `evermatter save <link> --file <path> --kind <slug>`, adding `--info <metadata file>` when the
@@ -125,7 +125,7 @@ downloads only what the provider rows allow, and you download nothing here.
    the command again with the post's full address as the link. When the first line says that none of the
    metadata was used, the file did not name this item, and the command used no title or comments from it.
    The record holds only the post's title, uploader, date and description. The comments keep their text,
-   display name and time, and no ids or addresses.
+   display name and time, and no author ids or addresses.
 6. The comments are a separate Evidence page that the Source points to with its `discussion` field.
    Find the page's dataset card and read the comments with
    `inspect_memory(operation="dataset.query", arguments={"path": "<the card's file>", "record_path": "comments"})`.

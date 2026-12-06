@@ -12,7 +12,7 @@ Each test below names the failure that only it catches. Each new test must fail 
   - A link-only Source and a Source with an original at one address return `false` and `true`. Failure caught: a link-only note that blocks the person's copy.
   - A hash of kept public bytes returns that Source, and a hash of bytes that only a raw-protected Source keeps returns none. Failure caught: a hash match that discloses or reuses a protected page.
   - A set maximum is returned, and a malformed maximum and a scope that is not one path segment return their defaults and log a warning. Failure caught: a service that rejects or loses the owner's setting.
-- [x] 1.3 Rewrite the tool text of `save_source` so that `options` names `link` and `discussion` as well as the existing settings. The text says that `discussion` takes the reduced discussion that `evermatter save` builds. Then regenerate every artifact that reads tool text. Cost: the text counts against the tool-schema budget (`tests/test_tool_schema_budget.py`), and a regenerated descriptor reaches the plugin copies and the hosted pins. Verify: the budget, descriptor, schema-fidelity, plugin-sync and hosted-pin suites pass.
+- [x] 1.3 Rewrite the tool text of `save_source` so that `options` names `link` as well as the existing settings. The text does not name `discussion`, whose page only `evermatter save` builds; the service still validates it. Then regenerate every artifact that reads tool text. Cost: the text counts against the tool-schema budget (`tests/test_tool_schema_budget.py`), and a regenerated descriptor reaches the plugin copies and the hosted pins. Verify: the budget, descriptor, schema-fidelity, plugin-sync and hosted-pin suites pass.
 
 ## 2. Command
 

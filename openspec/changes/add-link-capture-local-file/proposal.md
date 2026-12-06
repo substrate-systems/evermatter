@@ -19,7 +19,7 @@ The pack governs what Evermatter downloads. It does not govern what a person fil
 - Keep the post's comments, when the metadata file holds them. The command reduces them on the device and files them once as an Evidence file. The Source records that file in a new pointer field `discussion`. A reader reaches the comments through the dataset card and `dataset.query`; recall does not search them.
 - Send `raw_protection` unless the metadata states the availability `public`.
 - Add three service settings: the largest number of comments kept, and the Evidence scope and category of a discussion. `sources.by_url` reports them, as it reports the upload limit, and one boolean for each Source that says whether it keeps an original.
-- Document `options.link` and `options.discussion` in the tool text of `save_source`.
+- Document `options.link` in the tool text of `save_source`. `options.discussion` stays out of the tool text: only `evermatter save` builds its page.
 - Add skill text for agents that have a shell on the person's own device. It covers filing a file that the person already holds, with its metadata file when they have one. It tells the agent to run no downloader.
 
 ## Capabilities
@@ -57,7 +57,7 @@ This change also references five canonical requirements and changes none of them
   - `sources_by_url.py` (the original flag, the hash lookup and the three settings in the reply);
   - one entry in `vocabulary/packs/core/page-fields.yaml`;
   - the tool text of `save_source` in `public_tools.py`, the scaffold skill text, its generated copies and one user note.
-- **Load:** one extra Evidence write for each saved link that has comments. The write is bounded by the comment limit. The pre-check gains one indexed lookup by hash. Nothing polls, and no query runs for each item.
+- **Load:** one extra Evidence write for each saved link that has comments. The write is bounded by the comment limit. The pre-check gains one indexed lookup by hash and a read of each candidate page; it reads no stored original. Nothing polls, and no query runs for each item.
 - **No new dependency, credential type or tool.**
 
 ## Non-goals
