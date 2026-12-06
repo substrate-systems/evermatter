@@ -122,9 +122,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # Each fragment reply explains how to reassemble the row.
 # `add_record.held` names the full held id that resumes a held row (2026-12-05, save-path-answers).
 # The two closed selectors for current Planning reads keep ordinary query options out of a dated read, and the
-# ordinary options stay named. Each ceiling is the measured wire size, merged with the weak-relation wording,
-# rounded up to 10.
-TOTAL_BUDGET = 36_810
+# ordinary options stay named. Each ceiling is the measured wire size, merged with the weak-relation wording
+# and the `evermatter://` page ref in save_episode, rounded up to 10.
+TOTAL_BUDGET = 36_820
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
