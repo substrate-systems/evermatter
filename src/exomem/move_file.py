@@ -1359,9 +1359,11 @@ def _move_file_local(
     # Scan inbound links BEFORE the move, while the old path still exists.
     stored_check: store_targets.InboundCheck | None = None
     if store_writer is not None and update_wikilinks:
-        # The store's links and the disk's, each once; the commit binds the store's linking pages.
-        stored_check = store_targets.inbound_links(vault_root, [old_rel])[old_rel]
-        inbound = list(stored_check.links)
+        # The store's links and the disk's, each once; the commit binds the store's linking pages. A
+        # limited mover that rewrites for itself reads its linking pages through its governed views.
+        own_view = _referrer_proof is None and referrer_visible is not None
+        stored_check = store_targets.inbound_links(vault_root, [old_rel], governed=own_view)[old_rel]
+        inbound = list(stored_check.links if stored_check.released is None else stored_check.released)
     else:
         inbound = (
             find_inbound_wikilinks(
@@ -1370,7 +1372,7 @@ def _move_file_local(
             if update_wikilinks
             else []
         )
-    if referrer_visible is not None:
+    if referrer_visible is not None and (stored_check is None or stored_check.released is None):
         inbound = [hit for hit in inbound if referrer_visible(hit.path)]
     # Pages that cite the moved paths in prose come from the catalogue, never from a walk.
     mention_lookup = (

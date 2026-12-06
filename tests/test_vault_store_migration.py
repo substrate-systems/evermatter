@@ -584,7 +584,7 @@ def test_a_migration_strips_projected_relationship_text_before_indexing(vault):
     ))
     build_indexes(vault)
     assert migrate_apply(vault) == 0
-    with closing(connection.open_reader(connection.store_path(vault))) as store:
+    with closing(connection.open_reader(connection.store_path(vault), governed=False)) as store:
         assert store.execute("SELECT body FROM store_pages WHERE path=?", (ALPHA,)).fetchone() == (source,)
         assert b"luminous decorative trident" not in str(store.execute(
             "SELECT * FROM pages WHERE path=?", (ALPHA,),
