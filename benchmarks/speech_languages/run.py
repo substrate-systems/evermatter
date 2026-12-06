@@ -38,9 +38,11 @@ from pathlib import Path
 from typing import NoReturn
 
 import numpy as np
-import product_arm
 
 HERE = Path(__file__).resolve().parent
+# `python -I` (the documented way to run this on downloaded audio) drops the script's own folder from sys.path.
+sys.path.insert(0, str(HERE))
+import product_arm  # noqa: E402
 REPO = HERE.parents[1]
 
 FLEURS_REPO = "google/fleurs"
