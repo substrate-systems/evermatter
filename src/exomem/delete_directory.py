@@ -24,8 +24,9 @@ import logging
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from . import (
     held_fs,
@@ -86,6 +87,8 @@ class DeleteDirectoryResult:
 class DeleteDirectoryError(Exception):
     code: str
     reason: str
+    # A busy identity domain's retry details, kept from the lifecycle refusal; empty for any other.
+    details: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict:
         return {"code": self.code, "reason": self.reason}
@@ -104,7 +107,7 @@ def _refuse_protected(vault_root: Path, rel_path: str, *, allow_curated: bool) -
     try:
         lifecycle.assert_not_protected(vault_root, rel_path)
     except lifecycle.LifecycleError as error:
-        raise DeleteDirectoryError(code=error.code, reason=error.reason) from error
+        raise DeleteDirectoryError(code=error.code, reason=error.reason, details=error.details) from error
 
     # Don't allow deleting the trash itself, or trash subdirs.
     below = managed_split(rel_path)
@@ -487,7 +490,7 @@ def _delete_directory_local(
             removed_rel_paths=md_rels_to_unindex,
         )
     except lifecycle.LifecycleError as error:
-        raise DeleteDirectoryError(code=error.code, reason=error.reason) from error
+        raise DeleteDirectoryError(code=error.code, reason=error.reason, details=error.details) from error
     except graph_sync.GraphLifecycleEpochSetupError as error:
         raise DeleteDirectoryError(
             code="GRAPH_SYNC_EPOCH_FAILED",
@@ -592,6 +595,7 @@ def _delete_directory_local(
                 raise DeleteDirectoryError(
                     code=e.code,
                     reason=e.reason,
+                    details=e.details,
                 ) from e
 
             try:

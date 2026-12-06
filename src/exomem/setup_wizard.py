@@ -1186,7 +1186,7 @@ def setup_main(argv: list[str]) -> int:
             "managed root, pick a "
             "search profile, run doctor, register with Claude Code, and install "
             "the skill — one idempotent command. Existing vault content is never "
-            f"touched; Evermatter writes only under {managed_root_label()}. For remote "
+            "touched, and the scan step shows where Evermatter writes. For remote "
             "connector setup (claude.ai / iOS), use `evermatter setup --remote`."
         ),
     )

@@ -473,7 +473,7 @@ def _restart_while_held(found):
     outcome = found.write_c(str(uuid.uuid4()), "Saved after the restart")["outcome"]
     held = replica.recorded_hold(found.root)
     for workspace in replica.replica_path(found.root).parent.glob(f"{replica.WORKSPACE_PREFIX}*"):
-        workspace.rmdir()
+        shutil.rmtree(workspace)
     found.release()
     return status, outcome, held, found.meta()
 
@@ -483,7 +483,9 @@ def test_a_restart_while_leftover_entries_hold_publication_keeps_collection_writ
     copy refuse every collection write until the owner deletes them."""
     collections = replica.replica_path(abc.root).parent
     for letter in "ab":
-        (collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}").mkdir()
+        workspace = collections / f"{replica.WORKSPACE_PREFIX}{letter * 32}"
+        workspace.mkdir()
+        (workspace / "stage.sqlite").write_bytes(b"an unproved copy")
     assert abc.write_c(LATER, "Saved while held")["outcome"] == "committed"
     abc.manager._stop.set()  # The serving process ends with its lease and a head that the replica lacks.
 

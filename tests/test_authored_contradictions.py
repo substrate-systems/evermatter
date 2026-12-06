@@ -596,7 +596,7 @@ def test_competing_response_reports_the_item_identity_not_the_pair(rivals) -> No
     assert result["ref"] == ref
     assert result["fingerprint"] == item.fingerprint
     assert result["pairs"][0]["fingerprint"] != item.fingerprint
-    assert result["pairs"][0]["ref"].startswith("exomem://review/")
+    assert result["pairs"][0]["ref"].startswith("evermatter://review/")
 
 
 def test_competing_stance_is_recorded_on_the_pair_identity(rivals) -> None:

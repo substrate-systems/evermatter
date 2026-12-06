@@ -1418,6 +1418,9 @@ Any other layout needs the explicit install below.
 
 A failure in this step never fails or rolls back the upgrade.
 The script prints one warning with the command to retry, and the installed observer keeps its previous interpreter.
+The command's result names the refusal under `refusal`: the adapter's own fixed text, the failed program with its exit status, or the error's operating-system reason or class.
+It never carries a path, an argument or program output.
+Doctor's `recall.canary` check shows the same `refusal` when the observer reads as `unconfigured`.
 The command removes the environment it built for the failed move, also a partial one from a failed install, unless the unit runs from it.
 It keeps a directory with that release name that existed before the command ran.
 

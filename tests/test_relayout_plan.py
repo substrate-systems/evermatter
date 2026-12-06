@@ -469,10 +469,9 @@ def test_a_link_that_only_its_trailing_path_resolves_is_resolved_today_and_not_n
 ):
     """The resolver reads a trailing path in both layouts (O7), so the plan moves such a link with its page."""
     report = full_report(capsys, vault)
-    revived = items(report["alternatives"]["o7"]["resolved_by_trailing_path"])
     trailing = [edit for edit in items(report["link_edits"]) if edit["old"] == "Pricing/a/Scan"]
 
-    assert revived == []
+    assert "Pricing/a/Scan" not in json.dumps(report["alternatives"])
     assert [(edit["page"], edit["new"]) for edit in trailing] == [(LINK_LAB, "a/Scan")]
 
 

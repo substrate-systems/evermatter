@@ -304,7 +304,7 @@ def personalize_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter personalize",
         description=(
-            f"Scan a vault and generate a starter {managed_join('_access.yaml')} - classify "
+            f"Scan a vault and generate a starter {managed_join(access_module.ACCESS_FILENAME)} - classify "
             "top-level sibling folders as readonly/excluded so Evermatter knows what is "
             "read-only input. Non-destructive; only adds entries it proposes."
         ),

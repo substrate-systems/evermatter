@@ -258,7 +258,7 @@ def test_a_re_staged_collection_plans_existing_refs_and_a_changed_note_names_its
     items = {item["collection_path"]: item for item in planned["plan"]["items"]}
 
     assert items["a.md"]["action"] == "already-imported"
-    assert items["a.md"]["existing_ref"].startswith("exomem://")
+    assert items["a.md"]["existing_ref"].startswith("evermatter://")
     assert items["b.md"]["action"] == "copy-as-source"
     assert items["b.md"]["previous_import"] == first_b
     second, _calls = _apply_all(vault, run_id, planned["plan"]["plan_id"])

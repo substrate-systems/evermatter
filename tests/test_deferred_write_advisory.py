@@ -33,8 +33,8 @@ from exomem.governance.principal import (
     request_scope,
 )
 
-_REVIEW_REF_RE = re.compile(r"^exomem://review/write-advisory/[0-9a-f]{24}$")
-_RESULT_REF_RE = re.compile(r"^exomem://write-advisory-result/[0-9a-f]{32}$")
+_REVIEW_REF_RE = re.compile(r"^evermatter://review/write-advisory/[0-9a-f]{24}$")
+_RESULT_REF_RE = re.compile(r"^evermatter://write-advisory-result/[0-9a-f]{32}$")
 _WORD_RE = re.compile(r"[a-z0-9]+")
 
 _SCOPE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FAV"

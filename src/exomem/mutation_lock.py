@@ -2716,11 +2716,12 @@ class VaultMutationCoordinator:
         operation: str | None = None,
         holder_kind: str = "unknown",
         publish_holder_metadata: bool = True,
+        wait_seconds: float = 0.0,
     ) -> Iterator[bool]:
-        """Hold the boundary if it is free right now, else yield `False` having waited for nothing.
+        """Hold the boundary if it is free within `wait_seconds` (right now by default), else yield `False`.
 
         A miss raises and logs no refusal, but it still counts as an acquire attempt and a
-        momentary waiter in the contention counters.
+        waiter in the contention counters for as long as it waited.
 
         Lets a caller that holds a shared gate learn that this lock is busy, release the gate
         and wait here alone, instead of holding the gate while it waits.
@@ -2729,7 +2730,7 @@ class VaultMutationCoordinator:
             try:
                 stack.enter_context(
                     self.hold(
-                        timeout_seconds=0.0,
+                        timeout_seconds=wait_seconds,
                         request_id=request_id,
                         operation=operation,
                         holder_kind=holder_kind,

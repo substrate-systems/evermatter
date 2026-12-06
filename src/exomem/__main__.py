@@ -227,32 +227,35 @@ def _vault_flag_value(raw: list[str]) -> str | None:
     return found
 
 
-def _bind_vault_flag(raw: list[str]) -> None:
+def _bind_vault_flag(raw: list[str]) -> Exception | None:
     """Bind the managed root of the vault this command reads, so it reads that vault's layout.
 
     The vault is the one `--vault` names, else `EXOMEM_VAULT_PATH`, the order every command applies.
     A process serves a single vault (design L2), and many commands read the vault path without
-    `resolve_vault`, so they would read a `root` vault as `nested`. The command reports a vault that
-    cannot say its layout, so a refusal here is left to it.
+    `resolve_vault`, so they would read a `root` vault as `nested`. Return the failure when the vault
+    cannot say its layout, else None. `_run_command` refuses a subcommand that declares that it reads
+    pages (`cli_fence.refuse_unread_layout`); every other command runs and reports the vault itself, as
+    status and doctor do.
     """
     value = _vault_flag_value(raw) or os.environ.get("EXOMEM_VAULT_PATH")
     if not value:
-        return
+        return None
     path = Path(value).expanduser()
     if not path.is_dir():
-        return
+        return None
     from . import layout
 
     try:
         layout.bind(path)
-    except Exception:  # noqa: BLE001 - the store's read errors are open-ended; the command re-resolves the vault and reports them, and a defect in bind surfaces there
-        return
+    except Exception as failure:  # noqa: BLE001 - the store's read errors are open-ended; the caller refuses or reports each one
+        return failure
+    return None
 
 
 def _dispatch_main(raw: list[str]) -> int:
-    _bind_vault_flag(raw)
+    unread_layout = _bind_vault_flag(raw)
     if raw and raw[0] in _COMMANDS:
-        return _run_command(raw[0], raw[1:])
+        return _run_command(raw[0], raw[1:], unread_layout=unread_layout)
     # Registry-driven product operations (reads + writes): `exomem ask_memory "..."`,
     # `exomem remember ...`, etc. Product commands take precedence over old
     # short aliases when a name overlaps.
@@ -5964,11 +5967,17 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
 _CLI_ONLY_SUBCOMMANDS: frozenset[str] = frozenset(_COMMANDS) - _WITHOUT_CLI_LOG
 
 
-def _run_command(name: str, argv: list[str]) -> int:
-    """Run one table entry, and report a store-mode refusal as one line instead of a traceback."""
+def _run_command(name: str, argv: list[str], *, unread_layout: Exception | None = None) -> int:
+    """Run one table entry, and report a store-mode refusal as one line instead of a traceback.
+
+    `unread_layout` is the failure of the vault binding that `_dispatch_main` attempted, which refuses an entry that
+    declares that it reads pages.
+    """
     from .vault_store import cli_fence
 
     try:
+        if unread_layout is not None:
+            cli_fence.refuse_unread_layout([name, *argv], unread_layout)
         return _COMMANDS[name](argv)
     except cli_fence.StoreFenceRefusal as refused:
         print(f"Error [{refused.code}]: {refused.reason}", file=sys.stderr)
