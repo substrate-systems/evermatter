@@ -532,3 +532,42 @@ def test_two_things_get_a_relation_for_things_first_and_no_default_claim(
     [edge] = saved["diagnostics"]["relations_left_out"]
     assert edge["options"][0] == "compatible_with"
     assert "`- <key> [[<target>]]`" in saved["next_action"]
+
+
+def test_an_affiliation_saved_as_text_tells_the_agent_it_links_to_no_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a receipt that says only "Saved" for a person created with `affiliation`: the text
+    names no page and adds no edge, yet the agent told the user it had linked the two."""
+    vault, call = _served(tmp_path, monkeypatch)
+
+    saved = _entity(call, "person", "Ada Quay", affiliation="Quay Lantern Works")
+
+    assert "error" not in saved, saved
+    assert "affiliation: Quay Lantern Works" in _page(vault, _page_path(saved))
+    assert "Its affiliation is saved as text and not as a link to a page" in saved["user_summary"]
+    next_action = saved["next_action"]
+    assert "edit_note on Ada Quay and add `- <key> [[<target>]]` under `## Relations`" in next_action
+    assert "relations" in next_action and "inspect" in next_action
+
+
+def test_an_affiliation_saved_beside_a_relation_does_not_say_the_page_is_unlinked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a receipt that tells the agent a person is linked to nothing while the same call saved
+    the typed relation to the organization the affiliation names."""
+    vault, call = _served(tmp_path, monkeypatch)
+    works = _entity(call, "organization", "Quay Lantern Works")
+    assert "error" not in works, works
+
+    saved = _entity(
+        call, "person", "Ben Quay", affiliation="Quay Lantern Works",
+        relations=[{"kind": "affiliated_with", "target": _page_path(works)}],
+    )
+
+    assert "error" not in saved, saved
+    assert "affiliated_with [[" in _page(vault, _page_path(saved))
+    assert "not as a link to a page" not in saved["user_summary"]
+    assert "Its affiliation is saved as text; only its relations link to pages" in saved["user_summary"]
+    assert "If no relation under `## Relations` already links the page the text names" in saved["next_action"]
+
