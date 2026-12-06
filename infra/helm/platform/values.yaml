@@ -640,6 +640,11 @@ cloudGateway:
   # sits under, and builds the Home links in tool replies from this origin. Empty
   # renders no setting. The web app must carry the same value.
   siteOrigin: ""
+  # OpenAI's domain proof for the MCP host (OPENAI_APPS_CHALLENGE): OpenAI issues the value
+  # and fetches it from /.well-known/openai-apps-challenge, which the gateway serves as plain
+  # text. The value is public, so it is a plain value, not a Secret. Empty renders no setting,
+  # and the gateway then answers 404 there.
+  openaiAppsChallenge: ""
   mcpPath: /mcp
   cellProtocolVersion: "1"
   databaseSecretName: exomem-cloud-gateway-database
