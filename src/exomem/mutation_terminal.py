@@ -2786,11 +2786,16 @@ def project_terminal(
             f"({cloud_cell.store_identity()['name']})"
         )
         # An update that dropped relations, a compact observation whose source link went to the
-        # page, or a dated observation reports its effect where the person reads the reply.
+        # page, a dated observation, an entity saved without a refused edge, or a kind-changing
+        # move that kept fields or left links in debt reports its effect where the person reads
+        # the reply.
         if (
             isinstance(leaf, Mapping)
             and (
                 leaf.get("relations_dropped")
+                or leaf.get("relations_left_out")
+                or leaf.get("undeclared_fields")
+                or leaf.get("inbound_debt")
                 or leaf.get("relations_cited")
                 or leaf.get("kind_defaulted")
                 or leaf.get("observation_at_end")

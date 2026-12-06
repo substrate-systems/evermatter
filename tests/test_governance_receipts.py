@@ -2241,7 +2241,80 @@ def test_a_busy_lifecycle_domain_refuses_a_marker_write_as_a_lifecycle_error(vau
         holder.join(5)
 
     assert refused.value.code == "MUTATION_BUSY"
+    assert refused.value.details["retry_after_ms"] > 0
     assert list(root.iterdir()) == []
+
+
+def test_a_delete_refused_by_a_busy_lifecycle_domain_tells_the_client_when_to_retry(
+    vault, monkeypatch, tmp_path
+):
+    """A client answers a busy domain by waiting `retry_after_ms`; the delete refusal dropped that
+    and the committed=false flag, leaving "MUTATION_BUSY: ..." text with nothing to retry on."""
+    from exomem import commands
+    from exomem.cli_ops import OpError, error_dict
+    from exomem.governance import lifecycle
+
+    rel = "Knowledge Base/Notes/Insights/busy-delete.md"
+    (vault / rel).write_text("---\ntype: insight\nstatus: draft\n---\n# Busy delete\n", encoding="utf-8")
+    _write_restricting_policy(vault, "Notes/Insights/busy-delete.md")
+    receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    reserved_paths._baseline_identity_catalogue(vault)  # warm, so only the marker write needs the domain
+    lifecycle._tombstone_root(vault).mkdir(parents=True)
+    manager = writer_lease.LeaseManager(
+        writer_lease.LeaseConfig(state_dir=tmp_path / "lease-state"),
+        mutation_timeout_seconds=0.3, mutation_poll_interval_seconds=0.01,
+    )
+    monkeypatch.setattr(writer_lease, "active_manager", lambda: manager)
+    inside, release = threading.Event(), threading.Event()
+
+    def hold_domain():
+        with manager.reserved_identity_guard(vault, domains={"governance-tree"}, exclusive=False):
+            inside.set()
+            release.wait(5)
+
+    holder = threading.Thread(target=hold_domain, daemon=True)
+    holder.start()
+    try:
+        assert inside.wait(5)
+        with library_scope(), pytest.raises(OpError) as refused:
+            commands.op_delete(vault, path=rel, confirm=True)
+    finally:
+        release.set()
+        holder.join(5)
+
+    answer = error_dict(refused.value)
+    assert answer["code"] == "MUTATION_BUSY"
+    assert answer["retry_after_ms"] > 0
+    assert answer["committed"] is False
+    assert (vault / rel).exists()
+
+
+def test_a_delete_refused_busy_at_its_rename_tells_the_client_when_to_retry(vault, monkeypatch):
+    """The rename step takes every identity domain, and its conversion dropped the busy details that
+    the marker write already kept, so a refusal there reached the client as plain text."""
+    from exomem import commands
+    from exomem.cli_ops import OpError, error_dict
+    from exomem.governance import lifecycle
+
+    rel = "Knowledge Base/Notes/Insights/busy-rename.md"
+    (vault / rel).write_text("---\ntype: insight\nstatus: draft\n---\n# Busy rename\n", encoding="utf-8")
+    _write_restricting_policy(vault, "Notes/Insights/busy-rename.md")
+    receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+    lifecycle._tombstone_root(vault).mkdir(parents=True)
+
+    def busy_move(*_args, **_kwargs):
+        raise OpError("MUTATION_BUSY", "identity domain busy", details={"retry_after_ms": 250, "committed": False})
+
+    monkeypatch.setattr(reserved_paths, "move_generic_path", busy_move)
+    with library_scope(), pytest.raises(OpError) as refused:
+        commands.op_delete(vault, path=rel, confirm=True)
+
+    answer = error_dict(refused.value)
+    assert answer["code"] == "MUTATION_BUSY"
+    assert answer["retry_after_ms"] == 250
+    assert answer["committed"] is False
+    assert (vault / rel).exists()
+
 
 def test_lifecycle_removal_preserves_an_in_place_marker_update(vault, monkeypatch):
     from exomem import held_fs
