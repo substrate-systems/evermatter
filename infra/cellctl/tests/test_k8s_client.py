@@ -378,6 +378,25 @@ def _client(*, hold_started_at: str | None, jobs: dict, pods: list) -> ClusterCl
     return client
 
 
+def test_the_client_reads_the_floor_field_the_qualification_records_crd_declares():
+    """Defect: the Python key and the CRD's property drift apart, so a set floor reads as absent and cellctl
+    renders daily backups that admission then refuses."""
+    from pathlib import Path
+
+    import yaml
+
+    path = Path(__file__).parents[3] / "infra/image-admission/qualification-record.yaml"
+    crd = next(doc for doc in yaml.safe_load_all(path.read_text(encoding="utf-8"))
+               if doc["kind"] == "CustomResourceDefinition")
+    declared = crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"]
+    assert "backupRetentionFloor" in declared
+    client = ClusterClient.__new__(ClusterClient)
+    client._custom = Mock(get_namespaced_custom_object=Mock(return_value={"spec": {"images": [], "backupRetentionFloor": "hourly"}}))
+    assert client.backup_retention_floor() == "hourly"
+    client._custom.get_namespaced_custom_object.return_value = {"spec": {"images": []}}
+    assert client.backup_retention_floor() is None
+
+
 def test_a_refused_part_uploads_status_survives_its_job(caplog):
     """Defect: the log kept the refusal's class but dropped its HTTP status, so a refused signature read
     the same as a storage outage once the Job was gone."""

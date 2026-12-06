@@ -81,6 +81,17 @@ class FakeClusterGateway:
         # Server-side apply's field ownership of each StatefulSet's annotations, by namespace:
         # the keys a patch (an Update entry) owns, which an apply that omits them keeps.
         self.patch_owned: dict[str, set[str]] = {}
+        # The qualification record's backupRetentionFloor (None while unset); a read that is set to fail raises as
+        # the real client does on an unreachable API.
+        self.retention_floor: str | None = None
+        self.retention_floor_read_fails = False
+        self.retention_floor_reads = 0
+
+    def backup_retention_floor(self) -> str | None:
+        self.retention_floor_reads += 1
+        if self.retention_floor_read_fails:
+            raise TimeoutError("the API server did not answer")
+        return self.retention_floor
 
     def observe(self, cell_id: str, namespace: str) -> ClusterObservation:
         return self.observations.get(cell_id, ClusterObservation())
@@ -382,6 +393,30 @@ async def test_an_old_cells_backup_job_keeps_its_stored_key_and_the_founder_buck
         assert not env["RESTIC_REPOSITORY"].startswith("s3:https://s3.cell-data.example")
         assert env["AWS_ACCESS_KEY_ID"] == {"name": "cell-credentials", "key": "b2-key-id"}
         assert env["AWS_SECRET_ACCESS_KEY"] == {"name": "cell-credentials", "key": "b2-key-secret"}
+    finally:
+        await connection.close()
+
+
+async def test_a_qualified_fleet_backs_up_hourly_once_the_record_sets_the_floor(cell_db: CellDatabase) -> None:
+    # The floor reaches the Job cellctl creates: admission refuses a daily backup under it, so a Job that
+    # still said daily would be refused and the cell would never back up.
+    await _seed_cell(cell_db, "aaaaaaaaaaaaaaaa", "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    cluster.retention_floor = "hourly"
+    config = dataclasses.replace(_cluster_config(), require_qualified_images=True)
+    window = datetime(2026, 1, 1, 2, tzinfo=UTC)
+    try:
+        for now in (window - timedelta(hours=3),) * 3 + (window, window + timedelta(minutes=1)):
+            await reconcile.reconcile_once(
+                connection, cluster, FakeHetznerVolumeProvider(), _secrets_config(), config, now=now)
+            cluster.observations["aaaaaaaaaaaaaaaa"] = _observed_from_applied(
+                cluster, "aaaaaaaaaaaaaaaa", **({"pod_exists": False, "pod_uses_volume": False, "pod_ready": False}
+                                                if now >= window else {}))
+        container = cluster.jobs[-1]["spec"]["template"]["spec"]["containers"][0]
+        command = container["command"] + container.get("args", [])
+        assert command[command.index("--retention") + 1] == "hourly"
+        assert cluster.retention_floor_reads == 1
     finally:
         await connection.close()
 

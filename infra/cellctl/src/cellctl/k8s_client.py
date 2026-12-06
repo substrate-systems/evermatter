@@ -269,11 +269,17 @@ class ClusterClient:
             self.apply(manifest)
 
     def qualified_cell_images(self) -> frozenset[str]:
-        record = self._custom.get_namespaced_custom_object(
+        return frozenset(self._qualification_record()["spec"]["images"])
+
+    def backup_retention_floor(self) -> str | None:
+        """The record's backupRetentionFloor, or None while the operator has set none."""
+        return self._qualification_record()["spec"].get("backupRetentionFloor")
+
+    def _qualification_record(self) -> dict:
+        return self._custom.get_namespaced_custom_object(
             "release.exomem.io", "v1alpha1", "exomem-release-policy", "cellimagequalifications", "current",
             _request_timeout=(1, 2),
         )
-        return frozenset(record["spec"]["images"])
 
     def delete_namespace(self, name: str) -> None:
         try:

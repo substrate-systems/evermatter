@@ -263,6 +263,67 @@ def test_the_stopped_upgrade_backup_skips_prune_only_on_a_hetzner_volume() -> No
     assert (source["retention"], source["claim_name"]) == ("none", CLONE_NAME)
 
 
+# --- hourly retention floor: the default backup follows the record -----------
+
+
+class _FloorCluster:
+    def __init__(self, floor: str | None = None, error: Exception | None = None) -> None:
+        self.floor, self.error, self.reads = floor, error, 0
+
+    def backup_retention_floor(self) -> str | None:
+        self.reads += 1
+        if self.error is not None:
+            raise self.error
+        return self.floor
+
+
+def _default_backup(retention) -> str:
+    from cellctl.decide import Decision
+    from cellctl.manifests import CellManifestSpec
+
+    spec = CellManifestSpec(cell_id=CELL_ID, image=IMAGE_A, replicas=1, read_only=False,
+                            storage_gib=10, storage_class="exomem-cloud-volume")
+    return _backup_source(Decision(hold_kind=None), spec, retention)["retention"]
+
+
+def test_a_set_floor_makes_the_default_backup_hourly() -> None:
+    cluster = _FloorCluster(floor="hourly")
+    assert _default_backup(reconcile.DefaultBackupRetention(cluster, qualified=True)) == "hourly"
+
+
+def test_a_record_without_a_floor_keeps_the_default_backup_daily() -> None:
+    cluster = _FloorCluster(floor=None)
+    assert _default_backup(reconcile.DefaultBackupRetention(cluster, qualified=True)) == "daily"
+
+
+def test_an_unqualified_fleet_keeps_daily_and_never_reads_the_record() -> None:
+    cluster = _FloorCluster(floor="hourly")
+    assert _default_backup(reconcile.DefaultBackupRetention(cluster, qualified=False)) == "daily"
+    assert cluster.reads == 0
+
+
+def test_a_failed_read_renders_hourly_and_logs_an_error(caplog) -> None:
+    cluster = _FloorCluster(error=TimeoutError("the API server did not answer"))
+    with caplog.at_level("ERROR", logger="cellctl"):
+        assert _default_backup(reconcile.DefaultBackupRetention(cluster, qualified=True)) == "hourly"
+    assert [r.levelname for r in caplog.records] == ["ERROR"]
+    assert "retention floor" in caplog.text
+
+
+def test_a_pass_reads_the_floor_at_most_once_and_only_for_a_default_backup() -> None:
+    cluster = _FloorCluster(floor="hourly")
+    retention = reconcile.DefaultBackupRetention(cluster, qualified=True)
+    from cellctl.decide import Decision
+    from cellctl.manifests import CellManifestSpec
+
+    spec = CellManifestSpec(cell_id=CELL_ID, image=IMAGE_A, replicas=1, read_only=False,
+                            storage_gib=10, storage_class="exomem-cloud-volume")
+    assert _backup_source(Decision(hold_kind="upgrade"), spec, retention)["retention"] == "none"
+    assert cluster.reads == 0
+    assert _default_backup(retention) == _default_backup(retention) == "hourly"
+    assert cluster.reads == 1
+
+
 # --- reconcile-level: the clone-backed Jobs reach the cluster ---------------
 
 async def test_the_clone_and_the_backup_job_apply_while_the_upgrade_waits(cell_db: CellDatabase) -> None:

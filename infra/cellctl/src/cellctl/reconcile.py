@@ -98,6 +98,7 @@ from .manifests import (
     STORAGE_CLASS,
     UPGRADE_WINDOW_ANNOTATION,
     UPGRADE_WINDOW_AT_ANNOTATION,
+    BackupRetention,
     CellManifestSpec,
     ResourceSettings,
     backup_job_store,
@@ -767,6 +768,7 @@ class ClusterGateway:
     ) -> dict[str, ClusterObservation | Exception]: ...  # pragma: no cover
     def apply_all(self, manifests: list[dict]) -> None: ...  # pragma: no cover
     def qualified_cell_images(self) -> frozenset[str]: ...  # pragma: no cover
+    def backup_retention_floor(self) -> str | None: ...  # pragma: no cover
     def delete_namespace(self, name: str) -> None: ...  # pragma: no cover
     def delete_cell_secrets(self, namespace: str, *, cell_id: str) -> bool: ...  # pragma: no cover
     def delete_secret(self, namespace: str, name: str, *, cell_id: str) -> bool: ...  # pragma: no cover
@@ -2322,6 +2324,7 @@ async def reconcile_once(
     export_slots = ExportSlots(config.export_concurrency_per_node, [
         _export_node(row, observations[row.cell_id]) for row in rows if row.cell_id in packing_cells])
     managed_work: set[str] = set()
+    default_backup_retention = DefaultBackupRetention(cluster, qualified=cluster_config.require_qualified_images)
     for row in rows:
         try:
             fast |= await _reconcile_row(
@@ -2352,6 +2355,7 @@ async def reconcile_once(
                 export_slots=export_slots,
                 fleet_observations=observations,
                 managed_work=managed_work,
+                default_backup_retention=default_backup_retention,
             )
         except Exception as error:  # noqa: BLE001 - one bad row must not take the pass down
             if isinstance(error, _ROW_SESSION_ERRORS) or connection.is_closed():
@@ -3190,6 +3194,7 @@ async def _reconcile_row(
     export_slots: ExportSlots | None = None,
     crossing: bool = False,
     canary: bool = False,
+    default_backup_retention: Callable[[], BackupRetention] = lambda: "daily",
 ) -> bool:
     """Returns whether the row's observation changed (and was written)."""
 
@@ -3931,7 +3936,7 @@ async def _reconcile_row(
                     render_backup_job(
                         spec,
                         **backup_job_store(cluster_config, stored_key=bool(spec.b2_key_id)),
-                        **_backup_source(decision, spec),
+                        **_backup_source(decision, spec, default_backup_retention),
                     ),
                     job_refused,
                 )
@@ -4269,13 +4274,43 @@ def _note_growth(memory: LoopMemory, row: CellRow, observation: ClusterObservati
                f" to {decision.grow_storage_gib} GiB" if decision.grow_storage_gib is not None else "")
 
 
-def _backup_source(decision, spec: CellManifestSpec) -> dict[str, object]:
+class DefaultBackupRetention:
+    """The retention of a backup that keeps its claim and prunes, for one pass. It renders `daily` until the
+    operator sets the record's backupRetentionFloor, then `hourly`. Only qualified mode reads the record: the
+    floor lives beside the qualified-image record, and admission applies it only there. The read happens on the
+    first backup that needs it, so a pass with no such backup makes none, and the answer holds for the pass."""
+
+    def __init__(self, cluster: ClusterGateway, *, qualified: bool) -> None:
+        self._cluster = cluster
+        self._qualified = qualified
+        self._retention: BackupRetention | None = None
+
+    def __call__(self) -> BackupRetention:
+        if self._retention is None:
+            self._retention = self._read()
+        return self._retention
+
+    def _read(self) -> BackupRetention:
+        if not self._qualified:
+            return "daily"
+        try:
+            floor = self._cluster.backup_retention_floor()
+        except Exception as error:  # noqa: BLE001 - `hourly` keeps every point `daily` keeps and passes admission either way.
+            logger.error("cellctl could not read the backup retention floor, so backups render hourly: %s",
+                         _describe_error(error))
+            return "hourly"
+        return "daily" if floor is None else "hourly"
+
+
+def _backup_source(
+    decision, spec: CellManifestSpec, default_retention: Callable[[], BackupRetention] = lambda: "daily"
+) -> dict[str, object]:
     """D3: the hourly hold reads its clone and prunes only on its first run
     after 02:00 UTC. No pre-upgrade backup prunes: on a cell without
     snapshot support the prune would hold restic's exclusive lock inside
     the stop (automate-cloud-releases D6). A planned move's stopped backup
     never prunes either. Every other backup keeps its claim and the nightly
-    prune, as before local storage."""
+    prune, with the retention that `default_retention` gives."""
 
     if decision.hold_kind == SNAPSHOT_BACKUP:
         return {
@@ -4291,7 +4326,7 @@ def _backup_source(decision, spec: CellManifestSpec) -> dict[str, object]:
         return {"retention": "none"}
     if decision.hold_kind == MOVE:
         return {"retention": "none"}
-    return {"retention": "daily"}
+    return {"retention": default_retention()}
 
 
 def _touch_heartbeat(path: str) -> None:
