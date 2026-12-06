@@ -229,8 +229,8 @@ def main() -> None:
     parser.add_argument("--compare", type=Path, help="Face kinds: fixture images to compare with OpenCV (build time only)")
     parser.add_argument("--detector-source", type=Path, help="face-embed --compare: the pinned detector's source folder")
     args = parser.parse_args()
-    # The Cyrillic recogniser is copied as bytes, so its build needs no ONNX tooling.
-    onnx = None if args.kind == OCR_SECOND_READER else __import__("onnx")
+    # The Cyrillic recogniser and speech recipe 3 copy bytes only, so their builds need no ONNX tooling.
+    onnx = None if args.kind == OCR_SECOND_READER or args.published is not None else __import__("onnx")
 
     from exomem.media_models import check_entry
 
@@ -363,7 +363,11 @@ def main() -> None:
         "qualified_external_input": args.externalized or args.published is not None,
         **({"onnx": onnx.__version__} if onnx else {}),
         **({"torch": __import__("torch").__version__, "transformers": __import__("transformers").__version__} if args.kind == "image" else {}),
-        **({"onnxruntime": __import__("onnxruntime").__version__} if spec["recipe"].get("offline_optimized") else {}),
+        **({"onnxruntime": __import__("onnxruntime").__version__}
+           if spec["recipe"].get("offline_optimized") and args.published is None else {}),
+        # Recipe 3 builds no graph: the tool versions that built the kept graphs are the published artifact's.
+        **({key: value for key, value in json.loads((args.published / "source.json").read_text()).items()
+            if key in ("onnx", "onnxruntime")} if args.published is not None else {}),
         "recipe_sha256": sha256(Path(__file__)),
     }
     (root / "source.json").write_text(json.dumps(provenance, sort_keys=True, indent=2) + "\n")

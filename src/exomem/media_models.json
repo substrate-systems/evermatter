@@ -266,8 +266,8 @@
       "source": [],
       "quantization": "int8",
       "file_format": "onnx-external-data",
-      "digest": "PENDING-REBUILD: sha256 of the recipe 3 artifact; the build prints it",
-      "asset_digest": "PENDING-REBUILD: sha256 of the recipe 3 release asset; the build prints it",
+      "digest": "0132d5f298c867ff9fbffe017a36b18f1e71aa22d92db30e7603e75d4222b834",
+      "asset_digest": "b4bc1c6a99d8f707f9201075733b7b0cec48991558e0697d503a017ff09dcef6",
       "files": [
         "onnx/encoder_model_int8.onnx",
         "onnx/encoder_model_int8.data",
@@ -293,7 +293,7 @@
       "generation_config.json": "16f95291d2f47c944d3c2b19390bba7965666555c1ea2a0bdc850d1fab45612f",
       "vocab.json": "e2aa043ef015641d363d8288e7c241c85e36a5c761fb303598e0710233344387",
       "added_tokens.json": "3c51f66c4c21f9e126970078f11ae77a78c74aee8df606ee9daba86e467108e0",
-      "tokenizer.json": "PENDING-UPSTREAM-DIGEST: sha256 of tokenizer.json at the pinned artifact.revision",
+      "tokenizer.json": "6d8cbd7cd0d8d5815e478dac67b85a26bbe77c1f5e0c6d76d1ce2abc0e5f21ca",
       "preprocessor_config.json": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
       "LICENSES.txt": "2c8c9bc758a833b08655ca6521828a23c86d360a8ac36d14508141a0c9a21561"
     },
