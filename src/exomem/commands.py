@@ -17044,6 +17044,28 @@ def _note_argument_refusal(arguments: Mapping[str, Any]) -> Exception | None:
     return None if error is None else ValueError(_leaf_error_message(error))
 
 
+def _note_partition_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
+    """The commit's refusal of a note that leaves out the identity its type files by, or None.
+
+    The type's partition comes from the note-type registry, which no save that can queue writes
+    (see `_note_type_value_refusal`), so the arguments and that registry decide it before queueing.
+    """
+    arguments = _arguments_with_defaults(op_remember, arguments)
+    note_type = arguments.get("note_type")
+    try:
+        definition = note_types.Basis(vault_root).resolve(note_type).require()
+    except note_types.NoteTypeUnavailable:
+        return None  # The note-type check gives that refusal.
+    refusal = note_module.partition_refusal(
+        note_type, definition,
+        project=arguments.get("project"), domain=arguments.get("domain"), medium=arguments.get("medium"),
+    )
+    if refusal is None:
+        return None
+    field_name, reason = refusal
+    return ValueError(_leaf_error_message(note_module.NoteError("INVALID_NOTE", [field_name], reason)))
+
+
 def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
     """The leaf's refusal of a capture whose kind names conflict or that names no kind, or None.
 
@@ -17073,7 +17095,7 @@ def _source_kind_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exce
 #: are the registry's own command names. A check decides from the arguments alone; a refusal may read the
 #: vault only to list the caller's choices.
 _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception | None]] = MappingProxyType({  # nosemgrep: ep-word-dict -- the registry's own command names, each mapped to its request-only check.
-    "remember": lambda _vault, arguments: _note_argument_refusal(arguments),
+    "remember": lambda vault, arguments: _note_argument_refusal(arguments) or _note_partition_refusal(vault, arguments),
     "observe_memory": lambda _vault, arguments: _observation_argument_refusal(arguments),
     "episode_memory": lambda _vault, arguments: episode_memory_module.argument_refusal(dict(arguments)),
     operation_entries.RECORDS.command: lambda _vault, arguments: record_memory_module.reference_refusal(arguments),

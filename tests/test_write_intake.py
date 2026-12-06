@@ -1848,6 +1848,31 @@ def test_a_save_whose_own_arguments_its_commit_refuses_is_refused_behind_the_que
     _wait_for_state(vault, first, "applied")
 
 
+def test_a_note_without_the_project_its_type_files_by_is_refused_before_it_queues(
+    vault, managers, drainer, monkeypatch,
+):
+    """Defect (2026-12-06): a busy research-note save without `project` got a queued receipt, then failed at its
+    commit with INVALID_NOTE, so a save reported as accepted ended as a refusal nobody was waiting for."""
+    _, holder = managers
+    remember = _command("remember")
+    call = {"title": "Tide study", "content": "# Tide study\n\nThe harbour tide runs late.\n",
+            "note_type": "research-note", "projects": ["harbour"], "suggestions": False}
+    with pytest.raises((ValueError, OpError)) as direct:
+        _send(remember, vault, call)
+
+    first, paused = _queue_one_save_and_hold_the_replay(vault, holder, monkeypatch)
+    try:
+        with pytest.raises((ValueError, OpError)) as busy:
+            _send(remember, vault, call, scope="principal:session-b")
+        assert [item["ref"] for item in _queue_listing(vault)] == [first]
+    finally:
+        paused.set()
+    _wait_for_state(vault, first, "applied")
+
+    assert _code_and_message(direct.value)[0] == _code_and_message(busy.value)[0] == "INVALID_NOTE"
+    assert "project is required for research-note" in _code_and_message(busy.value)[1]
+
+
 def test_ambiguous_titles_get_the_same_argument_check_before_lookup_and_before_queueing(
     vault, managers, drainer, monkeypatch,
 ):

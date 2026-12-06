@@ -1042,6 +1042,24 @@ def summary_refusal(summary: Any) -> NoteError | None:
     return None
 
 
+def partition_refusal(
+    note_type: str, definition: note_types.NoteType, *, project: Any, domain: Any, medium: Any,
+) -> tuple[str, str] | None:
+    """The field a note leaves out that its type files by, and the reason; None when it names it.
+
+    The closed partition kinds fix which identity a type's filing needs. A project partition files
+    by the one `project`, so a `projects` list does not stand in for it. The commit and the busy
+    check before queueing both ask here, so a save queues only if its commit can file it.
+    """
+    if definition.partition == "project" and not project:
+        return "project", f"project is required for {note_type}"
+    if definition.partition == "domain" and not domain:
+        return "domain", f"domain is required for {note_type} (becomes the subfolder)"
+    if definition.partition == "medium" and not medium:
+        return "medium", f"medium is required for {note_type} (becomes the subfolder)"
+    return None
+
+
 def _validate(
     *,
     note_type: str,
@@ -1126,17 +1144,10 @@ def _validate(
         missing.append("status")
         reasons.append(f"{note_type} status must be one of {list(definition.statuses)}, got {status!r}")
 
-    # The closed partition kinds fix which identity a type's filing needs. A project partition
-    # files by the one `project`, so a `projects` list does not stand in for it.
-    if definition.partition == "project" and not project and "project" not in missing:
-        missing.append("project")
-        reasons.append(f"project is required for {note_type}")
-    elif definition.partition == "domain" and not domain and "domain" not in missing:
-        missing.append("domain")
-        reasons.append(f"domain is required for {note_type} (becomes the subfolder)")
-    elif definition.partition == "medium" and not medium and "medium" not in missing:
-        missing.append("medium")
-        reasons.append(f"medium is required for {note_type} (becomes the subfolder)")
+    partition = partition_refusal(note_type, definition, project=project, domain=domain, medium=medium)
+    if partition is not None and partition[0] not in missing:
+        missing.append(partition[0])
+        reasons.append(partition[1])
 
     registry = project_registry or _load_keys(vault_root)
     valid_keys = registry.project_to_folder
