@@ -137,7 +137,7 @@ A named line SHALL say to fix the cause and send the save again, and that a save
 
 - **WHEN** a failed save has a recorded target
 - **THEN** its line says to fix the cause and send it again
-- **AND** it says that a save to the same place clears it and a save under another title leaves it for the person to dismiss
+- **AND** it says that a save to the same place clears it and that after a save under another title the agent can prepare its dismissal for the person to confirm
 
 #### Scenario: A refused row that the collection held names its release
 

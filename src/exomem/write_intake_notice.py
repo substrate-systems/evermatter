@@ -117,8 +117,8 @@ def _named_line(save: Named) -> str:
 
 
 #: What a line says to do with a save that a later save to its target clears, and what it says of a save elsewhere.
-_CLEARS_AFTER = ("A later save to the same place clears it; a save to another place leaves it for the person to "
-                 "dismiss in review.")
+_CLEARS_AFTER = ("A later save to the same place clears it; after a save to another place, I can prepare its "
+                 "dismissal for you to confirm.")
 _CLEARS = f"Fix that and send it again. {_CLEARS_AFTER}"
 #: What a line says of a refused Records save whose candidate the collection kept: the value to correct is named by
 #: the refusal, and the held argument releases the candidate with the correction.
