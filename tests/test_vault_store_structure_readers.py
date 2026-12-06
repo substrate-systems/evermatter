@@ -560,6 +560,43 @@ def test_restricted_reader_reads_the_generated_listings_without_withheld_pages(s
     assert owner[f"{kb}/log.md"]["content"].split("---\n", 1)[1] in planned.content
 
 
+def test_a_restricted_reader_reads_the_entities_listing_without_a_withheld_entity(stored, writer):  # noqa: F811
+    """The Entities index lists entity pages, which often name people: a restricted reader reads it without the entry
+    of an entity it may not read, and its type row counts the entities it may read only."""
+    from exomem.kbdir import managed_join
+
+    kb = "Knowledge Base"
+    restrict_external(stored, 'tags: ["secret"]')
+    person = "---\ntype: entity\nentity_type: person\nstatus: active\n{extra}---\n# {name}\n"
+    listing = (
+        "# Entities\n\n"
+        f"- [[{kb}/Entities/People/|People]] (2)\n\n"
+        "## Recent\n\n"
+        f"- [[{kb}/Entities/People/Hidden Person]]\n"
+        f"- [[{kb}/Entities/People/Open Person]]\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "test",
+        puts=(
+            write.PagePut(f"{kb}/Entities/People/Open Person.md", person.format(extra="", name="Open Person").encode()),
+            write.PagePut(f"{kb}/Entities/People/Hidden Person.md",
+                          person.format(extra="tags: [secret]\n", name="Hidden Person").encode()),
+            write.PagePut(f"{kb}/Entities/index.md", listing.encode()),
+        ),
+    ))
+    settle(stored, writer)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+
+    owner = invoke_command(read_memory, stored, path=f"{kb}/Entities/index.md", include_raw=True)
+    with request_scope(EXTERNAL):
+        external = invoke_command(read_memory, stored, path=f"{kb}/Entities/index.md", include_raw=True)
+
+    assert "Hidden Person" in owner["content"]
+    assert "Hidden Person" not in external["content"]
+    assert "Open Person" in external["content"]
+    assert f"[[{managed_join('Entities/People/')}|People]] (1)" in external["content"]
+
+
 def test_a_restricted_listing_shows_no_count_or_old_name_of_a_withheld_page(stored, writer):  # noqa: F811
     """A type whose pages are all withheld has no released count, so the count rewriters left the owner's count in
     its row. A page that moved keeps its old name in the listings, and with no page under that name the gate had

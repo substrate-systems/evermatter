@@ -759,7 +759,9 @@ def query_snapshot(
                 conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 1024 * 1024)
                 attached = derived_rows.attach(conn, target)
                 page_size = conn.execute("PRAGMA temp.page_size").fetchone()[0]
-                conn.execute(f"PRAGMA temp.max_page_count={max(1, limits.max_temp_bytes // page_size)}")
+                # The connection's own temp views already hold pages; the budget is what a query may add to them.
+                held_pages = conn.execute("PRAGMA temp.page_count").fetchone()[0]
+                conn.execute(f"PRAGMA temp.max_page_count={held_pages + max(1, limits.max_temp_bytes // page_size)}")
                 conn.execute("BEGIN")
             except sqlite3.Error as error:
                 raise _sqlite_refusal(error) from error
