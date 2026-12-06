@@ -76,6 +76,12 @@ _CONTINUATION_PREVIOUS = (
     "exomem_continuation_checkpoint.py",
     "exomem-continuation-checkpoint.sh",
 )
+# The (script, wrapper) pairs the retrieve hook shipped under before the rename, in
+# newest-first order. `_is_refresh_entry` matches the whole argv, so pruning a prior
+# mode's refresh entries takes items rendered under each name they were wired with.
+_RETRIEVE_PREVIOUS_NAMES = (
+    ("exomem_retrieve_nudge.py", "exomem-retrieve-nudge.sh"),
+)
 _CONTINUATION_EVENTS = {
     "claude": (
         ("PreCompact", "manual|auto"),
@@ -641,14 +647,21 @@ def _nudge_item(
     }
 
 
-def _refresh_items(hook_dir: Path, client: str, home: Path) -> list[dict]:
+def _refresh_items(
+    hook_dir: Path,
+    client: str,
+    home: Path,
+    *,
+    script: str = "evermatter_retrieve_nudge.py",
+    wrapper: str = "evermatter-retrieve-nudge.sh",
+) -> list[dict]:
     from ._hooks import evermatter_retrieve_nudge as retrieve
 
     items = []
     for event in retrieve.REFRESH_HOST_CONTRACTS[client]["events"]:
         item = _nudge_item(
-            "evermatter_retrieve_nudge.py",
-            "evermatter-retrieve-nudge.sh",
+            script,
+            wrapper,
             event,
             hook_dir,
             client,
@@ -774,7 +787,8 @@ def _file_mtime(path: Path) -> float | None:
 
 
 def _cache_summary(client: str, home: Path | None = None) -> dict:
-    cache = (home or _default_home(client)) / ".cache" / "evermatter-nudge"
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
+    cache = (home or _default_home(client)) / ".cache" / "exomem-nudge"
     entries: list[Path] = []
     try:
         if cache.exists():
@@ -1854,7 +1868,8 @@ def _mark_restart_pending(hook_dir: Path) -> None:
     Best-effort: a marker that cannot be written costs a premature nudge, never
     a failed install, so this must not raise into the install path.
     """
-    marker = hook_dir.parent / ".cache" / "evermatter-nudge" / "pending-restart"
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
+    marker = hook_dir.parent / ".cache" / "exomem-nudge" / "pending-restart"
     try:
         from ._hooks import evermatter_continuation_checkpoint as safe
 
@@ -2061,6 +2076,10 @@ def install_hook(
         # Legacy mode uses a different home; ownership still follows the prior MCP profile.
         refresh_home = home if activation_mode is not None else _profile_home(client, settings_path)
         prior_refresh_items = _refresh_items(hook_dir, client, refresh_home)
+        for script, wrapper in _RETRIEVE_PREVIOUS_NAMES:
+            prior_refresh_items += _refresh_items(
+                hook_dir, client, refresh_home, script=script, wrapper=wrapper
+            )
         for metadata_name in (
             retrieve.REFRESH_METADATA_NAME,
             retrieve._PREVIOUS_REFRESH_METADATA_NAME,
@@ -2287,7 +2306,8 @@ def discover_wired_profiles(
 
 
 def _upgrade_refresh_report_path(home: Path) -> Path:
-    return home / ".cache" / "evermatter-nudge" / "upgrade-refresh.json"
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
+    return home / ".cache" / "exomem-nudge" / "upgrade-refresh.json"
 
 
 def _write_upgrade_refresh_report(home: Path, report: dict) -> None:

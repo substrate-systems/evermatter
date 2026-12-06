@@ -178,8 +178,8 @@ def hook_settings(spec: ArmSpec, *, hook_home: Path) -> dict | None:
     from exomem import install_hook
 
     item = install_hook._nudge_item(  # noqa: SLF001 - the installer's own rendering of the deployed command
-        "exomem_retrieve_nudge.py",
-        "exomem-retrieve-nudge.sh",
+        "evermatter_retrieve_nudge.py",
+        "evermatter-retrieve-nudge.sh",
         "UserPromptSubmit",
         install_hook._HOOK_DIR_SRC,  # noqa: SLF001 - the build's own hook sources, not a deployed copy
         install_hook.DEFAULT_CLIENT,
@@ -196,9 +196,9 @@ def hook_sources_digest() -> str:
 
     digest = hashlib.sha256()
     for name in (
-        "exomem_retrieve_nudge.py",
-        "exomem-retrieve-nudge.sh",
-        "exomem_local_credentials.py",
+        "evermatter_retrieve_nudge.py",
+        "evermatter-retrieve-nudge.sh",
+        "evermatter_local_credentials.py",
     ):
         path = install_hook._HOOK_DIR_SRC / name  # noqa: SLF001 - see hook_settings
         digest.update(name.encode() + b"\0" + path.read_bytes() + b"\0")

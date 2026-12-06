@@ -1,7 +1,7 @@
 """FROZEN predeclared activation suite for the retrieve-nudge gate (Track C).
 
 The suite encodes the SHIPPED gate contract of
-``src/exomem/_hooks/exomem_retrieve_nudge.py`` (all line references below are
+``src/exomem/_hooks/evermatter_retrieve_nudge.py`` (all line references below are
 into that file), predeclared before any run. Cases are never edited to match a
 run: if observed behavior deviates from ``expected``, the driver keeps the
 predeclared value and reports the row as a gate limit
@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-#: Gate constants mirrored from exomem_retrieve_nudge.py (defaults; lines 373-376).
+#: Gate constants mirrored from evermatter_retrieve_nudge.py (defaults; lines 373-376).
 MIN_CHARS_DEFAULT = 20
 CONTROL_MAX_CHARS_DEFAULT = 180
 SESSION_COOLDOWN_SEC_DEFAULT = 300

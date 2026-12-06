@@ -297,7 +297,7 @@ def test_a_lifecycle_event_rearms_both_full_texts(tmp_path):
         EXOMEM_PROMINENCE="balanced",
         EXOMEM_EPISODE_ASK_TURNS="0",
     )
-    state = tmp_path / ".cache" / "evermatter-nudge"
+    state = tmp_path / ".cache" / "exomem-nudge"
     assert {f"retrieve_{session}", session} <= {p.name for p in state.iterdir()}
 
     checkpoint._rearm_nudges(tmp_path, session)

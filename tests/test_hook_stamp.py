@@ -316,7 +316,7 @@ def test_a_profile_bound_to_native_checkpoints_is_told_too(tmp_path, health):
 
 def test_a_state_that_cannot_be_saved_sends_no_request_on_any_prompt(tmp_path, health):
     profile, hook_dir, _, _ = _install_profile(tmp_path, "work", health.port)
-    check = profile / ".cache" / "evermatter-nudge" / "stale_hooks_check.json"
+    check = profile / ".cache" / "exomem-nudge" / "stale_hooks_check.json"
     check.mkdir(parents=True)  # a directory where the state file belongs: it cannot be written
 
     lines = [_run_hook(hook_dir, profile, f"s{n}") for n in range(3)]
@@ -344,7 +344,7 @@ def test_a_check_with_no_time_left_sends_nothing_and_marks_nothing(tmp_path, hea
     # The retrieval ladder spent the hook's budget: the next prompt tries again.
     assert hook._stale_hooks_line(prompt, time.monotonic()) == ""
     assert health.requests == 0
-    assert not (profile / ".cache" / "evermatter-nudge" / "stale_hooks_check.json").exists()
+    assert not (profile / ".cache" / "exomem-nudge" / "stale_hooks_check.json").exists()
 
     assert "hooks out of date" in hook._stale_hooks_line(prompt, time.monotonic() + 8)
     assert hook._stale_hooks_line(prompt, time.monotonic() + 8) == ""  # told once
@@ -391,7 +391,7 @@ def test_a_request_that_never_finished_is_not_a_cached_failure(tmp_path, health,
     assert during == [""]
     assert hook._stale_hooks_line(second, time.monotonic() + 8) == ""  # the attempt may still be running
     assert health.requests == 0
-    state = profile / ".cache" / "evermatter-nudge" / "stale_hooks_check.json"
+    state = profile / ".cache" / "exomem-nudge" / "stale_hooks_check.json"
     record = json.loads(state.read_text())
     record["attempt_at"] -= 3600  # long enough ago that the hook was killed, not slow
     state.write_text(json.dumps(record))

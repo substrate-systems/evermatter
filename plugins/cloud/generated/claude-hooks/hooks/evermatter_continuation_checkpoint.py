@@ -455,7 +455,8 @@ def _rearm_nudges(home: Path, session_id: str) -> None:
     `_cooldown_ok` in `evermatter_capture_nudge.py` and `evermatter_retrieve_nudge.py`
     (`tests/test_nudge_diet.py` asserts the derivations agree). Never raises.
     """
-    state_dir = Path(home) / ".cache" / "evermatter-nudge"
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
+    state_dir = Path(home) / ".cache" / "exomem-nudge"
     for name in (
         re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")[:128],
         "retrieve_" + re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")[:120],
@@ -1849,7 +1850,8 @@ def _require_nudge_file(directory: _SecureDirectory, name: str, fd: int) -> os.s
 def validate_nudge_home(home: Path, client: str | None = None) -> None:
     """Read-only installation preflight for the selected profile's state chain."""
     home = Path(home).absolute()
-    state = home / ".cache" / "evermatter-nudge"
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
+    state = home / ".cache" / "exomem-nudge"
     continuation = home / ".cache" / "exomem-continuation"
     directories = [home, home / ".cache", state, continuation]
     if client is not None:

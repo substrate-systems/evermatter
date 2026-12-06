@@ -646,7 +646,8 @@ def _is_obvious_control_prompt(prompt: str, max_chars: int) -> bool:
 
 def _cooldown_stamp_ok(key: str, cooldown: int) -> tuple[bool, Path]:
     """Timestamp-file cooldown (mtime-based)."""
-    state_dir = _hook_home() / ".cache" / "evermatter-nudge"
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
+    state_dir = _hook_home() / ".cache" / "exomem-nudge"
     stamp = state_dir / key
     if cooldown <= 0:
         return True, stamp
@@ -711,7 +712,8 @@ def _deferred_capture_reminder(data: object) -> str:
         digest = hashlib.sha256(
             f"{_hook_client()}\0{session_id}".encode("utf-8", "surrogatepass")
         ).hexdigest()[:32]
-        marker = _hook_home() / ".cache" / "evermatter-nudge" / f"pending_{digest}"
+        # Keeps the pre-rename name; a separate change renames the state directories with migration.
+        marker = _hook_home() / ".cache" / "exomem-nudge" / f"pending_{digest}"
         try:
             age = time.time() - marker.stat().st_mtime
         except OSError:
@@ -913,7 +915,8 @@ def _stale_hooks_line(data: object, deadline: float) -> str:
             return ""
         session = str(data.get("session_id") or data.get("sessionId") or time.strftime("%Y-%m-%d"))
         digest = hashlib.sha256(f"{_hook_client()}\0{session}".encode("utf-8", "surrogatepass")).hexdigest()[:32]
-        path = _hook_home() / ".cache" / "evermatter-nudge" / _STALE_CHECK_NAME
+        # Keeps the pre-rename name; a separate change renames the state directories with migration.
+        path = _hook_home() / ".cache" / "exomem-nudge" / _STALE_CHECK_NAME
         try:
             state = json.loads(path.read_bytes()[:_STAMP_MAX_BYTES])
         except (OSError, ValueError):

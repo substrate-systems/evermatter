@@ -91,7 +91,7 @@ def _prompt(env: dict[str, str], prompt: str, *args: str, session: str = SESSION
 
 def _pending(tmp_path: Path) -> list[Path]:
     """The reminders waiting in the state home; their names are a digest, so the test lists them."""
-    return sorted((tmp_path / "state" / ".cache" / "evermatter-nudge").glob("pending_*"))
+    return sorted((tmp_path / "state" / ".cache" / "exomem-nudge").glob("pending_*"))
 
 
 def _log(tmp_path: Path) -> str:
@@ -255,7 +255,7 @@ def test_an_unknown_delivery_value_keeps_the_stop_blocking(tmp_path):
 def test_a_reminder_that_cannot_be_deferred_blocks_the_stop(tmp_path):
     """The failure: an unwritable state file drops the reminder without a word."""
     env = _env(tmp_path, EXOMEM_CAPTURE_NUDGE_DELIVERY="next-turn")
-    nudge_cache = tmp_path / "state" / ".cache" / "evermatter-nudge"
+    nudge_cache = tmp_path / "state" / ".cache" / "exomem-nudge"
     nudge_cache.parent.mkdir(parents=True)
     nudge_cache.write_text("", encoding="utf-8")  # a file where the marker's directory must go
 
@@ -279,7 +279,7 @@ def test_codex_defers_and_delivers_under_its_own_home(tmp_path):
     stop = {"session_id": SESSION, "last_assistant_message": "Done. " + "x" * 200}
 
     assert _run("evermatter_capture_nudge.py", stop, env, "--client", "codex") == ""
-    assert list((codex_home / ".cache" / "evermatter-nudge").glob("pending_*"))
+    assert list((codex_home / ".cache" / "exomem-nudge").glob("pending_*"))
 
     assert MARKER in _prompt(env, "yes", "--client", "codex")
 

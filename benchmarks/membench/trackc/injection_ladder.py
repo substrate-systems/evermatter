@@ -1,7 +1,7 @@
 """CLI-rung integration for the retrieve-nudge inject mode (Track C).
 
 Exercises the shipped transport ladder of
-``src/exomem/_hooks/exomem_retrieve_nudge.py`` (line references below are into
+``src/exomem/_hooks/evermatter_retrieve_nudge.py`` (line references below are into
 that file) against an ISOLATED corpus vault:
 
 - Inject mode is a payload upgrade on the same fire gate: with
@@ -9,12 +9,12 @@ that file) against an ISOLATED corpus vault:
   appends them under the ``KB routing stubs`` header (``_format_inject_block``;
   ``_STUB_HEADER``, whole-line bound ``_STUB_BLOCK_MAX_CHARS``).
 - Ladder order (``_gather_hits_with_lane``): REST is attempted ONLY when a key
-  resolves (``exomem_local_credentials.rest_lane``: the env, else the managed install's
+  resolves (``evermatter_local_credentials.rest_lane``: the env, else the managed install's
   ``service.env``, loopback-only for a file-sourced key); otherwise, with
   ``EXOMEM_RETRIEVE_INJECT_CLI`` truthy, the CLI rung runs.
 - CLI rung resolution (``_fetch_via_cli``): the hook locates
-  the executable via ``shutil.which("exomem") or shutil.which("kb")`` (line
-  295) — i.e. PATH lookup, NOT an EXOMEM_COMMAND env var — then runs
+  the executable via ``shutil.which("evermatter") or shutil.which("exomem") or
+  shutil.which("kb")`` — i.e. PATH lookup, NOT an EXOMEM_COMMAND env var — then runs
   ``<exe> ask_memory --detail compact --limit 3 --mode hybrid --json
   <prompt>`` (``INJECT_MODE``) with a wall-clock timeout of at most
   ``CLI_TIMEOUT_SECONDS``, bounded by the shared ``INJECT_BUDGET_SECONDS``. It
@@ -49,7 +49,7 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from exomem._hooks.exomem_retrieve_nudge import REMINDER
+from exomem._hooks.evermatter_retrieve_nudge import REMINDER
 from membench.trackc.hook_home import (
     SRC_DIR,
     HookHome,
@@ -58,7 +58,7 @@ from membench.trackc.hook_home import (
 )
 from membench.trackc.nudge_driver import HOOK_TIMEOUT_SECONDS, parse_fired
 
-#: Inject-block header, mirrored from exomem_retrieve_nudge.py ``_STUB_HEADER``.
+#: Inject-block header, mirrored from evermatter_retrieve_nudge.py ``_STUB_HEADER``.
 STUB_HEADER = "KB routing stubs"
 #: Reminder prefix: the bracketed header the hook's ``REMINDER`` opens with.
 REMINDER_PREFIX = REMINDER[: REMINDER.index("]") + 1]
@@ -91,7 +91,7 @@ class InjectionResult:
 
 def _gate_passes(prompt: str) -> bool:
     """Check the probe prompt against the hook's OWN gate predicates."""
-    from exomem._hooks import exomem_retrieve_nudge as nudge
+    from exomem._hooks import evermatter_retrieve_nudge as nudge
 
     if len(prompt.strip()) < 20:  # min-chars default (``EXOMEM_RETRIEVE_NUDGE_MIN_CHARS``)
         return False
@@ -163,13 +163,13 @@ def build_seeded_vault(workdir: Path | None = None, *, seed: int = 1) -> SeededV
     )
 
 
-def make_exomem_shim(bin_dir: Path) -> Path:
-    """An ``exomem`` executable for the hook's PATH lookup (``shutil.which`` in
-    ``_fetch_via_cli``) that runs
+def make_evermatter_shim(bin_dir: Path) -> Path:
+    """An ``evermatter`` executable for the hook's PATH lookup (``shutil.which``
+    in ``_fetch_via_cli`` asks for that name first) that runs
     THIS worktree's code in the test venv. Vault/profile env is inherited from
     the hook process (``_fetch_via_cli`` passes no explicit env)."""
     bin_dir.mkdir(parents=True, exist_ok=True)
-    shim = bin_dir / "exomem"
+    shim = bin_dir / "evermatter"
     shim.write_text(
         "#!/bin/sh\n"
         f'export PYTHONPATH="{SRC_DIR}"\n'
@@ -192,14 +192,14 @@ def run_injection(
 
     ``break_cli=True`` degrades the CLI rung the way the hook actually
     resolves it: the shim directory is left OFF PATH so
-    ``shutil.which("exomem"/"kb")`` finds nothing and the ladder
+    ``shutil.which("evermatter"/"exomem"/"kb")`` finds nothing and the ladder
     falls to the reminder-only floor. (There is no
     EXOMEM_COMMAND override in the shipped hook — resolution is PATH-based.)
     """
     state_home = Path(state_home)
     state_home.mkdir(parents=True, exist_ok=True)
     shim_dir = seeded.workdir / "bin"
-    make_exomem_shim(shim_dir)
+    make_evermatter_shim(shim_dir)
     path = "/usr/bin:/bin" if break_cli else f"{shim_dir}:/usr/bin:/bin"
     env = home.base_env(
         EXOMEM_HOOK_HOME=str(state_home),
@@ -210,7 +210,7 @@ def run_injection(
         **seeded.env,
     )
     # REST rung stays un-attempted: no key in the env, and the hook's
-    # service.env fallback (`exomem_local_credentials.rest_key`) is pointed at an empty file.
+    # service.env fallback (`evermatter_local_credentials.rest_key`) is pointed at an empty file.
     env.pop("EXOMEM_REST_API_KEY", None)
     env["EXOMEM_SERVICE_ENV"] = os.devnull
     ensure_isolated(env)
@@ -255,7 +255,7 @@ def run_injection(
 def rest_rung_stub() -> dict:
     """Documented stub for the REST rung (NOT run here: loopback availability
     in this sandbox is uncertain, and the hook only attempts REST when
-    a key resolves — ``_fetch_via_rest`` / ``exomem_local_credentials.rest_lane``).
+    a key resolves — ``_fetch_via_rest`` / ``evermatter_local_credentials.rest_lane``).
 
     To exercise it manually on a workstation with the local REST facade
     running, execute the returned ``user_command`` (single line): it starts
@@ -272,7 +272,7 @@ def rest_rung_stub() -> dict:
             "EXOMEM_HOOK_HOME=<isolated-home> bash -c 'printf %s "
             "\"{\\\"session_id\\\": \\\"rest-probe\\\", \\\"prompt\\\": "
             "\\\"<corpus source title>\\\"}\" | bash \"<isolated-home>/hooks/"
-            "exomem-retrieve-nudge.sh\"'"
+            "evermatter-retrieve-nudge.sh\"'"
         ),
         "contract": (
             "REST POST http://$EXOMEM_HOST:8765/api/ask_memory with "

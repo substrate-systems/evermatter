@@ -11,17 +11,17 @@ pointed at the benchmark base so no code path can reach the real
 Trusted temp root: the installer and the continuation checkpoint refuse
 directories whose ancestor chain is writable by another principal — on this
 host ``/tmp`` is sticky but owned by ``nobody``, which the walk in
-src/exomem/_hooks/exomem_continuation_checkpoint.py lines 1350-1379 rejects
+src/exomem/_hooks/evermatter_continuation_checkpoint.py lines 1350-1379 rejects
 (sticky is only trusted for root/self owners, line 1370-1373). Hook homes are
 therefore allocated under ``<repo>/.pytest-tmp`` (gitignored), whose ancestor
 chain is owner-writable only.
 
 Wiring contract asserted here (src/exomem/install_hook.py):
 - claude: config file is ``<home>/settings.json`` (lines 94-96); nudge entries
-  are ``bash "<hook_dir>/exomem-capture-nudge.sh"`` (Stop) and
-  ``bash "<hook_dir>/exomem-retrieve-nudge.sh"`` (UserPromptSubmit) for a
+  are ``bash "<hook_dir>/evermatter-capture-nudge.sh"`` (Stop) and
+  ``bash "<hook_dir>/evermatter-retrieve-nudge.sh"`` (UserPromptSubmit) for a
   custom hook dir (lines 135-137); continuation entries are
-  ``bash "<hook_dir>/exomem-continuation-checkpoint.sh" --client claude`` for
+  ``bash "<hook_dir>/evermatter-continuation-checkpoint.sh" --client claude`` for
   PreCompact (matcher "manual|auto"), SessionEnd (no matcher), SessionStart
   (matcher "compact|resume") (lines 44-49, 261-293).
 - codex: config file is ``<home>/hooks.json``; commands run the bundled Python
@@ -195,12 +195,12 @@ def _wiring_problems(home: HookHome, events: tuple[str, ...]) -> list[str]:
             problems.append(f"{event}: claude command should run the bash wrapper")
     # deployed files exist
     expected_files = [
-        "exomem_capture_nudge.py",
-        "exomem-capture-nudge.sh",
-        "exomem_retrieve_nudge.py",
-        "exomem-retrieve-nudge.sh",
-        "exomem_continuation_checkpoint.py",
-        "exomem-continuation-checkpoint.sh",
+        "evermatter_capture_nudge.py",
+        "evermatter-capture-nudge.sh",
+        "evermatter_retrieve_nudge.py",
+        "evermatter-retrieve-nudge.sh",
+        "evermatter_continuation_checkpoint.py",
+        "evermatter-continuation-checkpoint.sh",
     ]
     for name in expected_files:
         if not (home.hooks_dir / name).is_file():

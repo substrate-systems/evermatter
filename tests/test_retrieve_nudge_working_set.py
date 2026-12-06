@@ -1989,7 +1989,7 @@ def test_related_pages_render_as_a_list_the_agent_can_read_not_as_served_materia
 
 def _fresh_client_wide_stamp(home: Path) -> Path:
     """Another tab was nudged a moment ago."""
-    stamp = home / ".cache" / "evermatter-nudge" / "retrieve_global"
+    stamp = home / ".cache" / "exomem-nudge" / "retrieve_global"
     stamp.parent.mkdir(parents=True, exist_ok=True)
     stamp.write_text("0", encoding="utf-8")
     old = time.time() - 30
@@ -2184,7 +2184,7 @@ def test_a_resolved_block_without_the_reminder_leaves_the_client_wide_stamp(
     """The reviewer's p13: tab A's resolved block printed no reminder but
     moved the stamp, so tab B's unresolved block then lost its reminder."""
     home = tmp_path / "home"
-    stamp = home / ".cache" / "evermatter-nudge" / "retrieve_global"
+    stamp = home / ".cache" / "exomem-nudge" / "retrieve_global"
     _serve(monkeypatch, _packet())
 
     context_a = _context(_run(monkeypatch, capsys, _event(session_id="tab-a"), home))
@@ -2211,7 +2211,7 @@ def test_stub_mode_still_stamps_every_printed_reminder(
     monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "1")
     monkeypatch.setattr(hook, "_gather_hits_with_lane", lambda prompt: ([], "none"))
     home = tmp_path / "home"
-    stamp = home / ".cache" / "evermatter-nudge" / "retrieve_global"
+    stamp = home / ".cache" / "exomem-nudge" / "retrieve_global"
 
     context = _context(_run(monkeypatch, capsys, _event(session_id="stub-tab"), home))
 

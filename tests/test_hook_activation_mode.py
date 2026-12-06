@@ -379,7 +379,7 @@ def test_installed_capture_and_continuation_keep_same_session_in_separate_homes(
             check=True,
         )
         assert result.stdout == ""
-        state = home / ".cache" / "evermatter-nudge" / f"episode_{session}"
+        state = home / ".cache" / "exomem-nudge" / f"episode_{session}"
         assert json.loads(state.read_text())["substantive_since_record"] == 0
         compact = next(item for item in report["installed"] if item["event"] == "PreCompact")
         result = subprocess.run(
@@ -592,6 +592,41 @@ def test_managed_refresh_refuses_binding_to_another_profile(tmp_path):
     assert not (tmp_path / "other-profile").exists()
 
 
+def test_a_mode_switch_prunes_refresh_entries_wired_under_the_previous_names(tmp_path):
+    # A profile installed before the rename holds the refresh argv under the old
+    # script names; `_is_refresh_entry` matches the whole argv, so the prune list
+    # must be rendered under each name the entries were wired with.
+    profile = tmp_path / "profile"
+    settings = profile / "settings.json"
+    installer.install_hook(
+        hook_dir=profile / "hooks",
+        settings_path=settings,
+        activation_mode="mcp",
+        refresh_bindings=("evermatter",),
+    )
+    settings.write_text(
+        settings.read_text()
+        .replace("evermatter_retrieve_nudge", "exomem_retrieve_nudge")
+        .replace("evermatter-retrieve-nudge", "exomem-retrieve-nudge")
+        .replace("evermatter_continuation_checkpoint", "exomem_continuation_checkpoint")
+        .replace("evermatter-continuation-checkpoint", "exomem-continuation-checkpoint")
+    )
+    installer.install_hook(
+        hook_dir=profile / "hooks",
+        settings_path=settings,
+        activation_mode="working-set",
+    )
+    config = json.loads(settings.read_text())
+    commands = [
+        hook.get("command", "")
+        for groups in config["hooks"].values()
+        for group in groups
+        for hook in group["hooks"]
+    ]
+    assert not any("--refresh-event" in command for command in commands)
+    assert not (profile / "hooks" / retrieve.REFRESH_METADATA_NAME).exists()
+
+
 def test_repeated_installs_keep_two_named_codex_homes_bound(tmp_path):
     hooks = tmp_path / "shared"
     homes = [tmp_path / "codex-one", tmp_path / "codex-two"]
@@ -668,7 +703,7 @@ def test_hook_logs_do_not_persist_turn_content(monkeypatch, tmp_path, module, ki
         module._log(private)
     finally:
         os.umask(old)
-    log = home / f"exomem-{kind}-nudge.log"
+    log = home / f"evermatter-{kind}-nudge.log"
     assert private not in log.read_text()
     assert "synthetic-hook-secret" not in log.read_text()
     if os.name != "nt":
@@ -698,7 +733,7 @@ def test_installer_refuses_unsafe_selected_state_before_deployment(monkeypatch, 
     elif unsafe == "linked-cache":
         cache.symlink_to(tmp_path, target_is_directory=True)
     else:
-        state = cache / "evermatter-nudge"
+        state = cache / "exomem-nudge"
         state.mkdir(parents=True, mode=0o700)
         (state / "pending-restart").symlink_to(target)
     with pytest.raises(OSError):
@@ -720,7 +755,7 @@ def test_installer_refuses_unsafe_selected_state_before_deployment(monkeypatch, 
 )
 def test_nudge_writers_refuse_redirected_state(monkeypatch, tmp_path, writer, link):
     home = tmp_path / "state"
-    state = home / ".cache" / "evermatter-nudge"
+    state = home / ".cache" / "exomem-nudge"
     state.mkdir(parents=True, mode=0o700)
     monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
     monkeypatch.setenv("EXOMEM_RETRIEVE_INJECT", "mcp")
@@ -769,7 +804,7 @@ def test_fresh_mcp_codex_capture_checks_live_capabilities_without_restart_wait(
         hook_home=home,
         activation_mode="mcp",
     )
-    marker = home / ".cache" / "evermatter-nudge" / "pending-restart"
+    marker = home / ".cache" / "exomem-nudge" / "pending-restart"
     assert not marker.exists()
     marker.parent.mkdir(parents=True, exist_ok=True)
     marker.write_text("old-marker")
@@ -844,7 +879,7 @@ def test_non_mcp_installs_keep_restart_gate(tmp_path, monkeypatch, mode):
         settings_path=home / "hooks.json",
         activation_mode=mode,
     )
-    marker = home / ".cache" / "evermatter-nudge" / "pending-restart"
+    marker = home / ".cache" / "exomem-nudge" / "pending-restart"
     assert marker.exists()
     monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
     if mode:
@@ -891,8 +926,8 @@ def test_runtime_writers_refuse_unsafe_state_chain(monkeypatch, tmp_path, module
     else:
         cache.symlink_to(target, target_is_directory=True)
     monkeypatch.setenv("EXOMEM_HOOK_HOME", str(home))
-    module._touch(cache / "evermatter-nudge" / "s")
-    assert not (cache / "evermatter-nudge").exists()
+    module._touch(cache / "exomem-nudge" / "s")
+    assert not (cache / "exomem-nudge").exists()
 
 
 def test_log_metadata_does_not_accept_arbitrary_lane_content(monkeypatch, tmp_path):

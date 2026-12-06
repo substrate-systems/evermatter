@@ -485,9 +485,9 @@ def hook_push(event: Mapping) -> str:
 def _fallback_push() -> str:
     """The retrieve hook's own text for a working-set ladder that reached nothing."""
 
-    from exomem._hooks import exomem_retrieve_nudge
+    from exomem._hooks import evermatter_retrieve_nudge
 
-    return exomem_retrieve_nudge._MCP_ACTIVATION  # noqa: SLF001 - the hook's own fallback constant
+    return evermatter_retrieve_nudge._MCP_ACTIVATION  # noqa: SLF001 - the hook's own fallback constant
 
 
 def classify(

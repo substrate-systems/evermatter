@@ -4656,10 +4656,11 @@ def _check_unattended_upgrade() -> DoctorCheck:
 def _check_legacy_tool_references() -> DoctorCheck:
     """Warn about permission rules and hooks of the user's that no server answers any more.
 
-    A rule that names `mcp__exomem__` matches while the client holds an `evermatter` server, and one
-    that names the plugin's `mcp__plugin_exomem_exomem__` matches while an `evermatter` plugin is
-    enabled. Each is dead once nothing answers it. A warning, never a failure: the install works
-    either way. Read-only; setup never edits what the user wrote.
+    A rule that names `client_config.LEGACY_TOOL_PREFIX` matches while the client holds a
+    `client_config.LEGACY_SERVER_NAME` server, and one that names
+    `client_config.LEGACY_PLUGIN_TOOL_PREFIX` matches while a `client_config.LEGACY_SERVER_NAME`
+    plugin is enabled. Each is dead once nothing answers it. A warning, never a failure: the
+    install works either way. Read-only; setup never edits what the user wrote.
     """
     from . import client_config
     from .install_skill import client_home
@@ -4685,10 +4686,11 @@ def _check_legacy_tool_references() -> DoctorCheck:
             "migration.tool_prefix",
             "pass",
             f"checked {checked}: no permission rule or hook there names "
-            f"`{client_config.LEGACY_TOOL_PREFIX}` in a client without an `evermatter` server, or "
-            f"`{client_config.LEGACY_PLUGIN_TOOL_PREFIX}` in a Claude Code without an `evermatter` "
-            "plugin. A rule that still names one matches that server or plugin. "
-            "Rules kept anywhere else are not read.",
+            f"`{client_config.LEGACY_TOOL_PREFIX}` in a client without an "
+            f"`{client_config.LEGACY_SERVER_NAME}` server, or "
+            f"`{client_config.LEGACY_PLUGIN_TOOL_PREFIX}` in a Claude Code without an "
+            f"`{client_config.LEGACY_SERVER_NAME}` plugin. A rule that still names one matches "
+            "that server or plugin. Rules kept anywhere else are not read.",
         )
     listed = "; ".join(f"{ref.kind} {ref.name} in {ref.path}" for ref in dead)
     return _check(

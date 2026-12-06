@@ -18,7 +18,7 @@ Three properties make this corpus a yardstick rather than a description of a run
 3. **No turn names the store or the act of storing.** :data:`STORE_BEARING_RE`
    pins that vocabulary and :func:`assert_no_store_bearing_utterance` runs at
    corpus construction *and* at scenario load. The sibling regex is
-   ``_KB_BEARING_RE`` in ``src/exomem/_hooks/exomem_retrieve_nudge.py`` (line 83),
+   ``_KB_BEARING_RE`` in ``src/exomem/_hooks/evermatter_retrieve_nudge.py`` (line 83),
    and it is deliberately **not** reused: it matches ``earlier``, ``previous``,
    ``history`` and ``decision``, which are exactly the ordinary working language
    this family exists to measure. Borrowing it would have refused the corpus for

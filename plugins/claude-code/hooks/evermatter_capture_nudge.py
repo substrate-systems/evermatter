@@ -918,7 +918,8 @@ def _workflow_episode(tools: list[dict]) -> str | None:
 
 def _episode_state_path(session_id: str) -> Path:
     key = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id)[:120]
-    return _hook_home() / ".cache" / "evermatter-nudge" / f"episode_{key}"
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
+    return _hook_home() / ".cache" / "exomem-nudge" / f"episode_{key}"
 
 
 _EPISODE_STATE_DEFAULT = {
@@ -1234,7 +1235,8 @@ def _note_continuation_record(session_id: str, tools: list[dict]) -> None:
 
 
 def _pending_restart_marker() -> Path:
-    return _hook_home() / ".cache" / "evermatter-nudge" / PENDING_RESTART_MARKER
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
+    return _hook_home() / ".cache" / "exomem-nudge" / PENDING_RESTART_MARKER
 
 
 def _evermatter_tool_seen(tools: list[dict]) -> bool:
@@ -1269,7 +1271,8 @@ def _restart_pending(tools: list[dict]) -> bool:
 
 def _cooldown_ok(session_id: str, cooldown: int) -> tuple[bool, Path]:
     """Per-session timestamp file (mtime-based, so we never parse content)."""
-    state_dir = _hook_home() / ".cache" / "evermatter-nudge"
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
+    state_dir = _hook_home() / ".cache" / "exomem-nudge"
     key = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")[:128]
     stamp = state_dir / key
     try:
@@ -1308,7 +1311,8 @@ def _pending_reminder_path(session_id: str) -> Path:
     digest = hashlib.sha256(
         f"{_hook_client()}\0{session_id}".encode("utf-8", "surrogatepass")
     ).hexdigest()[:32]
-    return _hook_home() / ".cache" / "evermatter-nudge" / f"pending_{digest}"
+    # Keeps the pre-rename name; a separate change renames the state directories with migration.
+    return _hook_home() / ".cache" / "exomem-nudge" / f"pending_{digest}"
 
 
 def _defer_reminder(session_id: str) -> bool:

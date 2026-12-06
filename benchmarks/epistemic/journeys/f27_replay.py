@@ -147,7 +147,7 @@ def is_structured_write(tool: str, arguments: dict | None) -> bool:
     is: a ``preview`` call is no write there, and none here.
     """
 
-    from exomem._hooks.exomem_capture_nudge import _successful_kb_write
+    from exomem._hooks.evermatter_capture_nudge import _successful_kb_write
 
     return tool in STRUCTURED_WRITE_TOOLS and _successful_kb_write(
         {"name": tool, "input": arguments or {}}
@@ -662,7 +662,7 @@ def _capture_nudge_prefix() -> str:
     one that never nudged at all.
     """
 
-    from exomem._hooks.exomem_capture_nudge import REMINDER_SHORT
+    from exomem._hooks.evermatter_capture_nudge import REMINDER_SHORT
 
     return REMINDER_SHORT.split("]", 1)[0] + "]"
 
