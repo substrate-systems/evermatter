@@ -72,6 +72,7 @@ Extraction facts, which move to the prior page with the old text on a reprocess:
 
 - `asr_hints`: the applied terms, in order;
 - `asr_hints_dropped`: how many candidates did not fit;
+- `asr_hints_withheld`: how many catalogue names were withheld because other people read their pages (decision 8);
 - `asr_hints_state`: `applied`, `none` (no term applies to this recording), `disabled` (budget 0), `unsupported` (engine or artifact) or `vocabulary_unreadable` (the snapshot could not be read; decoding went on with the recording's own terms);
 - `asr_hints_vocabulary`: a digest of the vocabulary versions read.
 
