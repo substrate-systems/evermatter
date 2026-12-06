@@ -84,6 +84,12 @@ SETTLING = ("warming", "degraded", "notice")
 #: The settle wait's own bound, beside the search wait's: the derivation a store-mode activation leaves
 #: can take as long as a cold search index, and a call that outlasts it plays no case on a partial recall.
 RECALL_SETTLE_SECONDS = 40 * 60
+#: How long the served copy must stay unchanged, with no request in flight, before the first case: three of the
+#: store thread's 60 s edit-back passes. A copy's views carry the source machine's file identities, so the
+#: first pass re-stamps every view, and it waits while requests arrive; settled recall does not mean it ran.
+QUIET_SECONDS = 180
+QUIET_POLL_SECONDS = 10
+QUIET_BOUND_SECONDS = 30 * 60
 #: The operational family that would register this suite's scoring for comparative runs. None is registered,
 #: so a run plays one arm: the canonical rule holds comparative execution until a family is released.
 FAMILY: str | None = None
@@ -91,6 +97,31 @@ FAMILY: str | None = None
 
 class ServeError(RuntimeError):
     """The arm's server did not start, settle or list its tools; the call plays none of the arm's cases."""
+
+
+def wait_until_copy_quiet(
+    work: Path,
+    *,
+    quiet: float = QUIET_SECONDS,
+    poll: float = QUIET_POLL_SECONDS,
+    bound: float = QUIET_BOUND_SECONDS,
+) -> dict:
+    """Send nothing until no file that a case must leave alone has changed for ``quiet`` seconds.
+
+    It reads changes as the case check does (``state.case_changes``), so the server's own background
+    writes to the served copy, such as the store thread's view census and derivation, land before the
+    settled snapshot and not inside a case. Returns the seconds waited and how many polls saw a change.
+    """
+    started = time.monotonic()
+    last, since, moved = state.snapshot(work), started, 0
+    while time.monotonic() - since < quiet:
+        if time.monotonic() - started > bound:
+            raise ServeError(f"the served copy kept changing for {bound:g} s after recall settled")
+        time.sleep(poll)
+        now = state.snapshot(work)
+        if state.case_changes(last, now):
+            last, since, moved = now, time.monotonic(), moved + 1
+    return {"seconds": round(time.monotonic() - started, 1), "changing_polls": moved}
 
 
 async def wait_until_search_answers(
@@ -355,6 +386,7 @@ def serve(arm: dict, work: Path, record_: dict) -> Iterator[Serving]:
         if not tools["read"]:
             raise ServeError("the server lists no read-only tool")
         record_["tools"] = tools
+        record_["quiet"] = wait_until_copy_quiet(work)
         block = None
         if arm["surface"] == "shipped":
             block = work / "custom-instructions.txt"

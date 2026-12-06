@@ -409,12 +409,27 @@ def _play(case_id: str, arm_dir: Path, serving: run.Serving) -> dict:
     )
 
 
-@pytest.mark.parametrize(
-    ("declared", "command"), [("subscription", "claude"), (None, "harness")]
-)
-def test_a_case_session_bills_the_source_the_run_declares(
-    tmp_path, monkeypatch, declared, command
-):
+def test_the_first_case_waits_for_the_servers_own_writes_after_recall_settles(tmp_path: Path):
+    """Fails when a store write the server makes on its own after recall settles lands inside the first case."""
+    import threading
+
+    work = tmp_path / "work"
+    store = _write(work / "exomem-state" / "state" / "v" / "collections.sqlite", "settled rows")
+    snapshot_at_start = state.snapshot(work)
+    late = threading.Timer(0.1, lambda: store.write_text("rows the view census re-stamped"))
+    late.start()
+
+    waited = run.wait_until_copy_quiet(work, quiet=0.4, poll=0.05, bound=5)
+    late.join()
+
+    assert waited["changing_polls"] >= 1
+    assert state.case_changes(snapshot_at_start, state.snapshot(work)) == [
+        "state/state/v/collections.sqlite"
+    ]
+
+
+@pytest.mark.parametrize(("declared", "command"), [("subscription", "claude"), (None, "harness")])
+def test_a_case_session_bills_the_source_the_run_declares(tmp_path, monkeypatch, declared, command):
     """Fails when a run declared on the subscription still starts its sessions through the credits launcher."""
     started: list[list[str]] = []
 
