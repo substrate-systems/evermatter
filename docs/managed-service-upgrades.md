@@ -773,10 +773,10 @@ waited out.
 
 `applicable` is true on a standby and on a worker promoted from one. A process that
 is neither, such as a Cloud cell, a one-worker service or a cold-started worker,
-never hands over to a replacement. It reports `"applicable": false`, an empty
+never took over from another worker. It reports `"applicable": false`, an empty
 `components` object and `cutover_ready` false. That says only that the process has
-no cutover. Its own warm-up still shows in the readiness `reasons` and `retrieval`
-fields.
+no cutover to report. Its retrieval warm-up shows in the readiness `reasons` and
+`retrieval` fields. Write admission is not reported here.
 
 Adoption is what makes the promoted worker's first governed write incremental:
 it proves the inherited sidecar against disk and makes that checkpoint this
