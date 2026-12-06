@@ -68,6 +68,12 @@ _STORE_WITH_LEASE = Declaration(VaultAccess.STORE, lease=True)
 _ROLLBACK = "Run `evermatter store-mode rollback` to return the pages to files, then run this command again."
 
 
+_GOVERNANCE_SCHEMA_KEPT = (
+    "Store mode keeps no governance catalog, so no governance migration applies to a store-mode vault. "
+    "Run `evermatter governance-schema status` to see the schema the vault holds."
+)
+
+
 def _pages(remedy: str = _ROLLBACK) -> Declaration:
     """A command that works on pages outside the service. Without a service tool for its job, the owner rolls back."""
     return Declaration(VaultAccess.PAGES, remedy)
@@ -146,10 +152,11 @@ ACCESS: dict[str, Declaration] = {
     "intake": _NONE,
     # Reads the governance store and its custody, not pages.
     "governance-schema status": _NONE,
-    # Walks the vault's Markdown to build the catalogue that the target holds.
-    "governance-schema plan-migration": _pages(),
-    "governance-schema stage-migration": _pages(),
-    "governance-schema commit-migration": _pages(),
+    # Walks the vault's Markdown to build the catalogue of governance schema 4. Store mode admits no such catalog
+    # (design D8), so the migration has no job on a store-mode vault.
+    "governance-schema plan-migration": _retired(_GOVERNANCE_SCHEMA_KEPT),
+    "governance-schema stage-migration": _retired(_GOVERNANCE_SCHEMA_KEPT),
+    "governance-schema commit-migration": _retired(_GOVERNANCE_SCHEMA_KEPT),
     # Restore and downmigrate rewrite the governance store from its own backup, not from pages.
     "governance-schema restore-migration-backup": _NONE,
     "governance-schema downmigrate": _NONE,
@@ -163,7 +170,11 @@ ACCESS: dict[str, Declaration] = {
     ),
     "collections create": _retired("Call `manage_memory` with operation `records.create` to create the collection."),
     "collections rollback": _pages(),
-    "collections migrate": _pages(),
+    # The service imports a file collection into a store-mode vault's collection store itself.
+    "collections migrate": _retired(
+        "Call `inspect_memory` with operation `maintenance.collections` to preview the import. "
+        "Call `manage_memory` with the same operation, the preview's plan_id and a why to apply it.",
+    ),
     # It reads the collections' pages to export them.
     "collections export": _SELF_FENCED_READS_PAGES,
     # It converts collections inside the live store; a plan that needs the migration step blocks itself in store mode

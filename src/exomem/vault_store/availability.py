@@ -115,7 +115,7 @@ def require_no_governance_catalog(vault_root: Path) -> None:
         raise connection.CollectionStoreError(
             GOVERNANCE_CATALOG,
             "this vault's governance store is at schema v4, and store mode admits no enrolled governance "
-            f"catalog until the catalog repair ships: keep the pages in files ({ROLLBACK} on a store-mode "
+            f"catalog: keep the pages in files ({ROLLBACK} on a store-mode "
             "vault), or, as a destructive rollback with the service offline, run "
             "`evermatter governance-schema status`, then `evermatter governance-schema downmigrate` with "
             "the activation state digest it shows")

@@ -491,6 +491,8 @@ def preflight(vault_root: Path) -> dict:
         "binaries": owned[ownership.Ownership.BINARY],
         "skipped": _skipped_report(skipped),
     }
+    if waiting := file_collections_notice(vault_root):
+        report["file_collections"] = waiting
     # The dry run derives nothing, so it cannot say how far the graph or reference sidecar trails the files.
     report["graph_sidecar"] = {
         "checked": False,
@@ -592,6 +594,31 @@ def _skipped_report(skipped: list[ownership.Skipped]) -> dict[str, int]:
     return dict(Counter(item.reason.value for item in skipped))
 
 
+def file_collections_notice(vault_root: Path) -> dict | None:
+    """The file collections that stay in files through the switch, and the operation that moves them after it.
+
+    A notice, not a refusal: `collections migrate` moves every collection or none, so one blocked collection
+    would keep the vault in file mode, and the service's import moves each one after the switch.
+    """
+    from ..collection_store import cutover
+    from ..collection_store import preflight as collection_preflight
+
+    after = f"After the switch, {cutover.FILE_COLLECTION_REMEDY}."
+    try:
+        _, pending, _ = collection_preflight.candidates(vault_root)
+    except OpError as error:
+        # Another state root's fence hides the ownership proof; the service's first start here takes it over.
+        return {"outcome": "the file collections waiting in files are unknown", "checked": False,
+                "reason": str(error), "next": after}
+    if not pending:
+        return None
+    return {
+        "outcome": f"{len(pending)} file collection(s) stay in files through the switch",
+        "waiting": [manifest.path for manifest in pending],
+        "next": after,
+    }
+
+
 def _require_sidecars(vault_root: Path) -> None:
     """Refuse when a sidecar that staging copies is not at its schema version; the reference sidecar is not copied."""
     sidecars = (
@@ -659,7 +686,7 @@ def apply_route(vault_root: Path, *, why: str, aliases_from: Path | None = None)
     if not isinstance(why, str) or not why.strip():
         raise ValueError("a store-mode migration needs a reason")
     root = Path(vault_root).resolve()
-    preflight(root)
+    notice = preflight(root).get("file_collections")
     result = admission.store_mode_route(
         root,
         "store-mode migrate",
@@ -668,7 +695,8 @@ def apply_route(vault_root: Path, *, why: str, aliases_from: Path | None = None)
     refresh_review_advice(root, result)
     # What the replica says once the hand-back ran: "store" means that a file-mode start on another
     # state root now refuses.
-    return {**result, "vault_marker": marker.read_replica(root).state}
+    return {**result, "vault_marker": marker.read_replica(root).state,
+            **({"file_collections": notice} if notice else {})}
 
 
 def refresh_review_advice(root: Path, result: dict) -> None:
