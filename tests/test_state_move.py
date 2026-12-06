@@ -1,14 +1,16 @@
 """`evermatter move-state`: the one command that renames the machine-local state to the new product name.
 
-Every test builds the machine layout in a temporary HOME and XDG tree and runs the real command, so no
-test reaches the real state home, the real config file or the real service. The Windows layout has no
-test here: it needs a Windows host.
+Every test builds the machine layout in a temporary HOME and state tree and runs the real command, so no
+test reaches the real state home, the real config file or the real service. The Windows layout is planned
+on any host by replacing `machine_paths.system`; its renames and junctions need a Windows host.
 """
 
 from __future__ import annotations
 
 import fcntl
+import importlib.util
 import os
+import pwd
 import shutil
 import signal
 import stat
@@ -19,11 +21,13 @@ from pathlib import Path
 import pytest
 
 from exomem import __main__ as cli
-from exomem import local_import, machine_paths, mode, state_paths
+from exomem import local_import, logging_config, machine_paths, mode, state_move, state_paths
+from exomem.governance import authorization_custody
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="the POSIX layout; Windows needs its own host")
 
-REPO_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+ROOT = Path(__file__).resolve().parents[1]
+PWSH = shutil.which("pwsh")
 
 
 @dataclass
@@ -49,23 +53,24 @@ class Machine:
 @pytest.fixture
 def machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Machine:
     home = tmp_path / "home"
-    base = tmp_path / "xdg-state"
-    home.mkdir()
-    base.mkdir()
+    base = home / ".local" / "state"  # the default place, which the custody root also uses
+    base.mkdir(parents=True)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("XDG_STATE_HOME", str(base))
     # An empty config home: the command finds no service unit, so it never reaches a service manager.
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
     monkeypatch.delenv("EXOMEM_CONFIG_PATH", raising=False)
+    monkeypatch.setattr(machine_paths, "system", lambda: "linux")
     return Machine(home, base)
 
 
-def _install_old_layout(machine: Machine) -> None:
+def _install_old_layout(machine: Machine, *, journals: bool = True) -> None:
     layout = machine.old()
     (layout["state"] / "mutation-locks").mkdir(parents=True)
     (layout["state"] / "marker").write_text("index data", encoding="utf-8")
-    layout["journals"].mkdir()
-    (layout["journals"] / "import.jsonl").write_text("journal", encoding="utf-8")
+    if journals:
+        layout["journals"].mkdir()
+        (layout["journals"] / "import.jsonl").write_text("journal", encoding="utf-8")
     layout["config"].parent.mkdir()
     layout["config"].write_text('{"mode": "quiet"}', encoding="utf-8")
 
@@ -74,26 +79,27 @@ def _readers() -> dict[str, Path]:
     """Where each reader looks right now: the state root, the import journals and the mode config."""
     return {
         "state": state_paths.platform_default_state_root(),
-        "journals": local_import._journal_dir(),
+        "journals": machine_paths.resolved_journal_folder(machine_paths.LOCAL_IMPORT_JOURNALS),
         "config": mode.config_path(),
     }
 
 
-def test_move_then_undo_sends_every_reader_to_the_new_then_the_old_paths(
+def test_move_leaves_links_that_reach_the_moved_data_and_undo_restores_the_old_layout(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The command renames the state home, the journals and the mode config; readers follow, and `--undo` reverses it."""
+    """Readers follow the move; a stale path such as an old service pin reaches the same data; `--undo` reverses it."""
     _install_old_layout(machine)
     assert _readers() == machine.old()
 
     assert cli.main(["move-state"]) == 0
-    moved = capsys.readouterr().out
-    assert moved.startswith("Moved 2 location(s)")
+    assert capsys.readouterr().out.startswith("Moved 2 location(s)")
     assert _readers() == machine.new()
-    assert (machine.new()["state"] / "marker").read_text(encoding="utf-8") == "index data"
-    assert (machine.new()["journals"] / "import.jsonl").read_text(encoding="utf-8") == "journal"
     assert mode.read_config() == {"mode": "quiet"}
-    assert not (machine.home / ".exomem").exists()  # the emptied config folder goes with the move
+    # The old state root path, which a service pin or an older release still names, reaches the moved store.
+    assert (machine.old()["state"] / "marker").read_text(encoding="utf-8") == "index data"
+    assert os.path.realpath(machine.old()["state"]) == os.path.realpath(machine.new()["state"])
+    mode.write_mode("performance")  # an atomic replace through the link lands in the moved folder
+    assert (machine.old()["config"]).read_text(encoding="utf-8") == machine.new()["config"].read_text(encoding="utf-8")
 
     assert cli.main(["move-state"]) == 0
     assert capsys.readouterr().out.startswith("Nothing to move")
@@ -101,20 +107,71 @@ def test_move_then_undo_sends_every_reader_to_the_new_then_the_old_paths(
     assert cli.main(["move-state", "--undo"]) == 0
     capsys.readouterr()
     assert _readers() == machine.old()
-    assert mode.read_config() == {"mode": "quiet"}
+    assert mode.read_config()["mode"] == "performance"
+    for name in (machine.state_home_base / "exomem", machine.home / ".exomem"):
+        assert name.is_dir() and not name.is_symlink()
+    assert not os.path.lexists(machine.state_home_base / "evermatter")
+    assert not os.path.lexists(machine.home / ".evermatter")
 
 
-def test_dry_run_lists_the_moves_and_changes_nothing(machine: Machine, capsys: pytest.CaptureFixture[str]) -> None:
+def test_an_unmoved_machine_keeps_every_old_location_when_an_import_creates_its_journal_folder(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Creating a folder under one name never flips the others: the store, the logs and the custody root stay put."""
+    _install_old_layout(machine, journals=False)
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: type("Account", (), {"pw_dir": str(machine.home)})())
+    before = (
+        state_paths.platform_default_state_root(),
+        logging_config._user_log_dir(),
+        authorization_custody._standalone_host_control_root(),
+    )
+
+    journals = local_import._journal_dir()
+
+    assert journals == machine.old()["journals"]
+    assert before == (machine.old()["state"], machine.state_home_base / "exomem" / "logs",
+                      machine.state_home_base / "exomem" / "standalone-host-control-v1")
+    assert (
+        state_paths.platform_default_state_root(),
+        logging_config._user_log_dir(),
+        authorization_custody._standalone_host_control_root(),
+    ) == before
+    assert not os.path.lexists(machine.state_home_base / "evermatter")
+
+
+def test_an_old_state_home_that_is_a_link_moves_as_a_link_and_back(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A state home kept on another disk through a link: the link is renamed, the data stays where it is."""
+    elsewhere = tmp_path / "other-disk" / "exomem-state"
+    (elsewhere / "state").mkdir(parents=True)
+    (elsewhere / "state" / "marker").write_text("index data", encoding="utf-8")
+    (machine.state_home_base / "exomem").symlink_to(elsewhere)
+
+    assert cli.main(["move-state"]) == 0
+    capsys.readouterr()
+    assert _readers()["state"] == machine.new()["state"]
+    assert os.path.realpath(machine.new()["state"]) == str(elsewhere / "state")
+    assert (machine.old()["state"] / "marker").read_text(encoding="utf-8") == "index data"
+
+    assert cli.main(["move-state", "--undo"]) == 0
+    assert _readers()["state"] == machine.old()["state"]
+    assert os.readlink(machine.state_home_base / "exomem") == str(elsewhere)
+    assert not os.path.lexists(machine.state_home_base / "evermatter")
+
+
+def test_dry_run_lists_the_moves_and_the_service_action_and_changes_nothing(
+    machine: Machine, capsys: pytest.CaptureFixture[str]
+) -> None:
     _install_old_layout(machine)
 
     assert cli.main(["move-state", "--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "Would move 2 location(s)" in out
     assert str(machine.old()["state"].parent) in out
+    assert "service: none installed" in out
     assert _readers() == machine.old()
 
 
-def test_it_refuses_and_moves_nothing_when_the_old_and_new_names_both_exist(
+def test_it_refuses_and_shows_what_each_name_holds_when_both_exist(
     machine: Machine, capsys: pytest.CaptureFixture[str]
 ) -> None:
     _install_old_layout(machine)
@@ -123,26 +180,35 @@ def test_it_refuses_and_moves_nothing_when_the_old_and_new_names_both_exist(
     assert cli.main(["move-state"]) == 2
     refusal = capsys.readouterr().err
     assert refusal.startswith("Nothing moved.")
-    assert str(machine.old()["state"].parent) in refusal
-    assert str(machine.new()["state"].parent) in refusal
+    assert f"{machine.old()['state'].parent}: a folder with 5 entries" in refusal
+    assert f"{machine.new()['state'].parent}: a folder with 1 entries" in refusal
     assert (machine.old()["state"] / "marker").exists()
-    assert machine.old()["config"].exists()
     assert not machine.new()["config"].exists()
 
 
-def test_a_failure_after_the_first_rename_puts_that_location_back(
-    machine: Machine, capsys: pytest.CaptureFixture[str]
+def test_a_link_that_cannot_be_made_rolls_every_location_back(
+    machine: Machine, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A file where the new config folder must go fails the second rename; the state home is not left half-moved."""
+    """Without its link an old path would reach nothing, so the second location's failure undoes the first."""
     _install_old_layout(machine)
-    (machine.home / ".evermatter").write_text("in the way", encoding="utf-8")
+    real_symlink, calls = os.symlink, []
 
-    assert cli.main(["move-state"]) == 1
+    def symlink(target: str, link: str) -> None:
+        calls.append(link)
+        if len(calls) == 2:
+            raise OSError(28, "No space left on device")
+        real_symlink(target, link)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "symlink", symlink)
+        assert cli.main(["move-state"]) == 1
     report = capsys.readouterr().err
-    assert report.startswith("Not moved:")
-    assert "rolled back" in report and "state directory" in report
-    assert "FAILED" in report and "mode config" in report
+    assert report.startswith("Rolled back, nothing is moved:")
+    assert "rolled back" in report and "FAILED" in report
     assert _readers() == machine.old()
+    for name in (machine.state_home_base / "exomem", machine.home / ".exomem"):
+        assert name.is_dir() and not name.is_symlink()
+    assert not os.path.lexists(machine.state_home_base / "evermatter")
     assert (machine.old()["state"] / "marker").read_text(encoding="utf-8") == "index data"
 
 
@@ -156,35 +222,113 @@ def test_it_refuses_while_another_process_holds_a_lock_in_the_state_directory(
         held.flush()
         fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-        assert cli.main(["move-state"]) == 1
+        assert cli.main(["move-state"]) == 2
         assert str(lock) in capsys.readouterr().err
     assert _readers() == machine.old()
 
 
-def test_readers_keep_the_old_paths_while_only_the_old_names_exist(machine: Machine) -> None:
+@pytest.mark.skipif(not os.path.isdir("/proc"), reason="the process check reads /proc on Linux")
+def test_it_refuses_while_a_process_works_inside_a_location(machine: Machine, capsys: pytest.CaptureFixture[str]) -> None:
     _install_old_layout(machine)
-
+    worker = subprocess.Popen(["sleep", "60"], cwd=machine.old()["state"])
+    try:
+        assert cli.main(["move-state"]) == 2
+        assert f"pid {worker.pid} (sleep)" in capsys.readouterr().err
+    finally:
+        worker.kill()
+        worker.wait()
     assert _readers() == machine.old()
-    assert mode.read_config() == {"mode": "quiet"}
-    assert state_paths.state_store_root() == Path(os.environ["EXOMEM_STATE_ROOT"])  # the explicit setting still wins
 
 
 def test_readers_use_the_new_paths_on_a_fresh_machine(machine: Machine) -> None:
     assert _readers() == machine.new()
 
 
-@pytest.mark.parametrize("existing", ["neither", "old", "new", "both"])
-def test_the_shell_state_home_agrees_with_the_package_resolver(machine: Machine, existing: str) -> None:
-    """`exomem_state_home` is a shell mirror of `machine_paths.resolve`; the two must pick the same directory."""
-    for name in {"old": ["exomem"], "new": ["evermatter"], "both": ["exomem", "evermatter"]}.get(existing, []):
-        (machine.state_home_base / name).mkdir()
+def test_the_windows_layout_moves_the_state_home_and_then_its_nested_journals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """platformdirs nests the journals under the product name twice; the machine-wide config folder never moves."""
+    local = tmp_path / "AppData" / "Local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    monkeypatch.setattr(machine_paths, "system", lambda: "windows")
+
+    forward = {move.key: (move.found, move.src, move.dst) for move in state_move.plan()}
+    undo = [move.key for move in state_move.plan(undo=True)]
+
+    assert list(forward) == ["state-home", "journals:local-imports", "journals:cloud-imports"]
+    assert forward["state-home"] == (local / "exomem", local / "exomem", local / "evermatter")
+    assert forward["journals:local-imports"] == (
+        local / "exomem" / "exomem" / "local-imports",
+        local / "evermatter" / "exomem" / "local-imports",  # reached under the new name once the state home moved
+        local / "evermatter" / "evermatter" / "local-imports",
+    )
+    assert undo == ["journals:cloud-imports", "journals:local-imports", "state-home"]
+
+
+def _load_hook(name: str):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "src" / "exomem" / "_hooks" / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+MIRROR_STATES = ["fresh", "old", "new", "both", "moved", "old-config-only"]
+
+
+def _build(machine: Machine, state: str) -> None:
+    base = machine.state_home_base
+    if state in ("old", "both"):
+        (base / "exomem").mkdir()
+    if state in ("new", "both", "moved"):
+        (base / "evermatter").mkdir()
+    if state == "moved":
+        (base / "exomem").symlink_to("evermatter")
+    if state == "old-config-only":
+        (machine.home / ".exomem").mkdir()
+        (machine.home / ".exomem" / "config.json").write_text("{}", encoding="utf-8")
+
+
+@pytest.mark.parametrize("state", MIRROR_STATES)
+def test_the_script_mirrors_pick_the_same_name_as_the_package(machine: Machine, state: str) -> None:
+    """The service scripts and the hooks cannot import the package, so each repeats the name decision."""
+    _build(machine, state)
 
     shell = subprocess.run(
-        ["bash", "-c", '. "$1/_service-common.sh"; exomem_state_home', "bash", str(REPO_SCRIPTS)],
+        ["bash", "-c", '. "$1/_service-common.sh"; exomem_state_home', "bash", str(ROOT / "scripts")],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
 
     assert Path(shell) == machine_paths.resolved_state_home()
+    for hook in ("exomem_capture_nudge", "exomem_retrieve_nudge"):
+        assert _load_hook(hook)._config_path() == mode.config_path(), hook
+
+
+@pytest.mark.skipif(PWSH is None, reason="pwsh is not available")
+def test_the_powershell_mirror_picks_the_same_name_as_the_package(machine: Machine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One pwsh run over every state; the Windows layout keeps its state home under LOCALAPPDATA."""
+    monkeypatch.setattr(machine_paths, "system", lambda: "windows")
+    expected, rows = [], []
+    for state in MIRROR_STATES:
+        local = machine.home / state
+        local.mkdir()
+        _build(Machine(local, local), state)
+        monkeypatch.setenv("LOCALAPPDATA", str(local))
+        expected.append(str(machine_paths.resolved_state_home()))
+        rows.append(str(local))
+    script = (
+        f". '{ROOT / 'scripts' / '_service-common.ps1'}'\n"
+        "foreach ($local in @(" + ", ".join(f"'{row}'" for row in rows) + ")) {\n"
+        "    $env:LOCALAPPDATA = $local\n"
+        "    Get-ExomemStateHome\n"
+        "}\n"
+    )
+
+    out = subprocess.run(
+        [PWSH, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+        capture_output=True, text=True, timeout=300, check=True,
+    ).stdout.split()
+
+    assert out == expected
 
 
 def _fake_systemctl(directory: Path, worker_file: Path, log: Path) -> Path:
@@ -193,10 +337,10 @@ def _fake_systemctl(directory: Path, worker_file: Path, log: Path) -> Path:
     shim.write_text(
         f"""#!/bin/bash
 echo "$*" >> '{log}'
+pid="$(cat '{worker_file}' 2>/dev/null || echo 0)"
 case "$*" in
-  *"--property MainPID"*) cat '{worker_file}' 2>/dev/null || echo 0 ;;
-  *"--property ActiveState"*) [[ "$(cat '{worker_file}' 2>/dev/null || echo 0)" == 0 ]] && echo inactive || echo active ;;
-  *" stop "*) pid="$(cat '{worker_file}')"; kill "$pid" 2>/dev/null; while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done; echo 0 > '{worker_file}' ;;
+  *" show "*) [[ "$pid" == 0 ]] && printf 'ActiveState=inactive\\nMainPID=0\\n' || printf 'ActiveState=active\\nMainPID=%s\\n' "$pid" ;;
+  *" stop "*) kill "$pid" 2>/dev/null; while kill -0 "$pid" 2>/dev/null; do sleep 0.05; done; echo 0 > '{worker_file}' ;;
   *" start "*) setsid sleep 300 >/dev/null 2>&1 & echo $! > '{worker_file}' ;;
 esac
 exit 0
@@ -207,11 +351,10 @@ exit 0
     return shim
 
 
-@pytest.mark.skipif(shutil.which("ss") is None and shutil.which("lsof") is None, reason="the stop proof needs a port probe")
-def test_a_running_managed_service_is_stopped_rebound_and_started_around_the_move(
+def test_a_running_service_is_stopped_repinned_and_started_around_the_move(
     machine: Machine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The unit's pinned state root follows the data, so the service starts on the moved store and not an empty one."""
+    """The unit's pinned state root follows the data, and the service runs again whatever the move did."""
     _install_old_layout(machine)
     env_file = tmp_path / "service.env"
     env_file.write_text(f'EVERMATTER_STATE_ROOT="{machine.old()["state"]}"\n', encoding="utf-8")
@@ -247,3 +390,17 @@ def test_a_running_managed_service_is_stopped_rebound_and_started_around_the_mov
     assert "service: started again" in out
     assert env_file.read_text(encoding="utf-8") == f'EVERMATTER_STATE_ROOT="{machine.new()["state"]}"\n'
     assert _readers()["state"] == machine.new()["state"]
+
+
+def test_an_unreadable_service_setting_refuses_before_anything_moves(
+    machine: Machine, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A setting the command cannot read never counts as no setting: the service could start on an empty store."""
+    _install_old_layout(machine)
+    unit = tmp_path / "xdg-config" / "systemd" / "user" / "exomem.service"
+    unit.parent.mkdir(parents=True)
+    unit.write_text("[Service]\nExecStart=/bin/true\n", encoding="utf-8")  # no EnvironmentFile line
+
+    assert cli.main(["move-state"]) == 2
+    assert "Could not read the service unit" in capsys.readouterr().err
+    assert _readers() == machine.old()

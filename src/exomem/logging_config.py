@@ -112,14 +112,14 @@ def _user_log_dir() -> Path:
     macOS and Linux keep the per-user convention (services there commonly run
     as the user, not a system account): `~/Library/Logs/Exomem` on macOS,
     `$XDG_STATE_HOME/evermatter/logs` (falling back to `~/.local/state`) on
-    Linux — state, not configuration, per the XDG Base Directory spec. A Linux
-    machine that has not run `evermatter move-state` keeps its `exomem` directory.
+    Linux — state, not configuration, per the XDG Base Directory spec. The Linux
+    directory takes the machine's product name (`machine_paths.name`): `exomem` until
+    `evermatter move-state` renames it.
     """
     if sys.platform == "win32":
         from .mode import windows_machine_wide_root
 
-        # `move-state` leaves the machine-wide logs where they are, so they keep the pre-rename name.
-        return windows_machine_wide_root() / machine_paths.LEGACY_NAME / "logs"
+        return windows_machine_wide_root() / machine_paths.WINDOWS_MACHINE_DIR / "logs"
     if sys.platform == "darwin":
         home = _safe_home()
         if home is not None:

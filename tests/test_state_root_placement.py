@@ -428,13 +428,13 @@ def test_the_seam_resolves_env_override_then_platform_default(
             == tmp_path / "localappdata" / "evermatter" / "state"
         )
     else:
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))  # no old product folder: the new name
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
         assert (
             state_paths.state_store_root()
             == tmp_path / "xdg-state" / "evermatter" / "state"
         )
         monkeypatch.delenv("XDG_STATE_HOME")
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
         assert (
             state_paths.state_store_root()
             == tmp_path / "home" / ".local" / "state" / "evermatter" / "state"

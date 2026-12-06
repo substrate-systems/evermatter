@@ -237,14 +237,40 @@ function ConvertTo-ExomemPublishedSettings {
     return $published
 }
 
-function Get-ExomemDefaultManagedStateRoot {
-    <# Pin the installer/operator user's platform default for LocalSystem too. #>
+function Get-ExomemStateHome {
+    <# The state home under the machine's one product name: evermatter when that state home is a
+       real directory or the exomem one links to it; else exomem when it exists; else evermatter.
+       A mirror of exomem.machine_paths.name_for, kept in step by tests/test_state_move.py. #>
     $base = if ($env:LOCALAPPDATA) {
         $env:LOCALAPPDATA
     } else {
         Join-Path $env:USERPROFILE "AppData\Local"
     }
-    return Join-Path $base "exomem\state"
+    $new = Join-Path $base "evermatter"
+    $old = Join-Path $base "exomem"
+    $newItem = Get-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue
+    $oldItem = Get-Item -LiteralPath $old -Force -ErrorAction SilentlyContinue
+    if ($newItem -and $newItem.PSIsContainer -and -not $newItem.LinkType) {
+        return $new
+    }
+    if ($oldItem -and $oldItem.LinkType -and $newItem -and $newItem.PSIsContainer) {
+        $target = @($oldItem.Target)[0]
+        if (-not [System.IO.Path]::IsPathRooted($target)) {
+            $target = Join-Path $base $target
+        }
+        if ([System.IO.Path]::GetFullPath($target).TrimEnd('\', '/') -eq [System.IO.Path]::GetFullPath($new).TrimEnd('\', '/')) {
+            return $new
+        }
+    }
+    if ($oldItem) {
+        return $old
+    }
+    return $new
+}
+
+function Get-ExomemDefaultManagedStateRoot {
+    <# Pin the installer/operator user's platform default for LocalSystem too. #>
+    return Join-Path (Get-ExomemStateHome) "state"
 }
 
 function Get-ExomemDotenvStateRootBinding {
@@ -960,7 +986,7 @@ function Get-ExomemTransitionReceiptPath {
     $root = if ($env:EXOMEM_TRANSITION_RECEIPT_ROOT) {
         $env:EXOMEM_TRANSITION_RECEIPT_ROOT
     } else {
-        Join-Path $env:LOCALAPPDATA "exomem\transitions"
+        Join-Path (Get-ExomemStateHome) "transitions"
     }
     if (-not [System.IO.Path]::IsPathFullyQualified($root)) {
         throw "Transition receipt root must be absolute."

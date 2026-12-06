@@ -556,10 +556,20 @@ sidecars, due/review projections, and their rebuild scratch files — lives
 
 with one subdirectory per vault, keyed by the vault's resolved path. A machine that
 predates the rename keeps the `exomem` directory name until `evermatter move-state`
-renames it: the resolver uses the new name when that directory exists, else the old
-one, else the new one. `move-state` also renames the mode config file and the import
-journals, stops and restarts the managed service around the move, and undoes itself
-with `--undo`. The vault
+renames it. The machine decides its product name once, from the state directory: the
+new name when `evermatter` is a real directory or `exomem` links to it, else the old
+name when any `exomem` location exists, else the new name. The state root, the Linux
+logs, the import journals and the POSIX mode config directory (`~/.exomem`) all follow
+that one answer, so creating one folder never splits the others. `move-state` renames
+each location and leaves a link at its old path, so a service setting, an older release
+or a hook that still names the old path reaches the same data. It stops the managed
+service before the move and starts it again afterwards, points the service's state root
+setting at the new path, and refuses while another process or an unfinished service
+upgrade uses the data. `--undo` removes the links and renames everything back;
+`--dry-run` shows the moves and the service action. On Windows the command cannot stop
+the service: stop it, then run `evermatter move-state --service-stopped`. The Windows
+machine-wide folder (`%PROGRAMDATA%\exomem`, with the mode config, logs and custody
+root) keeps its name. The vault
 itself carries only user content, so a file-sync agent watching it (Syncthing,
 Dropbox, OneDrive, iCloud) has no index store, epoch file, lock, or rebuild
 scratch to hash, hold, or replace — the failure class that has caused

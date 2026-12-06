@@ -1,96 +1,156 @@
-"""Where the machine-local product directories live, and the one rule that picks their name.
+"""Where the machine-local product directories live, and the one decision that names them.
 
-Machine-local state sits in directories named for the product: the state directory, the mode
-config file and the import journals. Machines created before the rename carry the old name
-(`exomem`); the new name is `evermatter` (OpenSpec change `rename-stored-identifiers-to-evermatter`,
-design D6). The explicit command `evermatter move-state` (`state_move.py`) renames each location.
-Until a machine runs it, every reader and writer falls back to the old path, so a machine that
-never runs the command keeps working.
+Machine-local state sits in directories named for the product: the state home (the state root,
+the Linux logs and the Linux and Windows import journals), the POSIX mode config directory and
+the macOS import journals. Machines created before the rename carry the old name (`exomem`); the
+new name is `evermatter` (OpenSpec change `rename-stored-identifiers-to-evermatter`, design D6).
+`evermatter move-state` (`state_move.py`) renames every location and leaves a link at each old
+path, so a stale service pin, an older release or an old hook still reaches the same data.
 
-This module is the only place that holds either directory name and composes these layouts. A
-location resolves by one rule, `resolve`: the new path when it exists, else the old path when it
-exists, else the new path. A fresh machine therefore starts on the new name, a machine that has
-not moved stays on the old one, and a machine that moved reads the new one. An explicit setting
-(`EXOMEM_STATE_ROOT`, `EXOMEM_CONFIG_PATH`) wins over all of this in its caller and never reaches here.
+The name is decided once per machine, by `name_for`, and every location derives from that one
+answer. A location never resolves on its own: a reader or writer that creates a directory under
+the decided name can never flip the decision for the others. The decision is anchored on the
+state home:
 
-Two scripts cannot import this module and carry a mirror of the rule: the hooks under `_hooks/`
-(pinned by `tests/test_windows_machine_wide_root.py`) and `scripts/_service-common.sh`
-(`exomem_state_home`).
+1. the new name, when the new state home is a real directory, or the old state home is a link
+   to it (a machine that moved, or a fresh machine that has run);
+2. else the old name, when the old state home or any other old location exists (a machine that
+   has not moved, including one whose state root is pinned elsewhere and has no state home);
+3. else the new name (a fresh machine).
+
+An explicit setting (`EXOMEM_STATE_ROOT`, `EXOMEM_CONFIG_PATH`) wins over all of this in its
+caller and never reaches here. The Windows machine-wide directory (mode config, logs and the
+standalone custody root) never moves, so it has its own constant.
+
+Three scripts cannot import this module and mirror the decision: the hooks under `_hooks/`,
+`scripts/_service-common.sh` (`exomem_state_home`) and `scripts/_service-common.ps1`
+(`Get-ExomemStateHome`). `tests/test_state_move.py` keeps them in step.
 """
 
 from __future__ import annotations
 
 import os
+import stat
+import sys
 from pathlib import Path
 
 NAME = "evermatter"
 #: The directory name of every machine created before the rename. Task 7.1 of the OpenSpec change
-#: removes it, with its fallback, after a review of its use.
+#: reviews it, with the links that `move-state` leaves, after a review of their use.
 LEGACY_NAME = "exomem"
+#: The Windows machine-wide directory under %PROGRAMDATA%. It holds the mode config, the logs and
+#: the standalone custody root, which a LocalSystem service shares with the user's CLI, so it never moves.
+WINDOWS_MACHINE_DIR = "exomem"
 
 CONFIG_FILE = "config.json"
-#: The folders under the journal home. Each is moved and resolved on its own, because on macOS the
-#: journal home is the application support directory, which the installer owns as well.
+#: The import journal folders. On macOS each sits in the application support directory, which the
+#: installer owns as well, so each is moved on its own; elsewhere they sit inside the state home.
 LOCAL_IMPORT_JOURNALS = "local-imports"
 CLOUD_IMPORT_CHECKPOINTS = "cloud-imports"
 JOURNAL_FOLDERS = (LOCAL_IMPORT_JOURNALS, CLOUD_IMPORT_CHECKPOINTS)
 
 
-def state_home(name: str) -> Path:
-    """The directory that holds the state root (`state/`) and, on Linux, the logs and import journals."""
+def system() -> str:
+    """`windows`, `macos` or `linux`: the layout this machine uses. Tests replace it to plan another layout."""
     if os.name == "nt":
+        return "windows"
+    return "macos" if sys.platform == "darwin" else "linux"
+
+
+def state_base() -> Path:
+    """The directory that holds the state home under either name."""
+    if system() == "windows":
         local = os.environ.get("LOCALAPPDATA", "").strip()
-        base = Path(local) if local else Path.home() / "AppData" / "Local"
-    else:
-        xdg = os.environ.get("XDG_STATE_HOME", "").strip()
-        base = Path(xdg) if xdg else Path.home() / ".local" / "state"
-    return base / name
+        return Path(local) if local else Path.home() / "AppData" / "Local"
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    return Path(xdg) if xdg else Path.home() / ".local" / "state"
 
 
-def config_file(name: str) -> Path:
-    """The per-machine mode config file under the product name."""
-    if os.name == "nt":
+def state_home(name: str) -> Path:
+    """The directory that holds the state root (`state/`) and, on Linux and Windows, the logs and import journals."""
+    return state_base() / name
+
+
+def config_dir(name: str, home: Path | None = None) -> Path:
+    """The directory of the per-machine mode config file under the product name."""
+    if system() == "windows":
         # Imported here: `mode` imports this module, and only Windows needs its fallback chain.
         from .mode import windows_machine_wide_root
 
-        return windows_machine_wide_root() / name / CONFIG_FILE
-    return Path.home() / f".{name}" / CONFIG_FILE
+        return windows_machine_wide_root() / WINDOWS_MACHINE_DIR
+    return (home or Path.home()) / f".{name}"
 
 
 def journal_home(name: str) -> Path:
-    """The user state directory that holds the import journals (the state home itself on Linux)."""
-    # Lazy: `state_paths` imports this module on every start, and only the import journals need platformdirs.
-    from platformdirs import user_state_dir
+    """The directory that holds the import journal folders under the product name.
 
-    return Path(user_state_dir(name))
-
-
-def resolve(new: Path, old: Path) -> Path:
-    """The new path when it exists, else the old path when it exists, else the new path.
-
-    A symlink, even a dangling one, counts as present, so the rule never steps around a link
-    that the operator placed.
+    The same places `platformdirs.user_state_dir(name)` names in the pinned release, composed here so
+    the script mirrors can compute them and a platformdirs upgrade cannot move the journals.
     """
-    if os.path.lexists(new):
-        return new
-    if os.path.lexists(old):
-        return old
-    return new
+    return _journal_home(name, Path.home(), state_base())
+
+
+def _journal_home(name: str, home: Path, base: Path) -> Path:
+    layout = system()
+    if layout == "windows":
+        return base / name / name  # platformdirs adds the application name twice on Windows
+    if layout == "macos" and not os.environ.get("XDG_STATE_HOME", "").strip():
+        return home / "Library" / "Application Support" / name
+    return base / name
+
+
+def is_link(path: Path) -> bool:
+    """Whether `path` is a symbolic link or, on Windows, a directory junction. It never follows the path."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    junction = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", None)
+    return junction is not None and getattr(info, "st_reparse_tag", None) == junction
+
+
+def links_to(link: Path, target: Path) -> bool:
+    """Whether `link` is a link that resolves to where `target` resolves."""
+    return is_link(link) and os.path.realpath(link) == os.path.realpath(target)
+
+
+def _is_real_directory(path: Path) -> bool:
+    return os.path.isdir(path) and not is_link(path)
+
+
+def _old_locations(base: Path, home: Path) -> list[Path]:
+    """The old locations outside the old state home that only an unmoved machine holds."""
+    if system() == "windows":
+        return []  # the journals sit inside the state home, and the machine-wide directory never moves
+    old_home = base / LEGACY_NAME
+    journals = [_journal_home(LEGACY_NAME, home, base) / folder for folder in JOURNAL_FOLDERS]
+    return [config_dir(LEGACY_NAME, home) / CONFIG_FILE, *(path for path in journals if not path.is_relative_to(old_home))]
+
+
+def name_for(base: Path, home: Path) -> str:
+    """The product name every location on this machine uses (the module docstring gives the rule)."""
+    new, old = base / NAME, base / LEGACY_NAME
+    if _is_real_directory(new) or (os.path.isdir(new) and links_to(old, new)):
+        return NAME
+    if os.path.lexists(old) or any(os.path.lexists(path) for path in _old_locations(base, home)):
+        return LEGACY_NAME
+    return NAME
+
+
+def name() -> str:
+    """The product name this machine's locations use, decided from the process's state home."""
+    return name_for(state_base(), Path.home())
 
 
 def resolved_state_home() -> Path:
-    return resolve(state_home(NAME), state_home(LEGACY_NAME))
-
-
-def resolve_under(base: Path) -> Path:
-    """The state home under a base that the caller fixes, such as the account's own home."""
-    return resolve(base / NAME, base / LEGACY_NAME)
+    return state_home(name())
 
 
 def resolved_config_file() -> Path:
-    return resolve(config_file(NAME), config_file(LEGACY_NAME))
+    return config_dir(name()) / CONFIG_FILE
 
 
 def resolved_journal_folder(folder: str) -> Path:
-    """One folder under the journal home, resolved on its own (see `JOURNAL_FOLDERS`)."""
-    return resolve(journal_home(NAME) / folder, journal_home(LEGACY_NAME) / folder)
+    return journal_home(name()) / folder

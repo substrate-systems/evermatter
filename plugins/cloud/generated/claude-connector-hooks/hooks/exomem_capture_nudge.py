@@ -320,16 +320,26 @@ def _config_path() -> Path:
     if override:
         return Path(override)
     if os.name == "nt":
-        root = Path(
+        base = (
             os.environ.get("PROGRAMDATA")
             or os.environ.get("ALLUSERSPROFILE")
             or "C:" + r"\ProgramData"
         )
-        new, old = (root / folder / "config.json" for folder in ("evermatter", "exomem"))
-    else:
-        new, old = (Path.home() / folder / "config.json" for folder in (".evermatter", ".exomem"))
-    # `exomem.machine_paths.resolve`: the new file, else the old one, else the new one.
-    return new if os.path.lexists(new) or not os.path.lexists(old) else old
+        return Path(base) / "exomem" / "config.json"  # the machine-wide folder never takes the new name
+    return Path.home() / f".{_product_name()}" / "config.json"
+
+
+def _product_name() -> str:
+    """Mirror of `exomem.machine_paths.name`: the machine's one product name, decided on the state home."""
+    xdg = os.environ.get("XDG_STATE_HOME", "").strip()
+    base = Path(xdg) if xdg else Path.home() / ".local" / "state"
+    new, old = base / "evermatter", base / "exomem"
+    if new.is_dir() and (not new.is_symlink() or (old.is_symlink() and os.path.realpath(old) == os.path.realpath(new))):
+        return "evermatter"
+    old_locations = [old, Path.home() / ".exomem" / "config.json"]
+    if sys.platform == "darwin" and not xdg:
+        old_locations += [Path.home() / "Library" / "Application Support" / "exomem" / f for f in ("local-imports", "cloud-imports")]
+    return "exomem" if any(os.path.lexists(path) for path in old_locations) else "evermatter"
 
 
 def _prominence() -> str:

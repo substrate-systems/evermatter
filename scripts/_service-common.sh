@@ -16,6 +16,7 @@ exomem_service_name() { echo "exomem"; }
 EXOMEM_SERVICE_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 EXOMEM_TRANSITION_RECEIPT_TOOL="$EXOMEM_SERVICE_COMMON_DIR/service-transition-receipt.py"
 EXOMEM_MANAGED_STOP_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/exomem/managed_stop.py"
+EXOMEM_SERVICE_STATE_BINDING_TOOL="$EXOMEM_SERVICE_COMMON_DIR/../src/exomem/service_state_binding.py"
 
 exomem_lock_managed_operator() {
     exomem_lock_file "$1/operator.lock" "$2"
@@ -554,17 +555,31 @@ exomem_wait_worker_pid() {
     return 1
 }
 
-# The state home: `evermatter` when it exists, else `exomem` when it exists, else `evermatter`.
-# A shell mirror of exomem.machine_paths.resolve, kept in step by tests/test_state_move.py.
+# The state home under the machine's one product name: `evermatter` when that
+# state home is a real directory or the `exomem` one links to it; else `exomem`
+# when the `exomem` state home or another old location exists; else `evermatter`.
+# A shell mirror of exomem.machine_paths.name_for, kept in step by tests/test_state_move.py.
 exomem_state_home() {
-    local base="${XDG_STATE_HOME:-$HOME/.local/state}"
-    if [[ -e "$base/evermatter" || -L "$base/evermatter" ]]; then
-        printf '%s/evermatter\n' "$base"
-    elif [[ -e "$base/exomem" || -L "$base/exomem" ]]; then
-        printf '%s/exomem\n' "$base"
-    else
-        printf '%s/evermatter\n' "$base"
+    local base="${XDG_STATE_HOME:-$HOME/.local/state}" old_location
+    local -a old_locations=("$HOME/.exomem/config.json")
+    if [[ "$(uname -s)" == "Darwin" && -z "${XDG_STATE_HOME:-}" ]]; then
+        old_locations+=("$HOME/Library/Application Support/exomem/local-imports"
+            "$HOME/Library/Application Support/exomem/cloud-imports")
     fi
+    if [[ -d "$base/evermatter" && ! -L "$base/evermatter" ]] || {
+        [[ -L "$base/exomem" && -d "$base/evermatter" ]] &&
+            [[ "$(cd -P "$base/exomem" && pwd -P)" == "$(cd -P "$base/evermatter" && pwd -P)" ]]
+    }; then
+        printf '%s/evermatter\n' "$base"
+        return
+    fi
+    for old_location in "$base/exomem" "${old_locations[@]}"; do
+        if [[ -e "$old_location" || -L "$old_location" ]]; then
+            printf '%s/exomem\n' "$base"
+            return
+        fi
+    done
+    printf '%s/evermatter\n' "$base"
 }
 
 exomem_platform_state_root() {
@@ -573,123 +588,12 @@ exomem_platform_state_root() {
 
 # Return and, when absent, persist the exact state root consumed by both the
 # target interpreter and its managed service. The helper prints only that path;
-# it never renders the rest of the service environment.
+# it never renders the rest of the service environment. The reader and writer
+# live in the package (service_state_binding.py), which `evermatter move-state`
+# shares; the service's interpreter runs that file as its stdin program.
 exomem_bind_service_state_root() {
     local unit_file="$1" python="$2" preferred="${3:-}" mode="${4:-bind}"
-    "$python" - "$unit_file" "$(uname -s)" "$preferred" "$mode" <<'PY'
-from __future__ import annotations
-
-import os
-import plistlib
-import re
-import sys
-from pathlib import Path
-
-unit = Path(sys.argv[1])
-platform = sys.argv[2]
-preferred = sys.argv[3].strip()
-mode = sys.argv[4]
-
-def atomic_write(path: Path, data: bytes) -> None:
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_bytes(data)
-    os.chmod(temporary, 0o600)
-    os.replace(temporary, path)
-
-# The binding may be named under any of the state root's names. The rule is
-# exomem_resolve_setting's (read EXOMEM_, else EVERMATTER_, else KB_MCP_; refuse
-# EXOMEM_ against EVERMATTER_ with different values), kept in step by
-# tests/test_setting_names_in_step.py. The writer below persists the binding as EVERMATTER_STATE_ROOT.
-NAMES = ("EXOMEM_STATE_ROOT", "EVERMATTER_STATE_ROOT", "KB_MCP_STATE_ROOT")
-EMITTED = NAMES[1]
-
-def resolve_existing(found: dict[str, str], source: str) -> str:
-    found = {name: value.strip() for name, value in found.items()}
-    explicit = found.get(NAMES[0])
-    if explicit is not None and NAMES[1] in found and found[NAMES[1]] != explicit:
-        raise SystemExit(
-            f"{NAMES[1]} and {NAMES[0]} are set to different values in {source}, "
-            "so it is unclear which to use. Set each value once, under its EVERMATTER_ name, "
-            "and remove or unset the other name, then run it again."
-        )
-    return next((found[name] for name in NAMES if name in found), "")
-
-if platform == "Darwin":
-    binding_path = unit
-    payload = plistlib.loads(unit.read_bytes())
-    environment = payload.setdefault("EnvironmentVariables", {})
-    existing = resolve_existing(
-        {name: str(environment[name]) for name in NAMES if name in environment}, str(unit)
-    )
-else:
-    text = unit.read_text(encoding="utf-8")
-    match = re.search(r"(?m)^EnvironmentFile=([^\n]+)$", text)
-    if not match:
-        raise SystemExit("managed systemd unit has no EnvironmentFile")
-    encoded = match.group(1).strip().lstrip("-")
-    env_path = Path(re.sub(r"\\x([0-9A-Fa-f]{2})", lambda m: chr(int(m.group(1), 16)), encoded))
-    binding_path = env_path
-    lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
-    found: dict[str, str] = {}
-    for line in lines:
-        name, sep, value = line.partition("=")
-        if sep and name in NAMES:
-            if len(value) >= 2 and value[0] == value[-1] == '"':
-                value = value[1:-1].replace(r'\"', '"').replace(r"\\", "\\")
-            found[name] = value
-    existing = resolve_existing(found, str(env_path))
-if mode == "binding-path":
-    print(binding_path.expanduser().resolve(strict=False))
-    raise SystemExit(0)
-
-resolved_existing = (
-    str(Path(existing).expanduser().resolve(strict=False)) if existing else ""
-)
-resolved_preferred = (
-    str(Path(preferred).expanduser().resolve(strict=False)) if preferred else ""
-)
-if mode == "bind" and resolved_existing and resolved_preferred and resolved_existing != resolved_preferred:
-    raise SystemExit("managed EXOMEM_STATE_ROOT does not match the durable transition receipt")
-if mode == "rebind":
-    # Only `evermatter move-state` asks for this, after it moved the state directory: the binding
-    # follows the data. Dropping `existing` makes the writer below replace the old value.
-    resolved_existing = existing = ""
-selected = resolved_existing or resolved_preferred
-if not selected or not Path(selected).is_absolute():
-    raise SystemExit("managed EXOMEM_STATE_ROOT must be absolute")
-if mode == "select":
-    print(selected)
-    raise SystemExit(0)
-if mode not in ("bind", "rebind"):
-    raise SystemExit("invalid state-root binding mode")
-
-# A binding that this writes is persisted as EVERMATTER_STATE_ROOT. An empty binding under
-# any name is filled in that name's place and the file's other names for it are removed, so
-# the file never holds two names for the state root. A binding that is already set is left
-# as the file wrote it.
-if platform == "Darwin":
-    if not existing:
-        for name in NAMES:
-            environment.pop(name, None)
-        environment[EMITTED] = selected
-        atomic_write(unit, plistlib.dumps(payload, sort_keys=False))
-else:
-    if not existing:
-        rendered = selected.replace("\\", "\\\\").replace('"', r'\"')
-        written = False
-        kept = []
-        for line in lines:
-            if line.partition("=")[0] not in NAMES:
-                kept.append(line)
-            elif not written:
-                kept.append(f'{EMITTED}="{rendered}"')
-                written = True
-        if not written:
-            kept.append(f'{EMITTED}="{rendered}"')
-        env_path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write(env_path, ("\n".join(kept) + "\n").encode())
-print(selected)
-PY
+    "$python" - "$unit_file" "$(uname -s)" "$preferred" "$mode" <"$EXOMEM_SERVICE_STATE_BINDING_TOOL"
 }
 
 exomem_select_service_state_root() {

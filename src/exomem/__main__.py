@@ -1702,8 +1702,8 @@ def _mode_main(argv: list[str]) -> int:
     """`exomem mode [quiet|normal|performance]` — show or set the per-machine compute mode.
 
     Torch-free (no vault, no model import) so it stays instant. Writing persists to
-    ~/.evermatter/config.json (~/.exomem/config.json until `evermatter move-state`), which the running server picks up live within ~10s and CLI
-    ops read on their next run.
+    the per-machine config file (`mode.config_path()`), which the running server picks up live within ~10s
+    and CLI ops read on their next run.
     """
     from . import mode as mode_mod
 
@@ -1712,7 +1712,8 @@ def _mode_main(argv: list[str]) -> int:
         description="Show or set the compute mode: quiet (CPU, low footprint) | normal "
         "(default, CPU steady-state) | performance (use the GPU; aliases gpu/turbo). "
         "Low-resource aliases resource-saver/low-resource map to quiet. Persisted to "
-        "~/.evermatter/config.json (~/.exomem/config.json until `evermatter move-state`), read by BOTH the server and CLI ops.",
+        "the per-machine config file (~/.evermatter/config.json; ~/.exomem/config.json on a machine set up "
+        "before the rename, until `evermatter move-state`), read by BOTH the server and CLI ops.",
     )
     parser.add_argument(
         "mode",

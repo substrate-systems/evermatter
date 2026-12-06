@@ -133,7 +133,8 @@ def test_wheel_install_fallback_lands_in_a_per_platform_location(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
-    # A machine with no state directory yet: Linux starts on the new product name.
+    # A machine with no product folder yet: Linux starts on the new product name.
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
     fake_file = _fake_wheel_module_file(tmp_path)
     monkeypatch.setattr(logging_config, "__file__", str(fake_file))
@@ -255,8 +256,9 @@ def test_darwin_fallback_uses_home_library_logs(monkeypatch: pytest.MonkeyPatch)
     assert result == fake_home / "Library" / "Logs" / "Exomem"
 
 
-def test_linux_fallback_uses_xdg_state_home_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_linux_fallback_uses_xdg_state_home_when_set(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(logging_config.sys, "platform", "linux")
+    monkeypatch.setenv("HOME", str(tmp_path))  # no old product folder that would keep the old name
     monkeypatch.setenv("XDG_STATE_HOME", "/custom/state")
 
     result = logging_config._user_log_dir()

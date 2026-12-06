@@ -1439,8 +1439,7 @@ def _standalone_host_control_root() -> Path:
     """Return the non-configurable OS account/machine host-control root."""
 
     if os.name == "nt":  # pragma: no cover - exercised by Windows CI
-        # `move-state` moves only the config file out of this directory, so custody keeps its name.
-        return _windows_program_data_root() / machine_paths.LEGACY_NAME / "standalone-host-control-v1"
+        return _windows_program_data_root() / machine_paths.WINDOWS_MACHINE_DIR / "standalone-host-control-v1"
     try:
         import pwd
 
@@ -1449,9 +1448,11 @@ def _standalone_host_control_root() -> Path:
         raise AuthorizationCustodyUnavailable from None
     if not home.is_absolute():
         raise AuthorizationCustodyUnavailable
-    # This directory sits inside the state home that `move-state` renames, so it follows that rename.
-    state_home = machine_paths.resolve_under(home / ".local" / "state")
-    return state_home / "standalone-host-control-v1"
+    # It sits inside the state home that `move-state` renames, so it takes the machine's one product-name
+    # decision. The decision reads this account's own home, never XDG_STATE_HOME, so the root stays
+    # non-configurable; where the two differ, `move-state` leaves this directory and its old name alone.
+    base = home / ".local" / "state"
+    return base / machine_paths.name_for(base, home) / "standalone-host-control-v1"
 
 
 def _host_registry_path(logical_vault_id: str) -> Path:
