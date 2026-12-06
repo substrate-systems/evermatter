@@ -321,16 +321,21 @@ def derive_paths(
 
 def rederive_pages(
     tx: Connection, root: Path, rels: list[str], *, include_relationships: bool = True,
-) -> None:
+    before: tuple | None = None,
+) -> ResolverDelta:
     """Derive the rows of the stored pages at ``rels`` again from their own bytes.
 
     The registry job calls it once the registries and the access policy that the builders read have
     changed. Every page counts as one that the store already held, so a page whose title is the same
     re-resolves only the links that name one of its units, as an edit of its bytes would.
+
+    ``before`` is the vault triple that the batch starts at. A caller that gives it derives from the
+    catalogue resolver that the last batch or commit left, instead of building one over every page,
+    and carries the new one out in the returned delta (``resident_catalogue.remember``).
     """
-    _Derivation(
+    return _Derivation(
         tx, Path(root), written=[], removed=[], refreshed=list(rels), existing=frozenset(rels),
-        include_relationships=include_relationships,
+        include_relationships=include_relationships, before=before,
     ).run()
 
 
