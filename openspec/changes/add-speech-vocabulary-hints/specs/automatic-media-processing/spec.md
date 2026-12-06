@@ -78,7 +78,7 @@ The sidecar's `speech_hints` declaration SHALL survive a reprocess and new bytes
 
 ### Requirement: The Vault's Names Are Hints By Default
 
-With no request and no list, the speech stage SHALL take candidate terms from a name catalogue that the serving process keeps: vocabulary terms, Entity titles and aliases, and a channel prior of the Entities that notes compiled from earlier Sources of the same family tag or project link. The catalogue SHALL leave out an Entity marked `name_mentions: skip`. The channel prior SHALL come after matching vocabularies and before vocabularies without `match`.
+With no request and no list, the speech stage SHALL take candidate terms from a name catalogue that the serving process keeps: vocabulary terms, Entity titles and aliases, and a channel prior of the Entities that notes compiled from earlier Sources of the same family tag or project link. The catalogue SHALL leave out an Entity marked `name_mentions: skip`. The channel prior SHALL come after matching vocabularies and before vocabularies without `match`. An Entity SHALL reach a prompt only through the channel prior.
 
 #### Scenario: A name learned while compiling one recording
 
@@ -96,7 +96,7 @@ The speech stage SHALL withhold from every prompt a catalogue name whose page, v
 
 ### Requirement: Applied Terms Record Their Source
 
-`asr_hints` SHALL record each applied term with its source (`recording`, `vocabulary`, `entity` or `channel`) and the page or collection it came from. The compile proposal for a speech Source SHALL show the applied terms and their sources.
+`asr_hints` SHALL record each applied term with its source (`recording`, `vocabulary` or `channel`) and the page or collection it came from. The compile proposal for a speech Source SHALL show the applied terms and their sources.
 
 #### Scenario: The compiling agent sees the expected names
 
