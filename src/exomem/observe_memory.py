@@ -976,6 +976,12 @@ def observe_memory(
                     else (),
                 )
         except semantic_writes.SemanticWriteError as error:
+            if op == "insert" and error.code == semantic_writes.PROFILE_PREVIEW_REQUIRED:
+                raise _insert_preview_refusal(
+                    error.code,
+                    "a profile page changes only from a reviewed preview, and an insert carries none.",
+                    positioned=position_unit is not None,
+                ) from error
             raise ObserveMemoryError(error.code, error.reason) from error
 
         source_unit = resolved.unit if op in {"supersede", "assess"} else current_unit
@@ -2091,6 +2097,12 @@ def _require_edit_request(
     # Only these operations have a preview entry; elsewhere the surface would queue
     # and report a preview as a write.
     if validate_only and op not in {"supersede", "assess"}:
+        if op == "insert":
+            raise _insert_preview_refusal(
+                "INVALID_OBSERVE_INPUT",
+                "validate_only previews a supersede or assess, not an insert.",
+                positioned=unit is not None or unit_ref is not None,
+            )
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
             f"validate_only previews a supersede or assess; preview {op} as operation validate",
@@ -2376,6 +2388,27 @@ def _core_kinds_remediation() -> str:
         semantic_language_registry.core_registry(), projects=(), page_type=None
     )
     return f"Pass `kind` with a core rich kind ({', '.join(kinds)}) or one this vault defines."
+
+
+def _insert_preview_refusal(code: str, reason: str, *, positioned: bool) -> OpError | ObserveMemoryError:
+    """The refusal of an insert that needs a preview, which an insert cannot have.
+
+    An insert that names no position is an add, so the add preview is its preview and the retry. A
+    positioned insert has none: a preview that names a unit previews an update, not an insert.
+    """
+    if positioned:
+        return ObserveMemoryError(
+            code,
+            f"{reason} An insert at a position has no preview: leave out `unit` and `unit_ref` "
+            "to add the line to its section, and preview that.",
+        )
+    preview = capabilities.active_call_text("observe_memory", {"operation": "validate"})
+    return OpError(
+        code,
+        reason,
+        f"Preview the same line as an add with {preview}.",
+        details={"retry_with": {"operation": "validate", "validate_only": None}},
+    )
 
 
 def _proposal_mode(op: str, *, unit_ref: str | None, unit: str | None) -> str:

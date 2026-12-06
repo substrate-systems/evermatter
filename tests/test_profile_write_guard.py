@@ -308,3 +308,32 @@ def test_a_connected_agent_saves_an_edit_on_a_profile_page_that_links_nowhere(pa
 
     assert "error" not in saved
     assert b"Slow cooperative play only." in _bytes(pages, unlinked_profile)
+
+
+def test_a_door_insert_that_asks_for_a_preview_is_sent_to_the_preview_that_saves(pages: Path, mcp) -> None:
+    # manage_memory has no preview operation, so a refusal that names one leaves the agent with no call to make.
+    line = {"path": PROFILE, "content": LINE["text"], "category": LINE["category"]}
+    refused = _public(
+        mcp, "manage_memory", operation="observations.insert", arguments={**line, "validate_only": True}
+    )["error"]
+    assert refused["code"] == "INVALID_OBSERVE_INPUT"
+
+    preview = _follow(mcp, "manage_memory", line, refused)
+
+    call = {key: value for key, value in refused["retry"]["arguments"].items() if key != "preview"}
+    saved = _public(mcp, refused["retry"]["tool"], **call, review=preview["semantic"]["review_token"])
+    assert "error" not in saved
+    assert b"Prefer short sessions." in _bytes(pages, PROFILE)
+
+
+def test_a_door_insert_at_a_position_is_told_it_has_no_preview_instead_of_a_retry_that_drops_the_position(
+    pages: Path, mcp
+) -> None:
+    # A preview that names a unit previews an update, so the add preview is not this call's retry.
+    line = {"path": PROFILE, "content": LINE["text"], "category": LINE["category"], "unit": "coop"}
+
+    refused = _public(
+        mcp, "manage_memory", operation="observations.insert", arguments={**line, "validate_only": True}
+    )["error"]
+
+    assert "retry" not in refused and "unit_ref" in refused["message"]

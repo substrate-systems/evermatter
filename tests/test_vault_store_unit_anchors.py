@@ -1124,6 +1124,30 @@ def test_insert_after_an_unanchored_unit_keeps_the_placement_reference(served, w
     assert first.unit_ref != before.unit_ref and kept["unit"]["content"] == first.content
 
 
+def test_an_insert_on_a_profile_page_is_sent_to_the_preview_that_saves_it(served, writer):  # noqa: F811
+    # The door has no preview operation, so the refusal's retry must be the add preview, and its token then saves.
+    home = "Knowledge Base/Notes/Profiles/Route.md"
+    source = (
+        b"---\ntitle: Route\ntype: profile\nstatus: active\ntopics: [route]\n"
+        b"exomem_id: 00000000-0000-4000-8000-000000000601\n---\n\n# Route\n\n"
+        b"## Observations\n\n- [rule] Check the gate. ^gate\n\n## Relations\n"
+    )
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Record the route.", puts=(write.PagePut(home, source),),
+    ))
+    line = {"category": "rule", "content": "Open the route."}
+    with principal.library_scope():
+        with pytest.raises(OpError) as refused:
+            commands.op_observe_memory(served, home, operation="insert", **line)
+        retry = {key: value for key, value in refused.value.details["retry_with"].items() if value is not None}
+        preview = commands.op_observe_memory(served, home, **{**line, **retry})
+        saved = commands.op_observe_memory(
+            served, home, operation="add", **line, transition_token=preview["semantic"]["transition_token"],
+            relation_disposition="reviewed_none", relation_review_reason="The route links to no other page.",
+        )
+    assert saved["mutated"] is True
+
+
 def test_a_referrer_continuation_recounts_current_visible_paths(served, writer, monkeypatch):  # noqa: F811
     from exomem import attention, audit
     from exomem.governance import egress
