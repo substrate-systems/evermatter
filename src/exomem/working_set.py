@@ -2369,7 +2369,7 @@ def _task_entries(vault_root: Path, catalogue: Any, caller: Any) -> list[Any]:
     page_visible = keep if cut is None else egress.CutRelease(cut, keep)
     visible = caller.visible
     seen = None if visible is None else egress.request_caller_cut(vault_root, visible, caller.purpose)
-    sees = visible if seen is None else (lambda path: seen.admits(path, visible))
+    sees = visible if seen is None else egress.CutRelease(seen, visible)
     indexable = _store_indexable(vault_root)
     admitted = []
     for position, entry in enumerate(catalogue.task_entries()):

@@ -460,9 +460,11 @@ def test_a_restricted_task_discovery_decides_no_stored_page_on_its_own(vault, mo
 def test_a_plan_anchor_whose_row_the_store_withholds_stays_withheld_behind_the_page_cut(vault, monkeypatch):  # noqa: F811
     """Defect: the cut wrappers were plain functions, which dropped the caller view's Planning-row release, so a plan
     anchor whose row the store withholds passed the map, task discovery and resolution once a cut applied."""
+    from types import SimpleNamespace
+
     from test_vault_store_page_cut import SECRET_TAG, note, store_vault
 
-    from exomem import plan_row_release
+    from exomem import context_catalogue, context_views, plan_row_release
     from exomem.working_set_resolve import AnchorFacts, anchor_visible
 
     board = "Knowledge Base/Planning/Board.md"
@@ -484,3 +486,10 @@ def test_a_plan_anchor_whose_row_the_store_withholds_stays_withheld_behind_the_p
         assert egress.request_caller_cut(vault, caller, None) is not None
         assert not anchor_visible(row, caller)
         assert not anchor_visible(row, working_set._anchor_sees(vault, None, caller))
+        # Task discovery wraps the caller's view in the same cut.
+        catalogue = SimpleNamespace(task_entries=lambda: [
+            context_catalogue.TaskEntry("row-1", "plan", board, "exomem://plan/board/row-1", "Row", "active"),
+        ])
+        current = context_views.CallerView.current(vault)
+        assert getattr(current.visible, "plan_rows", None) is not None
+        assert working_set._task_entries(vault, catalogue, current) == []
