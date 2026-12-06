@@ -5017,24 +5017,117 @@ def test_closed_cell_workload_admission_accepts_rendered_operations(k3s: K3sClus
     result = dry_run(statefulset)
     assert result.returncode != 0 and "model settings supplied by the platform" in result.stderr, result.stderr
 
+    def named(entries, name):
+        return next(entry for entry in entries if entry["name"] == name)
+
+    def rebind(pod, name, **source):
+        pod["volumes"][pod["volumes"].index(named(pod["volumes"], name))] = {"name": name, **source}
+
+    serving = render_statefulset(spec)
+    import_job = render_import_job(spec, import_item, "import", deadline_seconds=60, url="https://backup.example/import")
+    export_upload = render_export_job(spec, export_item, UPLOAD, deadline_seconds=60,
+                                      size=export_size(ARCHIVE_BOUND), part_urls=urls)
+    # A retained media store gives the pack the Secret volume that one case below rebinds.
+    export_pack = render_export_job(replace(spec, media_store_retained=True), export_item, PACK,
+                                    deadline_seconds=60, size=export_size(ARCHIVE_BOUND), part_urls=urls)
+    result = dry_run(export_pack)
+    assert result.returncode == 0, result.stderr
+    arbitrary_code = {"exec": {"command": ["sh", "-c", "echo arbitrary-code"]}}
+
     # Every change starts from an admitted manifest and alters one independently enforced field.
-    for edit, message in (
-        (lambda pod, c: c.update(workingDir="/tmp"), "may not add process hooks"),
-        (lambda pod, c: c["securityContext"].update(readOnlyRootFilesystem=False), "runtime identity and security contexts"),
-        (lambda pod, c: pod.update(dnsPolicy="Default"), "expected containers, cluster DNS"),
-        (lambda pod, c: c["env"].append({"name": "UNDECLARED_SETTING", "value": "1"}), "declared environment"),
-        (lambda pod, c: next(e for e in c["env"] if e["name"] == "RESTIC_REPOSITORY").update(
-            value=f"s3:https://older-backup.example/older-backups/cells/{cell_id}"),
+    # contain-cloud-controller-compromise D3: the closed template refuses each field that runs code, adds a
+    # certificate authority or a DNS override, or rebinds a trust anchor, a cell identity or a volume source.
+    for described, workload, edit, message in (
+        ("working directory", backup, lambda pod, c: c.update(workingDir="/tmp"), "may not add process hooks"),
+        ("writable root", backup, lambda pod, c: c["securityContext"].update(readOnlyRootFilesystem=False),
+         "runtime identity and security contexts"),
+        ("DNS policy", backup, lambda pod, c: pod.update(dnsPolicy="Default"), "expected containers, cluster DNS"),
+        ("undeclared environment", backup,
+         lambda pod, c: c["env"].append({"name": "UNDECLARED_SETTING", "value": "1"}), "declared environment"),
+        ("repository swap", backup,
+         lambda pod, c: named(c["env"], "RESTIC_REPOSITORY").update(
+             value=f"s3:https://older-backup.example/older-backups/cells/{cell_id}"),
          "corresponding credentials"),
-        (lambda pod, c: next(v for v in pod["volumes"] if v["name"] == "data")["persistentVolumeClaim"].update(
-            claimName="another-claim"), "own cell storage"),
-        (lambda pod, c: c["command"].append("--undeclared-option"), "declared arguments"),
+        ("claim swap", backup,
+         lambda pod, c: named(pod["volumes"], "data")["persistentVolumeClaim"].update(claimName="another-claim"),
+         "own cell storage"),
+        ("argument swap", backup, lambda pod, c: c["command"].append("--undeclared-option"), "declared arguments"),
+        # Code that runs inside the container.
+        ("lifecycle hook", backup, lambda pod, c: c.update(lifecycle={"postStart": arbitrary_code}),
+         "may not add process hooks"),
+        ("exec probe on a Job", backup, lambda pod, c: c.update(livenessProbe=arbitrary_code),
+         "fixed HTTP health probes"),
+        ("exec probe on the serving container", serving, lambda pod, c: c.update(readinessProbe=arbitrary_code),
+         "fixed HTTP health probes"),
+        ("lifecycle hook on the init container", serving,
+         lambda pod, c: pod["initContainers"][0].update(restartPolicy="Always", lifecycle={"preStop": arbitrary_code}),
+         "may not add process hooks"),
+        ("exec probe on the init container", serving,
+         lambda pod, c: pod["initContainers"][0].update(restartPolicy="Always", startupProbe=arbitrary_code),
+         "fixed HTTP health probes"),
+        # Environment and process settings that the pod template adds around the pinned command.
+        ("envFrom", backup, lambda pod, c: c.update(envFrom=[{"secretRef": {"name": "cell-object-store-key"}}]),
+         "may not add process hooks"),
+        ("service links", backup, lambda pod, c: pod.update(enableServiceLinks=True), "no service-link environment"),
+        ("DNS config", backup, lambda pod, c: pod.update(dnsConfig={"nameservers": ["192.0.2.53"]}),
+         "expected containers, cluster DNS"),
+        # Kubernetes refuses this itself, before admission; the SubjectAccessReview below covers the other path.
+        ("ephemeral container in a template", backup,
+         lambda pod, c: pod.update(ephemeralContainers=[{"name": "debug", "image": spec.image, "command": ["sh"]}]),
+         "ephemeral containers not allowed in pod template"),
+        ("termination message path", backup, lambda pod, c: c.update(terminationMessagePath="/tmp/outcome"),
+         "termination file"),
+        ("termination message policy", backup, lambda pod, c: c.update(terminationMessagePolicy="FallbackToLogsOnError"),
+         "termination file"),
+        # A certificate authority comes in through an environment name that the allowlist never names.
+        ("CA bundle on a backup", backup,
+         lambda pod, c: c["env"].append({"name": "SSL_CERT_FILE", "value": "/tmp/ca.pem"}), "declared environment"),
+        ("CA bundle on the serving container", serving,
+         lambda pod, c: c["env"].append({"name": "REQUESTS_CA_BUNDLE", "value": "/tmp/ca.pem"}),
+         "serving and init environment"),
+        ("CA bundle on an export", export_upload,
+         lambda pod, c: c["env"].append({"name": "AWS_CA_BUNDLE", "value": "/tmp/ca.pem"}),
+         "declared environment and credential fields"),
+        # Trust anchors and the cell's own identity.
+        ("proof key swap", serving,
+         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_PROOF_PUBLIC_KEY").update(value=_public_key_pem()),
+         "operator-pinned keys"),
+        ("grant key swap", import_job,
+         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_GRANT_PUBLIC_KEY").update(value=_public_key_pem()),
+         "operator-pinned keys"),
+        ("backup anchor swap", backup,
+         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_BACKUP_ENDPOINT").update(value="https://attacker.example"),
+         "locked-store coordinates"),
+        ("cell ID of another namespace", backup,
+         lambda pod, c: named(c["env"], "EXOMEM_CLOUD_CELL_ID").update(value=_cell_id()),
+         "cell ID must match its namespace"),
+        # The command's one free token, then the sources behind each volume name.
+        ("retention token", backup, lambda pod, c: c.update(command=[*c["command"][:7], "weekly", *c["command"][8:]]),
+         "declared arguments"),
+        ("data volume source", backup,
+         lambda pod, c: rebind(pod, "data", emptyDir={}), "own cell storage"),
+        ("serving data claim", serving,
+         lambda pod, c: named(pod["volumes"], "data")["persistentVolumeClaim"].update(claimName="another-claim"),
+         "own data"),
+        ("export staging claim", export_pack,
+         lambda pod, c: named(pod["volumes"], "data")["persistentVolumeClaim"].update(claimName="cell-data"),
+         "own volume or staging claim"),
+        ("export media Secret", export_pack,
+         lambda pod, c: named(pod["volumes"], "media")["secret"].update(secretName=f"export-{'0' * 32}-verify-get"),
+         "own volume or staging claim"),
     ):
-        modified = copy.deepcopy(backup)
+        modified = copy.deepcopy(workload)
         pod = modified["spec"]["template"]["spec"]
         edit(pod, pod["containers"][0])
         result = dry_run(modified)
-        assert result.returncode != 0 and message in result.stderr, result.stderr
+        assert result.returncode != 0 and message in result.stderr, (described, result.stderr)
+
+    # An ephemeral container enters through its pod's subresource, which no template check sees. The controller's
+    # RBAC grants only get and list on pods, so no verb reaches it.
+    for verb in ("update", "patch"):
+        result = _kubectl(k3s.name, ["auth", "can-i", verb, "pods", "--subresource=ephemeralcontainers",
+                                    "--namespace", ordinary_spec.namespace, controller], check=False)
+        assert result.stdout.strip() == "no", (verb, result.stdout, result.stderr)
 
     def update_hold():
         return _kubectl(k3s.name, [
