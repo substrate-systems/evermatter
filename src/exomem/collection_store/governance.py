@@ -2928,9 +2928,11 @@ class OperationAuthorization:
         # stamp and the store, this connection's or another's, stayed there throughout.
         if (key is not None and keepable and self.undecided == undecided and cache.pending is None
                 and not cache.unmanaged and stamp == cache.observed == cache._stamp()):
+            from ..cli_ops import OpError
+
             try:
                 owner = self.projection_ownership().owner(self.root, path)
-            except _PROJECTION_RELEASE_ERRORS:
+            except (*_PROJECTION_RELEASE_ERRORS, OpError):
                 # An owner that cannot be read leaves the decision unkept; the decision itself stands.
                 return decision
             value = (decision, stamp[1:], None if owner is None else owner["collection_id"])
