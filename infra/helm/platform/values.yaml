@@ -180,6 +180,15 @@ cellctl:
   # for it: the default then changes no existing cell's render and restarts no pod.
   # Empty keeps every engine off in a cell that mediaEngineCellIds does not name.
   mediaEngineFleetDefault: []
+  # The link-acquisition setting (acquire-sources-from-links): a JSON object with the keys
+  # "column" (personal, hosted or business), "routes" and "hosts". Each of routes and hosts maps
+  # a route name or a host suffix to "off" or "link-only". Empty keeps the cell's own column
+  # (hosted on Cloud) with no override. linkAcquisitionFleetDefault applies to every cell,
+  # including a cell created later. linkAcquisitionCellSettings maps a cell ID to a setting
+  # that wins, key by key, over the fleet default for that cell. A change restarts only the
+  # cells whose rendered setting changes. The runtime rejects an unknown column or route.
+  linkAcquisitionFleetDefault: {}
+  linkAcquisitionCellSettings: {}
   # Identity system -> the cells whose owner enabled captured-Source erasure for it
   # (erase-captured-source), e.g. {"<identity system>": ["<cell id>"]}. Add a cell
   # only when its owner enables erasure. A change restarts only the cells it names.
@@ -481,6 +490,14 @@ artifactBroker:
   # cells cloudGateway.uploadCellIds selects it as the upload key too.
   publicKeySecretName: exomem-artifact-broker-public-key
   publicKeySecretKey: public-key
+  # acquire-sources-from-links D11: the link-fetch pools, apart from attachment fetches, and the table of
+  # used acquire grants. The starting sizes serve the 10,000-cell target, where acquisitions are interactive
+  # and occasional, with the 1Gi scratch below: 4 large slots of 200 MiB and 8 small slots of 25 MiB. The
+  # saturation alert drives any resizing; raise the scratch size with the slots.
+  acquire:
+    smallSlots: 8
+    largeSlots: 4
+    usedGrants: 16384
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: "1", memory: 512Mi}

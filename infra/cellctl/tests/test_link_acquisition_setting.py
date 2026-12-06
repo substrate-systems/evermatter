@@ -1,0 +1,98 @@
+"""acquire-sources-from-links: the link-acquisition setting renders per cell and fleet-wide, and restarts only the cells it changes."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+
+import pytest
+
+from cellctl import main, manifests, reconcile
+from cellctl.state import CellRow
+
+from .test_reconcile import _cluster_config, _secrets_config, tenant_uuid
+
+CANARY = "aaaaaaaaaaaaaaaa"
+OTHER = "bbbbbbbbbbbbbbbb"
+
+
+def _digest(cell_id: str, config: reconcile.ClusterConfig) -> str:
+    row = CellRow(cell_id=cell_id, tenant_id=tenant_uuid(cell_id), storage_gib=10,
+                  rollout_priority=1, desired_state="running", desired_image=None, generation=1)
+    return reconcile._compute_render_digest(row, config, _secrets_config())
+
+
+def _env(setting: str) -> dict[str, str]:
+    spec = manifests.CellManifestSpec(
+        cell_id=CANARY, image="registry.example/exomem-cell@sha256:" + "0" * 64, replicas=1, read_only=False,
+        bearer_current="bearer-current-value", backup_password="backup-password-value",
+        b2_key_id="b2-key-id-value", b2_key_secret="b2-key-secret-value", link_acquisition=setting)
+    pod = manifests.render_statefulset(spec)["spec"]["template"]["spec"]
+    return {entry["name"]: entry.get("value") for entry in pod["containers"][0]["env"]}
+
+
+def test_a_cells_own_keys_win_over_the_fleet_default_one_by_one() -> None:
+    config = dataclasses.replace(
+        _cluster_config(),
+        link_acquisition_fleet_default={"column": "hosted", "routes": {"feed-list": "off"}, "hosts": {"a.example": "link-only"}},
+        link_acquisition_cell_settings={CANARY: {"routes": {"feed-list": "link-only", "page-capture": "off"}}},
+    )
+
+    assert json.loads(config.link_acquisition_for_cell(CANARY)) == {
+        "column": "hosted", "routes": {"feed-list": "link-only", "page-capture": "off"}, "hosts": {"a.example": "link-only"}}
+    assert json.loads(config.link_acquisition_for_cell(OTHER)) == {
+        "column": "hosted", "routes": {"feed-list": "off"}, "hosts": {"a.example": "link-only"}}
+
+
+def test_no_setting_renders_nothing_and_leaves_the_cells_own_column() -> None:
+    config = _cluster_config()
+
+    assert config.link_acquisition_for_cell(CANARY) == ""
+    assert "EXOMEM_LINK_ACQUISITION" not in _env(config.link_acquisition_for_cell(CANARY))
+
+
+def test_the_setting_reaches_the_cells_runtime_as_one_json_value() -> None:
+    value = _env('{"column":"business","routes":{"feed-list":"off"}}')["EXOMEM_LINK_ACQUISITION"]
+
+    assert json.loads(value) == {"column": "business", "routes": {"feed-list": "off"}}
+
+
+def test_only_a_cell_whose_rendered_setting_changes_changes_its_render_digest() -> None:
+    base = _cluster_config()
+    canary = dataclasses.replace(base, link_acquisition_cell_settings={CANARY: {"routes": {"feed-list": "off"}}})
+
+    assert _digest(OTHER, canary) == _digest(OTHER, base)
+    assert _digest(CANARY, canary) != _digest(CANARY, base)
+
+
+def test_a_fleet_default_that_a_cell_already_runs_restarts_no_cell() -> None:
+    own = dataclasses.replace(_cluster_config(), link_acquisition_cell_settings={CANARY: {"column": "business"}})
+    fleet = dataclasses.replace(own, link_acquisition_fleet_default={"column": "business"})
+
+    assert _digest(CANARY, fleet) == _digest(CANARY, own)
+
+
+def test_the_settings_load_from_the_chart_environment(monkeypatch) -> None:
+    for name, value in {
+        "CELLCTL_B2_BUCKET_NAME": "bucket", "CELLCTL_B2_ENDPOINT": "https://s3.example",
+        "CELLCTL_CELL_DATA_BACKUP_BUCKET_NAME": "backup-bucket", "CELLCTL_CELL_DATA_STAGING_BUCKET_NAME": "staging-bucket",
+        "CELLCTL_CELL_DATA_ENDPOINT": "https://s3.cell-data.example",
+        "CELLCTL_LINK_ACQUISITION_FLEET_DEFAULT": json.dumps({"column": "hosted"}),
+        "CELLCTL_LINK_ACQUISITION_CELL_SETTINGS": json.dumps({CANARY: {"hosts": {"a.example": "off"}}}),
+    }.items():
+        monkeypatch.setenv(name, value)
+
+    config = main.build_cluster_config()
+
+    assert json.loads(config.link_acquisition_for_cell(CANARY)) == {"column": "hosted", "hosts": {"a.example": "off"}}
+
+
+@pytest.mark.parametrize("setting", [
+    {"unknown": 1},
+    {"column": 3},
+    {"routes": ["feed-list"]},
+    {"hosts": {"a.example": 1}},
+])
+def test_a_malformed_setting_fails_when_the_settings_load(setting) -> None:
+    with pytest.raises(ValueError, match="link acquisition setting"):
+        dataclasses.replace(_cluster_config(), link_acquisition_fleet_default=setting)

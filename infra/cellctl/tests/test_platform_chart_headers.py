@@ -1374,7 +1374,9 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     assert container["securityContext"]["allowPrivilegeEscalation"] is False
     public_key = next(e for e in container["env"] if e["name"] == "EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY")
     assert public_key["valueFrom"]["secretKeyRef"] == {"name": "exomem-artifact-broker-public-key", "key": "public-key"}
-    assert {e["name"] for e in container["env"]} == {"EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY", "TMPDIR"}
+    assert {e["name"] for e in container["env"]} == {
+        "EXOMEM_ARTIFACT_BROKER_PUBLIC_KEY", "TMPDIR", "EXOMEM_ARTIFACT_BROKER_ACQUIRE_SMALL_SLOTS",
+        "EXOMEM_ARTIFACT_BROKER_ACQUIRE_LARGE_SLOTS", "EXOMEM_ARTIFACT_BROKER_ACQUIRE_USED_GRANTS"}
     service = _find(documents, "Service", "exomem-artifact-broker")["spec"]
     assert service["type"] == "ClusterIP"
     assert service["clusterIP"] == "10.43.0.25"
@@ -1390,6 +1392,14 @@ def test_artifact_broker_is_ephemeral_confined_and_activated_only_for_selected_c
     assert not _selects(peer["namespaceSelector"], {"exomem.io/cloud-cell": "bbbbbbbbbbbbbbbb", "kubernetes.io/metadata.name": "exo-cell-bbbbbbbbbbbbbbbb"})
     assert _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa"})
     assert not _selects(peer["podSelector"], {"app.kubernetes.io/name": "exomem-cell", "exomem.io/cell": "aaaaaaaaaaaaaaaa", "exomem.io/cell-job": "backup"})
+    # The saturation alert (acquire-sources-from-links D11): cellctl reads the broker's /metrics and nothing else does.
+    metrics_peer, = policies["ingress"][1]["from"]
+    assert len(policies["ingress"]) == 2 and metrics_peer == {"podSelector": {"matchLabels": {"app.kubernetes.io/name": "cellctl"}}}
+    assert policies["ingress"][1]["ports"] == [{"protocol": "TCP", "port": 8767}]
+    assert env["CELLCTL_ARTIFACT_BROKER_METRICS_NAMESPACE"] == "exomem-cloud"
+    cellctl_to_broker = [rule for rule in _find(documents, "NetworkPolicy", "cellctl")["spec"]["egress"]
+                         if rule.get("to", [{}])[0].get("podSelector", {}).get("matchLabels") == {"app.kubernetes.io/name": "exomem-artifact-broker"}]
+    assert [rule["ports"] for rule in cellctl_to_broker] == [[{"port": 8767, "protocol": "TCP"}]]
     https, dns = policies["egress"]
     assert https["ports"] == [{"protocol": "TCP", "port": 443}]
     values = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text())
@@ -1420,7 +1430,7 @@ def test_the_fleet_switch_reaches_cellctl_and_the_gateway_and_opens_the_broker_t
     cellctl_env = {e["name"]: e.get("value") for e in
                    _find(documents, "Deployment", "cellctl")["spec"]["template"]["spec"]["containers"][0]["env"]}
     assert cellctl_env["CELLCTL_ARTIFACT_BROKER_CELL_IDS"] == '["aaaaaaaaaaaaaaaa"]'
-    ingress, = _find(documents, "NetworkPolicy", "exomem-artifact-broker")["spec"]["ingress"]
+    ingress, _metrics = _find(documents, "NetworkPolicy", "exomem-artifact-broker")["spec"]["ingress"]
     assert ingress["ports"] == [{"protocol": "TCP", "port": 8767}]
     peer, = ingress["from"]
     unlisted = "bbbbbbbbbbbbbbbb"

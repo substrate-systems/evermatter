@@ -176,3 +176,36 @@ Canonical stored artifacts remain intact. A broker restart rejects grants
 issued before its startup; start a fresh client call rather than replaying one.
 Rotate a broker key pair through a coordinated disabled-issuance interval;
 the broker does not persist replay state or accept overlapping verifier keys.
+
+## Link acquisition
+
+The broker also fetches a link for a Cloud cell (`acquire-sources-from-links`).
+The cell sends the address in a request body with a gateway-signed, single-use
+`acquire` grant. The broker hashes the address and refuses a mismatch. It drops
+any fragment, checks robots and TDMRep at the first and final origin, and fetches
+over public HTTPS on port 443. The broker keeps no copy. It streams the bytes
+and the origin's status and signal headers back to the cell. Until the gateway
+signs `acquire` grants, a cell answers a link with "this service cannot fetch
+links yet; save the text with content and keep url".
+
+1. Deploy the broker with `artifactBroker.enabled` as in the rollout above.
+2. Set the pools with `artifactBroker.acquire.smallSlots`, `largeSlots` and `usedGrants`.
+3. Keep the scratch volume at 1Gi or more: 4 large slots hold 200 MiB, 8 small slots hold 25 MiB.
+4. Turn the feature on with `cellctl.linkAcquisitionFleetDefault`, or for one cell with `cellctl.linkAcquisitionCellSettings`.
+5. Expect only the cells whose rendered setting changed to restart.
+6. Fetch one public article from a canary cell, and expect `saved` with a captured copy.
+
+The pools are apart from attachment fetches: a full link pool never delays a
+file grant. A cell waits for a slot until its window ends, then the fetch ends
+`failed` with "the service is busy; call again". The same text covers a full
+used-grant table, which holds each used grant until it expires. File grants keep
+their own table of 1024 records.
+
+cellctl reads the broker's `/metrics` once a minute and sends the platform alert
+`artifact-broker-acquire-saturated` while any pool or the grant table is full.
+It sends nothing while the broker cannot be read. To resolve the alert, raise the
+pool sizes and the scratch size together. A broker restart ends every grant issued
+before it with "the service restarted; call again", and a fresh call succeeds.
+
+To roll back, empty both `cellctl.linkAcquisition*` values. The cells then refuse
+links with the text above and keep every saved Source.

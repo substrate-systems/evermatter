@@ -70,6 +70,11 @@ ORIGINALS_DAMAGED_ALERT = "cell-originals-damaged"
 # cellctl. The alert name carries the cell id because the receiver's transition has no other field for
 # it; the alert never resolves itself, since cellctl cannot see the provider's key listing.
 CLEANUP_PENDING_ALERT = "cell-storage-cleanup-pending"
+# acquire-sources-from-links D11: the artifact broker's link-fetch pools or its used-grant table filled and
+# refused a fetch. Protocol tokens: the broker's metric name (`exomem.acquisition_broker`) and the alert the
+# receiver keys on; they are not vocabulary.
+ACQUIRE_SATURATED_ALERT = "artifact-broker-acquire-saturated"
+ACQUIRE_SATURATED_METRIC = "exomem_artifact_broker_acquire_saturated"
 # add-cloud-media-store D10: a media prefix holds more bytes than the cell's allowance times the configured
 # headroom, or a physical figure that several tries in a row could not read. The names carry the cell id as
 # above. collect-released-media D4 withdrew the hide alert: every owner deletion now ends in a hide, and the
@@ -340,6 +345,22 @@ def host_alert_firing(states: Mapping[str, bool | None]) -> bool | None:
     never fired. False only when every expected node reads clean."""
 
     return _any(states.values())
+
+
+def acquire_saturation(scrapes: Mapping[str, str]) -> bool | None:
+    """True while a broker pod reports any acquisition pool saturated or its used-grant table full.
+
+    `scrapes` holds the broker's `/metrics` text for each pod that could be read. None, which sends nothing and never
+    resolves, while no pod can be read or a page is not metrics text: a first "resolved" would email an operator about
+    an alert that never fired. False only when every pod reads clean.
+    """
+
+    verdicts = []
+    for text in scrapes.values():
+        samples = _samples(text)
+        value = None if samples is None else _gauge(samples, ACQUIRE_SATURATED_METRIC)
+        verdicts.append(None if value is None else value > 0)
+    return _any(verdicts)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
