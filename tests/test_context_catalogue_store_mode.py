@@ -40,7 +40,6 @@ def _description(root) -> str:
 def test_a_store_write_reaches_the_catalogue_after_a_standby_made_the_kb_registry_live(stored, monkeypatch):  # noqa: F811
     monkeypatch.setattr(cc, "_managed", lambda: True)
     freshness.rebaseline(stored)  # what a promoted standby's warm runs
-    assert freshness.is_live(stored, "kb")
     _background_fold(stored)  # builds the catalogue
     _save(stored, "First store write.")
     _background_fold(stored)  # the first fold of the process

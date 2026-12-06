@@ -2246,7 +2246,19 @@ def rebaseline(vault_root: Path) -> dict[str, bool]:
         return result
 
     from . import find as find_module
+    from . import find_corpus
     from .vault import walk_vault_md
+
+    try:
+        if find_corpus.store_serves(vault_root):
+            # The importer settles store writes and nothing maintains these maps, so a disk seed would freeze and read "nothing changed" for ever.
+            return result
+    except Exception:  # noqa: BLE001 - a failed mode read leaves every scope non-live
+        log.exception(
+            "freshness rebaseline store-mode read failed; scopes remain non-live: %s",
+            vault_root,
+        )
+        return result
 
     for scope in SCOPES:
         try:
