@@ -961,7 +961,7 @@ def _hook_cadence_for_context(context: str) -> dict | None:
     if context != CODING_CONTEXT:
         return None
     return {
-        "reads": "operator environment, then this client machine's Evermatter configuration file",
+        "reads": "operator environment, then this client machine's Evermatter config file",
         "saved_preference_reaches_hooks": False,
         # Scoped deliberately. Without the parenthesis an agent reads the CLI as
         # THE way to set the level and starts telling users to run it for
