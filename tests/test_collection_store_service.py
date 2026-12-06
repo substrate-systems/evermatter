@@ -4282,6 +4282,46 @@ def test_a_queued_store_save_refused_for_its_value_ends_failed_not_unknown(servi
         write_intake.stop(root)
 
 
+@pytest.mark.parametrize(
+    ("item", "code"),
+    [({"title": "Held queued", "count": "invalid"}, "SCHEMA_FIELD_TYPE"),
+     ({"title": "Held queued", "count": "x" * (records._MAX_HELD_BYTES + 1)}, "SCHEMA_FIELD_TYPE"),
+     ({"count": 3}, "SCHEMA_REQUIRED_FIELD")],
+    ids=["held", "too-large-to-hold", "never-held"],
+)
+def test_a_queued_add_the_schema_refuses_ends_as_that_refusal_not_an_unknown_outcome(service, monkeypatch, item, code):
+    """Defect: a queued add that the schema refuses ended its replay as MUTATION_OUTCOME_UNKNOWN, although
+    the refusal, and what became of its held copy, were known when the store committed."""
+    from exomem import write_intake
+
+    root = service.root
+    # Stands in for the declared check answering "unknown": production does so when an earlier queued save
+    # changes the declaration, or when the check runs out of its time budget. The add then queues.
+    monkeypatch.setattr(commands, "declared_refusal_before_queueing", lambda *_args, **_kwargs: None)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "record_memory")
+    try:
+        with _store_thread_held_with_intake_on(service, monkeypatch), request_scope(OWNER):
+            receipt = writer_lease.invoke_command(
+                command, root, implicit_idempotency_scope="principal:session-b", action="append", collection=CID,
+                item=item, why="keep it")
+        assert receipt["state"] == "queued"
+        ref = receipt["queued_write"]["ref"]
+        _until(lambda: write_intake.read(root, ref=ref)["queued_write"]["state"] == "failed")
+        error = write_intake.read(root, ref=ref)["queued_write"]["error"]
+        with closing(connection.open_reader(connection.store_path(root))) as reader:
+            held = [row[0] for row in reader.execute("SELECT held_id FROM held_candidates")]
+    finally:
+        write_intake.stop(root)
+    assert error["code"] == code
+    if item["count"] == "invalid":
+        assert [error["held"]["held_id"]] == held == [error["retry_with"]["held"]]
+    elif code == "SCHEMA_FIELD_TYPE":
+        assert held == [] and error["warnings"] == [records._HOLD_FAILED_WARNING]
+    else:
+        assert held == [] and "held" not in error
+    assert titles(root, CID) == ["Canonical"]
+
+
 RELEASE_PLAN = "Release Plan"
 RELEASE_PLAN_ID = "77777777-7777-4777-8777-777777777777"
 

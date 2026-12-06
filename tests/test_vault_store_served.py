@@ -3824,12 +3824,26 @@ def sigterm_delivered():
         pytest.skip("Windows has no SIGTERM delivery")
 
 
-def remember(replica, title):
+def remember(replica, title, slug=None):
     return replica.post(
         "remember",
         {"content": f"# {title}\n\n## Claim\n\nWriter-lease serialization.\n", "title": title,
-         "note_type": "insight", "status": "draft"},
+         "note_type": "insight", "status": "draft", **({"slug": slug} if slug else {})},
     )
+
+
+def committed_page(root, written, slug):
+    """The stored path of the page that a successful save named by ``slug``.
+
+    A loaded host can answer a save "Not confirmed yet", with a receipt and no path, and commit it
+    a moment later. So the page is found in the store, after its commit.
+    """
+    deadline = time.monotonic() + 60
+    while not (rows := store_rows(root, "SELECT path FROM store_pages WHERE path LIKE ?", f"%/{slug}.md")):
+        assert time.monotonic() < deadline, written
+        time.sleep(0.25)
+    [(path,)] = rows
+    return path
 
 
 @pytest.mark.timeout(600)
@@ -3840,13 +3854,13 @@ def test_a_service_stopped_before_it_activated_still_projects_the_write_it_accep
     stops: a stop that drains only a started projector leaves the write's projections queued, so
     the person's page has no file until a service starts again."""
     with http_replica(stored, tmp_path, "unactivated", activation_after=600) as service:
-        written = remember(service, "Accepted before activation")
+        written = remember(service, "Accepted before activation", slug="accepted-before-activation")
         assert written["success"] is True, written
+        page = committed_page(stored, written, "accepted-before-activation")
         service.process.terminate()
         service.process.wait(60)
     left = store_rows(stored, "SELECT path, revision, queued_at FROM store_projection_queue")
     assert left == [], (left, service.log.read_text(encoding="utf-8")[-6000:])
-    page = written["data"]["path"]
     assert (stored / page).read_bytes() == read.owned_bytes(stored, page)
     assert service.process.returncode == -signal.SIGTERM
 
@@ -3898,10 +3912,10 @@ def test_a_follower_writes_no_projection_until_it_takes_the_lease(stored, tmp_pa
                 time.sleep(0.1)
             leader.close()
             deadline = time.monotonic() + 60
-            while not (own := remember(follower, "Follower note")).get("success"):
+            while not (own := remember(follower, "Follower note", slug="follower-note")).get("success"):
                 assert time.monotonic() < deadline, own
                 time.sleep(0.25)
-            projected = (page, own["data"]["path"])
+            projected = (page, committed_page(stored, own, "follower-note"))
             deadline = time.monotonic() + 60
             # Each file comes to hold what the store holds, once the follower leads.
             while any(

@@ -1999,9 +1999,22 @@ def test_protected_offline_preparation_refuses_state_root_rebound_before_spawn(t
     monkeypatch.setenv("EXOMEM_STATE_ROOT", str(state))
     monkeypatch.setenv("EXOMEM_LOG_DIR", str(logs))
 
+    class OwnChildrenOnly(module.WorkerRuntime):
+        """Prove exit only for children this runtime starts.
+
+        A test worker keeps children that earlier tests started, such as the multiprocessing
+        resource tracker, for as long as it lives. They are not this runtime's, and it would
+        otherwise refuse to spawn because it cannot prove their exit.
+        """
+
+        unrelated = frozenset(module._descendants())
+
+        def _standby_session(self):
+            return super()._standby_session() | self.unrelated
+
     async def scenario():
         directory = module.private_directory(tmp_path / "managed")
-        runtime = module.WorkerRuntime(directory / stop.WORKER_SOCKET_NAME, host="127.0.0.1", port=1)
+        runtime = OwnChildrenOnly(directory / stop.WORKER_SOCKET_NAME, host="127.0.0.1", port=1)
         target = {"python": sys.executable, "stop_reservation_protocol": stop.PROTOCOL}
         environment = await runtime.prove_transition_environment(target, stop.worker_placement(vault, state))
         state.rmdir()

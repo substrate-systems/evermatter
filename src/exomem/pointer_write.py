@@ -427,22 +427,38 @@ def plan(
 # --------------------------------------------------------------------------- approval
 
 
-def preview_digest(moves: Mapping[str, str], writes: Iterable[PointerWrite]) -> str:
+def preview_digest(
+    moves: Mapping[str, str],
+    writes: Iterable[PointerWrite],
+    *,
+    fields: Mapping[str, Any] | None = None,
+) -> str:
     """The digest that binds a preview to the writes it listed on pages its call does not name.
 
     It covers each move and each write's page with its before and after hash, so a commit whose
-    writes differ from the listed ones, or whose pages changed since, has another digest.
+    writes differ from the listed ones, or whose pages changed since, has another digest. A move
+    that changes the page's `fields` binds them too.
     """
-    return preview_digest_from_hashes(moves, ((write.path, write.before_hash, write.after_hash) for write in writes))
+    return preview_digest_from_hashes(
+        moves, ((write.path, write.before_hash, write.after_hash) for write in writes), fields=fields
+    )
 
 
-def preview_digest_from_hashes(moves: Mapping[str, str], writes: Iterable[tuple[str, str, str]]) -> str:
+def preview_digest_from_hashes(
+    moves: Mapping[str, str],
+    writes: Iterable[tuple[str, str, str]],
+    *,
+    fields: Mapping[str, Any] | None = None,
+) -> str:
     """Bind the same approval without keeping the full before and after texts."""
-    payload = {
+    payload: dict[str, Any] = {
         "moves": sorted(moves.items()),
         "writes": sorted(writes),
     }
-    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()
+    if fields:
+        # Only a move with `fields` adds the key, so every other digest keeps its value.
+        payload["fields"] = sorted(fields.items())
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode("utf-8")).hexdigest()
 
 
 def require_preview(
@@ -451,12 +467,21 @@ def require_preview(
     digest: str | None,
     *,
     preview_call: str,
+    fields: Mapping[str, Any] | None = None,
 ) -> None:
     """Refuse writes to pages the call does not name unless `digest` is the preview's digest.
 
-    The call that names a page approves its own writes, so a caller passes only the others.
+    The call that names a page approves its own writes, so a caller passes only the others. A
+    move with `fields` that passes a digest must pass the one its preview of those fields gave.
     """
-    if not writes or digest == preview_digest(moves, writes):
+    expected = preview_digest(moves, writes, fields=fields)
+    if fields and digest is not None and digest != expected:
+        raise PointerWriteError(
+            PREVIEW_REQUIRED,
+            "the digest passed is from a preview of another move or other `fields`. Preview this "
+            f"call with {preview_call} and pass its `preview_digest`.",
+        )
+    if not writes or digest == expected:
         return
     stale = " The digest passed no longer matches them." if digest else ""
     raise PointerWriteError(
