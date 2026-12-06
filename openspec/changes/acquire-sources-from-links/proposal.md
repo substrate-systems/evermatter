@@ -9,10 +9,10 @@ Agents run in hosted chat apps that have no shell and no file system, so the fet
 ## What Changes
 
 - A `save_source` call with `url`, no `content`, no `files` and no `options` fetches the link. Today that call is refused, so no working call changes. A call with non-empty `options` keeps today's behaviour.
-- The call answers within 10 seconds when it can. Otherwise it returns an acquisition ref, and `read_page(ref)` returns the final outcome. The outcome set is closed: `saved`, `saved_link_only`, `already_saved`, `still_working`, `refused`, `failed` and `unclassified`.
+- The call answers within 10 seconds when it can. Otherwise it returns an acquisition ref, and `read_page(ref)` returns the current outcome without waiting, which is final once the job ends. The outcome set is closed: `saved`, `saved_link_only`, `already_saved`, `still_working`, `refused`, `failed` and `unclassified`.
 - `saved` means the original is stored. Every `saved` reply also reports `text`: `ready`, `pending` or `none`.
 - Four routes ship: `direct-http` for documents and audio, `page-capture` for web pages, `feed-list` for RSS and Atom feeds, and `link-only`. A feed is never filed. The service answers with up to five episodes, and the agent saves one episode by its enclosure URL. Social video and audio are out of scope.
-- The `link-providers` pack gains rows matched by host suffix or content type. Each row has a route, a size cap and a state for the `personal`, `hosted` and `business` columns. A deployment setting selects the column and can override a route or a host suffix without a release. `evermatter save` keeps its behaviour.
+- The `link-providers` pack gains rows matched by host suffix or content type. Each row has a route, a size cap and a state for the `personal`, `hosted` and `business` columns. A deployment setting selects the column and can override a route or a host suffix without a release. `evermatter save` keeps its behaviour, except that its link-only saves file as `citation-record`.
 - Fetching is honest: a `User-Agent` that names Evermatter, one item per request, `robots.txt` honoured, and no bot check or paywall bypassed. A page that marks itself as paid in schema.org JSON-LD is saved as a link only. In the `hosted` and `business` columns, an item whose site reserves text and data mining (TDMRep) is saved as a link only.
 - Failures come from HTTP status codes, documented headers and the fetcher's own errors. Each failure names the next step.
 - Every link-only save files with the document form `citation-record`, so the duplicate check can tell it from a Source that holds the content. `sources.by_url` reports `holds_content`.
@@ -32,7 +32,7 @@ Agents run in hosted chat apps that have no shell and no file system, so the fet
 ## Impact
 
 - Code: `public_tools.py`, `schema.py`, `commands.py`, a new acquisition module and job store, `client_artifacts.py` (status and headers on `SafeFetchError`, a `User-Agent`, the audio redirect allowance), `link_providers.py`, `link_save.py`, `sources_by_url.py`, `artifact_broker.py`, `cloud_artifact_transport.py`, `server_runtime.py`, and page text extraction with trafilatura (Apache-2.0).
-- Packs: `link-providers.yaml`, `source-kinds.yaml`.
+- Packs: `link-providers.yaml`, `source-kinds.yaml`, `document-forms.yaml` (the closed `holds_work_text` attribute, declared in `document_forms.py`).
 - Dependency: the `keeps_original` flag of `sources.by_url` from pull request #3795, which has not merged yet.
 - Cloud: cellctl renders the deployment setting. The Substrate gateway signs `acquire` grants in its own pull request. The rollout order is the gateway, then the broker, then the cells.
 - Tool text: the `save_source` description budget rises by about 130 bytes.
