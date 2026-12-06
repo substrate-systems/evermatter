@@ -169,7 +169,45 @@ First, as soon as the API answers, re-issue the routine reader, as in [cloud-ope
       ```
 
    3. Leave the row's `volume_id` as it is. After cellctl resumes, it relocates the cell from its backup.
-6. Resume cellctl:
+6. While cellctl is paused, restore what the snapshot can lack from the qualification record. The snapshot holds the
+   record, the record's schema and the admission policies as they stood then. It can hold a lower floor, images that a
+   later raise removed, no backup retention floor, and an older schema or policy that lacks a later rule.
+   1. Apply the schema first, then the policies, from the repository root of the checkout that the platform runs, as
+      steps 4 and 5 of
+      [Turn on the hourly retention floor](cloud-platform-deploy.md#turn-on-the-hourly-retention-floor) do.
+
+      ```bash
+      kubectl apply -f infra/image-admission/qualification-record.yaml
+      kubectl wait --for=condition=Established crd/cellimagequalifications.release.exomem.io --timeout=60s
+      kubectl apply -f infra/image-admission/workload-qualification.yaml -f infra/image-admission/workload-qualification-bindings.yaml
+      ```
+
+   2. If you had set the backup retention floor before the loss, read it.
+
+      ```bash
+      kubectl -n exomem-release-policy get cellimagequalification/current -o jsonpath='{.spec.backupRetentionFloor}'
+      ```
+
+      A snapshot from before you set it prints nothing. Set it again before cellctl resumes, then read it back.
+
+      ```bash
+      kubectl -n exomem-release-policy patch cellimagequalification/current --type=merge -p '{"spec":{"backupRetentionFloor":"hourly"}}'
+      ```
+
+   3. Run the raise for the floor of your last raise, as in
+      [Raise the cell image floor](cloud-platform-deploy.md#raise-the-cell-image-floor). It reads the control database
+      through a one-off Pod, so the paused cellctl does not block it.
+
+   Expect the `kubectl apply` lines of step 6.1 to print `configured` or `unchanged`, and `hourly` from the read
+   of step 6.2 after the patch. Expect `Raised the cell image floor` when the snapshot held a lower floor. When the
+   snapshot held the floor, the record holds no removed image to name. A `Refused` line, or a line that starts with
+   `Record raised, but workloads or recoveries still name`, lists the restored workloads that still name a removed image.
+   Clear them as that section says. A line that starts with `Record raised, enforcement of the removed set unconfirmed`
+   means nothing names one of known release, so nothing was probed. Run the command again with `--probe IMAGE`, as that section says. A
+   `warning:` line that says the targets are unknown means the Pod could not read the database. Run the manual check in
+   that section before step 7.
+
+7. Resume cellctl:
 
    ```bash
    kubectl -n exomem-cloud scale deployment cellctl --replicas=1
