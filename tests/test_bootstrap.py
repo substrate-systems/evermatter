@@ -532,7 +532,7 @@ def test_bootstrap_teaches_human_readable_memory_citations(vault: Path) -> None:
         "do not expose the raw canonical ref by default",
         "current vault-relative path",
         "clarity or disambiguation",
-        "path or file name as the visible fallback",
+        "path or file name as the fallback",
         "tool arguments",
         "durable machine state",
         "machine-readable automation",

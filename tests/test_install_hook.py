@@ -2003,7 +2003,7 @@ def test_isolated_installed_continuation_adapter_and_config_integration(
     assert "additionalContext" in resumed.stdout
     context = json.loads(resumed.stdout)["hookSpecificOutput"]["additionalContext"]
     assert "show the note title by default" in context
-    assert "path or file name as the visible fallback" in context
+    assert "path or file name as the fallback" in context
     assert "do not embed the canonical ref as a Markdown link target" in context
     assert "show it only when the user explicitly asks" in context
     assert "private installed-adapter content" not in resumed.stdout
