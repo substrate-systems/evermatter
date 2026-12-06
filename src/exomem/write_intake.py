@@ -2303,6 +2303,12 @@ def _finish_failed(
     stored_code = write_intake_access.CONFIRMED_CLEANUP if confirmed_cleanup else code
     # A partly stored batch whose last pass has an unknown effect keeps it unresolved, as `UNKNOWN_EFFECT` does.
     unknown = code == INCOMPLETE_SAVE and refusal.get("cause") == write_intake_access.UNKNOWN_EFFECT
+    # The key is read here, at failure, so acceptance pays nothing for it. A Source with attached files keeps its
+    # originals until the owner dismisses it, so a later save does not close it out of view.
+    from . import write_intake_kept
+
+    target = None if claim.inputs is not None else write_intake_kept.failure_target(
+        vault_root, claim.command, claim.arguments, claim.principal)
     with _write(vault_root) as conn:
         # `keep_binding` marks a give-up whose receipt states its effect: see `write_intake_access.queues_again_sql`.
         finished = conn.execute(
@@ -2315,6 +2321,8 @@ def _finish_failed(
              None if progress is None else _report_json(dict(progress)), keep_binding, now, claim.id, APPLYING,
              claim.generation),
         ).fetchone()
+        if finished is not None and target is not None:
+            write_intake_kept.record_failure_target(conn, claim.id, claim.generation, target)
     if finished is None:
         log.warning("write intake dropped a stale finish of %s", claim.id)
         return

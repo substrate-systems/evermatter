@@ -48,6 +48,11 @@ WRITE_BOUND_SECONDS = 0.2
 _KEY_SHARE = 0.5
 #: The schema version of the kept indexes and totals. An older store is upgraded and recounted.
 FORMULA_VERSION = 6
+#: The index of a queued save's failure that a later save of its target closes (`failure_target`).
+FAILED_TARGET_INDEX = "intake_failed_target"
+#: The wait for a failed save's target key, on the drainer's thread after the replay. A read that needs longer leaves
+#: the failure open for the owner.
+_FAILURE_KEY_SECONDS = 1.0
 #: The cell totals' key in the kept totals table. No recorded scope takes it: a scope is a JSON array, the legacy
 #: scope "" or the invalid marker (`write_intake_access.recorded_scope`).
 _CELL = "*"
@@ -189,6 +194,19 @@ def _resendable_target_sql() -> str:
     return f"(state = '{KEPT}' OR (state = '{FAILED}' AND error_code = '{NOT_LANDED_CODE}'))"
 
 
+def _closable_failure_sql() -> str:
+    """A failed queued save with no custody whose failure proves that nothing committed.
+
+    A failure that may have committed (`unresolved_effect_sql`), a partly stored batch and a confirmed cleanup
+    stay open for the owner, whatever target they name.
+    """
+    from .write_intake import INCOMPLETE_SAVE
+    from .write_intake_access import CONFIRMED_CLEANUP, unresolved_effect_sql
+
+    return (f"state = 'failed' AND kept_custody = 0 AND NOT {unresolved_effect_sql()} "
+            f"AND error_code IS NOT '{INCOMPLETE_SAVE}' AND error_code IS NOT '{CONFIRMED_CLEANUP}'")
+
+
 def _charge(row: str, sign: str) -> list[str]:
     # One statement per totals row: the row's scope and the cell. A row without the mark charges zero.
     statements = []
@@ -276,6 +294,11 @@ def ready(conn: sqlite3.Connection) -> bool:
     return row is not None and row[0] == FORMULA_VERSION
 
 
+def _install_failed_target_index(conn: sqlite3.Connection) -> None:
+    conn.execute(f"CREATE INDEX IF NOT EXISTS {FAILED_TARGET_INDEX} "
+                 "ON intake(target_collection, target_item, scope) WHERE state = 'failed' AND kept_custody = 0")
+
+
 def ensure_schema(conn: sqlite3.Connection) -> None:
     """Install the kept columns, the kept totals and their triggers.
 
@@ -287,6 +310,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
 
     current = ready(conn)
     if current and write_intake_capacity.formula_current(conn):
+        # Added after the formula: one idempotent statement upgrades a current store, and a rebuild would recount it.
+        _install_failed_target_index(conn)
         return
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
     for name, declaration in _COLUMNS:
@@ -311,6 +336,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_target "
                  f"ON intake(target_collection, target_item, state, scope, {_resendable_target_sql()}) "
                  "WHERE target_collection IS NOT NULL AND superseded_at IS NULL AND kept_custody = 1")
+    _install_failed_target_index(conn)
     conn.execute("CREATE INDEX IF NOT EXISTS intake_claim_key ON intake(claim_key) WHERE claim_key IS NOT NULL")
     conn.execute("CREATE INDEX IF NOT EXISTS intake_kept_links ON intake(links_until) "
                  "WHERE links_until IS NOT NULL")
@@ -1084,6 +1110,50 @@ def _settle_unknown(vault_root: Any, command: Any, leaf: Mapping[str, Any], erro
     mark(error, keeping, unconfirmed=captured.title or "the change", inferred=inferred)
 
 
+def failure_target(vault_root: Path, name: str, arguments: Mapping[str, Any],
+                   principal: Mapping[str, Any]) -> tuple[str, str, str] | None:
+    """The scope and target key of a queued save that failed, for a later save of its target to close it.
+
+    The key is read when the failure is written, not when the save is accepted: acceptance is latency-bound, and a
+    queued save keeps its arguments without custody, so only a failure needs a key. None where the save names no
+    target, its login has no scope, or the key cannot be read in time. Never raises.
+    """
+    from . import commands, request_budget, write_intake, write_intake_access, write_intake_target
+    from .governance.principal import request_scope
+
+    if not write_intake_access.scopes(principal):
+        return None  # an invalid scope matches no later caller
+    check = request_budget.ReadCheckpoint(
+        request_budget.RequestBudget(seconds=_FAILURE_KEY_SECONDS), bound_store_reads=True,
+    )
+    try:
+        command = write_intake.command_named(name)
+        custody = None if command is None else commands.save_custody(command, arguments)
+        if custody is None:
+            return None
+        with request_scope(write_intake.restore_principal(principal)), request_budget.checking(check):
+            key = write_intake_target.key(vault_root, custody, arguments, for_resend=True)
+    except Exception:  # noqa: BLE001 - a failure without a key stays open for the owner
+        log.debug("a failed queued save's target key could not be read", exc_info=True)
+        return None
+    if key is None or key[1] is None:
+        return None
+    return write_intake_access.recorded_scope(principal), key[0], key[1]
+
+
+def record_failure_target(conn: sqlite3.Connection, intake_id: str, generation: int,
+                          target: tuple[str, str, str]) -> None:
+    """Key the failed row `intake_id` in the caller's write transaction, once its commit marker is final.
+
+    The row takes the key only when its failure proves nothing committed (`_closable_failure_sql`); a failure that
+    may have committed stays open for the owner.
+    """
+    conn.execute(
+        "UPDATE intake SET scope = ?, target_collection = ?, target_item = ? "
+        f"WHERE id = ? AND generation = ? AND {_closable_failure_sql()}", (*target, intake_id, generation),
+    )
+
+
 def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
                   result: Mapping[str, Any] | None = None) -> None:
     """A covered save committed: settle the open kept rows it answers (decision 15).
@@ -1091,8 +1161,9 @@ def settle_resend(vault_root: Any, command: Any, leaf: Mapping[str, Any],
     The open `kept` row of the same call, scope and command closes as applied, and its arguments go,
     since the save it would redeem has landed. Other `kept` or `not_landed` rows of the same scope
     and target are superseded. They keep their arguments and stay redeemable, and leave the agent's
-    open saves. Each lookup is a point read, and only a hit takes the write. A miss leaves the row
-    open for the owner to settle.
+    open saves. A queued save that failed with no commit (`failure_target`) is superseded the same way, and
+    keeps its arguments with no redeem. Each lookup is a point read, and only a hit takes the write. A miss
+    leaves the row open for the owner to settle.
     """
     try:
         _settle_resend(Path(vault_root), command, leaf, result)
@@ -1121,6 +1192,8 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     same_target = ("target_collection = ? AND target_item = ? AND state IN (?, ?) AND scope = ? "
                    f"AND superseded_at IS NULL AND kept_custody = 1 AND {_resendable_target_sql()} = 1")
     target_values = (*(target or ("", "")), KEPT, write_intake.FAILED, captured.scope)
+    failed_target = f"target_collection = ? AND target_item = ? AND scope = ? AND {_closable_failure_sql()}"
+    failed_values = (*(target or ("", "")), captured.scope)
     deadline = time.monotonic() + WRITE_BOUND_SECONDS
     try:
         with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
@@ -1131,9 +1204,18 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                 f"SELECT 1 FROM intake INDEXED BY intake_kept_target WHERE {same_target} LIMIT 1",
                 target_values,
             ).fetchone() is not None
+            try:
+                closing = keyed and conn.execute(
+                    f"SELECT 1 FROM intake INDEXED BY {FAILED_TARGET_INDEX} WHERE {failed_target} LIMIT 1",
+                    failed_values,
+                ).fetchone() is not None
+            except sqlite3.OperationalError:
+                # A store that has not taken the index yet keeps its failed saves open, and the kept lookups still run.
+                log.debug("the failed-save target index is not installed yet", exc_info=True)
+                closing = False
     except FileNotFoundError:
         return  # no store yet: nothing was ever kept here
-    if found is None and not superseding:
+    if found is None and not superseding and not closing:
         return
     pins: tuple[str, ...] = ()
     with _transaction(vault_root, deadline) as conn:
@@ -1153,6 +1235,13 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             conn.execute(
                 "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
                 f"updated_at = ? WHERE {same_target}", (now, KEPT, now, *target_values),
+            )
+        if closing:
+            # Same state as a superseded kept row, so the save leaves the agent's failed saves. It has no custody:
+            # it keeps its arguments, offers no redeem, and stays listed for the owner until dismissed.
+            conn.execute(
+                f"UPDATE intake INDEXED BY {FAILED_TARGET_INDEX} SET superseded_at = ?, state = ?, updated_at = ? "
+                f"WHERE {failed_target}", (now, KEPT, now, *failed_values),
             )
     write_intake_pins.release(vault_root, pins)
 
