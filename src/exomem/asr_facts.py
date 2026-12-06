@@ -31,6 +31,13 @@ DECODING_BATCHED = "batched"
 DECODING_SEQUENTIAL = "sequential"
 DECODING_PATHS = frozenset({DECODING_BATCHED, DECODING_SEQUENTIAL})
 
+#: The speech engine families, as a sidecar's `extracted_by` and a recorded language check name them.
+#: A closed set: one entry per backend this code implements, not a vocabulary a deployment edits.
+ENGINE_FASTER_WHISPER = "faster-whisper"
+ENGINE_ONNX = "onnx-asr"
+ENGINE_MLX = "mlx-whisper"
+ENGINE_FAMILIES = (ENGINE_FASTER_WHISPER, ENGINE_ONNX, ENGINE_MLX)
+
 #: The reasons a decoded passage is flagged for a reader's doubt.
 FLAG_REPETITION = "repetition"
 FLAG_LANGUAGE_UNCERTAIN = "language_uncertain"
@@ -170,6 +177,55 @@ def choose_window_languages(
         chosen.append(language)
         before = language
     return chosen
+
+
+def dominant_language(detected: Sequence[tuple[str | None, float]]) -> str | None:
+    """The language that holds the most speech seconds when each window counts in its own top-1 language.
+
+    `detected` holds each window's top-1 language and its speech seconds. A tie goes to the language heard first.
+    """
+    totals: dict[str, float] = {}
+    for language, seconds in detected:
+        if language:
+            totals[language] = totals.get(language, 0.0) + seconds
+    return max(totals, key=totals.__getitem__) if totals else None
+
+
+def other_languages_heard(windows: Sequence[Mapping], recorded: str | None, threshold: float) -> dict[str, float]:
+    """The speech seconds of each language other than the transcript's own, as a language check counts them.
+
+    A window holds `language`, `probability`, `speech_seconds` and, for a recording read by track, `track`.
+    The transcript's own language is the recorded one; with none recorded, it is the language that holds
+    the most speech seconds over every window, each in its own top-1 language. Each track's windows run
+    the switch rule in order from that language, and the seconds of every track count.
+    """
+    own = recorded or dominant_language(
+        [(window.get("language"), float(window.get("speech_seconds") or 0.0)) for window in windows]
+    )
+    by_track: dict[object, list[Mapping]] = {}
+    for window in windows:
+        by_track.setdefault(window.get("track"), []).append(window)
+    heard: dict[str, float] = {}
+    for track_windows in by_track.values():
+        chosen = choose_window_languages(
+            [(window.get("language"), float(window.get("probability") or 0.0)) for window in track_windows],
+            threshold,
+            own,
+        )
+        for window, language in zip(track_windows, chosen, strict=True):
+            if language and language != own:
+                heard[language] = heard.get(language, 0.0) + float(window.get("speech_seconds") or 0.0)
+    return heard
+
+
+#: The detection values that a language check reads. A recorded check holds while these stay as they were,
+#: so an edit to another detection value (span or flag limits, tail settings) reopens no recorded check.
+CHECK_SETTING_KEYS = ("check_min_seconds", "switch_probability")
+
+
+def check_settings(detection: Mapping, **cuts: object) -> dict:
+    """What a language check ran under: the detection values it reads, and the speech cuts it read the windows with."""
+    return {**{key: detection[key] for key in CHECK_SETTING_KEYS if key in detection}, **cuts}
 
 
 def _tag(segment: object, name: str) -> object:

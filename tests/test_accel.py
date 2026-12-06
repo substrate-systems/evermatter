@@ -334,6 +334,8 @@ def test_get_transcriber_is_faster_whisper_and_keeps_engine_label(
         text, start, end = "hi", 0.0, 1.0
 
     class _FakeWhisper:
+        feature_extractor = types.SimpleNamespace(chunk_length=30)
+
         def transcribe(self, _audio, **_options):  # faster-whisper returns (segments, info)
             return [_Seg()], object()
 

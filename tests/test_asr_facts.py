@@ -291,3 +291,37 @@ def test_a_default_run_pins_nothing() -> None:
     content = _sidecar("asr_language_mode: multilingual\nasr_language_source: detected")
 
     assert preserve.asr_language_pin(content) == (None, None)
+
+
+def _rendered(**facts) -> dict:
+    from exomem.vault import parse_frontmatter
+
+    before = _sidecar("type: source\nmedia_type: audio\nprocessing_state: pending")
+    after = preserve.render_sidecar_extraction(before, text="[0:01] words", engine="test", asr=AsrFacts(**facts))
+    return parse_frontmatter(after)[0]
+
+
+def test_a_cut_span_list_and_a_cut_flag_list_are_recorded_as_cut() -> None:
+    fields = _rendered(
+        language="aa",
+        language_spans=[{"language": "aa", "start": 0.0, "end": 5.0}],
+        language_spans_truncated=True,
+        flags=[{"reason": "repetition", "start": 0.0, "end": 5.0}],
+        flags_truncated=True,
+    )
+
+    assert fields["asr_language_spans_truncated"] is True
+    assert fields["asr_flags_truncated"] is True
+
+
+def test_a_whole_span_list_and_a_whole_flag_list_record_no_truncation() -> None:
+    fields = _rendered(
+        language="aa",
+        language_spans=[{"language": "aa", "start": 0.0, "end": 5.0}],
+        language_spans_truncated=False,
+        flags=[{"reason": "repetition", "start": 0.0, "end": 5.0}],
+        flags_truncated=False,
+    )
+
+    assert "asr_language_spans_truncated" not in fields
+    assert "asr_flags_truncated" not in fields

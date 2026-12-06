@@ -339,6 +339,23 @@ def test_a_transcript_that_the_cell_finished_between_windows_is_replaced_and_kep
     _assert_a_repeat_writes_nothing(vault, binary, old_page)
 
 
+def test_a_replaced_transcript_carries_the_replacement_stamp_and_a_log_entry_as_a_reprocess_does(
+    duplicate_index: Path, owner: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Notes compiled from the replaced text read as outdated only when the Source says when its text changed."""
+    vault = duplicate_index
+    binary, old_page = _transcribed(owner, monkeypatch, "interview.m4a")
+    source = _window_one(vault, binary, old_page)
+    preserve.update_sidecar_extraction(vault, source, text="A plain in-cell transcript.", engine="faster-whisper")
+    _stage(vault, binary, old_page, folder=LATER, carry=("page", "parts"))
+
+    _adopt(vault, LATER)
+
+    assert _fields(source)["extraction_replaced_at"]
+    rel = source.relative_to(vault).as_posix().removesuffix(".md").removeprefix("Knowledge Base/")
+    assert f"reprocess | {rel}" in (vault / "Knowledge Base" / "log.md").read_text(encoding="utf-8")
+
+
 def test_a_labelled_source_keeps_its_result_and_the_transcript_that_arrives_goes_to_a_prior_page_with_its_parts(
     duplicate_index: Path, owner: Path, monkeypatch: pytest.MonkeyPatch, long_transcripts: None
 ) -> None:

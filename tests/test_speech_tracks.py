@@ -27,6 +27,10 @@ class Said:
     text: str
     start: float
     end: float
+    #: What a per-window engine tags a segment with: its window's id (numbered from the track's own start) and detection.
+    window: int | None = None
+    language: str | None = None
+    language_probability: float | None = None
 
 
 def level(seconds: float, *spans: tuple[float, float, float]) -> np.ndarray:
@@ -41,11 +45,11 @@ class Model:
     """The speech model: what each track hears, and which tracks it was asked to read."""
 
     def __init__(self, heard: dict[str, list[Said]]) -> None:
-        self.heard, self.asked = heard, []
+        self.heard, self.asked, self.thresholds = heard, [], None
 
     def transcribe(self, path, *, vault_root=None, language=None, multilingual=False, report=None, track=None):
         self.asked.append(track)
-        report.policy, report.duration_seconds = "decoding-test", 12.0
+        report.policy, report.duration_seconds, report.thresholds = "decoding-test", 12.0, self.thresholds
         return list(self.heard[track.name]), "fake-whisper"
 
 
@@ -280,3 +284,25 @@ def test_the_facts_of_a_multitrack_run_merge_what_each_track_reported() -> None:
     merged = extract._merged_facts([first, second])
 
     assert (merged.language, merged.speech_seconds, merged.duration_seconds) == ("en", 7.0, 12.0)
+
+
+@pytest.mark.parametrize(
+    ("host_probability", "guest_probability", "doubted"),
+    [(0.30, 0.99, {"start": 100.0, "end": 110.0}), (0.99, 0.30, {"start": 200.0, "end": 210.0})],
+)
+def test_windows_of_different_tracks_with_the_same_window_id_are_doubted_separately(
+    recording, hear, host_probability, guest_probability, doubted
+) -> None:
+    """Each track numbers its windows from its own start: the weak window is flagged alone, never as the stretch to the other track's."""
+    model = hear(
+        {
+            "Host": [Said("Hello there.", 100.0, 110.0, window=1, language="en", language_probability=host_probability)],
+            "Guest": [Said("Tere tulemast.", 200.0, 210.0, window=1, language="et", language_probability=guest_probability)],
+        },
+        {"Host": level(220, (100, 110, 0.5)), "Guest": level(220, (200, 210, 0.5))},
+    )
+    model.thresholds = {"language_threshold": 0.5}
+
+    result = run(recording, [HOST, GUEST])
+
+    assert result.asr.flags == [{"reason": "language_uncertain", **doubted}]

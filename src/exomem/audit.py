@@ -3768,15 +3768,21 @@ def _check_unprocessed_sources(
             "and compile via `note` (the back-ref updates automatically). "
             "Otherwise mark archived or delete."
         )
+        headline = "Source is not compiled"
         if failing:
             reasons = ", ".join(sorted({item.reason for item in failing}))
             what = f"no live note compiles it yet ({len(failing)} derivative(s): {reasons})"
-            if any(item.reason == source_coverage.OUTDATED for item in failing):
+            outdated = [item for item in failing if item.reason == source_coverage.OUTDATED]
+            if outdated:
                 fix = (
                     "Revise each outdated note in place against the Source's current "
                     "text through a governed edit; do not create a new note — the edit's "
                     "`updated` stamp clears the reason."
                 )
+            if len(outdated) == len(failing):
+                # Every note that compiles it is live; the Source text moved on after its last edit.
+                headline = "Source's compiled note is outdated"
+                what = f"{len(outdated)} note(s) to revise in place against its current text"
         else:
             what = "nothing compiled from it yet"
         rows.append(
@@ -3786,7 +3792,7 @@ def _check_unprocessed_sources(
                 category="unprocessed_source",
                 severity=severity,
                 path=page.rel_path,
-                detail=f"Source is not compiled — {what}{age_phrase}",
+                detail=f"{headline} — {what}{age_phrase}",
                 proposed_fix=fix,
                 meta=meta,
             ),
@@ -3814,6 +3820,7 @@ def _check_single_language_transcripts(
     from . import media_processing
 
     type_basis = note_types.Basis(vault_root)
+    bases = media_processing.language_check_bases()  # read once for the run, not once per page
     rows: list[AuditFinding] = []
     for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
@@ -3824,7 +3831,7 @@ def _check_single_language_transcripts(
             continue
         if frontmatter.get("processing_state") not in (None, "completed"):
             continue
-        review = media_processing.one_language_transcript_review(frontmatter)
+        review = media_processing.one_language_transcript_review(frontmatter, bases)
         if review is None:
             continue
         derivatives = source_coverage._entries(frontmatter.get("ingested_into"))

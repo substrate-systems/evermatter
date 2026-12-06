@@ -2363,7 +2363,7 @@ def _one_line(value: object) -> str:
 
 def render_kept_extraction(
     before: str, *, field_lines: Sequence[str], text: str, parts: Layout | None,
-    prior_extractions: Sequence[str] = (),
+    prior_extractions: Sequence[str] = (), extraction_replaced_at: str | None = None,
 ) -> str:
     """`before` with another page's finished extraction in place of its own: the fields, the first part and the part layout.
 
@@ -2371,6 +2371,8 @@ def render_kept_extraction(
     extraction field of `before` goes first, so none of a pending or earlier extraction survives next to the new one.
     The recording's own fields (its identity and provenance) stay as `before` has them. `text` is the part that stays
     on the page and `parts` the layout of the part pages that hold the rest, as `extraction_parts.layout` gives it.
+    `extraction_replaced_at` is when this text replaced a finished one, as in `render_sidecar_extraction`; the
+    extraction fields that go first include an earlier stamp, so a replacement states its own.
     """
     newline = document_newline(before)
     content = with_newline(before, "\n")
@@ -2378,6 +2380,8 @@ def render_kept_extraction(
     for line in field_lines:
         key, _colon, value = line.partition(":")
         content = _set_frontmatter_field(content, key, value.strip())
+    if extraction_replaced_at is not None:
+        content = _set_frontmatter_field(content, "extraction_replaced_at", yaml_scalar(extraction_replaced_at))
     content = set_prior_extractions(content, prior_extractions)
     content = _remove_frontmatter_fields(content, lambda key: key in _parts_module().SOURCE_FIELDS)
     for field, value in _part_fields(parts):
@@ -2572,8 +2576,12 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         fields.append(("asr_languages", json.dumps(asr.languages, ensure_ascii=False)))
     if asr.language_spans:
         fields.append(("asr_language_spans", json.dumps(asr.language_spans, ensure_ascii=False)))
+    if asr.language_spans_truncated:  # written only when true: a field's absence says the list is whole
+        fields.append(("asr_language_spans_truncated", "true"))
     if asr.flags:
         fields.append(("asr_flags", json.dumps(asr.flags, ensure_ascii=False)))
+    if asr.flags_truncated:
+        fields.append(("asr_flags_truncated", "true"))
     if asr.tracks_policy is not None:
         fields.append(("asr_tracks_policy", text(asr.tracks_policy)))
     if asr.tracks_skipped is not None:

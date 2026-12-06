@@ -155,6 +155,25 @@ def test_reprocess_replaces_a_completed_transcript_and_keeps_the_old_one(
     assert sidecar.read_text(encoding="utf-8") == now
 
 
+def test_a_reprocess_that_reads_the_same_text_leaves_the_replacement_stamp_and_the_log_as_they_were(
+    vault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A result identical to the one it replaces changes nothing a note was compiled from, so no note reads as outdated."""
+    _Engine(monkeypatch)
+    binary, sidecar, worker = _completed(vault, "rec.mp3")
+    media_processing.reprocess_media(vault, binary, language="et")
+    _run_to_idle(vault, worker)
+    stamp = _frontmatter(sidecar)["extraction_replaced_at"]
+    log = vault / "Knowledge Base" / "log.md"
+    entries = log.read_text(encoding="utf-8").count("reprocess |")
+
+    media_processing.reprocess_media(vault, binary, language="et")
+    _run_to_idle(vault, worker)
+
+    assert _frontmatter(sidecar)["extraction_replaced_at"] == stamp
+    assert log.read_text(encoding="utf-8").count("reprocess |") == entries == 1
+
+
 def test_reprocess_keeps_the_whole_old_extraction_on_its_page_and_leaves_no_old_part_beside_the_sidecar(
     vault, monkeypatch: pytest.MonkeyPatch
 ) -> None:

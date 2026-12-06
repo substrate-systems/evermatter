@@ -18,11 +18,11 @@ from exomem import audit as audit_module
 from exomem import (
     commands,
     extract,
-    media_models,
     media_processing,
     media_worker,
     preserve,
     prior_extraction,
+    speech_tracks,
 )
 from exomem import note as note_module
 from exomem.asr_facts import AsrFacts
@@ -40,21 +40,44 @@ def _isolated_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(extract, "log_diarization_readiness", lambda _vault: None)
 
 
-def _engine(monkeypatch: pytest.MonkeyPatch, texts: list[str]) -> None:
-    """The decode returns each text in turn, always as one detected `en` transcript."""
-    remaining = iter(texts)
+def _engine(
+    monkeypatch: pytest.MonkeyPatch, texts: list[str], *, options: list[dict] | None = None, facts: list[dict] | None = None
+) -> None:
+    """The decode returns each text in turn, as one detected `en` transcript unless `facts` says otherwise.
 
-    def extract_text(path, *, media_type=None, **_options):
-        facts = AsrFacts(
+    `options` collects what each decode was asked for; `facts[n]` overrides the nth decode's facts. A decode asked
+    for a mode records it as the producer does: `multilingual=False` pins `single`, `True` pins `multilingual`.
+    """
+    remaining = iter(texts)
+    overrides = iter(facts or [])
+
+    def extract_text(path, *, media_type=None, **asked):
+        if options is not None:
+            options.append(asked)
+        fields = dict(
             language="en", language_source="detected", language_mode="single",
             speech_seconds=40.0, duration_seconds=61.5, policy="fw-policy-1",
         )
-        return extract.ExtractResult(next(remaining), "audio", "faster-whisper:test+timed", asr=facts)
+        if asked.get("multilingual") is not None:
+            fields["language_mode_requested"] = "multilingual" if asked["multilingual"] else "single"
+        fields.update(next(overrides, {}))
+        return extract.ExtractResult(next(remaining), "audio", "faster-whisper:test+timed", asr=AsrFacts(**fields))
 
     monkeypatch.setattr(extract, "extract_text", extract_text)
 
 
-def _detection(monkeypatch: pytest.MonkeyPatch, windows: list[dict], *, switch_probability: float | None = None) -> None:
+def _detection(
+    monkeypatch: pytest.MonkeyPatch,
+    windows: list[dict],
+    *,
+    switch_probability: float | None = None,
+    asked: list[dict] | None = None,
+) -> None:
+    """The check returns `windows`, or, for a declaration of tracks, `windows` once per declared track.
+
+    Each track's copy carries the track's name in `track`, as `extract.detect_language_windows` tags it;
+    `asked` collects the declaration each check was given.
+    """
     report = {
         "engine": "faster-whisper",
         "model": extract.WHISPER_MODEL,
@@ -63,8 +86,12 @@ def _detection(monkeypatch: pytest.MonkeyPatch, windows: list[dict], *, switch_p
     if switch_probability is not None:
         report["detection"]["switch_probability"] = switch_probability
 
-    def detect_language_windows(view, *, media_type=None, vault_root=None):
-        return [dict(window) for window in windows], dict(report)
+    def detect_language_windows(view, *, media_type=None, vault_root=None, tracks=None):
+        if asked is not None:
+            asked.append({"tracks": tracks})
+        if not tracks:
+            return [dict(window) for window in windows], dict(report)
+        return [{**window, "track": track["name"]} for track in tracks for window in windows], dict(report)
 
     monkeypatch.setattr(extract, "detect_language_windows", detect_language_windows)
 
@@ -186,6 +213,108 @@ def test_a_replacing_reprocess_writes_the_log_entry_the_stamp_and_keeps_ingested
     assert f"reprocess | {kb_rel}" in log
 
 
+def _without_field(sidecar: Path, name: str) -> None:
+    lines = sidecar.read_text(encoding="utf-8").split("\n")
+    sidecar.write_text("\n".join(line for line in lines if not line.startswith(f"{name}:")), encoding="utf-8")
+
+
+def _with_field(sidecar: Path, line: str) -> None:
+    text = sidecar.read_text(encoding="utf-8")
+    sidecar.write_text(text.replace("\nprocessing_state:", f"\n{line}\nprocessing_state:", 1), encoding="utf-8")
+
+
+def test_a_transcript_with_no_recorded_language_is_kept_when_its_windows_hold_one_language(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transcript made before the language facts existed has no `asr_language`: its own language is the one its windows hold."""
+    _engine(monkeypatch, ["[0:00] first transcript", "[0:00] second transcript"])
+    _detection(monkeypatch, [_window("es", 40.0), _window("es", 20.0, 40.0)])
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+    _without_field(sidecar, "asr_language")
+
+    _check_reprocess(vault, binary, worker)
+
+    text = sidecar.read_text(encoding="utf-8")
+    assert preserve.asr_language_check(text)["result"] == "kept"
+    assert "[0:00] first transcript" in text
+
+
+def test_a_transcript_with_no_recorded_language_still_decodes_when_another_language_holds_the_minimum(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _engine(monkeypatch, ["[0:00] first transcript", "[0:00] second transcript"])
+    _detection(monkeypatch, [_window("es", 40.0), _window("en", MINIMUM, 40.0)])
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+    _without_field(sidecar, "asr_language")
+
+    _check_reprocess(vault, binary, worker)
+
+    assert "[0:00] second transcript" in sidecar.read_text(encoding="utf-8")
+
+
+def test_a_one_language_pin_from_an_earlier_request_does_not_stop_a_check_from_decoding_per_window(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check is the newer request: it decodes per window and writes no single-mode pin, so the audit stops listing the Source."""
+    asked: list[dict] = []
+    per_window = {"language_mode": "multilingual", "languages": {"en": 0.85, "es": 0.15}}
+    _engine(monkeypatch, ["[0:00] first transcript", "[0:00] segunda transcripción"], options=asked, facts=[{}, per_window])
+    _detection(monkeypatch, [_window("en", 40.0), _window("es", MINIMUM + 2.0, 40.0)])
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+    _with_field(sidecar, "asr_language_mode_requested: single")
+    rel = sidecar.relative_to(vault).as_posix()
+    assert [item.path for item in _audit(vault, "single_language_transcript", rel)] == [rel], "the pinned sidecar is a candidate"
+
+    _check_reprocess(vault, binary, worker)
+
+    text = sidecar.read_text(encoding="utf-8")
+    assert "[0:00] segunda transcripción" in text
+    assert "multilingual" not in asked[-1] and "language" not in asked[-1], "the decode runs per window"
+    assert "asr_language_mode_requested" not in parse_frontmatter(text)[0]
+    assert _audit(vault, "single_language_transcript", rel) == []
+
+
+def test_a_requested_language_still_decides_the_decode_of_a_checked_reprocess(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asked: list[dict] = []
+    _engine(monkeypatch, ["[0:00] first transcript", "[0:00] segunda transcripción"], options=asked)
+    _detection(monkeypatch, [_window("en", 40.0), _window("es", MINIMUM + 2.0, 40.0)])
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+    _with_field(sidecar, "asr_language_requested: en")
+
+    _check_reprocess(vault, binary, worker)
+
+    assert asked[-1]["language"] == "en"
+
+
+def test_a_check_reads_every_declared_track_and_counts_the_windows_of_all_of_them(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another language on a track other than the first is as much a reason to decode as on the first."""
+    asked_tracks: list[dict] = []
+    _engine(monkeypatch, ["[0:00] first transcript", "[0:00] second transcript"])
+    declaration = (speech_tracks.Track("Left", 0, 0), speech_tracks.Track("Right", 0, 1))
+    monkeypatch.setattr(
+        extract,
+        "detect_language_windows",
+        lambda view, *, media_type=None, vault_root=None, tracks=None: (
+            asked_tracks.append(tracks) or [
+                {**_window("en", 40.0), "track": "0:0"},
+                {**_window("es", MINIMUM + 2.0), "track": "0:1"},
+            ],
+            {"engine": "faster-whisper", "model": extract.WHISPER_MODEL, "detection": {"check_min_seconds": MINIMUM}},
+        ),
+    )
+    binary, sidecar, worker = _recording(vault, monkeypatch)
+    media_processing.reprocess_media(vault, binary, check_languages=True, tracks=declaration)
+    media_worker.run_child(vault, parent_pid=os.getpid(), idle_seconds=0.1)
+    worker._drain_parent_results()
+
+    assert asked_tracks[-1] == speech_tracks.as_data(declaration)
+    assert "[0:00] second transcript" in sidecar.read_text(encoding="utf-8")
+
+
 def test_check_languages_refusals_on_every_surface(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -214,7 +343,7 @@ def test_a_check_on_an_engine_that_cannot_detect_windows_fails_without_retry(
     _engine(monkeypatch, ["[0:00] first transcript"])
     binary, sidecar, worker = _recording(vault, monkeypatch)
 
-    def detect_language_windows(view, *, media_type=None, vault_root=None):
+    def detect_language_windows(view, *, media_type=None, vault_root=None, tracks=None):
         raise extract.MultilingualUnsupported("the engine reads one language for the whole file")
 
     monkeypatch.setattr(extract, "detect_language_windows", detect_language_windows)
@@ -303,6 +432,29 @@ def test_a_note_updated_before_the_replacement_stamp_is_an_outdated_derivative(v
     assert "in place" in finding.proposed_fix and "new note" in finding.proposed_fix
 
 
+def test_a_source_whose_only_live_note_is_outdated_says_the_note_is_outdated_not_that_nothing_compiles_it(vault: Path) -> None:
+    _speech_source(vault, SOURCE_REL, stamp="2026-12-05T12:00:00Z", derivatives=["Notes/Insights/old-note"])
+    _citing_note(vault, "old-note", cites="Sources/Articles/imported-recording", updated="2026-11-20")
+
+    (finding,) = _audit(vault, "unprocessed_source", SOURCE_REL)
+
+    assert "outdated" in finding.detail and "1 note(s) to revise in place" in finding.detail
+    assert "no live note compiles it" not in finding.detail
+
+
+def test_a_source_with_an_outdated_note_and_a_missing_one_keeps_a_detail_that_is_true_for_both(vault: Path) -> None:
+    _speech_source(
+        vault, SOURCE_REL, stamp="2026-12-05T12:00:00Z",
+        derivatives=["Notes/Insights/old-note", "Notes/Insights/never-written"],
+    )
+    _citing_note(vault, "old-note", cites="Sources/Articles/imported-recording", updated="2026-11-20")
+
+    (finding,) = _audit(vault, "unprocessed_source", SOURCE_REL)
+
+    assert "2 derivative(s)" in finding.detail and "missing" in finding.detail and "outdated" in finding.detail
+    assert "in place" in finding.proposed_fix
+
+
 def test_a_bare_date_updated_counts_older_than_a_same_day_stamp(vault: Path) -> None:
     _speech_source(vault, SOURCE_REL, stamp="2026-12-05T12:00:00Z", derivatives=["Notes/Insights/old-note"])
     _citing_note(vault, "old-note", cites="Sources/Articles/imported-recording", updated="2026-12-05")
@@ -342,9 +494,9 @@ def test_the_single_language_transcript_family_lists_an_unchecked_transcript(vau
 
 
 def test_a_kept_language_check_takes_the_source_off_the_family(vault: Path) -> None:
+    model, settings = extract.FasterWhisperBackend.check_basis()
     kept = {
-        "result": "kept", "engine": "faster-whisper", "model": extract.WHISPER_MODEL,
-        "detection": dict(media_models.model_spec("speech")["faster_whisper"]["detection"]),
+        "result": "kept", "engine": "faster-whisper", "model": model, "detection": settings,
         "checked_at": "2026-12-05T12:00:00Z",
     }
     _speech_source(vault, SOURCE_REL, check=kept)
@@ -372,9 +524,9 @@ def test_describe_carries_the_speech_facts_and_the_warning(vault: Path) -> None:
     assert described["asr_language_mode"] == "single"
     assert "check the languages" in described["language_check_warning"]
 
+    model, settings = extract.FasterWhisperBackend.check_basis()
     kept = {
-        "result": "kept", "engine": "faster-whisper", "model": extract.WHISPER_MODEL,
-        "detection": dict(media_models.model_spec("speech")["faster_whisper"]["detection"]),
+        "result": "kept", "engine": "faster-whisper", "model": model, "detection": settings,
         "checked_at": "2026-12-05T12:00:00Z",
     }
     _speech_source(vault, SOURCE_REL, check=kept)

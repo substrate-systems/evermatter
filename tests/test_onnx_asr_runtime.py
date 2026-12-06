@@ -577,3 +577,70 @@ def test_a_record_made_in_the_other_mode_is_not_resumed(monkeypatch, vault):
     list(segments)  # a window decoded in another mode does not carry over
 
     assert again == [0, window, 2 * window]
+
+
+def test_the_speech_policy_ships_both_onnx_mechanisms_on() -> None:
+    from exomem import media_models
+
+    decoding = media_models.model_spec("speech")["decoding"]
+
+    assert decoding["per_window"] is True
+    assert decoding["continue_single_timestamp"] is True
+    assert decoding["revision"] == 3 and decoding["revision_without_continuation"] == 2
+
+
+def test_with_per_window_off_the_engine_detects_once_per_file_and_refuses_the_per_window_mode(monkeypatch, vault):
+    """Off restores the engine before per-window detection: the first spoken window's language serves the whole file."""
+    from exomem.extract import MultilingualUnsupported
+
+    audio = _recording(vault)
+    backend, _window, calls = _multilingual_backend(
+        monkeypatch, [(50259, 0.95), (ESTONIAN, 0.4), (ESTONIAN, 0.97)]
+    )
+    backend.spec["decoding"]["per_window"] = False
+
+    assert backend.supports_per_window is False
+    with pytest.raises(MultilingualUnsupported):
+        backend.transcribe(audio, vault_root=vault, multilingual=True)
+    segments, _label = backend.transcribe(audio, vault_root=vault)
+
+    assert [segment.language for segment in segments] == ["en", "en", "en"]
+    assert calls == [None, 50259, 50259]
+    with pytest.raises(MultilingualUnsupported):
+        backend.detect_windows(audio, vault_root=vault)
+
+
+def test_with_per_window_on_the_engine_detects_each_window(monkeypatch, vault):
+    audio = _recording(vault)
+    backend, _window, calls = _multilingual_backend(monkeypatch, [(50259, 0.95), (ESTONIAN, 0.97), (ESTONIAN, 0.97)])
+
+    assert backend.supports_per_window is True
+    segments, _label = backend.transcribe(audio, vault_root=vault, multilingual=True)
+
+    assert [segment.language for segment in segments] == ["en", "et", "et"]
+    assert calls == [None, None, None]
+
+
+def test_with_the_continuation_off_a_lone_timestamp_skips_the_window_as_before():
+    from exomem.onnx_asr_runtime import split_window
+
+    tokens = [TS, 1, TS + 250, TS + 250, 2, TS + 500]
+    options = dict(timestamp_begin=TS, window_samples=WINDOW, rate=RATE)
+
+    continued = split_window(tokens, **options)
+    skipped = split_window(tokens, **options, continue_single_timestamp=False)
+
+    assert continued.seek == 500 * STEP
+    assert skipped.seek == WINDOW
+    assert skipped.segments == continued.segments
+
+
+def test_with_the_continuation_off_the_decoding_carries_the_previous_revision(monkeypatch, vault):
+    audio = _recording(vault)
+    backend, _window = _resumable_backend(monkeypatch, [])
+    _segments, on_label = backend.transcribe(audio, vault_root=vault)
+    backend.spec["decoding"]["continue_single_timestamp"] = False
+    _segments, off_label = backend.transcribe(audio, vault_root=vault)
+
+    assert on_label.endswith(":decoding-3")
+    assert off_label.endswith(":decoding-2")

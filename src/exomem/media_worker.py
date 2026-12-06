@@ -67,7 +67,12 @@ from . import (
     speech_tracks,
     temporal,
 )
-from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts, choose_window_languages
+from .asr_facts import (
+    LANGUAGE_MODE_MULTILINGUAL,
+    LANGUAGE_MODE_SINGLE,
+    AsrFacts,
+    other_languages_heard,
+)
 from .backfill import iter_kb_files
 from .capture_metadata import CaptureFacts
 from .cli_ops import OpError
@@ -1021,9 +1026,12 @@ class MediaWorker:
                 retryable=False,
             )
             return self._publication_outcome(committed, FAILED, unreadable)
+        # A request's declaration wins over the one the sidecar records; the commit then records it.
+        tracks = speech_tracks.as_data(job.tracks) if job.tracks is not None else preserve.speech_tracks_pin(claimed_content)
         if job.check_languages and reprocessing:
             outcome = self._checked_language_reprocess(
                 job,
+                tracks=tracks,
                 claimed_content=claimed_content,
                 expected_sidecar=expected_sidecar,
                 expected_evidence_version=expected_evidence_version,
@@ -1032,6 +1040,10 @@ class MediaWorker:
             if outcome is not None:
                 return outcome
             # Another language held the policy's minimum: the decode below replaces the transcript.
+            # It decodes per window. A one-language pin that an earlier request left on the sidecar is older
+            # than this check, and keeping it would decode the same one language again; a job's own mode stays.
+            if language is None and mode == LANGUAGE_MODE_SINGLE and job.language_mode is None:
+                mode = None
         try:
             if job.diarize is not None and not media_engines.stage_enabled(job.media_type):
                 raise extract.EngineDisabled(media_engines.SPEECH, "the speech engine is switched off")
@@ -1047,8 +1059,6 @@ class MediaWorker:
                 kwargs["multilingual"] = mode == LANGUAGE_MODE_MULTILINGUAL
             if diarize is not None:
                 kwargs["diarize"] = diarize
-            # A request's declaration wins over the one the sidecar records; the commit then records it.
-            tracks = speech_tracks.as_data(job.tracks) if job.tracks is not None else preserve.speech_tracks_pin(claimed_content)
             if tracks is not None:
                 kwargs["tracks"] = tracks
             # The second OCR reader never reads a video's scene frame.
@@ -1873,6 +1883,7 @@ class MediaWorker:
         self,
         job: _Job,
         *,
+        tracks: list[dict] | None,
         claimed_content: str,
         expected_sidecar: str,
         expected_evidence_version: str | None,
@@ -1882,15 +1893,16 @@ class MediaWorker:
         language at the policy's minimum and the job decodes per window as a plain reprocess.
 
         The engine detects each window's language over its own VAD speech without decoding
-        text. When no language other than the recorded `asr_language` holds the policy's
-        minimum speech seconds, the transcript stays and the sidecar records the check.
+        text, on each track of the declaration `tracks` (the mix when it declares none). When no language
+        other than the transcript's own holds the policy's minimum speech seconds, the transcript
+        stays and the sidecar records the check.
         """
         from . import media_store
 
         try:
             with media_store.logical_view(self._vault_root, job.binary_path) as view:
                 windows, report = extract.detect_language_windows(
-                    view, media_type=job.media_type, vault_root=self._vault_root
+                    view, media_type=job.media_type, vault_root=self._vault_root, tracks=tracks
                 )
         except extract.MultilingualUnsupported as e:
             error = f"{type(e).__name__}: {e}"
@@ -1933,18 +1945,10 @@ class MediaWorker:
                 next_action=_FAILED_ACTION,
             )
             return self._publication_outcome(committed, FAILED, error)
-        recorded = preserve.asr_language(claimed_content)
         minimum = float(report["detection"].get("check_min_seconds") or 0.0)
-        # Each window counts in the language the engine's switch rule would pick, from the recorded one on.
-        chosen = choose_window_languages(
-            [(window.get("language"), float(window.get("probability") or 0.0)) for window in windows],
-            float(report["detection"].get("switch_probability") or 0.0),
-            recorded,
+        heard = other_languages_heard(
+            windows, preserve.asr_language(claimed_content), float(report["detection"].get("switch_probability") or 0.0)
         )
-        heard: dict[str, float] = {}
-        for window, language in zip(windows, chosen, strict=True):
-            if language and language != recorded:
-                heard[language] = heard.get(language, 0.0) + float(window.get("speech_seconds") or 0.0)
         if any(total >= minimum for total in heard.values()):
             return None
         check = {

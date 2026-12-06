@@ -38,7 +38,14 @@ from . import (
     speech_tracks,
     temporal,
 )
-from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, LANGUAGE_MODE_SINGLE
+from .asr_facts import (
+    ENGINE_FAMILIES,
+    ENGINE_FASTER_WHISPER,
+    ENGINE_MLX,
+    ENGINE_ONNX,
+    LANGUAGE_MODE_MULTILINGUAL,
+    LANGUAGE_MODE_SINGLE,
+)
 from .cli_ops import OpError
 from .kbdir import managed_root, managed_root_label, outside_managed_root
 from .vault import (
@@ -1512,7 +1519,7 @@ def _review_engine(frontmatter: Mapping) -> str:
     if frontmatter.get("extraction_origin") == "attached":
         return "attach"
     engine = str(frontmatter.get("extracted_by", "")).strip().lower()
-    for family in ("faster-whisper", "onnx-asr", "mlx-whisper"):
+    for family in ENGINE_FAMILIES:
         if engine.startswith(family):
             return family
     return "unknown"
@@ -1529,8 +1536,25 @@ def _speech_recorded(frontmatter: Mapping) -> bool:
     return not any(str(key).startswith("asr_") for key in frontmatter) and _review_engine(frontmatter) != "unknown"
 
 
-def _language_check_current(check: object) -> bool:
-    """Whether a recorded `asr_language_check` passed under the current speech model and detection settings."""
+def language_check_bases() -> dict[str, tuple[str, dict]]:
+    """The speech model and the check settings that a recorded language check must match, by engine family.
+
+    A run over many pages reads this once and passes it to `one_language_transcript_review`.
+    """
+    from . import extract, onnx_asr_runtime
+
+    return {
+        ENGINE_FASTER_WHISPER: extract.FasterWhisperBackend.check_basis(),
+        ENGINE_ONNX: onnx_asr_runtime.OnnxWhisperBackend.check_basis(),
+    }
+
+
+def _language_check_current(check: object, bases: Mapping[str, tuple[str, dict]]) -> bool:
+    """Whether a recorded `asr_language_check` passed under the current speech model and the settings the check reads.
+
+    Only those settings count: a recorded check also holds the whole detection policy it was written
+    under, and a value the check never reads (a span limit, a tail setting) reopens nothing.
+    """
     if isinstance(check, str):
         try:
             check = json.loads(check)
@@ -1538,25 +1562,24 @@ def _language_check_current(check: object) -> bool:
             return False
     if not isinstance(check, dict) or check.get("result") != "kept":
         return False
-    from . import extract, media_models
-
-    spec = media_models.model_spec("speech")
-    if check.get("engine") == "faster-whisper":
-        expected_model, detection = extract.WHISPER_MODEL, spec["faster_whisper"]["detection"]
-    elif check.get("engine") == "onnx-asr":
-        expected_model, detection = spec["model"], spec["decoding"]["detection"]
-    else:
+    basis = bases.get(str(check.get("engine")))
+    recorded = check.get("detection")
+    if basis is None or not isinstance(recorded, dict):
         return False
-    return check.get("model") == expected_model and check.get("detection") == detection
+    model, settings = basis
+    return check.get("model") == model and all(recorded.get(key) == value for key, value in settings.items())
 
 
-def one_language_transcript_review(frontmatter: Mapping) -> dict | None:
+def one_language_transcript_review(
+    frontmatter: Mapping, bases: Mapping[str, tuple[str, dict]] | None = None
+) -> dict | None:
     """The unchecked one-language transcript a completed speech sidecar records, else None.
 
     The `single_language_transcript` audit family and the compile proposal's warning read
     this one predicate: a detected or absent language source with a `single` or absent
     mode, speech recorded, and no language check that still holds under the current model
-    and detection settings. The returned row names the recorded language, the speech
+    and the settings the check reads (`language_check_bases`; a caller over many pages passes
+    one read as `bases`). The returned row names the recorded language, the speech
     seconds and the finding's action for the engine that made the transcript.
     """
     from .asr_facts import LANGUAGE_DETECTED
@@ -1568,10 +1591,10 @@ def one_language_transcript_review(frontmatter: Mapping) -> dict | None:
         return None
     if not _speech_recorded(frontmatter):
         return None
-    if _language_check_current(frontmatter.get("asr_language_check")):
+    if _language_check_current(frontmatter.get("asr_language_check"), bases if bases is not None else language_check_bases()):
         return None
     engine = _review_engine(frontmatter)
-    action = {"faster-whisper": "reprocess", "onnx-asr": "reprocess", "mlx-whisper": "language"}.get(
+    action = {ENGINE_FASTER_WHISPER: "reprocess", ENGINE_ONNX: "reprocess", ENGINE_MLX: "language"}.get(
         engine, "reprocess" if engine == "unknown" else engine
     )
     return {

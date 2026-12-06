@@ -34,7 +34,7 @@ class _FakeWhisper:
     def __init__(self, segs: list) -> None:
         self._segs = segs
         self.model = SimpleNamespace(device="cpu")  # where CTranslate2 reports that it runs
-        self.feature_extractor = SimpleNamespace(nb_max_frames=3000, time_per_frame=0.01)
+        self.feature_extractor = SimpleNamespace(chunk_length=30, nb_max_frames=3000, time_per_frame=0.01)
 
     def transcribe(self, audio, **options):  # faster-whisper returns (segments_generator, info)
         return iter(self._segs), None

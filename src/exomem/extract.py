@@ -53,12 +53,15 @@ from . import (
 from .asr_facts import (
     DECODING_BATCHED,
     DECODING_SEQUENTIAL,
+    ENGINE_FASTER_WHISPER,
+    ENGINE_MLX,
     LANGUAGE_CONFIGURED,
     LANGUAGE_DETECTED,
     LANGUAGE_MODE_MULTILINGUAL,
     LANGUAGE_MODE_SINGLE,
     LANGUAGE_REQUESTED,
     AsrFacts,
+    check_settings,
     derive_language_facts,
     switch_choice,
 )
@@ -647,7 +650,10 @@ class _WindowDetections:
                 # still needs a token: hold the language the switch rule would keep,
                 # and record the window as undetected so it flags `language_uncertain`.
                 # One item per window keeps the batch's `by_seek`/`main` alignment.
-                chosen = before if before is not None else "en"
+                # With no earlier window to hold there is no language to decode in.
+                if before is None:
+                    raise ExtractionUnavailable("the speech model scored no language for the first window of speech")
+                chosen = before
                 self.items.append(
                     {
                         "language": None,
@@ -875,6 +881,16 @@ def _per_window_pipeline(base, detections: _WindowDetections, policy: dict) -> t
     return PerWindowPipeline
 
 
+def vad_parameters(policy: dict, chunk_length: float) -> dict:
+    """The speech cuts of the batched decode, as `VadOptions` keyword arguments.
+
+    The decode passes them to the batched pipeline and the language check cuts its windows with them,
+    so the two read the same speech. `batched.vad` in media_models.json holds the cuts, and the longest
+    speech piece is the model's window length, as the library's own batched default has it.
+    """
+    return {**policy["batched"]["vad"], "max_speech_duration_s": chunk_length}
+
+
 def _start_decoding(model, policy: dict, audio, *, language: str | None, multilingual: bool):
     """Begin one decode under the policy: `(segments, info, decoding path)`.
 
@@ -912,6 +928,8 @@ def _start_decoding(model, policy: dict, audio, *, language: str | None, multili
         options = dict(batched["options"])
         # The decoder and the repetition flag read one declared threshold.
         options.setdefault("compression_ratio_threshold", policy["options"].get("compression_ratio_threshold"))
+        # A fresh dict: the library pops `max_speech_duration_s` from the one it is given.
+        options["vad_parameters"] = vad_parameters(policy, shared.feature_extractor.chunk_length)
         pipeline_cls = (
             _per_window_pipeline(BatchedInferencePipeline, detections, policy["detection"])
             if detections is not None
@@ -965,7 +983,7 @@ class FasterWhisperBackend:
     live in `_get_whisper`; this wrapper keeps the loader seam that tests patch."""
 
     supports_per_window = True
-    family = "faster-whisper"
+    family = ENGINE_FASTER_WHISPER
 
     def transcribe(
         self,
@@ -1015,7 +1033,15 @@ class FasterWhisperBackend:
                         raise typed from exc
                     raise
 
-        return guarded_segments(), f"faster-whisper:{WHISPER_MODEL}"
+        return guarded_segments(), f"{ENGINE_FASTER_WHISPER}:{WHISPER_MODEL}"
+
+    @staticmethod
+    def check_basis() -> tuple[str, dict]:
+        """The model and the settings a language check of this engine reads: a recorded check holds while both stay."""
+        from . import media_models
+
+        policy = media_models.model_spec("speech")["faster_whisper"]
+        return WHISPER_MODEL, check_settings(policy["detection"], vad=policy["batched"]["vad"])
 
     def detect_windows(
         self,
@@ -1026,11 +1052,10 @@ class FasterWhisperBackend:
     ) -> tuple[list[dict], dict]:
         """Detect the language of each window without decoding text.
 
-        The windows are the ones a decode would read: the library's own VAD chunks
-        collected at the feature extractor's window length. Each window gets one
-        encoder pass and one detection call. The report names the engine, the model
-        and the detection settings it ran under, so a recorded check reopens when
-        either changes.
+        The windows are the ones the default decode reads: the library's VAD chunks, cut with the
+        batched decode's own options (`vad_parameters`) and collected at the feature extractor's window
+        length. Each window gets one encoder pass and one detection call. The report names the engine,
+        the model and the settings the check read, so a recorded check reopens when either changes.
         """
         from faster_whisper.audio import pad_or_trim
         from faster_whisper.vad import VadOptions, collect_chunks, get_speech_timestamps
@@ -1040,11 +1065,10 @@ class FasterWhisperBackend:
         with runtime_resources.model_execution():
             policy = media_models.model_spec("speech")["faster_whisper"]
             model = _get_whisper()
+            chunk_length = model.feature_extractor.chunk_length
             audio = _decode_audio_float32(path) if track is None else _decode_audio_float32(path, track)
-            speech_chunks = get_speech_timestamps(audio, VadOptions())
-            audio_chunks, chunks_metadata = collect_chunks(
-                audio, speech_chunks, max_duration=model.feature_extractor.chunk_length
-            )
+            speech_chunks = get_speech_timestamps(audio, VadOptions(**vad_parameters(policy, chunk_length)))
+            audio_chunks, chunks_metadata = collect_chunks(audio, speech_chunks, max_duration=chunk_length)
             windows: list[dict] = []
             offset = 0.0
             for waveform, meta in zip(audio_chunks, chunks_metadata, strict=True):
@@ -1062,11 +1086,8 @@ class FasterWhisperBackend:
                     "end": offset + speech_seconds,
                 })
                 offset += speech_seconds
-        return windows, {
-            "engine": "faster-whisper",
-            "model": WHISPER_MODEL,
-            "detection": dict(policy["detection"]),
-        }
+        model_name, settings = self.check_basis()
+        return windows, {"engine": self.family, "model": model_name, "detection": settings}
 
     def prewarm(self) -> None:
         _get_whisper()
@@ -1091,7 +1112,7 @@ class MlxWhisperBackend:
     to mlx-whisper's own loader. MLX caches the model in memory after the first load."""
 
     supports_per_window = False
-    family = "mlx-whisper"
+    family = ENGINE_MLX
 
     @staticmethod
     def _require_mlx():
@@ -1122,7 +1143,7 @@ class MlxWhisperBackend:
         track: Track | None = None,
     ) -> tuple[Iterable[TranscriptionSegment], str]:
         if multilingual:
-            raise MultilingualUnsupported("mlx-whisper")
+            raise MultilingualUnsupported(ENGINE_MLX)
         mlx_whisper = self._require_mlx()
         # mlx-whisper rejects a code it does not know; with none it detects the language.
         options = {"language": language} if language is not None else {}
@@ -1133,7 +1154,7 @@ class MlxWhisperBackend:
             report.language = result.get("language")
             report.language_mode = LANGUAGE_MODE_SINGLE
         segments = [_MlxSegment(s) for s in result.get("segments", [])]
-        return segments, f"mlx-whisper:{MLX_WHISPER_MODEL}"
+        return segments, f"{ENGINE_MLX}:{MLX_WHISPER_MODEL}"
 
     def prewarm(self) -> None:
         import numpy as np
@@ -1182,21 +1203,37 @@ def get_transcriber() -> TranscriptionBackend:
 
 
 def detect_language_windows(
-    path: str | Path, *, media_type: str | None = None, vault_root: Path | None = None
+    path: str | Path, *, media_type: str | None = None, vault_root: Path | None = None, tracks: object = None
 ) -> tuple[list[dict], dict]:
     """The configured engine's per-window language detections, without decoding text.
 
     The windows are the engine's own decoding windows over its voice-activity speech —
     the check a `check_languages` reprocess runs. A backend that reads one language per
     file has no windows to report and raises `MultilingualUnsupported`. Returns
-    `(windows, report)`; `report` names the engine family, the model and the detection
-    settings it ran under, which a recorded check compares against.
+    `(windows, report)`; `report` names the engine family, the model and the settings
+    the check read, which a recorded check compares against.
+
+    `tracks` is the declaration of tracks that the decode reads (`speech_tracks.resolve`). Each track
+    that the file has is checked on its own and its windows carry the track's key; with none declared
+    the check reads the first audio stream as one mix, as the decode does.
     """
     backend = get_transcriber()
     detector = getattr(backend, "detect_windows", None)
     if detector is None:
         raise MultilingualUnsupported(getattr(backend, "family", "configured"))
-    return detector(Path(path), vault_root=vault_root)
+    path = Path(path)
+    windows: list[dict] = []
+    report: dict | None = None
+    for track in speech_tracks.resolve(path, tracks).tracks:
+        try:
+            found, report = detector(path, vault_root=vault_root, track=track)
+        except speech_tracks.TrackUnavailable as missing:
+            log.warning("track %s of %s skipped in the language check: %s", track.key, path.name, missing)
+            continue
+        windows += [{**window, "track": track.key} for window in found]
+    if report is None:  # no track is declared, or the file has none of them
+        return detector(path, vault_root=vault_root)
+    return windows, report
 
 
 def log_diarization_readiness(vault_root: Path | None = None) -> None:
@@ -1432,7 +1469,9 @@ class _Heard:
     language: str | None = None
     language_probability: float | None = None
     compression_ratio: float | None = None
-    window: int | None = None
+    #: `(track key, the engine's window id)`: each track numbers its windows from its own start,
+    #: so the track is part of a window's identity and windows of two tracks never group.
+    window: tuple[str, object] | None = None
     window_slices: object = None
 
 
@@ -1504,7 +1543,7 @@ def _transcribe_tracks(
                     language=getattr(seg, "language", None),
                     language_probability=getattr(seg, "language_probability", None),
                     compression_ratio=getattr(seg, "compression_ratio", None),
-                    window=getattr(seg, "window", None),
+                    window=None if getattr(seg, "window", None) is None else (track.key, seg.window),
                     window_slices=getattr(seg, "window_slices", None),
                 )
                 for seg in segments

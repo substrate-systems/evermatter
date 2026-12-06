@@ -298,9 +298,9 @@ def extraction_writes(
         )
         return (write, *plan.writes), plan.surplus
     old_text = extraction_parts.text_with_gaps(vault_root, sidecar_path, before)
-    replaced_at = temporal.stamp(temporal.now())
+    now = temporal.stamp(temporal.now())
     prior = prior_page_writes(
-        vault_root, sidecar_path, before, kept=before, text=old_text, date_iso=replaced_at,
+        vault_root, sidecar_path, before, kept=before, text=old_text, date_iso=now,
     )
     given = {entry["name"] for entry in entries}  # the call's names already stand on the labels of `text`
     carried = speaker_names.carry(
@@ -310,6 +310,12 @@ def extraction_writes(
         text = speaker_names.rename_labels(text, carried.labels)
         entries += carried.entries
     speakers, verification = _after_naming(text, speakers, speaker_verification, entries, carried.labels)
+    # A result that holds the replaced text and engine changes nothing a note was compiled from:
+    # it leaves the earlier stamp as it is and logs no replacement, so no note reads as outdated.
+    same = digest_of(preserve.engine_with_ocr_text(engine, ocr), text) == digest_of(
+        parse_frontmatter(before)[0].get("extracted_by"), old_text
+    )
+    replaced_at = None if same else now
     plan, write = preserve.sidecar_extraction_writes(
         vault_root, sidecar_path, before, guard, text=text, speakers=speakers,
         speaker_verification=verification, speaker_names=entries or None,
@@ -319,11 +325,13 @@ def extraction_writes(
         extraction_replaced_at=replaced_at,
         **fields,
     )
-    log_plan = _replaced_log_writes(vault_root, sidecar_path, before, text, date_iso=replaced_at)
+    if same:
+        return (write, *prior.writes, *plan.writes), plan.surplus
+    log_plan = replaced_log_writes(vault_root, sidecar_path, before, text, date_iso=now)
     return (write, *prior.writes, *plan.writes, *log_plan.writes), plan.surplus
 
 
-def _replaced_log_writes(
+def replaced_log_writes(
     vault_root: Path, sidecar_path: Path, before: str, text: str, *, date_iso: str
 ) -> LogWritePlan:
     """The vault-log plan of one `reprocess` entry for an extraction that replaced text.

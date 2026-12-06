@@ -226,6 +226,8 @@ def test_constructor_cuda_failure_is_typed(monkeypatch: pytest.MonkeyPatch) -> N
 @pytest.mark.usefixtures("batched_calls")
 def test_lazy_segment_cuda_failure_is_typed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     class _Model:
+        feature_extractor = SimpleNamespace(chunk_length=30)
+
         def transcribe(self, _audio, **_options):
             def segments():
                 raise RuntimeError("CUDA driver version is insufficient")
@@ -450,7 +452,7 @@ class _FakeWhisper:
         self._info = info
         self.supported_languages = supported
         self.model = SimpleNamespace(device=device)  # where CTranslate2 reports that it runs
-        self.feature_extractor = SimpleNamespace(nb_max_frames=3000, time_per_frame=0.01)
+        self.feature_extractor = SimpleNamespace(chunk_length=30, nb_max_frames=3000, time_per_frame=0.01)
         self.calls: list[tuple[object, dict]] = []
 
     def transcribe(self, audio, **options):  # faster-whisper returns (segments_generator, info)
@@ -496,6 +498,8 @@ def test_a_gpu_decodes_in_batches_and_keeps_segment_timestamps(
         "language": None, "multilingual": True, "batch_size": policy["batched"]["batch_size"],
         "compression_ratio_threshold": policy["options"]["compression_ratio_threshold"],
         **policy["batched"]["options"],
+        # The speech cuts come from the policy and the model's window length, so the language check cuts alike.
+        "vad_parameters": {**policy["batched"]["vad"], "max_speech_duration_s": 30},
     }
     assert options["without_timestamps"] is False  # the pipeline's own default gives one line per window
     assert result.text == "tere" and result.asr.policy == policy["revision"]
@@ -609,6 +613,7 @@ def test_the_speech_policy_reaches_the_model_and_the_engine_decisions_are_record
         "language": None, "multilingual": True, "batch_size": policy["batched"]["cpu_batch_size"],
         "compression_ratio_threshold": policy["options"]["compression_ratio_threshold"],
         **policy["batched"]["options"],
+        "vad_parameters": {**policy["batched"]["vad"], "max_speech_duration_s": 30},
     }
     assert options["vad_filter"] is True  # language is detected on speech, not on a quiet opening
     assert result.asr == asr_facts.AsrFacts(
@@ -1779,12 +1784,13 @@ def test_a_window_with_no_detection_holds_the_language_the_rule_keeps() -> None:
     assert len(detections.items) == 2  # one item per window keeps by_seek/main aligned
 
 
-def test_an_undetected_first_window_decodes_in_a_neutral_language() -> None:
+def test_an_undetected_first_window_has_no_language_to_decode_in() -> None:
+    """No earlier window holds a language, and the code names none: the decode stops and says why."""
     detections = extract._WindowDetections({}, window_seconds=30.0, switch=True)
     detections.phase = "chunk"
-    shown = detections.record(object(), lambda _view: [()])
-    assert shown == [[("<|en|>", 0.0)]]
-    assert detections.items[0]["language"] is None and detections.items[0]["chosen"] == "en"
+
+    with pytest.raises(extract.ExtractionUnavailable, match="no language"):
+        detections.record(object(), lambda _view: [()])
 
 
 def _batch(*windows: tuple[str, float]) -> list:

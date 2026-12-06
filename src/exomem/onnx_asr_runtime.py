@@ -15,7 +15,13 @@ from pathlib import Path
 import numpy as np
 
 from . import media_models, runtime_resources
-from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, LANGUAGE_MODE_SINGLE, AsrFacts
+from .asr_facts import (
+    ENGINE_ONNX,
+    LANGUAGE_MODE_MULTILINGUAL,
+    LANGUAGE_MODE_SINGLE,
+    AsrFacts,
+    check_settings,
+)
 from .embedding_backend import ModelFilesUnavailable
 from .speech_tracks import Track
 
@@ -271,8 +277,28 @@ class WindowSplit:
     seek: int
 
 
-def split_window(tokens: tuple[int, ...] | list[int], *, timestamp_begin: int, window_samples: int, rate: int) -> WindowSplit:
-    """Cut a window's tokens into segments and decide how far to seek, as OpenAI's transcribe.py does."""
+def decoding_revision(decoding: dict) -> int:
+    """The revision label of the decoding under its switches.
+
+    With the single-timestamp continuation switched off the decoding is the one before it was added,
+    and its label is `revision_without_continuation`.
+    """
+    return decoding["revision"] if decoding.get("continue_single_timestamp", True) else decoding["revision_without_continuation"]
+
+
+def split_window(
+    tokens: tuple[int, ...] | list[int],
+    *,
+    timestamp_begin: int,
+    window_samples: int,
+    rate: int,
+    continue_single_timestamp: bool = True,
+) -> WindowSplit:
+    """Cut a window's tokens into segments and decide how far to seek, as OpenAI's transcribe.py does.
+
+    After a decode that ends on a single timestamp the next window continues from it. With
+    `continue_single_timestamp` off the loop skips to the window's end instead, as it did before.
+    """
     step = rate * TIMESTAMP_SECONDS
 
     def sample(token: int) -> int:
@@ -298,6 +324,8 @@ def split_window(tokens: tuple[int, ...] | list[int], *, timestamp_begin: int, w
     # A decode that ends on a lone timestamp was cut mid-segment; the next window
     # continues from that timestamp instead of skipping what it cut. A timestamp at
     # the window's start would make no progress, so then the whole window advances.
+    if single_ending and not continue_single_timestamp:
+        return WindowSplit(tuple(segments), window_samples)
     if single_ending:
         continue_at = sample(tokens[-1])
         return WindowSplit(tuple(segments), continue_at if continue_at > 0 else window_samples)
@@ -347,14 +375,23 @@ class _SeekBuffer:
 
 
 class OnnxWhisperBackend:
-    family = "onnx-asr"
-
-    supports_per_window = True
+    family = ENGINE_ONNX
 
     def __init__(self) -> None:
         self.spec = media_models.model_spec("speech")
         self._model = None
         self._vad = None
+
+    @property
+    def supports_per_window(self) -> bool:
+        """Whether the engine detects each window's language; `decoding.per_window` in media_models.json switches it."""
+        return bool(self.spec["decoding"].get("per_window", True))
+
+    @staticmethod
+    def check_basis() -> tuple[str, dict]:
+        """The model and the settings a language check of this engine reads: a recorded check holds while both stay."""
+        spec = media_models.model_spec("speech")
+        return spec["model"], check_settings(spec["decoding"].get("detection", {}))
 
     def _load(self) -> None:
         if self._model is not None:
@@ -527,13 +564,15 @@ class OnnxWhisperBackend:
     ) -> tuple[list[dict], dict]:
         """Detect the language of each spoken decoding window without decoding text.
 
-        The windows and the VAD gate are `transcribe`'s own, so the check sees the speech
-        a decode would see. A spoken window counts its whole length toward its language:
-        the gate has already passed the window, as the decoder treats it. The report names
-        the model and the detection settings it ran under, so a recorded check reopens
-        when either changes.
+        The windows are a fixed 30 s grid that approximates the decode's own, which move by seek, and
+        the VAD gate is `transcribe`'s own. A spoken window counts its whole length toward its language:
+        the gate has already passed the window, as the decoder treats it. The report names the model
+        and the settings the check read, so a recorded check reopens when either changes.
         """
-        detection = dict(self.spec["decoding"].get("detection", {}))
+        if not self.supports_per_window:
+            from .extract import MultilingualUnsupported
+
+            raise MultilingualUnsupported(self.family)
         with runtime_resources.model_execution():
             self._load()
             whisper = self._model.asr
@@ -565,7 +604,8 @@ class OnnxWhisperBackend:
                         "end": (seek + length) / rate,
                     })
                 seek += length
-        return windows, {"engine": self.family, "model": self.spec["model"], "detection": detection}
+        model_name, settings = self.check_basis()
+        return windows, {"engine": self.family, "model": model_name, "detection": settings}
 
     def transcribe(
         self,
@@ -585,9 +625,15 @@ class OnnxWhisperBackend:
         A `track` reads that stream or channel alone and keeps its own progress record. The record of a
         finished track stays until the file's transcript is complete, so a stop never transcribes it again.
         """
+        if multilingual and not self.supports_per_window:  # one language serves the whole file, so the mode cannot be honoured
+            from .extract import MultilingualUnsupported
+
+            raise MultilingualUnsupported(self.family)
+        revision = decoding_revision(self.spec["decoding"])
+        continuation = bool(self.spec["decoding"].get("continue_single_timestamp", True))
         label = (
-            f"onnx-asr:{self.spec['model']}:{self.spec['artifact']['digest'][:16]}"
-            f":decoding-{self.spec['decoding']['revision']}"
+            f"{self.family}:{self.spec['model']}:{self.spec['artifact']['digest'][:16]}"
+            f":decoding-{revision}"
         )
         detection = self.spec["decoding"].get("detection", {})
 
@@ -660,6 +706,7 @@ class OnnxWhisperBackend:
                             probability = detected_probability
                         plan = split_window(
                             tokens, timestamp_begin=self._timestamp_begin, window_samples=length, rate=rate,
+                            continue_single_timestamp=continuation,
                         )
                         advance = plan.seek
                         for timed in plan.segments:
@@ -699,7 +746,7 @@ class OnnxWhisperBackend:
                     report.language = self._language_code(previous) if previous is not None else None
                     report.language_probability = probability if requested is None else None
                     report.duration_seconds = seek / rate
-                    report.policy = f"decoding-{self.spec['decoding']['revision']}"
+                    report.policy = f"decoding-{revision}"
                     report.language_mode = LANGUAGE_MODE_MULTILINGUAL if per_window else LANGUAGE_MODE_SINGLE
                     report.thresholds = {
                         **detection,
