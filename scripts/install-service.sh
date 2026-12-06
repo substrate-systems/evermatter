@@ -305,7 +305,7 @@ if [[ "$MODE" == "release" ]]; then
             fi
             ;;
         media)
-            EXTRAS="embeddings,media,vision,diarization"
+            EXTRAS="embeddings,media,vision,diarization,ocr-second-reader"
             if [[ "$OS" == "Darwin" && "$ARCH" == "arm64" ]]; then
                 EXTRAS="$EXTRAS,media-mlx"
             fi

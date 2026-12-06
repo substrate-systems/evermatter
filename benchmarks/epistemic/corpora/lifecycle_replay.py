@@ -706,7 +706,7 @@ def _seed(
 ) -> dict[str, object]:
     """The seed itself, with its collaborators passed in so a test can poison it."""
 
-    init_vault(root)
+    init_vault(root, vault_layout="nested")
     planning.create_collection(
         root, PLANNING_PATH, planning_manifest(), why="file intended deliverables"
     )

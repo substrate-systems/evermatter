@@ -2335,6 +2335,29 @@ class _DamagedGraphDestination(NamedTuple):
     epoch: graph_sync.GraphPublicationEpoch
 
 
+def _adopted_checkpoint_current(
+    vault_root: Path, stored: freshness.RecallFreshnessCheckpoint | None
+) -> bool:
+    """Whether a sidecar's foreign checkpoint was adopted here and nothing changed since.
+
+    A restart inherits a sidecar stamped by the previous process. Once this
+    process proved and adopted that checkpoint, an empty complete delta from it
+    to the live position means the sidecar is exactly current. Reading it this
+    way leaves the shared sidecar unwritten, so another process on the same
+    vault keeps its own lineage.
+    """
+    if stored is None or freshness.adopted_recall_origin(vault_root, "vault", stored) is None:
+        return False
+    delta = freshness.recall_delta_since_live(vault_root, "vault", stored)
+    return (
+        delta is not None
+        and delta.complete
+        and not delta.changed
+        and not delta.deleted
+        and not delta.requires_source_proof
+    )
+
+
 @dataclass(frozen=True)
 class CarriedStartupGraph:
     """Sealed topology for the normal watcher's new seed generation."""
@@ -4765,11 +4788,18 @@ class EpistemicGraphIndex:
             current = current and graph_sync_current
         if current and require_current_projection and values.get(_READ_BARRIER_KEY) is not None:
             current = False
+        adopted_current = False
         if current and require_current_projection:
             if bounded_checkpoint is not None:
                 current_checkpoint = bounded_checkpoint
-                # Enrichment trusts only the exact checkpoint this process published.
-                if live_only and stored_checkpoint != bounded_checkpoint:
+                # Enrichment trusts only the exact checkpoint this process published,
+                # or an inherited one it adopted that no change has moved past since.
+                adopted_current = (
+                    live_only
+                    and stored_checkpoint != bounded_checkpoint
+                    and _adopted_checkpoint_current(self.vault_root, stored_checkpoint)
+                )
+                if live_only and stored_checkpoint != bounded_checkpoint and not adopted_current:
                     conn.close()
                     return None
                 current_identity = (
@@ -4800,7 +4830,9 @@ class EpistemicGraphIndex:
             # canonical source bytes and resolver topology directly before
             # trusting the derived sidecar.  Live readers at the exact stored
             # checkpoint retain the event-maintained fast path.
-            exact_live_checkpoint = (
+            # An adopted checkpoint with an empty complete delta is the same proof,
+            # so a live-only read never starts the cold source proof for it.
+            exact_live_checkpoint = adopted_current or (
                 stored_checkpoint is not None
                 and current_checkpoint is not None
                 and (live_only or freshness.recall_is_live(self.vault_root, "vault"))
@@ -7599,7 +7631,7 @@ class EpistemicGraphIndex:
     def _derive_pages(
         self, conn: sqlite3.Connection, resolver: vault_module.WikilinkResolver
     ) -> int:
-        """Index every Knowledge Base page into ``conn`` without committing; return the count."""
+        """Index every managed page into ``conn`` without committing; return the count."""
         indexed = 0
         kb = managed_root(self.vault_root)
         type_basis = producer_type_basis(self.vault_root)
@@ -8749,7 +8781,7 @@ class EpistemicGraphIndex:
             )
             queued_scope = {receipt.rel_path for receipt in receipts}
             if queued_scope != scope:
-                # The path queue admits only canonical Knowledge Base Markdown.
+                # The path queue admits only canonical managed Markdown.
                 # A vault-wide resolver change can include a supported recall
                 # path outside that root, and silently dropping it would make a
                 # later coalesced response false. Escalate incomplete path
@@ -17472,11 +17504,11 @@ def homonyms_across_patch(
     """Carry the homonyms of ``resolver``'s publication across the body, which patches ``rels`` into
     ``resolver`` in place and gives it a new publication token.
 
-    A name's candidates read the path maps at the name and at its Knowledge Base spelling, and a
+    A name's candidates read the path maps at the name and at its managed root spelling, and a
     name without a folder also reads the stem and title buckets at the name and at its title key.
     The patch changes the path maps only at each touched path's key, the stem buckets only at its
     stem, and the title buckets only at the title keys of the key's candidates before and after it.
-    So only these names can gain, lose or change candidates: each key and its Knowledge Base
+    So only these names can gain, lose or change candidates: each key and its managed root
     relative spelling, each stem, each such title key, and each name without a folder that files
     under one of those title keys. Every other name keeps its group. Without a kept entry for this
     publication the body runs alone, and the next reader groups the whole resolver.
@@ -19414,6 +19446,41 @@ def _frontmatter_source_candidates(page) -> list[dict[str, Any]]:
         }
         for target in _frontmatter_links(page.frontmatter.get(field))
     ]
+
+
+def named_in_field(vault_root: Path, field: str, rel_paths: Iterable[str]) -> set[str] | None:
+    """The pages among `rel_paths` that some page names in its frontmatter `field`.
+
+    None while the graph cannot say. The core pack binds the field to a relation and a
+    direction, so the named page is one end of each edge that the field projects
+    (`_page_level_edges`). Only that field's edges count, whatever else links the pages.
+    """
+    binding = relation_registry.core_registry().frontmatter_fields().get(field)
+    if binding is None:
+        return set()
+    named_end = "src_key" if binding.direction == "reverse" else "dst_key"
+    keys = {_file_key(rel): rel for rel in rel_paths}
+    conn = EpistemicGraphIndex(vault_root)._open_read_snapshot(require_current_projection=False)
+    if conn is None:
+        return None
+    try:
+        found: set[str] = set()
+        ordered = sorted(keys)
+        edges = trusted_source(conn, "graph_edges")
+        for start in range(0, len(ordered), 500):
+            batch = ordered[start : start + 500]
+            found.update(
+                keys[str(row[0])]
+                for row in conn.execute(
+                    f"SELECT DISTINCT {named_end} FROM {edges} "  # noqa: S608
+                    f"WHERE {named_end} IN ({_marks(batch)}) "
+                    "AND origin = 'frontmatter' AND source_anchor = ?",
+                    (*batch, field),
+                )
+            )
+        return found
+    finally:
+        conn.close()
 
 
 def _shared_source_candidates(vault_root: Path, rel_path: str) -> list[dict[str, Any]]:

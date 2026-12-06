@@ -49,8 +49,10 @@ _UNRESOLVED_ORIGIN_PREDICATE = "origin IS NOT NULL AND expires_at = 1e999"
 _ISSUER_RELEASE_SECONDS = 0.25
 # A check can first wait this long for an earlier check from the same login or client.
 _ISSUER_SLOT_WAIT_SECONDS = 0.25
-# One issuer check of an exact receipt read gets this long: a busy host must not leave a sender unable to read the
-# receipt of a save that it made. A list read and every other check keep `_ISSUER_RELEASE_SECONDS`.
+# A save's login check gets longer for each step: the save waits on the store anyway, and a busy host
+# made the status-read allowance refuse valid logins' saves. One issuer check of an exact receipt read gets
+# this long too: a busy host must not leave a sender unable to read the receipt of a save that it made.
+# A list read and every other check keep `_ISSUER_RELEASE_SECONDS`.
 _ISSUER_ADMISSION_SECONDS = 2.0
 _ISSUER_RELEASE_CAPACITY = 4
 _ISSUER_RELEASE_CLIENT_CAPACITY = 2
@@ -239,9 +241,9 @@ def _issuer_state(principal: RequestPrincipal, *, admission: bool, exact: bool =
             else _IssuerReleaseSlot(login, admission=admission, exact=exact, notice=notice))
     # An exact read names a save its sender made, so each of its checks gets `_ISSUER_ADMISSION_SECONDS`.
     exact_read = exact or reservation is not None and reservation.slot.exact
-    check = _ISSUER_ADMISSION_SECONDS if exact_read else _ISSUER_RELEASE_SECONDS
+    check = _ISSUER_ADMISSION_SECONDS if admission or exact_read else _ISSUER_RELEASE_SECONDS
     # A reservation already belongs to this request, so only a check without one waits for a slot.
-    wait = 0.0 if reservation is not None else _ISSUER_SLOT_WAIT_SECONDS
+    wait = 0.0 if reservation is not None else _ISSUER_ADMISSION_SECONDS if admission else _ISSUER_SLOT_WAIT_SECONDS
     seconds = wait + check
     if (budget := request_budget.current()) is not None:
         seconds = min(seconds, budget.remaining())

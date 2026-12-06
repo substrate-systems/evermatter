@@ -245,6 +245,8 @@ class PreserveResult:
     document_container: dict | None = None
     #: The classes the page records, their basis and the disclosure in force (`sensitivity_classes.report`).
     sensitivity: dict[str, Any] | None = None
+    #: The tables of a data file, with the call that previews each (`table_calls.save_reply`); None names none.
+    tables: dict[str, Any] | None = None
 
     def as_dict(self) -> dict:
         out = {
@@ -273,6 +275,8 @@ class PreserveResult:
             out["adoption"] = self.adoption
         if self.sensitivity is not None:
             out["sensitivity"] = self.sensitivity
+        if self.tables is not None:
+            out["tables"] = self.tables
         return out
 
 
@@ -1170,6 +1174,8 @@ def preserve(
     if not media_pending and not media_previews.enqueue(vault_root, artifact_path, expected_sha256=artifact_hash):
         warnings.append("Preview admission deferred. Media reconciliation will retry the recorded intent.")
     enqueue_offload(vault_root, artifact_path)
+    from . import table_calls
+
     return PreserveResult(
         path=artifact_path.relative_to(vault_root).as_posix(),
         sidecar_path=sidecar_rel,
@@ -1183,6 +1189,7 @@ def preserve(
         adoption=adoption_receipt,
         document_container=container_metadata,
         sensitivity=sensitivity_classes.report(vault_root, classification, rel_path=sidecar_rel),
+        tables=table_calls.save_reply(vault_root, source_ref=rel_artifact, inspection=inspection),
     )
 
 
@@ -2077,13 +2084,17 @@ def sidecar_extraction_writes(
         inherited=metadata,
         date_iso=temporal.stamp(temporal.now()),
     )
-    content = render_sidecar_extraction(
+    from . import transcript_links
+
+    # `text_from` names the transcript that supplied the text a page holds, so new text clears it;
+    # a supplied transcript's own publication sets it again (`prior_extraction.extraction_writes`).
+    content = transcript_links.without_text_from(render_sidecar_extraction(
         before,
         text=pieces[0],
         parts=parts.layout(sidecar_path, pieces),
         identity_check=document_identity.after_extraction(metadata, pieces[0]),
         **fields,
-    )
+    ))
     write = PlannedWrite(
         path=sidecar_path,
         content=content,
@@ -2137,6 +2148,16 @@ _SPEECH_TRACKS_FIELD = "speech_tracks"
 def speech_tracks_pin(content: str) -> object | None:
     """The tracks declared on this sidecar, as written: a list of `{name, stream, channel, single_voice}`."""
     return parse_frontmatter(content)[0].get(_SPEECH_TRACKS_FIELD)
+
+
+def is_scene_frame(content: str) -> bool:
+    """True for the sidecar of a video's scene frame: `parent_media` names the video it was cut from.
+
+    The media worker's OCR call and both backfill OCR paths read this, so the second OCR reader never
+    reads a scene frame. The worker's CLIP-skip and parent lookups still test the marker themselves
+    (`_PARENT_MEDIA_MARKER`): old debt, not yet routed here.
+    """
+    return bool(parse_frontmatter(content)[0].get("parent_media"))
 
 
 def declared_speech_tracks(content: str) -> tuple[Track, ...] | None:

@@ -588,6 +588,8 @@ READ_PLANS = "read_plans"
 CHANGE_PLANS = "change_plans"
 
 _RECORD_IMPORT_FIELDS = ("collection", "import_request")
+#: Only a preview may leave out the collection, to draft one; the importer asks every other mode for it.
+_RECORD_IMPORT_REQUIRED = ("import_request",)
 #: The arguments that each select the one row `history` reads; a call gives exactly one of them.
 HISTORY_SELECTORS = ("item_key", "item_id", "natural_key")
 _RECORD_QUERY_FIELDS = (
@@ -657,11 +659,11 @@ RECORDS = CommandOperations(
             ("collection",), effect="read",
         ),
         _entry(
-            "import", READ_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_FIELDS,
+            "import", READ_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_REQUIRED,
             effect="read", constraints=(LiteralConstraint(("import_request", "mode"), "preview"),),
         ),
         _entry(
-            "import", READ_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_FIELDS,
+            "import", READ_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_REQUIRED,
             effect="read", constraints=(LiteralConstraint(("import_request", "mode"), "status"),),
         ),
         _entry(
@@ -731,12 +733,12 @@ RECORDS = CommandOperations(
         ),
         # A start replaces the values of rows it re-imports; cancelling a job removes nothing.
         _entry(
-            "import", CHANGE_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_FIELDS,
+            "import", CHANGE_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_REQUIRED,
             effect="write", destructive=True, outcome_verb="saved", queues_when_busy=False,
             constraints=(LiteralConstraint(("import_request", "mode"), "start"),),
         ),
         _entry(
-            "import", CHANGE_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_FIELDS,
+            "import", CHANGE_RECORDS, _RECORD_IMPORT_FIELDS, _RECORD_IMPORT_REQUIRED,
             effect="write", outcome_verb="discarded", queues_when_busy=False,
             constraints=(LiteralConstraint(("import_request", "mode"), "cancel"),),  # nosemgrep: ep-word-set -- closed tool-schema field names of this operation; only its outcome verb changed.
         ),

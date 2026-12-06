@@ -66,6 +66,13 @@ def _not_found_remediation() -> str:
     return f"Check the path; try `{_listed_tool('ask_memory')}` to locate it."
 
 
+def _unresolved_source_remediation() -> str:
+    # The text lives with the closure that raises the refusal; the import is late because `source_closure` reaches this module through `find`.
+    from . import source_closure
+
+    return source_closure.UNRESOLVED_REMEDIATION
+
+
 #: A search the request's deadline stopped inside a read that its answer needs (`find.SearchDeadlineReached`).
 SEARCH_DEADLINE_REACHED = "SEARCH_DEADLINE_REACHED"
 
@@ -170,11 +177,7 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     "STALE_PLAN_CONTAINER": "Re-read the collection and retry with its current container hash.",
     "STALE_PLAN_ITEM": "Re-read the exact plan and retry with its current item version.",
     "INVALID_PLAN_RELATION": "Use valid authorized same-collection Planning relationships.",
-    "UNRESOLVED_SOURCE_CITATION": (
-        "Capture the original material as governed Source or Evidence, then retry the "
-        "unchanged derived write with that governed reference; otherwise remove the "
-        "unsupported citation explicitly."
-    ),
+    "UNRESOLVED_SOURCE_CITATION": _unresolved_source_remediation,
     "INVALID_PLAN_CONTINUATION": "Restart the Planning query without this continuation.",
     "INVALID_CONTINUATION": "Restart governed recall without this continuation.",
     "CONTINUATION_STALE": "Read the view again from its first page, without this continuation.",
@@ -200,8 +203,8 @@ _REMEDIATION: dict[str, str | Callable[[], str]] = {
     ),
     "CREATE_ONLY_CONFLICT": "Choose an unused collection path or inspect the existing collection.",
     "UNSUPPORTED_MEDIA": "Use a supported audio, video, image, document, or text-media extension.",
-    "MEDIA_NOT_FOUND": "Check the governed Knowledge Base path and original filename.",
-    "MEDIA_PATH_OUTSIDE_KB": "Choose a media artifact inside the governed Knowledge Base.",
+    "MEDIA_NOT_FOUND": "Check the governed path and original filename.",
+    "MEDIA_PATH_OUTSIDE_KB": "Choose a media artifact inside the managed root.",
     "MEDIA_PATH_ACCESS_DENIED": (
         "Move the artifact to a writable governed subtree or update _access.yaml policy."
     ),

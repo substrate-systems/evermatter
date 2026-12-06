@@ -3,7 +3,7 @@
 Knowledge packs are product-level routing hints: small, declarative bundles that
 make common domains feel like first-class Evermatter primitives without changing the
 storage engine. Suggestions are deterministic measurements over vault structure;
-selection is durable guidance stored under the governed Knowledge Base layer.
+selection is durable guidance stored under the managed layer.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from typing import Any
 
 from . import capabilities, operation_entries, semantic_language_registry
 from .entity_types import ENTITY_TYPE_IDS, load_entity_types
-from .kbdir import managed_join
+from .kbdir import managed_join, managed_root_label
 from .text_scripts import comparison_words
 from .vault import PlannedWrite, batch_atomic_write, kb_root
 from .vocabulary import registry as vocabulary_registry
@@ -147,6 +147,8 @@ class KnowledgePack:
         """
         shape = capabilities.current_tool_shape() if shape is None else shape
         data = self.as_dict()
+        # Pack data stores each folder relative to the managed root; the bound layout places it.
+        data["suggested_folders"] = tuple(managed_join(folder) for folder in data["suggested_folders"])
         references = data.pop("references")
         if not references:
             return data
@@ -570,13 +572,13 @@ def write_selected_packs(
     source: str = "setup",
     today: dt.date | None = None,
 ) -> dict:
-    """Persist selected packs under the governed Knowledge Base layer."""
+    """Persist selected packs under the managed layer."""
     root_path = Path(root)
     kb = kb_root(root_path)
     if not kb.is_dir():
         raise PackSelectionError(
             "KB_NOT_INITIALIZED",
-            f"{managed_join('')} is required before selecting packs",
+            f"{managed_root_label(sentence_start=True)} is required before selecting packs",
         )
     selected_ids = normalize_pack_ids(pack_ids)
     date_iso = (today or dt.date.today()).isoformat()

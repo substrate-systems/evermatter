@@ -8,12 +8,14 @@ from __future__ import annotations
 
 import ast
 import re
+import threading
+import time
 from pathlib import Path
 
 import pytest
 from test_vocabulary_registries import _served
 
-from exomem import command_surface, commands, promotions
+from exomem import command_surface, commands, find, promotions, request_budget
 from exomem import due_state as due_state_module
 
 CATEGORY = promotions.FAMILY
@@ -224,6 +226,40 @@ def test_an_edge_between_two_entities_is_an_entry_and_one_from_a_note_is_not(
     assert subject["source_ref"] == memory_refs.ref_from_markdown((vault / second).read_text())
     assert subject["target_ref"] == memory_refs.ref_from_markdown((vault / first).read_text())
     assert subject["introduction"]["source_ref"] == subject["source_ref"]
+
+
+def test_serving_open_edge_notices_stops_at_the_request_deadline_while_the_resolver_is_busy(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A recall that needs the shared link index waited for whoever held it, past its own allowance."""
+    _as(monkeypatch, "session-a")
+    target = _create_entity(vault, "Tidal Ledger")
+    source = _create_entity(vault, "Harbour Reconciliation")
+    _add_relation(vault, source, f"- supports [[{target.removesuffix('.md')}]]")
+    _as(monkeypatch, "session-b")
+
+    held, release = threading.Event(), threading.Event()
+
+    def hold_resolver() -> None:
+        with find._RESOLVER_LOCK:
+            held.set()
+            release.wait(20)
+
+    holder = threading.Thread(target=hold_resolver, daemon=True)
+    holder.start()
+    assert held.wait(5)
+    monkeypatch.setattr(find, "_RESOLVER_CACHE", {})
+    try:
+        started = time.monotonic()
+        with request_budget.bound_to(1) as budget, request_budget.checking(request_budget.ReadCheckpoint(budget)):
+            with pytest.raises(request_budget.ReadBudgetExhausted):
+                promotions.served_rows(vault)
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        holder.join(5)
+
+    assert elapsed < 8
 
 
 def test_serving_open_edge_notices_builds_the_vault_link_index_once(

@@ -30,6 +30,7 @@ from . import (
     request_budget,
     sensitivity_classes,
     source_result_attribution,
+    table_calls,
 )
 from .cli_ops import OpError
 from .mutation_terminal import as_reused, unapplied_parts
@@ -1041,6 +1042,17 @@ def _media_commit_guard(manager, vault_root: Path, operation: str):  # noqa: ANN
     return guard
 
 
+def _subtitles_first(staged: Mapping[int, Any]) -> list[tuple[int, Any]]:
+    """The staged files of one call with its subtitles first, so their extraction is queued before any recording.
+
+    A recording filed with its subtitles then finds their text when it is compared (`transcript_links`).
+    Each outcome keeps its own index, so the reply lists the files in the caller's order.
+    """
+    from . import media_types
+
+    return sorted(staged.items(), key=lambda item: media_types.media_type_for(item[1].filename) != media_types.SUBTITLES)
+
+
 def _schedule_media(  # noqa: ANN001
     manager, vault_root: Path, stored: str | None, warnings: list[str], *, kept: str, operation: str
 ) -> None:
@@ -1525,6 +1537,16 @@ def _stored_outcome(
     return outcome
 
 
+def _name_tables(vault_root: Path, outcome: dict[str, object], artifact: StagedArtifact) -> None:
+    """Name a stored Source file's tables in its outcome. A Source save keeps the file as it came without inspecting
+    it, so its staged copy is read (`table_calls.file_inspection`)."""
+    stored_path = outcome.get("stored_path")
+    if isinstance(stored_path, str) and (tables := table_calls.save_reply(
+        vault_root, source_ref=stored_path, inspection=table_calls.file_inspection(artifact.path, artifact.filename),
+    )) is not None:
+        outcome["tables"] = tables
+
+
 def _adoption_inputs(
     files: list[Mapping[str, object]], adoption: object
 ) -> tuple[AdoptionEnvelope, int] | dict:
@@ -1667,6 +1689,7 @@ def _capture_source_adoption(
                 outcomes[selected_index] = _stored_outcome(
                     artifact, payload, source=True
                 )
+                _name_tables(vault_root, outcomes[selected_index], artifact)
         except (SafeFetchError, PreserveError) as error:
             outcomes[selected_index] = _failed(artifact.file_id, error)
         except add_module.AddError as error:
@@ -2049,7 +2072,7 @@ def _commit_staged_sources(
     # Files that an earlier attempt of this batch stored still count toward the batch, so its titles stay the same.
     settled = sum(1 for outcome in outcomes if outcome is not None and outcome.get("outcome") == "stored")
     try:
-        for index, artifact in staged.items():
+        for index, artifact in _subtitles_first(staged):
             body_started = False
             key = import_key
             try:
@@ -2209,6 +2232,7 @@ def _commit_staged_sources(
                 }
                 if transcript:
                     outcomes[index]["transcription"] = {"state": "recorded", "page": payload["path"]}
+                _name_tables(vault_root, outcomes[index], artifact)
                 if isinstance(payload.get("document_container"), Mapping):
                     outcomes[index]["document_container"] = dict(payload["document_container"])
                 if identity is not None:
@@ -2501,7 +2525,7 @@ def preserve_artifacts(
             yield
 
     try:
-        for index, artifact in staged.items():
+        for index, artifact in _subtitles_first(staged):
             body_started = False
             try:
                 if (
@@ -2614,6 +2638,8 @@ def preserve_artifacts(
                     outcomes[index]["caption"] = {"state": "recorded", "page": payload.get("sidecar_path")}
                     outcomes[index]["warnings"] = [*caption_warnings, *outcomes[index]["warnings"]]
                 _add_citation(outcomes[index], payload.get("sidecar_path"))
+                if isinstance(payload.get("tables"), Mapping):
+                    outcomes[index]["tables"] = payload["tables"]
             except (PreserveError, SafeFetchError) as error:
                 outcomes[index] = _failed(artifact.file_id, error)
             except OpError as error:

@@ -1,4 +1,4 @@
-"""Read-only audit of the Knowledge Base. Returns structured findings.
+"""Read-only audit of the managed root. Returns structured findings.
 
 Checks (all read-only; no writes ever):
 - `broken_wikilink`: `[[...]]` with a definite resolution error.
@@ -8,7 +8,7 @@ Checks (all read-only; no writes ever):
   against filename stems AND frontmatter `title:` (so date-prefixed
   sources with a title match are not flagged).
 - `orphan_entity`: file under `Entities/` with no inbound wikilinks from
-  anywhere in `Knowledge Base/`
+  anywhere in the managed root
 - `unprocessed_source`: `type: source` page that no live note compiles: no page
   its `ingested_into:` names is live and cites it in its own `sources:`
 - `custody_source`: the same uncompiled condition on a Source whose frontmatter
@@ -173,7 +173,6 @@ from .kbdir import (
     managed_join,
     managed_relative,
     managed_root,
-    managed_root_rel,
     managed_split,
 )
 from .owner_relation_review import CATEGORY as OWNER_RELATION_MISSING
@@ -1216,6 +1215,15 @@ def _check_bridge_review(
             str((finding.meta or {}).get("review_partition") or ""),
         ),
     )
+
+
+def _compiled_area_prefixes(vault_root: Path) -> tuple[str, ...]:
+    """The vault-relative prefix of each compiled area, for `str.startswith`.
+
+    The areas come from the registry (`indexes.compiled_area_folders`), so the prefixes hold in both
+    layouts: below the `Notes/` parent in `nested`, at the managed root in `root`.
+    """
+    return tuple(managed_join(f"{area}/") for area in indexes.compiled_area_folders(vault_root))
 
 
 @call_spans.timed("audit.path_variants")
@@ -3172,14 +3180,13 @@ def _check_unmapped_relationship_roles(
     from .working_set_index import is_entity_page, normalize
 
     roles = relationship_roles_module.load(vault_root)
-    kb = managed_root_rel()
     held: dict[str, tuple[str, list[str]]] = {}
     for page in pages:
         request_budget.checkpoint()
         value = page.frontmatter.get("relationship")
         # The index records `relationship` for the same pages, through the same predicate.
         if (
-            not is_entity_page(page.rel_path, page.frontmatter, kb=kb)
+            not is_entity_page(page.rel_path, page.frontmatter)
             or not isinstance(value, str)
             or not value.strip()
             or roles.role_of(value) is not None
@@ -3242,7 +3249,7 @@ def _check_wikilinks(
     findings: list[AuditFinding] = []
 
     # Wikilinks in compiled KB notes may legitimately target curated sibling
-    # folders outside Knowledge Base/ (read-only material), plus `_Schema/`.
+    # folders outside the managed root (read-only material), plus `_Schema/`.
     # SKILL.md rule 1 explicitly calls these out as link targets. Build the
     # existence set from the full vault so those don't false-positive.
     full_paths: set[str] = set()          # vault-relative, no .md, e.g. "Reference/Strategy"
@@ -3512,7 +3519,7 @@ def _walk_vault_md(vault_root: Path):
     """Yield every .md path under the full vault, skipping config/cruft dirs.
 
     Used for wikilink resolution — broader than find._walk_md which scopes to
-    Knowledge Base/ only. Compiled notes can link to curated parent trees
+    the managed root only. Compiled notes can link to curated parent trees
     (per SKILL.md rule 1), so we need a full-vault existence set.
     """
     from . import find_corpus
@@ -3864,11 +3871,11 @@ def _check_index_drift(vault_root: Path) -> list[AuditFinding]:
         declared[key] = count
 
     # Actual counts.
-    sources = indexes._count_sources(kb / "Sources")
+    sources = indexes._count_sources(kb / "Sources", vault_root=vault_root)
     notes = indexes._count_notes(
-        kb / "Notes", home_set=homes.load(vault_root), vault_root=vault_root
+        kb.joinpath(*note_types.compiled_parent()), home_set=homes.load(vault_root), vault_root=vault_root
     )
-    entities = indexes._count_entities(kb / "Entities")
+    entities = indexes._count_entities(kb / "Entities", vault_root=vault_root)
     actual: dict[str, int] = {
         "sources": sum(sources.values()),
         "notes": sum(notes.values()),
@@ -6467,10 +6474,11 @@ def _check_unreflected_observations(
     prefilter_targets = [
         (target, collection_claims.normalize_terms(target.claims)) for target in targets
     ]
+    compiled_prefixes = _compiled_area_prefixes(root)
     for page in sorted(pages, key=lambda page: page.rel_path):
         request_budget.checkpoint()
         if not (
-            page.rel_path.startswith(managed_join("Notes/"))
+            page.rel_path.startswith(compiled_prefixes)
             or page.rel_path.startswith(managed_join("Evidence/"))
         ):
             continue
@@ -6745,11 +6753,10 @@ def _check_collection_candidate(
     language = semantic_language_registry.load_registry(root)
     relations = relation_registry.load_registry(root)
     rows: list[dict[str, Any]] = []
+    compiled_prefixes = _compiled_area_prefixes(root)
     for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
-        if not page.rel_path.startswith(managed_join("Notes/")) or not authorize(
-            page.rel_path
-        ):
+        if not page.rel_path.startswith(compiled_prefixes) or not authorize(page.rel_path):
             continue
         if not status_basis.classify(page.frontmatter.get("status"), path=page.rel_path, frontmatter=page.frontmatter).live:
             continue
@@ -8614,7 +8621,7 @@ def _entity_recurrence_resolution_entries(
     and the resolver derive a title through the same `resolve_display_title`, so
     the title edges are the ones a full build would have produced); the walk adds
     PATHS ONLY, opening no file, so links into curated sibling trees outside the
-    Knowledge Base resolve instead of reading as unwritten identities.
+    managed root resolve instead of reading as unwritten identities.
 
     The residual gap is recorded rather than hidden: a page OUTSIDE the Knowledge
     Base that is reachable only by its frontmatter title contributes no title
@@ -9134,7 +9141,7 @@ def _proximity_contradictions(
 def _rel_kb_path_no_ext(absolute: Path, vault_root: Path) -> str:
     """Return KB-rooted path with .md stripped, e.g. 'Sources/Articles/foo'.
 
-    Matches the form wikilinks use after the leading 'Knowledge Base/' is stripped.
+    Matches the form wikilinks use after the leading '<managed root>/' is stripped.
     """
     from . import find_corpus
 

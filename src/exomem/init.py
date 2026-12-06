@@ -1,4 +1,4 @@
-"""init: bootstrap a fresh Knowledge Base scaffold into a vault.
+"""init: bootstrap a fresh Exomem scaffold into a vault.
 
 A new user (no existing KB) needs the three load-bearing files — `index.md`,
 `log.md`, `_Schema/SKILL.md` — plus the typed folder tree, before the writers
@@ -10,20 +10,24 @@ contract (placeholder projects/paths); adapt `project-keys.yaml` to your own.
 from __future__ import annotations
 
 import hashlib
+import os
+import re
 from pathlib import Path
 
-from . import indexes
+from . import indexes, layout, note_types
 from .entity_types import (
     ENTITY_TYPE_REGISTRY,
     extension_registry_path,
     load_entity_types,
 )
-from .kbdir import managed_join, managed_root
+from .held_fs import vault_name_key
+from .kbdir import Layout, managed_join, managed_root, managed_root_rel, outside_managed_root
 from .vault import (
     PathGuard,
     PathGuardError,
     PlannedWrite,
     batch_atomic_write,
+    find_body_wikilinks,
     read_guarded_text,
     render_wikilinks_for_vault,
     shipped_schema_target,
@@ -31,23 +35,43 @@ from .vault import (
 
 _SCAFFOLD = Path(__file__).parent / "_scaffold"
 
-# Typed folder tree laid down up-front. Deeper folders (Sources/Articles,
-# Notes/Research/<Project>, …) are created on demand by the writers.
-_FOLDERS = (
-    "Sources",
-    "Notes/Research",
-    "Notes/Insights",
-    "Notes/Failures",
-    "Notes/Patterns",
-    "Notes/Experiments",
-    "Notes/Productions",
-    *(f"Entities/{definition.folder}" for definition in ENTITY_TYPE_REGISTRY),
-    "Evidence",
-)
+#: The layout of a vault that `init` creates when the caller names none: the vault root is the managed root.
+NEW_VAULT_LAYOUT = Layout.ROOT
+
+
+def _area_folders(vault_layout: Layout, vault_root: Path | None) -> tuple[str, ...]:
+    """The typed folder tree laid down up-front: every shipped type's area, and a group per core entity type.
+
+    The note-type registry names the areas and `vault_layout` places them. A `root` vault also gets
+    every area its registries define, so an overlay-defined compiled type has its folder after an
+    overlay too. Without a `vault_root` only the shipped areas count. Deeper folders
+    (Sources/Articles, Notes/Research/<Project>, ...) are created on demand by the writers.
+    """
+    folders: list[str] = []
+    for note_type in note_types.shipped():
+        area = layout.area_folder(note_type, vault_layout)
+        if area is None:
+            continue
+        folders.append(area)
+        if note_types.entity(note_type):
+            folders.extend(f"{area}/{definition.folder}" for definition in ENTITY_TYPE_REGISTRY)
+    if vault_layout is Layout.ROOT and vault_root is not None:
+        folders.extend(sorted(layout.load_registry(vault_root).areas))
+    return tuple(dict.fromkeys(folders))
+
+
+def _entity_area(vault_layout: Layout) -> str:
+    """The folder that holds a group folder for each entity type."""
+    for note_type in note_types.shipped(note_types.entity):
+        area = layout.area_folder(note_type, vault_layout)
+        if area is not None:
+            return area
+    raise LookupError("the shipped note-type pack has no entity type with a folder")
+
 
 #: Scaffold entries the PRODUCT owns: the governance contract the agent follows.
 #: `install-skill` redeploys its copy of these from this same source on every
-#: upgrade, but `init` is skipped once a Knowledge Base exists, so the vault
+#: upgrade, but `init` is skipped once a managed root exists, so the vault
 #: copy stayed frozen at whatever version created the vault. The two then drift,
 #: and both are live — `product_invoke` resolves the vault copy while agents
 #: read the deployed one — which makes it a correctness problem, not clutter
@@ -78,6 +102,11 @@ def shipped_schema_sources() -> list[Path]:
     return found
 
 
+# The scaffold's top index links the `nested` layout's Notes hub. The link syntax and the hub path are
+# fixed by the scaffold file, and a `root` vault has no hub, so it keeps the alias as plain text.
+_NOTES_HUB_LINK = re.compile(r"\[\[" + re.escape(f"{note_types.NOTES_FOLDER}/index") + r"\|([^\]]+)\]\]")
+
+
 def _shipped_text(src: Path) -> str:
     """Scaffold file text as deployed to a vault: release placeholders filled."""
     text = src.read_text(encoding="utf-8")
@@ -88,11 +117,43 @@ def _shipped_text(src: Path) -> str:
     return text
 
 
-def _shipped_bytes(src: Path) -> bytes:
+def scaffold_markdown(src: Path, vault_layout: Layout) -> str:
+    """The text that a vault of `vault_layout` holds for the scaffold Markdown file `src`.
+
+    A product-owned doc keeps the text that `refresh_shipped_schema` deploys. A page in the managed root
+    writes each link target relative to that root, and takes the layout's form: a `nested` vault holds
+    the target below its wrapper folder, the vault-relative form that a fix pass writes, so a new vault
+    has no link for maintenance to rewrite; a `root` vault has no Notes hub, so the hub link keeps only
+    its alias.
+    """
+    text = _shipped_text(src)
+    if src in shipped_schema_sources():
+        return text
+    if vault_layout is Layout.ROOT:
+        return _NOTES_HUB_LINK.sub(r"\1", text)
+    laid = text
+    for match in reversed(find_body_wikilinks(text)):
+        target, separator, alias = match.group(0)[2:-2].partition("|")
+        link = f"[[{managed_join(target, layout=vault_layout)}{separator}{alias}]]"
+        laid = laid[: match.start()] + link + laid[match.end() :]
+    return laid
+
+
+def _shipped_bytes(src: Path, vault_layout: Layout) -> bytes:
     """Scaffold file bytes as deployed to a vault store."""
     if src.suffix == ".md":
-        return _shipped_text(src).encode("utf-8")
+        return scaffold_markdown(src, vault_layout).encode("utf-8")
     return src.read_bytes()
+
+
+def _adapt_copy_to_layout(src: Path, dest: Path, vault_layout: Layout) -> None:
+    """Rewrite the copy `dest` of the scaffold page `src` for `vault_layout`, only when it differs."""
+    if dest.suffix != ".md":
+        return
+    text = dest.read_text(encoding="utf-8")
+    adapted = scaffold_markdown(src, vault_layout)
+    if adapted != text:
+        dest.write_text(adapted, encoding="utf-8", newline="\n")
 
 
 def refresh_shipped_schema(vault_root: Path) -> list[str]:
@@ -187,17 +248,19 @@ def scaffold_folders() -> tuple[str, ...]:
     return tuple(sorted(path.relative_to(_SCAFFOLD).as_posix() for path in _SCAFFOLD.rglob("*") if path.is_dir()))
 
 
-def _scaffold_plan(vault_root: Path) -> tuple[list[Path], list[tuple[Path, Path]]]:
+def _scaffold_plan(
+    vault_root: Path, vault_layout: Layout
+) -> tuple[list[Path], list[tuple[Path, Path]]]:
     """The folders an overlay creates, and each scaffold file with where an overlay puts it.
 
     It writes nothing. The activation conventions are left out: the packaged ones are the base
     registry, not the add/drop grammar accepted at this vault-owned override path, so even a force
     overlay leaves an owner's override intact.
     """
-    kb = managed_root(vault_root)
+    kb = managed_root(vault_root, layout=vault_layout)
     # The product-owned markdown lands outside the note namespace; everything else -- index.md,
     # log.md, the typed tree, and the per-vault YAML registries that also live under `_Schema/` --
-    # is the user's and stays in the Knowledge Base where they can see and edit it (#488).
+    # is the user's and stays in the managed root where they can see and edit it (#488).
     product_owned = {source.relative_to(_SCAFFOLD) for source in shipped_schema_sources()}
     folders: list[Path] = []
     plan: list[tuple[Path, Path]] = []
@@ -205,13 +268,17 @@ def _scaffold_plan(vault_root: Path) -> tuple[list[Path], list[tuple[Path, Path]
         scaffold_rel = src.relative_to(_SCAFFOLD)
         if scaffold_rel == Path("_Schema/activation-conventions.yaml"):
             continue
+        # The scaffold ships the `nested` layout's compiled parent. A `root` vault has no such level:
+        # its compiled areas are top-level folders, which `_area_folders` creates.
+        if vault_layout is Layout.ROOT and scaffold_rel.parts[0] == note_types.NOTES_FOLDER:
+            continue
         if scaffold_rel in product_owned:
             dest = shipped_schema_target(vault_root) / scaffold_rel.as_posix().split("/", 1)[1]
         else:
             dest = kb / scaffold_rel
         if src.is_dir():
             # A directory that exists only to hold product-owned markdown is not created in the
-            # Knowledge Base at all; its files carry their own `mkdir(parents=True)` at the new
+            # managed root at all; its files carry their own `mkdir(parents=True)` at the new
             # location.
             if not any(str(candidate).startswith(str(scaffold_rel)) for candidate in product_owned):
                 folders.append(dest)
@@ -235,8 +302,9 @@ def _overlay_in_store(vault_root: Path) -> dict:
     from .activation_manifest import manifest_path, new_manifest
     from .vault_store import ownership, read, write
 
+    vault_layout = layout.bind(vault_root).layout
     kb = managed_root(vault_root)
-    folders, files = _scaffold_plan(vault_root)
+    folders, files = _scaffold_plan(vault_root, vault_layout)
     pages: dict[str, Path] = {}
     copies: list[tuple[Path, Path]] = []
     for src, dest in files:
@@ -256,7 +324,7 @@ def _overlay_in_store(vault_root: Path) -> dict:
         current = view.bodies(pages)
         puts: dict[str, bytes] = {}
         for rel, src in pages.items():
-            data = _shipped_bytes(src)
+            data = _shipped_bytes(src, vault_layout)
             if (rel == entity_index and rel in current) or current.get(rel) == data:
                 continue
             puts[rel] = data
@@ -306,18 +374,85 @@ def _overlay_in_store(vault_root: Path) -> dict:
         for src, dest in copies:
             dest.parent.mkdir(parents=True, exist_ok=True)
             package_skills.copy_shipped_file(src, dest)
+            _adapt_copy_to_layout(src, dest, vault_layout)
             created.append(dest.relative_to(vault_root).as_posix())
-        for folder in _FOLDERS:
+        for folder in _area_folders(vault_layout, vault_root):
             (kb / folder).mkdir(parents=True, exist_ok=True)
         # The registry is a page: the store says whether the vault holds it, not its file.
         registry = extension_registry_path(vault_root).relative_to(vault_root).as_posix()
         if read.page_exists(vault_root, registry):
             for definition in entity_registry.extensions.values():
                 if definition.status == "active":
-                    (kb / "Entities" / definition.folder).mkdir(parents=True, exist_ok=True)
+                    (kb / _entity_area(vault_layout) / definition.folder).mkdir(
+                        parents=True, exist_ok=True
+                    )
 
     _commit_offline(vault_root, "exomem init --force", overlay, then=write_files)
-    return {"vault": str(vault_root), "kb": str(kb), "created": created}
+    return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": vault_layout.value}
+
+
+def _existing_layout(vault_root: Path) -> Layout | None:
+    """The layout of the vault that `vault_root` already holds, or None for a folder that holds no vault.
+
+    A layout record decides, and a wrapper folder with no record is a `nested` vault, as for every vault
+    that exists today. A `_Schema/` at the vault root with no record refuses (`LayoutError`), so `init`
+    never lays a scaffold over a vault whose layout it cannot read.
+    """
+    resolved = layout.inspect(vault_root)
+    if resolved.record is not None:
+        return resolved.layout
+    return Layout.NESTED if managed_root(vault_root, layout=Layout.NESTED).exists() else None
+
+
+def layout_for(vault_root: Path) -> tuple[Layout, bool]:
+    """The layout that `init_vault` gives `vault_root` when no layout is asked for, and whether the folder already is a vault.
+
+    For a message shown before `init_vault` runs, such as the setup wizard's scan report. It raises
+    ``LayoutError`` where `init_vault` would.
+    """
+    existing = _existing_layout(vault_root)
+    return (existing or NEW_VAULT_LAYOUT, existing is not None)
+
+
+def created_names(vault_root: Path) -> frozenset[str]:
+    """The top-level names that `init` creates in a new `root` vault at `vault_root`.
+
+    They are the scaffold's folders and files and the area of each registered type.
+    """
+    folders, files = _scaffold_plan(vault_root, Layout.ROOT)
+    names = {
+        path.relative_to(vault_root).parts[0] for path in (*folders, *(dest for _src, dest in files))
+    }
+    areas = _area_folders(Layout.ROOT, vault_root)
+    return frozenset(names | {area.partition("/")[0] for area in areas})
+
+
+def _unmanaged_entries(vault_root: Path) -> list[str]:
+    """The top-level entries that a new `root` vault's folder already holds, for the layout record to list (O4).
+
+    A dot name and the import staging folder are outside the managed root without a listing. An entry
+    that carries a name the product owns at the managed root (`layout.product_names`) is refused rather
+    than listed: a listed entry is outside the managed root, so the product would write into it or
+    refuse its own feature there (a `_trash/` folder that is not the trash, a `Records/` folder that
+    no collection governs). The refusal costs a user with such a folder a second run with
+    `--layout nested`, and it keeps their files from becoming pages unasked.
+    """
+    held = sorted(
+        entry.name
+        for entry in os.scandir(vault_root)
+        if not outside_managed_root(entry.name, layout=Layout.ROOT, unmanaged=())
+    )
+    owned = layout.product_names(vault_root)
+    taken = [name for name in held if vault_name_key(name) in owned]
+    if taken:
+        raise layout.LayoutError(
+            "INIT_NAME_TAKEN",
+            f"{vault_root} holds {', '.join(taken)}, and a root vault keeps a folder or file of that "
+            "name for its own pages and files.",
+            f"Move {', '.join(taken)} out of {vault_root}, or run `evermatter init --layout nested` to "
+            f"keep it beside the {managed_root_rel(layout=Layout.NESTED)} folder.",
+        )
+    return held
 
 
 def init_vault(
@@ -325,29 +460,44 @@ def init_vault(
     *,
     force: bool = False,
     initialize_state: bool = True,
+    vault_layout: Layout | str | None = None,
 ) -> dict:
-    """Create the managed root under `vault_root` with the starter scaffold.
+    """Create a vault at `vault_root` with the starter scaffold, in `vault_layout` (default `NEW_VAULT_LAYOUT`).
 
-    Copies the bundled scaffold (index.md, log.md, _Schema/) and lays down the
-    typed folder tree. Raises ``FileExistsError`` if the managed root already
-    exists, unless ``force=True`` (which overlays the scaffold without deleting
-    any existing files). A genuinely new vault also receives its empty external
-    state manifest, which records that the vault starts in shared original
-    storage. The layout is active at once when this process proves launcher
-    support, and otherwise at the first service start that does
-    (``original_storage`` in the result says which). Callers building a
-    renameable staging vault must pass ``initialize_state=False``, initialize
-    state only after publication and then call ``original_pool.activate_new``,
-    because the per-vault state key binds the final vault path. An overlay of
-    an existing vault never changes its original storage.
+    Copies the bundled scaffold (index.md, log.md, _Schema/) and lays down the typed folder tree. A
+    new `root` vault also gets its layout record, listing the entries that the folder already held. A
+    folder that already is a vault keeps its layout: ``init`` never converts a vault, and an explicit
+    `vault_layout` that differs from it raises ``LayoutError``. It raises ``FileExistsError`` for an
+    existing vault unless ``force=True`` (which overlays the scaffold without deleting any existing
+    files). A genuinely new vault also receives its empty external state manifest, which records that
+    the vault starts in shared original storage. The layout is active at once when this process proves
+    launcher support, and otherwise at the first service start that does (``original_storage`` in the
+    result says which). Callers building a renameable staging vault must pass ``initialize_state=False``,
+    initialize state only after publication and then call ``original_pool.activate_new``, because the
+    per-vault state key binds the final vault path. An overlay of an existing vault never changes its
+    original storage. The process is bound to the vault's layout from here on, so the callers that
+    follow read the same managed root.
     """
     vault_root = Path(vault_root)
+    existing = _existing_layout(vault_root)
+    wanted = None if vault_layout is None else Layout(vault_layout)
+    if existing is not None and wanted is not None and wanted is not existing:
+        raise layout.LayoutError(
+            "LAYOUT_CONFLICT",
+            f"{vault_root} is a {existing.value} vault, and init never changes a vault's layout.",
+            f"Leave out the layout to keep it as {existing.value}, or run "
+            "`evermatter store-mode relayout --plan` to see how a move would go.",
+        )
+    chosen = NEW_VAULT_LAYOUT if existing is None and wanted is None else existing or wanted
     if force and _store_mode(vault_root):
         return _overlay_in_store(vault_root)
     vault_root.mkdir(parents=True, exist_ok=True)
+    fresh_vault = existing is None
+    if fresh_vault and chosen is Layout.ROOT:
+        layout.write_record(vault_root, chosen, _unmanaged_entries(vault_root))
+    layout.bind(vault_root)
     kb = managed_root(vault_root)
-    fresh_vault = not kb.exists()
-    if kb.exists() and not force:
+    if not fresh_vault and not force:
         raise FileExistsError(
             f"{kb} already exists. Pass force=True to overlay the scaffold "
             "(existing files are kept), or choose an empty vault."
@@ -357,31 +507,34 @@ def init_vault(
     from . import package_skills, workflow_contracts
 
     workflow_contracts.ensure_migration_marker(vault_root)
-    folders, files = _scaffold_plan(vault_root)
+    folders, files = _scaffold_plan(vault_root, chosen)
     for folder in folders:
         folder.mkdir(parents=True, exist_ok=True)
     for src, dest in files:
         dest.parent.mkdir(parents=True, exist_ok=True)
-        if dest.exists() and (not force or dest == kb / "Entities" / "index.md"):
+        if dest.exists() and (not force or dest == kb / _entity_area(chosen) / "index.md"):
             continue
         package_skills.copy_shipped_file(src, dest)
+        _adapt_copy_to_layout(src, dest, chosen)
         created.append(dest.relative_to(vault_root).as_posix())
 
-    for folder in _FOLDERS:
+    for folder in _area_folders(chosen, vault_root):
         (kb / folder).mkdir(parents=True, exist_ok=True)
 
     entity_registry = load_entity_types(vault_root)
     if extension_registry_path(vault_root).is_file():
         for definition in entity_registry.extensions.values():
             if definition.status == "active":
-                (kb / "Entities" / definition.folder).mkdir(parents=True, exist_ok=True)
+                (kb / _entity_area(chosen) / definition.folder).mkdir(parents=True, exist_ok=True)
 
-    entity_index = kb / "Entities" / "index.md"
+    entity_index = kb / _entity_area(chosen) / "index.md"
     if entity_index.is_file():
         current = entity_index.read_text(encoding="utf-8")
         refreshed = indexes._refresh_entities_subindex_text(
             current,
-            counts_by_type=indexes._count_entities(kb / "Entities", registry=entity_registry),
+            counts_by_type=indexes._count_entities(
+                kb / _entity_area(chosen), registry=entity_registry, vault_root=vault_root
+            ),
             registry=entity_registry,
         )
         refreshed = render_wikilinks_for_vault(refreshed, vault_root)
@@ -409,9 +562,15 @@ def init_vault(
         from . import original_pool
 
         storage = original_pool.activate_new(vault_root, authority=authority)
-        return {"vault": str(vault_root), "kb": str(kb), "created": created, "original_storage": storage}
+        return {
+            "vault": str(vault_root),
+            "kb": str(kb),
+            "created": created,
+            "layout": chosen.value,
+            "original_storage": storage,
+        }
 
-    return {"vault": str(vault_root), "kb": str(kb), "created": created}
+    return {"vault": str(vault_root), "kb": str(kb), "created": created, "layout": chosen.value}
 
 
 def reclaim_legacy_shipped_schema(vault_root: Path, *, apply: bool = False) -> dict:
@@ -434,7 +593,7 @@ def reclaim_legacy_shipped_schema(vault_root: Path, *, apply: bool = False) -> d
     vault_root = Path(vault_root)
     if _store_mode(vault_root):
         return _reclaim_in_store(vault_root, apply=apply)
-    legacy_root = managed_root(vault_root) / "_Schema"
+    legacy_root = managed_root(vault_root, layout=Layout.NESTED) / "_Schema"
     target_root = shipped_schema_target(vault_root)
     removed: list[str] = []
     declined: list[dict[str, str]] = []
@@ -494,7 +653,7 @@ def _reclaim_in_store(vault_root: Path, *, apply: bool) -> dict:
     """
     from .vault_store import read, write
 
-    legacy = managed_join("_Schema")
+    legacy = managed_join("_Schema", layout=Layout.NESTED)
     target_root = shipped_schema_target(vault_root)
     relatives = [
         source.relative_to(_SCAFFOLD).as_posix().split("/", 1)[1]

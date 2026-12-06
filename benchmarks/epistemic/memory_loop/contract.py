@@ -416,7 +416,7 @@ def build_world_in_process(root: Path, spec: PreCapture) -> dict[str, str]:
     from exomem.init import init_vault
 
     root = Path(root)
-    init_vault(root)
+    init_vault(root, vault_layout="nested")
     key_to_path: dict[str, str] = {}
     if spec.types:
         proposal = {

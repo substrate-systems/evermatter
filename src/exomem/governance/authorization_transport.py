@@ -793,6 +793,23 @@ async def _release_exact_receipt(
     return response
 
 
+def authority_changed(*, write: bool):
+    """The refusal for a result withheld because its request's access could not be confirmed after it ran.
+
+    The access may have changed, or the check could not run (an unreadable authorization context, a
+    broken connector boundary), so the text names no one cause. A read changed nothing. A write already
+    ran, so it cannot tell whether it saved. A resend meets the entry checks, which name a lasting cause.
+    """
+    from ..cli_ops import OpError
+
+    return OpError(
+        "AUTHORIZATION_CHANGED_BEFORE_RESULT",
+        "the service could not confirm this request's access after it ran, so its result was not returned",
+        "Check memory for the change before you send the request again." if write else "Send the request again.",
+        details={"committed": None} if write else None,
+    )
+
+
 def release_receipt(
     delivery: write_intake.ReceiptDelivery,
     principal: principal_module.RequestPrincipal,
@@ -1002,7 +1019,17 @@ class AuthorizationSessionMiddleware(Middleware):
                             error_dict(error), error, context.message.name, arguments, arguments, write=True,
                         ))
                 except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable, write_intake._ReceiptUnavailable):
-                    raise ToolError("request authority changed before result consumption") from None
+                    # The result stays withheld, so the reply names no receipt reference: the release
+                    # check that failed is what guards it.
+                    tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
+                    writes = not (tool.annotations is not None and tool.annotations.read_only_hint)
+                    surface = (capabilities.active_surface(self.surface_descriptor)
+                               if self.surface_descriptor is not None else nullcontext())
+                    with surface:
+                        return tool.convert_result(agent_refusal_result(
+                            authority_changed(write=writes).as_public_dict(), None, context.message.name, arguments,
+                            arguments, write=writes,
+                        ))
                 phase = "complete"
                 return result
             except request_budget.ReadBudgetExhausted:
@@ -1091,7 +1118,14 @@ class AuthorizationSessionMiddleware(Middleware):
                 raise AuthorizationContextUnavailable
             return result
         except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable, artifact_recovery.RecoveryUnavailable):
-            raise error_type("request authority changed before result consumption") from None
+            from ..agent_refusal import reply
+
+            changed = authority_changed(write=False)
+            text = reply(
+                changed.as_public_dict(), changed, command="read_resource", called={}, parameters=(),
+                write=False, full=False, envelope={},
+            )["error"]["message"]
+            raise error_type(f"{changed.code}: {text}") from None
 
     async def on_read_resource(self, context, call_next):
         return await self._read_content(context, call_next, ResourceError)
