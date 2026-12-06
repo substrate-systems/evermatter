@@ -89,8 +89,9 @@ file when the capture time or place matters.
 A post that needs the person's own login is fetched by the person's own machine, never by the service
 and never by you. A link that no provider row covers saves the link and the person's note only.
 
-1. Ask the person to run `evermatter save <link> --browser <browser>` where they are signed in to the
-   site. Add `--note "<text>"` for their note. This is CLI only on a personal server.
+1. Ask the person to run `evermatter save <link>`. Add `--browser <browser>`, where they are signed in to
+   the site, only when the provider row keeps the original and the post needs their login; a row that
+   keeps only the link ignores it. Add `--note "<text>"` for their note. This is CLI only on a personal server.
 2. If the command says the link extra is missing, the person runs the install line it prints, which is
    `pip install 'evermatter[link]==0.228.0'`.
 3. The first run opens a browser to sign in to the service, and later runs reuse that sign-in.
