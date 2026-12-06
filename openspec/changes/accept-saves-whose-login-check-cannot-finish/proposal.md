@@ -2,11 +2,12 @@
 
 Before the intake accepts a save from a signed-in login, it asks the issuer to verify that login within a short bounded allowance. When the issuer cannot answer in time, the intake refuses the save retryably before it stores anything. A connector does not resend a refusal, so the save is lost unless the agent sends it again.
 
-The drainer already verifies the login before each replay, so a save stored without that check is never applied for a login that has ended. The intake accepts three costs for this:
+The drainer already verifies the login before each replay, so a save stored without that check is never applied for a login that has ended. The intake accepts four costs for this:
 
 - A save from a login that turns out to have ended is stored but never applied. It counts against the per-login bound, and the owner's list shows it as failed.
 - A save over a small per-login bound is refused and not kept. The bound protects the queue that all logins share. It counts only the saves stored since the issuer last verified that login, so a login that the issuer answers for meets it only after a run of checks that cannot finish.
 - A fetched Source save from a login that the issuer has not verified is refused and not kept, because the service fetches no link for such a login.
+- While the issuer still cannot answer for a login when the drainer reaches its save, that save holds the head of the shared queue for the head-of-queue wait (30 minutes by default) before it fails. The saves of other logins wait behind it. Up to the per-login bound of such saves can hold the head in turn. Moving such a save to the tail would change the queue's ordering contract, so a separate change decides it.
 
 ## What Changes
 

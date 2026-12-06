@@ -66,8 +66,15 @@ def fits(conn: sqlite3.Connection, *, max_open: int, max_bytes: int) -> bool:
 #: The open saves one login may hold before the service verifies it. They are stored before the issuer check,
 #: so without this bound one login whose check cannot finish could fill the queue that other logins share.
 _UNVERIFIED_PER_LOGIN = 8
-_UNVERIFIED_INDEX = ("CREATE INDEX IF NOT EXISTS intake_unverified_open ON intake(unverified_login) "
-                     "WHERE unverified_login IS NOT NULL AND state IN ('queued', 'applying')")
+
+
+def _open_rows(open_states: tuple[str, ...]) -> str:
+    """The open-state predicate with the states as SQL literals, built from the caller's single set of open states.
+
+    SQLite uses the partial index only when a query repeats its predicate literally, so a bound parameter would scan.
+    A changed set leaves an older index unused, never a wrong count.
+    """
+    return "state IN ({})".format(", ".join("'" + state.replace("'", "''") + "'" for state in open_states))
 
 
 def unverified_limit() -> int:
@@ -79,25 +86,26 @@ def unverified_limit() -> int:
     return value if 0 < value < 2**63 else _UNVERIFIED_PER_LOGIN
 
 
-def hold_unverified(conn: sqlite3.Connection, intake_id: str, login: str) -> bool:
+def hold_unverified(conn: sqlite3.Connection, intake_id: str, login: str, open_states: tuple[str, ...]) -> bool:
     """Mark a new save as stored before its login was verified, in the caller's write transaction.
 
     Returns whether `login` stays within `unverified_limit` with this save; the caller rolls back when it does not.
     """
     if "unverified_login" not in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
         conn.execute("ALTER TABLE intake ADD COLUMN unverified_login TEXT")
-    conn.execute(_UNVERIFIED_INDEX)
+    open_rows = _open_rows(open_states)
+    conn.execute("CREATE INDEX IF NOT EXISTS intake_unverified_open ON intake(unverified_login) "
+                 f"WHERE unverified_login IS NOT NULL AND {open_rows}")
     conn.execute("UPDATE intake SET unverified_login = ? WHERE id = ?", (login, intake_id))
-    # The literal states match the partial index, so the count reads only this login's open entries.
-    held = conn.execute("SELECT COUNT(*) FROM intake WHERE unverified_login = ? AND state IN ('queued', 'applying')",
+    held = conn.execute(f"SELECT COUNT(*) FROM intake WHERE unverified_login = ? AND {open_rows}",
                         (login,)).fetchone()[0]
     return held <= unverified_limit()
 
 
-def forget_unverified(conn: sqlite3.Connection, login: str) -> None:
-    """Clear `login`'s marks after the issuer verified it, so the bound holds only for a login it never answered for."""
+def forget_unverified(conn: sqlite3.Connection, login: str, open_states: tuple[str, ...]) -> None:
+    """Clear `login`'s marks after the issuer verified it, so the bound counts only saves stored since then."""
     if "unverified_login" in {row[1] for row in conn.execute("PRAGMA table_info(intake)")}:
-        conn.execute("UPDATE intake SET unverified_login = NULL WHERE unverified_login = ? AND state IN ('queued', 'applying')",
+        conn.execute(f"UPDATE intake SET unverified_login = NULL WHERE unverified_login = ? AND {_open_rows(open_states)}",
                      (login,))
 
 

@@ -2879,7 +2879,7 @@ class Admission:
                 reopened = _requeue_at_tail(conn, intake_id, self.origin, self.origin_ttl, now)
                 if reopened:
                     self._enforce_capacity(conn)
-                    write_intake_capacity.forget_unverified(conn, self._login_key)
+                    write_intake_capacity.forget_unverified(conn, self._login_key, _OPEN_STATES)
                 row = conn.execute(f"SELECT {_RETRY_BINDING_COLUMNS}, intake.outcome, intake.error FROM intake "
                                    "WHERE id = ?", (intake_id,)).fetchone()
                 open_row = row is not None and row["state"] in _OPEN_STATES
@@ -3049,7 +3049,7 @@ class Admission:
                     inputs.transfer_preparation(conn, preparation.key, intake_id,
                                                 retained_bytes=sum(file.size for file in preparation.files.values()))
                     self._enforce_capacity(conn)
-                    write_intake_capacity.forget_unverified(conn, self._login_key)
+                    write_intake_capacity.forget_unverified(conn, self._login_key, _OPEN_STATES)
                     inserted = True
             if inserted:
                 self.drainer.note_accepted(self.origin, intake_id)
@@ -3118,7 +3118,7 @@ class Admission:
             conn = transaction.enter_context(_write(self.drainer.vault_root, create=create))
             if verified:
                 # The issuer answered for this login, so its earlier saves no longer count against the unverified bound.
-                write_intake_capacity.forget_unverified(conn, self._login_key)
+                write_intake_capacity.forget_unverified(conn, self._login_key, _OPEN_STATES)
             row = conn.execute(
                 f"SELECT {_RETRY_BINDING_COLUMNS} FROM intake WHERE origin = ? AND state IN (?, ?)",
                 (self.origin, *_OPEN_STATES),
@@ -3158,7 +3158,7 @@ class Admission:
             # A position counts this login's other open saves, which a login the issuer could not verify may not learn.
             counted = verified and self.early_origin is None
             position = _position(conn, row["seq"], self.receipt_scopes) if counted else None
-            return _receipt(row, position=position), intake_id
+            return _receipt(row, position=position, unverified=not verified), intake_id
 
     def _stored_arguments(self, settles_through: ReplayOrigin | None) -> str:
         """The arguments the receipt keeps; a fetched Source that settles through its identical claim drops its links.
@@ -3180,7 +3180,7 @@ class Admission:
     def _hold_unverified(self, conn: sqlite3.Connection, intake_id: str) -> None:
         from . import write_intake_capacity
 
-        if not write_intake_capacity.hold_unverified(conn, intake_id, self._login_key):
+        if not write_intake_capacity.hold_unverified(conn, intake_id, self._login_key, _OPEN_STATES):
             raise _UnverifiedCapacityRefusal(
                 "WRITE_INTAKE_BUSY", "the save queue holds as many saves from this login as it keeps before the "
                 "service verifies the login",
@@ -3438,13 +3438,15 @@ def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Sc
     return sum(per_state[:len(_OPEN_STATES)]) if sum(per_state) <= _LIST_LIMIT else None
 
 
-def _receipt(row: sqlite3.Row, *, position: int | None) -> dict[str, Any]:
+def _receipt(row: sqlite3.Row, *, position: int | None, unverified: bool = False) -> dict[str, Any]:
     ref = ref_for(row["id"])
     waiting = row["state"] == QUEUED and not row["commit_reached"]
-    if waiting:
-        summary = "Evermatter accepted this save and is holding it durably. Check the receipt for its outcome."
-    else:
-        summary = "Accepted. The commit is unconfirmed. Check the receipt for its outcome."
+    summary = ("Evermatter accepted this save and is holding it durably." if waiting
+               else "Accepted. The commit is unconfirmed.")
+    if unverified:
+        # A lookup from this login is refused until the issuer confirms it, so the reply says what the save waits for.
+        summary += " It runs once Evermatter confirms the sign-in that sent it."
+    summary += " Check the receipt for its outcome."
     return {
         "success": True,
         "state": QUEUED,
@@ -3619,6 +3621,8 @@ class ReceiptDelivery:
     #: The vault and login key of a reply that accepts a new save whose admission check could not finish.
     #: The reply names only that save.
     unverified: tuple[Path, str] | None = None
+    #: A release check verified that login and cleared its marks; `release_receipt` checks twice, and one clear does.
+    unverified_cleared: bool = False
     #: The vault and caller scopes whose `unsettled_writes` block the reply carries after release.
     unsettled: tuple[Path, tuple[str, ...]] | None = None
     reference_started: float | None = None
@@ -3654,7 +3658,8 @@ class ReceiptDelivery:
                 # The save's own receipt still leaves; an `unsettled_writes` block is added as unknown.
                 return False
             _require_login(state, write=True, accepted=True)
-            if self.unverified is not None:
+            if self.unverified is not None and not self.unverified_cleared:
+                self.unverified_cleared = True
                 _forget_unverified(*self.unverified)
         else:
             with write_intake_access.receipt_issuer_binding(self.read_reservation):
@@ -4405,7 +4410,7 @@ def _forget_unverified(vault_root: Path, login: str) -> None:
     deadline = time.monotonic() + seconds
     try:
         with _write(vault_root, deadline=deadline, work_deadline=deadline) as conn:
-            write_intake_capacity.forget_unverified(conn, login)
+            write_intake_capacity.forget_unverified(conn, login, _OPEN_STATES)
     except Exception:  # noqa: BLE001 - best effort, as below
         # Best effort for a save already stored: no failure here may fail its reply. The marks stay until this
         # login's next verified save clears them; until then they count against its bound.
