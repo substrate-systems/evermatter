@@ -284,22 +284,35 @@ def decode_onnx(session, case, audio, *, multilingual: bool):
     finally:
         del backend._recognize  # the instance attribute goes; the class method stays
 
-    records = [
-        {
-            "start": round(float(segment.start), 3),
-            "end": round(float(segment.end), 3),
-            "text": segment.text.strip(),
-            "language": getattr(segment, "language", None),
-            "detected_language": getattr(segment, "detected_language", None),
-            "language_probability": run._number(getattr(segment, "language_probability", None)),
-            "compression_ratio": run._number(getattr(segment, "compression_ratio", None)),
-            "window": getattr(segment, "window", None),
-            "top3": None,
-            "language_source": "product",
-            "capture": None,
-        }
-        for segment in seg_list
-    ]
+    def labelled(segment) -> tuple[str | None, object, str]:
+        """(language, probability, source): the segment's own, else in one-language mode the file's.
+
+        The base commit's one-language decode tags no segment; every segment is decoded in the
+        file's detected language, so it carries that language, as arm A0's `file_detection` does.
+        """
+        own = getattr(segment, "language", None)
+        if own is not None or multilingual:
+            return own, getattr(segment, "language_probability", None), "product"
+        return report.language, report.language_probability, "file_detection"
+
+    records = []
+    for segment in seg_list:
+        language, probability, source = labelled(segment)
+        records.append(
+            {
+                "start": round(float(segment.start), 3),
+                "end": round(float(segment.end), 3),
+                "text": segment.text.strip(),
+                "language": language,
+                "detected_language": getattr(segment, "detected_language", None),
+                "language_probability": run._number(probability),
+                "compression_ratio": run._number(getattr(segment, "compression_ratio", None)),
+                "window": getattr(segment, "window", None),
+                "top3": None,
+                "language_source": source,
+                "capture": None,
+            }
+        )
     n_segments: dict[int, int] = {}
     for record in records:
         if record["window"] is not None:
