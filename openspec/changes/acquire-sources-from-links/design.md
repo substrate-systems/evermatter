@@ -31,9 +31,11 @@ Non-goals:
 A call fetches the link when all of these hold:
 
 1. `url` is present.
-2. `content` is absent or empty.
-3. `files` is absent.
+2. `content` is absent, or empty after whitespace is stripped.
+3. `files` is absent or an empty list.
 4. `options` is absent or empty.
+
+A JSON `null` counts as absent for each field. The gateway and the cell apply these readings identically. A `url` over 2048 characters is refused with "shorten the address (remove tracking parameters) or save the text with content".
 
 The call may also carry the top-level `title`, `source_kind`, `domain`, `projects`, `tags`, `why` and `sensitivity`. `source_kind` is optional; the route's default kind applies (D7). A call with `url`, no `content` and non-empty `options` keeps today's behaviour.
 
@@ -194,12 +196,12 @@ The `acquire` grant has these claims:
 | `jti` | a fresh UUID, as in today's grants |
 | `op` | `acquire` |
 | `sub` | the cell, as in today's grants |
-| `url` | the exact URL string |
+| `url_sha256` | the hex SHA-256 of the exact URL string's UTF-8 bytes, so the grant keeps a fixed size and the raw URL stays out of the forwarded header, as file grants carry descriptor digests |
 | `max_bytes` | 200 MiB |
 | `issued_ms` | the issue time, as in today's grants |
 | `exp` | 15 minutes after `issued_ms` |
 
-Each grant is single-use, keyed on `jti`, as today. The broker runs the narrow retries of D8 inside that one use, so the cell never presents a grant twice. The broker keeps its check that refuses a grant issued before the broker started. After a broker restart, a queued job whose grant predates the restart ends `failed` "the service restarted; call again", with a retry hint.
+The cell sends the URL in the request body. The broker hashes it, refuses a mismatch, and drops any fragment after the match and before the fetch, because the hardened fetcher refuses fragments. Each grant is single-use, keyed on `jti`, as today. The broker runs the narrow retries of D8 inside that one use, so the cell never presents a grant twice. The broker keeps its check that refuses a grant issued before the broker started. After a broker restart, a queued job whose grant predates the restart ends `failed` "the service restarted; call again", with a retry hint.
 
 The broker checks `exp` only when it starts the fetch, so a job may wait in the cell's lane inside that window. The grant carries no other URL. The broker derives and fetches `robots.txt` and `/.well-known/tdmrep.json` itself, for the URL's origin and for the final origin after redirects. The cell sends its row's `max_bytes`, which is smaller. The broker enforces the smaller of the two values while it streams and aborts the fetch over it.
 

@@ -2,7 +2,7 @@
 
 ### Requirement: A link alone asks the service to fetch it
 
-`save_source` SHALL fetch the link when the call has `url`, `content` is absent or empty, `files` is absent, and `options` is absent or empty. The call MAY carry the top-level `title`, `source_kind`, `domain`, `projects`, `tags`, `why` and `sensitivity`. `source_kind` SHALL be optional, and the route's default kind SHALL apply. A call with `url`, no `content` and non-empty `options` SHALL keep today's behaviour.
+`save_source` SHALL fetch the link when the call has `url`, `content` is absent or blank, `files` is absent or empty, and `options` is absent or empty; `null` counts as absent. The call MAY carry the top-level `title`, `source_kind`, `domain`, `projects`, `tags`, `why` and `sensitivity`. `source_kind` SHALL be optional, and the route's default kind SHALL apply. A call with `url`, no `content` and non-empty `options` SHALL keep today's behaviour.
 
 #### Scenario: An agent saves an article by its link
 - **WHEN** an agent calls `save_source(title, url)` for a public article
@@ -12,6 +12,14 @@
 #### Scenario: A link with options keeps today's behaviour
 - **WHEN** an agent calls `save_source` with `url`, no `content` and non-empty `options`
 - **THEN** the service answers as it did before this change and fetches nothing
+
+#### Scenario: An address longer than 2048 characters
+- **WHEN** an agent calls `save_source(title, url)` with a `url` of 2049 characters
+- **THEN** the service refuses with "shorten the address (remove tracking parameters) or save the text with content" and fetches nothing
+
+#### Scenario: An empty files list
+- **WHEN** an agent calls `save_source(title, url, files=[])`
+- **THEN** the service treats the call as a fetch request
 
 ### Requirement: The service refuses an address it cannot fetch
 
@@ -270,7 +278,7 @@ Each vault SHALL have a small lane for pages and documents up to 25 MiB and a la
 
 ### Requirement: The gateway signs an acquire grant for each Cloud fetch
 
-On Cloud, the gateway SHALL sign an `acquire` grant under the same trigger as the fetch call. The grant SHALL carry the claims `v`, `aud` (`GRANT_AUDIENCE`), `jti`, `op` (`acquire`), `sub` (the cell), `url` (the exact string), `max_bytes` (200 MiB), `issued_ms` and `exp`, 15 minutes after `issued_ms`. The broker SHALL check `exp` only when it starts the fetch. It SHALL refuse a fetch of any other URL with that grant.
+On Cloud, the gateway SHALL sign an `acquire` grant under the same trigger as the fetch call. The grant SHALL carry the claims `v`, `aud` (`GRANT_AUDIENCE`), `jti`, `op` (`acquire`), `sub` (the cell), `url_sha256` (the SHA-256 of the exact URL string), `max_bytes` (200 MiB), `issued_ms` and `exp`, 15 minutes after `issued_ms`. The broker SHALL check `exp` only when it starts the fetch. It SHALL refuse a URL whose digest differs, and SHALL drop a fragment before it fetches.
 
 #### Scenario: A grant for another address
 - **WHEN** the cell presents an `acquire` grant for a URL other than the one it fetches
