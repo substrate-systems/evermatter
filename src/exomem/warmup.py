@@ -539,6 +539,21 @@ def prove_store_retrieval(vault_root: Path) -> bool:
     return readiness.admit_retrieval_proof(generation) or readiness.is_ready("retrieval_catalog")
 
 
+def schedule_identity_inventory(vault_root: Path) -> None:
+    """Start the private-identity inventory build on a cold start, off this thread.
+
+    A managed process builds the inventory on a background thread only. Left to the first recall,
+    that build starts after the request, and recalls answer `index_warming` until it finishes.
+    Starting it here lets the build overlap the rest of the warm-up. An unmanaged process builds the inventory inline
+    when a request needs it, so a head start would only add a walk. The build is single-flight, so
+    a promoted worker whose promotion already started it, or a recall that finds it running, adds none.
+    """
+    from . import readiness, reserved_paths
+
+    if readiness.runtime_managed():
+        reserved_paths.schedule_identity_catalogue_warm(vault_root)
+
+
 def warm_all(vault_root: Path) -> dict[str, float]:
     """Required catalog/graph/corpus state, then optional caches and model preloads.
 
@@ -597,6 +612,9 @@ def warm_all(vault_root: Path) -> dict[str, float]:
             (time.perf_counter() - catalog_started) * 1000.0,
             1,
         )
+    # After the catalogue step, so the walk never delays retrieval admission (catalog-first), and before the
+    # stages below, so it overlaps them instead of starting with the first recall.
+    _run_step(durations, "identity_inventory", lambda: schedule_identity_inventory(vault_root))
     foreground_priority.check_cancelled()
     try:
         # Unconditional, and first. Adoption is what lets a replacement worker's
