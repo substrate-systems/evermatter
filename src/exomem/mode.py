@@ -18,8 +18,8 @@ Three canonical modes (aliases in `_ALIASES` so whatever a user types works):
                    (`reap_models_when_idle`). Aliases: `gpu`, `turbo`.
 
 Resolution precedence: `EXOMEM_MODE` env → the per-machine config file
-(`%PROGRAMDATA%/exomem/config.json` on Windows, `~/.exomem/config.json` on POSIX, or
-`EXOMEM_CONFIG_PATH`) → the legacy `EXOMEM_QUIET_MODE` boolean → the `normal` default.
+(`%PROGRAMDATA%/evermatter/config.json` on Windows, `~/.evermatter/config.json` on POSIX, or
+`EXOMEM_CONFIG_PATH`; a machine that has not moved keeps the `exomem` folder) → the legacy `EXOMEM_QUIET_MODE` boolean → the `normal` default.
 The config file is read explicitly (never injected into the environment) so an exported
 `EXOMEM_MODE` always wins over it — and it is a fixed, machine-wide path (not `.env`,
 whose cwd-relative discovery a `sc.exe`-launched service can't rely on, and which CLI
@@ -40,7 +40,7 @@ from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from . import durable_write
+from . import durable_write, machine_paths
 
 log = logging.getLogger(__name__)
 
@@ -145,20 +145,19 @@ def windows_machine_wide_root() -> Path:
 def config_path() -> Path:
     """Per-machine config file. `EXOMEM_CONFIG_PATH` overrides (tests/multi-instance).
 
-    On Windows the default is machine-wide (`%PROGRAMDATA%/exomem/config.json`), NOT
+    On Windows the default is machine-wide (`%PROGRAMDATA%/evermatter/config.json`), NOT
     the user home: a service commonly runs as LocalSystem while the `exomem` CLI runs as
     the logged-in user, and `~` resolves to two different profiles — so a home-relative
     file would let the CLI write one config the service never reads, silently breaking the
     live mode switch. ProgramData is shared (the CLI user creates+writes it; the service
     reads it). On POSIX, home is kept — services there usually run as the user, and the
-    override covers the rest.
+    override covers the rest. A machine that has not run `evermatter move-state` keeps the
+    pre-rename `exomem` folder (`machine_paths.resolve`).
     """
     override = os.environ.get(_CONFIG_PATH_ENV)
     if override:
         return Path(override)
-    if os.name == "nt":
-        return windows_machine_wide_root() / "exomem" / "config.json"
-    return Path.home() / ".exomem" / "config.json"
+    return machine_paths.resolved_config_file()
 
 
 def read_config() -> dict:

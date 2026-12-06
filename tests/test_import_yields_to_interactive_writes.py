@@ -215,7 +215,7 @@ def scaled_boundary(vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 @pytest.fixture
 def private_journal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The filer's stage record goes to a temporary private folder, as in the filer's own tests."""
-    monkeypatch.setattr(filing_tests.consume.local_import, "user_state_dir", lambda name: str(tmp_path / "user-state"))
+    monkeypatch.setattr("exomem.machine_paths.journal_home", lambda name: tmp_path / "user-state")
 
 
 def _settle(monkeypatch: pytest.MonkeyPatch, settled: threading.Event) -> None:

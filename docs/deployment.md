@@ -551,10 +551,15 @@ sidecars, due/review projections, and their rebuild scratch files — lives
 **outside the vault**, in a per-user, per-vault state root:
 
 1. `EVERMATTER_STATE_ROOT` environment override (absolute path, used verbatim), else
-2. `%LOCALAPPDATA%\exomem\state` on Windows, else
-3. `$XDG_STATE_HOME/exomem/state` (default `~/.local/state/exomem/state`) on POSIX,
+2. `%LOCALAPPDATA%\evermatter\state` on Windows, else
+3. `$XDG_STATE_HOME/evermatter/state` (default `~/.local/state/evermatter/state`) on POSIX,
 
-with one subdirectory per vault, keyed by the vault's resolved path. The vault
+with one subdirectory per vault, keyed by the vault's resolved path. A machine that
+predates the rename keeps the `exomem` directory name until `evermatter move-state`
+renames it: the resolver uses the new name when that directory exists, else the old
+one, else the new one. `move-state` also renames the mode config file and the import
+journals, stops and restarts the managed service around the move, and undoes itself
+with `--undo`. The vault
 itself carries only user content, so a file-sync agent watching it (Syncthing,
 Dropbox, OneDrive, iCloud) has no index store, epoch file, lock, or rebuild
 scratch to hash, hold, or replace — the failure class that has caused

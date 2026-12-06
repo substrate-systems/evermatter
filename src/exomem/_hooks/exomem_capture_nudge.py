@@ -320,13 +320,16 @@ def _config_path() -> Path:
     if override:
         return Path(override)
     if os.name == "nt":
-        base = (
+        root = Path(
             os.environ.get("PROGRAMDATA")
             or os.environ.get("ALLUSERSPROFILE")
             or "C:" + r"\ProgramData"
         )
-        return Path(base) / "exomem" / "config.json"
-    return Path.home() / ".exomem" / "config.json"
+        new, old = (root / folder / "config.json" for folder in ("evermatter", "exomem"))
+    else:
+        new, old = (Path.home() / folder / "config.json" for folder in (".evermatter", ".exomem"))
+    # `exomem.machine_paths.resolve`: the new file, else the old one, else the new one.
+    return new if os.path.lexists(new) or not os.path.lexists(old) else old
 
 
 def _prominence() -> str:

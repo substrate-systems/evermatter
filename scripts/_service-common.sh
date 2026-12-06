@@ -108,7 +108,7 @@ exomem_transition_receipt_path() {
     elif [[ "$(uname -s)" == "Darwin" ]]; then
         root="$HOME/Library/Application Support/Exomem/transitions"
     else
-        root="${XDG_STATE_HOME:-$HOME/.local/state}/exomem/transitions"
+        root="$(exomem_state_home)/transitions"
     fi
     [[ "$root" == /* ]] || return 2
     printf '%s/%s.json\n' "$root" "$service_id"
@@ -554,8 +554,21 @@ exomem_wait_worker_pid() {
     return 1
 }
 
+# The state home: `evermatter` when it exists, else `exomem` when it exists, else `evermatter`.
+# A shell mirror of exomem.machine_paths.resolve, kept in step by tests/test_state_move.py.
+exomem_state_home() {
+    local base="${XDG_STATE_HOME:-$HOME/.local/state}"
+    if [[ -e "$base/evermatter" || -L "$base/evermatter" ]]; then
+        printf '%s/evermatter\n' "$base"
+    elif [[ -e "$base/exomem" || -L "$base/exomem" ]]; then
+        printf '%s/exomem\n' "$base"
+    else
+        printf '%s/evermatter\n' "$base"
+    fi
+}
+
 exomem_platform_state_root() {
-    printf '%s/exomem/state\n' "${XDG_STATE_HOME:-$HOME/.local/state}"
+    printf '%s/state\n' "$(exomem_state_home)"
 }
 
 # Return and, when absent, persist the exact state root consumed by both the
@@ -637,13 +650,17 @@ resolved_preferred = (
 )
 if mode == "bind" and resolved_existing and resolved_preferred and resolved_existing != resolved_preferred:
     raise SystemExit("managed EXOMEM_STATE_ROOT does not match the durable transition receipt")
+if mode == "rebind":
+    # Only `evermatter move-state` asks for this, after it moved the state directory: the binding
+    # follows the data. Dropping `existing` makes the writer below replace the old value.
+    resolved_existing = existing = ""
 selected = resolved_existing or resolved_preferred
 if not selected or not Path(selected).is_absolute():
     raise SystemExit("managed EXOMEM_STATE_ROOT must be absolute")
 if mode == "select":
     print(selected)
     raise SystemExit(0)
-if mode != "bind":
+if mode not in ("bind", "rebind"):
     raise SystemExit("invalid state-root binding mode")
 
 # A binding that this writes is persisted as EVERMATTER_STATE_ROOT. An empty binding under

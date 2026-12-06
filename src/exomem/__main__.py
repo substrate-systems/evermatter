@@ -1702,7 +1702,7 @@ def _mode_main(argv: list[str]) -> int:
     """`exomem mode [quiet|normal|performance]` — show or set the per-machine compute mode.
 
     Torch-free (no vault, no model import) so it stays instant. Writing persists to
-    ~/.exomem/config.json, which the running server picks up live within ~10s and CLI
+    ~/.evermatter/config.json (~/.exomem/config.json until `evermatter move-state`), which the running server picks up live within ~10s and CLI
     ops read on their next run.
     """
     from . import mode as mode_mod
@@ -1712,7 +1712,7 @@ def _mode_main(argv: list[str]) -> int:
         description="Show or set the compute mode: quiet (CPU, low footprint) | normal "
         "(default, CPU steady-state) | performance (use the GPU; aliases gpu/turbo). "
         "Low-resource aliases resource-saver/low-resource map to quiet. Persisted to "
-        "~/.exomem/config.json, read by BOTH the server and CLI ops.",
+        "~/.evermatter/config.json (~/.exomem/config.json until `evermatter move-state`), read by BOTH the server and CLI ops.",
     )
     parser.add_argument(
         "mode",
@@ -1785,6 +1785,13 @@ def _mode_main(argv: list[str]) -> int:
     print("A running Evermatter server applies it live within ~10s (or restart to apply now).")
     print("CLI ops (evermatter index / warm) use it on their next run.")
     return 0
+
+
+def _move_state_main(argv: list[str]) -> int:
+    """`evermatter move-state` — rename the machine-local state to the new product name (see `state_move`)."""
+    from . import state_move
+
+    return state_move.main(argv)
 
 
 def _dreamer_main(argv: list[str]) -> int:
@@ -5906,6 +5913,7 @@ _COMMANDS: dict[str, Callable[[list[str]], int]] = {
     "status": _status_main,
     "warm": _warm_main,
     "mode": _mode_main,
+    "move-state": _move_state_main,
     "dreamer": _dreamer_main,
     "prominence": _prominence_main,
     "backfill-media": _backfill_media_main,
@@ -5960,6 +5968,8 @@ _WITHOUT_CLI_LOG: frozenset[str] = frozenset(
         "activate",
         # The process holds a browser login while it runs, so it writes no log file.
         "save",
+        # The CLI log sits inside the state directory that this command renames.
+        "move-state",
     }
 )
 # Subcommands `_dispatch_main` routes explicitly, before falling through to `_serve_main`: all of `_COMMANDS`

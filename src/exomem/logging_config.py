@@ -11,6 +11,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from queue import Full, Queue
 
+from . import machine_paths
 from .log_events import JsonLinesFormatter
 
 # Windows cannot share a single RotatingFileHandler across processes (the
@@ -97,8 +98,7 @@ def _user_log_dir() -> Path:
     where a log directory belongs.
 
     Windows is machine-wide (`%PROGRAMDATA%/exomem/logs`, through the same
-    `mode.windows_machine_wide_root()` fallback chain and the same lowercase
-    `exomem` directory name as `mode.config_path()`), NOT the user profile:
+    `mode.windows_machine_wide_root()` fallback chain as `mode.config_path()`), NOT the user profile:
     the exomem service commonly runs as `LocalSystem` while an operator's
     `exomem` CLI runs as their own logged-in user, and a home- or
     `%LOCALAPPDATA%`-relative path resolves to two different, mutually
@@ -111,25 +111,24 @@ def _user_log_dir() -> Path:
 
     macOS and Linux keep the per-user convention (services there commonly run
     as the user, not a system account): `~/Library/Logs/Exomem` on macOS,
-    `$XDG_STATE_HOME/exomem/logs` (falling back to `~/.local/state`) on
-    Linux — state, not configuration, per the XDG Base Directory spec.
+    `$XDG_STATE_HOME/evermatter/logs` (falling back to `~/.local/state`) on
+    Linux — state, not configuration, per the XDG Base Directory spec. A Linux
+    machine that has not run `evermatter move-state` keeps its `exomem` directory.
     """
     if sys.platform == "win32":
         from .mode import windows_machine_wide_root
 
-        return windows_machine_wide_root() / "exomem" / "logs"
+        # `move-state` leaves the machine-wide logs where they are, so they keep the pre-rename name.
+        return windows_machine_wide_root() / machine_paths.LEGACY_NAME / "logs"
     if sys.platform == "darwin":
         home = _safe_home()
         if home is not None:
             return home / "Library" / "Logs" / "Exomem"
         return _homeless_fallback()
-    root = os.environ.get("XDG_STATE_HOME", "").strip()
-    if root:
-        return Path(root) / "exomem" / "logs"
-    home = _safe_home()
-    if home is not None:
-        return home / ".local" / "state" / "exomem" / "logs"
-    return _homeless_fallback()
+    try:
+        return machine_paths.resolved_state_home() / "logs"
+    except RuntimeError:  # `Path.home()` names no home: this function never raises
+        return _homeless_fallback()
 
 
 def resolve_log_dir(default: Path | None = None) -> Path:

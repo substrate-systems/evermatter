@@ -133,6 +133,8 @@ def test_wheel_install_fallback_lands_in_a_per_platform_location(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.delenv("EXOMEM_LOG_DIR", raising=False)
+    # A machine with no state directory yet: Linux starts on the new product name.
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
     fake_file = _fake_wheel_module_file(tmp_path)
     monkeypatch.setattr(logging_config, "__file__", str(fake_file))
 
@@ -161,7 +163,7 @@ def test_wheel_install_fallback_lands_in_a_per_platform_location(
         assert result == Path.home() / "Library" / "Logs" / "Exomem"
     else:
         assert result.name == "logs"
-        assert result.parent.name == "exomem"
+        assert result.parent.name == "evermatter"
 
 
 # --- win32 branch, exercised via a monkeypatched sys.platform so it runs on
@@ -259,7 +261,7 @@ def test_linux_fallback_uses_xdg_state_home_when_set(monkeypatch: pytest.MonkeyP
 
     result = logging_config._user_log_dir()
 
-    assert result == Path("/custom/state") / "exomem" / "logs"
+    assert result == Path("/custom/state") / "evermatter" / "logs"
 
 
 def test_linux_fallback_uses_home_local_state_when_xdg_unset(
@@ -272,7 +274,7 @@ def test_linux_fallback_uses_home_local_state_when_xdg_unset(
 
     result = logging_config._user_log_dir()
 
-    assert result == fake_home / ".local" / "state" / "exomem" / "logs"
+    assert result == fake_home / ".local" / "state" / "evermatter" / "logs"
 
 
 # --- resolve_log_dir() must never raise, even when Path.home() itself can't

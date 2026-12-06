@@ -425,18 +425,19 @@ def test_the_seam_resolves_env_override_then_platform_default(
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "localappdata"))
         assert (
             state_paths.state_store_root()
-            == tmp_path / "localappdata" / "exomem" / "state"
+            == tmp_path / "localappdata" / "evermatter" / "state"
         )
     else:
         monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))
         assert (
             state_paths.state_store_root()
-            == tmp_path / "xdg-state" / "exomem" / "state"
+            == tmp_path / "xdg-state" / "evermatter" / "state"
         )
         monkeypatch.delenv("XDG_STATE_HOME")
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
         assert (
             state_paths.state_store_root()
-            == Path.home() / ".local" / "state" / "exomem" / "state"
+            == tmp_path / "home" / ".local" / "state" / "evermatter" / "state"
         )
     # With the env override absent, the two spellings agree — the guard
     # fixture watches platform_default_state_root, so drift between them

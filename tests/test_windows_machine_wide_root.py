@@ -129,7 +129,7 @@ def test_config_and_log_paths_share_the_one_base(
 
     base = mode.windows_machine_wide_root()
 
-    assert mode.config_path() == base / "exomem" / "config.json"
+    assert mode.config_path() == base / "evermatter" / "config.json"
     assert logging_config._user_log_dir() == base / "exomem" / "logs"
 
 

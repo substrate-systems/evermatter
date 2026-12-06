@@ -518,7 +518,7 @@ def test_linux_release_install_renders_env_gates_then_verifies(tmp_path: Path) -
     service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
     service_env_text = service_env.read_text(encoding="utf-8")
     assert "GITHUB_CLIENT_SECRET=" in service_env_text
-    expected_state_root = Path(env["HOME"]) / ".local" / "state" / "exomem" / "state"
+    expected_state_root = Path(env["HOME"]) / ".local" / "state" / "evermatter" / "state"
     assert f'EVERMATTER_STATE_ROOT="{expected_state_root}"' in service_env_text
     assert stat.S_IMODE(service_env.stat().st_mode) == 0o600
     assert "-> 401 (healthy, OAuth enforced)" in result.stdout
@@ -554,7 +554,7 @@ def test_linux_fresh_install_persists_the_state_root_before_target_install(
     tmp_path: Path,
 ) -> None:
     env, service_root, env_file = _fixture(tmp_path)
-    expected_state_root = tmp_path / "home" / ".local" / "state" / "exomem" / "state"
+    expected_state_root = tmp_path / "home" / ".local" / "state" / "evermatter" / "state"
     env["FAKE_EXPECT_STATE_ROOT"] = str(expected_state_root)
 
     result = _invoke(env, service_root, env_file, "--profile", "lean")
@@ -1245,7 +1245,7 @@ def test_existing_install_stops_binds_then_rolls_forward(tmp_path: Path) -> None
     assert stop < prove < bind < install < migrate < doctor < start
 
     service_env = Path(env["XDG_CONFIG_HOME"]) / "exomem" / "service.env"
-    original_state_root = Path(env["HOME"]) / ".local" / "state" / "exomem" / "state"
+    original_state_root = Path(env["HOME"]) / ".local" / "state" / "evermatter" / "state"
     assert f'EVERMATTER_STATE_ROOT="{original_state_root}"' in service_env.read_text(
         encoding="utf-8"
     )
@@ -1854,7 +1854,7 @@ def test_stopped_existing_install_requires_the_exact_failed_transition_receipt(
         Path(env["HOME"])
         / ".local"
         / "state"
-        / "exomem"
+        / "evermatter"
         / "transitions"
         / "exomem.json"
     )
