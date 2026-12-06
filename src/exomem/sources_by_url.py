@@ -27,6 +27,9 @@ MAX_COMMENTS_ENV = "EXOMEM_LINK_DISCUSSION_MAX_COMMENTS"
 SCOPE_ENV = "EXOMEM_LINK_DISCUSSION_SCOPE"
 CATEGORY_ENV = "EXOMEM_LINK_DISCUSSION_CATEGORY"
 DEFAULT_MAX_COMMENTS = 500
+#: The most comments an owner may set. The discussion file goes up in one upload, so its size needs a bound that
+#: a typo such as an extra zero cannot lift past what one upload takes.
+MAX_COMMENTS_CEILING = 10_000
 DEFAULT_SCOPE = "links"
 DEFAULT_CATEGORY = "discussions"
 
@@ -38,7 +41,7 @@ def discussion_settings() -> dict[str, Any]:
     warning, so a typo never refuses a save and never silently changes the destination.
     """
     return {
-        "max_comments": _setting(MAX_COMMENTS_ENV, DEFAULT_MAX_COMMENTS, _positive_int),
+        "max_comments": _setting(MAX_COMMENTS_ENV, DEFAULT_MAX_COMMENTS, _comment_limit),
         "scope": _setting(SCOPE_ENV, DEFAULT_SCOPE, _segment("scope")),
         "category": _setting(CATEGORY_ENV, DEFAULT_CATEGORY, _segment("category")),
     }
@@ -57,6 +60,11 @@ def _setting(name: str, default: Any, accept) -> Any:
 
 def _positive_int(raw: str) -> int | None:
     return int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else None
+
+
+def _comment_limit(raw: str) -> int | None:
+    value = _positive_int(raw)
+    return value if value is not None and value <= MAX_COMMENTS_CEILING else None
 
 
 def _segment(field: str):

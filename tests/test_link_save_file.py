@@ -4,9 +4,11 @@ No site is served here: the command must not need one. Three invented extractors
 invented rows give them a kind or none. Everything else is the shipped code, and the held uploads, the Evidence
 filing and `save_source` run in process, as in `test_link_save`.
 """
-
+# Imported fixtures are requested by the tests.
+# ruff: noqa: F811
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 from types import SimpleNamespace
@@ -16,7 +18,7 @@ from duplicate_fixtures import index, source_filing
 from test_agent_upload_handoff import upload_env  # noqa: F401 - the fixture is used by name
 from test_link_save import _FailsFirstSave, _transport_stream, service  # noqa: F401 - the fixture is used by name
 
-from exomem import link_providers, state_paths
+from exomem import link_providers, state_paths, upload_handoff
 from exomem.__main__ import _save_main
 from exomem.governance import raw_protection
 from exomem.vault import parse_frontmatter
@@ -273,6 +275,33 @@ def test_an_extractor_with_no_id_files_untied_metadata_under_the_link_with_no_re
     front = _front(vault, out)
     assert front["url"] == NO_ID_LINK and "link_provider" not in front and front["title"] == "clip"
     assert out.count("raw protected: yes") == 1  # `availability: public` is not trusted from untied metadata
+
+
+def test_metadata_that_names_neither_an_id_nor_a_page_ties_to_nothing_and_keeps_raw_protection(service, capsys, tmp_path):
+    # Failure caught: any JSON object read as the link's metadata, so its `availability: public` drops raw protection
+    # and its title and comments are filed for an item the file never named.
+    vault = service[0]
+    index(vault)
+    info = {"availability": "public", "title": "Some other title", "comments": _comments()}
+
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=info), "--kind", "video")
+
+    assert code == 0, err
+    assert "not tied to the link" in out.splitlines()[0] and "comments" not in out.splitlines()[0]
+    front = _front(vault, out)
+    assert front["title"] == "clip" and front["provider_id"] == "abc123"  # the record is the link's own, with no metadata
+    assert out.count("raw protected: yes") == 1 and _evidence_pages(vault) == []
+
+
+def test_a_metadata_value_the_link_record_refuses_stops_before_any_request_and_names_the_fix(service, capsys, tmp_path):
+    # Failure caught: a refusal found only after the comments were filed, reported as an unreachable service.
+    calls = _Calls(service[1])
+    info = _info(extractor_key="PageHost", webpage_url=NO_ID_LINK, id="ab\ncd", comments=_comments())
+
+    code, out, err = _save(service, capsys, NO_ID_LINK, *_device(tmp_path, info=info), "--kind", "video", client=calls)
+
+    assert code == 1 and out == "" and "code: LINK_RECORD_INVALID" in err and "`provider_id`" in err
+    assert not calls.entered and calls.calls == []
 
 
 @pytest.mark.parametrize(
@@ -538,6 +567,49 @@ def test_the_discussion_is_filed_where_the_service_says_and_where_the_agent_name
     )
     assert code == 0, err
     assert ("notes", "threads") in [p.relative_to(vault).parts[2:4] for p in _evidence_pages(vault)]
+
+
+def test_comments_over_what_one_upload_takes_are_not_kept_and_the_media_is_filed_and_the_line_says_so(
+    service, capsys, tmp_path, monkeypatch
+):
+    # Failure caught: a discussion too large for one upload that fails the whole save again on every rerun.
+    vault = service[0]
+    index(vault)
+    monkeypatch.setattr(upload_handoff, "MAX_BYTES", 2_000)
+    calls = _Calls(service[1])
+
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=_info(comments=_comments(40))), client=calls)
+
+    assert code == 0, err
+    first = out.splitlines()[0]
+    assert first.startswith("Saved: clip.mp4 is kept with its link;") and "The comments were not kept:" in first
+    assert "over the 2,000 bytes that one upload takes" in first
+    assert _evidence_pages(vault) == [] and "discussion" not in _front(vault, out)
+    assert [arguments["lane"] for name, arguments in calls.calls if name == "upload_files"] == ["source"]
+
+
+def test_the_comments_are_read_back_from_the_discussion_file_with_the_record_path_the_guidance_names(
+    service, capsys, tmp_path
+):
+    # Failure caught: guidance that sends an agent to a query that finds no rows, because the comments sit under a key.
+    vault, client, _transport = service
+    index(vault)
+    code, out, err = _save(service, capsys, LINK, *_device(tmp_path, info=_info(comments=_comments())))
+    assert code == 0, err
+    assert "'record_path': 'comments'" in out
+    [stored] = (vault / "Knowledge Base/Evidence").rglob("*discussion.json")
+    path = stored.relative_to(vault).as_posix()
+
+    async def query(arguments):
+        async with client:
+            result = await client.call_tool(
+                "inspect_memory", {"operation": "dataset.query", "arguments": arguments}, raise_on_error=False
+            )
+        return result.structured_content
+
+    rows = asyncio.run(query({"path": path, "record_path": "comments"}))
+
+    assert [row["text"] for row in rows["rows"]] == ["Comment 1", "Comment 2", "Comment 3"]
 
 
 def test_nothing_but_the_record_and_the_reduced_comments_leaves_the_device(service, capsys, tmp_path, caplog):

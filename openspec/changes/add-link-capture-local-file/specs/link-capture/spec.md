@@ -115,6 +115,24 @@ When the matched extractor's URL match yields no id, the command SHALL take the 
 - **AND** the Source is raw-protected, whatever availability the metadata states
 - **AND** the first output line says that none of the metadata was used
 
+### Requirement: Only the downloader's own metadata ties to the link
+
+`--info` SHALL read the `.info.json` that yt-dlp writes, and no other format. When the link's URL match yields an id, the command SHALL use the metadata only if it states an `id` or a `webpage_url` that names that item. Any other JSON object SHALL tie to nothing: no comments, no title, raw protection on, and the first output line says that none of it was used. The record then holds only what the link gives.
+
+#### Scenario: A file that states neither an id nor a page address
+- **WHEN** the link is `https://video.example/watch?v=abc123` and the metadata states `availability` `public`, a title and comments, and no `id` and no `webpage_url`
+- **THEN** the Source is raw-protected and its title is the media file's name
+- **AND** no discussion page is filed
+- **AND** the first output line says that none of the metadata was used
+
+### Requirement: A value the link record refuses stops the command first
+
+The command SHALL build the link record before its first request to the service. When the record refuses a value, the command SHALL stop with `LINK_RECORD_INVALID` and name the value to change. It SHALL file nothing and upload nothing before that stop.
+
+#### Scenario: An id with a line break
+- **WHEN** the extractor has no id group, the page address equals the link, and the metadata's `id` holds a line break
+- **THEN** the command stops with `LINK_RECORD_INVALID`, names `provider_id`, and makes no request to the service
+
 ### Requirement: Only a Source with an original stops the file
 
 `sources.by_url` SHALL state, for each Source it returns, whether that Source keeps an original file. `--file` SHALL stop with "Already saved" only for a Source that keeps an original, and SHALL then file no discussion. A Source that keeps only the link and a note SHALL NOT stop it. The command SHALL file the copy as a new Source, and its first output line SHALL say that the earlier note stays.
@@ -222,6 +240,19 @@ The command SHALL keep at most the number of comments that the service reports a
 #### Scenario: The agent names another place
 - **WHEN** the person gives `--discussion-scope notes`
 - **THEN** the discussion page is filed under the scope `notes`, and the service's scope is not used
+
+### Requirement: A discussion over one upload is left out
+
+The discussion file goes up in one upload, because Evidence has no resumable ticket. The comment maximum SHALL be at most 10,000; a larger value SHALL fall back to the default with a warning. When the reduced file is still over the one-upload limit, the command SHALL file the media without it and say in its first line that the comments were not kept and why. It SHALL cache nothing of that file, so a rerun after a lower maximum reduces again.
+
+#### Scenario: The reduced comments are too large
+- **WHEN** the reduced discussion file is larger than one upload takes
+- **THEN** the media is filed and the first output line says that the comments were not kept, with the file's size and the limit
+- **AND** no discussion page is filed
+
+#### Scenario: The maximum is over the ceiling
+- **WHEN** the maximum setting is `10001`
+- **THEN** `sources.by_url` returns 500 and the service logs a warning
 
 ### Requirement: The discussion is filed once, before the Source
 

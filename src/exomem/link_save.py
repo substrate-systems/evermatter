@@ -91,6 +91,7 @@ _FIXES = {
     "FILE_UNREADABLE": "--file names no regular file that you can read; check the path",
     "INFO_UNREADABLE": "--info is not a JSON object that this command can read; give the metadata file that your downloader wrote",
     "LINK_FILE_MISMATCH": "the metadata file does not belong to this link; pass the metadata file that your downloader wrote for this link, or give the post's full address as the link (a short share link names no item id)",
+    "LINK_RECORD_INVALID": "the metadata holds a value that the link record refuses; correct that value in the metadata file (the record's provider_id is its `id`), or run the command without --info",
     "KIND_REQUIRED": "this link names no source kind; pass --kind with the kind that fits the file, such as a slug from your vault's source kinds",
     "OPTION_INVALID": "check the options of the command",
 }
@@ -888,7 +889,12 @@ def _tie_to_link(link: str, info: dict[str, Any] | None) -> _FileTie:
     if other_item:
         raise LinkSaveError("LINK_FILE_MISMATCH")
     if link_id is not None:
-        return _FileTie(key, link_id, link_providers.canonical_url(key, link_id) or page or link)
+        address = link_providers.canonical_url(key, link_id)
+        # The link names an item, so the file must state the same one by `id` or `webpage_url`: a file that states
+        # neither (any other JSON object) ties to nothing, and its `availability` must not release raw protection.
+        if stated_id is None and page is None:
+            return _FileTie(key, link_id, address or link, untied=True)
+        return _FileTie(key, link_id, address or page or link)
     # No id in the link's match: only the page address can tie the file to the link.
     if page is None or page != duplicates.canonical_url(link):
         return _FileTie(key, None, link, untied=True)
@@ -908,11 +914,18 @@ def _discussion_name(tie: _FileTie) -> str:
     return f"{stem or 'post'}-discussion.json"
 
 
+class _DiscussionTooLarge(Exception):
+    """The reduced comments do not fit one upload. A rerun cannot change that, so the save goes on without them."""
+
+
 async def _file_discussion(
     client, directory: Path, info: dict[str, Any], tie: _FileTie, settings: dict[str, Any],
     scope: str, category: str, protect: bool, upload_transport,
 ) -> _FiledDiscussion | None:
-    """File the reduced comments as an Evidence page, once. A rerun after an interruption reuses the page its cache names."""
+    """File the reduced comments as an Evidence page, once. A rerun after an interruption reuses the page its cache names.
+
+    Raises `_DiscussionTooLarge` for comments over what one upload takes; the caller files the media without them.
+    """
     cached = private_json.read_object(directory / "discussion-page.json")
     if cached is not None:
         return _FiledDiscussion(**cached)
@@ -924,7 +937,16 @@ async def _file_discussion(
         return None
     path = directory / "discussion.json"
     if not path.is_file():  # a rerun sends the bytes of the first reduction
-        path.write_bytes(reduced.to_bytes())
+        payload = reduced.to_bytes()
+        # Evidence has no resumable ticket, so the one-upload limit bounds the file. Nothing is cached when it is over:
+        # a rerun after the owner lowers the comment limit then reduces afresh.
+        from . import upload_handoff
+
+        if len(payload) > upload_handoff.MAX_BYTES:
+            raise _DiscussionTooLarge(
+                f"their file is {len(payload):,} bytes, over the {upload_handoff.MAX_BYTES:,} bytes that one upload takes"
+            )
+        path.write_bytes(payload)
     name = _discussion_name(tie)
     digest = await asyncio.to_thread(_digest, path)
     # The reduced comments are small, so their ticket is one-shot; the file is read under the cache folder.
@@ -1004,6 +1026,9 @@ async def run_file(
         raise LinkSaveError("KIND_REQUIRED")
     # Raw protection is released only for a public item: a wrong protect costs an owner-only copy, a wrong release shows paid content.
     protect = (metadata or {}).get("availability") != _PUBLIC
+    notes: list[str] = []
+    # Built before the first request: a value the record refuses must stop the command before anything is filed.
+    record = _file_link_record(metadata, tie, notes)
     digest = await asyncio.to_thread(_digest, path)
     size = path.stat().st_size
     name = _file_name(path)
@@ -1015,7 +1040,6 @@ async def run_file(
     # One cache folder per address and file, apart from the folders of the download path.
     fingerprint = f"{tie.address}\0{digest}"
     async with factory(mcp_url) as client:
-        notes: list[str] = []
         # The bytes are matched only for a capture that is not protected; the service never answers for a protected one.
         found = await _pre_check(client, tie.address, None if protect else digest, notes)
         if found.get("state") == "unknown":
@@ -1048,14 +1072,25 @@ async def run_file(
             for field, expected in (("max_comments", int), ("scope", str), ("category", str))
         )
         return await _save_local_file(
-            client, path, name, digest, size, metadata, tie, kind, protect, note, fingerprint,
+            client, path, name, digest, size, metadata, tie, record, kind, protect, note, fingerprint,
             settings if known else None, discussion_scope, discussion_category, bool(sources), notes, upload_transport,
         )
 
 
+def _file_link_record(metadata: dict[str, Any] | None, tie: _FileTie, notes: list[str]) -> dict[str, str] | None:
+    """The link record of a held file, or None when the link names no item; LINK_RECORD_INVALID when a value is refused."""
+    if tie.provider_id is None or tie.key is None:
+        return None
+    try:
+        return _link_record(metadata or {}, tie.key, tie.provider_id, tie.address, notes)
+    except ValueError as error:
+        detail = str(error).removeprefix("INVALID_LINK_RECORD: ")
+        raise LinkSaveError("LINK_RECORD_INVALID", f"{_FIXES['LINK_RECORD_INVALID']} ({detail})") from None
+
+
 async def _save_local_file(
     client, path: Path, name: str, digest: str, size: int, metadata: dict[str, Any] | None, tie: _FileTie,
-    kind: str, protect: bool, note: str, fingerprint: str, settings: dict[str, Any] | None,
+    record: dict[str, str] | None, kind: str, protect: bool, note: str, fingerprint: str, settings: dict[str, Any] | None,
     scope: str | None, category: str | None, earlier_note: bool, notes: list[str], upload_transport,
 ) -> Outcome:
     directory = _cache_directory(fingerprint)
@@ -1064,11 +1099,15 @@ async def _save_local_file(
         filed = None
         # The discussion goes first: a session may hold no more bytes than its largest single hold, so the small
         # file of comments cannot be held beside a large media file.
+        not_kept = None
         if metadata is not None and settings is not None:
-            filed = await _file_discussion(
-                client, directory, metadata, tie, settings,
-                scope or settings["scope"], category or settings["category"], protect, upload_transport,
-            )
+            try:
+                filed = await _file_discussion(
+                    client, directory, metadata, tie, settings,
+                    scope or settings["scope"], category or settings["category"], protect, upload_transport,
+                )
+            except _DiscussionTooLarge as too_large:
+                not_kept = str(too_large)
         elif metadata is not None and metadata.get("comments"):
             notes.append("the service does not keep a discussion, so the comments were not filed")
         handle = private_json.read_object(directory / "handle.json")
@@ -1076,9 +1115,6 @@ async def _save_local_file(
             handle = await _upload(
                 client, directory, path, {"sha256": digest, "size": size, "name": name}, upload_transport, root=path.parent
             )
-        record = None
-        if tie.provider_id is not None and tie.key is not None:
-            record = _link_record(metadata or {}, tie.key, tie.provider_id, tie.address, notes)
         options: dict[str, Any] = {}
         if record is not None:
             options["link"] = record
@@ -1112,6 +1148,8 @@ async def _save_local_file(
         first = f"Saved: {parts[0]}; nothing was downloaded."
         if earlier_note:
             first += " The earlier note on this link stays."
+        if not_kept is not None:
+            first += f" The comments were not kept: {not_kept}."
         if tie.untied:
             first += " The metadata was not tied to the link, so none of it was used."
         diagnostics = [f"source: {source}", f"size: {size:,} bytes", f"raw protected: {'yes' if protect else 'no'}"]
@@ -1120,7 +1158,8 @@ async def _save_local_file(
                 f"discussion: {filed.page}",
                 f"comments: {filed.kept} kept of {filed.held} in the metadata; the site states "
                 + (str(filed.stated) if filed.stated is not None else "no count"),
-                "the comments are read from the discussion page's dataset card with inspect_memory(operation='dataset.query'); recall does not search them",
+                "the comments are read from the discussion page's dataset card with inspect_memory(operation='dataset.query', "
+                "arguments={'path': <the card's file>, 'record_path': 'comments'}); recall does not search them",
             ]
         return Outcome(first, [*diagnostics, *notes])
     finally:

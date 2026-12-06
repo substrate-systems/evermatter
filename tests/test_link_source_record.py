@@ -174,6 +174,19 @@ def test_the_discussion_settings_come_from_the_owners_environment_and_a_bad_valu
     assert "EXOMEM_LINK_DISCUSSION_MAX_COMMENTS" in caplog.text and "EXOMEM_LINK_DISCUSSION_SCOPE" in caplog.text
 
 
+def test_a_comment_limit_over_the_ceiling_keeps_the_default_and_the_ceiling_itself_is_accepted(
+    vault: Path, lease, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture  # noqa: F811
+) -> None:
+    """A typo such as an extra zero that lifts the discussion file past what one upload takes."""
+    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_MAX_COMMENTS", "10000")
+    assert _lookup(lease, vault)["discussion"]["max_comments"] == 10_000
+
+    monkeypatch.setenv("EXOMEM_LINK_DISCUSSION_MAX_COMMENTS", "10001")
+    with caplog.at_level(logging.WARNING, logger="exomem.sources_by_url"):
+        assert _lookup(lease, vault)["discussion"]["max_comments"] == 500
+    assert "EXOMEM_LINK_DISCUSSION_MAX_COMMENTS" in caplog.text
+
+
 DISCUSSION = b'{"comments": [{"id": "c1", "text": "A kept comment."}]}'
 
 

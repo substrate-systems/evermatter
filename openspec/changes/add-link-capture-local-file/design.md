@@ -79,7 +79,9 @@ The command refuses with `LINK_FILE_MISMATCH` when any of these differs from the
 
 A short share link has an id that may be a token naming no item, so the check refuses it. The fix is two steps: run the command again with the post's full address as the link, and keep the same metadata file. The metadata's `original_url` cannot tie a share link instead: yt-dlp's default `clean_infojson` removes that key from the file it writes, so real files rarely carry it.
 
-When nothing ties the file and no id group exists, the command ignores the whole file: no record, no comments, no title, and raw protection stays on (decision 6). A metadata file that states `public` for another item must not release protection for this one.
+When the link has an id, the file must also state something that agrees: an `id` or a `webpage_url`. A file that states neither, such as any other JSON object, ties to nothing. The `extractor_key` alone does not tie it, because every file for that provider carries it. `--info` reads the `.info.json` that yt-dlp writes, and defines no other format.
+
+When nothing ties the file, the command ignores the whole file: no comments, no title, and raw protection stays on (decision 6). The record holds only what the link gives: the provider and id from the URL match, with no id and so no record when the extractor has no id group. A metadata file that states `public` for another item must not release protection for this one.
 
 The refusal names what to change: the metadata file written for this link, or the post's full address as the link.
 
@@ -136,7 +138,7 @@ The service holds three settings: the largest number of comments kept, and the E
 
 Scope and category are folder names for people who search by them. They are settings and options, not constants of the code. No code branches on either.
 
-The command keeps the first comments in the order that the metadata lists them, up to the comment limit. A reply follows its parent in that order, so a kept reply keeps its parent. The command orders by no field. The discussion file has no byte bound of its own: the comment limit bounds it, and the upload limit (2 GiB by default) is far above it.
+The command keeps the first comments in the order that the metadata lists them, up to the comment limit. A reply follows its parent in that order, so a kept reply keeps its parent. The command orders by no field. The discussion file goes up in one upload, because the service gives an Evidence upload no resumable ticket, so the one-upload limit (100 MiB by default) bounds it, not the 2 GiB session limit. The comment limit has a ceiling of 10,000, and a service value above it falls back to the default. A comment's text has no length bound, so the limit on comments does not bound the bytes. When the reduced file is over the one-upload limit, the command files the media without it, says in its first line that the comments were not kept and why, and caches nothing of the file, so a rerun after a lower limit reduces again. A rerun of the same file cannot add the comments to a Source that is already saved.
 
 A reply from a service that does not report the settings means the service does not know discussions. The command then files the media file without a discussion and says so.
 
