@@ -54,7 +54,12 @@ from . import (
     source_taxonomy,
     temporal,
 )
-from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
+from .asr_facts import (
+    LANGUAGE_MODE_MULTILINGUAL,
+    LANGUAGE_MODE_SINGLE,
+    LANGUAGE_REQUESTED,
+    AsrFacts,
+)
 from .capture_metadata import CaptureFacts
 from .kbdir import managed_join, managed_relative
 from .ocr_facts import OcrFacts, engine_with_ocr_text
@@ -2126,6 +2131,7 @@ _EXTRACTION_FIELDS = frozenset({
     "extracted_by", "processing_state", "processing_attempts", "processing_error",
     "processing_retryable", "processing_next_action", OCR_CONFIDENCE_FIELD,
     _DIARIZE_REQUESTED_FIELD, *_SPEAKER_FIELDS, *_ORIGIN_FIELDS,
+    "extraction_replaced_at",
 })
 
 
@@ -2226,6 +2232,7 @@ def render_sidecar_extraction(
     names_not_carried: list[str] | None = None,
     attached_digest: str | None = None,
     speech_tracks: Sequence[Track] | None = None,
+    extraction_replaced_at: str | None = None,
 ) -> str:
     """Render an extraction sidecar without touching canonical or derived state.
 
@@ -2247,6 +2254,9 @@ def render_sidecar_extraction(
     `attached_digest` marks an extraction attached from the owner's machine: the cell did not run
     its engine, so the page says where it came from and never claims the engine was checked.
     `speech_tracks` is the declaration of tracks that this extraction read; None keeps the page's own.
+    `extraction_replaced_at` is the local date-time at which this text replaced a completed one;
+    the caller supplies it on a reprocess or on supplied text over a completed extraction, and a
+    write that did not replace text leaves any earlier stamp as it is.
     """
     newline = document_newline(before)
     before = with_newline(before, "\n")
@@ -2270,6 +2280,8 @@ def render_sidecar_extraction(
     content = _set_frontmatter_field(content, "processing_error", "null")
     content = _set_frontmatter_field(content, "processing_retryable", "false")
     content = _set_frontmatter_field(content, "processing_next_action", "null")
+    if extraction_replaced_at is not None:
+        content = _set_frontmatter_field(content, "extraction_replaced_at", yaml_scalar(extraction_replaced_at))
     if attempts is not None:
         content = _set_frontmatter_field(content, "processing_attempts", str(attempts))
     current_verification = re.search(r"(?m)^speaker_verification:\s*(\S+)\s*$", content)
@@ -2355,7 +2367,7 @@ def _one_line(value: object) -> str:
 
 def render_kept_extraction(
     before: str, *, field_lines: Sequence[str], text: str, parts: Layout | None,
-    prior_extractions: Sequence[str] = (),
+    prior_extractions: Sequence[str] = (), extraction_replaced_at: str | None = None,
 ) -> str:
     """`before` with another page's finished extraction in place of its own: the fields, the first part and the part layout.
 
@@ -2363,6 +2375,8 @@ def render_kept_extraction(
     extraction field of `before` goes first, so none of a pending or earlier extraction survives next to the new one.
     The recording's own fields (its identity and provenance) stay as `before` has them. `text` is the part that stays
     on the page and `parts` the layout of the part pages that hold the rest, as `extraction_parts.layout` gives it.
+    `extraction_replaced_at` is when this text replaced a finished one, as in `render_sidecar_extraction`; the
+    extraction fields that go first include an earlier stamp, so a replacement states its own.
     """
     newline = document_newline(before)
     content = with_newline(before, "\n")
@@ -2370,6 +2384,8 @@ def render_kept_extraction(
     for line in field_lines:
         key, _colon, value = line.partition(":")
         content = _set_frontmatter_field(content, key, value.strip())
+    if extraction_replaced_at is not None:
+        content = _set_frontmatter_field(content, "extraction_replaced_at", yaml_scalar(extraction_replaced_at))
     content = set_prior_extractions(content, prior_extractions)
     content = _remove_frontmatter_fields(content, lambda key: key in _parts_module().SOURCE_FIELDS)
     for field, value in _part_fields(parts):
@@ -2462,19 +2478,58 @@ def render_capture_block(before: str, capture: CaptureFacts) -> str:
 #: The pin a caller left asks for the same language on every later run, so it outlives a new extraction.
 _ASR_PIN_FIELD = "asr_language_requested"
 _ASR_MODE_FIELD = "asr_language_mode"
+_ASR_MODE_REQUESTED_FIELD = "asr_language_mode_requested"
+_ASR_SOURCE_FIELD = "asr_language_source"
 
 
-def asr_language_pin(content: str) -> tuple[str | None, bool]:
-    """The speech language a caller pinned on this sidecar, and whether the pin is the multilingual mode.
+def asr_language(content: str) -> str | None:
+    """The language the extraction recorded as dominant (`asr_language`), else None."""
+    value = parse_frontmatter(content)[0].get("asr_language")
+    return value if isinstance(value, str) and value else None
 
-    The multilingual mode pins through the recorded `asr_language_mode`: only a caller's
-    request can make it `multilingual`, because no configuration sets that mode.
+
+def asr_language_check(content: str) -> dict | None:
+    """The recorded language check (`asr_language_check`), else None.
+
+    A `check_languages` reprocess that keeps a transcript writes it: the result, the speech
+    model and the detection settings it ran under, and when it ran.
+    """
+    value = parse_frontmatter(content)[0].get("asr_language_check")
+    if isinstance(value, str) and value:
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def set_asr_language_check(content: str, check: dict) -> str:
+    """Record a language check's outcome as one JSON line of frontmatter."""
+    return _set_frontmatter_field(
+        content, "asr_language_check", json.dumps(check, ensure_ascii=False, separators=(",", ":"))
+    )
+
+
+def asr_language_pin(content: str) -> tuple[str | None, str | None]:
+    """The speech language a caller pinned on this sidecar, and the mode it pinned: `(code, mode)`.
+
+    `mode` is `multilingual`, `single` or None — the declared detection mode is its own
+    pin now (`asr_language_mode_requested`). A sidecar written before that field pins the
+    multilingual mode through `asr_language_mode` alone, which only a caller's request set.
     """
     fields = parse_frontmatter(content)[0]
     pinned = fields.get(_ASR_PIN_FIELD)
     if isinstance(pinned, str) and pinned:
-        return pinned, False
-    return None, fields.get(_ASR_MODE_FIELD) == LANGUAGE_MODE_MULTILINGUAL
+        return pinned, None
+    mode = fields.get(_ASR_MODE_REQUESTED_FIELD)
+    if isinstance(mode, str) and mode in (LANGUAGE_MODE_MULTILINGUAL, LANGUAGE_MODE_SINGLE):
+        return None, mode
+    if (
+        fields.get(_ASR_MODE_FIELD) == LANGUAGE_MODE_MULTILINGUAL
+        and fields.get(_ASR_SOURCE_FIELD) == LANGUAGE_REQUESTED
+    ):
+        return None, LANGUAGE_MODE_MULTILINGUAL
+    return None, None
 
 
 def _set_ocr_confidence(content: str, ocr: OcrFacts | None) -> str:
@@ -2485,20 +2540,24 @@ def _set_ocr_confidence(content: str, ocr: OcrFacts | None) -> str:
 
 
 def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
-    """Replace the `asr_*` fields with the new extraction's facts, and with them the caller's pin.
+    """Replace the `asr_*` fields with the new extraction's facts, and with them the caller's pins.
 
-    Facts that name no request clear the old pin, so a later multilingual request replaces a
-    language pin. An extraction that reports nothing leaves the pin as it was, the language and
-    the multilingual mode alike.
+    Facts that name no request clear the old pins, so a later multilingual request replaces a
+    language pin and a language request a mode pin. An extraction that reports nothing leaves the
+    pins as they were, the language and the detection mode alike; a sidecar whose only trace of
+    the mode pin is the old `asr_language_mode` field keeps it under its new name.
     """
-    pinned_multilingual = asr is None and asr_language_pin(content) == (None, True)
+    pinned = asr is None and asr_language_pin(content)
     content = _remove_frontmatter_fields(
         content,
-        lambda key: key.startswith(_ASR_FIELD_PREFIX) and (asr is not None or key != _ASR_PIN_FIELD),
+        lambda key: key.startswith(_ASR_FIELD_PREFIX)
+        and (asr is not None or key not in (_ASR_PIN_FIELD, _ASR_MODE_REQUESTED_FIELD)),
     )
     if asr is None:
-        if pinned_multilingual:
-            content = _set_frontmatter_field(content, _ASR_MODE_FIELD, yaml_scalar(LANGUAGE_MODE_MULTILINGUAL))
+        if pinned == (None, LANGUAGE_MODE_MULTILINGUAL) and _ASR_MODE_REQUESTED_FIELD not in parse_frontmatter(content)[0]:
+            content = _set_frontmatter_field(
+                content, _ASR_MODE_REQUESTED_FIELD, yaml_scalar(LANGUAGE_MODE_MULTILINGUAL)
+            )
         return content
 
     def number(value: float | None, places: int) -> str:
@@ -2517,12 +2576,24 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
         ("asr_duration_seconds", number(asr.duration_seconds, 2)),
         ("asr_policy", text(asr.policy)),
     ]
+    if asr.languages:
+        fields.append(("asr_languages", json.dumps(asr.languages, ensure_ascii=False)))
+    if asr.language_spans:
+        fields.append(("asr_language_spans", json.dumps(asr.language_spans, ensure_ascii=False)))
+    if asr.language_spans_truncated:  # written only when true: a field's absence says the list is whole
+        fields.append(("asr_language_spans_truncated", "true"))
+    if asr.flags:
+        fields.append(("asr_flags", json.dumps(asr.flags, ensure_ascii=False)))
+    if asr.flags_truncated:
+        fields.append(("asr_flags_truncated", "true"))
     if asr.tracks_policy is not None:
         fields.append(("asr_tracks_policy", text(asr.tracks_policy)))
     if asr.tracks_skipped is not None:
         fields.append(("asr_tracks_skipped", text(asr.tracks_skipped)))
     if asr.language_requested is not None:
         fields.append((_ASR_PIN_FIELD, yaml_scalar(asr.language_requested)))
+    if asr.language_mode_requested is not None:
+        fields.append((_ASR_MODE_REQUESTED_FIELD, yaml_scalar(asr.language_mode_requested)))
     for field, value in fields:
         content = _set_frontmatter_field(content, field, value)
     return content

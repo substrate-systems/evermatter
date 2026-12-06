@@ -23,9 +23,12 @@ from .ocr_facts import OcrFacts
 from .speech_tracks import Track
 from .vault import (
     MISSING_CONTENT_HASH,
+    LogWritePlan,
     PathGuard,
     PlannedWrite,
+    content_hash,
     parse_frontmatter,
+    relative_posix,
     with_newline,
     yaml_scalar,
 )
@@ -333,8 +336,9 @@ def _extraction_writes(
         )
         return (write, *plan.writes), plan.surplus
     old_text = extraction_parts.text_with_gaps(vault_root, sidecar_path, before)
+    now = temporal.stamp(temporal.now())
     prior = prior_page_writes(
-        vault_root, sidecar_path, before, kept=before, text=old_text, date_iso=temporal.stamp(temporal.now()),
+        vault_root, sidecar_path, before, kept=before, text=old_text, date_iso=now,
     )
     given = {entry["name"] for entry in entries}  # the call's names already stand on the labels of `text`
     carried = speaker_names.carry(
@@ -344,15 +348,51 @@ def _extraction_writes(
         text = speaker_names.rename_labels(text, carried.labels)
         entries += carried.entries
     speakers, verification = _after_naming(text, speakers, speaker_verification, entries, carried.labels)
+    # A result that holds the replaced text and engine changes nothing a note was compiled from:
+    # it leaves the earlier stamp as it is and logs no replacement, so no note reads as outdated.
+    same = digest_of(preserve.engine_with_ocr_text(engine, ocr), text) == digest_of(
+        parse_frontmatter(before)[0].get("extracted_by"), old_text
+    )
+    replaced_at = None if same else now
     plan, write = preserve.sidecar_extraction_writes(
         vault_root, sidecar_path, before, guard, text=text, speakers=speakers,
         speaker_verification=verification, speaker_names=entries or None,
         names_not_carried=list(carried.not_carried) or None,
         prior_extractions=(*links_of(before), prior.link),
         reset_speakers=True,
+        extraction_replaced_at=replaced_at,
         **fields,
     )
-    return (write, *prior.writes, *plan.writes), plan.surplus
+    if same:
+        return (write, *prior.writes, *plan.writes), plan.surplus
+    log_plan = replaced_log_writes(vault_root, sidecar_path, before, text, date_iso=now)
+    return (write, *prior.writes, *plan.writes, *log_plan.writes), plan.surplus
+
+
+def replaced_log_writes(
+    vault_root: Path, sidecar_path: Path, before: str, text: str, *, date_iso: str
+) -> LogWritePlan:
+    """The vault-log plan of one `reprocess` entry for an extraction that replaced text.
+
+    The entry rides the same batch as the new sidecar and the prior page, so a rejected
+    batch leaves none of them. The token binds the replaced text's digest to the new text's,
+    so a repeated publish of the same change plans the same entry.
+    """
+    from . import vault
+
+    rel = relative_posix(sidecar_path, vault_root).removesuffix(".md")
+    token = "extraction-replaced:{}:{}:{}".format(
+        rel, extraction_digest(before)[:16], content_hash(text)[:16]
+    )
+    return vault.plan_log_writes(
+        vault_root,
+        date_iso=date_iso,
+        op="reprocess",
+        rel_path_no_ext=rel,
+        body="Replaced the extracted text; the previous extraction moved to a prior page.",
+        operation_token=token,
+        machine_generated=True,
+    )
 
 
 def _after_naming(

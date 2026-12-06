@@ -20,5 +20,21 @@
  "sample.srt": "ferry timetable for spring",
  "sample.txt": "pine resin storage notes",
  "sample.wav": "emergency court ruling",
- "sample.xlsx": "lantern oil inventory"
+ "sample.xlsx": "lantern oil inventory",
+ "speech-languages.ogg": {
+  "passages": [
+   {
+    "language": "de",
+    "phrase": "andere Ressourcen und andere Konkurrenten"
+   },
+   {
+    "language": "el",
+    "phrase": "μικρά ιαπωνικά λεωφορεία"
+   },
+   {
+    "language": "fr",
+    "phrase": "depuis son magasin dans son garage"
+   }
+  ]
+ }
 }

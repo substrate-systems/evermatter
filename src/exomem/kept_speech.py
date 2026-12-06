@@ -365,7 +365,7 @@ def settle(
     one keeps its result while the page's goes to a prior page. Every write is one batch guarded by the Source page's
     content hash, and only the speech stage of a waiting job ends.
     """
-    from . import extraction_parts, preserve, prior_extraction, speech_attach, transcript_links
+    from . import extraction_parts, preserve, prior_extraction, speech_attach, temporal, transcript_links
 
     def unit(commit: Callable[[Any], None]) -> Settled:
         current = speech_attach.resolve(vault, recording)
@@ -387,7 +387,7 @@ def settle(
             commit((source, *prior.writes))
             return Settled(KEPT_OUT, current.sidecar_relative, prior.link + ".md", "none")
         writes: list[PlannedWrite] = []
-        prior_link = None
+        prior_link = replaced_at = None
         if verdict == prior_extraction.REPLACE:
             prior = prior_extraction.prior_page_writes(
                 vault, current.sidecar, before, kept=before,
@@ -396,6 +396,13 @@ def settle(
             )
             writes.extend(prior.writes)
             links, prior_link = (*links, prior.link), prior.link + ".md"
+            # A replacement states when it happened and logs it, as a reprocess does, so notes compiled from the old text read as outdated.
+            replaced_at = temporal.stamp(temporal.now())
+            writes.extend(
+                prior_extraction.replaced_log_writes(
+                    vault, current.sidecar, before, kept.text, date_iso=replaced_at
+                ).writes
+            )
         pieces = list(kept.pieces)
         parts = extraction_parts.plan(
             vault, current.sidecar, pieces, inherited=parse_frontmatter(before)[0], date_iso=date_iso
@@ -403,6 +410,7 @@ def settle(
         content = transcript_links.without_text_from(preserve.render_kept_extraction(
             before, field_lines=kept.field_lines, text=pieces[0],
             parts=extraction_parts.layout(current.sidecar, pieces), prior_extractions=links,
+            extraction_replaced_at=replaced_at,
         ))
         source = PlannedWrite(current.sidecar, content, expected_hash=content_hash(before), guard=guard)
         commit((source, *writes, *parts.writes))

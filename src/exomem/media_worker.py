@@ -42,6 +42,7 @@ from . import (
     capture_metadata,
     cuda_containment,
     deferred_index,
+    due_state,
     embeddings,
     epistemic_graph,
     extract,
@@ -64,9 +65,15 @@ from . import (
     scene_frames,
     semantic_segments,
     speech_tracks,
+    temporal,
     transcript_links,
 )
-from .asr_facts import LANGUAGE_MODE_MULTILINGUAL, AsrFacts
+from .asr_facts import (
+    LANGUAGE_MODE_MULTILINGUAL,
+    LANGUAGE_MODE_SINGLE,
+    AsrFacts,
+    other_languages_heard,
+)
 from .backfill import iter_kb_files
 from .capture_metadata import CaptureFacts
 from .cli_ops import OpError
@@ -1054,11 +1061,11 @@ class MediaWorker:
         if completed and not reprocessing:
             return _ProcessOutcome(_COMPLETE)
         replaces = prior_extraction.extraction_digest(claimed_content) if reprocessing else None
-        # A request names the language or the multilingual mode; failing that, the sidecar keeps the last request's.
-        if job.language is not None or job.language_mode == LANGUAGE_MODE_MULTILINGUAL:
-            language, multilingual = job.language, job.language_mode == LANGUAGE_MODE_MULTILINGUAL
+        # A request names the language or the detection mode; failing that, the sidecar keeps the last request's.
+        if job.language is not None or job.language_mode is not None:
+            language, mode = job.language, job.language_mode
         else:
-            language, multilingual = preserve.asr_language_pin(claimed_content)
+            language, mode = preserve.asr_language_pin(claimed_content)
         diarize = job.diarize if job.diarize is not None else preserve.diarize_pin(claimed_content)
         expected_sidecar = guard.expected_content_hash
         expected_evidence_version = _evidence_version_or_none(claimed_content)
@@ -1094,6 +1101,24 @@ class MediaWorker:
                 retryable=False,
             )
             return self._publication_outcome(committed, FAILED, unreadable)
+        # A request's declaration wins over the one the sidecar records; the commit then records it.
+        tracks = speech_tracks.as_data(job.tracks) if job.tracks is not None else preserve.speech_tracks_pin(claimed_content)
+        if job.check_languages and reprocessing:
+            outcome = self._checked_language_reprocess(
+                job,
+                tracks=tracks,
+                claimed_content=claimed_content,
+                expected_sidecar=expected_sidecar,
+                expected_evidence_version=expected_evidence_version,
+                expected_binary=expected_binary,
+            )
+            if outcome is not None:
+                return outcome
+            # Another language held the policy's minimum: the decode below replaces the transcript.
+            # It decodes per window. A one-language pin that an earlier request left on the sidecar is older
+            # than this check, and keeping it would decode the same one language again; a job's own mode stays.
+            if language is None and mode == LANGUAGE_MODE_SINGLE and job.language_mode is None:
+                mode = None
         try:
             if job.diarize is not None and not media_engines.stage_enabled(job.media_type):
                 raise extract.EngineDisabled(media_engines.SPEECH, "the speech engine is switched off")
@@ -1105,12 +1130,10 @@ class MediaWorker:
                 kwargs["timestamps"] = job.media_type in {"audio", "video"}
             if language is not None:
                 kwargs["language"] = language
-            if multilingual:
-                kwargs["multilingual"] = True
+            elif mode is not None:
+                kwargs["multilingual"] = mode == LANGUAGE_MODE_MULTILINGUAL
             if diarize is not None:
                 kwargs["diarize"] = diarize
-            # A request's declaration wins over the one the sidecar records; the commit then records it.
-            tracks = speech_tracks.as_data(job.tracks) if job.tracks is not None else preserve.speech_tracks_pin(claimed_content)
             if tracks is not None:
                 kwargs["tracks"] = tracks
             # The second OCR reader never reads a video's scene frame.
@@ -1906,6 +1929,10 @@ class MediaWorker:
         self._retire_surplus_parts(surplus)
         # The transcript is published: a multitrack recording's track records are no longer needed to resume.
         self._discard_speech_progress(job)
+        # A governed write refreshes the rows of the Sources it touched; the publish owes the same.
+        due_state.refresh_after_writes(
+            self._vault_root, [due_state.PageWrite(job.sidecar_path.relative_to(self._vault_root).as_posix())]
+        )
         return True
 
     def _extraction_writes(
@@ -1949,6 +1976,154 @@ class MediaWorker:
                 self._vault_root, supplied["transcripts"], text_from=supplied["text_from"]
             ),
         )
+
+    def _checked_language_reprocess(
+        self,
+        job: _Job,
+        *,
+        tracks: list[dict] | None,
+        claimed_content: str,
+        expected_sidecar: str,
+        expected_evidence_version: str | None,
+        expected_binary: tuple[tuple[int, int, int, int, int], str | None],
+    ) -> _ProcessOutcome | None:
+        """The language check of a `check_languages` reprocess; None means it found another
+        language at the policy's minimum and the job decodes per window as a plain reprocess.
+
+        The engine detects each window's language over its own VAD speech without decoding
+        text, on each track of the declaration `tracks` (the mix when it declares none). When no language
+        other than the transcript's own holds the policy's minimum speech seconds, the transcript
+        stays and the sidecar records the check.
+        """
+        from . import media_store
+
+        try:
+            with media_store.logical_view(self._vault_root, job.binary_path) as view:
+                windows, report = extract.detect_language_windows(
+                    view, media_type=job.media_type, vault_root=self._vault_root, tracks=tracks
+                )
+        except extract.MultilingualUnsupported as e:
+            error = f"{type(e).__name__}: {e}"
+            committed = self._commit_processing_failure(
+                job,
+                expected_sidecar=expected_sidecar,
+                expected_evidence_version=expected_evidence_version,
+                expected_binary=expected_binary,
+                state=FAILED,
+                error=error,
+                next_action=media_jobs.MULTILINGUAL_UNSUPPORTED_ACTION,
+                retryable=False,
+            )
+            return self._publication_outcome(committed, FAILED, error)
+        except (runtime_resources.ModelBusyError, asr_runtime.ASRGpuBusy):
+            raise
+        except MemoryError:
+            raise  # a memory stop returns the job to pending; the check never ran
+        except asr_runtime.ASRComputeRuntimeError as e:
+            error = f"{type(e).__name__}: {e}"
+            self._asr_runtime_failure = error
+            committed = self._block_compute_runtime_failure(
+                job,
+                expected_sidecar=expected_sidecar,
+                expected_evidence_version=expected_evidence_version,
+                expected_binary=expected_binary,
+                error=error,
+            )
+            return self._publication_outcome(committed, BLOCKED, error)
+        except Exception as e:  # noqa: BLE001 — the check leaves the transcript where it was
+            error = f"{type(e).__name__}: {e}"
+            log.exception("language check failed for %s", job.binary_path.name)
+            committed = self._commit_processing_failure(
+                job,
+                expected_sidecar=expected_sidecar,
+                expected_evidence_version=expected_evidence_version,
+                expected_binary=expected_binary,
+                state=FAILED,
+                error=error,
+                next_action=_FAILED_ACTION,
+            )
+            return self._publication_outcome(committed, FAILED, error)
+        minimum = float(report["detection"].get("check_min_seconds") or 0.0)
+        heard = other_languages_heard(
+            windows, preserve.asr_language(claimed_content), float(report["detection"].get("switch_probability") or 0.0)
+        )
+        if any(total >= minimum for total in heard.values()):
+            return None
+        check = {
+            "result": "kept",
+            "engine": report["engine"],
+            "model": report["model"],
+            "detection": report["detection"],
+            "checked_at": temporal.stamp(temporal.now()),
+        }
+        committed = self._commit_language_check(
+            job,
+            expected_sidecar=expected_sidecar,
+            expected_evidence_version=expected_evidence_version,
+            expected_binary=expected_binary,
+            check=check,
+        )
+        if committed:
+            log.info("language check kept %s (%s)", job.binary_path.name, report["engine"])
+        return self._publication_outcome(committed, _COMPLETE, None)
+
+    def _commit_language_check(
+        self,
+        job: _Job,
+        *,
+        expected_sidecar: str,
+        expected_evidence_version: str | None,
+        expected_binary: tuple[tuple[int, int, int, int, int], str | None],
+        check: dict,
+    ) -> bool:
+        """Publish a kept transcript's `asr_language_check` against the same validated snapshot."""
+        if self._store is not None:
+            return self._store.record_result(
+                job,
+                kind="language_check",
+                sidecar_before_hash=expected_sidecar,
+                sidecar_before_evidence_version=expected_evidence_version,
+                binary_identity=_result_binary_identity(expected_binary),
+                payload={"check": check},
+            )
+
+        def commit():
+            if not self._is_recall_admitted_media_sidecar(job.sidecar_path):
+                return _STOPPED
+            try:
+                before, guard = read_guarded_text(self._vault_root, job.sidecar_path)
+            except (OSError, UnicodeError, PathGuardError):
+                return _STOPPED
+            if self._identity(job) != expected_binary or not _sidecar_input_matches(
+                before, expected_sidecar, expected_evidence_version
+            ):
+                return _STOPPED
+            target = preserve.set_asr_language_check(before, check)
+            receipts = deferred_index.add_full_receipts(
+                self._vault_root,
+                [job.sidecar_path.relative_to(self._vault_root).as_posix()],
+            )
+            try:
+                handoff, epoch_published = self._commit_deferred(
+                    (PlannedWrite(job.sidecar_path, target, expected_hash=content_hash(before), guard=guard),)
+                )
+            except ContentHashMismatchError:
+                return _STOPPED
+            except PathGuardError as error:
+                if error.code != "PATH_GUARD_CONTENT":
+                    raise
+                return _STOPPED
+            return handoff, receipts, epoch_published
+
+        committed = self._holding_boundary("background_media_language_check_commit", commit)
+        if committed is _STOPPED or committed is _BUSY:
+            return False
+        handoff, receipts, epoch_published = committed
+        self._complete_deferred_graph_completion(handoff, receipts, epoch_published=epoch_published)
+        due_state.refresh_after_writes(
+            self._vault_root, [due_state.PageWrite(job.sidecar_path.relative_to(self._vault_root).as_posix())]
+        )
+        return True
 
     def _rel(self, path: Path) -> str:
         return path.relative_to(self._vault_root).as_posix()
@@ -3422,6 +3597,8 @@ class MediaWorker:
                     supplied=result.payload.get("supplied"),
                 )
                 target = writes[0].content
+            elif result.kind == "language_check":
+                target = preserve.set_asr_language_check(before, dict(result.payload["check"]))
             elif result.payload.get("presented_state") == media_jobs.PENDING:
                 target = preserve.render_sidecar_processing_pending(
                     before,
@@ -3533,12 +3710,19 @@ class MediaWorker:
             self._retire_surplus_parts(item.surplus)
             self._store.finalize_result(
                 item.result,
-                requeue_remaining=item.result.kind in {"extraction", "pending"},
+                requeue_remaining=item.result.kind in {"extraction", "pending", "language_check"},
                 queue_match=_queues_match(self._vault_root, item.result),
             )
             if item.result.kind == "extraction":
                 self._discard_speech_progress(item.result.job)
             ended.append(item.result)
+        due_state.refresh_after_writes(
+            self._vault_root,
+            [
+                due_state.PageWrite(item.result.job.sidecar_path.relative_to(self._vault_root).as_posix())
+                for item in staged
+            ],
+        )
         return ended
 
     def _finish_prepared_target(
@@ -3557,7 +3741,7 @@ class MediaWorker:
             return
         self._store.finalize_result(
             result,
-            requeue_remaining=result.kind in {"extraction", "pending"},
+            requeue_remaining=result.kind in {"extraction", "pending", "language_check"},
             keep_ocr=pending_target,
             queue_match=not pending_target and _queues_match(self._vault_root, result),
         )

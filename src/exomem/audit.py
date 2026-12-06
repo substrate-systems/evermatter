@@ -124,7 +124,7 @@ import sys
 import threading
 import unicodedata
 import weakref
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
@@ -197,6 +197,9 @@ RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
 _UNMAPPED_ROLE_EXAMPLES = 5
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
+#: A completed speech Source whose transcript may hold silent translation, listed outside the
+#: default attention union (`media_processing.one_language_transcript_review` is its predicate).
+SINGLE_LANGUAGE_TRANSCRIPT = "single_language_transcript"
 
 # These category names select implemented audit checks, not vault vocabulary.
 ALL_CATEGORIES: tuple[str, ...] = (
@@ -205,6 +208,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "orphan_entity",
     "unprocessed_source",
     CUSTODY_SOURCE,
+    SINGLE_LANGUAGE_TRANSCRIPT,
     "unresolved_source_citation",
     "index_drift",
     "tag_inconsistency",
@@ -764,6 +768,9 @@ def audit(
     with stage(review_state_module.EPISODE_BACKLOG) as run:
         if run:
             findings.extend(_check_uncompiled_episodes(vault_root, pages, resolver=backlog_resolver))
+    with stage(SINGLE_LANGUAGE_TRANSCRIPT) as run:
+        if run:
+            findings.extend(_check_single_language_transcripts(vault_root, pages))
     with stage('unresolved_source_citation') as run:
         if run:
             findings.extend(_check_unresolved_source_citations(vault_root, pages))
@@ -3754,9 +3761,37 @@ def _check_unprocessed_sources(
             continue
 
         failing = coverage.failing
+        uncompiled_fix = (
+            "Promote a pending derivative to a live status through a governed "
+            "edit once its claims are reviewed, or call "
+            "`propose_compilation(sources=[this])` for a draft note skeleton "
+            "and compile via `note` (the back-ref updates automatically). "
+            "Otherwise mark archived or delete."
+        )
+        fix = uncompiled_fix
+        headline = "Source is not compiled"
         if failing:
             reasons = ", ".join(sorted({item.reason for item in failing}))
             what = f"no live note compiles it yet ({len(failing)} derivative(s): {reasons})"
+            outdated = [item for item in failing if item.reason == source_coverage.OUTDATED]
+            if outdated:
+                fix = (
+                    "Revise each outdated note in place against the Source's current "
+                    "text through a governed edit; do not create a new note — the edit's "
+                    "`updated` stamp clears the reason."
+                )
+                if len(outdated) < len(failing):
+                    # Revising the outdated note leaves the other derivatives' reasons standing: give their remedy too.
+                    fix = f"{fix} For the other derivatives: {uncompiled_fix}"
+            if len(outdated) == len(failing):
+                # Every note that compiles it is live; the Source text moved on after its last edit.
+                headline = "Source's compiled note is outdated"
+                what = f"{len(outdated)} note(s) to revise in place against its current text"
+            elif outdated:
+                # An outdated note is live, so "no live note compiles it" would be false for it: say each reason's count.
+                others = Counter(item.reason for item in failing if item.reason != source_coverage.OUTDATED)
+                counted = ", ".join(f"{count} {reason} derivative(s)" for reason, count in sorted(others.items()))
+                what = f"{len(outdated)} note(s) to revise in place against its current text, plus {counted}"
         else:
             what = "nothing compiled from it yet"
         rows.append(
@@ -3766,14 +3801,8 @@ def _check_unprocessed_sources(
                 category="unprocessed_source",
                 severity=severity,
                 path=page.rel_path,
-                detail=f"Source is not compiled — {what}{age_phrase}",
-                proposed_fix=(
-                    "Promote a pending derivative to a live status through a governed "
-                    "edit once its claims are reviewed, or call "
-                    "`propose_compilation(sources=[this])` for a draft note skeleton "
-                    "and compile via `note` (the back-ref updates automatically). "
-                    "Otherwise mark archived or delete."
-                ),
+                detail=f"{headline} — {what}{age_phrase}",
+                proposed_fix=fix,
                 meta=meta,
             ),
             )
@@ -3782,6 +3811,67 @@ def _check_unprocessed_sources(
     # Oldest first — drain the worst rot first. Capture-unknown (-1) sinks last.
     rows.sort(key=lambda t: t[0], reverse=True)
     return [f for _, f in rows]
+
+
+def _check_single_language_transcripts(
+    vault_root: Path,
+    pages: list[find_module.ParsedPage],
+    *,
+    source_context: bool = True,
+) -> list[AuditFinding]:
+    """Flag completed speech Sources whose transcript may hold silent translation.
+
+    A sidecar decoded under the one-language rule — a detected or absent
+    `asr_language_source` with a `single` or absent `asr_language_mode` — is listed until
+    a `check_languages` reprocess clears it (`media_processing.one_language_transcript_review`
+    holds the predicate and the per-engine action).
+    """
+    from . import media_processing
+
+    type_basis = note_types.Basis(vault_root)
+    rows: list[AuditFinding] = []
+    for page in foreground_priority.yielding_in_bulk(pages):
+        request_budget.checkpoint()
+        if not type_basis.selects(page.page_type, note_types.captured_source):
+            continue
+        frontmatter = page.frontmatter
+        if frontmatter.get("media_type") not in ("audio", "video"):
+            continue
+        if frontmatter.get("processing_state") not in (None, "completed"):
+            continue
+        review = media_processing.one_language_transcript_review(frontmatter)
+        if review is None:
+            continue
+        derivatives = source_coverage._entries(frontmatter.get("ingested_into"))
+        meta: dict[str, Any] = {
+            "signal_version": content_hash(
+                _page_signal_version(page) + str(review["action"]) + str(review["recorded_language"])
+            )[:16],
+            "language": review["recorded_language"],
+            "speech_seconds": review["speech_seconds"],
+            "engine": review["engine"],
+        }
+        if source_context:
+            meta["derivatives"] = list(derivatives)
+        detail = "one-language transcript"
+        if review["recorded_language"]:
+            detail += f" ({review['recorded_language']}"
+            if review["speech_seconds"] is not None:
+                detail += f", {review['speech_seconds']}s"
+            detail += ")"
+        if derivatives:
+            detail += f" — {len(derivatives)} note(s) cite it"
+        rows.append(
+            AuditFinding(
+                category=SINGLE_LANGUAGE_TRANSCRIPT,
+                severity="info",
+                path=page.rel_path,
+                detail=detail,
+                proposed_fix=f"Check the recording's languages before compiling it: {review['fix']}.",
+                meta=meta,
+            )
+        )
+    return rows
 
 
 @call_spans.timed("audit.uncompiled_episodes")

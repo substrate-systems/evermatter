@@ -15,7 +15,13 @@ from pathlib import Path
 import numpy as np
 
 from . import media_models, runtime_resources
-from .asr_facts import AsrFacts
+from .asr_facts import (
+    ENGINE_ONNX,
+    LANGUAGE_MODE_MULTILINGUAL,
+    LANGUAGE_MODE_SINGLE,
+    AsrFacts,
+    check_settings,
+)
 from .embedding_backend import ModelFilesUnavailable
 from .speech_tracks import Track
 
@@ -25,6 +31,12 @@ class Segment:
     start: float
     end: float
     text: str
+    language: str | None = None
+    detected_language: str | None = None
+    language_probability: float | None = None
+    compression_ratio: float | None = None
+    window: int | None = None
+    window_slices: object = None
 
 
 def audio_chunks(
@@ -265,8 +277,38 @@ class WindowSplit:
     seek: int
 
 
-def split_window(tokens: tuple[int, ...] | list[int], *, timestamp_begin: int, window_samples: int, rate: int) -> WindowSplit:
-    """Cut a window's tokens into segments and decide how far to seek, as OpenAI's transcribe.py does."""
+def per_window_enabled(decoding: dict) -> bool:
+    """Whether `decoding.per_window` leaves per-window language detection on; a policy without the switch has it on."""
+    return bool(decoding.get("per_window", True))
+
+
+def continuation_enabled(decoding: dict) -> bool:
+    """Whether `decoding.continue_single_timestamp` leaves the single-timestamp continuation on; absent means on."""
+    return bool(decoding.get("continue_single_timestamp", True))
+
+
+def decoding_revision(decoding: dict) -> int:
+    """The revision label of the decoding under its switches.
+
+    With the single-timestamp continuation switched off the decoding is the one before it was added,
+    and its label is `revision_without_continuation`.
+    """
+    return decoding["revision"] if continuation_enabled(decoding) else decoding["revision_without_continuation"]
+
+
+def split_window(
+    tokens: tuple[int, ...] | list[int],
+    *,
+    timestamp_begin: int,
+    window_samples: int,
+    rate: int,
+    continue_single_timestamp: bool = True,
+) -> WindowSplit:
+    """Cut a window's tokens into segments and decide how far to seek, as OpenAI's transcribe.py does.
+
+    After a decode that ends on a single timestamp the next window continues from it. With
+    `continue_single_timestamp` off the loop skips to the window's end instead, as it did before.
+    """
     step = rate * TIMESTAMP_SECONDS
 
     def sample(token: int) -> int:
@@ -289,7 +331,15 @@ def split_window(tokens: tuple[int, ...] | list[int], *, timestamp_begin: int, w
         segments.append(timed(list(tokens[previous:cut])))
         previous = cut
     content_end = sample(tokens[previous - 1])
-    return WindowSplit(tuple(segments), window_samples if single_ending else content_end)
+    # A decode that ends on a lone timestamp was cut mid-segment; the next window
+    # continues from that timestamp instead of skipping what it cut. A timestamp at
+    # the window's start would make no progress, so then the whole window advances.
+    if single_ending and not continue_single_timestamp:
+        return WindowSplit(tuple(segments), window_samples)
+    if single_ending:
+        continue_at = sample(tokens[-1])
+        return WindowSplit(tuple(segments), continue_at if continue_at > 0 else window_samples)
+    return WindowSplit(tuple(segments), content_end)
 
 
 def decode_with_fallback(decode: Callable[[float], Decoded], policy: dict) -> Decoded:
@@ -335,10 +385,23 @@ class _SeekBuffer:
 
 
 class OnnxWhisperBackend:
+    family = ENGINE_ONNX
+
     def __init__(self) -> None:
         self.spec = media_models.model_spec("speech")
         self._model = None
         self._vad = None
+
+    @property
+    def supports_per_window(self) -> bool:
+        """Whether the engine detects each window's language; `decoding.per_window` in media_models.json switches it."""
+        return per_window_enabled(self.spec["decoding"])
+
+    @staticmethod
+    def check_basis() -> tuple[str, dict]:
+        """The model and the settings a language check of this engine reads: a recorded check holds while both stay."""
+        spec = media_models.model_spec("speech")
+        return spec["model"], check_settings(spec["decoding"].get("detection", {}))
 
     def _load(self) -> None:
         if self._model is not None:
@@ -425,15 +488,69 @@ class OnnxWhisperBackend:
     def _text(self, tokens: list[int]) -> str:
         return self._model.asr._decode_tokens(np.asarray(tokens, dtype=np.int64)).text
 
+    def _detect_slices(self, encoding, slice_seconds: float, window_seconds: float) -> tuple | None:
+        """`(code, probability)` per `slice_seconds` of the window's encoder output.
+
+        A window's encoder output sliced at language-change boundaries detects the
+        language of each slice; the `language_mixed` flag reads them. None when the
+        decoder cannot take a shorter encoding — the flag then just does not apply.
+        """
+        if getattr(self, "_slices_refused", False):
+            return None
+        try:
+            # The encoder's OrtValue has `shape()`/`numpy()` methods; an array has the attributes.
+            shape = encoding.shape() if callable(getattr(encoding, "shape", None)) else encoding.shape
+            frames = int(shape[1])
+            host = np.asarray(encoding.numpy() if callable(getattr(encoding, "numpy", None)) else encoding)
+        except Exception:  # noqa: BLE001 - an encoding that cannot be read as an array cannot be sliced
+            self._slices_refused = True
+            return None
+        stride = max(1, round(slice_seconds * frames / max(window_seconds, 1e-6)))
+        out = []
+        try:
+            for begin in range(0, frames, stride):
+                token, probability = self._detect_language(
+                    self._encoding_view(np.ascontiguousarray(host[:, begin : begin + stride]), encoding)
+                )
+                out.append((self._language_code(token), probability))
+        except Exception:  # noqa: BLE001 - a decoder that needs the whole window cannot measure this flag
+            self._slices_refused = True
+            return None
+        return tuple(out)
+
+    @staticmethod
+    def _encoding_view(array: np.ndarray, source) -> object:
+        """A host slice back in `source`'s form: the decoder binds OrtValues, tests pass arrays."""
+        if not callable(getattr(source, "shape", None)):
+            return array
+        import onnxruntime
+
+        return onnxruntime.OrtValue.ortvalue_from_numpy(array)
+
     def _recognize(
-        self, waveform: np.ndarray, language: int | None, seed: int
-    ) -> tuple[int, tuple[int, ...], float | None]:
-        """Decode one window; the probability is set only when this call detected the language."""
+        self,
+        waveform: np.ndarray,
+        language: int | None,
+        seed: int,
+        *,
+        slice_seconds: float | None = None,
+    ) -> tuple[int, int | None, tuple[int, ...], float | None, float | None, tuple | None]:
+        """Decode one window; the probability and detected language are set only when this call detected.
+
+        A detecting window decodes in its own top-1 language: the next window's start depends on
+        this decode, so no look-ahead can confirm a change, and the switch rule does not apply here.
+        Returns `(language, detected, tokens, probability, compression_ratio, slices)`.
+        """
         whisper = self._model.asr
         encoding = whisper._encode(waveform[None], np.array([len(waveform)], dtype=np.int64))
         probability = None
+        detected = None
+        slices = None
         if language is None:
-            language, probability = self._detect_language(encoding)
+            detected, probability = self._detect_language(encoding)
+            language = detected
+            if slice_seconds:
+                slices = self._detect_slices(encoding, slice_seconds, len(waveform) / self.spec["sample_rate"])
         policy = self.spec["decoding"]
         rng = np.random.default_rng(seed)
 
@@ -445,7 +562,60 @@ class OnnxWhisperBackend:
                 detokenize=self._text, temperature=temperature, rng=rng,
             )
 
-        return language, decode_with_fallback(decode, policy).tokens, probability
+        decoded = decode_with_fallback(decode, policy)
+        return language, detected, decoded.tokens, probability, decoded.compression_ratio, slices
+
+    def detect_windows(
+        self,
+        path: Path,
+        *,
+        vault_root: Path | None = None,
+        track: Track | None = None,
+    ) -> tuple[list[dict], dict]:
+        """Detect the language of each spoken decoding window without decoding text.
+
+        The windows are a fixed 30 s grid that approximates the decode's own, which move by seek, and
+        the VAD gate is `transcribe`'s own. A spoken window counts its whole length toward its language:
+        the gate has already passed the window, as the decoder treats it. The report names the model
+        and the settings the check read, so a recorded check reopens when either changes.
+        """
+        if not self.supports_per_window:
+            from .extract import MultilingualUnsupported
+
+            raise MultilingualUnsupported(self.family)
+        with runtime_resources.model_execution():
+            self._load()
+            whisper = self._model.asr
+            rate = self.spec["sample_rate"]
+            chunk_samples = int(rate * self.spec["chunk_seconds"])
+            stream, channel = (0, None) if track is None else (track.stream, track.channel)
+            samples = _SeekBuffer(audio_chunks(path, rate, chunk_samples, stream, channel))
+            windows: list[dict] = []
+            seek = 0
+            while True:
+                window = samples.window(seek, chunk_samples)
+                length = len(window)
+                if not length:
+                    break
+                peak = float(np.max(np.abs(window)))
+                if not np.isfinite(peak):
+                    raise ValueError("decoded audio contains non-finite samples")
+                vad_waveform = window / peak if peak > 0 else window
+                padded = np.pad(vad_waveform, (0, max(0, self.spec["vad_min_samples"] - length)))
+                detected_vad = next(self._vad.segment_batch(padded[None], np.array([len(padded)]), rate))
+                if next(detected_vad, None) is not None:
+                    encoding = whisper._encode(window[None], np.array([length], dtype=np.int64))
+                    token, probability = self._detect_language(encoding)
+                    windows.append({
+                        "language": self._language_code(token),
+                        "probability": float(probability),
+                        "speech_seconds": length / rate,
+                        "start": seek / rate,
+                        "end": (seek + length) / rate,
+                    })
+                seek += length
+        model_name, settings = self.check_basis()
+        return windows, {"engine": self.family, "model": model_name, "detection": settings}
 
     def transcribe(
         self,
@@ -459,23 +629,29 @@ class OnnxWhisperBackend:
     ) -> tuple[Iterator[Segment], str]:
         """Transcribe by seeking through the audio; with a vault, a stopped run resumes at its last seek.
 
-        A `language` code replaces detection for the whole file. `report` receives what the engine decided.
+        A `language` code replaces detection for the whole file. `multilingual` detects the language
+        per decoding window and decodes each window in its own top-1 language; without it the first
+        spoken window's language serves the whole file. `report` receives what the engine decided.
         A `track` reads that stream or channel alone and keeps its own progress record. The record of a
         finished track stays until the file's transcript is complete, so a stop never transcribes it again.
         """
-        if multilingual:  # one language serves the whole file here, so the mode cannot be honoured
+        if multilingual and not self.supports_per_window:  # one language serves the whole file, so the mode cannot be honoured
             from .extract import MultilingualUnsupported
 
-            raise MultilingualUnsupported("onnx-asr")
+            raise MultilingualUnsupported(self.family)
+        revision = decoding_revision(self.spec["decoding"])
+        continuation = continuation_enabled(self.spec["decoding"])
         label = (
-            f"onnx-asr:{self.spec['model']}:{self.spec['artifact']['digest'][:16]}"
-            f":decoding-{self.spec['decoding']['revision']}"
+            f"{self.family}:{self.spec['model']}:{self.spec['artifact']['digest'][:16]}"
+            f":decoding-{revision}"
         )
+        detection = self.spec["decoding"].get("detection", {})
 
         def segments() -> Iterator[Segment]:
             with runtime_resources.model_execution():
                 self._load()
                 requested = self._language_id(language) if language else None
+                per_window = bool(multilingual)
                 rate = self.spec["sample_rate"]
                 chunk_samples = int(rate * self.spec["chunk_seconds"])
                 rel = binary_rel(vault_root, path) if vault_root is not None else None
@@ -488,12 +664,14 @@ class OnnxWhisperBackend:
                     or record.get("engine") != label
                     or record.get("chunk_samples") != chunk_samples
                     or record.get("language_requested") != language
+                    or bool(record.get("per_window")) != per_window
                 ):
                     record = None
                 done = [Segment(**segment) for segment in record["segments"]] if record else []
                 seek = int(record["next_offset"]) if record else 0
-                # The token chosen for the file: the caller's, else the first spoken window's detection.
-                chosen = requested if requested is not None else (record["language"] if record else None)
+                # The language token the last window decoded in: the caller's, a resumed
+                # record's, else None — the first spoken window's detection then seeds it.
+                previous = requested if requested is not None else (record["language"] if record else None)
                 probability = record.get("language_probability") if record and requested is None else None
                 yield from done
                 stream, channel = (0, None) if track is None else (track.stream, track.channel)
@@ -511,15 +689,34 @@ class OnnxWhisperBackend:
                     vad_waveform = window / peak if peak > 0 else window
                     # Silero's 16 kHz input needs one hop and its context samples.
                     padded = np.pad(vad_waveform, (0, max(0, self.spec["vad_min_samples"] - length)))
-                    detected = next(self._vad.segment_batch(padded[None], np.array([len(padded)]), rate))
+                    detected_vad = next(self._vad.segment_batch(padded[None], np.array([len(padded)]), rate))
                     advance = length
                     # VAD skips non-speech but leaves spoken windows unchanged.
-                    if next(detected, None) is not None:
-                        # Like the local engine, one language serves the whole file.
-                        chosen, tokens, detected_probability = self._recognize(window, chosen, seed=seek)
-                        probability = detected_probability if detected_probability is not None else probability
+                    if next(detected_vad, None) is not None:
+                        lang_arg = requested if requested is not None else (previous if not per_window else None)
+                        (
+                            chosen,
+                            window_detected,
+                            tokens,
+                            detected_probability,
+                            ratio,
+                            slices,
+                        ) = self._recognize(
+                            window,
+                            lang_arg,
+                            seed=seek,
+                            slice_seconds=(
+                                float(detection["slice_seconds"])
+                                if per_window and requested is None and detection.get("slice_seconds")
+                                else None
+                            ),
+                        )
+                        previous = chosen
+                        if detected_probability is not None:
+                            probability = detected_probability
                         plan = split_window(
                             tokens, timestamp_begin=self._timestamp_begin, window_samples=length, rate=rate,
+                            continue_single_timestamp=continuation,
                         )
                         advance = plan.seek
                         for timed in plan.segments:
@@ -527,7 +724,23 @@ class OnnxWhisperBackend:
                             # Clamping timestamps to this window can erase a span beyond its end.
                             # Drop that text, usually padding hallucination; an overshot final word can also be lost.
                             if text and timed.end > timed.start:
-                                segment = Segment((seek + timed.start) / rate, (seek + timed.end) / rate, text)
+                                segment = Segment(
+                                    (seek + timed.start) / rate,
+                                    (seek + timed.end) / rate,
+                                    text,
+                                    language=self._language_code(chosen),
+                                    detected_language=(
+                                        self._language_code(window_detected) if window_detected is not None else None
+                                    ),
+                                    language_probability=(
+                                        None
+                                        if requested is not None
+                                        else detected_probability if per_window else probability
+                                    ),
+                                    compression_ratio=ratio,
+                                    window=seek,
+                                    window_slices=slices,
+                                )
                                 done.append(segment)
                                 yield segment
                     seek += advance
@@ -535,14 +748,20 @@ class OnnxWhisperBackend:
                         _write_progress(vault_root, progress, {
                             "format": PROGRESS_FORMAT, "input_sha256": identity, "engine": label,
                             "chunk_samples": chunk_samples, "language_requested": language,
-                            "language": chosen, "language_probability": probability, "next_offset": seek,
+                            "language": previous, "language_probability": probability, "next_offset": seek,
+                            "per_window": per_window,
                             "segments": [segment.__dict__ for segment in done],
                         })
                 if report is not None:
-                    report.language = self._language_code(chosen) if chosen is not None else None
+                    report.language = self._language_code(previous) if previous is not None else None
                     report.language_probability = probability if requested is None else None
                     report.duration_seconds = seek / rate
-                    report.policy = f"decoding-{self.spec['decoding']['revision']}"
+                    report.policy = f"decoding-{revision}"
+                    report.language_mode = LANGUAGE_MODE_MULTILINGUAL if per_window else LANGUAGE_MODE_SINGLE
+                    report.thresholds = {
+                        **detection,
+                        "compression_ratio_threshold": self.spec["decoding"]["compression_ratio_threshold"],
+                    }
                 if progress is not None and track is None:
                     progress.unlink(missing_ok=True)
 

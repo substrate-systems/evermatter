@@ -112,6 +112,9 @@ ATTENTION_CATEGORIES: tuple[str, ...] = (
     # Listed only by name, never in the default union or the due block: a custody Source
     # waits by choice, so nothing pushes it.
     audit_module.CUSTODY_SOURCE,
+    # Listed only by name: after the release it names every unchecked one-language transcript
+    # at once — a one-off backlog the daily front door should not fill.
+    audit_module.SINGLE_LANGUAGE_TRANSCRIPT,
     # Listed only by name: many `relationship` values (colleague, source-author) are deliberately not family roles,
     # so in the default union an upgrade would fill the Inbox.
     audit_module.RELATIONSHIP_ROLE_UNMAPPED,

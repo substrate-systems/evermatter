@@ -1,0 +1,327 @@
+"""Per-window language facts: shares, spans, flags, the pin and the job payload.
+
+The engines tag each segment with the language its window decoded in; these tests
+cover the derivation that turns the tags into the sidecar's `asr_*` fields — over
+arbitrary codes, never a list of languages.
+"""
+
+import pytest
+
+from exomem import preserve
+from exomem.asr_facts import (
+    AsrFacts,
+    derive_language_facts,
+    language_flags,
+    language_spans,
+)
+
+
+class _Seg:
+    """A segment as the engines tag it; None says the tag was never set."""
+
+    def __init__(
+        self,
+        start,
+        end,
+        *,
+        language=None,
+        detected_language=None,
+        language_probability=None,
+        compression_ratio=None,
+        window=None,
+        window_slices=None,
+    ):
+        self.start = start
+        self.end = end
+        self.language = language
+        self.detected_language = detected_language
+        self.language_probability = language_probability
+        self.compression_ratio = compression_ratio
+        self.window = window
+        self.window_slices = window_slices
+
+
+def _report(**thresholds):
+    return AsrFacts(thresholds=thresholds or None)
+
+
+def test_shares_follow_decoded_seconds_and_the_dominant_language_leads() -> None:
+    report = _report()
+    segments = [
+        _Seg(0.0, 20.0, language="aa"),
+        _Seg(20.0, 30.0, language="bb", language_probability=0.5),
+        _Seg(30.0, 40.0, language="bb", language_probability=0.7),
+    ]
+
+    derive_language_facts(report, segments)
+
+    assert report.languages == {"aa": 0.5, "bb": 0.5}
+    assert report.language == "aa"  # first on a tie: the earlier passage wins
+    assert report.language_probability is None  # the dominant code was never measured
+
+
+def test_the_dominant_probability_is_the_weighted_mean_of_its_segments() -> None:
+    report = _report()
+    segments = [
+        _Seg(0.0, 10.0, language="aa", language_probability=0.5),
+        _Seg(10.0, 30.0, language="aa", language_probability=0.8),
+        _Seg(30.0, 40.0, language="bb", language_probability=0.9),
+    ]
+
+    derive_language_facts(report, segments)
+
+    assert report.language == "aa" and report.languages == {"aa": 0.75, "bb": 0.25}
+    assert report.language_probability == pytest.approx((0.5 * 10 + 0.8 * 20) / 30)
+
+
+def test_untagged_segments_fall_back_to_the_file_level_detection() -> None:
+    report = _report()
+    report.language = "cc"
+    report.language_probability = 0.42
+    segments = [_Seg(0.0, 5.0), _Seg(5.0, 10.0)]
+
+    derive_language_facts(report, segments)
+
+    # One file-level detection counts for every segment it decoded.
+    assert report.languages == {"cc": 1.0}
+    assert report.language_probability == pytest.approx(0.42)
+
+
+def test_a_recording_with_no_decoded_speech_records_no_language() -> None:
+    report = _report()
+    report.language = "cc"  # the engine's file-level guess still does not count
+
+    derive_language_facts(report, [])
+
+    assert report.language is None and report.languages is None
+    assert report.language_probability is None and report.language_spans is None
+    assert report.flags == []
+
+
+def test_a_requested_decodes_segments_without_a_measured_probability() -> None:
+    report = _report()
+    report.language = "dd"  # forced; the engine measured nothing
+    segments = [_Seg(0.0, 5.0, language="dd")]
+
+    derive_language_facts(report, segments)
+
+    assert report.languages == {"dd": 1.0} and report.language_probability is None
+
+
+def test_spans_merge_runs_cut_at_the_limit_and_say_so() -> None:
+    entries = [
+        (0.0, 5.0, "aa"),
+        (5.0, 10.0, "aa"),  # same language: one span
+        (10.0, 12.0, "bb"),
+        (12.0, 14.0, "cc"),
+        (14.0, 15.0, "cc"),
+        (15.0, 20.0, "aa"),
+    ]
+
+    spans, truncated = language_spans(entries, limit=3)
+
+    assert truncated is True
+    assert spans == [
+        {"language": "aa", "start": 0.0, "end": 10.0},
+        {"language": "bb", "start": 10.0, "end": 12.0},
+        {"language": "cc", "start": 12.0, "end": 15.0},
+    ]
+    assert language_spans(entries)[1] is False
+
+
+def test_a_short_span_merges_into_its_neighbour_and_can_reunite_a_run() -> None:
+    entries = [(0.0, 10.0, "aa"), (10.0, 10.5, "bb"), (10.5, 20.0, "aa")]
+
+    spans, _truncated = language_spans(entries, min_seconds=1.0)
+
+    # The half-second middle is absorbed; the two "aa" runs become one span.
+    assert spans == [{"language": "aa", "start": 0.0, "end": 20.0}]
+
+
+def test_flags_mark_repetition_uncertain_and_mixed_windows_in_time_order() -> None:
+    policy = {
+        "compression_ratio_threshold": 2.4,
+        "language_threshold": 0.5,
+        "slice_probability": 0.9,
+        "flag_limit": 60,
+    }
+    segments = [
+        _Seg(0.0, 10.0, language="aa", compression_ratio=3.5, window=0, language_probability=0.9),
+        _Seg(10.0, 20.0, language="aa", compression_ratio=1.0, window=1, language_probability=0.3),
+        _Seg(
+            20.0,
+            30.0,
+            language="bb",
+            compression_ratio=1.0,
+            window=2,
+            language_probability=0.9,
+            window_slices=[("bb", 0.95), ("aa", 0.92)],
+        ),
+    ]
+    entries = [(s.start, s.end, s.language) for s in segments]
+
+    flags, truncated = language_flags(segments, entries, policy)
+
+    assert flags == [
+        {"reason": "repetition", "start": 0.0, "end": 10.0},
+        {"reason": "language_uncertain", "start": 10.0, "end": 20.0},
+        {"reason": "language_mixed", "start": 20.0, "end": 30.0},
+    ]
+    assert truncated is False
+
+
+def test_flags_stop_at_the_policy_bound_and_say_so() -> None:
+    policy = {"compression_ratio_threshold": 2.4, "flag_limit": 2}
+    segments = [_Seg(float(i), float(i) + 1.0, language="aa", compression_ratio=9.9) for i in range(4)]
+    entries = [(s.start, s.end, s.language) for s in segments]
+
+    flags, truncated = language_flags(segments, entries, policy)
+
+    assert len(flags) == 2 and truncated is True
+
+
+def test_a_window_the_switch_rule_held_back_is_flagged_uncertain() -> None:
+    policy = {"language_threshold": 0.5, "flag_limit": 60}
+    segments = [
+        _Seg(0.0, 10.0, language="aa", detected_language="aa", language_probability=0.97, window=0),
+        # The switch rule overrode this window's confident-but-different top detection:
+        # the flag carries the window's extent even though the detection measured high.
+        _Seg(10.0, 14.0, language="aa", detected_language="bb", language_probability=0.8, window=1),
+        _Seg(14.0, 20.0, language="aa", detected_language="bb", language_probability=0.8, window=1),
+        _Seg(20.0, 30.0, language="bb", detected_language="bb", language_probability=0.95, window=2),
+    ]
+    entries = [(s.start, s.end, s.language) for s in segments]
+
+    flags, truncated = language_flags(segments, entries, policy)
+
+    assert flags == [{"reason": "language_uncertain", "start": 10.0, "end": 20.0}]
+    assert truncated is False
+
+
+def test_a_window_matching_its_detection_is_not_flagged_without_the_threshold() -> None:
+    segments = [_Seg(0.0, 10.0, language="aa", detected_language="aa", language_probability=0.9, window=0)]
+    entries = [(s.start, s.end, s.language) for s in segments]
+
+    flags, _truncated = language_flags(segments, entries, {})
+
+    assert flags == []
+
+
+def test_flags_skip_unmeasured_windows_and_low_confidence_slice_codes() -> None:
+    policy = {"language_threshold": 0.5, "slice_probability": 0.9}
+    segments = [
+        _Seg(0.0, 10.0, language="aa", window=0),  # no measurement at all
+        _Seg(
+            10.0,
+            20.0,
+            language="aa",
+            window=1,
+            language_probability=0.9,
+            window_slices=[("aa", 0.95), ("bb", 0.4)],  # a faint second code does not mix
+        ),
+    ]
+    entries = [(s.start, s.end, s.language) for s in segments]
+
+    flags, truncated = language_flags(segments, entries, policy)
+
+    assert flags == [] and truncated is False
+
+
+def test_from_payload_ignores_fields_a_newer_writer_added() -> None:
+    facts = AsrFacts.from_payload(
+        {"language": "aa", "language_probability": 0.5, "future_field": {"any": "thing"}, "another": [1, 2]}
+    )
+
+    assert (facts.language, facts.language_probability) == ("aa", 0.5)
+
+
+def test_from_payload_still_refuses_corrupt_known_fields() -> None:
+    with pytest.raises(ValueError):
+        AsrFacts.from_payload({"language_probability": "high"})
+    with pytest.raises(ValueError):
+        AsrFacts.from_payload({"languages": ["aa"]})
+    with pytest.raises(ValueError):
+        AsrFacts.from_payload({"language_mode": "both"})
+    with pytest.raises(ValueError):
+        AsrFacts.from_payload("not a mapping")
+
+
+def test_from_payload_round_trips_the_derived_fields() -> None:
+    report = _report()
+    derive_language_facts(report, [_Seg(0.0, 5.0, language="aa", language_probability=0.8)])
+
+    restored = AsrFacts.from_payload(report.as_payload())
+
+    assert restored == report
+
+
+# ---- the sidecar pin -----------------------------------------------------
+
+
+def _sidecar(fields: str) -> str:
+    return f"---\n{fields}\n---\n\ntext\n"
+
+
+def test_the_language_pin_reads_the_requested_code() -> None:
+    assert preserve.asr_language_pin(_sidecar("asr_language_requested: zz")) == ("zz", None)
+
+
+def test_the_mode_pin_reads_single_and_multilingual() -> None:
+    assert preserve.asr_language_pin(_sidecar("asr_language_mode_requested: multilingual")) == (
+        None,
+        "multilingual",
+    )
+    assert preserve.asr_language_pin(_sidecar("asr_language_mode_requested: single")) == (None, "single")
+
+
+def test_the_language_pin_beats_the_mode_pin() -> None:
+    content = _sidecar("asr_language_requested: zz\nasr_language_mode_requested: multilingual")
+
+    assert preserve.asr_language_pin(content) == ("zz", None)
+
+
+def test_a_pre_pin_multilingual_sidecar_still_pins_the_mode() -> None:
+    # Before the mode-requested field existed, only a caller's request wrote mode: multilingual.
+    content = _sidecar("asr_language_mode: multilingual\nasr_language_source: requested")
+
+    assert preserve.asr_language_pin(content) == (None, "multilingual")
+
+
+def test_a_default_run_pins_nothing() -> None:
+    content = _sidecar("asr_language_mode: multilingual\nasr_language_source: detected")
+
+    assert preserve.asr_language_pin(content) == (None, None)
+
+
+def _rendered(**facts) -> dict:
+    from exomem.vault import parse_frontmatter
+
+    before = _sidecar("type: source\nmedia_type: audio\nprocessing_state: pending")
+    after = preserve.render_sidecar_extraction(before, text="[0:01] words", engine="test", asr=AsrFacts(**facts))
+    return parse_frontmatter(after)[0]
+
+
+def test_a_cut_span_list_and_a_cut_flag_list_are_recorded_as_cut() -> None:
+    fields = _rendered(
+        language="aa",
+        language_spans=[{"language": "aa", "start": 0.0, "end": 5.0}],
+        language_spans_truncated=True,
+        flags=[{"reason": "repetition", "start": 0.0, "end": 5.0}],
+        flags_truncated=True,
+    )
+
+    assert fields["asr_language_spans_truncated"] is True
+    assert fields["asr_flags_truncated"] is True
+
+
+def test_a_whole_span_list_and_a_whole_flag_list_record_no_truncation() -> None:
+    fields = _rendered(
+        language="aa",
+        language_spans=[{"language": "aa", "start": 0.0, "end": 5.0}],
+        language_spans_truncated=False,
+        flags=[{"reason": "repetition", "start": 0.0, "end": 5.0}],
+        flags_truncated=False,
+    )
+
+    assert "asr_language_spans_truncated" not in fields
+    assert "asr_flags_truncated" not in fields
