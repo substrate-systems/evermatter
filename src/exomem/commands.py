@@ -3890,9 +3890,8 @@ def op_fetch(
         stable_ref=snapshot_ref,
     )
     if released is None:
-        # The absent branch's own spelling, as in `op_get`: the raw `id` kept a
-        # suffix-less or backslashed spelling that the absent refusal normalizes.
-        raise ValueError(f"NOT_FOUND: file does not exist: {prepared.missing_path}")
+        # As in `op_get`: the absent branch's own NOT_FOUND, or the owner's notice that an import is finishing.
+        raise _withheld_page_refusal(vault_root, id, page.path)
     body_for_text = str(released.get("body", ""))
     # Below full disclosure the ladder caps what may be rendered: `annotate_page`
     # has already bounded the body at L5, so honour that ceiling rather than

@@ -342,12 +342,12 @@ def _replay_create(writer, request_id, receipt):
             "receipt": dict(receipt), "head": {"commit_seq": head[0], "head_hash": head[1]}}
 
 
-def resume_local(session, manager, *, fence_client):
+def resume_local(session, manager, *, fence_client, on_admit=None):
     session.verify_custody()
     _ProducerSession.bind(session, manager)
     _bind_fence_client(session, fence_client)
     with manager.consistency_guard(session.root, operation="collection_store_resume"):
-        return _resume_locked(session, fence_client)
+        return _resume_locked(session, fence_client, on_admit=on_admit)
 
 
 def _bind_fence_client(session, fence_client):
@@ -1341,8 +1341,12 @@ def _settle(session, runtime, token, facts, staged, action, reason, check, *, un
     return code, f"replica publication: {published.reason or published.status}"
 
 
-def _resume_locked(session, fence_client, *, preparation_token=None):
-    """Finish the one pending intent, a create or a migration, in the A5 order after its store is live."""
+def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=None):
+    """Finish the one pending intent, a create or a migration, in the A5 order after its store is live.
+
+    ``on_admit(conn, intent)`` writes in the transaction that ends the intent, after the marker routes its
+    collections, so its rows commit exactly when the intent ends.
+    """
     manager = session.manager
     intent = None
     # An intent an earlier release left stays at its schema until a writer below migrates it,
@@ -1432,6 +1436,8 @@ def _resume_locked(session, fence_client, *, preparation_token=None):
                 if authority.marker_status(writer, intent) != "marker_admitted":
                     raise CollectionStoreError("COLLECTION_STORE_MARKER_CONFLICT", "marker changed before cleanup")
                 conn.execute("DELETE FROM store_meta WHERE key=?", (authority.PENDING_CREATE,))
+                if on_admit is not None:
+                    on_admit(conn, intent)
             if _upgrade_marker(session, writer, token):
                 published = _publish_current_epoch(session, writer, token)
                 if published.status != "published":

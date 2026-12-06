@@ -760,6 +760,39 @@ def describe(differences: Sequence[dict[str, Any]]) -> list[str]:
     ]
 
 
+#: A failed kill step prints at most this many items of each list, each cut to ``REASON_WIDTH``
+#: characters; the report keeps them whole.
+REASONS_SHOWN = 3
+REASON_WIDTH = 120
+
+
+def kill_failure_lines(trial: dict[str, Any], trigger_error: str | None) -> list[str]:
+    """Why a kill step failed, one short line per reason, printed under its step line."""
+    lines = []
+    if trigger_error:
+        committed = sum(op["outcome"] == "committed" for op in trial["ops"])
+        seen = f", commit seen: {trial['commit_seen']}" if "commit_seen" in trial else ""
+        lines.append(
+            f"  {trigger_error}: {len(trial['ops'])} write(s), {committed} committed{seen}"
+        )
+    for label, key in (
+        ("left for a person", "left_work_for_a_person"),
+        ("wrong after recovery", "wrong_after_recovery"),
+    ):
+        items = trial[key]
+        lines += [f"  {label}: {item}"[:REASON_WIDTH] for item in items[:REASONS_SHOWN]]
+        if len(items) > REASONS_SHOWN:
+            lines.append(f"  {label}: {len(items) - REASONS_SHOWN} more in the report")
+    return lines
+
+
+def write_report(out: Path, report: dict[str, Any]) -> None:
+    """Write ``report.json`` to a temporary file renamed over it, so a stopped run leaves a whole file."""
+    temporary = out / "report.json.tmp"
+    temporary.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+    os.replace(temporary, out / "report.json")
+
+
 def refusal_message(data: Any) -> str | None:
     """What a refused call said, so that the report shows the product's own words."""
     error = data.get("error") if isinstance(data, dict) else None
@@ -832,7 +865,9 @@ print(json.dumps(rows))
 #: Limit: the excuse covers every derived row of a page with a block, so a derivation defect on such a
 #: page passes this check, and the run reports only how many rows it excused (`explained`). The sound
 #: check derives from the stripped bytes, which needs a second vault: a copy doubles the vault on disk,
-#: and a hard link changes the original file's ctime, which the service's file signature reads.
+#: and a hard link changes the original file's ctime, which the service's file signature reads. A copy
+#: of the block pages alone does not do: a page's graph edges resolve against every page's catalogue
+#: rows, and its inbound rows come from the pages that link to it.
 _VERIFY_CHILD = """
 import json, os, sqlite3, sys, tempfile
 from pathlib import Path
@@ -1375,6 +1410,13 @@ class Rehearsal:
         finally:
             entry["seconds"] = round(time.monotonic() - started, 1)
             print(f"step {name}: {entry['ok']} in {entry['seconds']} s", flush=True)
+            # A run stopped mid-way keeps the steps it finished; only the finished run adds its totals.
+            try:
+                write_report(
+                    self.layout.out, {**self.report, "partial": "the run had not finished"}
+                )
+            except OSError as error:  # the end of the run writes the report again
+                print(f"report not saved after step {name}: {error}", flush=True)
 
     async def answers(self, label: str) -> dict[str, Any]:
         """The canary cases through a served process, then the query cases (graph on and off)."""
@@ -1828,6 +1870,7 @@ class Rehearsal:
         self.report["kills"] = {"requested": args.kills, "trials": trials}
         held = count_of(rig.store_json("status").get("held"))
         for number in range(1, args.kills + 1):
+            trial = None
             with self.step(f"kill {number} of {args.kills}") as entry:
                 trial = await self.kill_trial(number, held)
                 trials.append(trial)
@@ -1841,6 +1884,9 @@ class Rehearsal:
                 entry["ok"] = trial["trigger_fired"] and not (
                     trial["left_work_for_a_person"] or trial["wrong_after_recovery"]
                 )
+            if trial is not None and entry["ok"] is False:
+                for line in kill_failure_lines(trial, entry.get("error")):
+                    print(line, flush=True)
             reap_served()
         with self.step("the registry catches up while a service runs") as entry:
             async with Served(rig, "registry") as served:
@@ -2211,9 +2257,7 @@ def run_command(args: argparse.Namespace) -> int:
         rig.close()
         totals = rehearsal.conclude()
         rehearsal.report["totals"] = totals
-        (layout.out / "report.json").write_text(
-            json.dumps(rehearsal.report, indent=1, default=str), encoding="utf-8"
-        )
+        write_report(layout.out, rehearsal.report)
         (layout.out / "summary.md").write_text(
             summary_markdown(rehearsal.report, totals), encoding="utf-8"
         )

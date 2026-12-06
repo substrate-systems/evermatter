@@ -624,15 +624,14 @@ def _require_current_coordinator(runtime, fence_client, marker, staging, superse
     return fence
 
 
-def _intent(root, marker, raw, staging, fence, supersedes=None):
-    """The migration intent and target marker for a verified staging store, against ``fence``.
+def _intent(root, marker, raw, sid, recorded, *, fence, base_head=None, supersedes=None, request_id=None):
+    """The version-2 migration intent that routes each ``recorded`` collection to store ``sid``, against ``fence``.
 
-    Over a live store it records that store's head as ``base_head``, the base the imports
-    extend; a supersede records the store and generation the fence moves from.
+    ``recorded`` maps a collection id to its manifest path, source path, layout, semantic profile, import
+    ``txn_id`` and ``basis``. Over a live store ``base_head`` is that store's head, the base the imports
+    extend; a supersede records the store and generation the fence moves from. The service's import
+    (`served_import`) builds its intent here too, so the shape lives once.
     """
-    sid = staging.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()[0]
-    basis = _read_basis(staging)
-    recorded = basis["collections"]
     entries = [authority.marker_entry(cid, entry["manifest_path"], sid, entry["semantic_profile"],
                                       entry["source_path"], entry["layout"])
                for cid, entry in sorted(recorded.items(), key=lambda item: item[1]["manifest_path"])]
@@ -641,7 +640,7 @@ def _intent(root, marker, raw, staging, fence, supersedes=None):
         # Prevents a migrated collection from taking a file collection's namespace; a false
         # refusal leaves the vault in files until the overlap is repaired.
         authority.require_new_file_ownership(root, target, entry)
-    return {"version": 2, "kind": authority.MIGRATE, "request_id": "migrate:" + uuid.uuid4().hex,
+    return {"version": 2, "kind": authority.MIGRATE, "request_id": request_id or "migrate:" + uuid.uuid4().hex,
             "collections": [{"collection_id": entry["collection_id"], "manifest_path": entry["manifest_path"],
                              "source_path": entry["source_path"], "txn_id": recorded[entry["collection_id"]]["txn_id"],
                              "basis": recorded[entry["collection_id"]]["basis"]}
@@ -649,8 +648,8 @@ def _intent(root, marker, raw, staging, fence, supersedes=None):
             "expected_marker": None if raw is None else raw.decode("utf-8"),
             "target_marker": json.dumps(target, sort_keys=True, separators=(",", ":")),
             **({} if supersedes is None else {"supersedes": supersedes}),
-            **({} if basis["live"] is None else {"base_head": {name: basis["live"][name]
-                                                               for name in ("commit_seq", "head_hash")}})}
+            **({} if base_head is None else {"base_head": {name: base_head[name]
+                                                           for name in ("commit_seq", "head_hash")}})}
 
 
 def _seal(directory, intent, adopted=None, *, expected_identity, expected_version, basis_text, check, deadline=None):
@@ -1151,7 +1150,10 @@ def cutover(session, manager, fence_client, *, deadline=None) -> dict:
                             raise CollectionStoreError("COLLECTION_STORE_BUSY", "the staging bytes changed during the final proof")
                         with closing(connection.open_reader(directory / _STAGING, busy_timeout_ms=0)) as staging:
                             fence = _require_current_coordinator(runtime, fence_client, marker, staging, supersedes)
-                            intent = _intent(root, marker, raw, staging, fence, supersedes)
+                            sid = staging.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()[0]
+                            basis = _read_basis(staging)
+                            intent = _intent(root, marker, raw, sid, basis["collections"], fence=fence,
+                                             base_head=basis["live"], supersedes=supersedes)
                             basis_text = verified["basis_text"]
                             if _basis_text(staging) != basis_text:
                                 raise CollectionStoreError("COLLECTION_STORE_BUSY", "the staging basis changed after comparison")

@@ -115,8 +115,10 @@ def arrived(aside, vault):  # noqa: F811
 
 
 def owner(root, tool, **arguments):
-    """One command as the owner on the MCP surface, through the dispatcher that admits a job."""
-    command = next(item for item in commands.product_commands_for("mcp") if item.name == tool)
+    """One command as the owner on the MCP surface, through the dispatcher that admits a job. A command outside
+    the product list, such as the deep-research `fetch`, comes from the full command list."""
+    command = next(item for item in (*commands.product_commands_for("mcp"), *commands.COMMANDS)
+                   if item.name == tool and "mcp" in item.surfaces)
     injected = (root, schema.load_source_schema(root)) if command.needs_schema else (root,)
     descriptor = capabilities.ActiveSurfaceDescriptor(
         surface="mcp", profile="test", tier2_enabled=True, product_commands=(tool,)
@@ -442,6 +444,10 @@ def test_while_an_import_finishes_reads_go_on_writes_wait_and_its_collection_ser
             assert being_imported.value.code == unrouted.value.code, being_imported.value
         assert unrouted.value.code == served_import.PENDING_IMPORT and unrouted.value.remediation == "Retry shortly."
         assert f"`{served_import.OPERATION}`" in str(unrouted.value), unrouted.value
+        # The deep-research fetch reads the same page, so its owner hears the same notice, not that the item is missing.
+        with pytest.raises(OpError) as fetched:
+            owner(arrived, "fetch", id=ORIGINAL)
+        assert fetched.value.code == served_import.PENDING_IMPORT, fetched.value
 
         gate.set()
         assert ended(arrived, run_id)["state"] == maintenance_jobs.COMPLETED
@@ -550,7 +556,8 @@ def test_an_import_whose_finish_is_refused_before_it_starts_reports_it_pending_a
         arrived, monkeypatch):
     """Defect: a finish that the store refuses before it runs, as a writer lease fenced during a long first hold
     is, fails the whole job, though the collection committed and the store thread goes on to finish it. Or the
-    store thread starts that finish while the job's result is still read, and the job ends without its receipt."""
+    store thread starts that finish while the job's result is still read, and the job ends without its receipt. Or the
+    result leaves out the collections that the run never tried, so a partial run reads as the whole plan."""
     monkeypatch.setattr(runtime, "IMPORT_RETRY_SECONDS", 0.5)
     finish_in_hold = served_import._finish_in_hold
     refused = []
@@ -570,6 +577,9 @@ def test_an_import_whose_finish_is_refused_before_it_starts_reports_it_pending_a
     # The pending collection's path stays withheld from the receipt until its finish, as its reads are.
     result = job["receipt"]["result"]
     assert "1 pending finish" in result["outcome"], result
+    # The run stopped at that finish: the collections after it are listed as not tried, not left out.
+    untried = [row for row in result["collections"] if row["status"] == served_import.NOT_TRIED]
+    assert len(untried) == len(ARRIVALS) - 1 and f"{len(untried)} not tried in this run" in result["outcome"], result
     assert (result["pending"]["request_id"], result["pending"]["code"]) == (
         refused[0]["request_id"], "WRITER_FENCED"), result
     assert served_import.pending_intent(arrived) is None and served_import.stuck(arrived) is None
@@ -757,14 +767,38 @@ def test_a_held_file_written_while_hold_a_checks_its_sources_is_imported_or_reco
     assert added in imported or reported == [added], (imported, reported)
 
 
+def test_a_held_file_written_while_the_finish_installs_the_marker_is_imported_or_recorded(arrived, monkeypatch):
+    """Defect: a held file written after the finish commits its gap records, before the marker routes the
+    collection, is neither imported nor reported."""
+    install = admission._install_marker
+    written = []
+
+    def write_then_install(session, token, fence_client, target, intent, current, writer):
+        if intent["collections"][0]["manifest_path"] == WORK and not written:
+            written.append(_held(arrived / WORK, 2, {"action": "append", "item": {"title": "Held at the finish"}})[0])
+        return install(session, token, fence_client, target, intent, current, writer)
+
+    monkeypatch.setattr(admission, "_install_marker", write_then_install)
+    with serving(arrived):
+        assert ended(arrived, started(arrived))["state"] == maintenance_jobs.COMPLETED
+        finished(arrived)
+
+    (held_id,) = written
+    added = f"{Path(WORK).parent.as_posix()}/Held/{held_id}.md"
+    assert (arrived / added).is_file()
+    imported = [path for (path,) in rows(arrived, "SELECT view_path FROM held_candidates WHERE collection_id=?", CID)]
+    reported = [path for gap in served_import.status(arrived)["gaps"] for path in gap["paths"]]
+    assert added in imported or reported == [added], (imported, reported)
+
+
 # ----------------------------------------------------------------------------- T7, the switch with collections waiting
 
 
 def test_the_store_mode_migration_names_waiting_file_collections_and_the_service_then_imports_them(
         aside, vault, capsys):  # noqa: F811
-    """Defect: the migration refuses while file collections wait in files, and `collections migrate` moves every
-    collection or none, so one blocked collection keeps the vault in file mode. Or it switches and names neither
-    the waiting collections nor the operation that moves them."""
+    """Defect: the store-mode migration switches a vault whose file collections still wait in files, but names
+    neither those collections nor the operation that moves them, so the owner cannot tell that they stay in files.
+    The switch itself is not new: the migration already moved such a vault; the notice is."""
     arrive(vault, aside)
     # The file-mode service indexes what arrives; the migration verifies its staged rows against that index.
     build_indexes(vault)

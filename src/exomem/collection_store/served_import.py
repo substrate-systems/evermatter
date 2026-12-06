@@ -40,6 +40,7 @@ from . import (
     connection,
     legacy,
     legacy_import,
+    migration,
     preflight,
     reference_index,
     takeover,
@@ -62,6 +63,8 @@ _ACTOR = "collections-store-import"
 #: and writes refuse until the finish, so only held files written on disk can miss the import.
 HELD = "held"
 PENDING_IMPORT = "COLLECTION_IMPORT_PENDING"
+#: The row status of a collection that a run left untried, because an earlier collection's finish went pending.
+NOT_TRIED = "not_tried"
 #: Why a caller waits while a served import finishes, and that the wait ends on its own: an agent's first sentence.
 FINISHING_LEAD = "a collection import is finishing in the service, which ends this wait on its own"
 #: What a caller hears while a served import finishes: that the service ends the wait, and where a stuck one says why.
@@ -280,7 +283,13 @@ def finish(server, *, lend=None):
         if intent is None:
             _settled(server)
         return {"status": "none", "moved": []}
-    moved = []
+    moved, late = [], []
+
+    def record_late(conn, admitted):
+        # A held file written after the gaps below commit, before the marker routes the collection, is seen here.
+        if admitted["request_id"] == intent["request_id"]:
+            late.extend(_record_gaps(conn, root, intent))
+
     try:
         with principal.library_scope():
             with manager.consistency_guard(root, operation=OPERATION, holder_kind="maintenance-job"):
@@ -292,7 +301,8 @@ def finish(server, *, lend=None):
                     with session.writer(token) as writer, writer.handle.transaction() as conn:
                         if authority.pending_create(conn) == intent:
                             moved = _record_gaps(conn, root, intent)
-            result = admission.resume_local(session, manager, fence_client=session.fence_client)
+            result = admission.resume_local(session, manager, fence_client=session.fence_client,
+                                            on_admit=record_late)
     except Exception as error:  # noqa: BLE001 - the intent stays durable, and its stuck record names the failure
         if lend is not None and isinstance(error, maintenance_jobs.HoldNotStarted):
             raise  # hold B wrote nothing, so its ``in_hold`` asks for it again
@@ -301,7 +311,7 @@ def finish(server, *, lend=None):
         result = {"status": "pending", "reason": code, "detail": str(error)}
     if result["status"] == "marker_admitted":
         _settled(server)
-        return {"status": "admitted", "request_id": intent["request_id"], "moved": moved}
+        return {"status": "admitted", "request_id": intent["request_id"], "moved": list(dict.fromkeys(moved + late))}
     if lend is not None:
         # The store stays the import's until the finish completes, so this request ends without a checkout.
         lend.resume = False
@@ -398,25 +408,15 @@ def _hold_a(root, server, captured, audit, material, digest, request_id, _bounda
                                 next(iterator, None)
                             head = chain.verify_store_chain_range(conn, *base, check=check)
                             sid = conn.execute("SELECT value FROM store_meta WHERE key='store_id'").fetchone()[0]
-                            entry = authority.marker_entry(
-                                manifest.collection_id, manifest.path, sid, manifest.semantic_profile,
-                                manifest.storage.source, manifest.storage.strategy)
-                            target = admission.target_marker(root, old, sid, [entry], fence=None)
-                            # The target routes this collection, so only the other file collections are checked.
-                            authority.require_new_file_ownership(root, target, entry)
-                            intent = {
-                                "version": 2, "kind": authority.MIGRATE, "request_id": request_id,
-                                "collections": [{"collection_id": manifest.collection_id,
-                                                 "manifest_path": manifest.path,
-                                                 "source_path": manifest.storage.source,
-                                                 "txn_id": result.checkpoint_txn_id,
-                                                 "basis": captured.collection_basis}],
-                                "expected_marker": raw.decode("utf-8"),
-                                "target_marker": _json(target),
-                                "base_head": {"commit_seq": base[0], "head_hash": base[1]},
-                                "served": {"held": {manifest.collection_id: {
-                                    "directory": directory, "files": held_files}}},
-                            }
+                            recorded = {manifest.collection_id: {
+                                "manifest_path": manifest.path, "source_path": manifest.storage.source,
+                                "layout": manifest.storage.strategy, "semantic_profile": manifest.semantic_profile,
+                                "txn_id": result.checkpoint_txn_id, "basis": captured.collection_basis}}
+                            intent = migration._intent(
+                                root, old, raw, sid, recorded, fence=None, request_id=request_id,
+                                base_head={"commit_seq": base[0], "head_hash": base[1]})
+                            intent["served"] = {"held": {manifest.collection_id: {
+                                "directory": directory, "files": held_files}}}
                             authority.parse_pending_create(_json(intent))
                             conn.execute("INSERT INTO store_meta(key,value) VALUES (?,?)",
                                          (authority.PENDING_CREATE, _json(intent)))
@@ -569,6 +569,11 @@ def apply(root, *, plan_id, why):
             manifests = [manifest for manifest in manifests if manifest.collection_id not in pending]
         for done, manifest in enumerate(manifests):
             if rows and rows[-1]["status"] == "pending":
+                # The store stays the pending import's until its finish completes, so the rest wait for the next run.
+                rows.extend(preflight._row(later.path, later, status=NOT_TRIED, blocker={
+                    "code": PENDING_IMPORT, "reason": "not tried in this run, because an earlier collection's import "
+                    "is still finishing; preview and apply the import again once it finishes"})
+                    for later in manifests[done:])
                 break
             maintenance_jobs.checkpoint("import", done, len(manifests))
             found, inode_only = _import_one(root, server, manifest)
@@ -579,6 +584,9 @@ def apply(root, *, plan_id, why):
     counts = Counter(row["status"] for row in rows)
     outcome = (f"Imported {counts['admitted']} file collection(s) into the store; {counts['pending']} pending "
                f"finish, {counts['blocked']} blocked.")
+    if counts[NOT_TRIED]:
+        outcome += (f" {counts[NOT_TRIED]} not tried in this run, because a finish is pending: preview and apply the "
+                    "import again once it finishes.")
     result = {"outcome": outcome, "mode": MODE, "plan_id": plan_id, "collections": rows,
               **status(root, named=False)}
     if moved:
