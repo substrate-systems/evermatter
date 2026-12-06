@@ -6180,6 +6180,16 @@ _FRONTMATTER_PROVENANCE_FIELDS = (
 )
 
 
+def _frontmatter_reference_fields() -> tuple[str, ...]:
+    """The frontmatter fields whose values name other pages: the fixed provenance fields, and every field
+    that the shipped `page-fields` pack says carries page links. The shipped pack alone decides, so a vault
+    overlay that retires such a field never makes a link to a withheld page readable."""
+    from .. import page_fields
+
+    linked = page_fields.fields_carrying(None, page_fields.CARRIES_PAGE_LINK)
+    return _FRONTMATTER_PROVENANCE_FIELDS + tuple(name for name in linked if name not in _FRONTMATTER_PROVENANCE_FIELDS)
+
+
 def _iter_path_strings(value: Any) -> Iterable[str]:
     if isinstance(value, str):
         if value.endswith(".md"):
@@ -6698,7 +6708,7 @@ def _annotate_page(
     frontmatter = page.get("frontmatter")
     if isinstance(frontmatter, Mapping):
         targets: set[str] = set()
-        for name in _FRONTMATTER_PROVENANCE_FIELDS:
+        for name in _frontmatter_reference_fields():
             value = frontmatter.get(name)
             referenced.update(_iter_path_strings(value))
             # These fields are reference containers by definition, exactly
@@ -6772,7 +6782,12 @@ def _annotate_page(
             decision.release_strip,
             direct_page=True,
         )
-    return _attach_raw_content(out, snapshot_content) if include_raw and not origin_redacted else out
+    if origin_redacted or any(out.get(part) != page.get(part) for part in ("frontmatter", "body")):
+        # The raw text is the whole file, so it still names what this read withheld from the page's
+        # frontmatter or body: a read that withheld anything there is never an exact raw read.
+        out.pop("content", None)
+        return out
+    return _attach_raw_content(out, snapshot_content) if include_raw else out
 
 
 def _released_listing_page(
@@ -6858,7 +6873,7 @@ def _strip_page_provenance(
     frontmatter = page.get("frontmatter")
     if isinstance(frontmatter, Mapping):
         clean_fm = dict(frontmatter)
-        for name in _FRONTMATTER_PROVENANCE_FIELDS:
+        for name in _frontmatter_reference_fields():
             value = clean_fm.get(name)
             if isinstance(value, list):
                 kept = [v for v in value if not names(v, withheld_paths)]

@@ -1177,6 +1177,9 @@ VIEW_SLICE_SECONDS = 0.05
 FOREGROUND_GRACE_SECONDS = 0.02
 #: Under continuous demand a tick with work due still runs every 2 s, so due edit-back keeps bounded turns.
 MAINTENANCE_DEFER_SECONDS = 2.0
+#: The longest a registry re-derive batch stands aside for saves that wait in the write intake: a pass of 1,000
+#: batches still ends in about 85 minutes on a vault that never stops saving.
+REGISTRY_YIELD_SECONDS = 5.0
 #: A views tick with no view work due only checks history pages' release inputs; under continuous
 #: demand that check runs this often, which keeps its cost off most reads and still bounds its delay.
 VIEWS_POLL_DEFER_SECONDS = 10.0
@@ -1437,9 +1440,10 @@ def read_served(vault_root, work, *, queue=False):
     queues on the store thread: where no admitted writer is open, as while the store opens or after
     it released its lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). Work that this
     process owes to its own commits, such as a round of the due-state projection queue, passes
-    ``queue`` True: there it runs on the store thread, whose checkout opens a writer. A call that a
-    request already binds, a vault whose store owns nothing, a process that serves no store for it
-    and a rolled-back store run ``work`` as it is.
+    ``queue`` True: there a read with no admitted writer sends one empty admission unit to the store
+    thread, whose checkout opens a writer, and ``work`` then reads beside that writer on the caller's
+    thread. A call that a request already binds, a vault whose store owns nothing, a process that
+    serves no store for it and a rolled-back store run ``work`` as it is.
     """
     from . import capability
 
@@ -1954,6 +1958,7 @@ class StoreServer:
         self._open_tried = False  # the store thread has made its first attempt to open the store
         self._boundary = None  # this vault's mutation boundary, read only to see whether another thread holds it
         self._held_elsewhere_since = None  # when a starved tick began waiting out another thread's hold
+        self._registry_yield_since = None  # when the registry batch first stood aside for waiting saves
         # When each maintenance tick is next due; between two requests the most overdue one runs.
         self._ticks = {
             "create": 0.0, "import": 0.0, "backfill": 0.0, "views": 0.0, "derived": 0.0,
@@ -2423,6 +2428,9 @@ class StoreServer:
                         request_budget.RequestBudget(seconds=until - time.monotonic()), bound_disclosure=True,
                         bound_store_reads=True,
                     )
+                    # A lookup waits out a brief store lock as the store opens, as a Records query does; the wait
+                    # is bounded by the allowance and holds no slot, so it never queues a write behind a read.
+                    check.waits_for_store_locks = True
                     bounds.enter_context(request_budget.checking(check))
                 refreshed = []
                 kept_changing = "the collection kept changing until this read's deadline"
@@ -4212,6 +4220,24 @@ class StoreServer:
         threading.Thread(target=verify, name="exomem-unit-anchor-authority", daemon=True).start()
         return result
 
+    def _registry_batch_yields(self, now):
+        """Whether the next batch of a registry pass stands aside for the saves that wait in the write intake.
+
+        The thread serves a queued request before a tick, but the intake hands its saves over one at a
+        time, so a batch started in the gap between two of them made the next save wait for the whole
+        batch. The batch yields while the intake holds a save, until ``REGISTRY_YIELD_SECONDS`` after it
+        first yielded; a pass that has yielded that long runs one batch, so it still finishes.
+        """
+        from .. import write_intake
+
+        drainer = write_intake.drainer_for(self.root)
+        if drainer is None or not drainer.has_backlog():
+            self._registry_yield_since = None
+            return False
+        if self._registry_yield_since is None:
+            self._registry_yield_since = now
+        return now - self._registry_yield_since < REGISTRY_YIELD_SECONDS
+
     def _registry_tick(self):
         """Derive a store-mode vault's pages again after a commit changed its registries or policy.
 
@@ -4237,12 +4263,16 @@ class StoreServer:
                 if outcome == rederive.READY and derivation.due(reader):
                     # Committed pages derive first; the job re-derives rows that are current.
                     outcome = rederive.WAITING
+            if outcome == rederive.READY and self._registry_batch_yields(time.monotonic()):
+                # A save that waits in the intake reaches the thread before this batch does.
+                return IMPORT_IDLE_SECONDS
             if outcome == rederive.READY:
                 # Derived rows only, so the batch holds no vault boundary, as a drain does.
                 with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
                       derivation.scope(self.root)):
                     outcome = rederive.settle(self.root, writer)
+                self._registry_yield_since = None
         except Exception:  # noqa: BLE001 - a refused batch leaves the rows behind the store, and a later tick retries
             logger.warning(
                 "the registry state of the vault store could not advance; retrying later",

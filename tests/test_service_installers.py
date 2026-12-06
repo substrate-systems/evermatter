@@ -648,7 +648,7 @@ def test_macos_arm64_media_adds_mlx_and_launchd_environment(tmp_path: Path) -> N
 
     assert result.returncode == 0, result.stderr
     trace = trace_path.read_text(encoding="utf-8")
-    assert "exomem[embeddings,media,vision,diarization,media-mlx]" in trace
+    assert "exomem[embeddings,media,vision,diarization,ocr-second-reader,media-mlx]" in trace
     assert trace.index("doctor remote") < trace.index("launchctl bootstrap")
     assert trace.index("launchctl kickstart") < trace.index("curl ")
 

@@ -25,7 +25,8 @@ S0 lands and its "before" is recorded before S1 merges, so the before and the af
   - the share of saves whose filter or advice used the store-thread fallback, and of saves whose advice was marked unavailable, by reason;
   - the share of cut replies (a committed save whose filter could not run), by reason: zero in each cell of the drill;
   - after S2: the share of saves that ran whole, by reason.
-- [ ] 1.7 Run the harness on main with the new instrument and keep the result as the drill's artefact. Report each comparison as the per-case difference between paired arms with its bootstrap confidence interval. Name both runners for any comparison across dispatches, and claim no same host.
+- [x] 1.7 Run the harness on main with the new instrument and keep the result as the drill's artefact. Report each comparison as the per-case difference between paired arms with its bootstrap confidence interval. Name both runners for any comparison across dispatches, and claim no same host.
+  - Done: store load drill run 47537102229 on main keeps the `served-write-load` artefact. Each cell reports the per-case S1 minus baseline difference with a percentile bootstrap interval, both arms on one runner in one job.
 - [ ] 1.8 Declare the projection saver's bar of D6 (step 10) as a new row in `request_latency_contract.json`: its CPU per wall-clock second at or under 0.05 in the contended cell. Make the row for CPU off the store thread count the drainer's CPU per save with the request workers'. A run above 0.6 process CPU while the saver is above its bar has a saver-caused saturation (D7).
 
 ## 2. S1: make each phase cost O(delta) on the store thread, with no new concurrency model for the commit (D1, D2, D3, D8)
@@ -95,6 +96,8 @@ S0 lands and its "before" is recorded before S1 merges, so the before and the af
   - Tests: a lost update that waits for its rebuild (`test_a_rebuild_publishes_every_write_that_lands_while_it_builds`, `lost_update`), and the three marks of a save (`test_a_records_write_carries_recurrence_only_from_a_projection_that_holds_it`). Dropped: tests of coverage over a missing projection, an incomplete claims row and a failed read. This change adds only the lost-update clause to that code (`_observation_coverage`), which `lost_update` tests. The other three cases keep their code from before the change, and the S1 queue publishes no payload while the projection is missing (`missing`).
 - [x] 2.22 Delete the first S1 shape, which stored the saving caller's route (`design.md`, Alternatives considered), with its tests. Restore the off arm's code to its form before the change. Report the lines removed. Recheck these tests, which fail at the start of this task: `test_recovered_observation_stays_reflected_when_only_its_log_row_is_visible` (expected to be deleted with the first shape), `test_a_quiet_write_still_persists_a_state_key_added_later`, `test_missing_state_warms_once_in_background_without_blocking_a_read`, `test_a_vault_without_a_persisted_projection_is_never_cached` and `test_inventory_counts_observations_only_for_a_claim_matching_the_current_manifest`. Each must pass or be deleted with a reason.
   - Done: the first of these is deleted with the first shape's test of the projection access. The other four pass.
+- [x] 2.23 Bound the rebuilds that failed applies ask for (`design.md`, "Finding a lost update"): the first failure rebuilds at once, and a later one waits until `FAILED_APPLY_REBUILD_SECONDS` after the last such rebuild ended, with the lost-update mark kept.
+  - Test: `test_a_delta_that_always_fails_costs_one_rebuild_for_several_saves`.
 
 ## 3. S2: split the preflight from the commit unit, only if 2.15 says so (D4)
 
